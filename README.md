@@ -132,12 +132,19 @@ record that caused it — instead of a framework traceback:
 | `-p, --param k=v` | Set a parameter without being prompted (repeatable) |
 | `--no-input` | Never prompt; fail if a required parameter is missing |
 | `--json` | Machine-readable report, for CI |
-| `--fail-fast` | For ID pipelines, stop at the first failed batch and exit non-zero |
+| `--fail-fast` | For a push pipeline with several jobs, stop at the first failed job and exit non-zero |
 
 It exits non-zero when the run fails, so `reflowfy test <name> --no-input --json`
-works as a CI gate. An ID pipeline previews many independent batches, so one bad
-ID is reported but does not by itself fail the run — pass `--fail-fast` for the
-strict reading. A file path works in place of the name.
+works as a CI gate. A push pipeline previews one report per job, so when several jobs
+ran, one failed job is reported but does not by itself fail the run — pass
+`--fail-fast` for the strict reading. A file path works in place of the name.
+
+A parameter with a fixed set of values (`Literal["dev", "staging", "prod"]`) is
+picked from a list in a terminal: ↑/↓ (or `k`/`j`) move, Enter picks, Esc cancels.
+The cursor starts on the default, and an optional parameter with no default has a
+`(leave unset)` row. The same list picks the pipeline when a file holds several.
+Without a terminal (piped input, CI) you type the value, or its row number
+(`2` → `staging`); `REFLOWFY_NO_MENU=1` keeps the typed prompt in a terminal too.
 
 #### Write tests for it
 
