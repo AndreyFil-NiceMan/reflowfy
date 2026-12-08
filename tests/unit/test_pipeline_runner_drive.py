@@ -30,7 +30,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.drive_loop as loop_mod
 import reflowfy.reflow_manager.pipeline_runner as runner_mod
-import reflowfy.reflow_manager.recovery as recovery_mod
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.runtime_params import RuntimeParams

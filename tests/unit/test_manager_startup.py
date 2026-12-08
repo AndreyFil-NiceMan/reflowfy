@@ -19,7 +19,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.app as app_module
 import reflowfy.reflow_manager.drive_loop as loop_mod
-import reflowfy.reflow_manager.pipeline_runner as runner_mod
 import reflowfy.reflow_manager.recovery as recovery_mod
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
@@ -303,7 +302,9 @@ def test_resume_leaves_a_plan_with_a_live_planner_alone(db, registry, monkeypatc
         waits.append(seconds)
         raise _StopWaiting  # end the wait loop after its first round
 
-    monkeypatch.setattr(recovery_mod, "time", SimpleNamespace(sleep=sleep, monotonic=time.monotonic))
+    monkeypatch.setattr(
+        recovery_mod, "time", SimpleNamespace(sleep=sleep, monotonic=time.monotonic)
+    )
     monkeypatch.setattr(
         PipelineRunner, "_drive_execution", lambda *a: pytest.fail("partial plan dispatched")
     )

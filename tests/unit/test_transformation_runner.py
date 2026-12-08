@@ -3,13 +3,13 @@
 import pytest
 
 from reflowfy.core.async_utils import run_coroutine_sync
+from reflowfy.core.exceptions import TransformationError
 from reflowfy.execution.transformation_runner import apply_transformations_iteratively_async
+from reflowfy.transformations.base import BaseTransformation
 
 
 def apply_transformations_iteratively(*args, **kwargs):
     return run_coroutine_sync(apply_transformations_iteratively_async(*args, **kwargs))
-from reflowfy.transformations.base import BaseTransformation
-from reflowfy.core.exceptions import TransformationError
 
 
 class AppendMarker(BaseTransformation):
@@ -131,7 +131,9 @@ def test_a_changed_step_that_already_ran_fails_the_job():
         return [Marker2(), Marker3()]  # index 0 changed AppendMarker->Marker2
 
     pipeline = FakePipeline(define)
-    with pytest.raises(TransformationError, match="changed step 1 from 'append_marker' to 'marker2'"):
+    with pytest.raises(
+        TransformationError, match="changed step 1 from 'append_marker' to 'marker2'"
+    ):
         apply_transformations_iteratively(pipeline, [], {})
 
 

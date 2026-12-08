@@ -148,8 +148,15 @@ with its unit test.
 - Budget: Tier 1 under 2 minutes, by creating the project once per module and running tests in
   parallel (`pytest-xdist` is not in the deps yet; add it, or keep the suite under the budget
   without it).
+  Met: `pytest-xdist` is in the `dev` extra and CI runs `pytest tests/cli -n auto`, 147 tests in
+  about 65 s on 4 cores (about 3 minutes serial).
 
 ## Done when
+
+Checked at the end: every command (`version`, `init`, `new`, `test`, `run`, `build`, `check`,
+`deploy`) and every `reflowfy test` option (`--max-body-kb` last, in `test_fixtures.py`) is run by
+a test in `tests/cli`.
+
 
 - Every command and every `reflowfy test` option appears in at least one row above, run as a
   subprocess in a scaffolded project.

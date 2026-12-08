@@ -7,7 +7,7 @@ import pytest
 
 boto3 = pytest.importorskip("boto3")
 
-from reflowfy.sources.s3 import S3Source, s3_source
+from reflowfy.sources.s3 import S3Source, s3_source  # noqa: E402 (after importorskip)
 
 
 class TestS3Source:

@@ -5,7 +5,7 @@ check the property that matters — every document is read exactly once, includi
 documents that share a window-boundary value — without a cluster.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import pytest
 
@@ -49,8 +49,10 @@ class _FakeEs:
         after = body.get("search_after")
         if after is not None:
             docs = [d for d in docs if self._after(d, after, rev)]
-        hits = [{"_source": {"v": d["v"], "id": d["id"]}, "sort": [d["v"], d["id"]]}
-                for d in docs[:size]]
+        hits = [
+            {"_source": {"v": d["v"], "id": d["id"]}, "sort": [d["v"], d["id"]]}
+            for d in docs[:size]
+        ]
         return {"hits": {"hits": hits}}
 
     # -- helpers

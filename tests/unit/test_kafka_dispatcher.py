@@ -13,12 +13,11 @@ from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional
 
 import pytest
-from aiokafka.errors import KafkaConnectionError, KafkaError, MessageSizeTooLargeError
+from aiokafka.errors import KafkaConnectionError, MessageSizeTooLargeError
 
 import reflowfy.reflow_manager.dispatcher as dispatcher_mod
 from reflowfy.reflow_manager.dispatcher import (
     TOKEN_WAIT_SECONDS,
-    BaseDispatcher,
     KafkaDispatcher,
 )
 

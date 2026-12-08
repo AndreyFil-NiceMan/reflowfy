@@ -9,7 +9,6 @@ and that pipelines which declare nothing keep working exactly as before.
 import warnings
 from typing import Any, Dict, List, Literal, Optional
 
-import pytest
 from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
