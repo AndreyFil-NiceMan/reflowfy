@@ -140,7 +140,8 @@ def test_records_for_counts_the_enclosing_buffers_too() -> None:
 
 def test_child_execution_id_is_the_same_for_the_same_job_and_request() -> None:
     request = StartRequest(PUSH, records=[1], params={"region": "eu"})
-    assert child_execution_id("job-1", request) == child_execution_id("job-1", request)
+    same = StartRequest(PUSH, records=[1], params={"region": "eu"})
+    assert child_execution_id("job-1", request) == child_execution_id("job-1", same)
     assert child_execution_id("job-1", request) != child_execution_id("job-2", request)
     other = StartRequest(PUSH, records=[1], params={"region": "us"})
     assert child_execution_id("job-1", request) != child_execution_id("job-1", other)

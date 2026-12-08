@@ -154,11 +154,12 @@ def test_a_failure_in_the_background_marks_the_execution_failed(sessions, gate):
     _start(sessions, PIPE, {"day": "d"}, "e4")
 
     assert gate.finished.wait(5)
-    for _ in range(100):  # the state is written just after run_pipeline_jobs raises
-        execution = _execution(sessions, "e4")
-        if execution.state == "failed":
-            break
-        threading.Event().wait(0.02)
+    # The state is written just after run_pipeline_jobs raises. Wait for the thread
+    # itself rather than polling: the sessions share one SQLite connection, and a
+    # polling session's close rolls back the thread's update before it commits.
+    for thread in [t for t in threading.enumerate() if t.name == "run-e4"]:
+        thread.join(10)
+    execution = _execution(sessions, "e4")
     assert (execution.state, execution.error_message) == ("failed", "source unreachable")
 
 
