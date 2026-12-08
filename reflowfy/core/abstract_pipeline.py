@@ -198,6 +198,28 @@ class PipelineMeta(ABCMeta):
         return cls
 
 
+def split_plain_list(value: str) -> List[str]:
+    """A list typed by hand that is not JSON, as strings.
+
+    Commas separate values (``7,8`` or ``7, 8``); without a comma, whitespace does
+    (``7 8``). Surrounding brackets (``[a, b]``) and quotes around a value (``'a'``,
+    ``"a"``) are dropped, so a Python-style list typed at a prompt works too. Values
+    stay strings: ``1,2`` is ``["1", "2"]`` (write ``[1, 2]`` for numbers).
+    """
+    text = value.strip()
+    if len(text) >= 2 and text[0] == "[" and text[-1] == "]":
+        text = text[1:-1]
+    parts = text.split(",") if "," in text else text.split()
+    items: List[str] = []
+    for part in parts:
+        item = part.strip()
+        if len(item) >= 2 and item[0] == item[-1] and item[0] in "'\"":
+            item = item[1:-1]
+        if item:
+            items.append(item)
+    return items
+
+
 @dataclass
 class PipelineParameter:
     """
@@ -330,10 +352,9 @@ class PipelineParameter:
                     return cast(List[Any], parsed)
                 # A bare scalar is valid JSON, so "3" parses as the int 3 rather
                 # than a list — which would hand the pipeline a non-iterable for
-                # a list parameter. Anything that isn't a JSON list is treated as
-                # comma-separated values, so "3" becomes ["3"] and "7,8" becomes
-                # ["7", "8"].
-                return [v.strip() for v in value.split(",") if v.strip()]
+                # a list parameter. Anything that isn't a JSON list is a plain list
+                # (see split_plain_list): "3" becomes ["3"], "7,8" ["7", "8"].
+                return split_plain_list(value)
 
             if self.param_type is dict and isinstance(value, str):
                 import json

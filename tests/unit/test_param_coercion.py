@@ -40,3 +40,24 @@ def test_whitespace_is_trimmed_and_blanks_dropped():
 
 def test_already_a_list_passes_through():
     assert list_param().coerce([1, 2]) == [1, 2]
+
+
+def test_space_separated_becomes_a_list():
+    assert list_param().coerce("1 2 3") == ["1", "2", "3"]
+
+
+def test_commas_win_over_spaces():
+    # A value may hold a space when commas separate them.
+    assert list_param().coerce("New York, Paris") == ["New York", "Paris"]
+
+
+def test_brackets_around_a_plain_list_are_dropped():
+    assert list_param().coerce("[a, b, c]") == ["a", "b", "c"]
+
+
+def test_quotes_around_values_are_dropped():
+    assert list_param().coerce("['a', \"b\"]") == ["a", "b"]
+
+
+def test_empty_brackets_are_an_empty_list():
+    assert list_param().coerce("[ ]") == []

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, TypeGuard, cast
 
 import typer
+from rich.markup import escape
 
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
@@ -297,7 +298,7 @@ def register(app: typer.Typer) -> None:
                 max_body_kb=max_body_kb,
             )
             return
-        console.print(f"\n[bold]⚙️  Params:[/bold] {params}")
+        console.print(f"\n[bold]⚙️  Params:[/bold] {escape(str(params))}")
         console.print(f"[bold]📊 Record limit:[/bold] {opts.limit}")
 
         reports = run_pipeline_test(resolved, params, opts)

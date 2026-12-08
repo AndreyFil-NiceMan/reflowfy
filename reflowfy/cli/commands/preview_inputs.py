@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Sequence
 
 import typer
+from rich.markup import escape
 
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
@@ -130,13 +131,15 @@ def collect_params(
         if param.name in supplied:
             params[param.name] = param.coerce(supplied[param.name])
             console.print(
-                f"  [dim]{param.name}[/dim] = {params[param.name]!r} [dim](--param)[/dim]"
+                f"  [dim]{param.name}[/dim] = {escape(repr(params[param.name]))} [dim](--param)[/dim]"
             )
             continue
 
         hints = [param.type_name]
         if param.choices:
             hints.append(f"choices: {param.choices}")
+        if param.param_type is list:
+            hints.append("JSON [1, 2] or a plain list 1,2 / 1 2 (plain values are strings)")
         if param.required:
             hints.append("required")
         label = f"  {param.name}"
@@ -153,11 +156,13 @@ def collect_params(
                 raise typer.Exit(2)
             if param.default is not None:
                 params[param.name] = param.default
-                console.print(f"  [dim]{param.name}[/dim] = {param.default!r} [dim](default)[/dim]")
+                console.print(
+                    f"  [dim]{param.name}[/dim] = {escape(repr(param.default))} [dim](default)[/dim]"
+                )
             continue
 
         # 3. Prompt.
-        console.print(f"{label}  [dim]{', '.join(hints)}[/dim]")
+        console.print(f"{label}  [dim]{escape(', '.join(hints))}[/dim]")
         default_val = param.default
         if param.param_type is bool:
             value = (
