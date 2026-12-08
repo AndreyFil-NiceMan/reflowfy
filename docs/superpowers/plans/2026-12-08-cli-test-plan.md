@@ -114,6 +114,8 @@ New suite name `cli` in the script, run on the `e2e_workspace` the script alread
 - `reflowfy build` builds the three images from the scaffold. This is already exercised
   indirectly; here it gets asserted.
 - `reflowfy run -d`, then the API answers `/health`, then `docker compose down`.
+  Done without the `down`: the suite runs on the shared stack the other suites use, and the script
+  tears it down at the end (unless `--keep-docker`).
 - A PushPipeline run through `/run` with the same records as `reflowfy test`: the same jobs and the
   same output, so the preview matches production.
 - Added to the nightly workflow. Not run on PRs (it needs Docker).
@@ -123,7 +125,8 @@ New suite name `cli` in the script, run on the `e2e_workspace` the script alread
 - The new harness will find failures; each one gets a unit test beside the fix (as the path-mode
   fix did).
 - Template rendering: every name shape (`a`, `a_b_c`, a reserved word) renders and `ast.parse`s,
-  in-process and fast.
+  in-process and fast. Done: `tests/unit/test_cli_template_names.py` (5 kinds × 5 good names parse;
+  5 bad names, keywords included, exit 2 with nothing written).
 - Move the in-process "E2E" CLI tests (`tests/e2e/test_cli_*.py`) to `tests/unit/`, where they
   belong: they need no services. Then `tests/e2e` means a real stack again.
 
