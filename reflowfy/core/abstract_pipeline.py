@@ -363,6 +363,8 @@ class PipelineParameter:
                         return True
                     if value.lower() in ("false", "0", "no", "off"):
                         return False
+                    # Not a boolean word: left as is, for validate() to refuse.
+                    return value
                 return bool(value)
 
             if self.param_type is int:

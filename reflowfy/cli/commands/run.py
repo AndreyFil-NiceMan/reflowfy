@@ -3,7 +3,7 @@
 import subprocess
 import typer
 
-from reflowfy.cli.utils import check_uv_project, console
+from reflowfy.cli.utils import check_uv_project, console, require_tool
 
 
 def register(app: typer.Typer) -> None:
@@ -20,6 +20,7 @@ def register(app: typer.Typer) -> None:
         from rich.panel import Panel
 
         console.print(Panel("🚀 Starting Local Development Stack"))
+        require_tool("docker", "run the stack with Docker Compose")
 
         if build:
             check_uv_project()

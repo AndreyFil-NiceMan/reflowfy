@@ -9,6 +9,7 @@
 #   ./scripts/run_e2e_tests.sh sources      # Run only source tests
 #   ./scripts/run_e2e_tests.sh destinations # Run only destination tests
 #   ./scripts/run_e2e_tests.sh dx           # Run only Developer Experience tests
+#   ./scripts/run_e2e_tests.sh cli          # Run only the real-CLI suite (tests/e2e/cli)
 #   ./scripts/run_e2e_tests.sh schedule     # Run only pipeline schedule tests
 #   ./scripts/run_e2e_tests.sh --no-docker  # Skip services start (assume running)
 #   ./scripts/run_e2e_tests.sh --keep-docker # Keep Docker running after tests finish
@@ -69,6 +70,9 @@ for arg in "$@"; do
             ;;
         schedule)
             TEST_SUITE="schedule"
+            ;;
+        cli)
+            TEST_SUITE="cli"
             ;;
         all)
              TEST_SUITE="all"
@@ -513,7 +517,7 @@ if [ "$SKIP_DOCKER" = false ]; then
     # (tests/e2e/destinations/test_record_destination.py).
     log_info "Creating Kafka topics..."
     E2E_TOPICS=(reflow.jobs e2e-test-destination e2e-kafka-concurrency e2e-kafka-headers
-                e2e-rd-eu e2e-rd-us e2e-rd-apac)
+                e2e-rd-eu e2e-rd-us e2e-rd-apac e2e-cli)
     docker exec reflofy-e2e-kafka bash -c '
         for topic in "$@"; do
             kafka-topics --create --topic "$topic" --bootstrap-server localhost:29092 \
@@ -602,10 +606,16 @@ else
             pytest tests/e2e/destinations/ -v --tb=short -ra
             ;;
         dx)
-            pytest tests/e2e/test_auto_registration.py tests/e2e/test_decorator_components.py tests/e2e/test_cli_scaffolding.py tests/e2e/test_cli_build.py tests/e2e/test_cli_run.py tests/e2e/test_cli_check.py tests/e2e/test_cli_deploy.py tests/e2e/test_cli_test.py -v --tb=short -ra
+            pytest tests/e2e/test_auto_registration.py tests/e2e/test_decorator_components.py -v --tb=short -ra
             ;;
         schedule)
             pytest tests/e2e/test_schedule.py tests/e2e/test_worker_content_dedup.py -v --tb=short -ra
+            ;;
+        cli)
+            # The reflowfy executable in a scaffolded project, against these services
+            # (Kafka, the mock API, Elasticsearch, Postgres), plus build / run on
+            # e2e_workspace. No-service CLI tests are tests/cli (run on every PR).
+            pytest tests/e2e/cli/ -v --tb=short -ra
             ;;
         all)
             pytest tests/e2e/ -v --tb=short -ra

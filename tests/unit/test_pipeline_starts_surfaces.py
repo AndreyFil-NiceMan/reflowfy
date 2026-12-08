@@ -157,7 +157,7 @@ def test_the_json_report_lists_the_starts() -> None:
     result = _invoke(_Caller.name, "--no-input", "--dry-run", "--json")
 
     assert result.exit_code == 0, result.output
-    report = json.loads(result.output[result.output.index("{") :])
+    report = json.loads(result.stdout)  # stdout holds the report alone (logs go to stderr)
     batches = report.get("batches") or [report]
     starts = [s for b in batches for s in b.get("started_pipelines", [])]
     assert starts == [{"pipeline": PUSH, "records": 2, "params": EU, "rate_limit": None}]

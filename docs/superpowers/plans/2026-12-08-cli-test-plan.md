@@ -1,6 +1,8 @@
 # CLI test plan: the `reflowfy` command as a user runs it
 
-Date: 2026-12-08. Status: step 1 done (`tests/cli/`: harness, rows 1–3); steps 2–5 to do.
+Date: 2026-12-08. Status: done. Steps 1–3 are `tests/cli/` (rows 1–11), step 4 is `tests/e2e/cli/`
+(`run_e2e_tests.sh cli`, in the nightly all-suite run), step 5 moved the in-process CLI tests
+to `tests/unit/test_cli_*.py`.
 
 ## Why
 
@@ -169,3 +171,28 @@ with its unit test.
 - The `new source|destination|transformation` stubs failed pyright strict (no annotations, an
   unused import). They are typed now, and the transformation is a `@transformation` function.
 - The init panel still pointed at the removed source/destination decorators.
+
+## Steps 2–5: what the suite found (fixed in the same PR)
+
+- `reflowfy test --json` mixed `print()` and `console_destination` output into stdout, so the
+  report could not be parsed. Now stdout holds only the report; anything else goes to stderr.
+- A push run whose one job failed exited 0 (only `--fail-fast` made a failed job fatal for a
+  push run). Now a failed job fails the run unless other jobs ran beside it.
+- "No records provided" for a push pipeline exited 1; it is a usage error now (exit 2).
+- An optional bool parameter with no default prompted forever: Enter was not an answer. Now
+  Enter leaves it unset, and anything but y/n words asks again.
+- `-p loud=maybe` became `True`. Now a word that is not a boolean is refused (exit 2).
+- `choices` were not enforced: a value outside them was used with a warning. Now a flag exits 2
+  and a prompt asks again.
+- A `-p` key the pipeline does not declare was dropped silently. Now it is passed through with a
+  warning naming the declared ones.
+- `run`, `build`, `check` and `deploy` crashed with a traceback when docker, kubectl or helm was
+  not installed. Now `require_tool` names the tool, what it is for and where to get it (exit 1).
+- `check` exited 0 when kubectl failed. Now it exits with kubectl's code.
+- The JSON report did not say how many jobs a batch ran, so a push preview's batches could not
+  be matched to production's jobs. Batches now carry `jobs`, and the line reads
+  "Fetched N records in K jobs".
+
+Test-side notes: the unit `conftest.py` fakes the tool lookup for every test (`real_tools` marker
+to opt out) and restores logging, `os.environ`, `sys.path` and the pipeline registry after each
+`test_cli_*` test, which the moved tests needed to pass in random order.

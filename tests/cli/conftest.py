@@ -132,7 +132,9 @@ class Project:
 
     def pytest(self, *args: str) -> Result:
         """The project's own tests, as `uv run pytest` would run them there."""
-        argv = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args]
+        # -p reflowfy_pytest: by name, for a checkout where reflowfy is not installed (CI).
+        argv = [sys.executable, "-m", "pytest", "-q", "-p", "reflowfy_pytest"]
+        argv += ["-p", "no:cacheprovider", "-p", "no:randomly", *args]
         return run(argv, self.path, self.env)
 
     def write(self, rel: str, body: str) -> Path:
@@ -143,6 +145,13 @@ class Project:
 
     def write_pipeline(self, name: str, body: str, folder: str = "pipelines") -> Path:
         return self.write(f"src/{folder}/{name}.py", body)
+
+    def seen(self) -> List[Dict[str, Any]]:
+        """What the ``record_seen`` transformation (tests/cli/pipelines.py) wrote, per call."""
+        path = self.path / "seen.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines()]
 
 
 @pytest.fixture(scope="module")
