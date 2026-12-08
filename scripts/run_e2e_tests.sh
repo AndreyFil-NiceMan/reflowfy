@@ -381,6 +381,29 @@ grep -q "uv pip install /tmp/$WHEEL_FILENAME" Dockerfile.base || {
 }
 log_success "  Dockerfile.base prepared for local wheel"
 
+# E2E coverage (opt in: E2E_COVERAGE_DIR=<absolute host dir>, used by
+# scripts/feature_gate.py run e2e). The base image gets the same coverage as the
+# host; coverage >= 7.7 installs a .pth that starts it in every Python process
+# when COVERAGE_PROCESS_START is set (verified with the API service); the
+# services write their data to the mounted dir and flush it when `docker compose
+# down` stops them. Host-side pytest records into the same dir.
+if [ -n "${E2E_COVERAGE_DIR:-}" ]; then
+    mkdir -p "$E2E_COVERAGE_DIR" && chmod 777 "$E2E_COVERAGE_DIR"
+    COVERAGE_VERSION=$(cd "$PROJECT_ROOT" && uv run --no-sync python -c "import coverage; print(coverage.__version__)")
+    cat >> Dockerfile.base <<COVEOF
+RUN uv pip install "coverage==$COVERAGE_VERSION"
+COVEOF
+    cat > "$E2E_COVERAGE_DIR/.coveragerc" <<'COVEOF'
+[run]
+data_file = /cov/.coverage
+parallel = true
+branch = true
+source = reflowfy
+sigterm = true
+COVEOF
+    log_success "  E2E coverage on: data in $E2E_COVERAGE_DIR"
+fi
+
 # The service images `uv sync --locked` the project's uv.lock. The scaffold pins
 # reflowfy>=<version under test>, which may not be on PyPI yet; relax it before
 # locking. reflowfy itself comes from the base image (the local wheel), not the lock.
@@ -444,6 +467,21 @@ sed -i '/^networks:/,/^volumes:/{
   /driver: bridge/c\    name: e2e_workspace_reflowfy-network\n    external: true
 }' docker-compose.yml
 
+if [ -n "${E2E_COVERAGE_DIR:-}" ]; then
+    cat > docker-compose.override.yml <<COVEOF
+services:
+  reflow-manager:
+    environment:
+      COVERAGE_PROCESS_START: /cov/.coveragerc
+    volumes:
+      - $E2E_COVERAGE_DIR:/cov
+  api:
+    environment:
+      COVERAGE_PROCESS_START: /cov/.coveragerc
+    volumes:
+      - $E2E_COVERAGE_DIR:/cov
+COVEOF
+fi
 log_success "Workspace configured for E2E"
 
 # Step 3: Run Services
@@ -594,6 +632,11 @@ log_info "Step 4: Running E2E Tests..."
 # But existing tests might rely on relative paths for data files.
 # Let's run from PROJECT_ROOT but pointing to the running services (configured via default ports)
 cd "$PROJECT_ROOT"
+
+if [ -n "${E2E_COVERAGE_DIR:-}" ]; then
+    export COVERAGE_FILE="$E2E_COVERAGE_DIR/.coverage.host"
+    export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} --cov=reflowfy --cov-branch --cov-report="
+fi
 
 if [ -n "$TEST_FILE" ]; then
     pytest "$TEST_FILE" -v --tb=short -ra
