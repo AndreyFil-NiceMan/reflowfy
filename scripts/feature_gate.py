@@ -5,11 +5,17 @@ A *gate* is a set of real checks. Passing one writes a stamp in ``.feature-gates
 tied to a fingerprint of every file changed since the base branch, so any later
 edit makes every stamp stale and the gates must be passed again on the final code.
 
+Coverage is proved through a coverage map, ``docs/features/<feature>.toml``: every
+changed source file is listed in a ``[[cover]]`` entry with the unit, e2e and
+distributed tests that cover it, and each kind includes a test the diff added or
+changed. The unit gate also requires every changed line under reflowfy/ to be run
+(and each changed branch taken both ways) by the unit suite.
+
     python3 scripts/feature_gate.py status             # what is required, what is stale
     python3 scripts/feature_gate.py run quality        # ruff, black, pyright, mypy
-    python3 scripts/feature_gate.py run unit           # unit suite + coverage gate
-    python3 scripts/feature_gate.py run e2e            # changed tests/e2e files, Docker stack
-    python3 scripts/feature_gate.py run e2e-dist       # changed tests/e2e_distributed files
+    python3 scripts/feature_gate.py run unit           # unit suite, mapped tests, changed-line coverage
+    python3 scripts/feature_gate.py run e2e            # mapped tests/e2e tests, Docker stack
+    python3 scripts/feature_gate.py run e2e-dist       # mapped distributed tests, live stack
     python3 scripts/feature_gate.py run ponytail --notes <file>   # record the /ponytail-review
     python3 scripts/feature_gate.py run all            # quality, unit, e2e, e2e-dist in order
     python3 scripts/feature_gate.py verify             # exit 1 listing what is missing
@@ -27,6 +33,7 @@ Settings (environment, set by the user in .claude/settings.json ``env``, never b
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -118,16 +125,129 @@ def required_gates() -> list[str]:
     return gates
 
 
-def changed_tests(files: list[str], prefix: str) -> list[str]:
-    return [
-        f
-        for f in files
-        if f.startswith(prefix)
-        and Path(f).name.startswith("test_")
-        and f.endswith(".py")
-        and "/test_pipelines/" not in f
-        and (ROOT / f).is_file()
-    ]
+def changed_lines(base: str, name: str) -> set[int]:
+    """Line numbers, in the file as it is now, that the diff added or changed."""
+    path = ROOT / name
+    if not path.is_file():
+        return set()
+    if name not in set(git("ls-files", "--", name).splitlines()):
+        return set(range(1, len(path.read_text(errors="replace").splitlines()) + 1))
+    lines: set[int] = set()
+    for hunk in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", git("diff", "-U0", base, "--", name),
+                            re.M):
+        start, count = int(hunk.group(1)), int(hunk.group(2) or 1)
+        lines |= set(range(start, start + count))
+    return lines
+
+
+def test_functions(name: str) -> dict[str, tuple[int, int]]:
+    """``Class::test_x`` (or ``test_x``) -> (first line incl. decorators, last line)."""
+    try:
+        tree = ast.parse((ROOT / name).read_text())
+    except (OSError, SyntaxError):
+        return {}
+    found: dict[str, tuple[int, int]] = {}
+
+    def walk(body: list[ast.stmt], prefix: str) -> None:
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                walk(node.body, f"{prefix}{node.name}::")
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and \
+                    node.name.startswith("test"):
+                first = min([d.lineno for d in node.decorator_list] + [node.lineno])
+                found[prefix + node.name] = (first, node.end_lineno or node.lineno)
+
+    walk(tree.body, "")
+    return found
+
+
+def is_new_or_changed(base: str, node_id: str) -> bool:
+    file, _, rest = node_id.partition("::")
+    span = test_functions(file).get(rest)
+    if span is None:
+        return False
+    return any(span[0] <= n <= span[1] for n in changed_lines(base, file))
+
+
+# --------------------------------------------------------------------------- coverage map
+
+MAP_DIR = "docs/features/"
+MAP_KINDS = {"unit": "tests/unit/", "e2e": "tests/e2e/", "e2e_dist": "tests/e2e_distributed/"}
+KIND_GATE = {"unit": "unit", "e2e": "e2e", "e2e_dist": "e2e-dist"}
+
+
+def covered_sources(files: list[str]) -> list[str]:
+    """The source files a coverage map must account for."""
+    return [f for f in files if f.startswith(SOURCE_PREFIXES) and f.endswith(".py")
+            and (ROOT / f).is_file()]
+
+
+def load_map(files: list[str]) -> tuple[str, list[dict[str, Any]], list[str]]:
+    maps = [f for f in files if f.startswith(MAP_DIR) and f.endswith(".toml")
+            and (ROOT / f).is_file()]
+    if len(maps) != 1:
+        return "", [], [
+            f"write one coverage map {MAP_DIR}<feature>.toml for this feature "
+            f"(found {len(maps)}); see docs/feature-workflow.md"
+        ]
+    try:
+        data = tomllib.loads((ROOT / maps[0]).read_text())
+    except tomllib.TOMLDecodeError as exc:
+        return maps[0], [], [f"{maps[0]}: not valid TOML ({exc})"]
+    entries = data.get("cover", [])
+    if not isinstance(entries, list) or not entries:
+        return maps[0], [], [f"{maps[0]}: needs at least one [[cover]] entry"]
+    return maps[0], [e for e in entries if isinstance(e, dict)], []
+
+
+def map_problems(base: str, files: list[str]) -> list[str]:
+    """Static checks on the coverage map: every changed source file is mapped, every
+    entry names unit, e2e and distributed tests that exist, and each kind includes at
+    least one test this diff added or changed."""
+    path, entries, found = load_map(files)
+    if found:
+        return found
+    required = {k for k, g in KIND_GATE.items() if g in required_gates()}
+    mapped: set[str] = set()
+    for i, entry in enumerate(entries, 1):
+        where = f"{path} [[cover]] #{i}"
+        sources = entry.get("source", [])
+        sources = [sources] if isinstance(sources, str) else list(sources)
+        if not sources or not str(entry.get("what", "")).strip():
+            found.append(f"{where}: needs `source` and `what` (the behaviour it covers)")
+        mapped |= set(sources)
+        for kind in sorted(required):
+            ids = entry.get(kind, [])
+            ids = [ids] if isinstance(ids, str) else list(ids)
+            if not ids:
+                found.append(f"{where}: no {kind} tests listed")
+                continue
+            for node in ids:
+                file, _, rest = str(node).partition("::")
+                if not file.startswith(MAP_KINDS[kind]) or not rest:
+                    found.append(f"{where}: {kind} test {node!r} must be "
+                                 f"{MAP_KINDS[kind]}<file>.py::<test>")
+                elif rest not in test_functions(file):
+                    found.append(f"{where}: {kind} test {node} does not exist")
+            if not any(is_new_or_changed(base, str(n)) for n in ids):
+                found.append(f"{where}: none of its {kind} tests is new or changed in this "
+                             "diff: add or extend one for this behaviour")
+    missing = [s for s in covered_sources(files) if s not in mapped]
+    if missing:
+        found.append(f"{path}: changed source files with no [[cover]] entry: "
+                     + ", ".join(missing))
+    return found
+
+
+def map_tests(files: list[str], kind: str) -> list[str]:
+    _, entries, _ = load_map(files)
+    ids: list[str] = []
+    for entry in entries:
+        value = entry.get(kind, [])
+        for node in [value] if isinstance(value, str) else value:
+            if str(node) not in ids:
+                ids.append(str(node))
+    return ids
 
 
 # --------------------------------------------------------------------------- stamps
@@ -166,22 +286,6 @@ def run(cmd: list[str], env: dict[str, str] | None = None) -> bool:
     return subprocess.run(cmd, cwd=ROOT, env={**os.environ, **(env or {})}).returncode == 0
 
 
-def junit_ok(path: Path) -> tuple[bool, str]:
-    """At least one test passed, none failed or errored. A suite that skipped
-    everything (no Docker stack, no deployment) proves nothing, so it fails."""
-    try:
-        root = ET.parse(path).getroot()
-    except (OSError, ET.ParseError):
-        return False, f"no test report at {path}"
-    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
-    tests = sum(int(s.get("tests", 0)) for s in suites)
-    bad = sum(int(s.get("failures", 0)) + int(s.get("errors", 0)) for s in suites)
-    skipped = sum(int(s.get("skipped", 0)) for s in suites)
-    passed = tests - bad - skipped
-    summary = f"{passed} passed, {bad} failed/errored, {skipped} skipped"
-    return bad == 0 and passed > 0, summary
-
-
 def gate_quality(files: list[str]) -> tuple[bool, str]:
     # The tree is not black-clean as a whole (CI does not run black), so black checks
     # only the Python files this feature touched.
@@ -199,57 +303,152 @@ def gate_quality(files: list[str]) -> tuple[bool, str]:
     return True, "ruff, black, pyright, mypy clean"
 
 
+def junit_results(path: Path) -> dict[str, str] | None:
+    """``module.Class::test`` -> passed | failed | skipped, from a junit report."""
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return None
+    results: dict[str, str] = {}
+    for case in root.iter("testcase"):
+        name = case.get("name", "").split("[", 1)[0]
+        key = f"{case.get('classname', '')}::{name}"
+        if case.find("failure") is not None or case.find("error") is not None:
+            outcome = "failed"
+        elif case.find("skipped") is not None:
+            outcome = "skipped"
+        else:
+            outcome = "passed"
+        # A parametrized test passes only if every case passed.
+        if results.get(key) in (None, "passed"):
+            results[key] = outcome
+    return results
+
+
+def junit_key(node_id: str) -> str:
+    file, _, rest = node_id.partition("::")
+    parts = rest.split("::")
+    module = file[:-3].replace("/", ".")
+    return ".".join([module, *parts[:-1]]) + "::" + parts[-1]
+
+
+def check_listed(report: Path, node_ids: list[str]) -> tuple[bool, str]:
+    """Every test the coverage map lists ran and passed (a skip proves nothing)."""
+    results = junit_results(report)
+    if results is None:
+        return False, f"no test report at {report}"
+    bad = [f"{n}: {results.get(junit_key(n), 'did not run')}" for n in node_ids
+           if results.get(junit_key(n)) != "passed"]
+    if bad:
+        return False, "listed tests not passing:\n    " + "\n    ".join(bad)
+    failed = sum(1 for r in results.values() if r == "failed")
+    if failed:
+        return False, f"{failed} other test(s) failed in the run"
+    return True, f"{len(node_ids)} mapped test(s) passed"
+
+
+def uncovered_changed_lines(base: str, files: list[str], report: Path) -> list[str] | None:
+    """Changed lines under reflowfy/ that the unit suite never ran, or whose branches
+    it did not take both ways."""
+    try:
+        root = ET.parse(report).getroot()
+    except (OSError, ET.ParseError):
+        return None
+    sources = [Path(s.text or "") for s in root.iter("source")]
+    lines: dict[str, dict[int, ET.Element]] = {}
+    for cls in root.iter("class"):
+        filename = cls.get("filename", "")
+        for src in sources:
+            path = (src / filename).resolve()
+            if path.is_file():
+                rel = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else ""
+                lines[rel] = {int(line.get("number", 0)): line for line in cls.iter("line")}
+                break
+    gaps = []
+    for name in files:
+        if not name.startswith("reflowfy/") or not name.endswith(".py"):
+            continue
+        measured = lines.get(name, {})
+        for n in sorted(changed_lines(base, name)):
+            line = measured.get(n)
+            if line is None:
+                continue  # not a statement (blank, comment, docstring) or excluded
+            if line.get("hits") == "0":
+                gaps.append(f"{name}:{n} never run")
+            elif line.get("branch") == "true" and not line.get(
+                    "condition-coverage", "").startswith("100%"):
+                gaps.append(f"{name}:{n} branch only partly taken "
+                            f"({line.get('condition-coverage')})")
+    return gaps
+
+
 def gate_unit(files: list[str]) -> tuple[bool, str]:
-    if not any(f.startswith("tests/unit/") for f in files):
-        return False, "no unit test added or changed under tests/unit/ for this feature"
-    report = STAMPS / "unit-junit.xml"
+    base = base_ref()
+    problems_ = map_problems(base, files)
+    if problems_:
+        return False, "coverage map: " + "; ".join(problems_)
     STAMPS.mkdir(exist_ok=True)
+    report, cov = STAMPS / "unit-junit.xml", STAMPS / "unit-coverage.xml"
+    report.unlink(missing_ok=True)
     ok = run(
-        ["uv", "run", "--all-extras", "pytest", "tests/unit", "-q", "--cov", "--cov-report=term",
+        ["uv", "run", "--all-extras", "pytest", "tests/unit", "-q", "--cov",
+         "--cov-report=term", f"--cov-report=xml:{cov}",
          "--timeout=300", "--timeout-method=thread", f"--junitxml={report}"]
     )
-    good, summary = junit_ok(report)
-    return ok and good, f"unit suite + coverage gate: {summary}"
+    if not ok:
+        return False, "unit suite or the overall coverage gate failed"
+    good, summary = check_listed(report, map_tests(files, "unit"))
+    if not good:
+        return False, summary
+    gaps = uncovered_changed_lines(base, files, cov)
+    if gaps is None:
+        return False, f"no coverage report at {cov}"
+    if gaps:
+        return False, ("changed lines the unit tests do not cover:\n    "
+                       + "\n    ".join(gaps[:40]))
+    return True, f"{summary}; every changed line under reflowfy/ covered"
 
 
 def gate_e2e(files: list[str]) -> tuple[bool, str]:
-    tests = changed_tests(files, "tests/e2e/")
-    if not tests:
-        return False, "no e2e test added or changed under tests/e2e/ (test_*.py)"
+    problems_ = map_problems(base_ref(), files)
+    if problems_:
+        return False, "coverage map: " + "; ".join(problems_)
+    node_ids = map_tests(files, "e2e")
     if shutil.which("docker") is None or subprocess.run(
         ["docker", "info"], capture_output=True
     ).returncode != 0:
         return False, "Docker is not available: the e2e gate needs the Docker stack"
-    summaries = []
-    for i, test in enumerate(tests):
+    STAMPS.mkdir(exist_ok=True)
+    test_files = sorted({n.partition("::")[0] for n in node_ids})
+    for i, test_file in enumerate(test_files):
         report = STAMPS / f"e2e-{i}-junit.xml"
-        STAMPS.mkdir(exist_ok=True)
         report.unlink(missing_ok=True)
-        ok = run(["./scripts/run_e2e_tests.sh", "--test-file", test],
-                 env={"PYTEST_ADDOPTS": f"--junitxml={report}"})
-        good, summary = junit_ok(report)
-        if not (ok and good):
-            return False, f"{test}: {summary}"
-        summaries.append(f"{test}: {summary}")
-    return True, "; ".join(summaries)
+        run(["./scripts/run_e2e_tests.sh", "--test-file", test_file],
+            env={"PYTEST_ADDOPTS": f"--junitxml={report}"})
+        good, summary = check_listed(
+            report, [n for n in node_ids if n.startswith(test_file + "::")])
+        if not good:
+            return False, f"{test_file}: {summary}"
+    return True, f"{len(node_ids)} mapped e2e test(s) passed on the Docker stack"
 
 
 def gate_e2e_dist(files: list[str]) -> tuple[bool, str]:
-    tests = changed_tests(files, "tests/e2e_distributed/")
-    if not tests:
-        return False, "no distributed e2e test added or changed under tests/e2e_distributed/"
+    problems_ = map_problems(base_ref(), files)
+    if problems_:
+        return False, "coverage map: " + "; ".join(problems_)
+    node_ids = map_tests(files, "e2e_dist")
     missing = [v for v in ("E2E_DIST_MANAGER_URL", "E2E_DIST_SINK_URL") if not os.environ.get(v)]
     if missing:
         return False, (
             f"{', '.join(missing)} not set: bring up the distributed stack "
-            "(docs/feature-workflow.md, stage 5) and export them"
+            "(docs/feature-workflow.md, stage 6) and export them"
         )
-    report = STAMPS / "e2e-dist-junit.xml"
     STAMPS.mkdir(exist_ok=True)
+    report = STAMPS / "e2e-dist-junit.xml"
     report.unlink(missing_ok=True)
-    ok = run(["uv", "run", "--all-extras", "pytest", *tests, "-m", "not chaos", f"--junitxml={report}"])
-    good, summary = junit_ok(report)
-    return ok and good, f"{', '.join(tests)}: {summary}"
+    run(["uv", "run", "--all-extras", "pytest", *node_ids, f"--junitxml={report}"])
+    good, summary = check_listed(report, node_ids)
+    return good, summary + (" on the distributed stack" if good else "")
 
 
 def gate_ponytail(files: list[str], notes: str | None) -> tuple[bool, str]:
@@ -327,6 +526,8 @@ def problems() -> list[str]:
                 "added skip/xfail/ignore/no-cover markers (remove them, or ask the user "
                 "to allow them):\n    " + "\n    ".join(hits[:20])
             )
+    if any(KIND_GATE[k] in required_gates() for k in KIND_GATE):
+        found += [f"coverage map: {p}" for p in map_problems(base, files)]
     for gate in required_gates():
         state = gate_state(gate, fp)
         if state != "passed":

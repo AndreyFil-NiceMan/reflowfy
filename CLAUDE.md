@@ -61,12 +61,16 @@ uv run python -m build
 
 ## Feature gates (enforced by hooks)
 
-A change under `reflowfy/`, `reflowfy_pytest/` or `pipelines/` is done only when the gates in
-`docs/feature-workflow.md` pass on the final code: quality (ruff, black, pyright, mypy) and a
-`/ponytail-review`, unit + coverage, the changed `tests/e2e` files, and the changed
-`tests/e2e_distributed` files. Each gate needs a test of its own kind in the diff. The `Stop`
-hook won't let you finish and `git push` is refused until
-`python3 scripts/feature_gate.py verify` passes. Any edit makes every passed gate stale.
+A change under `reflowfy/`, `reflowfy_pytest/` or `pipelines/` is done only when it is
+covered by unit, e2e **and** distributed tests and the gates in `docs/feature-workflow.md` pass
+on the final code. Start with the coverage map `docs/features/<feature>.toml`: every changed
+source file maps to unit, e2e and distributed tests, and at least one of each kind is new or
+changed in your diff. The gates are quality (ruff, black, pyright, mypy) and a
+`/ponytail-review`; unit (the mapped tests pass, plus every changed line and branch under
+`reflowfy/` is covered); the mapped `tests/e2e` tests on Docker; and the mapped
+`tests/e2e_distributed` tests on a live stack. Finish only when
+`python3 scripts/feature_gate.py verify` passes (once the hooks are on, `Stop` and
+`git push` enforce it). Any edit makes every passed gate stale.
 Never edit the gate files or add skip/xfail/ignore markers to get past them. If a gate can't
 run here (no Docker, no distributed stack), say so plainly.
 
