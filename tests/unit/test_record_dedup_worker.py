@@ -184,10 +184,10 @@ async def test_jobs_tagged_for_another_tenant_are_new_work(register, worker):  #
     """reflowfy.job(rows, tenant=...) params count; slice params do not."""
     dest = FakeDest()
     register(FakePipeline("rd-jobparams", dest))
-    await _run(worker, "rd-jobparams", "a", _ids(1, 1), job_params={"tenant": "x", "current_id": 1})
-    await _run(worker, "rd-jobparams", "b", _ids(1, 1), job_params={"tenant": "y", "current_id": 2})
+    await _run(worker, "rd-jobparams", "a", _ids(1, 1), job_params={"tenant": "x", "pushed_records": [1]})
+    await _run(worker, "rd-jobparams", "b", _ids(1, 1), job_params={"tenant": "y", "pushed_records": [2]})
     same = await _run(
-        worker, "rd-jobparams", "c", _ids(1, 1), job_params={"tenant": "x", "current_id": 3}
+        worker, "rd-jobparams", "c", _ids(1, 1), job_params={"tenant": "x", "pushed_records": [3]}
     )
     assert len(dest.sent) == 2
     assert same.deduplicated

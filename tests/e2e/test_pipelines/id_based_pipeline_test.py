@@ -1,16 +1,16 @@
 """
-IdBasedPipeline E2E Test Pipelines.
+PushPipeline E2E Test Pipelines.
 
-Two pipelines for testing the IdBasedPipeline feature:
-- E2EIdBasedPipelineTest:      ids_batch_size=1 (default), per-ID source resolution
-- E2EIdBasedBatchPipelineTest: ids_batch_size=2, two IDs per source call
+Two pipelines for testing the PushPipeline feature:
+- E2EPushPipelineTest:         records_per_job=1, per-ID source resolution
+- E2EIdBasedBatchPipelineTest: records_per_job=2, two IDs per source call
 """
 
 from typing_extensions import Annotated, NotRequired
 
 from reflowfy import (
     BaseDestination,
-    IdBasedPipeline,
+    PushPipeline,
     Param,
     Records,
     RuntimeParams,
@@ -25,16 +25,16 @@ from tests.e2e.test_pipelines.transformations import (
 
 
 class IdBasedTestParams(RuntimeParams, total=False):
-    """Parameters for :class:`E2EIdBasedPipelineTest`."""
+    """Parameters for :class:`E2EPushPipelineTest`."""
 
     records_per_id: Annotated[
         NotRequired[int], Param("Number of mock records to generate per ID", default=10)
     ]
 
 
-class E2EIdBasedPipelineTest(IdBasedPipeline[IdBasedTestParams]):
+class E2EPushPipelineTest(PushPipeline[IdBasedTestParams]):
     """
-    E2E test pipeline for IdBasedPipeline feature.
+    E2E test pipeline for PushPipeline feature.
 
     Each ID generates mock data and processes it independently.
     Tests per-ID source resolution, per-ID transformations, and shared destination.
@@ -42,9 +42,10 @@ class E2EIdBasedPipelineTest(IdBasedPipeline[IdBasedTestParams]):
 
     name = "e2e_id_based_pipeline_test"
     rate_limit = 3000  # jobs per minute
+    records_per_job = 1  # one job per pushed ID
 
     def define_source(self, runtime_params):
-        current_ids = runtime_params.get("current_ids", [])
+        pushed_records = runtime_params.get("pushed_records", [])
         records_per_id = runtime_params.get("records_per_id", 10)
         data = [
             {
@@ -53,7 +54,7 @@ class E2EIdBasedPipelineTest(IdBasedPipeline[IdBasedTestParams]):
                 "value": f"data_for_{current_id}_{i}",
                 "index": i,
             }
-            for current_id in current_ids
+            for current_id in pushed_records
             for i in range(records_per_id)
         ]
         return e2e_mock(data=data, batch_size=5)
@@ -80,27 +81,27 @@ class IdBasedBatchTestParams(RuntimeParams, total=False):
     ]
 
 
-class E2EIdBasedBatchPipelineTest(IdBasedPipeline[IdBasedBatchTestParams]):
+class E2EIdBasedBatchPipelineTest(PushPipeline[IdBasedBatchTestParams]):
     """
-    E2E test pipeline for ids_batch_size > 1.
+    E2E test pipeline for records_per_job > 1.
 
-    Uses ids_batch_size=2 so every source resolution receives 2 IDs at once.
+    Uses records_per_job=2 so every source resolution receives 2 IDs at once.
     """
 
     name = "e2e_id_based_batch_pipeline_test"
     rate_limit = 3000  # jobs per minute
-    ids_batch_size = 2
+    records_per_job = 2
 
     def define_source(self, runtime_params):
-        current_ids = runtime_params.get("current_ids", [])
+        pushed_records = runtime_params.get("pushed_records", [])
         records_per_id = runtime_params.get("records_per_id", 5)
         data = [
             {
                 "id": f"{current_id}_record_{i}",
                 "entity_id": current_id,
-                "batch_ids": current_ids,
+                "batch_ids": pushed_records,
             }
-            for current_id in current_ids
+            for current_id in pushed_records
             for i in range(records_per_id)
         ]
         return e2e_mock(data=data, batch_size=5)

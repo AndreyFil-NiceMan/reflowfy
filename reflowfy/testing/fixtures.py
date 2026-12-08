@@ -63,7 +63,7 @@ class PipelineFixture:
     jobs: List[List[Any]] = field(default_factory=lambda: [])
     """The records each job fetched, before any transformation."""
     job_params: List[Dict[str, Any]] = field(default_factory=lambda: [])
-    """The params the plan attached to each job (``job(...)``, ``current_ids``)."""
+    """The params the plan attached to each job (``job(...)``, ``pushed_records``)."""
     http: List[Dict[str, Any]] = field(default_factory=lambda: [])
     source_calls: List[Dict[str, Any]] = field(default_factory=lambda: [])
     step_outputs: Dict[str, List[Any]] = field(default_factory=lambda: {})

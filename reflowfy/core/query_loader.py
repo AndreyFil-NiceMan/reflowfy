@@ -4,7 +4,7 @@ Pipelines keep their query templates in the project's ``queries/`` folder and
 read them with :meth:`QueryLoaderMixin.load_query`, so no pipeline has to build
 paths or open files itself. Mixed into both
 :class:`~reflowfy.core.abstract_pipeline.AbstractPipeline`,
-:class:`~reflowfy.core.id_based_pipeline.IdBasedPipeline` and
+:class:`~reflowfy.core.push_pipeline.PushPipeline` and
 :class:`~reflowfy.transformations.base.BaseTransformation`, so a transformation
 reads its own query templates the same way. Code with no ``self`` to hang it on
 (a ``@transformation``-decorated function, a plain helper) imports the

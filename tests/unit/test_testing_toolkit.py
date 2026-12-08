@@ -11,7 +11,7 @@ from typing_extensions import Annotated, NotRequired, TypedDict
 from reflowfy import (
     AbstractPipeline,
     BaseTransformation,
-    IdBasedPipeline,
+    PushPipeline,
     Param,
     RuntimeParams,
     SkipJob,
@@ -275,17 +275,17 @@ class TestRunPipeline:
             assert_job_dropped(run_pipeline(Orders, records=[]))
 
 
-class TestIdBasedPipeline:
+class TestPushPipeline:
     def _pipeline(self) -> Any:
-        class Users(IdBasedPipeline[RuntimeParams]):
+        class Users(PushPipeline[RuntimeParams]):
             name = "tk_users"
-            ids_batch_size = 2
+            records_per_job = 2
 
             def define_source(self, runtime_params):
-                return [{"user": i} for i in runtime_params["current_ids"]]
+                return [{"user": i} for i in runtime_params["pushed_records"]]
 
             def define_transformations(self, records, runtime_params):
-                assert "input_ids" not in runtime_params
+                assert "records" not in runtime_params
                 return []
 
             def define_destination(self, records, runtime_params):
@@ -293,17 +293,36 @@ class TestIdBasedPipeline:
 
         return Users
 
-    def test_ids_plan_the_jobs_and_input_ids_is_stripped(self):
-        result = run_pipeline(self._pipeline(), params={"input_ids": [1, 2, 3]})
+    def test_pushed_records_plan_the_jobs_and_the_whole_list_is_stripped(self):
+        result = run_pipeline(self._pipeline(), params={"records": [1, 2, 3]})
         assert [j.records for j in result.jobs] == [[{"user": 1}, {"user": 2}], [{"user": 3}]]
-        assert result.jobs[1].params["current_ids"] == [3]
+        assert result.jobs[1].params["pushed_records"] == [3]
 
-    def test_supplied_records_need_no_input_ids(self):
-        result = run_pipeline(self._pipeline(), records=[{"user": 9}])
+    def test_records_argument_is_the_pushed_input(self):
+        result = run_pipeline(self._pipeline(), records=[1, 2, 3])
+        assert [j.records for j in result.jobs] == [[{"user": 1}, {"user": 2}], [{"user": 3}]]
+        assert result.params["records"] == [1, 2, 3]
+
+    def test_records_go_straight_through_without_define_source(self):
+        class Push(PushPipeline[RuntimeParams]):
+            name = "tk_push_default"
+
+            def define_transformations(self, records, runtime_params):
+                return []
+
+            def define_destination(self, records, runtime_params):
+                return CaptureDestination()
+
+        result = run_pipeline(Push, records=[{"user": 9}, {"user": 10}])
+        assert result.sent == [{"user": 9}, {"user": 10}]  # not wrapped, not fetched
+        assert len(result.jobs) == 1  # records_per_job defaults to 100
+
+    def test_supplied_jobs_need_no_records_param(self):
+        result = run_pipeline(self._pipeline(), jobs=[[{"user": 9}]])
         assert result.sent == [{"data": {"user": 9}}]
 
-    def test_without_records_input_ids_is_required(self):
-        with pytest.raises(ValueError, match="input_ids"):
+    def test_without_records_the_records_param_is_required(self):
+        with pytest.raises(ValueError, match="records"):
             run_pipeline(self._pipeline())
 
 

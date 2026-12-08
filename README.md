@@ -88,6 +88,7 @@ Quickly scaffold new components:
 
 ```bash
 reflowfy new pipeline user_sync
+reflowfy new pipeline enrich_orders --push   # records are pushed to it, see below
 reflowfy new source production_elastic
 reflowfy new destination data_lake_s3
 reflowfy new transformation flatten_json
@@ -430,6 +431,36 @@ class UserSyncPipeline(AbstractPipeline[RuntimeParams]):
 # ✅ That's it! The pipeline is automatically discovered.
 ```
 
+#### A pipeline you push records to: `PushPipeline`
+
+An `AbstractPipeline` pulls its records from the source it defines. A `PushPipeline` has them
+pushed in: the caller sends a list of JSON objects and the pipeline splits it into jobs of
+`records_per_job` (default 100).
+
+```python
+from reflowfy import PushPipeline, RuntimeParams, kafka_destination
+
+class EnrichOrders(PushPipeline[RuntimeParams]):
+    name = "enrich_orders"
+    records_per_job = 100
+
+    def define_transformations(self, records, runtime_params):
+        return [add_tax]                 # records are the pushed objects themselves
+
+    def define_destination(self, records, runtime_params):
+        return kafka_destination(topic="orders")
+```
+
+```bash
+curl -X POST http://localhost:8000/pipelines/enrich_orders/run \
+  -H "Content-Type: application/json" -d '{"records": [{"id": 1, "amount": 10}]}'
+```
+
+To use the pushed records as keys instead (fetch a user per ID, say), implement
+`define_source`: it is called once per job with that job's share in
+`runtime_params["pushed_records"]`. The whole list is `runtime_params["records"]`, which only
+`define_jobs` sees.
+
 ### 4. Logging and Errors
 
 **Logging.** Get a logger at module level with `get_logger(__name__)`. There is no `self` to reach for — it works the same in a transformation, a source factory, or a plain helper:
@@ -496,8 +527,8 @@ curl -X POST "http://localhost:8000/pipelines/user_sync_pipeline/run?mode=distri
   -H "Content-Type: application/json" -d '{}'
 ```
 
-Scalar pipeline parameters (`env=prod`) are query parameters; list and dict ones (an ID-based
-pipeline's `input_ids`) go in the JSON body. Swagger at `/docs` shows each pipeline's route.
+Scalar pipeline parameters (`env=prod`) are query parameters; list and dict ones (a
+PushPipeline's `records`) go in the JSON body. Swagger at `/docs` shows each pipeline's route.
 
 The ReflowManager (port 8001) takes the same run directly, and controls it afterwards:
 

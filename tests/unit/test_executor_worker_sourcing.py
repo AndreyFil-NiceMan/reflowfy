@@ -345,8 +345,8 @@ async def test_v2_payload_survives_kafka_json_wire(monkeypatch):
     assert captured == [{"ts": str(ts), "n": 1}]
 
 
-async def test_job_logs_carry_current_id_and_ids_count(monkeypatch):
-    """current_id / current_ids_count ride log_context onto every job log line."""
+async def test_job_logs_carry_the_pushed_records_count(monkeypatch):
+    """pushed_records_count (never the records) rides log_context onto every job log line."""
     import json
     import logging
 
@@ -359,8 +359,7 @@ async def test_job_logs_carry_current_id_and_ids_count(monkeypatch):
 
     payload = _static_payload()
     ids = ["user-42", "u2"]
-    payload["metadata"]["runtime_params"] = {"current_id": "user-42", "current_ids": ids}
-    payload["metadata"]["current_ids"] = ids
+    payload["metadata"]["runtime_params"] = {"pushed_records": ids}
 
     lines = []
 
@@ -382,5 +381,5 @@ async def test_job_logs_carry_current_id_and_ids_count(monkeypatch):
     job_lines = [line for line in lines if line.get("job_id") == "j"]
     assert job_lines
     for line in job_lines:
-        assert line["current_id"] == "user-42"
-        assert line["current_ids_count"] == 2
+        assert line["pushed_records_count"] == 2
+        assert "user-42" not in json.dumps(line)

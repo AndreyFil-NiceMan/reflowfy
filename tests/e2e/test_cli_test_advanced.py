@@ -1,7 +1,7 @@
 """
 Advanced E2E Tests for CLI 'reflowfy test' command.
 
-Covers parameter type coercion, multi-pipeline selection, IdBasedPipeline
+Covers parameter type coercion, multi-pipeline selection, PushPipeline
 batching, transformation application, and destination error handling.
 
 No external services required — all sources, destinations, and transformations
@@ -298,22 +298,22 @@ class BetaPipeline(AbstractPipeline):
     return _write_file(workspace, "multi_pipeline.py", content)
 
 
-def _write_id_based_pipeline(workspace, ids_batch_size=2):
-    """IdBasedPipeline file with a configurable ids_batch_size."""
+def _write_id_based_pipeline(workspace, records_per_job=2):
+    """PushPipeline file with a configurable records_per_job."""
     content = f"""\
-from reflowfy.core.id_based_pipeline import IdBasedPipeline
+from reflowfy.core.push_pipeline import PushPipeline
 
 
-class CliTestIdBasedPipeline(IdBasedPipeline):
+class CliTestPushPipeline(PushPipeline):
     name = "cli_id_based_test"
-    ids_batch_size = {ids_batch_size}
+    records_per_job = {records_per_job}
 
     def define_source(self, runtime_params):
-        # Returning the records directly is a supported shape (IdBasedPipeline
+        # Returning the records directly is a supported shape (PushPipeline
         # wraps them in a StaticSource). A duck-typed source object is NOT:
         # resolve_source rejects it, because a job payload is built with
         # SourceFactory.serialize, which needs registry_type and config.
-        return [{{"id": cid}} for cid in runtime_params.get("current_ids", [])]
+        return [{{"id": cid}} for cid in runtime_params.get("pushed_records", [])]
 
     def define_destination(self, records, runtime_params):
         class _Dest:
@@ -330,18 +330,18 @@ class CliTestIdBasedPipeline(IdBasedPipeline):
 
 
 def _write_id_based_define_jobs_pipeline(workspace):
-    """IdBasedPipeline that owns its splitting and defines NO define_source."""
+    """PushPipeline that owns its splitting and defines NO define_source."""
     content = """\
-from reflowfy.core.id_based_pipeline import IdBasedPipeline
+from reflowfy.core.push_pipeline import PushPipeline
 
 
-class CliTestIdBasedDefineJobsPipeline(IdBasedPipeline):
+class CliTestIdBasedDefineJobsPipeline(PushPipeline):
     name = "cli_id_based_define_jobs"
 
     # No define_source on purpose: define_jobs owns the splitting, so the base
     # class must not force a stub.
     def define_jobs(self, runtime_params):
-        for parent_id in runtime_params.get("input_ids", []):
+        for parent_id in runtime_params.get("records", []):
             yield [{"parent_id": parent_id, "child_id": f"{parent_id}-a"}]
 
     def define_destination(self, records, runtime_params):
@@ -621,35 +621,35 @@ class TestCliTestParameters:
 
 
 # ---------------------------------------------------------------------------
-# Tests: IdBasedPipeline
+# Tests: PushPipeline
 # ---------------------------------------------------------------------------
 
 
 class TestCliTestIdBased:
-    """Verify IdBasedPipeline-specific behaviour in the test command."""
+    """Verify PushPipeline-specific behaviour in the test command."""
 
     def test_id_based_pipeline_detected(self, temp_workspace):
-        """Command output should mention 'IdBasedPipeline' when the type is detected."""
-        path = _write_id_based_pipeline(temp_workspace, ids_batch_size=2)
+        """Command output should mention 'PushPipeline' when the type is detected."""
+        path = _write_id_based_pipeline(temp_workspace, records_per_job=2)
 
-        # Prompt: first call for 'input_ids' param, mock returning 6 IDs
+        # Prompt: first call for 'records' param, mock returning 6 IDs
         with patch("rich.prompt.Prompt.ask", return_value="[1, 2, 3, 4, 5, 6]"):
             result = runner.invoke(app, ["test", path, "--dry-run"])
 
         assert result.exit_code == 0, result.stdout
-        assert "IdBasedPipeline" in result.stdout, (
-            f"Expected 'IdBasedPipeline' in output:\n{result.stdout}"
+        assert "PushPipeline" in result.stdout, (
+            f"Expected 'PushPipeline' in output:\n{result.stdout}"
         )
 
     def test_id_based_batched_by_batch_size(self, temp_workspace):
-        """6 IDs with ids_batch_size=2 should produce 3 batches."""
-        path = _write_id_based_pipeline(temp_workspace, ids_batch_size=2)
+        """6 IDs with records_per_job=2 should produce 3 batches."""
+        path = _write_id_based_pipeline(temp_workspace, records_per_job=2)
 
         with patch("rich.prompt.Prompt.ask", return_value="[1, 2, 3, 4, 5, 6]"):
             result = runner.invoke(app, ["test", path, "--dry-run"])
 
         assert result.exit_code == 0, result.stdout
-        assert "3 batch" in result.stdout, f"Expected '3 batch(es)' in output:\n{result.stdout}"
+        assert "3 job(s)" in result.stdout, f"Expected '3 job(s)' in output:\n{result.stdout}"
         # A batch count alone passes even when every batch failed to resolve its
         # source and nothing was processed, which is how this test sat green
         # while reporting "0 records processed".
@@ -686,13 +686,13 @@ class TestCliTestIdBased:
             result = runner.invoke(app, ["test", path])
 
         assert result.exit_code == 1, result.stdout
-        assert "No IDs" in result.stdout or "ids" in result.stdout.lower(), (
+        assert "No records" in result.stdout or "records" in result.stdout.lower(), (
             f"Expected 'No IDs provided' error:\n{result.stdout}"
         )
 
     def test_id_based_dry_run_skips_destination(self, temp_workspace):
-        """--dry-run should skip destination send even for IdBasedPipeline."""
-        path = _write_id_based_pipeline(temp_workspace, ids_batch_size=3)
+        """--dry-run should skip destination send even for PushPipeline."""
+        path = _write_id_based_pipeline(temp_workspace, records_per_job=3)
 
         with patch("rich.prompt.Prompt.ask", return_value="[1, 2, 3]"):
             result = runner.invoke(app, ["test", path, "--dry-run"])
@@ -707,20 +707,20 @@ class TestCliTestIdBased:
         """
         # Write a pipeline where fetch raises only for ids [1, 2]
         content = """\
-from reflowfy.core.id_based_pipeline import IdBasedPipeline
+from reflowfy.core.push_pipeline import PushPipeline
 
 
-class PartialFailPipeline(IdBasedPipeline):
+class PartialFailPipeline(PushPipeline):
     name = "partial_fail_id_based"
-    ids_batch_size = 2
+    records_per_job = 2
 
     def define_source(self, runtime_params):
-        current_ids = runtime_params.get("current_ids", [])
+        pushed_records = runtime_params.get("pushed_records", [])
         class _Src:
             def fetch(self, p, limit=None):
-                if 1 in current_ids:
+                if 1 in pushed_records:
                     raise RuntimeError("intentional first-batch failure")
-                return [{"id": cid} for cid in current_ids]
+                return [{"id": cid} for cid in pushed_records]
         return _Src()
 
     def define_destination(self, records, runtime_params):
@@ -739,7 +739,7 @@ class PartialFailPipeline(IdBasedPipeline):
         with patch("rich.prompt.Prompt.ask", return_value="[1, 2, 3, 4]"):
             result = runner.invoke(app, ["test", path, "--dry-run"])
 
-        # IdBasedPipeline continues on per-batch source failures
+        # PushPipeline continues on per-batch source failures
         assert result.exit_code == 0, (
             f"Expected exit 0 (continue on batch failure):\n{result.stdout}"
         )

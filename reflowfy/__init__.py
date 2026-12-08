@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from reflowfy.core.abstract_pipeline import AbstractPipeline, PipelineParameter, ScheduledRun
 from reflowfy.core.exceptions import PipelineError, RecordValidationError, SkipJob, SkipRecord
 from reflowfy.core.execution_summary import ExecutionSummary
-from reflowfy.core.id_based_pipeline import IdBasedPipeline
+from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.types import Record, Records, TypedRecord
 from reflowfy.core.query_loader import load_query, load_query_text
@@ -89,7 +89,7 @@ __all__ = [
     "load_query",
     "load_query_text",
     "AbstractPipeline",
-    "IdBasedPipeline",
+    "PushPipeline",
     "PipelineParameter",
     # Declaring `schedules = [ScheduledRun(...), ...]` on a pipeline.
     "ScheduledRun",

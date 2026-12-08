@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Union
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
-from reflowfy.core.id_based_pipeline import IdBasedPipeline
+from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.destinations.base import BaseDestination
@@ -285,8 +285,8 @@ def execute(
     progress = _Progress()
     _instrument(fork, session, hooks or StepHooks(), progress)
     capture = CaptureDestination()
-    # The manager's merge, so a job sees what it would in production (an ID-based
-    # job gets its `current_ids`, not the whole `input_ids` list).
+    # The manager's merge, so a job sees what it would in production (a PushPipeline
+    # job gets its own share, not the whole pushed `records` list).
     merge = ResolvedPlan(params=flat, jobs=None, execution_only=fork.execution_only_params)
     session.in_job = False
     session.current_step = None
@@ -373,7 +373,9 @@ def run_pipeline(
             never touched: the run uses a private copy.
         params: The user's parameters. Defaults are applied and the values
             validated as ``/run`` would; invalid ones raise ``ValueError``.
-        records: Input for one job, replacing the pipeline's source.
+        records: Input for one job, replacing the pipeline's source. On a
+            :class:`~reflowfy.PushPipeline` they are the pushed records instead
+            (``params["records"]``), planned by the pipeline as ``/run`` would.
         jobs: Input for several jobs: a list of record lists, or of
             ``reflowfy.job(records, **params)`` for per-job params. Replaces the
             pipeline's source and job plan.
@@ -408,11 +410,17 @@ def run_pipeline(
         raise ValueError(f"pass only one of records, jobs and source (got {', '.join(given)})")
 
     fork = private_copy(resolve_pipeline(pipeline))
+    pushed = isinstance(fork, PushPipeline)
+    if pushed and records is not None:
+        # On a PushPipeline, `records` is the pushed input: the pipeline plans it.
+        params = {**(params or {}), RECORDS_PARAM: list(records)}
+        records = None
+        given = [name for name in given if name != "records"]
     user_params = dict(fork.apply_defaults(dict(params or {})))
     checked = user_params
-    if given and isinstance(fork, IdBasedPipeline) and "input_ids" not in user_params:
-        # The test supplies the jobs, so there are no IDs to plan them from.
-        checked = {**user_params, "input_ids": ["<supplied by the test>"]}
+    if given and pushed and RECORDS_PARAM not in user_params:
+        # The test supplies the jobs, so there are no pushed records to plan them from.
+        checked = {**user_params, RECORDS_PARAM: ["<supplied by the test>"]}
     errors = fork.validate_parameters(checked)
     if errors:
         raise ValueError(f"Invalid parameters: {'; '.join(errors)}")

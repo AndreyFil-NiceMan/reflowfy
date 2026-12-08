@@ -1,7 +1,7 @@
 """
-IdBasedPipeline E2E Test Pipeline — Batch POST API source.
+PushPipeline E2E Test Pipeline — Batch POST API source.
 
-Pipeline that uses IdBasedPipeline with ids_batch_size=10 to fetch user data
+Pipeline that uses PushPipeline with records_per_job=10 to fetch user data
 from the mock API's POST /users/batch endpoint. Every 10 IDs are grouped
 into a single POST request so define_source is called once per batch.
 """
@@ -10,7 +10,7 @@ from typing_extensions import Annotated, NotRequired
 
 from reflowfy import (
     BaseDestination,
-    IdBasedPipeline,
+    PushPipeline,
     Param,
     Records,
     RuntimeParams,
@@ -33,27 +33,27 @@ class IdBasedApiBatchParams(RuntimeParams, total=False):
     ]
 
 
-class E2EIdBasedAPIBatchPipelineTest(IdBasedPipeline[IdBasedApiBatchParams]):
+class E2EIdBasedAPIBatchPipelineTest(PushPipeline[IdBasedApiBatchParams]):
     """
-    E2E test pipeline for IdBasedPipeline + IDBasedAPISource in batch POST mode.
+    E2E test pipeline for PushPipeline + IDBasedAPISource in batch POST mode.
 
-    - ids_batch_size=10: groups every 10 IDs into one POST /users/batch call
+    - records_per_job=10: groups every 10 IDs into one POST /users/batch call
     - Two transformations: metadata stamp + active-user filter
     - Console destination
     """
 
     name = "e2e_id_based_api_batch_pipeline_test"
     rate_limit = 1200  # jobs per minute
-    ids_batch_size = 10
+    records_per_job = 10
 
     def define_source(self, runtime_params):
-        current_ids = runtime_params.get("current_ids", [])
+        pushed_records = runtime_params.get("pushed_records", [])
         return e2e_id_based_api(
             endpoint_template="/users/batch",
-            ids=current_ids,
+            ids=pushed_records,
             method="POST",
             batch_size=runtime_params.get("batch_size", 5),
-            body={"ids": current_ids},
+            body={"ids": pushed_records},
             response_key="users",
         )
 

@@ -127,14 +127,14 @@ def job(records: List[Any], **params: Any) -> PlannedJob:
     ``define_jobs`` decides what a job is; this is how it says what a job is
     *about*. The params are merged into that job's ``runtime_params``, so
     transformations and ``define_destination`` can read them — the way the
-    built-in ID-based plan passes ``current_id``/``current_ids``. Without it a
+    built-in PushPipeline plan passes ``pushed_records``. Without it a
     custom plan's jobs all share the execution's params and cannot tell each
     other apart.
 
     Example:
         >>> def define_jobs(self, params):
-        ...     for entity_id in params.get("input_ids", []):
-        ...         yield job(fetch_rows(entity_id), current_id=entity_id)
+        ...     for entity in params.get("records", []):
+        ...         yield job(fetch_rows(entity["id"]), entity_id=entity["id"])
     """
     return PlannedJob(records, params)
 

@@ -143,9 +143,9 @@ def test_a_key_function_gets_the_record_and_runtime_params():
 
 def test_job_params_count_but_slice_params_do_not():
     """The same rows for another tenant (reflowfy.job(rows, tenant=...)) are new work,
-    but overlapping slices — the same record under different current_ids — dedup."""
+    but overlapping slices — the same record under different pushed_records — dedup."""
     assert _h({"id": 1}, job_params={"tenant": "a"}) != _h({"id": 1}, job_params={"tenant": "b"})
-    assert _h({"id": 1}, job_params={"current_ids": [1, 2], "current_id": 1}) == _h({"id": 1})
+    assert _h({"id": 1}, job_params={"pushed_records": [1, 2], "records": [1, 2, 3]}) == _h({"id": 1})
     assert _h({"id": 1}, job_params={}) == _h({"id": 1})
 
 

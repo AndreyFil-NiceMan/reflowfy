@@ -284,6 +284,26 @@ class TestNew:
         assert cli("new", "pipeline", "order_sync").exit_code == 0
         assert test_file.read_text() == "# mine\n"
 
+    def test_new_push_pipeline_writes_a_registering_push_pipeline(self, tmp_path, isolated_registry):
+        result = cli("new", "pipeline", "order_push", "--push")
+        assert result.exit_code == 0, result.output
+        path = tmp_path / "src" / "pipelines" / "order_push.py"
+        text = path.read_text()
+        assert "class OrderPushPipeline(PushPipeline[OrderPushPipelineParams]):" in text
+        assert "records_per_job = 100" in text
+
+        _import(path, "generated_order_push")
+        pipeline = pipeline_registry.get("order_push")
+        assert isinstance(pipeline, reflowfy.PushPipeline)
+        assert not pipeline.fetches_by_key()  # define_source is only a comment
+        with pytest.raises(reflowfy.PipelineError, match="define_destination is not implemented"):
+            pipeline.define_destination([], {})
+
+        test_text = (tmp_path / "tests" / "test_order_push.py").read_text()
+        assert "`records` is the pushed input" in test_text
+        assert 'assert result.sent == [{"id": 1, "name": "example"}]' in test_text
+        compile(test_text, "test_order_push.py", "exec")
+
     def test_pipeline_suffix_is_not_doubled(self, tmp_path):
         assert cli("new", "pipeline", "users_pipeline").exit_code == 0
         text = (tmp_path / "src" / "pipelines" / "users_pipeline.py").read_text()

@@ -22,7 +22,7 @@ import pytest
 from reflowfy import AbstractPipeline, RuntimeParams, transformation
 from reflowfy.core.async_utils import call_hook, call_hook_sync
 from reflowfy.core.exceptions import PipelineError
-from reflowfy.core.id_based_pipeline import IdBasedPipeline
+from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.fan_out import fan_out
@@ -361,7 +361,7 @@ class TestAsyncHooks:
     def test_transformation_names_of_an_async_hook(self) -> None:
         assert AsyncHooks().get_transformation_names() == ["contracts_mark"]
 
-        class AsyncIds(IdBasedPipeline[RuntimeParams]):
+        class AsyncIds(PushPipeline[RuntimeParams]):
             name = "contracts_async_ids"
 
             def define_source(self, runtime_params: RuntimeParams) -> Any:

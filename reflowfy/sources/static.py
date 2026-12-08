@@ -1,13 +1,12 @@
 """In-memory static source.
 
 Wraps a pre-computed list of records as a :class:`BaseSource`, so a pipeline
-that already has its data (e.g. an :class:`~reflowfy.core.id_based_pipeline.IdBasedPipeline`
-whose ``define_source`` returns a list of IDs) can skip the fetch step and feed
+that already has its data (e.g. a :class:`~reflowfy.core.push_pipeline.PushPipeline`,
+whose pushed records are its jobs' records) can skip the fetch step and feed
 those records straight into the transformation/destination chain.
 
-This source is constructed internally by ``IdBasedPipeline.resolve_source`` when
-``define_source`` returns a list; it is not registered as a user-facing
-``@source`` connector.
+The planner builds it for a job whose source is a plain list; it is not a
+user-facing connector.
 """
 
 from typing import Any, Dict, Iterator, List, Optional

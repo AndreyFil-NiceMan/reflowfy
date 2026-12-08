@@ -62,15 +62,15 @@ class RuntimeParams(TypedDict, total=False):
     total_batches: int
     retry_count: int
     is_retry: bool
-    # IdBasedPipeline only. `input_ids` is the caller's whole list, and exists
+    # PushPipeline only. `records` is the caller's whole pushed list, and exists
     # only while the execution is still being planned: `define_jobs` is called
-    # once, before any job exists, so it is the one hook with no "current"
-    # slice to read. The manager strips it from each job before dispatch (a job
-    # handling two IDs has no use for the other 999,998), so from
-    # `define_source` onward `current_ids`/`current_id` are the keys to read.
-    input_ids: List[Any]
-    current_ids: List[Any]
-    current_id: Any
+    # once, before any job exists, so it is the one hook that reads it. The
+    # manager strips it from each job before dispatch (a job handling 100
+    # records has no use for the other million). `pushed_records` is one job's
+    # share, set only when the pipeline implements `define_source` (the pushed
+    # records are keys to fetch with); otherwise they are the job's records.
+    records: List[Any]
+    pushed_records: List[Any]
     # Written by the framework when a hook raises SkipJob: the reason the job
     # was dropped. Lands in the job's stats row and its worker log line.
     skip_reason: str

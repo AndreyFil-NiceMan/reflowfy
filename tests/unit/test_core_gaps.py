@@ -22,7 +22,7 @@ from reflowfy.core.abstract_pipeline import (
     params_from_typeddict,
 )
 from reflowfy.core.execution_context import ExecutionContext, ParameterResolver
-from reflowfy.core.id_based_pipeline import IdBasedPipeline
+from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.registry import PipelineRegistry, pipeline_registry
 from reflowfy.core.runtime_params import RuntimeParams
 from reflowfy.core.serialization import to_json_safe
@@ -207,12 +207,12 @@ class TestResolve:
         assert pipeline.resolve({}).jobs == [{"id": 1}]
 
 
-# ----- IdBasedPipeline --------------------------------------------------------------
+# ----- PushPipeline --------------------------------------------------------------
 
 
 def _id_pipeline_class(name: str, **attrs: Any) -> type:
     def define_source(self: Any, runtime_params: Any) -> Any:
-        return [{"id": i} for i in runtime_params["current_ids"]]
+        return [{"id": i} for i in runtime_params["pushed_records"]]
 
     def define_transformations(self: Any, records: Any, runtime_params: Any) -> Any:
         return []
@@ -227,15 +227,15 @@ def _id_pipeline_class(name: str, **attrs: Any) -> type:
         "define_destination": define_destination,
         **attrs,
     }
-    return _new_class("GapIdPipeline", IdBasedPipeline[RuntimeParams], namespace)
+    return _new_class("GapIdPipeline", PushPipeline[RuntimeParams], namespace)
 
 
-class TestIdBasedPipeline:
-    def test_declaring_input_ids_yourself_is_rejected(self, isolated_registry: None) -> None:
+class TestPushPipeline:
+    def test_declaring_records_yourself_is_rejected(self, isolated_registry: None) -> None:
         cls = _id_pipeline_class(
-            "gaps_id_input_ids", define_parameters=lambda self: [PipelineParameter("input_ids")]
+            "gaps_id_input_ids", define_parameters=lambda self: [PipelineParameter("records")]
         )
-        with pytest.raises(ValueError, match="Do not define 'input_ids'"):
+        with pytest.raises(ValueError, match="Do not define 'records'"):
             cls().get_all_parameters()
 
     def test_transformation_names_survive_a_hook_that_raises(self, isolated_registry: None) -> None:
@@ -245,17 +245,35 @@ class TestIdBasedPipeline:
         cls = _id_pipeline_class("gaps_id_tx_names", define_transformations=explode)
         assert cls().get_transformation_names() == []
 
-    def test_repr_marks_the_pipeline_as_id_based(self, isolated_registry: None) -> None:
+    def test_repr_marks_the_pipeline_as_push(self, isolated_registry: None) -> None:
         pipeline = _id_pipeline_class("gaps_id_repr")()
-        assert repr(pipeline) == "GapIdPipeline(name='gaps_id_repr', type='id_based')"
+        assert repr(pipeline) == "GapIdPipeline(name='gaps_id_repr', type='push')"
 
-    def test_plan_batch_gives_the_batch_its_ids_and_not_input_ids(
+    def test_plan_batch_gives_the_job_its_share_and_not_the_whole_list(
         self, isolated_registry: None
     ) -> None:
         pipeline = _id_pipeline_class("gaps_id_single")()
-        planned = pipeline.plan_batch({"input_ids": [5], "env": "x"}, [5])
+        planned = pipeline.plan_batch({"records": [5, 6], "env": "x"}, [5])
         assert planned.source == [{"id": 5}]  # a list: one job carrying the records
-        assert planned.params == {"env": "x", "current_ids": [5], "current_id": 5}
+        assert planned.params == {"env": "x", "pushed_records": [5]}
+
+    def test_without_define_source_the_pushed_records_are_the_job(
+        self, isolated_registry: None
+    ) -> None:
+        cls = _new_class(
+            "GapPushDefault",
+            PushPipeline[RuntimeParams],
+            {
+                "name": "gaps_push_default",
+                "define_transformations": lambda self, r, p: [],
+                "define_destination": lambda self, r, p: None,
+            },
+        )
+        pipeline = cls()
+        assert not pipeline.fetches_by_key()
+        planned = pipeline.plan_batch({"records": [{"a": 1}, {"a": 2}], "env": "x"}, [{"a": 1}])
+        assert planned.source == [{"a": 1}]
+        assert planned.params == {}  # the records travel once, as the job's data
 
 
 # ----- PipelineRegistry / TransformationRegistry singletons -------------------------

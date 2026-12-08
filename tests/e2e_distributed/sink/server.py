@@ -204,7 +204,7 @@ class Handler(BaseHTTPRequestHandler):
                     "size": len(records),
                     "at": time.time(),
                     "job_index": (body or {}).get("job_index") if isinstance(body, dict) else None,
-                    # whatever else the job sent besides its records (current_ids, flags…)
+                    # whatever else the job sent besides its records (pushed_records, flags…)
                     "meta": (
                         {k: v for k, v in body.items() if k != "records"}
                         if isinstance(body, dict)

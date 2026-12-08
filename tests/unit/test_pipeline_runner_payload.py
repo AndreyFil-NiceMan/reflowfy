@@ -17,7 +17,7 @@ def test_build_job_payload_v2_shape():
             "retry_count": 0,
             "is_retry": False,
             "runtime_params": {"env": "prod"},
-            "current_ids": [101, 102],
+            "pushed_records": [101, 102],
             "source_metadata": None,
         },
     )
@@ -26,7 +26,7 @@ def test_build_job_payload_v2_shape():
     assert "records" not in payload
     assert "transformations" not in payload
     assert "destination" not in payload
-    assert payload["metadata"]["current_ids"] == [101, 102]
+    assert payload["metadata"]["pushed_records"] == [101, 102]
     assert payload["dedup_check"] is False
 
 

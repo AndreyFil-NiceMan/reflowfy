@@ -43,7 +43,9 @@ What happens:
   Invalid ones raise `ValueError`.
 - **`records=`** replaces the source: `define_source` is not called. Each record
   is wrapped as `{"data": record}`, the shape built-in sources return. Pass
-  `wrap=False` to use them as they are.
+  `wrap=False` to use them as they are. On a `PushPipeline`, `records=` is the
+  pushed input instead (`params["records"]`): the pipeline plans it into jobs of
+  `records_per_job`, as `/run` would, and the records are not wrapped.
 - **Transformations** run for real: sync, async and per-record, with
   `SkipRecord`, `SkipJob`, `record_type` and `validate_steps` behaving as in a job.
 - **`define_destination`** is called, so a broken one fails the test, but the
@@ -242,7 +244,7 @@ reflowfy_fixtures = ["tests/fixtures", "tests/golden"]
 
   // INPUT: the records each job fetched, before any transformation
   "jobs": [[{"data": {"id": 1, "ip": "1.2.3.4"}}]],
-  "job_params": [{}],                 // params the plan attached per job (job(...), current_ids)
+  "job_params": [{}],                 // params the plan attached per job (job(...), pushed_records)
 
   // OUTSIDE WORLD: what the steps' calls answered
   "http": [{

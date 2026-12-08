@@ -5,13 +5,22 @@ from pathlib import Path
 import typer
 
 
-def _pipeline_test(name: str) -> str:
+def _pipeline_test(name: str, push: bool = False) -> str:
     """The starter test written beside a new pipeline.
 
     The new pipeline does nothing yet (its hooks raise "not implemented"), so the
     test is marked as an expected failure. ``strict`` makes it fail the moment the
     pipeline works, so the marker cannot be left behind by accident.
+
+    For a PushPipeline ``records`` is the pushed input, sent as it is; for any other
+    pipeline it replaces the source and is wrapped as built-in sources return it.
     """
+    if push:
+        how = "# `records` is the pushed input, as in the /run body."
+        expected = '[{"id": 1, "name": "example"}]'
+    else:
+        how = "# `records` replaces the pipeline's source, so define_source is not called."
+        expected = '[{"data": {"id": 1, "name": "example"}}]'
     return f'''"""
 Tests for the {name} pipeline. Run them with:  uv run pytest
 (needs: uv add --dev "reflowfy[test]")
@@ -32,11 +41,11 @@ from reflowfy.testing import assert_ok, run_pipeline
     "returns a destination, and assert what the pipeline should send.",
 )
 def test_{name}_on_sample_records():
-    # `records` replaces the pipeline's source, so define_source is not called.
+    {how}
     result = run_pipeline("{name}", records=[{{"id": 1, "name": "example"}}])
 
     assert_ok(result)
-    assert result.sent == [{{"data": {{"id": 1, "name": "example"}}}}]
+    assert result.sent == {expected}
 
 
 # One transformation on its own:
@@ -59,6 +68,61 @@ def test_{name}_on_sample_records():
 '''
 
 
+def _push_pipeline_source(name: str, class_name: str) -> str:
+    """The file ``reflowfy new pipeline --push`` writes."""
+    return f'''"""
+Pipeline: {name}
+
+A PushPipeline: the records are pushed to it — {{"records": [...]}} in the /run body,
+or another pipeline's start_pipeline / pipeline_destination — and split into jobs
+of records_per_job. Auto-registered — no need to call pipeline_registry.register().
+"""
+
+from typing import Any, List, Sequence
+
+from reflowfy import BaseTransformation, PushPipeline, RuntimeParams
+from reflowfy import PipelineError, get_logger
+from reflowfy.destinations.base import BaseDestination
+
+logger = get_logger(__name__)
+
+
+class {class_name}Params(RuntimeParams, total=False):
+    """Parameters for {class_name} beyond the built-in `records`, declared as types."""
+
+
+class {class_name}(PushPipeline[{class_name}Params]):
+    """{class_name} pipeline."""
+
+    name = "{name}"
+    description = ""  # shown in the Swagger UI
+    records_per_job = 100  # pushed records per job
+
+    # The pushed records are each job's records: nothing is fetched. To use them
+    # as keys instead, implement define_source; the job's share is
+    # runtime_params["pushed_records"]:
+    #
+    # def define_source(self, runtime_params: {class_name}Params) -> BaseSource:
+    #     from reflowfy import id_based_api_source
+    #     return id_based_api_source(base_url="https://api.example.com",
+    #                                endpoint_template="/users/{{id}}",
+    #                                ids=runtime_params["pushed_records"])
+
+    def define_transformations(
+        self, records: List[Any], runtime_params: {class_name}Params
+    ) -> Sequence[BaseTransformation]:
+        return []
+
+    def define_destination(
+        self, records: List[Any], runtime_params: {class_name}Params
+    ) -> BaseDestination:
+        logger.info("Resolving destination for %d records", len(records))
+        # from reflowfy import kafka_destination
+        # return kafka_destination(bootstrap_servers="kafka:9092", topic="output")
+        raise PipelineError("define_destination is not implemented for {name}")
+'''
+
+
 def register(app: typer.Typer) -> None:
     """Register the new command."""
 
@@ -68,6 +132,12 @@ def register(app: typer.Typer) -> None:
     @new_app.command()
     def pipeline(
         name: str = typer.Argument(help="Name of the pipeline (snake_case)"),
+        push: bool = typer.Option(
+            False,
+            "--push",
+            help="A PushPipeline: its records are pushed to it (the /run body, or "
+            "another pipeline) instead of read from a source.",
+        ),
     ) -> None:
         """Create a new pipeline file."""
         from rich.console import Console
@@ -85,7 +155,10 @@ def register(app: typer.Typer) -> None:
         if not class_name.endswith("Pipeline"):
             class_name += "Pipeline"
 
-        target.write_text(f'''"""
+        if push:
+            target.write_text(_push_pipeline_source(name, class_name))
+        else:
+            target.write_text(f'''"""
 Pipeline: {name}
 
 Auto-registered — no need to call pipeline_registry.register().
@@ -172,7 +245,7 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
         test_file = Path("tests") / f"test_{name}.py"
         if not test_file.exists():
             test_file.parent.mkdir(parents=True, exist_ok=True)
-            test_file.write_text(_pipeline_test(name))
+            test_file.write_text(_pipeline_test(name, push))
             console.print(f"✅ Created test: {test_file}  (run: pytest)", style="green")
 
     @new_app.command(name="source")

@@ -1,8 +1,8 @@
 """
-E2E tests for an IdBasedPipeline that owns its splitting via define_jobs.
+E2E tests for a PushPipeline that owns its splitting via define_jobs.
 
 The pipeline fans each input ID out into 3 jobs. Verifies:
-  1. The job count comes from define_jobs, not from ids_batch_size.
+  1. The job count comes from define_jobs, not from records_per_job.
   2. Every planned child reaches a worker and lands at the destination.
   3. The job payload is narrowed — an overridden define_jobs sets no job_params,
      so the manager must still strip the full `ids` list instead of shipping
@@ -35,7 +35,7 @@ EXPECTED_JOBS = len(PARENT_IDS) * CHILDREN_PER_ID
 def _run(ids: list) -> str:
     resp = httpx.post(
         f"{BASE_URL}/run",
-        json={"pipeline_name": PIPELINE_NAME, "runtime_params": {"input_ids": ids}},
+        json={"pipeline_name": PIPELINE_NAME, "runtime_params": {"records": ids}},
         timeout=30,
     )
     if resp.status_code == 404:
@@ -68,7 +68,7 @@ def _received(execution_id: str) -> list:
 
 
 class TestIdBasedDefineJobs:
-    """define_jobs owns the splitting for an IdBasedPipeline."""
+    """define_jobs owns the splitting for a PushPipeline."""
 
     def setup_method(self):
         httpx.delete(f"{MOCK_URL}/reset", timeout=10)

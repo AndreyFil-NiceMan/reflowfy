@@ -1,6 +1,6 @@
 # Distributed E2E suite
 
-End-to-end tests for **AbstractPipeline** and **IdBasedPipeline** against a Reflowfy deployment in
+End-to-end tests for **AbstractPipeline** and **PushPipeline** against a Reflowfy deployment in
 **distributed mode** — manager, Kafka, a pool of real workers, Postgres. `tests/e2e` only covers local
 mode (in-process dispatch, no worker), so the production path
 (manager → Kafka → `KafkaJobConsumer` → worker → destination) was covered by unit tests alone.
@@ -21,7 +21,7 @@ proof that the data arrived.
 | `sync_pipelines.sh` | Copy the pipelines into a project so the next image build includes them |
 | `conftest.py`, `helpers.py` | Fixtures and clients; the environment variables are documented in `conftest.py` |
 | `test_abstract_pipelines.py` | Delivery, job outcomes, retry-failed, dedup, rate limit, pause/resume, concurrency, API behaviour, Elasticsearch, chaos |
-| `test_id_based_pipelines.py` | One job per ID, `ids_batch_size`, fan-out via `define_jobs`, odd IDs, the API source with injected failures, chaos |
+| `test_id_based_pipelines.py` | One job per ID, `records_per_job`, fan-out via `define_jobs`, odd IDs, the API source with injected failures, chaos |
 | `test_destination_concurrency.py` | Per-record `api_destination` (`per_record=True`): one request per record with the id filled into the URL, `body_field`, the `concurrency` cap per job (counted by the sink), a failed record failing its job, retry-failed |
 | `test_async_pipelines.py` | Async per-record transformations: delivery, the concurrency cap per job (counted by the sink), 404/5xx per record, retry-failed, a long async step that must not get the worker evicted, chaos |
 

@@ -15,7 +15,7 @@ from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
     AbstractPipeline,
-    IdBasedPipeline,
+    PushPipeline,
     Param,
     PipelineError,
     RuntimeParams,
@@ -177,7 +177,7 @@ def _pipeline(
 
 def _id_pipeline(name: str, destination: AsyncMock, bad_id: Any = None) -> None:
     def define_source(self, runtime_params):  # type: ignore[no-untyped-def]
-        ids = runtime_params["current_ids"]
+        ids = runtime_params["pushed_records"]
         if bad_id in ids:
             raise PipelineError(f"cannot resolve id {bad_id}")
         return MockSource(data=[{"id": i, "name": f"n{i}"} for i in ids], batch_size=10)
@@ -190,12 +190,12 @@ def _id_pipeline(name: str, destination: AsyncMock, bad_id: Any = None) -> None:
 
     ns = {
         "name": name,
-        "ids_batch_size": 2,
+        "records_per_job": 2,
         "define_source": define_source,
         "define_transformations": define_transformations,
         "define_destination": define_destination,
     }
-    types.new_class(f"_{name}", (IdBasedPipeline[RuntimeParams],), {}, lambda n: n.update(ns))
+    types.new_class(f"_{name}", (PushPipeline[RuntimeParams],), {}, lambda n: n.update(ns))
 
 
 def invoke(*args: str, input: Optional[str] = None) -> Any:
@@ -580,20 +580,20 @@ class TestRun:
         assert "--- full traceback ---" in result.output
 
 
-class TestIdBatches:
-    def test_ids_are_previewed_in_batches(self):
+class TestPushBatches:
+    def test_records_are_previewed_one_job_at_a_time(self):
         dest = _destination()
         _id_pipeline("cli_ids", dest)
-        result = invoke("cli_ids", "--no-input", "-p", "input_ids=1,2,3")
+        result = invoke("cli_ids", "--no-input", "-p", "records=1,2,3")
         assert result.exit_code == 0, result.output
-        assert "3 ID(s) in 2 batch(es) (ids_batch_size=2)" in result.output
-        assert "Batch 1/2: ['1', '2']" in result.output
-        assert "Batch 2/2: ['3']" in result.output
+        assert "3 record(s) in 2 job(s) (records_per_job=2)" in result.output
+        assert "Job 1/2: 2 record(s)" in result.output
+        assert "Job 2/2: 1 record(s)" in result.output
         assert dest.send_with_retry.call_count == 2
 
     def test_one_bad_batch_is_tolerated_without_fail_fast(self):
         _id_pipeline("cli_ids_partial", _destination(), bad_id="1")
-        result = invoke("cli_ids_partial", "--no-input", "-p", "input_ids=1,2,3")
+        result = invoke("cli_ids_partial", "--no-input", "-p", "records=1,2,3")
         assert result.exit_code == 0, result.output
         assert "cannot resolve id 1" in result.output
         assert "Finished with failures" in result.output
@@ -602,25 +602,25 @@ class TestIdBatches:
     def test_fail_fast_stops_and_exits_non_zero(self):
         _id_pipeline("cli_ids_fast", _destination(), bad_id="3")
         result = invoke(
-            "cli_ids_fast", "--no-input", "--dry-run", "--fail-fast", "-p", "input_ids=1,2,3,4,5"
+            "cli_ids_fast", "--no-input", "--dry-run", "--fail-fast", "-p", "records=1,2,3,4,5"
         )
         assert result.exit_code == 1
-        assert "Batch 2/3" in result.output
-        assert "Batch 3/3" not in result.output
+        assert "Job 2/3" in result.output
+        assert "Job 3/3" not in result.output
 
     def test_json_partial_failure_exits_zero_but_reports_not_ok(self):
         _id_pipeline("cli_ids_json", _destination(), bad_id="1")
-        result = invoke("cli_ids_json", "--no-input", "--json", "-p", "input_ids=1,2,3")
+        result = invoke("cli_ids_json", "--no-input", "--json", "-p", "records=1,2,3")
         assert result.exit_code == 0, result.output
         payload = json.loads(result.stdout)
         assert payload["ok"] is False
         assert [b["ok"] for b in payload["batches"]] == [False, True]
 
-    def test_no_ids(self):
+    def test_no_records(self):
         _id_pipeline("cli_ids_none", _destination())
-        result = invoke("cli_ids_none", "--no-input", "-p", "input_ids=")
+        result = invoke("cli_ids_none", "--no-input", "-p", "records=")
         assert result.exit_code == 1
-        assert "No IDs provided" in result.output
+        assert "No records provided" in result.output
 
 
 # ---------------------------------------------------------------------------

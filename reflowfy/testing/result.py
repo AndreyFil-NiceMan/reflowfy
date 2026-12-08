@@ -15,7 +15,7 @@ class JobResult:
     params: Dict[str, Any] = field(default_factory=lambda: {})
     """The runtime_params the job ran with (after its steps wrote to them)."""
     job_params: Dict[str, Any] = field(default_factory=lambda: {})
-    """The params the plan attached to this job alone (``job(...)``, ``current_ids``)."""
+    """The params the plan attached to this job alone (``job(...)``, ``pushed_records``)."""
     fetched: List[Any] = field(default_factory=lambda: [])
     records: List[Any] = field(default_factory=lambda: [])
     """The records after every transformation."""

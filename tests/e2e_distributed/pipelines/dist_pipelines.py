@@ -12,8 +12,8 @@ AbstractPipeline
     dist_per_record       dist_abstract delivered one PUT per record (api_destination
                           per_record=True): 16 requests in flight per job, or
                           ``dest_concurrency`` through a @destination(per_record=True)
-IdBasedPipeline
-    dist_ids_b1 / _b7 / _b100   IDs are the records; ids_batch_size 1 / 7 / 100
+PushPipeline
+    dist_ids_b1 / _b7 / _b100   IDs are the records; records_per_job 1 / 7 / 100
     dist_ids_fanout             every input ID fans out into three jobs via define_jobs
     dist_ids_api                per-ID GET against the sink's mock users API
     dist_ids_api_batch          one POST per ID batch against the mock users API
@@ -36,7 +36,7 @@ from reflowfy import (
     AbstractPipeline,
     BaseDestination,
     BaseSource,
-    IdBasedPipeline,
+    PushPipeline,
     Param,
     Record,
     Records,
@@ -364,13 +364,13 @@ class DistAbstractEs(AbstractPipeline[EsParams]):
 
 
 # --------------------------------------------------------------------------------
-# IdBasedPipeline
+# PushPipeline
 # --------------------------------------------------------------------------------
 
 
 @transformation("dist_id_behaviors")
 def dist_id_behaviors(records: Records, runtime_params: DistIdParams) -> Records:
-    current: List[Any] = runtime_params.get("current_ids") or []  # type: ignore[assignment]
+    current: List[Any] = runtime_params.get("pushed_records") or []  # type: ignore[assignment]
     fail_ids = {x for x in str(runtime_params.get("fail_ids") or "").split(",") if x.strip()}
     if fail_ids & {str(i) for i in current}:
         raise RuntimeError(f"injected failure for ids {sorted(fail_ids & {str(i) for i in current})}")
@@ -382,7 +382,7 @@ def dist_id_behaviors(records: Records, runtime_params: DistIdParams) -> Records
 
 def _ids_destination(records: Records, params: DistIdParams, key: str = "id") -> BaseDestination:
     """Deliver records plus what the job knew about itself (for the visibility tests)."""
-    current: Any = params.get("current_ids")
+    current: Any = params.get("pushed_records")
     ids: List[Any] = []
     for record in records:
         if isinstance(record, dict):
@@ -392,21 +392,21 @@ def _ids_destination(records: Records, params: DistIdParams, key: str = "id") ->
             ids.append({"id": record})
     body = {
         "records": ids,
-        "current_ids": current,
+        "pushed_records": current,
         "current_id": params.get("current_id"),
-        "has_input_ids": "input_ids" in params,
+        "has_records": "records" in params,
     }
     sink = params.get("sink_url", SINK)
     return api_destination(url=f"{sink}/ingest/{params['run']}", body=body)
 
 
-class DistIdsB1(IdBasedPipeline[DistIdParams]):
+class DistIdsB1(PushPipeline[DistIdParams]):
     name = "dist_ids_b1"
     rate_limit = 6000
-    ids_batch_size = 1
+    records_per_job = 1
 
     def define_source(self, runtime_params: DistIdParams):
-        return runtime_params["current_ids"]  # type: ignore[typeddict-item]
+        return runtime_params["pushed_records"]  # type: ignore[typeddict-item]
 
     def define_transformations(self, records: Records, runtime_params: DistIdParams) -> Transformations:
         return [dist_id_behaviors()]
@@ -415,13 +415,13 @@ class DistIdsB1(IdBasedPipeline[DistIdParams]):
         return _ids_destination(records, runtime_params)
 
 
-class DistIdsB7(IdBasedPipeline[DistIdParams]):
+class DistIdsB7(PushPipeline[DistIdParams]):
     name = "dist_ids_b7"
     rate_limit = 6000
-    ids_batch_size = 7
+    records_per_job = 7
 
     def define_source(self, runtime_params: DistIdParams):
-        return runtime_params["current_ids"]  # type: ignore[typeddict-item]
+        return runtime_params["pushed_records"]  # type: ignore[typeddict-item]
 
     def define_transformations(self, records: Records, runtime_params: DistIdParams) -> Transformations:
         return [dist_id_behaviors()]
@@ -430,13 +430,13 @@ class DistIdsB7(IdBasedPipeline[DistIdParams]):
         return _ids_destination(records, runtime_params)
 
 
-class DistIdsB100(IdBasedPipeline[DistIdParams]):
+class DistIdsB100(PushPipeline[DistIdParams]):
     name = "dist_ids_b100"
     rate_limit = 6000
-    ids_batch_size = 100
+    records_per_job = 100
 
     def define_source(self, runtime_params: DistIdParams):
-        return runtime_params["current_ids"]  # type: ignore[typeddict-item]
+        return runtime_params["pushed_records"]  # type: ignore[typeddict-item]
 
     def define_transformations(self, records: Records, runtime_params: DistIdParams) -> Transformations:
         return [dist_id_behaviors()]
@@ -445,14 +445,14 @@ class DistIdsB100(IdBasedPipeline[DistIdParams]):
         return _ids_destination(records, runtime_params)
 
 
-class DistIdsFanout(IdBasedPipeline[DistIdParams]):
+class DistIdsFanout(PushPipeline[DistIdParams]):
     """Each input ID becomes three jobs (children ``<id>-0..2``)."""
 
     name = "dist_ids_fanout"
     rate_limit = 6000
 
     def define_jobs(self, runtime_params: DistIdParams):
-        for parent in runtime_params.get("input_ids", []):  # type: ignore[typeddict-item]
+        for parent in runtime_params.get("records", []):  # type: ignore[typeddict-item]
             for child in range(3):
                 yield job([{"id": f"{parent}-{child}", "parent": parent}], current_id=parent)
 
@@ -468,19 +468,19 @@ class DistIdsFanout(IdBasedPipeline[DistIdParams]):
         return api_destination(url=f"{sink}/ingest/{runtime_params['run']}", body=body)
 
 
-class DistIdsApi(IdBasedPipeline[DistIdParams]):
+class DistIdsApi(PushPipeline[DistIdParams]):
     """Per-ID ``GET /users/{id}`` against the sink's mock API (5 IDs per job)."""
 
     name = "dist_ids_api"
     rate_limit = 6000
-    ids_batch_size = 5
+    records_per_job = 5
 
     def define_source(self, runtime_params: DistIdParams) -> BaseSource:
         sink = runtime_params.get("sink_url", SINK)
         return id_based_api_source(
             base_url=f"{sink}/api/{runtime_params['run']}",
             endpoint_template="/users/{id}",
-            ids=runtime_params["current_ids"],  # type: ignore[typeddict-item]
+            ids=runtime_params["pushed_records"],  # type: ignore[typeddict-item]
         )
 
     def define_transformations(self, records: Records, runtime_params: DistIdParams) -> Transformations:
@@ -490,12 +490,12 @@ class DistIdsApi(IdBasedPipeline[DistIdParams]):
         return _ids_destination(records, runtime_params)
 
 
-class DistIdsApiBatch(IdBasedPipeline[DistIdParams]):
+class DistIdsApiBatch(PushPipeline[DistIdParams]):
     """One ``POST /users/batch`` per ID batch (batch mode of the API source)."""
 
     name = "dist_ids_api_batch"
     rate_limit = 6000
-    ids_batch_size = 5
+    records_per_job = 5
 
     def define_source(self, runtime_params: DistIdParams) -> BaseSource:
         sink = runtime_params.get("sink_url", SINK)
@@ -503,7 +503,7 @@ class DistIdsApiBatch(IdBasedPipeline[DistIdParams]):
             base_url=f"{sink}/api/{runtime_params['run']}",
             endpoint_template="/users/batch",
             method="POST",
-            body={"ids": runtime_params["current_ids"]},  # type: ignore[typeddict-item]
+            body={"ids": runtime_params["pushed_records"]},  # type: ignore[typeddict-item]
             response_key="users",
         )
 

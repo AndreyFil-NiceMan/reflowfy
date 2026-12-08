@@ -332,15 +332,13 @@ class PipelineRunner(Recovery):
                     return
             context.batch_number = batch_number
             context_dict = context.to_dict()
-            # The execution's params (minus execution-only ones such as input_ids)
+            # The execution's params (minus execution-only ones such as a PushPipeline's records)
             # with this job's own merged over them.
             job_params = resolved.job_params(planned)
             context_dict["runtime_params"] = job_params
             metadata = {**context_dict, "source_metadata": None}
             if job_retry_dict is not None:
                 metadata["job_retry"] = job_retry_dict
-            if "current_ids" in job_params:
-                metadata["current_ids"] = job_params["current_ids"]
 
             dedup_check = not enable_duplicate_records
             job_id = str(uuid.uuid4())

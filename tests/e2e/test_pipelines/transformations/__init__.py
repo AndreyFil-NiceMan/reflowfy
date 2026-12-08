@@ -6,7 +6,7 @@ Import any transformation from this module and instantiate it in define_transfor
 
 The second argument to every transformation function is runtime_params — a flat
 mutable dict that merges user-supplied pipeline parameters with execution-context
-keys (execution_id, batch_id, pipeline_name, created_at, current_ids for id-based
+keys (execution_id, batch_id, pipeline_name, created_at, pushed_records for id-based
 pipelines). Any keys written into runtime_params are visible to subsequent
 transformations and to the destination within the same job execution.
 """
@@ -226,18 +226,18 @@ def kafka_add_dest_info(records: Records, runtime_params: Dict[str, Any]) -> Rec
 
 
 # ---------------------------------------------------------------------------
-# IdBasedPipeline transforms
+# PushPipeline transforms
 # ---------------------------------------------------------------------------
 
 
 @transformation("id_pipeline_add_metadata")
 def id_pipeline_add_metadata(records: Records, runtime_params: Dict[str, Any]) -> Records:
-    """Stamps current_ids and execution metadata onto each record."""
-    current_ids = runtime_params.get("current_ids", [])
+    """Stamps pushed_records and execution metadata onto each record."""
+    pushed_records = runtime_params.get("pushed_records", [])
     execution_id = runtime_params.get("execution_id", "unknown")
     for record in records:
         record["_processed_by_id_pipeline"] = True
-        record["_current_ids"] = current_ids
+        record["_current_ids"] = pushed_records
         record["_execution_id"] = execution_id
     return records
 
@@ -261,7 +261,7 @@ def raw_list_tag_source(records: Records, runtime_params: Dict[str, Any]) -> Rec
     """Tags records to confirm they came through the raw-list search endpoint."""
     for record in records:
         record["_source_endpoint"] = "POST /users/search"
-        record["_batch_ids"] = runtime_params.get("current_ids", [])
+        record["_batch_ids"] = runtime_params.get("pushed_records", [])
     return records
 
 
@@ -323,10 +323,10 @@ def products_add_tax(records: Records, runtime_params: Dict[str, Any]) -> Record
 @transformation("api_batch_add_metadata")
 def api_batch_add_metadata(records: Records, runtime_params: Dict[str, Any]) -> Records:
     """Stamps each record with the IDs batch and execution context."""
-    current_ids = runtime_params.get("current_ids", [])
+    pushed_records = runtime_params.get("pushed_records", [])
     execution_id = runtime_params.get("execution_id", "unknown")
     for record in records:
-        record["_batch_ids"] = current_ids
+        record["_batch_ids"] = pushed_records
         record["_execution_id"] = execution_id
         record["_source"] = "api_batch_post"
     return records
@@ -414,12 +414,12 @@ def params_step2_verify(records: Records, runtime_params: Dict[str, Any]) -> Rec
 def id_fanout_stamp(records: Records, runtime_params: Dict[str, Any]) -> Records:
     """Stamps what the worker's runtime_params actually carried.
 
-    Lets the E2E assert the job payload was narrowed: an IdBasedPipeline that
-    overrides define_jobs must not ship the whole `input_ids` list to every job.
+    Lets the E2E assert the job payload was narrowed: a PushPipeline that
+    overrides define_jobs must not ship the whole `records` list to every job.
     """
     # No leading underscore: this environment sanitizes `_saw*` keys before they
     # reach the mock server (same reason params_step2_verify mirrors its fields).
-    saw_ids = "input_ids" in runtime_params
+    saw_ids = "records" in runtime_params
     for record in records:
         record["saw_ids_param"] = saw_ids
         record["job_current_id"] = runtime_params.get("current_id")

@@ -73,7 +73,6 @@ def build_flat_runtime_params(
     total_batches: int = 0,
     retry_count: int = 0,
     is_retry: bool = False,
-    current_ids: Optional[list[Any]] = None,
 ) -> Dict[str, Any]:
     """
     Build a flat mutable runtime_params dict shared by a transformation chain.
@@ -91,7 +90,6 @@ def build_flat_runtime_params(
         total_batches: Total batch count (if known)
         retry_count: Retry attempt count
         is_retry: Whether this is a retry run
-        current_ids: Optional ID list for IdBasedPipeline jobs
 
     Returns:
         Flat mutable dict for transformations and destination metadata
@@ -109,8 +107,6 @@ def build_flat_runtime_params(
             "is_retry": is_retry,
         }
     )
-    if current_ids is not None:
-        runtime_params["current_ids"] = current_ids
     return runtime_params
 
 
@@ -134,7 +130,6 @@ def build_flat_runtime_params_from_metadata(metadata: Dict[str, Any]) -> Dict[st
         total_batches=metadata.get("total_batches", 0),
         retry_count=metadata.get("retry_count", 0),
         is_retry=metadata.get("is_retry", False),
-        current_ids=metadata.get("current_ids") if "current_ids" in metadata else None,
     )
 
 

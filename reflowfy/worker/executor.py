@@ -99,16 +99,16 @@ class WorkerExecutor(JobStore):
             # Inside try so a malformed trace carrier can't skip metric recording.
             metadata: Dict[str, Any] = job_payload.get("metadata") or {}
             parent = extract_and_attach(metadata)
-            # ponytail: log the count of current_ids, not the list — it can be huge.
+            # Log the count of pushed_records, never the records: they can be huge
+            # and hold record values.
             job_params: Dict[str, Any] = metadata.get("runtime_params") or {}
-            current_ids: Any = metadata.get("current_ids")
+            pushed: Any = job_params.get("pushed_records")
             with log_context(
                 execution_id=execution_id,
                 job_id=job_id,
                 pipeline_name=pipeline_name,
-                current_id=job_params.get("current_id"),
-                current_ids_count=(
-                    len(cast(List[Any], current_ids)) if isinstance(current_ids, list) else None
+                pushed_records_count=(
+                    len(cast(List[Any], pushed)) if isinstance(pushed, list) else None
                 ),
             ):
                 with trace.get_tracer("worker").start_as_current_span(
