@@ -210,7 +210,12 @@ class TestRun:
 class TestCheck:
     def test_lists_reflowfy_pods(self, monkeypatch):
         seen: List[List[str]] = []
-        monkeypatch.setattr(check_mod.subprocess, "run", lambda cmd, **kw: seen.append(cmd))
+
+        def run(cmd: List[str], **kw: Any) -> MagicMock:
+            seen.append(cmd)
+            return MagicMock(returncode=0)
+
+        monkeypatch.setattr(check_mod.subprocess, "run", run)
         result = cli("check")
         assert result.exit_code == 0, result.output
         assert seen == [["kubectl", "get", "pods", "-l", "app.kubernetes.io/instance=reflowfy"]]
@@ -284,7 +289,9 @@ class TestNew:
         assert cli("new", "pipeline", "order_sync").exit_code == 0
         assert test_file.read_text() == "# mine\n"
 
-    def test_new_push_pipeline_writes_a_registering_push_pipeline(self, tmp_path, isolated_registry):
+    def test_new_push_pipeline_writes_a_registering_push_pipeline(
+        self, tmp_path, isolated_registry
+    ):
         result = cli("new", "pipeline", "order_push", "--push")
         assert result.exit_code == 0, result.output
         path = tmp_path / "src" / "pipelines" / "order_push.py"
@@ -331,12 +338,28 @@ class TestNew:
         assert "File already exists" in second.output
         assert target.read_text() == "# my edits\n"
 
+    @pytest.mark.parametrize("kind", ["pipeline", "source", "destination", "transformation"])
+    @pytest.mark.parametrize("name", ["Bad-Name", "123x", "class", "with space", ""])
+    def test_invalid_names_are_refused(self, tmp_path, kind, name):
+        result = cli("new", kind, name)
+        assert result.exit_code == 2
+        assert f"not a valid {kind} name" in result.output
+        assert not (tmp_path / "src").exists()
+
     @pytest.mark.parametrize(
         "kind, folder, expected",
         [
-            ("source", "sources", "\n\ndef orders_db(**overrides):"),
-            ("destination", "destinations", "\n\ndef orders_db(**overrides):"),
-            ("transformation", "transformations", "class OrdersDb(BaseTransformation):"),
+            ("source", "sources", "\n\ndef orders_db(**overrides: Any) -> BaseSource:"),
+            (
+                "destination",
+                "destinations",
+                "\n\ndef orders_db(**overrides: Any) -> BaseDestination:",
+            ),
+            (
+                "transformation",
+                "transformations",
+                "@transformation\ndef orders_db(records: Records",
+            ),
         ],
     )
     def test_component_files_are_valid_python(self, tmp_path, kind, folder, expected):
@@ -392,6 +415,40 @@ class TestInit:
         assert ".env already exists, skipping" in result.output
         assert env.read_text() == "MINE=1\n"
         assert compose.read_text() == "# customised\n"
+
+    def test_name_names_the_pipeline(self, tmp_path):
+        """--name is the registered name too, as the next steps' `reflowfy test <name>` says."""
+        assert cli("init", "proj", "--name", "first").exit_code == 0
+        text = (tmp_path / "proj" / "src" / "pipelines" / "first.py").read_text()
+        assert 'name = "first"' in text and "simple_test_pipeline" not in text
+        tests = (tmp_path / "proj" / "tests" / "test_first.py").read_text()
+        assert "simple_test_pipeline" not in tests and '"first"' in tests
+
+    def test_invalid_name_is_refused_before_anything_is_written(self, tmp_path):
+        result = cli("init", "proj", "--name", "my-pipeline")
+        assert result.exit_code == 2
+        assert "'my-pipeline' is not a valid pipeline name" in result.output
+        assert not (tmp_path / "proj").exists()
+
+    def test_rerun_keeps_the_users_code(self, tmp_path):
+        assert cli("init", "proj").exit_code == 0
+        src = tmp_path / "proj" / "src"
+        edited = [
+            src / "pipelines" / "my_pipeline.py",
+            src / "sources" / "example_source.py",
+            src / "destinations" / "example_destination.py",
+            src / "transformations" / "example_transform.py",
+            src / "queries" / "example_query.sql",
+        ]
+        for path in edited:
+            path.write_text("# mine\n")
+
+        result = cli("init", "proj")
+
+        assert result.exit_code == 0, result.output
+        for label in ("pipeline", "source", "destination", "transformation", "query"):
+            assert f"Kept existing {label}" in result.output
+        assert all(path.read_text() == "# mine\n" for path in edited)
 
     def test_rerun_keeps_existing_tests(self, tmp_path):
         assert cli("init", "proj").exit_code == 0

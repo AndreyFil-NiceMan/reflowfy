@@ -175,7 +175,7 @@ def _pipeline(
     return pipeline
 
 
-def _id_pipeline(name: str, destination: AsyncMock, bad_id: Any = None) -> None:
+def _push_keys_pipeline(name: str, destination: AsyncMock, bad_id: Any = None) -> None:
     def define_source(self, runtime_params):  # type: ignore[no-untyped-def]
         ids = runtime_params["pushed_records"]
         if bad_id in ids:
@@ -205,6 +205,28 @@ def invoke(*args: str, input: Optional[str] = None) -> Any:
 # ---------------------------------------------------------------------------
 # resolve_pipeline
 # ---------------------------------------------------------------------------
+
+
+def _two_pipelines_file(path: Any, first: str, second: str) -> None:
+    """A file defining two pipelines, as a user's module would."""
+    body = "\n".join(textwrap.dedent(f"""
+            class P{i}(AbstractPipeline[RuntimeParams]):
+                name = "{name}"
+
+                def define_source(self, runtime_params):
+                    return MockSource(data=[{{"id": 1}}])
+
+                def define_transformations(self, records, runtime_params):
+                    return []
+
+                def define_destination(self, records, runtime_params):
+                    return console_destination()
+            """) for i, name in enumerate((first, second)))
+    path.write_text(
+        "from reflowfy import AbstractPipeline, RuntimeParams\n"
+        "from reflowfy.sources.mock import MockSource\n"
+        "from reflowfy.destinations.console import console_destination\n" + body
+    )
 
 
 class TestResolvePipeline:
@@ -254,6 +276,41 @@ class TestResolvePipeline:
         assert "Testing cli_from_file" in result.output
         assert "Fetched 2 records" in result.output
 
+    def test_by_path_discovers_the_rest_of_the_project(self, tmp_path, monkeypatch):
+        # A pipeline the file starts lives in another file: it must be registered too.
+        project = tmp_path / "cli_path_project"
+        project.mkdir()
+        _two_pipelines_file(project / "parent.py", "cli_path_parent", "cli_path_other")
+        calls: List[str] = []
+
+        def discover(*args: Any, **kwargs: Any) -> int:
+            calls.append("discover")
+            _pipeline("cli_path_child")  # another project file
+            import importlib
+
+            sys.path.insert(0, str(tmp_path))  # as discovery does with the cwd
+            importlib.import_module("cli_path_project.parent")
+            return 2
+
+        monkeypatch.setattr(
+            "reflowfy.core.pipeline_discovery.discover_and_load_pipelines", discover
+        )
+        result = invoke(str(project / "parent.py"), "--no-input", input="1\n")
+
+        assert calls == ["discover"]
+        assert pipeline_registry.get("cli_path_child") is not None
+        # Only the file's own pipelines are offered, not the whole project's.
+        assert result.exit_code == 1, result.output
+        assert "Found: cli_path_parent, cli_path_other" in result.output
+
+    def test_a_file_outside_the_project_is_loaded_once(self, tmp_path):
+        _pipeline("cli_project_pipeline")  # registered by discovery, not in the file
+        path = tmp_path / "elsewhere.py"
+        _two_pipelines_file(path, "cli_outside_one", "cli_outside_two")
+        result = invoke(str(path), "--no-input")
+        assert result.exit_code == 1
+        assert "Found: cli_outside_one, cli_outside_two" in result.output
+
     def test_missing_file(self):
         result = invoke("nowhere/missing.py", "--no-input")
         assert result.exit_code == 1
@@ -274,9 +331,7 @@ class TestResolvePipeline:
         assert "No pipelines found in the file" in result.output
 
     def test_several_pipelines_with_no_input_refuses_to_guess(self, tmp_path):
-        _pipeline("cli_multi_one")
-        _pipeline("cli_multi_two")
-        (tmp_path / "several.py").write_text("X = 1\n")
+        _two_pipelines_file(tmp_path / "several.py", "cli_multi_one", "cli_multi_two")
         result = invoke("several.py", "--no-input")
         assert result.exit_code == 1
         assert "2 pipelines in that file; name the one you want" in result.output
@@ -284,18 +339,14 @@ class TestResolvePipeline:
 
     @pytest.mark.parametrize("choice, expected", [("2", "cli_pick_two"), ("", "cli_pick_one")])
     def test_several_pipelines_prompts_for_one(self, tmp_path, choice, expected):
-        _pipeline("cli_pick_one")
-        _pipeline("cli_pick_two")
-        (tmp_path / "several.py").write_text("X = 1\n")
+        _two_pipelines_file(tmp_path / "several.py", "cli_pick_one", "cli_pick_two")
         result = invoke("several.py", "--dry-run", input=f"{choice}\n")
         assert result.exit_code == 0, result.output
         assert "Found multiple pipelines" in result.output
         assert f"Testing {expected}" in result.output
 
     def test_several_pipelines_invalid_choice(self, tmp_path):
-        _pipeline("cli_bad_one")
-        _pipeline("cli_bad_two")
-        (tmp_path / "several.py").write_text("X = 1\n")
+        _two_pipelines_file(tmp_path / "several.py", "cli_bad_one", "cli_bad_two")
         result = invoke("several.py", input="9\n")
         assert result.exit_code == 1
         assert "Invalid choice" in result.output
@@ -391,15 +442,32 @@ class TestParams:
             "--param limit_rows: Parameter 'limit_rows' must be integer, got str" in result.output
         )
 
-    def test_prompt_value_outside_choices_warns(self):
+    def _choices_pipeline(self):
         class ChoiceParams(RuntimeParams, total=False):
             env: Annotated[NotRequired[Literal["dev", "prod"]], Param("Environment", default="dev")]
 
         _pipeline("cli_choices", params_type=ChoiceParams)
-        result = invoke("cli_choices", "--dry-run", input="qa\n")
+
+    def test_prompt_value_outside_choices_is_asked_again(self):
+        """/run refuses a value outside choices, so the preview does not run with one."""
+        self._choices_pipeline()
+        result = invoke("cli_choices", "--dry-run", input="qa\nprod\n")
         assert result.exit_code == 0, result.output
-        assert "choices: ['dev', 'prod']" in result.output
-        assert "'qa' not in choices ['dev', 'prod'], using anyway" in result.output
+        assert "choices: dev, prod" in result.output
+        assert "Invalid value for env: 'qa'" in result.output and "try again" in result.output
+
+    def test_flag_outside_choices_is_a_usage_error(self):
+        self._choices_pipeline()
+        result = invoke("cli_choices", "--no-input", "--dry-run", "-p", "env=qa")
+        assert result.exit_code == 2
+        assert "--param env: Invalid value for env: 'qa'" in result.output
+
+    def test_undeclared_flag_is_passed_through_with_a_warning(self):
+        self._choices_pipeline()
+        result = invoke("cli_choices", "--no-input", "--dry-run", "-p", "evn=qa")
+        assert result.exit_code == 0, result.output
+        assert "--param evn not declared by cli_choices (declared: env)" in result.output
+        assert "'evn': 'qa'" in result.output
 
 
 # ---------------------------------------------------------------------------
@@ -600,7 +668,7 @@ class TestRun:
 class TestPushBatches:
     def test_records_are_previewed_one_job_at_a_time(self):
         dest = _destination()
-        _id_pipeline("cli_ids", dest)
+        _push_keys_pipeline("cli_ids", dest)
         result = invoke("cli_ids", "--no-input", "-p", "records=1,2,3")
         assert result.exit_code == 0, result.output
         assert "3 record(s) in 2 job(s) (records_per_job=2)" in result.output
@@ -609,7 +677,7 @@ class TestPushBatches:
         assert dest.send_with_retry.call_count == 2
 
     def test_one_bad_batch_is_tolerated_without_fail_fast(self):
-        _id_pipeline("cli_ids_partial", _destination(), bad_id="1")
+        _push_keys_pipeline("cli_ids_partial", _destination(), bad_id="1")
         result = invoke("cli_ids_partial", "--no-input", "-p", "records=1,2,3")
         assert result.exit_code == 0, result.output
         assert "cannot resolve id 1" in result.output
@@ -617,7 +685,7 @@ class TestPushBatches:
         assert "from 1 of 2 batch(es)" in result.output
 
     def test_fail_fast_stops_and_exits_non_zero(self):
-        _id_pipeline("cli_ids_fast", _destination(), bad_id="3")
+        _push_keys_pipeline("cli_ids_fast", _destination(), bad_id="3")
         result = invoke(
             "cli_ids_fast", "--no-input", "--dry-run", "--fail-fast", "-p", "records=1,2,3,4,5"
         )
@@ -626,7 +694,7 @@ class TestPushBatches:
         assert "Job 3/3" not in result.output
 
     def test_json_partial_failure_exits_zero_but_reports_not_ok(self):
-        _id_pipeline("cli_ids_json", _destination(), bad_id="1")
+        _push_keys_pipeline("cli_ids_json", _destination(), bad_id="1")
         result = invoke("cli_ids_json", "--no-input", "--json", "-p", "records=1,2,3")
         assert result.exit_code == 0, result.output
         payload = json.loads(result.stdout)
@@ -634,10 +702,68 @@ class TestPushBatches:
         assert [b["ok"] for b in payload["batches"]] == [False, True]
 
     def test_no_records(self):
-        _id_pipeline("cli_ids_none", _destination())
+        _push_keys_pipeline("cli_ids_none", _destination())
         result = invoke("cli_ids_none", "--no-input", "-p", "records=")
-        assert result.exit_code == 1
+        assert result.exit_code == 2
         assert "No records provided" in result.output
+
+    def test_one_failed_job_of_one_fails_the_run(self):
+        """Nothing partial about a run of one job: it fails without --fail-fast."""
+        _push_keys_pipeline("cli_ids_single", _destination(), bad_id="1")
+        result = invoke("cli_ids_single", "--no-input", "-p", "records=1")
+        assert result.exit_code == 1
+        assert "cannot resolve id 1" in result.output
+
+
+class PrintsRecords(BaseTransformation):
+    name = "prints_records"
+
+    def apply(self, records: Any, runtime_params: Dict[str, Any]) -> Any:
+        print("a print() in a step")
+        return records
+
+
+class TestJsonStdoutIsOnlyTheReport:
+    def test_what_the_pipeline_prints_goes_to_stderr(self):
+        _pipeline("cli_json_prints", transforms=[PrintsRecords()])
+        result = invoke("cli_json_prints", "--no-input", "--dry-run", "--json", "--limit", "2")
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["pipeline"] == "cli_json_prints"
+        assert "a print() in a step" in result.stderr
+
+    def test_stdout_is_restored_after_the_command(self):
+        import sys
+
+        before = sys.stdout
+        _pipeline("cli_json_restore")
+        assert invoke("cli_json_restore", "--no-input", "--dry-run", "--json").exit_code == 0
+        assert sys.stdout is before
+
+
+class TestOptionalBoolPrompt:
+    def _flag_pipeline(self, name: str) -> None:
+        class FlagParams(RuntimeParams, total=False):
+            loud: NotRequired[bool]
+
+        _pipeline(name, params_type=FlagParams)
+
+    def test_enter_leaves_it_unset(self):
+        self._flag_pipeline("cli_bool_enter")
+        result = invoke("cli_bool_enter", "--dry-run", input="\n")
+        assert result.exit_code == 0, result.output
+        assert "Params: {}" in result.output
+
+    def test_an_answer_sets_it_and_a_wrong_one_asks_again(self):
+        self._flag_pipeline("cli_bool_answer")
+        result = invoke("cli_bool_answer", "--dry-run", input="maybe\nn\n")
+        assert result.exit_code == 0, result.output
+        assert "Please enter y or n" in result.output
+        assert "Params: {'loud': False}" in result.output
+
+    def test_a_flag_that_is_not_a_boolean_is_a_usage_error(self):
+        self._flag_pipeline("cli_bool_flag")
+        result = invoke("cli_bool_flag", "--no-input", "-p", "loud=maybe")
+        assert result.exit_code == 2
 
 
 # ---------------------------------------------------------------------------
@@ -662,3 +788,120 @@ class TestHelpers:
 
     def test_user_frames_without_traceback_is_empty(self):
         assert report_mod.user_frames(ValueError("no tb")) == []
+
+
+# ---------------------------------------------------------------------------
+# The picker for choices (reflowfy/cli/select.py), wired into the prompts
+# ---------------------------------------------------------------------------
+
+
+class TestChoicePicker:
+    @pytest.fixture
+    def picks(self, monkeypatch):
+        """A terminal, and a picker that answers with what the test queued."""
+        from reflowfy.cli.commands import preview_inputs
+
+        asked: List[Dict[str, Any]] = []
+        answers: List[Any] = []
+
+        def fake_select(title: str, options: Any, **kwargs: Any) -> Any:
+            asked.append({"title": title, "options": list(options), **kwargs})
+            return answers.pop(0)
+
+        monkeypatch.setattr(preview_inputs, "interactive", lambda: True)
+        monkeypatch.setattr(preview_inputs, "select", fake_select)
+        return asked, answers
+
+    def _params(self, name: str, hint: Any) -> None:
+        class PickParams(RuntimeParams, total=False):
+            env: hint  # type: ignore[valid-type]
+            limit: Annotated[NotRequired[int], Param(default=5)]
+
+        _pipeline(name, params_type=PickParams)
+
+    def test_a_choice_param_is_picked_not_typed(self, picks):
+        asked, answers = picks
+        self._params(
+            "cli_pick_env",
+            Annotated[NotRequired[Literal["dev", "staging", "prod"]], Param(default="dev")],
+        )
+        answers.append("prod")
+        result = invoke("cli_pick_env", "--dry-run", input="\n")  # Enter for `limit`
+        assert result.exit_code == 0, result.output
+        (call,) = asked  # `limit` has no choices: typed as before
+        assert call["options"] == ["dev", "staging", "prod"]
+        assert call["default"] == "dev" and call["allow_unset"] is False
+        assert "env = 'prod'" in result.output
+        assert "'env': 'prod'" in result.output
+
+    def test_optional_without_default_offers_leave_unset(self, picks):
+        from reflowfy.cli.select import UNSET
+
+        asked, answers = picks
+        self._params("cli_pick_unset", NotRequired[Literal["a", "b"]])
+        answers.append(UNSET)
+        result = invoke("cli_pick_unset", "--dry-run", input="\n")
+        assert result.exit_code == 0, result.output
+        assert asked[0]["allow_unset"] is True and asked[0]["default"] is UNSET
+        assert "'env'" not in result.output
+
+    def test_required_has_no_unset_row(self, picks):
+        asked, answers = picks
+        self._params("cli_pick_req", Required[Literal[1, 2, 3]])
+        answers.append(2)
+        result = invoke("cli_pick_req", "--dry-run", input="\n")
+        assert result.exit_code == 0, result.output
+        assert asked[0]["allow_unset"] is False
+        assert "'env': 2" in result.output
+
+    def test_flags_and_no_input_never_open_it(self, picks):
+        asked, _ = picks
+        self._params("cli_pick_flag", Annotated[NotRequired[Literal["a", "b"]], Param(default="a")])
+        assert invoke("cli_pick_flag", "--dry-run", "-p", "env=b", input="\n").exit_code == 0
+        assert invoke("cli_pick_flag", "--dry-run", "--no-input").exit_code == 0
+        assert asked == []
+
+    def test_several_pipelines_in_a_file_are_picked(self, picks, tmp_path):
+        asked, answers = picks
+        _two_pipelines_file(tmp_path / "several.py", "cli_menu_one", "cli_menu_two")
+        answers.append("cli_menu_two")
+        result = invoke("several.py", "--dry-run")
+        assert result.exit_code == 0, result.output
+        assert asked[0]["options"] == ["cli_menu_one", "cli_menu_two"]
+        assert "Testing cli_menu_two" in result.output
+        assert "Select pipeline number" not in result.output
+
+
+class TestTypedChoiceByNumber:
+    """Not a terminal: the typed prompt also takes a row number."""
+
+    def _params(self, name: str, hint: Any) -> None:
+        class NumberParams(RuntimeParams, total=False):
+            env: hint  # type: ignore[valid-type]
+
+        _pipeline(name, params_type=NumberParams)
+
+    def test_a_number_picks_that_row(self):
+        self._params("cli_num_env", Required[Literal["dev", "staging", "prod"]])
+        result = invoke("cli_num_env", "--dry-run", input="2\n")
+        assert result.exit_code == 0, result.output
+        assert "'env': 'staging'" in result.output
+
+    def test_a_number_out_of_range_is_asked_again(self):
+        self._params("cli_num_range", Required[Literal["dev", "prod"]])
+        result = invoke("cli_num_range", "--dry-run", input="9\nprod\n")
+        assert result.exit_code == 0, result.output
+        assert "Invalid value for env: '9'" in result.output
+        assert "'env': 'prod'" in result.output
+
+    def test_a_number_that_is_a_choice_means_itself(self):
+        self._params("cli_num_ints", Required[Literal[3, 1, 2]])
+        result = invoke("cli_num_ints", "--dry-run", input="1\n")
+        assert result.exit_code == 0, result.output
+        assert "'env': 1" in result.output
+
+    def test_a_number_picks_a_non_string_choice(self):
+        self._params("cli_num_bools", Required[Literal[10, 20]])
+        result = invoke("cli_num_bools", "--dry-run", input="2\n")
+        assert result.exit_code == 0, result.output
+        assert "'env': 20" in result.output

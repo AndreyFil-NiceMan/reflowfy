@@ -24,8 +24,8 @@ from tests.e2e.test_pipelines.transformations import (
 )
 
 
-class IdBasedApiBatchParams(RuntimeParams, total=False):
-    """Parameters for :class:`E2EIdBasedAPIBatchPipelineTest`."""
+class PushApiBatchParams(RuntimeParams, total=False):
+    """Parameters for :class:`E2EPushAPIBatchPipelineTest`."""
 
     batch_size: Annotated[
         NotRequired[int],
@@ -33,7 +33,7 @@ class IdBasedApiBatchParams(RuntimeParams, total=False):
     ]
 
 
-class E2EIdBasedAPIBatchPipelineTest(PushPipeline[IdBasedApiBatchParams]):
+class E2EPushAPIBatchPipelineTest(PushPipeline[PushApiBatchParams]):
     """
     E2E test pipeline for PushPipeline + IDBasedAPISource in batch POST mode.
 
@@ -42,7 +42,7 @@ class E2EIdBasedAPIBatchPipelineTest(PushPipeline[IdBasedApiBatchParams]):
     - Console destination
     """
 
-    name = "e2e_id_based_api_batch_pipeline_test"
+    name = "e2e_push_api_batch_pipeline_test"
     rate_limit = 1200  # jobs per minute
     records_per_job = 10
 
@@ -58,12 +58,12 @@ class E2EIdBasedAPIBatchPipelineTest(PushPipeline[IdBasedApiBatchParams]):
         )
 
     def define_destination(
-        self, records: Records, runtime_params: IdBasedApiBatchParams
+        self, records: Records, runtime_params: PushApiBatchParams
     ) -> BaseDestination:
         return e2e_console(pretty_print=False, max_records_display=5)
 
     def define_transformations(
-        self, records: Records, runtime_params: IdBasedApiBatchParams
+        self, records: Records, runtime_params: PushApiBatchParams
     ) -> Transformations:
         return [
             api_batch_add_metadata(),

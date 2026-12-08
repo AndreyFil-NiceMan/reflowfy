@@ -59,7 +59,7 @@ def test_the_generated_tests_pass_in_a_fresh_project(project: Path):
 def test_a_recorded_fixture_is_a_test(project: Path):
     fixtures = project / "tests" / "fixtures"
     recorded = cli(
-        project, "test", "simple_test_pipeline", "--no-input", "--limit", "20",
+        project, "test", "people", "--no-input", "--limit", "20",
         "--save-fixture", "tests/fixtures/sample.json",
     )
     assert recorded.returncode == 0, recorded.stdout + recorded.stderr
@@ -86,7 +86,7 @@ def test_a_recorded_fixture_is_a_test(project: Path):
     assert "Traceback" not in failing.stdout and "reflowfy/testing" not in failing.stdout
 
     updated = cli(
-        project, "test", "simple_test_pipeline", "--fixture", "tests/fixtures/sample.json",
+        project, "test", "people", "--fixture", "tests/fixtures/sample.json",
         "--update-fixture",
     )
     assert updated.returncode == 0, updated.stdout + updated.stderr

@@ -97,9 +97,12 @@ class TestCoerce:
     def test_falsy_strings_become_false(self, raw: str) -> None:
         assert PipelineParameter("flag", param_type=bool).coerce(raw) is False
 
-    def test_unrecognised_value_falls_back_to_truthiness(self) -> None:
+    def test_unrecognised_string_is_left_for_validation_to_refuse(self) -> None:
+        """ "maybe" used to become True (truthiness); now it stays a string, which
+        validate() rejects, so `-p flag=maybe` is a usage error."""
         flag = PipelineParameter("flag", param_type=bool)
-        assert flag.coerce("maybe") is True
+        assert flag.coerce("maybe") == "maybe"
+        assert flag.validate(flag.coerce("maybe")) is not None
         assert flag.coerce(0) is False
 
     def test_non_string_becomes_a_string(self) -> None:

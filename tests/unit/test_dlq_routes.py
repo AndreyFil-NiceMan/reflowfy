@@ -8,7 +8,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
 import logging
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient

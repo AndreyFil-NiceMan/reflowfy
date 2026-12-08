@@ -19,10 +19,21 @@ uv run pytest tests/unit/ --cov     # line+branch; fails under [tool.coverage.re
                                     # fail_under (99) — CI (.github/workflows/tests.yml)
                                     # runs ruff, pyright, mypy and this on every PR
 uv run pytest tests/unit/test_api_destination.py::TestClassName::test_name -v   # single test
+uv run pytest tests/cli -n auto     # the `reflowfy` command as a subprocess in a project made
+                                    # by `reflowfy init` (~1 min on 4 cores with -n auto,
+                                    # ~3 min serial; no services; CI runs it).
+                                    # Uses the venv's entry point, else (CI, or
+                                    # REFLOWFY_CLI_FROM_SOURCE=1) `python -m reflowfy.cli.main`
+                                    # with only reflowfy's packages on PYTHONPATH.
+                                    # In-process CLI tests are tests/unit/test_cli_*.py; their
+                                    # conftest fakes `shutil.which` for docker/kubectl/helm
+                                    # (mark a test `real_tools` to opt out).
 
 # E2E tests (build wheel, spin up full Docker stack, run, teardown)
 ./scripts/run_e2e_tests.sh                 # all suites
-./scripts/run_e2e_tests.sh sources         # sources | destinations | dx | schedule
+./scripts/run_e2e_tests.sh sources         # sources | destinations | dx | schedule | cli
+                                           # (cli = tests/e2e/cli: `reflowfy test` against the
+                                           # real services, `build`, `run -d`)
 ./scripts/run_e2e_tests.sh --no-docker     # assume services already running
 ./scripts/run_e2e_tests.sh --keep-docker   # leave Docker up after tests
 ./scripts/run_e2e_tests.sh --test-file tests/e2e/test_dlq.py
@@ -110,7 +121,7 @@ HTTP POST /run → API (FastAPI) ──┐
 - **`reflowfy/api/`** — thin FastAPI front door that forwards run requests to the ReflowManager.
 - **`reflowfy/core/`** — the user-facing pipeline model and the bottom of the import stack. `abstract_pipeline.py` defines `AbstractPipeline` (with `define_source` / `define_transformations` / `define_destination` / `define_parameters` hooks). `push_pipeline.py` (`PushPipeline`) is the pipeline whose records are pushed to it (see "PushPipeline" below). `execution_context.py` carries runtime params/metadata through a run. Also the shared pieces everything above uses: the error hierarchy (`exceptions.py`, including `SourceError`/`DestinationError`/`TransformationError`, re-exported from their old modules), `record_steps.py` (record concurrency, skip-reason counting), `kafka_settings.py` (the one builder of aiokafka connection arguments + `KafkaSettings.from_env()`), `planning.py` (`chunk`).
 - **Import direction** (`tests/unit/test_layering.py`): `core` imports no connector or service; `sources`/`destinations`/`transformations` import no service and not each other; `store` imports no connector or service; `execution` and `worker` never import `reflow_manager`. There are no exceptions; a new upward import fails that test.
-- **`reflowfy/cli/`** — `typer` app (`main.py`); each subcommand registers itself from `commands/` (`init`, `new`, `run`, `build`, `check`, `deploy`, `test`). `reflowfy test` is `commands/test.py` (running batches, fixtures) + `preview_report.py` (options, `BatchReport`, rendering) + `preview_inputs.py` (finding the pipeline, collecting params).
+- **`reflowfy/cli/`** — `typer` app (`main.py`); each subcommand registers itself from `commands/` (`init`, `new`, `run`, `build`, `check`, `deploy`, `test`). `reflowfy test` is `commands/test.py` (running batches, fixtures) + `preview_report.py` (options, `BatchReport`, rendering) + `preview_inputs.py` (finding the pipeline, collecting params). `--json` writes only the report to stdout (anything a pipeline prints goes to stderr); each batch carries `jobs`. Commands that shell out call `cli/utils.require_tool` first, so a missing docker/kubectl/helm is a one-line error, not a traceback. A parameter with `choices` (a `Literal`), and the pipeline when a file holds several, is picked with the arrow keys (`cli/select.py`: pure `split_keys`/`step`/`render`, `select` reads keys with `click.getchar` and redraws with Rich `Live`) when stdin and stdout are a terminal and `REFLOWFY_NO_MENU` is unset; otherwise the typed prompt, which also takes a row number. `-p` and `--no-input` never open it. Tests: `tests/unit/test_cli_select.py`, `test_cli_test_command.py::TestChoicePicker`, and `tests/cli/test_choice_picker.py` (a real pseudo-terminal).
 - **`reflowfy/sources/`, `destinations/`, `transformations/`** — built-in connectors plus the `@transformation` and `@destination(per_record=True)` decorators (see "Decorators" below). `factories/` builds connector instances from serialized config.
 - **`reflowfy/execution/`** — the per-job core shared by the worker and `reflowfy test` (`job_runner.py`, `transformation_runner.py`), content dedup, and `DistributedExecutor` (the API's one client for the manager's `/run`: every route shares it and each call names its `mode`; `local` makes the manager use `LocalDispatcher`; its result is an `ExecutionStatus` with `store.states` string states).
 - **`reflowfy/helm/`** — packaged Helm charts (api / reflow-manager / worker) used by `reflowfy deploy` for OpenShift/Kubernetes (KEDA-autoscaled workers).
@@ -146,7 +157,7 @@ Notes:
 - Reserved keys are all optional because the execution context is built per job: `define_source`/`define_jobs` run before `execution_id` et al. exist. Read them with `.get()`.
 - `PushPipeline` injects **`records`** (the caller's whole pushed list) and declares that parameter for you — do not put it in `define_parameters()`. It lives on `RuntimeParams` beside `pushed_records`, and `define_jobs` is the only hook that reads it. No job receives `records` (`PushPipeline.execution_only_params`, applied by `ResolvedPlan.job_params`); see "PushPipeline" below.
 - `BaseTransformation.apply` deliberately keeps `Dict[str, Any]` — a transformation is shared across pipelines, so it cannot name one pipeline's params type.
-- Worked examples: `typed_params_pipeline.py` (+ `tests/e2e/test_typed_params.py`), `id_based_api_advanced_pipeline_test.py`, `define_jobs_test_pipeline.py`. Derivation is unit-tested in `tests/unit/test_typed_runtime_params.py`.
+- Worked examples: `typed_params_pipeline.py` (+ `tests/e2e/test_typed_params.py`), `push_api_advanced_pipeline_test.py`, `define_jobs_test_pipeline.py`. Derivation is unit-tested in `tests/unit/test_typed_runtime_params.py`.
 
 ### PushPipeline
 
@@ -185,7 +196,7 @@ exported from `reflowfy`) called from a transformation or `define_destination` a
 run of another pipeline **once this job succeeds**. `records=` for a `PushPipeline` (its pushed
 input), params only for any other pipeline. The parent's params are not passed on.
 
-- **Checked at the call** (`check_target` + `request_start`): registered, push vs not, `records`
+- **Checked at the call** (`check_target` + `request_start`): registered (a target not in the registry triggers one project discovery per process first — `reflowfy test` on one file, or a pytest that imported only the parent, had not loaded it; `reflowfy test path/to/file.py` itself discovers the project and offers only that file's pipelines, importing a file outside the project on its own), push vs not, `records`
   not inside `params`, params JSON and valid for the target (`validate_parameters` as `/run`),
   records non-empty and JSON (the error names the position, never the value), at most
   `PIPELINE_START_MAX_RECORDS` (10 000) records per run per job, and the chain no deeper than

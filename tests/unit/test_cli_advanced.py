@@ -46,6 +46,7 @@ def _strip_env(*keys):
 # 'reflowfy new' — advanced coverage
 # ---------------------------------------------------------------------------
 
+
 class TestCliNewAdvanced:
     """Tests for the 'reflowfy new' scaffold command."""
 
@@ -56,13 +57,13 @@ class TestCliNewAdvanced:
         result = runner.invoke(app, ["new", "transformation", "my_enrich"])
 
         assert result.exit_code == 0, result.stdout
-        assert os.path.isfile("src/transformations/my_enrich.py"), (
-            "Expected src/transformations/my_enrich.py to be created"
-        )
+        assert os.path.isfile(
+            "src/transformations/my_enrich.py"
+        ), "Expected src/transformations/my_enrich.py to be created"
         content = open("src/transformations/my_enrich.py").read()
-        assert "MyEnrichTransformation" in content or "my_enrich" in content, (
-            f"Expected class name or 'my_enrich' in generated file:\n{content}"
-        )
+        assert (
+            "MyEnrichTransformation" in content or "my_enrich" in content
+        ), f"Expected class name or 'my_enrich' in generated file:\n{content}"
 
     def test_new_transformation_contains_base_class(self, temp_workspace):
         """Generated transformation file should reference BaseTransformation."""
@@ -71,9 +72,9 @@ class TestCliNewAdvanced:
         runner.invoke(app, ["new", "transformation", "data_cleaner"])
 
         content = open("src/transformations/data_cleaner.py").read()
-        assert "BaseTransformation" in content or "transformation" in content.lower(), (
-            f"Expected BaseTransformation reference in generated file:\n{content}"
-        )
+        assert (
+            "BaseTransformation" in content or "transformation" in content.lower()
+        ), f"Expected BaseTransformation reference in generated file:\n{content}"
 
     def test_new_single_word_pipeline_name(self, temp_workspace):
         """'new pipeline users' should create class 'UsersPipeline'."""
@@ -83,9 +84,9 @@ class TestCliNewAdvanced:
 
         assert result.exit_code == 0, result.stdout
         content = open("src/pipelines/users.py").read()
-        assert "UsersPipeline" in content, (
-            f"Expected 'UsersPipeline' class in generated file:\n{content}"
-        )
+        assert (
+            "UsersPipeline" in content
+        ), f"Expected 'UsersPipeline' class in generated file:\n{content}"
 
     def test_new_pipeline_name_with_numbers(self, temp_workspace):
         """'new pipeline pipeline_v2' should PascalCase to 'PipelineV2Pipeline'."""
@@ -95,9 +96,9 @@ class TestCliNewAdvanced:
 
         assert result.exit_code == 0, result.stdout
         content = open("src/pipelines/pipeline_v2.py").read()
-        assert "PipelineV2Pipeline" in content, (
-            f"Expected 'PipelineV2Pipeline' in generated file:\n{content}"
-        )
+        assert (
+            "PipelineV2Pipeline" in content
+        ), f"Expected 'PipelineV2Pipeline' in generated file:\n{content}"
 
     def test_new_duplicate_transformation_exits(self, temp_workspace):
         """Creating the same transformation twice should fail with exit 1."""
@@ -106,14 +107,15 @@ class TestCliNewAdvanced:
         runner.invoke(app, ["new", "transformation", "dup_transform"])
         result = runner.invoke(app, ["new", "transformation", "dup_transform"])
 
-        assert result.exit_code == 1, (
-            f"Expected exit 1 on duplicate transformation:\n{result.stdout}"
-        )
+        assert (
+            result.exit_code == 1
+        ), f"Expected exit 1 on duplicate transformation:\n{result.stdout}"
 
 
 # ---------------------------------------------------------------------------
 # 'reflowfy init' — advanced coverage
 # ---------------------------------------------------------------------------
+
 
 class TestCliInitAdvanced:
     """Tests for the 'reflowfy init' project initialisation command."""
@@ -123,19 +125,25 @@ class TestCliInitAdvanced:
         result = runner.invoke(app, ["init", ".", "--name", "billing_etl"])
 
         assert result.exit_code == 0, result.stdout
-        assert os.path.isfile("src/pipelines/billing_etl.py"), (
-            "Expected src/pipelines/billing_etl.py to be created"
-        )
+        assert os.path.isfile(
+            "src/pipelines/billing_etl.py"
+        ), "Expected src/pipelines/billing_etl.py to be created"
         content = open("src/pipelines/billing_etl.py").read()
-        assert "AbstractPipeline" in content or "Pipeline" in content, (
-            f"Expected pipeline class definition in generated file:\n{content}"
-        )
+        assert (
+            "AbstractPipeline" in content or "Pipeline" in content
+        ), f"Expected pipeline class definition in generated file:\n{content}"
 
     def test_init_creates_all_required_directories(self, temp_workspace):
         """init must create all 5 standard directories."""
         runner.invoke(app, ["init", ".", "--name", "test_pipe"])
 
-        for d in ("src/pipelines", "src/sources", "src/destinations", "src/transformations", "src/queries"):
+        for d in (
+            "src/pipelines",
+            "src/sources",
+            "src/destinations",
+            "src/transformations",
+            "src/queries",
+        ):
             assert os.path.isdir(d), f"Expected directory '{d}' to be created by init"
 
     def test_init_idempotent_does_not_overwrite(self, temp_workspace):
@@ -144,17 +152,24 @@ class TestCliInitAdvanced:
         assert result1.exit_code == 0, result1.stdout
 
         result2 = runner.invoke(app, ["init", ".", "--name", "my_pipe"])
-        assert result2.exit_code == 0, (
-            f"Second 'init' run should succeed (exit 0):\n{result2.stdout}"
-        )
+        assert (
+            result2.exit_code == 0
+        ), f"Second 'init' run should succeed (exit 0):\n{result2.stdout}"
         # Directories must still exist after second run
-        for d in ("src/pipelines", "src/sources", "src/destinations", "src/transformations", "src/queries"):
+        for d in (
+            "src/pipelines",
+            "src/sources",
+            "src/destinations",
+            "src/transformations",
+            "src/queries",
+        ):
             assert os.path.isdir(d), f"Directory '{d}' missing after second init"
 
 
 # ---------------------------------------------------------------------------
 # 'reflowfy deploy' — advanced coverage
 # ---------------------------------------------------------------------------
+
 
 class TestCliDeployAdvanced:
     """Tests for edge cases in the 'reflowfy deploy' Helm deployment command."""
@@ -173,8 +188,10 @@ class TestCliDeployAdvanced:
                     app,
                     [
                         "deploy",
-                        "--registry", "registry.test.local",
-                        "--kafka", "kafka.test:9092",
+                        "--registry",
+                        "registry.test.local",
+                        "--kafka",
+                        "kafka.test:9092",
                         # SASL is on by default and refuses to deploy without a
                         # password; these tests are about other flags entirely.
                         "--no-kafka-sasl",
@@ -184,9 +201,9 @@ class TestCliDeployAdvanced:
                 )
 
         assert result.exit_code == 1, result.stdout
-        assert "DATABASE_URL" in result.stdout, (
-            f"Expected DATABASE_URL error message:\n{result.stdout}"
-        )
+        assert (
+            "DATABASE_URL" in result.stdout
+        ), f"Expected DATABASE_URL error message:\n{result.stdout}"
 
     def test_database_url_parsed_into_helm_sets(self, temp_workspace):
         """DATABASE_URL is parsed and injected as postgresql.external.* helm --set flags."""
@@ -205,8 +222,10 @@ class TestCliDeployAdvanced:
                     app,
                     [
                         "deploy",
-                        "--registry", "registry.test.local",
-                        "--kafka", "kafka.test:9092",
+                        "--registry",
+                        "registry.test.local",
+                        "--kafka",
+                        "kafka.test:9092",
                         # SASL is on by default and refuses to deploy without a
                         # password; these tests are about other flags entirely.
                         "--no-kafka-sasl",
@@ -216,12 +235,12 @@ class TestCliDeployAdvanced:
                 )
 
         assert result.exit_code == 0, result.stdout
-        assert "postgresql.external.host=db.internal" in result.stdout, (
-            f"Expected 'postgresql.external.host=db.internal' in output:\n{result.stdout}"
-        )
-        assert "postgresql.external.database=mydb" in result.stdout, (
-            f"Expected 'postgresql.external.database=mydb' in output:\n{result.stdout}"
-        )
+        assert (
+            "postgresql.external.host=db.internal" in result.stdout
+        ), f"Expected 'postgresql.external.host=db.internal' in output:\n{result.stdout}"
+        assert (
+            "postgresql.external.database=mydb" in result.stdout
+        ), f"Expected 'postgresql.external.database=mydb' in output:\n{result.stdout}"
 
     def test_keda_min_max_in_helm_command(self, temp_workspace):
         """--keda --keda-min 2 --keda-max 20 should emit the correct replica --set flags."""
@@ -235,24 +254,28 @@ class TestCliDeployAdvanced:
                     app,
                     [
                         "deploy",
-                        "--registry", "registry.test.local",
-                        "--kafka", "kafka.test:9092",
+                        "--registry",
+                        "registry.test.local",
+                        "--kafka",
+                        "kafka.test:9092",
                         # SASL is on by default and refuses to deploy without a
                         # password; these tests are about other flags entirely.
                         "--no-kafka-sasl",
                         "--keda",
-                        "--keda-min", "2",
-                        "--keda-max", "20",
+                        "--keda-min",
+                        "2",
+                        "--keda-max",
+                        "20",
                     ],
                 )
 
         assert result.exit_code == 0, result.stdout
-        assert "worker.keda.minReplicaCount=2" in result.stdout, (
-            f"Expected 'worker.keda.minReplicaCount=2':\n{result.stdout}"
-        )
-        assert "worker.keda.maxReplicaCount=20" in result.stdout, (
-            f"Expected 'worker.keda.maxReplicaCount=20':\n{result.stdout}"
-        )
+        assert (
+            "worker.keda.minReplicaCount=2" in result.stdout
+        ), f"Expected 'worker.keda.minReplicaCount=2':\n{result.stdout}"
+        assert (
+            "worker.keda.maxReplicaCount=20" in result.stdout
+        ), f"Expected 'worker.keda.maxReplicaCount=20':\n{result.stdout}"
 
     def test_no_keda_workers_flag_sets_replica_count(self, temp_workspace):
         """--no-keda --workers 4 should set worker.replicaCount=4."""
@@ -266,25 +289,29 @@ class TestCliDeployAdvanced:
                     app,
                     [
                         "deploy",
-                        "--registry", "registry.test.local",
-                        "--kafka", "kafka.test:9092",
+                        "--registry",
+                        "registry.test.local",
+                        "--kafka",
+                        "kafka.test:9092",
                         # SASL is on by default and refuses to deploy without a
                         # password; these tests are about other flags entirely.
                         "--no-kafka-sasl",
                         "--no-keda",
-                        "--workers", "4",
+                        "--workers",
+                        "4",
                     ],
                 )
 
         assert result.exit_code == 0, result.stdout
-        assert "worker.replicaCount=4" in result.stdout, (
-            f"Expected 'worker.replicaCount=4':\n{result.stdout}"
-        )
+        assert (
+            "worker.replicaCount=4" in result.stdout
+        ), f"Expected 'worker.replicaCount=4':\n{result.stdout}"
 
 
 # ---------------------------------------------------------------------------
 # 'reflowfy build' — advanced coverage
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.usefixtures("uv_project")
 class TestCliBuildAdvanced:
@@ -301,17 +328,19 @@ class TestCliBuildAdvanced:
                 app,
                 [
                     "build",
-                    "--registry", "registry.test.local",
-                    "--tag", "v9.9.9",
+                    "--registry",
+                    "registry.test.local",
+                    "--tag",
+                    "v9.9.9",
                     "--no-push",
                 ],
             )
 
         assert result.exit_code == 0, result.stdout
         all_output = result.stdout
-        assert "v9.9.9" in all_output, (
-            f"Expected custom tag 'v9.9.9' referenced in output:\n{all_output}"
-        )
+        assert (
+            "v9.9.9" in all_output
+        ), f"Expected custom tag 'v9.9.9' referenced in output:\n{all_output}"
 
     def test_custom_project_in_image_names(self, temp_workspace):
         """--project acme should include 'acme' in the image namespace."""
@@ -324,13 +353,15 @@ class TestCliBuildAdvanced:
                 app,
                 [
                     "build",
-                    "--registry", "registry.test.local",
-                    "--project", "acme",
+                    "--registry",
+                    "registry.test.local",
+                    "--project",
+                    "acme",
                     "--no-push",
                 ],
             )
 
         assert result.exit_code == 0, result.stdout
-        assert "acme" in result.stdout, (
-            f"Expected 'acme' namespace in build output:\n{result.stdout}"
-        )
+        assert (
+            "acme" in result.stdout
+        ), f"Expected 'acme' namespace in build output:\n{result.stdout}"

@@ -196,6 +196,32 @@ def test_a_request_that_can_never_run_fails_at_the_call(
         assert _requests() == []
 
 
+def test_a_target_not_loaded_yet_is_found_by_discovering_the_project(monkeypatch) -> None:
+    # reflowfy test on one file, or a pytest importing only the parent's module, has
+    # not registered the pipeline it starts: the project is discovered, once.
+    from reflowfy.core import pipeline_discovery, pipeline_starts
+    from reflowfy.core.registry import pipeline_registry
+
+    monkeypatch.setattr(pipeline_starts, "_discovery_ran", False)
+    calls: List[str] = []
+    target = pipeline_registry.get(PLAIN)
+    monkeypatch.setitem(pipeline_registry._pipelines, "starts_late_target", target)
+    del pipeline_registry._pipelines["starts_late_target"]
+
+    def discover(*args: Any, **kwargs: Any) -> int:
+        calls.append("discover")
+        pipeline_registry._pipelines["starts_late_target"] = target
+        return 1
+
+    monkeypatch.setattr(pipeline_discovery, "discover_and_load_pipelines", discover)
+
+    assert check_target("starts_late_target", records=None, params={"region": "eu"})
+    with pytest.raises(PipelineStartError, match="no pipeline named 'starts_still_missing'"):
+        check_target("starts_still_missing", records=None, params={})
+
+    assert calls == ["discover"]  # once per process, not per missing name
+
+
 def test_the_error_is_a_value_error_so_no_retry_retries_it() -> None:
     assert issubclass(PipelineStartError, ValueError)
 

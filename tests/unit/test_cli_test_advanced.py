@@ -578,22 +578,19 @@ class TestCliTestParameters:
             '"_env": "hello"' in result.stdout
         ), f"Expected default 'hello' but got:\n{result.stdout}"
 
-    def test_choices_invalid_shows_warning_not_error(self, temp_workspace):
+    def test_choices_invalid_is_asked_again(self, temp_workspace):
         """
-        Invalid choice value emits a yellow warning but the pipeline still runs
-        (exit 0). The command does NOT enforce choices as a hard error.
+        A value outside choices is refused at the prompt (as /run would refuse it),
+        and asked again.
         """
         path = _write_choices_param_pipeline(temp_workspace)
 
-        with patch("rich.prompt.Prompt.ask", return_value="c"):
+        with patch("rich.prompt.Prompt.ask", side_effect=["c", "a"]) as ask:
             result = runner.invoke(app, ["test", path, "--dry-run"])
 
-        assert (
-            result.exit_code == 0
-        ), f"Expected exit 0 for invalid choice (warning only) but got:\n{result.stdout}"
-        assert (
-            "not in choices" in result.stdout
-        ), f"Expected 'not in choices' warning in output:\n{result.stdout}"
+        assert result.exit_code == 0, result.stdout
+        assert "try again" in result.stdout
+        assert ask.call_count == 2
 
     def test_multiple_pipelines_select_first(self, temp_workspace):
         """With two pipelines in the file, selecting '1' runs AlphaPipeline."""
@@ -677,13 +674,13 @@ class TestCliTestPush:
         ), f"Expected one record per ID:\n{result.stdout}"
 
     def test_push_no_ids_exits(self, temp_workspace):
-        """Empty ids list exits with code 1 and a clear error message."""
+        """An empty records list is a usage error (exit 2) with a clear message."""
         path = _write_push_pipeline(temp_workspace)
 
         with patch("rich.prompt.Prompt.ask", return_value="[]"):
             result = runner.invoke(app, ["test", path])
 
-        assert result.exit_code == 1, result.stdout
+        assert result.exit_code == 2, result.stdout
         assert (
             "No records" in result.stdout or "records" in result.stdout.lower()
         ), f"Expected 'No IDs provided' error:\n{result.stdout}"

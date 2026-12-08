@@ -48,9 +48,7 @@ class TestBuildCommand:
         """Build should warn when src/pipelines/ directory is missing."""
         with patch("reflowfy.cli.commands.build.docker") as mock_docker:
             mock_docker.build = MagicMock()
-            result = runner.invoke(
-                app, ["build", "--registry", "registry.test.local", "--no-push"]
-            )
+            result = runner.invoke(app, ["build", "--registry", "registry.test.local", "--no-push"])
             assert "No 'src/pipelines/' folder found" in result.stdout
 
     @patch("reflowfy.cli.commands.build.docker")
@@ -60,9 +58,7 @@ class TestBuildCommand:
         mock_docker.build = MagicMock()
         mock_docker.push = MagicMock()
 
-        result = runner.invoke(
-            app, ["build", "--registry", "registry.test.local", "--no-push"]
-        )
+        result = runner.invoke(app, ["build", "--registry", "registry.test.local", "--no-push"])
 
         assert result.exit_code == 0
         assert mock_docker.build.call_count == 3
@@ -99,9 +95,7 @@ class TestBuildCommand:
         mock_docker.build = MagicMock()
         mock_docker.push = MagicMock()
 
-        result = runner.invoke(
-            app, ["build", "--registry", "registry.test.local", "--no-push"]
-        )
+        result = runner.invoke(app, ["build", "--registry", "registry.test.local", "--no-push"])
 
         assert result.exit_code == 0
         mock_docker.push.assert_not_called()
@@ -113,9 +107,7 @@ class TestBuildCommand:
         mock_docker.build = MagicMock()
         mock_docker.push = MagicMock()
 
-        result = runner.invoke(
-            app, ["build", "--registry", "registry.test.local", "--push"]
-        )
+        result = runner.invoke(app, ["build", "--registry", "registry.test.local", "--push"])
 
         assert result.exit_code == 0
         assert mock_docker.push.call_count > 0

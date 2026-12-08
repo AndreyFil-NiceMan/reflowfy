@@ -51,6 +51,8 @@ class BatchReport:
 
     label: Optional[str] = None
     fetched: int = 0
+    jobs: int = 0
+    """Jobs run: the source's split() divides a batch into jobs, as the manager does."""
     transformed: List[Any] = field(default_factory=lambda: [])
     applied: List[AppliedStep] = field(default_factory=lambda: [])
     error: Optional[BaseException] = None
@@ -73,6 +75,7 @@ class BatchReport:
     def to_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {
             "label": self.label,
+            "jobs": self.jobs,
             "records_fetched": self.fetched,
             "records_out": len(self.transformed),
             "records_skipped": self.skipped,
@@ -299,7 +302,8 @@ def report_batch(report: BatchReport, opts: TestOptions, indent: str = "") -> No
 
     for reason in report.jobs_dropped:
         console.print(f"{indent}[yellow]⏭️  Job dropped by pipeline (SkipJob): {reason}[/yellow]")
-    console.print(f"{indent}[green]✓ Fetched {report.fetched} records[/green]")
+    in_jobs = f" in {report.jobs} jobs" if report.jobs > 1 else ""
+    console.print(f"{indent}[green]✓ Fetched {report.fetched} records{in_jobs}[/green]")
     if report.fetched == 0:
         if report.jobs_dropped:
             return
