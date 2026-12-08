@@ -2,7 +2,7 @@
 
 Parameter coercion corner cases, the pipeline constructor's validation, the
 "call resolve() first" guards, the registry singleton, JSON normalisation,
-Jinja parameter extraction, ID-based pipeline guards, discovery's sys.path
+Jinja parameter extraction, PushPipeline guards, discovery's sys.path
 handling and the query-dir fallback.
 """
 
@@ -233,7 +233,7 @@ def _id_pipeline_class(name: str, **attrs: Any) -> type:
 class TestPushPipeline:
     def test_declaring_records_yourself_is_rejected(self, isolated_registry: None) -> None:
         cls = _id_pipeline_class(
-            "gaps_id_input_ids", define_parameters=lambda self: [PipelineParameter("records")]
+            "gaps_push_records", define_parameters=lambda self: [PipelineParameter("records")]
         )
         with pytest.raises(ValueError, match="Do not define 'records'"):
             cls().get_all_parameters()

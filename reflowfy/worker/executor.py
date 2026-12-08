@@ -185,6 +185,23 @@ class WorkerExecutor(JobStore):
         finally:
             self.record_job_metrics(pipeline_name, stats)
 
+    async def _set_retry_params(
+        self, job_id: str, stats: "JobStats", runtime_params: Dict[str, Any]
+    ) -> None:
+        """``retry_count``/``is_retry`` for a job that ``job_retry`` sent again.
+
+        The manager plans every job as a first attempt (``retry_count`` 0); the retries
+        a job already used live in its row's stats, so a retried job reads them here and
+        its hooks see ``retry_count`` n and ``is_retry`` True. Only for a ``job_retry``
+        pipeline: nothing else retries a job with a count. Unreadable: a first attempt.
+        """
+        if not stats.job_retry_enabled:
+            return
+        previous = await self._previous_retries(job_id)
+        if previous is not None and previous[0]:
+            runtime_params["retry_count"] = previous[0]
+            runtime_params["is_retry"] = True
+
     async def _execute_job_inner(
         self,
         job_payload: Dict[str, Any],
@@ -231,6 +248,7 @@ class WorkerExecutor(JobStore):
             source_descriptor: Dict[str, Any] = job_payload.get("source") or {}
 
             runtime_params = build_flat_runtime_params_from_metadata(metadata)
+            await self._set_retry_params(job_id, stats, runtime_params)
 
             # Rebuild the planned source slice the manager assigned to this job.
             source = SourceFactory.from_descriptor(source_descriptor)
@@ -327,8 +345,9 @@ class WorkerExecutor(JobStore):
                         await destination.close()
                         # Starts the first call asked for are replaced by this call's.
                         drop_current(ORIGIN_DEFINE_DESTINATION)
-                        with pipeline_step("define_destination", pipeline_name), origin_scope(
-                            ORIGIN_DEFINE_DESTINATION
+                        with (
+                            pipeline_step("define_destination", pipeline_name),
+                            origin_scope(ORIGIN_DEFINE_DESTINATION),
                         ):
                             # User code: off the loop, like the first call (job_runner).
                             destination = as_destination(

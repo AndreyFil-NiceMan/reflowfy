@@ -100,8 +100,8 @@ class _TypedParamsPipeline(AbstractPipeline):
         return []
 
 
-class _IdBasedTestPipeline(PushPipeline):
-    name = "_test_id_based"
+class _PushTestPipeline(PushPipeline):
+    name = "_test_push"
 
     def define_parameters(self):
         return [
@@ -118,8 +118,8 @@ class _IdBasedTestPipeline(PushPipeline):
         return []
 
 
-class _IdBasedNoExtraParamsPipeline(PushPipeline):
-    name = "_test_id_based_no_extra"
+class _PushNoExtraParamsPipeline(PushPipeline):
+    name = "_test_push_no_extra"
 
     def define_parameters(self):
         return []
@@ -152,14 +152,14 @@ def typed_client():
 
 
 @pytest.fixture(scope="module")
-def id_based_client():
-    app, local, dist = _build_app(_IdBasedTestPipeline())
+def push_client():
+    app, local, dist = _build_app(_PushTestPipeline())
     return TestClient(app), local, dist
 
 
 @pytest.fixture(scope="module")
-def id_based_no_extra_client():
-    app, local, dist = _build_app(_IdBasedNoExtraParamsPipeline())
+def push_no_extra_client():
+    app, local, dist = _build_app(_PushNoExtraParamsPipeline())
     return TestClient(app), local, dist
 
 
@@ -305,64 +305,64 @@ class TestTypedQueryParams:
 # ---------------------------------------------------------------------------
 
 
-class TestIdBasedRouteBody:
-    def test_ids_in_body_accepted(self, id_based_client):
-        client, local, _ = id_based_client
+class TestPushRouteBody:
+    def test_records_in_body_accepted(self, push_client):
+        client, local, _ = push_client
         local.reset_mock()
         r = client.post(
-            "/pipelines/_test_id_based/run",
+            "/pipelines/_test_push/run",
             params={"mode": "local"},
             json={"records": [1, 2, 3]},
         )
         assert r.status_code == 200
 
-    def test_ids_passed_to_executor(self, id_based_client):
-        client, local, _ = id_based_client
+    def test_records_passed_to_executor(self, push_client):
+        client, local, _ = push_client
         local.reset_mock()
         client.post(
-            "/pipelines/_test_id_based/run",
+            "/pipelines/_test_push/run",
             params={"mode": "local"},
             json={"records": [10, 20, 30]},
         )
         _, kwargs = local.execute.call_args
         assert kwargs["runtime_params"]["records"] == [10, 20, 30]
 
-    def test_extra_scalar_param_passed_as_query(self, id_based_client):
+    def test_extra_scalar_param_passed_as_query(self, push_client):
         """Scalar params (e.g. `env`) are query params; only `ids` is in the body."""
-        client, local, _ = id_based_client
+        client, local, _ = push_client
         local.reset_mock()
         client.post(
-            "/pipelines/_test_id_based/run",
+            "/pipelines/_test_push/run",
             params={"mode": "local", "env": "staging"},
             json={"records": [1]},
         )
         _, kwargs = local.execute.call_args
         assert kwargs["runtime_params"]["env"] == "staging"
 
-    def test_missing_ids_rejected(self, id_based_client):
-        client, _, _ = id_based_client
+    def test_missing_records_rejected(self, push_client):
+        client, _, _ = push_client
         r = client.post(
-            "/pipelines/_test_id_based/run",
+            "/pipelines/_test_push/run",
             params={"mode": "local"},
             json={"env": "prod"},
         )
         assert r.status_code == 422
 
-    def test_ids_as_string_in_query_param_rejected(self, id_based_client):
+    def test_records_as_string_in_query_param_rejected(self, push_client):
         """ids must not be accepted as a query string — body only."""
-        client, _, _ = id_based_client
+        client, _, _ = push_client
         r = client.post(
-            "/pipelines/_test_id_based/run",
+            "/pipelines/_test_push/run",
             params={"mode": "local", "records": "1,2,3"},
         )
         # Without a body providing ids, the request must fail (422)
         assert r.status_code == 422
 
-    def test_ids_only_pipeline_no_extra_fields(self, id_based_no_extra_client):
-        client, local, _ = id_based_no_extra_client
+    def test_records_only_pipeline_no_extra_fields(self, push_no_extra_client):
+        client, local, _ = push_no_extra_client
         local.reset_mock()
         r = client.post(
-            "/pipelines/_test_id_based_no_extra/run",
+            "/pipelines/_test_push_no_extra/run",
             params={"mode": "local"},
             json={"records": ["a", "b"]},
         )
@@ -370,21 +370,21 @@ class TestIdBasedRouteBody:
         _, kwargs = local.execute.call_args
         assert kwargs["runtime_params"]["records"] == ["a", "b"]
 
-    def test_ids_can_be_strings(self, id_based_client):
-        client, local, _ = id_based_client
+    def test_records_can_be_strings(self, push_client):
+        client, local, _ = push_client
         local.reset_mock()
         r = client.post(
-            "/pipelines/_test_id_based/run",
+            "/pipelines/_test_push/run",
             params={"mode": "local"},
             json={"records": ["user-1", "user-2"]},
         )
         assert r.status_code == 200
 
-    def test_empty_ids_list_accepted(self, id_based_client):
-        client, local, _ = id_based_client
+    def test_empty_records_list_accepted(self, push_client):
+        client, local, _ = push_client
         local.reset_mock()
         r = client.post(
-            "/pipelines/_test_id_based/run",
+            "/pipelines/_test_push/run",
             params={"mode": "local"},
             json={"records": []},
         )
@@ -429,10 +429,10 @@ class TestFailureResponse:
         )
         assert r.status_code == 422
 
-    def test_id_based_pipeline_failure_returns_422(self):
-        client = self._make_failing_app(_IdBasedTestPipeline())
+    def test_push_pipeline_failure_returns_422(self):
+        client = self._make_failing_app(_PushTestPipeline())
         r = client.post(
-            "/pipelines/_test_id_based/run",
+            "/pipelines/_test_push/run",
             params={"mode": "local"},
             json={"records": [1, 2, 3]},
         )

@@ -190,11 +190,9 @@ class TestPlanSlicesCarriesJobParams:
         assert all(s.params == {"pushed_records": [7]} for s in slices)
 
     def test_a_list_of_records_is_one_job_carrying_them(self):
-        slices = list(plan_slices(PlannedJob([{"id": 1}], {"current_id": 1}), {}))
+        slices = list(plan_slices(PlannedJob([{"id": 1}], {"slice_id": 1}), {}))
 
-        assert [(s.source.fetch({}), s.params) for s in slices] == [
-            ([{"id": 1}], {"current_id": 1})
-        ]
+        assert [(s.source.fetch({}), s.params) for s in slices] == [([{"id": 1}], {"slice_id": 1})]
 
 
 class TestJobHelper:
@@ -203,14 +201,14 @@ class TestJobHelper:
     def test_job_carries_its_records_and_params(self):
         from reflowfy import job
 
-        assert job([{"n": 1}], current_id=7) == PlannedJob([{"n": 1}], {"current_id": 7})
+        assert job([{"n": 1}], slice_id=7) == PlannedJob([{"n": 1}], {"slice_id": 7})
 
     def test_job_params_reach_each_planned_slice(self):
         from reflowfy import job
 
-        slices = list(plan_slices([job([{"n": i}], current_id=i) for i in (1, 2)], {}))
+        slices = list(plan_slices([job([{"n": i}], slice_id=i) for i in (1, 2)], {}))
 
-        assert [s.params for s in slices] == [{"current_id": 1}, {"current_id": 2}]
+        assert [s.params for s in slices] == [{"slice_id": 1}, {"slice_id": 2}]
 
     def test_a_plan_without_job_falls_back_to_the_execution_params(self):
         """chunk() attaches nothing, so those jobs just get the execution's params."""
@@ -223,9 +221,9 @@ class TestJobHelper:
     def test_execution_only_params_reach_no_job(self):
         plan = ResolvedPlan({"records": [1, 2], "env": "prod"}, None, ("records",))
 
-        assert plan.job_params(PlannedJob([], {"current_id": 1})) == {
+        assert plan.job_params(PlannedJob([], {"slice_id": 1})) == {
             "env": "prod",
-            "current_id": 1,
+            "slice_id": 1,
         }
 
 

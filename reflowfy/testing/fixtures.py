@@ -48,6 +48,10 @@ _RESERVED_PARAMS = {
     "batch_id",
     "pipeline_name",
     "created_at",
+    "batch_number",
+    "total_batches",
+    "retry_count",
+    "is_retry",
     "skip_reason",
     "skip_extra",
 }

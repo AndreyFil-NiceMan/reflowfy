@@ -8,7 +8,7 @@ Prerequisites:
     - ReflowManager running on localhost:8002
 
 Run with:
-    pytest tests/e2e/test_id_based_pipeline.py -v
+    pytest tests/e2e/test_push_pipeline.py -v
 """
 
 import os
@@ -53,12 +53,12 @@ def _wait_for_completion(client, execution_id, max_wait=120):
 class TestPushPipelineE2E:
     """E2E tests for the PushPipeline feature."""
 
-    def test_id_based_pipeline_starts(self, client):
+    def test_push_pipeline_starts(self, client):
         """Test that PushPipeline can start with a list of IDs."""
         response = client.post(
             "/run",
             json={
-                "pipeline_name": "e2e_id_based_pipeline_test",
+                "pipeline_name": "e2e_push_pipeline_test",
                 "runtime_params": {
                     "records": ["alpha", "beta", "gamma"],
                 },
@@ -66,19 +66,19 @@ class TestPushPipelineE2E:
         )
 
         if response.status_code == 404:
-            pytest.skip("e2e_id_based_pipeline_test pipeline not registered")
+            pytest.skip("e2e_push_pipeline_test pipeline not registered")
 
         assert (
             response.status_code == 202
         ), f"Expected 202, got {response.status_code}: {response.text}"
         data = response.json()
         assert "execution_id" in data
-        assert data["pipeline_name"] == "e2e_id_based_pipeline_test"
+        assert data["pipeline_name"] == "e2e_push_pipeline_test"
         assert data["state"] == "pending"
 
         print(f"✅ PushPipeline started: {data['execution_id']}")
 
-    def test_id_based_pipeline_creates_jobs_per_id(self, client):
+    def test_push_pipeline_creates_jobs_per_id(self, client):
         """
         Test that PushPipeline creates jobs for each ID.
 
@@ -88,7 +88,7 @@ class TestPushPipelineE2E:
         response = client.post(
             "/run",
             json={
-                "pipeline_name": "e2e_id_based_pipeline_test",
+                "pipeline_name": "e2e_push_pipeline_test",
                 "runtime_params": {
                     "records": ["id_1", "id_2", "id_3"],
                     "records_per_id": 10,  # 10 records per ID
@@ -97,7 +97,7 @@ class TestPushPipelineE2E:
         )
 
         if response.status_code == 404:
-            pytest.skip("e2e_id_based_pipeline_test pipeline not registered")
+            pytest.skip("e2e_push_pipeline_test pipeline not registered")
 
         assert response.status_code == 202
         execution_id = response.json()["execution_id"]
@@ -124,12 +124,12 @@ class TestPushPipelineE2E:
 
         print(f"✅ PushPipeline created {total_jobs} jobs for 3 IDs")
 
-    def test_id_based_pipeline_completes_successfully(self, client):
+    def test_push_pipeline_completes_successfully(self, client):
         """Test that PushPipeline runs to completion with all jobs passing."""
         response = client.post(
             "/run",
             json={
-                "pipeline_name": "e2e_id_based_pipeline_test",
+                "pipeline_name": "e2e_push_pipeline_test",
                 "runtime_params": {
                     "records": ["user_001", "user_002"],
                     "records_per_id": 5,
@@ -138,7 +138,7 @@ class TestPushPipelineE2E:
         )
 
         if response.status_code == 404:
-            pytest.skip("e2e_id_based_pipeline_test pipeline not registered")
+            pytest.skip("e2e_push_pipeline_test pipeline not registered")
 
         assert response.status_code == 202
         execution_id = response.json()["execution_id"]
@@ -158,12 +158,12 @@ class TestPushPipelineE2E:
 
         print(f"✅ PushPipeline completed: {stats['jobs_completed']}/{stats['total_jobs']} jobs")
 
-    def test_id_based_pipeline_single_id(self, client):
+    def test_push_pipeline_single_id(self, client):
         """Test PushPipeline works with a single ID."""
         response = client.post(
             "/run",
             json={
-                "pipeline_name": "e2e_id_based_pipeline_test",
+                "pipeline_name": "e2e_push_pipeline_test",
                 "runtime_params": {
                     "records": ["single_entity"],
                     "records_per_id": 5,
@@ -172,7 +172,7 @@ class TestPushPipelineE2E:
         )
 
         if response.status_code == 404:
-            pytest.skip("e2e_id_based_pipeline_test pipeline not registered")
+            pytest.skip("e2e_push_pipeline_test pipeline not registered")
 
         assert response.status_code == 202
         execution_id = response.json()["execution_id"]
@@ -187,14 +187,14 @@ class TestPushPipelineE2E:
 
         print(f"✅ Single-ID pipeline completed: {stats['jobs_completed']} job")
 
-    def test_id_based_pipeline_many_ids(self, client):
+    def test_push_pipeline_many_ids(self, client):
         """Test PushPipeline with many IDs to verify scaling."""
         ids = [f"entity_{i}" for i in range(10)]
 
         response = client.post(
             "/run",
             json={
-                "pipeline_name": "e2e_id_based_pipeline_test",
+                "pipeline_name": "e2e_push_pipeline_test",
                 "runtime_params": {
                     "records": ids,
                     "records_per_id": 5,  # 10 IDs × 5 records / 5 batch = 10 jobs
@@ -203,7 +203,7 @@ class TestPushPipelineE2E:
         )
 
         if response.status_code == 404:
-            pytest.skip("e2e_id_based_pipeline_test pipeline not registered")
+            pytest.skip("e2e_push_pipeline_test pipeline not registered")
 
         assert response.status_code == 202
         execution_id = response.json()["execution_id"]
@@ -220,18 +220,18 @@ class TestPushPipelineE2E:
             f"✅ Many-IDs pipeline completed: {stats['jobs_completed']}/{stats['total_jobs']} jobs from {len(ids)} IDs"
         )
 
-    def test_id_based_pipeline_missing_ids_fails(self, client):
+    def test_push_pipeline_missing_ids_fails(self, client):
         """Test that omitting 'ids' parameter returns validation error."""
         response = client.post(
             "/run",
             json={
-                "pipeline_name": "e2e_id_based_pipeline_test",
+                "pipeline_name": "e2e_push_pipeline_test",
                 "runtime_params": {},  # No 'ids' provided
             },
         )
 
         if response.status_code == 404:
-            pytest.skip("e2e_id_based_pipeline_test pipeline not registered")
+            pytest.skip("e2e_push_pipeline_test pipeline not registered")
 
         # The pipeline should either:
         # 1. Return 202 and then fail during execution (ids validation)
@@ -249,10 +249,10 @@ class TestPushPipelineE2E:
             print("✅ Missing IDs correctly rejected at API level")
 
 
-class TestIdBasedBatchPipelineE2E:
+class TestPushBatchPipelineE2E:
     """E2E tests for PushPipeline with records_per_job > 1."""
 
-    def test_ids_batch_size_groups_ids(self, client):
+    def test_records_per_job_groups_ids(self, client):
         """
         Test that records_per_job=2 groups IDs so define_source receives
         lists of 2 IDs, not individual IDs.
@@ -264,7 +264,7 @@ class TestIdBasedBatchPipelineE2E:
         response = client.post(
             "/run",
             json={
-                "pipeline_name": "e2e_id_based_batch_pipeline_test",
+                "pipeline_name": "e2e_push_batch_pipeline_test",
                 "runtime_params": {
                     "records": ["a", "b", "c", "d", "e", "f"],
                     "records_per_id": 5,
@@ -273,7 +273,7 @@ class TestIdBasedBatchPipelineE2E:
         )
 
         if response.status_code == 404:
-            pytest.skip("e2e_id_based_batch_pipeline_test pipeline not registered")
+            pytest.skip("e2e_push_batch_pipeline_test pipeline not registered")
 
         assert response.status_code == 202
         execution_id = response.json()["execution_id"]
@@ -290,7 +290,7 @@ class TestIdBasedBatchPipelineE2E:
             f"✅ Batch pipeline completed: {stats['jobs_completed']}/{stats['total_jobs']} jobs (batch_size=2)"
         )
 
-    def test_ids_batch_size_odd_remainder(self, client):
+    def test_records_per_job_odd_remainder(self, client):
         """
         Test that an uneven batch (5 IDs with batch_size=2) correctly
         handles the final batch of 1 ID.
@@ -304,7 +304,7 @@ class TestIdBasedBatchPipelineE2E:
         response = client.post(
             "/run",
             json={
-                "pipeline_name": "e2e_id_based_batch_pipeline_test",
+                "pipeline_name": "e2e_push_batch_pipeline_test",
                 "runtime_params": {
                     "records": ["x1", "x2", "x3", "x4", "x5"],
                     "records_per_id": 5,
@@ -313,7 +313,7 @@ class TestIdBasedBatchPipelineE2E:
         )
 
         if response.status_code == 404:
-            pytest.skip("e2e_id_based_batch_pipeline_test pipeline not registered")
+            pytest.skip("e2e_push_batch_pipeline_test pipeline not registered")
 
         assert response.status_code == 202
         execution_id = response.json()["execution_id"]

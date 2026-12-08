@@ -58,8 +58,13 @@ class RuntimeParams(TypedDict, total=False):
     batch_id: str
     pipeline_name: str
     created_at: str  # ISO 8601 string, not a datetime
+    # The checkpoint batch (of CHECKPOINT_BATCH_SIZE jobs) this job was planned in,
+    # 1-based, and how many there are; `reflowfy test` runs one batch (1 of 1).
     batch_number: int
     total_batches: int
+    # How many automatic retries (`job_retry`) this job already used, and whether
+    # this run is one of them. 0/False on a first attempt and wherever nothing
+    # retries a job by itself (a re-run after a lost worker, /retry-failed).
     retry_count: int
     is_retry: bool
     # PushPipeline only. `records` is the caller's whole pushed list, and exists
@@ -67,8 +72,8 @@ class RuntimeParams(TypedDict, total=False):
     # once, before any job exists, so it is the one hook that reads it. The
     # manager strips it from each job before dispatch (a job handling 100
     # records has no use for the other million). `pushed_records` is one job's
-    # share, set only when the pipeline implements `define_source` (the pushed
-    # records are keys to fetch with); otherwise they are the job's records.
+    # share of them, as pushed: with `define_source` it travels as the job's param
+    # (the keys to fetch with); without, the worker sets it from the job's records.
     records: List[Any]
     pushed_records: List[Any]
     # Written by the framework when a hook raises SkipJob: the reason the job

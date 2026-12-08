@@ -237,7 +237,7 @@ def id_pipeline_add_metadata(records: Records, runtime_params: Dict[str, Any]) -
     execution_id = runtime_params.get("execution_id", "unknown")
     for record in records:
         record["_processed_by_id_pipeline"] = True
-        record["_current_ids"] = pushed_records
+        record["_pushed_records"] = pushed_records
         record["_execution_id"] = execution_id
     return records
 
@@ -247,7 +247,7 @@ def id_pipeline_enrich(records: Records, runtime_params: Dict[str, Any]) -> Reco
     """Enriches records with computed fields based on ID processing."""
     for record in records:
         record["_id_pipeline_verified"] = record.get("_processed_by_id_pipeline", False)
-        record["_test_pipeline"] = "e2e_id_based_pipeline_test"
+        record["_test_pipeline"] = "e2e_push_pipeline_test"
     return records
 
 
@@ -422,6 +422,6 @@ def id_fanout_stamp(records: Records, runtime_params: Dict[str, Any]) -> Records
     saw_ids = "records" in runtime_params
     for record in records:
         record["saw_ids_param"] = saw_ids
-        record["job_current_id"] = runtime_params.get("current_id")
+        record["job_parent_id"] = runtime_params.get("parent_id")
         record["_execution_id"] = runtime_params.get("execution_id", "")
     return records

@@ -298,14 +298,14 @@ class BetaPipeline(AbstractPipeline):
     return _write_file(workspace, "multi_pipeline.py", content)
 
 
-def _write_id_based_pipeline(workspace, records_per_job=2):
+def _write_push_pipeline(workspace, records_per_job=2):
     """PushPipeline file with a configurable records_per_job."""
     content = f"""\
 from reflowfy.core.push_pipeline import PushPipeline
 
 
 class CliTestPushPipeline(PushPipeline):
-    name = "cli_id_based_test"
+    name = "cli_push_test"
     records_per_job = {records_per_job}
 
     def define_source(self, runtime_params):
@@ -326,17 +326,17 @@ class CliTestPushPipeline(PushPipeline):
     def define_transformations(self, records, runtime_params):
         return []
 """
-    return _write_file(workspace, "id_based_pipeline.py", content)
+    return _write_file(workspace, "push_pipeline.py", content)
 
 
-def _write_id_based_define_jobs_pipeline(workspace):
+def _write_push_define_jobs_pipeline(workspace):
     """PushPipeline that owns its splitting and defines NO define_source."""
     content = """\
 from reflowfy.core.push_pipeline import PushPipeline
 
 
-class CliTestIdBasedDefineJobsPipeline(PushPipeline):
-    name = "cli_id_based_define_jobs"
+class CliTestPushDefineJobsPipeline(PushPipeline):
+    name = "cli_push_define_jobs"
 
     # No define_source on purpose: define_jobs owns the splitting, so the base
     # class must not force a stub.
@@ -355,7 +355,7 @@ class CliTestIdBasedDefineJobsPipeline(PushPipeline):
     def define_transformations(self, records, runtime_params):
         return []
 """
-    return _write_file(workspace, "id_based_define_jobs_pipeline.py", content)
+    return _write_file(workspace, "push_define_jobs_pipeline.py", content)
 
 
 def _write_transform_pipeline(workspace):
@@ -537,9 +537,9 @@ class TestCliTestParameters:
         assert result.exit_code == 0, result.stdout
         # The source builds records with _count = params["count"] (int)
         # JSON output shows "\"_count\": 42" (no quotes around the number)
-        assert '"_count": 42' in result.stdout, (
-            f"Expected int 42 in dry-run output but got:\n{result.stdout}"
-        )
+        assert (
+            '"_count": 42' in result.stdout
+        ), f"Expected int 42 in dry-run output but got:\n{result.stdout}"
 
     def test_float_param_coerced(self, temp_workspace):
         """Prompt returns '1.5'; pipeline receives ratio == 1.5 (float)."""
@@ -549,9 +549,9 @@ class TestCliTestParameters:
             result = runner.invoke(app, ["test", path, "--dry-run"])
 
         assert result.exit_code == 0, result.stdout
-        assert '"_ratio": 1.5' in result.stdout, (
-            f"Expected float 1.5 in dry-run output but got:\n{result.stdout}"
-        )
+        assert (
+            '"_ratio": 1.5' in result.stdout
+        ), f"Expected float 1.5 in dry-run output but got:\n{result.stdout}"
 
     def test_bool_param_uses_confirm(self, temp_workspace):
         """Bool params use Confirm.ask (not Prompt.ask); returns True directly."""
@@ -561,9 +561,9 @@ class TestCliTestParameters:
             result = runner.invoke(app, ["test", path, "--dry-run"])
 
         assert result.exit_code == 0, result.stdout
-        assert '"_enabled": true' in result.stdout, (
-            f"Expected bool true in dry-run output but got:\n{result.stdout}"
-        )
+        assert (
+            '"_enabled": true' in result.stdout
+        ), f"Expected bool true in dry-run output but got:\n{result.stdout}"
 
     def test_optional_param_uses_default_on_empty(self, temp_workspace):
         """When Prompt returns the default value for an optional param, it is used."""
@@ -574,9 +574,9 @@ class TestCliTestParameters:
             result = runner.invoke(app, ["test", path, "--dry-run"])
 
         assert result.exit_code == 0, result.stdout
-        assert '"_env": "hello"' in result.stdout, (
-            f"Expected default 'hello' but got:\n{result.stdout}"
-        )
+        assert (
+            '"_env": "hello"' in result.stdout
+        ), f"Expected default 'hello' but got:\n{result.stdout}"
 
     def test_choices_invalid_shows_warning_not_error(self, temp_workspace):
         """
@@ -588,12 +588,12 @@ class TestCliTestParameters:
         with patch("rich.prompt.Prompt.ask", return_value="c"):
             result = runner.invoke(app, ["test", path, "--dry-run"])
 
-        assert result.exit_code == 0, (
-            f"Expected exit 0 for invalid choice (warning only) but got:\n{result.stdout}"
-        )
-        assert "not in choices" in result.stdout, (
-            f"Expected 'not in choices' warning in output:\n{result.stdout}"
-        )
+        assert (
+            result.exit_code == 0
+        ), f"Expected exit 0 for invalid choice (warning only) but got:\n{result.stdout}"
+        assert (
+            "not in choices" in result.stdout
+        ), f"Expected 'not in choices' warning in output:\n{result.stdout}"
 
     def test_multiple_pipelines_select_first(self, temp_workspace):
         """With two pipelines in the file, selecting '1' runs AlphaPipeline."""
@@ -603,9 +603,9 @@ class TestCliTestParameters:
             result = runner.invoke(app, ["test", path, "--dry-run"])
 
         assert result.exit_code == 0, result.stdout
-        assert "multi_alpha" in result.stdout, (
-            f"Expected pipeline 'multi_alpha' to run:\n{result.stdout}"
-        )
+        assert (
+            "multi_alpha" in result.stdout
+        ), f"Expected pipeline 'multi_alpha' to run:\n{result.stdout}"
 
     def test_multiple_pipelines_invalid_choice_exits(self, temp_workspace):
         """Selecting an out-of-range number (e.g. '99') exits with code 1."""
@@ -615,9 +615,9 @@ class TestCliTestParameters:
             result = runner.invoke(app, ["test", path, "--dry-run"])
 
         assert result.exit_code == 1, result.stdout
-        assert "Invalid choice" in result.stdout or "invalid" in result.stdout.lower(), (
-            f"Expected 'Invalid choice' error:\n{result.stdout}"
-        )
+        assert (
+            "Invalid choice" in result.stdout or "invalid" in result.stdout.lower()
+        ), f"Expected 'Invalid choice' error:\n{result.stdout}"
 
 
 # ---------------------------------------------------------------------------
@@ -625,25 +625,25 @@ class TestCliTestParameters:
 # ---------------------------------------------------------------------------
 
 
-class TestCliTestIdBased:
+class TestCliTestPush:
     """Verify PushPipeline-specific behaviour in the test command."""
 
-    def test_id_based_pipeline_detected(self, temp_workspace):
+    def test_push_pipeline_detected(self, temp_workspace):
         """Command output should mention 'PushPipeline' when the type is detected."""
-        path = _write_id_based_pipeline(temp_workspace, records_per_job=2)
+        path = _write_push_pipeline(temp_workspace, records_per_job=2)
 
         # Prompt: first call for 'records' param, mock returning 6 IDs
         with patch("rich.prompt.Prompt.ask", return_value="[1, 2, 3, 4, 5, 6]"):
             result = runner.invoke(app, ["test", path, "--dry-run"])
 
         assert result.exit_code == 0, result.stdout
-        assert "PushPipeline" in result.stdout, (
-            f"Expected 'PushPipeline' in output:\n{result.stdout}"
-        )
+        assert (
+            "PushPipeline" in result.stdout
+        ), f"Expected 'PushPipeline' in output:\n{result.stdout}"
 
-    def test_id_based_batched_by_batch_size(self, temp_workspace):
+    def test_push_batched_by_batch_size(self, temp_workspace):
         """6 IDs with records_per_job=2 should produce 3 batches."""
-        path = _write_id_based_pipeline(temp_workspace, records_per_job=2)
+        path = _write_push_pipeline(temp_workspace, records_per_job=2)
 
         with patch("rich.prompt.Prompt.ask", return_value="[1, 2, 3, 4, 5, 6]"):
             result = runner.invoke(app, ["test", path, "--dry-run"])
@@ -653,20 +653,18 @@ class TestCliTestIdBased:
         # A batch count alone passes even when every batch failed to resolve its
         # source and nothing was processed, which is how this test sat green
         # while reporting "0 records processed".
-        assert "Setup failed" not in result.stdout, (
-            f"A batch failed to set up:\n{result.stdout}"
-        )
-        assert "6 records processed" in result.stdout, (
-            f"Expected all 6 IDs to yield a record:\n{result.stdout}"
-        )
+        assert "Setup failed" not in result.stdout, f"A batch failed to set up:\n{result.stdout}"
+        assert (
+            "6 records processed" in result.stdout
+        ), f"Expected all 6 IDs to yield a record:\n{result.stdout}"
 
-    def test_id_based_with_define_jobs_needs_no_define_source(self, temp_workspace):
+    def test_push_with_define_jobs_needs_no_define_source(self, temp_workspace):
         """define_source is optional once define_jobs owns the splitting.
 
         The per-ID branch of `reflowfy test` calls define_source, so it must not
         claim a pipeline that plans its own jobs.
         """
-        path = _write_id_based_define_jobs_pipeline(temp_workspace)
+        path = _write_push_define_jobs_pipeline(temp_workspace)
 
         with patch("rich.prompt.Prompt.ask", return_value="[1, 2, 3]"):
             result = runner.invoke(app, ["test", path, "--dry-run"])
@@ -674,25 +672,25 @@ class TestCliTestIdBased:
         assert result.exit_code == 0, result.stdout
         assert "Setup failed" not in result.stdout, result.stdout
         assert "must implement define_source" not in result.stdout, result.stdout
-        assert "3 records processed" in result.stdout, (
-            f"Expected one record per ID:\n{result.stdout}"
-        )
+        assert (
+            "3 records processed" in result.stdout
+        ), f"Expected one record per ID:\n{result.stdout}"
 
-    def test_id_based_no_ids_exits(self, temp_workspace):
+    def test_push_no_ids_exits(self, temp_workspace):
         """Empty ids list exits with code 1 and a clear error message."""
-        path = _write_id_based_pipeline(temp_workspace)
+        path = _write_push_pipeline(temp_workspace)
 
         with patch("rich.prompt.Prompt.ask", return_value="[]"):
             result = runner.invoke(app, ["test", path])
 
         assert result.exit_code == 1, result.stdout
-        assert "No records" in result.stdout or "records" in result.stdout.lower(), (
-            f"Expected 'No IDs provided' error:\n{result.stdout}"
-        )
+        assert (
+            "No records" in result.stdout or "records" in result.stdout.lower()
+        ), f"Expected 'No IDs provided' error:\n{result.stdout}"
 
-    def test_id_based_dry_run_skips_destination(self, temp_workspace):
+    def test_push_dry_run_skips_destination(self, temp_workspace):
         """--dry-run should skip destination send even for PushPipeline."""
-        path = _write_id_based_pipeline(temp_workspace, records_per_job=3)
+        path = _write_push_pipeline(temp_workspace, records_per_job=3)
 
         with patch("rich.prompt.Prompt.ask", return_value="[1, 2, 3]"):
             result = runner.invoke(app, ["test", path, "--dry-run"])
@@ -700,7 +698,7 @@ class TestCliTestIdBased:
         assert result.exit_code == 0, result.stdout
         assert "Dry run" in result.stdout, f"Expected 'Dry run' in output:\n{result.stdout}"
 
-    def test_id_based_source_fetch_failure_continues(self, temp_workspace):
+    def test_push_source_fetch_failure_continues(self, temp_workspace):
         """
         If source.fetch raises for one batch the command should continue
         to process remaining batches (no hard exit 1 on partial failure).
@@ -711,7 +709,7 @@ from reflowfy.core.push_pipeline import PushPipeline
 
 
 class PartialFailPipeline(PushPipeline):
-    name = "partial_fail_id_based"
+    name = "partial_fail_push"
     records_per_job = 2
 
     def define_source(self, runtime_params):
@@ -740,12 +738,12 @@ class PartialFailPipeline(PushPipeline):
             result = runner.invoke(app, ["test", path, "--dry-run"])
 
         # PushPipeline continues on per-batch source failures
-        assert result.exit_code == 0, (
-            f"Expected exit 0 (continue on batch failure):\n{result.stdout}"
-        )
-        assert "failed" in result.stdout.lower() or "error" in result.stdout.lower(), (
-            f"Expected error message for failed batch:\n{result.stdout}"
-        )
+        assert (
+            result.exit_code == 0
+        ), f"Expected exit 0 (continue on batch failure):\n{result.stdout}"
+        assert (
+            "failed" in result.stdout.lower() or "error" in result.stdout.lower()
+        ), f"Expected error message for failed batch:\n{result.stdout}"
 
 
 # ---------------------------------------------------------------------------
@@ -763,9 +761,9 @@ class TestCliTestTransformationApplication:
         result = runner.invoke(app, ["test", path, "--dry-run"])
 
         assert result.exit_code == 0, result.stdout
-        assert '"_tagged": true' in result.stdout, (
-            f"Expected '_tagged: true' in dry-run sample output:\n{result.stdout}"
-        )
+        assert (
+            '"_tagged": true' in result.stdout
+        ), f"Expected '_tagged: true' in dry-run sample output:\n{result.stdout}"
 
     def test_transformation_failure_exits_with_error(self, temp_workspace):
         """AbstractPipeline: transformation exception should exit with code 1."""
@@ -773,12 +771,12 @@ class TestCliTestTransformationApplication:
 
         result = runner.invoke(app, ["test", path, "--dry-run"])
 
-        assert result.exit_code == 1, (
-            f"Expected exit 1 on transformation failure but got:\n{result.stdout}"
-        )
-        assert "failed" in result.stdout.lower() or "error" in result.stdout.lower(), (
-            f"Expected error message:\n{result.stdout}"
-        )
+        assert (
+            result.exit_code == 1
+        ), f"Expected exit 1 on transformation failure but got:\n{result.stdout}"
+        assert (
+            "failed" in result.stdout.lower() or "error" in result.stdout.lower()
+        ), f"Expected error message:\n{result.stdout}"
 
 
 # ---------------------------------------------------------------------------
@@ -796,9 +794,9 @@ class TestCliTestEdgeCases:
         result = runner.invoke(app, ["test", path, "--dry-run"])
 
         assert result.exit_code == 0, result.stdout
-        assert "No records" in result.stdout or "0 records" in result.stdout, (
-            f"Expected 'No records' message:\n{result.stdout}"
-        )
+        assert (
+            "No records" in result.stdout or "0 records" in result.stdout
+        ), f"Expected 'No records' message:\n{result.stdout}"
 
     def test_destination_health_check_failure_exits(self, temp_workspace):
         """health_check returning False should cause exit code 1."""
@@ -807,9 +805,9 @@ class TestCliTestEdgeCases:
         result = runner.invoke(app, ["test", path])
 
         assert result.exit_code == 1, f"Expected exit 1 on health_check failure:\n{result.stdout}"
-        assert "health" in result.stdout.lower(), (
-            f"Expected 'health check' error in output:\n{result.stdout}"
-        )
+        assert (
+            "health" in result.stdout.lower()
+        ), f"Expected 'health check' error in output:\n{result.stdout}"
 
     def test_destination_send_failure_exits(self, temp_workspace):
         """send_with_retry raising ConnectionError should exit with code 1."""
@@ -852,6 +850,6 @@ class SetupFailPipeline(AbstractPipeline):
         result = runner.invoke(app, ["test", path])
 
         assert result.exit_code == 1, f"Expected exit 1 on setup failure:\n{result.stdout}"
-        assert "setup" in result.stdout.lower() or "failed" in result.stdout.lower(), (
-            f"Expected setup error message:\n{result.stdout}"
-        )
+        assert (
+            "setup" in result.stdout.lower() or "failed" in result.stdout.lower()
+        ), f"Expected setup error message:\n{result.stdout}"

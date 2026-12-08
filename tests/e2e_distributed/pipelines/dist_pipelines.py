@@ -60,10 +60,14 @@ SINK = "http://e2e-sink:8080"
 
 class DistParams(RuntimeParams, total=False):
     run: Required[str]
-    sink_url: Annotated[NotRequired[str], Param("Sink base URL as the workers see it", default=SINK)]
+    sink_url: Annotated[
+        NotRequired[str], Param("Sink base URL as the workers see it", default=SINK)
+    ]
     total: Annotated[NotRequired[int], Param("Records to generate", default=1000)]
     per_job: Annotated[NotRequired[int], Param("Records per job", default=100)]
-    skip_jobs: Annotated[NotRequired[str], Param("CSV of job indexes that raise SkipJob", default="")]
+    skip_jobs: Annotated[
+        NotRequired[str], Param("CSV of job indexes that raise SkipJob", default="")
+    ]
     fail_jobs: Annotated[NotRequired[str], Param("CSV of job indexes that always fail", default="")]
     fail_while_flag: Annotated[
         NotRequired[str], Param("Jobs fail while the run's sink flag equals this", default="")
@@ -72,23 +76,32 @@ class DistParams(RuntimeParams, total=False):
     expand: Annotated[NotRequired[bool], Param("Turn each record into two", default=False)]
     slow_s: Annotated[NotRequired[float], Param("Sleep per job before delivery", default=0.0)]
     pad_kb: Annotated[NotRequired[int], Param("Padding per record, KB", default=0)]
-    volatile: Annotated[NotRequired[bool], Param("Put a timestamp in the delivered body", default=False)]
+    volatile: Annotated[
+        NotRequired[bool], Param("Put a timestamp in the delivered body", default=False)
+    ]
     dest_tag: Annotated[
-        NotRequired[str], Param("Adds ?tag=… to the destination URL: same records, other destination", default="")
+        NotRequired[str],
+        Param("Adds ?tag=… to the destination URL: same records, other destination", default=""),
     ]
     stable_identity: Annotated[
         NotRequired[bool],
-        Param("Declare the destination's dedup identity (so a volatile body does not matter)", default=False),
+        Param(
+            "Declare the destination's dedup identity (so a volatile body does not matter)",
+            default=False,
+        ),
     ]
     plan_delay_s: Annotated[
-        NotRequired[float], Param("Seconds the planner blocks per job (simulates a slow source)", default=0.0)
+        NotRequired[float],
+        Param("Seconds the planner blocks per job (simulates a slow source)", default=0.0),
     ]
     job_index: Annotated[int, Param(internal=True)]
 
 
 class DistIdParams(RuntimeParams, total=False):
     run: Required[str]
-    sink_url: Annotated[NotRequired[str], Param("Sink base URL as the workers see it", default=SINK)]
+    sink_url: Annotated[
+        NotRequired[str], Param("Sink base URL as the workers see it", default=SINK)
+    ]
     fail_ids: Annotated[NotRequired[str], Param("CSV of ids whose job always fails", default="")]
     fail_while_flag: Annotated[
         NotRequired[str], Param("Jobs fail while the run's sink flag equals this", default="")
@@ -98,8 +111,12 @@ class DistIdParams(RuntimeParams, total=False):
 
 class EsParams(RuntimeParams, total=False):
     run: Required[str]
-    sink_url: Annotated[NotRequired[str], Param("Sink base URL as the workers see it", default=SINK)]
-    es_url: Annotated[NotRequired[str], Param("Elasticsearch URL as the workers see it", default="http://es:9200")]
+    sink_url: Annotated[
+        NotRequired[str], Param("Sink base URL as the workers see it", default=SINK)
+    ]
+    es_url: Annotated[
+        NotRequired[str], Param("Elasticsearch URL as the workers see it", default="http://es:9200")
+    ]
     min_seq: Annotated[NotRequired[int], Param("Lowest seq", default=1)]
     max_seq: Annotated[NotRequired[int], Param("Highest seq", default=10000)]
     docs_per_job: Annotated[NotRequired[int], Param("Docs per job", default=500)]
@@ -167,12 +184,16 @@ class DistAbstract(AbstractPipeline[DistParams]):
     def define_jobs(self, runtime_params: DistParams):
         return _generated_jobs(runtime_params)
 
-    def define_transformations(self, records: Records, runtime_params: DistParams) -> Transformations:
+    def define_transformations(
+        self, records: Records, runtime_params: DistParams
+    ) -> Transformations:
         return [dist_behaviors()]
 
     def define_destination(self, records: Records, runtime_params: DistParams) -> BaseDestination:
         # ids only, unless padding was asked for (then the whole record travels)
-        sent: List[Any] = records if runtime_params.get("pad_kb") else [{"id": r["id"]} for r in records]
+        sent: List[Any] = (
+            records if runtime_params.get("pad_kb") else [{"id": r["id"]} for r in records]
+        )
         body: Dict[str, Any] = {"job_index": runtime_params.get("job_index"), "records": sent}
         if runtime_params.get("volatile"):
             body["ts"] = time.time()
@@ -183,13 +204,17 @@ class DistAbstract(AbstractPipeline[DistParams]):
             url=url,
             body=body,
             params={"tag": tag} if tag else None,
-            dedup_identity={"url": url, "tag": tag} if runtime_params.get("stable_identity") else None,
+            dedup_identity=(
+                {"url": url, "tag": tag} if runtime_params.get("stable_identity") else None
+            ),
         )
 
 
 class DistAsyncParams(DistParams, total=False):
     concurrency: Annotated[NotRequired[int], Param("Lookups in flight at once, per job", default=8)]
-    retries: Annotated[NotRequired[int], Param("Retries per lookup on a 5xx (the author's own)", default=0)]
+    retries: Annotated[
+        NotRequired[int], Param("Retries per lookup on a 5xx (the author's own)", default=0)
+    ]
     skip_ids: Annotated[NotRequired[str], Param("CSV of ids dropped with SkipRecord", default="")]
 
 
@@ -241,13 +266,17 @@ class DistAsync(AbstractPipeline[DistAsyncParams]):
     def define_jobs(self, runtime_params: DistAsyncParams):
         return _generated_jobs(runtime_params)
 
-    def define_transformations(self, records: Records, runtime_params: DistAsyncParams) -> Transformations:
+    def define_transformations(
+        self, records: Records, runtime_params: DistAsyncParams
+    ) -> Transformations:
         return [
             dist_behaviors(),
             DistLookupUser(runtime_params.get("concurrency", 8), runtime_params.get("retries", 0)),
         ]
 
-    def define_destination(self, records: Records, runtime_params: DistAsyncParams) -> BaseDestination:
+    def define_destination(
+        self, records: Records, runtime_params: DistAsyncParams
+    ) -> BaseDestination:
         sink = runtime_params.get("sink_url", SINK)
         body: Dict[str, Any] = {
             "job_index": runtime_params.get("job_index"),
@@ -261,7 +290,10 @@ class DistAsync(AbstractPipeline[DistAsyncParams]):
 class DistPerRecordParams(DistParams, total=False):
     dest_concurrency: Annotated[
         NotRequired[int],
-        Param("Requests in flight per job via @destination(per_record=True) (0: the default, 16)", default=0),
+        Param(
+            "Requests in flight per job via @destination(per_record=True) (0: the default, 16)",
+            default=0,
+        ),
     ]
     use_body_field: Annotated[
         NotRequired[bool], Param("Send only record['payload'] (body_field)", default=False)
@@ -373,7 +405,9 @@ def dist_id_behaviors(records: Records, runtime_params: DistIdParams) -> Records
     current: List[Any] = runtime_params.get("pushed_records") or []  # type: ignore[assignment]
     fail_ids = {x for x in str(runtime_params.get("fail_ids") or "").split(",") if x.strip()}
     if fail_ids & {str(i) for i in current}:
-        raise RuntimeError(f"injected failure for ids {sorted(fail_ids & {str(i) for i in current})}")
+        raise RuntimeError(
+            f"injected failure for ids {sorted(fail_ids & {str(i) for i in current})}"
+        )
     _fail_while_flag(dict(runtime_params))
     if runtime_params.get("slow_s"):
         time.sleep(float(runtime_params["slow_s"]))
@@ -393,7 +427,6 @@ def _ids_destination(records: Records, params: DistIdParams, key: str = "id") ->
     body = {
         "records": ids,
         "pushed_records": current,
-        "current_id": params.get("current_id"),
         "has_records": "records" in params,
     }
     sink = params.get("sink_url", SINK)
@@ -408,7 +441,9 @@ class DistIdsB1(PushPipeline[DistIdParams]):
     def define_source(self, runtime_params: DistIdParams):
         return runtime_params["pushed_records"]  # type: ignore[typeddict-item]
 
-    def define_transformations(self, records: Records, runtime_params: DistIdParams) -> Transformations:
+    def define_transformations(
+        self, records: Records, runtime_params: DistIdParams
+    ) -> Transformations:
         return [dist_id_behaviors()]
 
     def define_destination(self, records: Records, runtime_params: DistIdParams) -> BaseDestination:
@@ -423,7 +458,9 @@ class DistIdsB7(PushPipeline[DistIdParams]):
     def define_source(self, runtime_params: DistIdParams):
         return runtime_params["pushed_records"]  # type: ignore[typeddict-item]
 
-    def define_transformations(self, records: Records, runtime_params: DistIdParams) -> Transformations:
+    def define_transformations(
+        self, records: Records, runtime_params: DistIdParams
+    ) -> Transformations:
         return [dist_id_behaviors()]
 
     def define_destination(self, records: Records, runtime_params: DistIdParams) -> BaseDestination:
@@ -438,7 +475,9 @@ class DistIdsB100(PushPipeline[DistIdParams]):
     def define_source(self, runtime_params: DistIdParams):
         return runtime_params["pushed_records"]  # type: ignore[typeddict-item]
 
-    def define_transformations(self, records: Records, runtime_params: DistIdParams) -> Transformations:
+    def define_transformations(
+        self, records: Records, runtime_params: DistIdParams
+    ) -> Transformations:
         return [dist_id_behaviors()]
 
     def define_destination(self, records: Records, runtime_params: DistIdParams) -> BaseDestination:
@@ -454,16 +493,18 @@ class DistIdsFanout(PushPipeline[DistIdParams]):
     def define_jobs(self, runtime_params: DistIdParams):
         for parent in runtime_params.get("records", []):  # type: ignore[typeddict-item]
             for child in range(3):
-                yield job([{"id": f"{parent}-{child}", "parent": parent}], current_id=parent)
+                yield job([{"id": f"{parent}-{child}", "parent": parent}], parent_id=parent)
 
-    def define_transformations(self, records: Records, runtime_params: DistIdParams) -> Transformations:
+    def define_transformations(
+        self, records: Records, runtime_params: DistIdParams
+    ) -> Transformations:
         return []
 
     def define_destination(self, records: Records, runtime_params: DistIdParams) -> BaseDestination:
         sink = runtime_params.get("sink_url", SINK)
         body = {
             "records": [{"id": r["id"]} for r in records],
-            "current_id": runtime_params.get("current_id"),
+            "parent_id": runtime_params.get("parent_id"),
         }
         return api_destination(url=f"{sink}/ingest/{runtime_params['run']}", body=body)
 
@@ -483,7 +524,9 @@ class DistIdsApi(PushPipeline[DistIdParams]):
             ids=runtime_params["pushed_records"],  # type: ignore[typeddict-item]
         )
 
-    def define_transformations(self, records: Records, runtime_params: DistIdParams) -> Transformations:
+    def define_transformations(
+        self, records: Records, runtime_params: DistIdParams
+    ) -> Transformations:
         return []
 
     def define_destination(self, records: Records, runtime_params: DistIdParams) -> BaseDestination:
@@ -507,7 +550,9 @@ class DistIdsApiBatch(PushPipeline[DistIdParams]):
             response_key="users",
         )
 
-    def define_transformations(self, records: Records, runtime_params: DistIdParams) -> Transformations:
+    def define_transformations(
+        self, records: Records, runtime_params: DistIdParams
+    ) -> Transformations:
         return []
 
     def define_destination(self, records: Records, runtime_params: DistIdParams) -> BaseDestination:

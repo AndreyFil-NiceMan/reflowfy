@@ -13,12 +13,13 @@ test/preview paths cannot drift from what the worker actually runs.
 """
 
 import asyncio
+import copy
 import time
 import uuid
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple, cast
 
 from reflowfy.core.async_utils import call_hook, run_coroutine_sync
-from reflowfy.core.execution_context import ExecutionContext
+from reflowfy.core.execution_context import ExecutionContext, build_flat_runtime_params
 from reflowfy.core.exceptions import RecordValidationError, SkipJob, pipeline_step
 from reflowfy.core.planning import PlannedJob
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
@@ -144,23 +145,24 @@ def preview_runtime_params(pipeline_name: str, params: Dict[str, Any]) -> Dict[s
     """The flat runtime_params a local run starts from: ``params`` plus the reserved keys.
 
     For the callers that run a pipeline outside the manager (``reflowfy test`` and
-    ``reflowfy.testing``), which have no execution row to take the IDs from.
+    ``reflowfy.testing``), which have no execution row to take the IDs from. Every
+    reserved key a worker's job has is set (one batch, a first attempt), so a hook
+    that reads one behaves the same here as on a worker.
     """
     context = ExecutionContext(
         execution_id=str(uuid.uuid4()),
         pipeline_name=pipeline_name,
         runtime_params=params,
     )
-    flat = dict(params)
-    flat.update(
-        {
-            "execution_id": context.execution_id,
-            "batch_id": context.batch_id,
-            "pipeline_name": context.pipeline_name,
-            "created_at": context.created_at.isoformat(),
-        }
+    return build_flat_runtime_params(
+        params,
+        execution_id=context.execution_id,
+        batch_id=context.batch_id or "",
+        pipeline_name=context.pipeline_name,
+        created_at=context.created_at.isoformat(),
+        batch_number=1,
+        total_batches=1,
     )
-    return flat
 
 
 def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJob]:
@@ -168,7 +170,7 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
 
     - A source is split with :meth:`BaseSource.split` (one job per narrowed source);
       a duck-typed source with no ``split`` is one job.
-    - A :class:`PlannedJob` (from :func:`job` or the ID-based plan) keeps its params
+    - A :class:`PlannedJob` (from :func:`job` or a PushPipeline's plan) keeps its params
       on every job its source splits into; a list of records as its source is one
       job carrying them.
     - Any other iterable is the plan itself: each element is one job, a list of
@@ -219,6 +221,27 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
                 "Wrap records with chunk(records, size=N), or return [records] "
                 "for a single job."
             )
+
+
+def _set_pushed_records(pipeline: Any, records: List[Any], runtime_params: Dict[str, Any]) -> None:
+    """Give a default-mode PushPipeline's hooks ``runtime_params["pushed_records"]``.
+
+    Without ``define_source`` the job's pushed records travel once, as its data, so the
+    job carries no ``pushed_records`` param; it is filled in here from what the job
+    fetched — a deep copy, so it stays the job's share as pushed while transformations
+    change the records. A ``define_source`` pipeline already has it (the keys); one that
+    overrides ``define_jobs`` gets only what its own ``job(...)`` calls attach.
+    """
+    from reflowfy.core.push_pipeline import PUSHED_RECORDS, PushPipeline
+
+    if (
+        isinstance(pipeline, PushPipeline)
+        # A define_jobs override plans its own jobs: their records are what it built,
+        # not pushed records (it can pass pushed_records itself with job(...)).
+        and cast(Any, pipeline).plans_pushed_records()
+        and PUSHED_RECORDS not in runtime_params
+    ):
+        runtime_params[PUSHED_RECORDS] = copy.deepcopy(records)
 
 
 async def fetch_records(source: Any, runtime_params: Dict[str, Any]) -> List[Any]:
@@ -311,6 +334,7 @@ async def run_job_records_async(
             # slice can match zero docs). Nothing to transform; skip so transformations
             # aren't invoked on []. Every caller already treats empty records as a no-op.
             return records, [], [], None
+        _set_pushed_records(pipeline, records, runtime_params)
         checked = records
         checks: List[AppliedStep] = []
         if getattr(pipeline, "record_type", None) is not None:

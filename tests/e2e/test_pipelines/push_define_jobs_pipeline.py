@@ -20,10 +20,10 @@ from tests.e2e.test_pipelines.transformations import id_fanout_stamp
 CHILDREN_PER_ID = 3
 
 
-class E2EIdBasedDefineJobsPipeline(PushPipeline[RuntimeParams]):
+class E2EPushDefineJobsPipeline(PushPipeline[RuntimeParams]):
     """Each input ID expands into CHILDREN_PER_ID jobs, each tagged with its ID."""
 
-    name = "e2e_id_based_define_jobs"
+    name = "e2e_push_define_jobs"
     rate_limit = 3000  # jobs per minute
 
     def define_jobs(self, runtime_params: RuntimeParams):
@@ -31,7 +31,7 @@ class E2EIdBasedDefineJobsPipeline(PushPipeline[RuntimeParams]):
             for child in range(CHILDREN_PER_ID):
                 yield job(
                     [{"parent_id": parent_id, "child_id": f"{parent_id}-{child}"}],
-                    current_id=parent_id,
+                    parent_id=parent_id,
                     pushed_records=[parent_id],
                 )
 

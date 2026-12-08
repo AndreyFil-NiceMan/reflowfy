@@ -181,14 +181,14 @@ class TestDerivedDefineParameters:
         assert pipeline.define_parameters() == []
         assert pipeline.apply_defaults({"anything": 1}) == {"anything": 1}
 
-    def test_id_based_pipeline_derives_and_keeps_input_ids(self):
+    def test_push_pipeline_derives_and_keeps_records(self):
         """PushPipeline prepends its own `records` parameter to the derived ones."""
 
         class IdParams(RuntimeParams, total=False):
             region: Annotated[NotRequired[str], Param("Region", default="eu")]
 
         class IdPipeline(PushPipeline[IdParams]):
-            name = "unit_typed_params_id_based"
+            name = "unit_typed_params_push"
 
             def define_source(self, runtime_params: IdParams) -> List[Any]:
                 return []
@@ -227,18 +227,18 @@ class TestInputIdsIsAFrameworkKey:
     the real one itself and rejects a duplicate.
     """
 
-    def test_input_ids_is_not_derived_as_a_user_param(self):
+    def test_records_is_not_derived_as_a_user_param(self):
         class IdParams(RuntimeParams, total=False):
             region: Annotated[NotRequired[str], Param("Region", default="eu")]
 
         assert [p.name for p in params_from_typeddict(IdParams)] == ["region"]
 
-    def test_id_based_pipeline_injects_exactly_one_input_ids(self):
+    def test_push_pipeline_injects_exactly_one_records(self):
         class IdParams(RuntimeParams, total=False):
             region: Annotated[NotRequired[str], Param("Region", default="eu")]
 
         class IdPipeline(PushPipeline[IdParams]):
-            name = "unit_typed_params_input_ids"
+            name = "unit_typed_params_push_records"
 
             def define_jobs(self, runtime_params: IdParams):
                 for entity_id in runtime_params.get("records", []):

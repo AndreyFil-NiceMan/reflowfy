@@ -3,7 +3,7 @@ PushPipeline E2E Test Pipelines.
 
 Two pipelines for testing the PushPipeline feature:
 - E2EPushPipelineTest:         records_per_job=1, per-ID source resolution
-- E2EIdBasedBatchPipelineTest: records_per_job=2, two IDs per source call
+- E2EPushBatchPipelineTest: records_per_job=2, two IDs per source call
 """
 
 from typing_extensions import Annotated, NotRequired
@@ -24,7 +24,7 @@ from tests.e2e.test_pipelines.transformations import (
 )
 
 
-class IdBasedTestParams(RuntimeParams, total=False):
+class PushTestParams(RuntimeParams, total=False):
     """Parameters for :class:`E2EPushPipelineTest`."""
 
     records_per_id: Annotated[
@@ -32,7 +32,7 @@ class IdBasedTestParams(RuntimeParams, total=False):
     ]
 
 
-class E2EPushPipelineTest(PushPipeline[IdBasedTestParams]):
+class E2EPushPipelineTest(PushPipeline[PushTestParams]):
     """
     E2E test pipeline for PushPipeline feature.
 
@@ -40,7 +40,7 @@ class E2EPushPipelineTest(PushPipeline[IdBasedTestParams]):
     Tests per-ID source resolution, per-ID transformations, and shared destination.
     """
 
-    name = "e2e_id_based_pipeline_test"
+    name = "e2e_push_pipeline_test"
     rate_limit = 3000  # jobs per minute
     records_per_job = 1  # one job per pushed ID
 
@@ -49,23 +49,23 @@ class E2EPushPipelineTest(PushPipeline[IdBasedTestParams]):
         records_per_id = runtime_params.get("records_per_id", 10)
         data = [
             {
-                "id": f"{current_id}_record_{i}",
-                "entity_id": current_id,
-                "value": f"data_for_{current_id}_{i}",
+                "id": f"{key}_record_{i}",
+                "entity_id": key,
+                "value": f"data_for_{key}_{i}",
                 "index": i,
             }
-            for current_id in pushed_records
+            for key in pushed_records
             for i in range(records_per_id)
         ]
         return e2e_mock(data=data, batch_size=5)
 
     def define_destination(
-        self, records: Records, runtime_params: IdBasedTestParams
+        self, records: Records, runtime_params: PushTestParams
     ) -> BaseDestination:
         return e2e_http(body={"records": records})
 
     def define_transformations(
-        self, records: Records, runtime_params: IdBasedTestParams
+        self, records: Records, runtime_params: PushTestParams
     ) -> Transformations:
         return [
             id_pipeline_add_metadata(),
@@ -73,22 +73,22 @@ class E2EPushPipelineTest(PushPipeline[IdBasedTestParams]):
         ]
 
 
-class IdBasedBatchTestParams(RuntimeParams, total=False):
-    """Parameters for :class:`E2EIdBasedBatchPipelineTest`."""
+class PushBatchTestParams(RuntimeParams, total=False):
+    """Parameters for :class:`E2EPushBatchPipelineTest`."""
 
     records_per_id: Annotated[
         NotRequired[int], Param("Number of mock records to generate per ID", default=5)
     ]
 
 
-class E2EIdBasedBatchPipelineTest(PushPipeline[IdBasedBatchTestParams]):
+class E2EPushBatchPipelineTest(PushPipeline[PushBatchTestParams]):
     """
     E2E test pipeline for records_per_job > 1.
 
     Uses records_per_job=2 so every source resolution receives 2 IDs at once.
     """
 
-    name = "e2e_id_based_batch_pipeline_test"
+    name = "e2e_push_batch_pipeline_test"
     rate_limit = 3000  # jobs per minute
     records_per_job = 2
 
@@ -97,22 +97,22 @@ class E2EIdBasedBatchPipelineTest(PushPipeline[IdBasedBatchTestParams]):
         records_per_id = runtime_params.get("records_per_id", 5)
         data = [
             {
-                "id": f"{current_id}_record_{i}",
-                "entity_id": current_id,
+                "id": f"{key}_record_{i}",
+                "entity_id": key,
                 "batch_ids": pushed_records,
             }
-            for current_id in pushed_records
+            for key in pushed_records
             for i in range(records_per_id)
         ]
         return e2e_mock(data=data, batch_size=5)
 
     def define_destination(
-        self, records: Records, runtime_params: IdBasedBatchTestParams
+        self, records: Records, runtime_params: PushBatchTestParams
     ) -> BaseDestination:
         return e2e_console(pretty_print=False, max_records_display=3)
 
     def define_transformations(
-        self, records: Records, runtime_params: IdBasedBatchTestParams
+        self, records: Records, runtime_params: PushBatchTestParams
     ) -> Transformations:
         return [
             id_pipeline_add_metadata(),

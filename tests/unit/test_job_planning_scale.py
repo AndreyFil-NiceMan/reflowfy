@@ -212,7 +212,7 @@ class _JobParamsIdPipeline(PushPipeline):
             for child in range(2):
                 yield job(
                     [{"child_id": f"{parent_id}-{child}"}],
-                    current_id=parent_id,
+                    parent_id=parent_id,
                     pushed_records=[parent_id],
                 )
 
@@ -231,7 +231,7 @@ class TestPerJobParamsFromCustomPlan:
 
         assert len(rows) == 4
         params = [row["job_payload"]["metadata"]["runtime_params"] for row in rows]
-        assert [p["current_id"] for p in params] == [101, 101, 102, 102]
+        assert [p["parent_id"] for p in params] == [101, 101, 102, 102]
         assert [p["pushed_records"] for p in params] == [
             [101],
             [101],
@@ -246,10 +246,10 @@ class TestPerJobParamsFromCustomPlan:
 
         own = [row["job_payload"]["job_params"] for row in rows]
         assert own == [
-            {"current_id": 101, "pushed_records": [101]},
-            {"current_id": 101, "pushed_records": [101]},
-            {"current_id": 102, "pushed_records": [102]},
-            {"current_id": 102, "pushed_records": [102]},
+            {"parent_id": 101, "pushed_records": [101]},
+            {"parent_id": 101, "pushed_records": [101]},
+            {"parent_id": 102, "pushed_records": [102]},
+            {"parent_id": 102, "pushed_records": [102]},
         ]
         assert all("env" not in p for p in own)
 

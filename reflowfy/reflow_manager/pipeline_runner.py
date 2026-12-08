@@ -388,6 +388,9 @@ class PipelineRunner(Recovery):
                 batch_number += 1
                 current_job_ids = []
 
+        # The last batch counts only if it holds jobs: after a flush at exactly
+        # CHECKPOINT_BATCH_SIZE (or with no jobs at all) batch_number is one ahead.
+        total_batches = batch_number if job_rows else batch_number - 1
         self.job_manager.create_jobs(job_rows)
 
         # Set total_jobs correctly (once, after all jobs saved)
@@ -395,12 +398,12 @@ class PipelineRunner(Recovery):
         # The plan is whole: from here on a restarted manager may safely dispatch it.
         self.execution_manager.mark_plan_complete(execution_id)
         plan_lease.stop()
-        self._backfill_total_batches(execution_id, batch_number)
+        self._backfill_total_batches(execution_id, total_batches)
         logger.info(
             "Saved %d jobs to database in %d batches",
             job_count,
-            batch_number,
-            extra={"event": "plan_complete", "jobs_total": job_count, "batches": batch_number},
+            total_batches,
+            extra={"event": "plan_complete", "jobs_total": job_count, "batches": total_batches},
         )
 
         # Phase 2: keep the in-flight window full until every job has finished
