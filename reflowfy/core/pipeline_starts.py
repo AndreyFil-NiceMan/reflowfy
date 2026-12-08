@@ -1,0 +1,193 @@
+"""``start_pipeline``: start another pipeline from inside a job.
+
+Called from a transformation or ``define_destination``::
+
+    start_pipeline("enrich_orders", records=[r["order"] for r in records])   # a PushPipeline
+    start_pipeline("daily_export", params={"region": "eu"})                 # any other one
+
+Nothing starts when it is called. The request is checked at once (so a mistake fails the
+job where it was made) and added to the job's buffer (``core/start_buffer.py``); the worker
+saves the buffer with the job's ``completed`` row, and the manager starts the child runs.
+A job that fails or is dropped starts nothing, and a retried job never starts a child twice
+(the child's execution id is derived from the job, see :func:`child_execution_id`).
+"""
+
+import json
+import os
+import uuid
+from typing import Any, Dict, List, Optional
+
+from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.start_buffer import (
+    StartRequest,
+    current_buffer,
+    current_origin,
+)
+
+#: Records one job may hand to one child run (one target + params), by default.
+DEFAULT_MAX_RECORDS = 10_000
+#: How deep a chain of pipelines starting pipelines may go, by default.
+DEFAULT_MAX_DEPTH = 10
+
+_CHILD_ID_NAMESPACE = uuid.UUID("6f1c2a8e-0b7d-4c4e-9a3f-5d2b8e7c1a90")
+
+
+class PipelineStartError(PipelineError, ValueError):
+    """A ``start_pipeline`` / ``pipeline_destination`` request that can never run.
+
+    A ``ValueError``, so neither step retries nor ``job_retry`` retry it: the same call
+    fails the same way every time.
+    """
+
+
+def max_records() -> int:
+    """``PIPELINE_START_MAX_RECORDS`` (default 10 000)."""
+    return int(os.getenv("PIPELINE_START_MAX_RECORDS", str(DEFAULT_MAX_RECORDS)))
+
+
+def max_depth() -> int:
+    """``PIPELINE_START_MAX_DEPTH`` (default 10)."""
+    return int(os.getenv("PIPELINE_START_MAX_DEPTH", str(DEFAULT_MAX_DEPTH)))
+
+
+def _json_values(owner: str, what: str, values: List[Any]) -> None:
+    """Fail naming the position of the first value that is not JSON (never the value)."""
+    try:
+        json.dumps(values)
+        return
+    except (TypeError, ValueError):
+        pass
+    for index, value in enumerate(values):
+        try:
+            json.dumps(value)
+        except (TypeError, ValueError) as exc:
+            raise PipelineStartError(
+                f"{owner}: {what} {index + 1} of {len(values)} is not JSON "
+                f"({type(value).__name__}: {exc}). Records travel through the database "
+                "and Kafka: keep only str, numbers, bool, None, lists and dicts."
+            ) from None
+
+
+def check_target(
+    pipeline: str,
+    *,
+    records: Optional[List[Any]],
+    params: Optional[Dict[str, Any]],
+    owner: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Check that ``pipeline`` can be started this way; its params with defaults applied.
+
+    Raises:
+        PipelineStartError: the pipeline is not registered, takes records and got none
+            (or the reverse), or its params fail its own validation.
+    """
+    from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
+    from reflowfy.core.registry import pipeline_registry
+
+    owner = owner or f"start_pipeline({pipeline!r})"
+    target = pipeline_registry.get(pipeline)
+    if target is None:
+        raise PipelineStartError(
+            f"{owner}: no pipeline named {pipeline!r} is registered"
+            f"{pipeline_registry.describe_missing(pipeline)}"
+        )
+    pushes = isinstance(target, PushPipeline)
+    if pushes and records is None:
+        raise PipelineStartError(
+            f"{owner}: {pipeline!r} is a PushPipeline and requires records=[...]"
+        )
+    if not pushes and records is not None:
+        raise PipelineStartError(
+            f"{owner}: {pipeline!r} is not a PushPipeline, it has no records input. "
+            "Pass params only."
+        )
+    given = dict(params or {})
+    if RECORDS_PARAM in given and pushes:
+        raise PipelineStartError(f"{owner}: pass the records as records=, not in params")
+    _json_values(owner, "param", list(given.values()))
+    applied: Dict[str, Any] = dict(target.apply_defaults(dict(given)))
+    # Validated as /run validates them; the records' own check is "a non-empty list",
+    # done by the caller, so a placeholder stands in for them here.
+    checked = {**applied, RECORDS_PARAM: [None]} if pushes else applied
+    errors = target.validate_parameters(checked)
+    if errors:
+        raise PipelineStartError(f"{owner}: invalid params for {pipeline!r}: {'; '.join(errors)}")
+    return given
+
+
+def request_start(request: StartRequest, owner: str) -> None:
+    """Add ``request`` to the running job's buffer, after the per-job checks."""
+    buffer = current_buffer()
+    if buffer is None:
+        raise PipelineStartError(
+            f"{owner}: can only be called while a job runs (in a transformation or "
+            "define_destination)"
+        )
+    limit = max_depth()
+    if buffer.depth + 1 > limit:
+        raise PipelineStartError(
+            f"{owner}: this execution is already {buffer.depth} pipelines deep; starting "
+            f"another would pass PIPELINE_START_MAX_DEPTH ({limit}). A pipeline that "
+            "starts itself (A -> B -> A) never ends."
+        )
+    if request.records is not None:
+        if not request.records:
+            raise PipelineStartError(f"{owner}: records is empty; nothing to start")
+        _json_values(owner, "record", request.records)
+        cap = max_records()
+        total = buffer.records_for(request.group_key()) + len(request.records)
+        if total > cap:
+            raise PipelineStartError(
+                f"{owner}: this job would hand {total} records to one run, over "
+                f"PIPELINE_START_MAX_RECORDS ({cap}). Records travel inline through the "
+                "database and Kafka; for more, write them to a topic and read it with a "
+                "source."
+            )
+    buffer.add(request)
+
+
+def start_pipeline(
+    pipeline: str,
+    *,
+    records: Optional[List[Any]] = None,
+    params: Optional[Dict[str, Any]] = None,
+    rate_limit: Optional[float] = None,
+) -> None:
+    """Start ``pipeline`` once this job succeeds.
+
+    Args:
+        pipeline: The target pipeline's name.
+        records: For a :class:`~reflowfy.PushPipeline`, the records to push (any JSON
+            values); calls with the same ``params`` in one job become one run, records
+            concatenated. Not allowed for any other pipeline.
+        params: The target's own params. The parent's params are not passed on.
+        rate_limit: The child run's rate limit (jobs/min), as ``/run``'s override.
+
+    Raises:
+        PipelineStartError: the request can never run (see :func:`check_target`), is
+            made outside a job, passes ``PIPELINE_START_MAX_RECORDS`` or
+            ``PIPELINE_START_MAX_DEPTH``, or holds a value that is not JSON.
+    """
+    owner = f"start_pipeline({pipeline!r})"
+    given = check_target(
+        pipeline, records=None if records is None else list(records), params=params, owner=owner
+    )
+    request_start(
+        StartRequest(
+            pipeline=pipeline,
+            records=None if records is None else list(records),
+            params=given,
+            rate_limit=rate_limit,
+            origin=current_origin(),
+        ),
+        owner,
+    )
+
+
+def child_execution_id(parent_job_id: str, request: StartRequest) -> str:
+    """The child run's execution id: the same request from the same job, the same id.
+
+    A job that runs again (``job_retry``, a lost worker) and asks again writes the same
+    id, which the ``pipeline_starts`` primary key turns into a no-op.
+    """
+    return str(uuid.uuid5(_CHILD_ID_NAMESPACE, f"{parent_job_id}\0{request.group_key()}"))

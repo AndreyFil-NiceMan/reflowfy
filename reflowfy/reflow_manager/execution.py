@@ -45,6 +45,7 @@ class ExecutionManager:
         rate_limit: Optional[float] = None,
         parent_execution_id: Optional[str] = None,
         commit: bool = True,
+        depth: int = 0,
     ) -> Execution:
         """
         Create new execution record.
@@ -60,6 +61,7 @@ class ExecutionManager:
             rate_limit: The request's rate_limit override, if any (jobs/min)
             parent_execution_id: The execution whose hook started this one, if any
             commit: Commit now (default) or leave it to the caller
+            depth: How many pipelines deep a ``start_pipeline`` chain this run is
 
         Returns:
             Created Execution object
@@ -72,6 +74,7 @@ class ExecutionManager:
             rate_limit=rate_limit,
             plan_complete=False,
             parent_execution_id=parent_execution_id,
+            depth=depth,
         )
 
         self.db.add(execution)

@@ -1,0 +1,450 @@
+"""start_pipeline end to end: the worker saves the requests with the job, the manager's
+poller starts them. A real (SQLite) database on both sides."""
+
+import logging
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, List, Optional
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+
+import reflowfy.reflow_manager.start_poller as poller_mod
+from reflowfy.core.exceptions import SkipJob
+from reflowfy.core.pipeline_starts import start_pipeline
+from reflowfy.core.registry import pipeline_registry
+from reflowfy.core.start_buffer import StartRequest
+from reflowfy.observability import metrics
+from reflowfy.reflow_manager.pipeline_runner import _execution_depth
+from reflowfy.store.models import Base, Execution, Job, PipelineStart
+from reflowfy.transformations.base import BaseTransformation
+from reflowfy.worker.executor import WorkerExecutor
+from test_pipeline_starts import PLAIN, PUSH  # type: ignore[import-not-found]
+
+pytestmark = pytest.mark.real_claim
+
+PIPE = "starts_parent_pipeline"
+
+
+@pytest.fixture(autouse=True)
+def _propagate_logs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+
+
+@pytest.fixture
+def db_file(tmp_path: Any) -> str:
+    return f"{tmp_path}/starts.db"
+
+
+@pytest.fixture
+def db(db_file: str) -> Any:
+    engine = create_engine(f"sqlite:///{db_file}", connect_args={"timeout": 30})
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    session.add(
+        Execution(
+            execution_id="e", pipeline_name=PIPE, state="running", total_jobs=1, plan_complete=True
+        )
+    )
+    session.add(
+        Job(job_id="j", execution_id="e", job_payload={}, batch_number=1, state="dispatched")
+    )
+    session.commit()
+    yield session
+    session.close()
+    engine.dispose()
+
+
+class _Destination:
+    def __init__(self, error: Optional[BaseException] = None) -> None:
+        self.error = error
+        self.sent: List[Any] = []
+
+    async def health_check(self) -> bool:
+        return True
+
+    async def send_with_retry(self, records: List[Any], params: Any) -> None:
+        if self.error is not None:
+            raise self.error
+        self.sent.extend(records)
+
+    async def close(self) -> None:
+        pass
+
+
+class _Starts(BaseTransformation):
+    """Asks for the children given, then passes the records on (or drops the job)."""
+
+    name = "asks_for_children"
+
+    def __init__(self, ask: Callable[[List[Any]], None]) -> None:
+        super().__init__()
+        self.ask = ask
+
+    def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
+        self.ask(records)
+        return records
+
+
+def _register(
+    monkeypatch: pytest.MonkeyPatch,
+    ask: Callable[[List[Any]], None],
+    destination: _Destination,
+    on_destination: Optional[Callable[[], None]] = None,
+) -> None:
+    def define_destination(records: Any, params: Any) -> Any:
+        if on_destination is not None:
+            on_destination()
+        return destination
+
+    pipe = SimpleNamespace(
+        name=PIPE,
+        define_transformations=lambda records, params: [_Starts(ask)],
+        define_destination=define_destination,
+    )
+    real_get = pipeline_registry.get
+    monkeypatch.setattr(
+        pipeline_registry, "get", lambda name: pipe if name == PIPE else real_get(name)
+    )
+
+
+def _payload(depth: int = 0) -> Dict[str, Any]:
+    metadata: Dict[str, Any] = {"runtime_params": {}}
+    if depth:
+        metadata["pipeline_depth"] = depth
+    return {
+        "schema_version": 2,
+        "execution_id": "e",
+        "job_id": "j",
+        "pipeline_name": PIPE,
+        "source": {"type": "StaticSource", "config": {"records": [{"id": 1}, {"id": 2}]}},
+        "metadata": metadata,
+    }
+
+
+async def _run(db_file: str, payload: Dict[str, Any]) -> bool:
+    executor = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_file}")
+    try:
+        return await executor.execute_job(payload)
+    finally:
+        await executor.close()
+
+
+def _starts(db: Session) -> List[PipelineStart]:
+    db.expire_all()
+    return db.query(PipelineStart).order_by(PipelineStart.pipeline_name).all()
+
+
+def _job(db: Session) -> Job:
+    db.expire_all()
+    return db.query(Job).filter(Job.job_id == "j").one()
+
+
+def _metric(target: str, status: str) -> float:
+    return metrics.pipeline_starts_total.labels(
+        pipeline=PIPE, target=target, status=status
+    )._value.get()
+
+
+def _ask_both(records: List[Any]) -> None:
+    start_pipeline(PUSH, records=[r["id"] for r in records], params={"region": "eu"})
+    start_pipeline(PUSH, records=[3], params={"region": "eu"})
+    start_pipeline(PLAIN, params={"region": "us"}, rate_limit=30)
+
+
+# ----- the worker -----------------------------------------------------------------------
+
+
+async def test_a_completed_job_saves_its_starts_with_the_job(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    caplog.set_level("INFO", logger="reflowfy")
+    _register(monkeypatch, _ask_both, _Destination())
+    before = _metric(PUSH, "requested")
+
+    assert await _run(db_file, _payload(depth=2)) is True
+
+    job = _job(db)
+    assert job.state == "completed"
+    assert job.stats["started_pipelines"] == {
+        PLAIN: {"runs": 1, "records": 0},
+        PUSH: {"runs": 1, "records": 3},
+    }
+    rows = _starts(db)
+    assert [(r.pipeline_name, r.records, r.params, r.rate_limit) for r in rows] == [
+        (PLAIN, None, {"region": "us"}, 30),
+        (PUSH, [1, 2, 3], {"region": "eu"}, None),
+    ]
+    assert {r.status for r in rows} == {"pending"}
+    assert {r.depth for r in rows} == {3}
+    assert {(r.parent_execution_id, r.parent_job_id) for r in rows} == {("e", "j")}
+    push_row = rows[1]
+    assert push_row.execution_id == poller_mod_child_id(
+        "j", StartRequest(PUSH, records=[1, 2, 3], params={"region": "eu"})
+    )
+    assert push_row.to_dict()["records"] == 3  # a count, never the records
+    assert _metric(PUSH, "requested") == before + 1
+    assert (
+        "Asked to start starts_plain_target (1 run(s), 0 records), "
+        "starts_push_target (1 run(s), 3 records)"
+    ) in caplog.text
+
+
+def poller_mod_child_id(job_id: str, request: StartRequest) -> str:
+    from reflowfy.core.pipeline_starts import child_execution_id
+
+    return child_execution_id(job_id, request)
+
+
+async def test_a_job_run_again_does_not_save_its_starts_twice(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(monkeypatch, _ask_both, _Destination())
+    assert await _run(db_file, _payload()) is True
+    db.query(Job).update({"state": "dispatched"})
+    db.commit()
+
+    assert await _run(db_file, _payload()) is True
+
+    assert len(_starts(db)) == 2
+
+
+async def test_a_failed_job_starts_nothing(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    caplog.set_level("INFO", logger="reflowfy")
+    _register(monkeypatch, _ask_both, _Destination(error=KeyError("boom")))
+    before = _metric(PUSH, "dropped")
+
+    assert await _run(db_file, _payload()) is False
+
+    assert _job(db).state == "failed"
+    assert _starts(db) == []
+    assert "started_pipelines" not in (_job(db).stats or {})
+    assert _metric(PUSH, "dropped") == before + 1
+    assert "the job failed" in caplog.text
+
+
+async def test_a_dropped_job_starts_nothing(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    caplog.set_level("INFO", logger="reflowfy")
+
+    def drop() -> None:
+        raise SkipJob("nothing to do")
+
+    # The transformation's requests stand; the drop comes after it, in define_destination.
+    _register(monkeypatch, _ask_both, _Destination(), on_destination=drop)
+
+    assert await _run(db_file, _payload()) is True
+
+    assert _job(db).state == "completed"
+    assert _starts(db) == []
+    assert "the job was dropped" in caplog.text
+
+
+async def test_a_step_that_drops_the_job_leaves_no_request_of_its_own(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def ask_then_drop(records: List[Any]) -> None:
+        _ask_both(records)
+        raise SkipJob("nothing to do")
+
+    _register(monkeypatch, ask_then_drop, _Destination())
+
+    assert await _run(db_file, _payload()) is True
+    assert _starts(db) == []
+
+
+async def test_a_job_past_the_depth_limit_fails_at_the_call(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PIPELINE_START_MAX_DEPTH", "3")
+    _register(monkeypatch, _ask_both, _Destination())
+
+    assert await _run(db_file, _payload(depth=3)) is False
+
+    job = _job(db)
+    assert job.state == "failed"
+    assert "PIPELINE_START_MAX_DEPTH" in (job.error_message or "")
+    assert _starts(db) == []
+
+
+async def test_starts_asked_in_define_destination_are_kept_once(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(
+        monkeypatch,
+        lambda records: None,
+        _Destination(),
+        on_destination=lambda: start_pipeline(PLAIN, params={"region": "eu"}),
+    )
+
+    assert await _run(db_file, _payload()) is True
+
+    assert [r.pipeline_name for r in _starts(db)] == [PLAIN]
+
+
+# ----- the poller -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def poller(db_file: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    engine = create_engine(f"sqlite:///{db_file}", connect_args={"timeout": 30})
+    monkeypatch.setattr(poller_mod, "SessionLocal", sessionmaker(bind=engine))
+    started: List[Any] = []
+    monkeypatch.setattr(
+        poller_mod,
+        "start_in_background",
+        lambda factory, execution_id, name, params, log=None: started.append(
+            (execution_id, name, params)
+        ),
+    )
+    task = poller_mod.PipelineStartPoller(lambda: None, interval=0.01)
+    task.started = started  # type: ignore[attr-defined]
+    yield task
+    engine.dispose()
+
+
+def _add_start(db: Session, execution_id: str, pipeline: str, **kwargs: Any) -> None:
+    db.add(
+        PipelineStart(
+            execution_id=execution_id,
+            parent_execution_id="e",
+            parent_job_id="j",
+            pipeline_name=pipeline,
+            params=kwargs.pop("params", {"region": "eu"}),
+            depth=kwargs.pop("depth", 1),
+            status="pending",
+            created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            **kwargs,
+        )
+    )
+    db.commit()
+
+
+def test_the_poller_starts_each_pending_child_once(db: Session, poller: Any, caplog: Any) -> None:
+    caplog.set_level("INFO", logger="reflowfy")
+    _add_start(db, "child-push", PUSH, records=[1, 2], rate_limit=12.0, depth=2)
+    _add_start(db, "child-plain", PLAIN)
+    before = metrics.pipeline_starts_total.labels(
+        pipeline=PIPE, target=PUSH, status="started"
+    )._value.get()
+
+    assert sorted(poller.poll()) == ["child-plain", "child-push"]
+
+    assert sorted(poller.started) == [
+        ("child-plain", PLAIN, {"region": "eu"}),
+        ("child-push", PUSH, {"region": "eu", "records": [1, 2]}),
+    ]
+    db.expire_all()
+    child = db.get(Execution, "child-push")
+    assert child is not None
+    assert (child.parent_execution_id, child.depth, child.rate_limit) == ("e", 2, 12.0)
+    assert child.state == "pending"
+    assert {r.status for r in _starts(db)} == {"started"}
+    assert all(r.started_at is not None for r in _starts(db))
+    assert (
+        metrics.pipeline_starts_total.labels(
+            pipeline=PIPE, target=PUSH, status="started"
+        )._value.get()
+        == before + 1
+    )
+    assert "Started child pipeline starts_push_target (2 records)" in caplog.text
+
+    assert poller.poll() == []  # nothing pending any more
+    assert len(poller.started) == 2
+
+
+def test_a_child_that_cannot_start_is_marked_failed(
+    db: Session, poller: Any, caplog: Any
+) -> None:
+    _add_start(db, "child-bad", PLAIN, params={})  # region is required
+    _add_start(db, "child-gone", "starts_no_such_pipeline")
+    _add_start(db, "child-ok", PLAIN)
+
+    assert poller.poll() == ["child-ok"]
+
+    rows = {r.execution_id: r for r in _starts(db)}
+    assert rows["child-bad"].status == "failed"
+    assert "Invalid parameters" in (rows["child-bad"].error or "")
+    assert rows["child-gone"].status == "failed"
+    assert "not found" in (rows["child-gone"].error or "")
+    assert rows["child-ok"].status == "started"
+    db.expire_all()
+    assert db.get(Execution, "child-bad") is None
+    assert "not started" in caplog.text
+
+
+def test_a_child_whose_execution_exists_is_not_started_again(db: Session, poller: Any) -> None:
+    db.add(Execution(execution_id="child-x", pipeline_name=PLAIN, state="running"))
+    db.commit()
+    _add_start(db, "child-x", PLAIN)
+
+    assert poller.poll() == []
+
+    assert _starts(db)[0].status == "started"
+    assert poller.started == []
+
+
+def test_the_poller_rolls_back_a_poll_that_raises(
+    db: Session, poller: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add_start(db, "child-1", PLAIN)
+    monkeypatch.setattr(poller_mod, "_parent_pipeline", lambda db, row: 1 / 0)
+
+    with pytest.raises(ZeroDivisionError):
+        poller.poll()
+
+    assert _starts(db)[0].status == "pending"
+
+
+def test_the_poller_ticks_and_has_an_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PIPELINE_START_POLL_SECONDS", "7")
+    task = poller_mod.PipelineStartPoller(lambda: None)
+    assert task.interval_seconds == 7.0
+    polled: List[int] = []
+    monkeypatch.setattr(task, "poll", lambda: polled.append(1) or [])
+    task.tick()
+    assert polled == [1]
+
+
+def test_init_and_stop_the_poller(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(poller_mod.PipelineStartPoller, "_run_loop", lambda self: None)
+    monkeypatch.setattr(poller_mod, "_poller", None)
+    task = poller_mod.init_start_poller(lambda: None)
+    assert poller_mod._poller is task
+    poller_mod.stop_start_poller()
+    assert poller_mod._poller is None
+    poller_mod.stop_start_poller()  # a second stop is harmless
+
+
+def test_child_params() -> None:
+    row = PipelineStart(params={"a": 1}, records=None)
+    assert poller_mod.child_params(row) == {"a": 1}
+    row = PipelineStart(params=None, records=[1])
+    assert poller_mod.child_params(row) == {"records": [1]}
+
+
+# ----- the planner passes the depth on --------------------------------------------------
+
+
+def test_execution_depth() -> None:
+    manager = SimpleNamespace(get_execution=lambda eid: SimpleNamespace(depth=3))
+    assert _execution_depth(manager, "e") == 3
+    manager = SimpleNamespace(get_execution=lambda eid: None)
+    assert _execution_depth(manager, "e") == 0
+
+    def broken(eid: str) -> Any:
+        raise RuntimeError("db down")
+
+    assert _execution_depth(SimpleNamespace(get_execution=broken), "e") == 0
+
+
+def test_depth_of_reads_the_job_metadata() -> None:
+    from reflowfy.worker.executor import _depth_of
+
+    assert _depth_of(None) == 0
+    assert _depth_of({}) == 0
+    assert _depth_of({"pipeline_depth": 4}) == 4

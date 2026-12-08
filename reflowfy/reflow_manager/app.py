@@ -37,6 +37,10 @@ from reflowfy.reflow_manager.schemas import (  # noqa: E402
 from reflowfy.reflow_manager.dlq_routes import router as dlq_router  # noqa: E402
 from reflowfy.reflow_manager.stats_routes import router as stats_router  # noqa: E402
 from reflowfy.reflow_manager.schedule_routes import router as schedule_router  # noqa: E402
+from reflowfy.reflow_manager.start_poller import (  # noqa: E402
+    init_start_poller,
+    stop_start_poller,
+)
 from reflowfy.reflow_manager.dlq_scheduler import (  # noqa: E402
     init_dlq_scheduler,
     stop_dlq_scheduler,
@@ -648,6 +652,9 @@ async def _startup() -> None:
     _failed_components.clear()
     _start_component("DLQ Scheduler", lambda: init_dlq_scheduler(_pipeline_runner_factory))
     _start_component("Pipeline Scheduler", _start_pipeline_scheduler)
+    _start_component(
+        "Pipeline Start Poller", lambda: init_start_poller(_pipeline_runner_factory)
+    )
     _start_component("Content Dedup Sweeper", init_content_dedup_scheduler)
     _start_component("Hook Sweeper", lambda: lifecycle.init_hook_sweeper(engine))
 
@@ -749,6 +756,7 @@ async def _shutdown() -> None:
     logger.info("Shutting down ReflowManager service", extra={"event": "service_stop"})
     stop_pipeline_scheduler()
     stop_dlq_scheduler()
+    stop_start_poller()
     stop_content_dedup_scheduler()
     lifecycle.stop_hook_sweeper()
     # Let lifecycle hooks in flight finish (each is bounded by HOOK_TIMEOUT_SECONDS).

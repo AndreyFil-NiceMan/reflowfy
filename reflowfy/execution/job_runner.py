@@ -23,6 +23,7 @@ from reflowfy.core.exceptions import RecordValidationError, SkipJob, pipeline_st
 from reflowfy.core.planning import PlannedJob
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
+from reflowfy.core.start_buffer import ORIGIN_DEFINE_DESTINATION, origin_scope
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
@@ -321,7 +322,8 @@ async def run_job_records_async(
         )
         applied = checks + applied
         steps = applied
-        with pipeline_step("define_destination", name):
+        # Starts it asks for are tagged, so the worker can drop them if it calls it again.
+        with pipeline_step("define_destination", name), origin_scope(ORIGIN_DEFINE_DESTINATION):
             # A list is several destinations: fan_out(...) sends every record to each.
             destination = as_destination(
                 await call_hook(pipeline.define_destination, transformed_records, runtime_params)

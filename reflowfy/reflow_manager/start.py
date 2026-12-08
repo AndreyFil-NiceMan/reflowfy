@@ -8,7 +8,7 @@ all start executions. Each used to check the pipeline and its params in its own 
 
 import logging
 import threading
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 
 from sqlalchemy.orm import Session
 
@@ -47,7 +47,14 @@ def check_runnable(pipeline_name: str, runtime_params: Dict[str, Any]) -> Any:
 
 
 def stage_execution(
-    db: Session, execution_id: str, pipeline_name: str, runtime_params: Dict[str, Any]
+    db: Session,
+    execution_id: str,
+    pipeline_name: str,
+    runtime_params: Dict[str, Any],
+    *,
+    rate_limit: Optional[float] = None,
+    parent_execution_id: Optional[str] = None,
+    depth: int = 0,
 ) -> None:
     """Check the pipeline can run, then add its execution to ``db``'s transaction.
 
@@ -64,6 +71,9 @@ def stage_execution(
         execution_id=execution_id,
         pipeline_name=pipeline_name,
         runtime_params=runtime_params,
+        rate_limit=rate_limit,
+        parent_execution_id=parent_execution_id,
+        depth=depth,
         commit=False,
     )
 

@@ -174,6 +174,45 @@ Notes:
   Tests: `tests/unit/test_push_pipeline_resolve_source.py`, `test_job_planning_scale.py`,
   `test_core_gaps.py::TestPushPipeline`; E2E `tests/e2e/test_id_based_pipeline.py`.
 
+### Starting a pipeline from a job: `start_pipeline`
+
+`start_pipeline(name, *, records=None, params=None, rate_limit=None)` (`core/pipeline_starts.py`,
+exported from `reflowfy`) called from a transformation or `define_destination` asks for a child
+run of another pipeline **once this job succeeds**. `records=` for a `PushPipeline` (its pushed
+input), params only for any other pipeline. The parent's params are not passed on.
+
+- **Checked at the call** (`check_target` + `request_start`): registered, push vs not, `records`
+  not inside `params`, params JSON and valid for the target (`validate_parameters` as `/run`),
+  records non-empty and JSON (the error names the position, never the value), at most
+  `PIPELINE_START_MAX_RECORDS` (10 000) records per run per job, and the chain no deeper than
+  `PIPELINE_START_MAX_DEPTH` (10). `PipelineStartError` is a `PipelineError` and a `ValueError`,
+  so no retry retries it.
+- **Buffered per job** (`core/start_buffer.py`, a `ContextVar` like `count_retries`):
+  `collect_starts(depth)` around the job in `execute_job`. Requests with the same (target,
+  params, rate_limit) become one run, records concatenated (per-record steps: completion
+  order). The retry engine enters `attempt_scope()` around every attempt, so a retried or
+  `on_error="skip"`ped call asks once. Requests made in `define_destination` carry
+  `ORIGIN_DEFINE_DESTINATION` and are dropped before the dedup re-resolution calls it again.
+- **Saved with the job**: `JobStore._write_job_row` inserts `pipeline_starts` rows (status
+  `pending`, `depth` = the job's + 1) in the transaction that marks the job `completed`, fenced
+  by the claim. The row's PK is the child's execution id, `uuid5(job_id + group_key)`
+  (`child_execution_id`), and the insert is `ON CONFLICT DO NOTHING`, so a job run twice starts
+  each child once. A job that fails, is dropped (`SkipJob`, empty) or is fully deduplicated
+  starts nothing (`pipeline_starts_dropped`); a partly deduplicated one keeps its starts.
+- **Started by the manager**: `reflow_manager/start_poller.py` (`PipelineStartPoller`, every
+  `PIPELINE_START_POLL_SECONDS`, 2) claims pending rows `FOR UPDATE SKIP LOCKED`, stages each
+  with `start.stage_execution(..., rate_limit, parent_execution_id, depth)` and marks it
+  `started` in one commit, then `start_in_background`. Runtime params are the row's params plus
+  `records`. A child that cannot start (pipeline gone, params no longer valid) is marked
+  `failed` with `error`; the parent job is not affected. `executions.depth` reaches the jobs as
+  `metadata["pipeline_depth"]` (planner), read by the worker's `_depth_of`.
+- Observability: `pipelines_started` info log (`Asked to start X (n run(s), m records)`),
+  `started_pipelines: {target: {runs, records}}` in the job's `stats`,
+  `reflowfy_pipeline_starts_total{pipeline, target, status}` with status `requested` /
+  `dropped` (worker) and `started` / `failed` (poller), `pipeline_started` /
+  `pipeline_start_failed` logs on the manager. Tests: `tests/unit/test_pipeline_starts.py`,
+  `test_pipeline_starts_worker.py`.
+
 ### Typed records and hook returns
 
 `reflowfy` exports the names a pipeline author needs to annotate a hook without a deep import: `Record` (`Dict[str, Any]`), `Records` (`List[Record]`), `Transformations` (`Sequence[BaseTransformation]`), plus `BaseSource` and `BaseDestination`. `Record`/`Records`/`TypedRecord` live in `core/types.py`; `Transformations` beside `BaseTransformation` in `transformations/base.py` (so `core` never imports transformations).

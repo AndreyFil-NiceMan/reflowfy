@@ -13,7 +13,7 @@ from sqlalchemy import (
     String,
     Text,
 )
-from reflowfy.store.states import DLQStatus, ScheduleEnabled
+from reflowfy.store.states import DLQStatus, PipelineStartStatus, ScheduleEnabled
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 class Base(DeclarativeBase):
@@ -66,10 +66,14 @@ class Execution(Base):
     hooks_fired_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     hook_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     hooks_finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    # The execution whose hook started this one (run_pipeline from a hook), if any.
+    # The execution that started this one (run_pipeline from a hook, or start_pipeline /
+    # pipeline_destination from one of its jobs), if any.
     parent_execution_id: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True, index=True
     )
+    # How many pipelines deep this run is in a chain of start_pipeline calls (0 = started
+    # by a user, a schedule or the DLQ). Bounded by PIPELINE_START_MAX_DEPTH.
+    depth: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     # Relationship to jobs
     jobs: Mapped[List["Job"]] = relationship(
@@ -94,6 +98,7 @@ class Execution(Base):
             "runtime_params": self.runtime_params,
             "rate_limit": self.rate_limit,
             "parent_execution_id": self.parent_execution_id,
+            "depth": self.depth or 0,
             "hooks_fired_at": self.hooks_fired_at.isoformat() if self.hooks_fired_at else None,
             "hook_error": self.hook_error,
             "hooks_finished_at": (
@@ -316,6 +321,56 @@ class ProcessedRecord(Base):
         nullable=False,
         index=True,
     )
+
+
+class PipelineStart(Base):
+    """A child run one job asked for with ``start_pipeline`` / ``pipeline_destination``.
+
+    Written by the worker in the transaction that marks the job ``completed``, so a job
+    that failed or was dropped leaves none. ``execution_id`` is the child's, derived from
+    the job and the request (``core.pipeline_starts.child_execution_id``): the same job
+    asking again inserts nothing. The manager's poller creates the execution and marks
+    the row ``started`` in one commit, or ``failed`` with the error.
+    """
+
+    __tablename__ = "pipeline_starts"
+
+    execution_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    parent_execution_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    parent_job_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    pipeline_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    params: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # The pushed records for a PushPipeline target; None for any other pipeline.
+    records: Mapped[Optional[List[Any]]] = mapped_column(JSON, nullable=True)
+    rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    depth: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=PipelineStartStatus.PENDING, index=True
+    )
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        nullable=False,
+    )
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """The row without its records (they can be large): their count instead."""
+        return {
+            "execution_id": self.execution_id,
+            "parent_execution_id": self.parent_execution_id,
+            "parent_job_id": self.parent_job_id,
+            "pipeline_name": self.pipeline_name,
+            "params": self.params,
+            "records": len(self.records) if self.records is not None else None,
+            "rate_limit": self.rate_limit,
+            "depth": self.depth,
+            "status": self.status,
+            "error": self.error,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+        }
 
 
 class PipelineSchedule(Base):

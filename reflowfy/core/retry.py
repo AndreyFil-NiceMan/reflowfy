@@ -44,6 +44,7 @@ from typing import (
     cast,
 )
 
+from reflowfy.core.start_buffer import attempt_scope
 from reflowfy.core.exceptions import (
     DestinationError,
     PermanentDestinationError,
@@ -267,14 +268,20 @@ async def retry_async(
     defaults: Callable[[], RetryDefaults] = step_defaults,
     log_level: int = logging.INFO,
 ) -> T:
-    """Await ``call()``, calling it again per ``config`` when it raises. ``None``: once."""
+    """Await ``call()``, calling it again per ``config`` when it raises. ``None``: once.
+
+    Each attempt is an :func:`~reflowfy.core.start_buffer.attempt_scope`: a pipeline start
+    it asked for is kept only if it succeeds.
+    """
     if config is None or config.max_attempts <= 1:
-        return await call()
+        with attempt_scope():
+            return await call()
     resolved = defaults()
     attempt = 1
     while True:
         try:
-            return await call()
+            with attempt_scope():
+                return await call()
         except Exception as exc:
             wait = _next_wait(config, resolved, step, attempt, exc, log_level)
             if wait is None:
@@ -293,12 +300,14 @@ def retry_sync(
 ) -> T:
     """:func:`retry_async` for code already in a worker thread (it sleeps the thread)."""
     if config is None or config.max_attempts <= 1:
-        return call()
+        with attempt_scope():
+            return call()
     resolved = defaults()
     attempt = 1
     while True:
         try:
-            return call()
+            with attempt_scope():
+                return call()
         except Exception as exc:
             wait = _next_wait(config, resolved, step, attempt, exc, log_level)
             if wait is None:

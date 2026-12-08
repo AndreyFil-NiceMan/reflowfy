@@ -75,6 +75,16 @@ step_retries_total = Counter(
     ["pipeline", "step"],
 )
 
+# Child runs asked for by start_pipeline / pipeline_destination. status: "requested" (a
+# job that asked for it completed; worker), "started" / "failed" (the manager's poller),
+# "dropped" (the job asked, then failed, was dropped or deduplicated; worker). pipeline is
+# the parent, target the child: both pipeline names, so the labels stay bounded.
+pipeline_starts_total = Counter(
+    "reflowfy_pipeline_starts_total",
+    "Child pipeline runs asked for by a job (start_pipeline / pipeline_destination)",
+    ["pipeline", "target", "status"],
+)
+
 # Records dropped by enable_duplicate_records=False: another job already sent them
 records_deduplicated_total = Counter(
     "reflowfy_records_deduplicated_total",

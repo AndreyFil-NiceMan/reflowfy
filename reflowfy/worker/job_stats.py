@@ -13,6 +13,7 @@ from reflowfy.observability import metrics
 from reflowfy.observability.metrics import JobOutcome
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.record_steps import count_skip_reason
+from reflowfy.core.start_buffer import StartRequest
 from reflowfy.store.states import JobState
 
 logger = get_logger("worker.executor")
@@ -69,6 +70,12 @@ class JobStats:
         # expired and another delivery claimed it, or it was cancelled / failed by the
         # lease sweep): the row is not ours to write.
         self.claim_lost = False
+        # start_pipeline / pipeline_destination: the child runs to save with the job's
+        # outcome (not stored here: the pipeline_starts rows are), the depth of this job's
+        # execution, and {target: {"runs", "records"}} for the stats JSON.
+        self.pipeline_starts: List[StartRequest] = []
+        self.start_depth = 0
+        self.started_pipelines: Dict[str, Dict[str, int]] = {}
 
     @property
     def outcome(self) -> JobOutcome:
@@ -142,6 +149,10 @@ class JobStats:
                 {"retry_scheduled": True, "retry_in_seconds": self.retry_in_seconds}
                 if self.retry_scheduled
                 else {}
+            ),
+            # Only when the job started pipelines, so other jobs' stats keep their shape.
+            **(
+                {"started_pipelines": self.started_pipelines} if self.started_pipelines else {}
             ),
         }
 

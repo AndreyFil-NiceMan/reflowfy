@@ -1,6 +1,6 @@
 # PushPipeline and start_pipeline
 
-Status: agreed design, not yet implemented (2026-12-08).
+Status: being implemented (2026-12-08): step 0, step 1 and the step 2 core are done.
 
 ## Goal
 
@@ -212,11 +212,19 @@ A start that fails on the manager (e.g. the pipeline was removed by a deploy) ma
 3. `pipeline_destination` (+ bare-class shorthand, fan_out / per-record routing tests).
 4. Step 2 surfaces: CLI preview, `reflowfy.testing`, stats route, docs, E2E.
 
-## Open while building (no user input needed)
+## Decided while building
 
-- Poll interval, and whether the poller shares the DLQ scheduler's loop.
-- Exact behaviour of the commit when the destination is a `fan_out` with a failed optional
-  destination (job completes → commit).
+- The poller is its own `PeriodicTask` (`reflow_manager/start_poller.py`), every
+  `PIPELINE_START_POLL_SECONDS` (2 s): the DLQ's default interval is 15 minutes.
+- A `fan_out` whose optional destination failed still completes the job, so its starts commit.
+- A job whose records were all deduplicated starts nothing (its children were started by the
+  job that sent the records first); a partly deduplicated job keeps its starts.
+- Requests of concurrent per-record steps merge in completion order, not record order.
+- Each attempt of a retried step has its own buffer, kept only if the attempt succeeds, so
+  retries and `on_error="skip"` never duplicate a request.
+- A child that cannot start once the parent committed (pipeline gone from the manager, params
+  no longer valid) is a `failed` `pipeline_starts` row with the error; the parent job stays
+  `completed`.
 
 ## Out of scope
 

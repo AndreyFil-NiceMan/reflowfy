@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from reflowfy.core.job_retry import ERROR_HISTORY_MAX, JobRetryConfig, describe_error
+from reflowfy.core.pipeline_starts import child_execution_id
 from reflowfy.execution.content_dedup import (
     claim_record_hashes,
     compute_record_hash,
@@ -26,9 +27,9 @@ from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
 from reflowfy.store.db_settings import async_connect_args
 from reflowfy.store.db_settings import database_url as env_database_url
-from reflowfy.store.models import Execution, Job
+from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.store.leases import JobLeases
-from reflowfy.store.states import JobState, ExecutionState
+from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
 
 from reflowfy.worker.job_stats import JobStats
 
@@ -344,6 +345,11 @@ class JobStore:
                     # else: a retry refused because the execution ended (retry_in).
                     return False
 
+                if stats.pipeline_starts and retry_in is None and stats.success:
+                    # The child runs the job asked for, in the transaction that marks it
+                    # completed: a job either finished and asked, or did neither.
+                    await self._insert_pipeline_starts(db, execution_id, job_id, stats, now)
+
                 await db.commit()
                 logger.debug("Status updated in database", extra={"event": "job_status_saved"})
                 return True
@@ -351,6 +357,38 @@ class JobStore:
             except Exception:
                 await db.rollback()
                 raise
+
+    @staticmethod
+    async def _insert_pipeline_starts(
+        db: AsyncSession, execution_id: str, job_id: str, stats: JobStats, now: datetime
+    ) -> None:
+        """Add the job's start requests as ``pipeline_starts`` rows (in ``db``'s transaction).
+
+        Each row's key is the child's execution id, derived from this job and the request,
+        so a job that runs again and asks again inserts nothing.
+        """
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        rows = [
+            {
+                "execution_id": child_execution_id(job_id, request),
+                "parent_execution_id": execution_id,
+                "parent_job_id": job_id,
+                "pipeline_name": request.pipeline,
+                "params": request.params,
+                "records": request.records,
+                "rate_limit": request.rate_limit,
+                "depth": stats.start_depth + 1,
+                "status": PipelineStartStatus.PENDING,
+                "created_at": now,
+            }
+            for request in stats.pipeline_starts
+        ]
+        await db.execute(
+            pg_insert(PipelineStart).values(rows).on_conflict_do_nothing(
+                index_elements=["execution_id"]
+            )
+        )
 
     async def _previous_retries(self, job_id: str) -> Optional[Tuple[int, List[Dict[str, str]]]]:
         """The retry count and error history earlier runs of this job left in its stats.

@@ -167,6 +167,17 @@ class _PlanLease:
                 )
 
 
+def _execution_depth(execution_manager: Any, execution_id: str) -> int:
+    """The execution's ``depth`` (0 when unknown)."""
+    try:
+        row = execution_manager.get_execution(execution_id)
+    except Exception:  # a depth is advisory: planning must not fail over it
+        logger.debug("Execution depth not read", exc_info=True, extra={"event": "depth_unread"})
+        return 0
+    depth: Any = getattr(row, "depth", 0)
+    return depth if isinstance(depth, int) and depth > 0 else 0
+
+
 class PipelineRunner(Recovery):
     """Executes pipelines by splitting jobs and dispatching to Kafka.
 
@@ -296,6 +307,9 @@ class PipelineRunner(Recovery):
         # decides, without reading the pipeline class again.
         job_retry = getattr(pipeline, "job_retry", None)
         job_retry_dict = job_retry.to_dict() if job_retry is not None else None
+        # A run started by start_pipeline is that many pipelines deep: its jobs carry it,
+        # so a start_pipeline call can refuse to go past PIPELINE_START_MAX_DEPTH.
+        pipeline_depth = _execution_depth(self.execution_manager, execution_id)
 
         logger.info(
             "Splitting source data into jobs (rate: %s/min)",
@@ -339,6 +353,8 @@ class PipelineRunner(Recovery):
             metadata = {**context_dict, "source_metadata": None}
             if job_retry_dict is not None:
                 metadata["job_retry"] = job_retry_dict
+            if pipeline_depth:
+                metadata["pipeline_depth"] = pipeline_depth
 
             dedup_check = not enable_duplicate_records
             job_id = str(uuid.uuid4())
