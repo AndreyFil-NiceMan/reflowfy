@@ -231,7 +231,9 @@ none for a failed or dropped job). When the records go to the capture (or are no
 job's `PipelineDestination`s — found through `destinations_for` on a record destination — are
 asked as their send would (`runner._would_start`), so a test and a `--dry-run` see them too.
 `reflowfy test` prints `→ would start X (N records, params …)` per run and `started_pipelines`
-in `--json`; nothing is started. `/executions/{id}/stats` has `depth` and `child_pipelines:
+in `--json`; nothing is started. A fixture's `expected` holds `started_pipelines` per job
+(target, params, rate limit, records) and `diff_fixture` compares it only when the fixture has
+the key, so fixtures saved before it still match. `/executions/{id}/stats` has `depth` and `child_pipelines:
 {counts: {status: n}, runs: [...]}` (the first 100 `pipeline_starts` rows through `public_row`,
 records as a count, plus the child execution's `state`). Tests:
 `tests/unit/test_pipeline_starts_surfaces.py`; E2E `tests/e2e/test_start_pipeline.py`

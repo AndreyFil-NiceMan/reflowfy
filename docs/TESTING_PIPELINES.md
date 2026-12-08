@@ -265,7 +265,8 @@ reflowfy_fixtures = ["tests/fixtures", "tests/golden"]
     "records_skipped": 0,
     "skip_reasons": {},
     "jobs_dropped": [],
-    "destinations": [{"type": "KafkaDestination", "config": {"topic": "users"}}]   // per job
+    "destinations": [{"type": "KafkaDestination", "config": {"topic": "users"}}],  // per job
+    "started_pipelines": [[]]          // per job: runs start_pipeline / pipeline_destination would start
   },
 
   "ignore": [],
@@ -283,6 +284,9 @@ reflowfy_fixtures = ["tests/fixtures", "tests/golden"]
 - A source call is matched by the source's class and a hash of its config
   (credentials left out), so a lookup whose query depends on the record has an
   entry of its own.
+- `started_pipelines` holds each run's target, params, rate limit and records, so a
+  change in what a pipeline hands to another one fails the fixture. A fixture saved
+  before this field existed does not hold it, and it is not compared.
 - The file can be edited by hand: add a record to `jobs` (and its answers under
   `http`), then run `--update-fixture` to fill in the expected output.
 

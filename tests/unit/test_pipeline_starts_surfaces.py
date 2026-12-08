@@ -231,3 +231,31 @@ def test_stats_without_children(db: Session) -> None:
     assert stats is not None
     assert stats["child_pipelines"] == {"counts": {}, "runs": []}
     assert stats["depth"] == 0
+
+
+# ----- fixtures -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("pipeline", [_Caller.name, _ToPush.name])
+def test_a_fixture_pins_the_runs_a_pipeline_starts(pipeline: str) -> None:
+    from reflowfy.testing.fixtures import diff_fixture, record_fixture, replay
+
+    fixture = record_fixture(pipeline)
+
+    starts = fixture.expected["started_pipelines"]
+    assert [[s["pipeline"] for s in job] for job in starts] == [[PUSH]]
+    assert starts[0][0]["params"] == EU
+    assert diff_fixture(replay(fixture), fixture) == []
+
+    starts[0][0]["records"] = starts[0][0]["records"][:1]
+    lines = diff_fixture(replay(fixture), fixture)
+    assert any(line.startswith("started_pipelines[0][0].records") for line in lines), lines
+
+
+def test_a_fixture_saved_before_started_pipelines_still_matches() -> None:
+    from reflowfy.testing.fixtures import diff_fixture, record_fixture, replay
+
+    fixture = record_fixture(_Caller.name)
+    del fixture.expected["started_pipelines"]
+
+    assert diff_fixture(replay(fixture), fixture) == []
