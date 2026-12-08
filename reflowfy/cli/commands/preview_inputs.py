@@ -2,7 +2,7 @@
 
 import importlib.util
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Sequence
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 import typer
 from rich.markup import escape
@@ -130,6 +130,10 @@ def collect_params(
         # 1. Given on the command line.
         if param.name in supplied:
             params[param.name] = param.coerce(supplied[param.name])
+            problem = _type_problem(param, supplied[param.name], params[param.name])
+            if problem:
+                console.print(f"[red]❌ --param {escape(param.name)}: {escape(problem)}[/red]")
+                raise typer.Exit(2)
             console.print(
                 f"  [dim]{param.name}[/dim] = {escape(repr(params[param.name]))} [dim](--param)[/dim]"
             )
@@ -177,8 +181,13 @@ def collect_params(
                 default_str = ""
             else:
                 default_str = ...
-            raw = Prompt.ask(f"    → {param.name}", default=default_str)
-            value = param.coerce(raw)
+            while True:
+                raw = Prompt.ask(f"    → {param.name}", default=default_str)
+                value = param.coerce(raw)
+                problem = _type_problem(param, raw, value)
+                if not problem:
+                    break
+                console.print(f"    [red]{escape(problem)} — try again[/red]")
 
         if param.choices and value not in param.choices:
             console.print(
@@ -187,6 +196,18 @@ def collect_params(
         params[param.name] = value
 
     return params
+
+
+def _type_problem(param: Any, raw: Any, value: Any) -> Optional[str]:
+    """Why ``value`` (``raw`` as typed, coerced) cannot be this parameter, or None.
+
+    Only its type: a value outside ``choices`` is a warning, and an optional
+    parameter left empty stays as it was.
+    """
+    if param.choices or (raw == "" and not param.required):
+        return None
+    problem: Optional[str] = param.validate(value)
+    return problem
 
 
 def split_fields(values: Sequence[str]) -> List[str]:

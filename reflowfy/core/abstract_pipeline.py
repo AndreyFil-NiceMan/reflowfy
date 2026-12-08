@@ -198,6 +198,39 @@ class PipelineMeta(ABCMeta):
         return cls
 
 
+def parse_object_list(value: str) -> Optional[List[Any]]:
+    """Objects typed by hand without the JSON list around them, or with Python quotes.
+
+    ``{"id": 1}`` and ``{"id": 1}, {"id": 2}`` are read as a list of objects, and so is
+    a Python literal (``[{'id': 1}]``, ``{'id': 1}``), read with ``ast.literal_eval``
+    (literals only, nothing is run). None when ``value`` does not look like objects
+    or a bracketed list, so it is a plain list (:func:`split_plain_list`).
+
+    Raises:
+        ValueError: it starts with ``{`` but is not objects. Splitting it at its
+            commas would hand the pipeline fragments of the objects as records.
+    """
+    import ast
+    import json
+
+    text = value.strip()
+    if not text.startswith(("{", "[")):
+        return None
+    candidate = text if text.startswith("[") else f"[{text}]"
+    try:
+        return cast(List[Any], json.loads(candidate))
+    except (json.JSONDecodeError, ValueError):
+        pass
+    try:
+        # A literal in brackets is always a list (anything else does not evaluate).
+        return cast(List[Any], ast.literal_eval(candidate))
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        pass
+    if text.startswith("{"):
+        raise ValueError("not a JSON object or list of objects")
+    return None
+
+
 def split_plain_list(value: str) -> List[str]:
     """A list typed by hand that is not JSON, as strings.
 
@@ -350,6 +383,9 @@ class PipelineParameter:
                     parsed = None
                 if isinstance(parsed, list):
                     return cast(List[Any], parsed)
+                objects = parse_object_list(value)
+                if objects is not None:
+                    return objects
                 # A bare scalar is valid JSON, so "3" parses as the int 3 rather
                 # than a list — which would hand the pipeline a non-iterable for
                 # a list parameter. Anything that isn't a JSON list is a plain list

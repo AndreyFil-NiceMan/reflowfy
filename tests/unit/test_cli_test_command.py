@@ -374,6 +374,23 @@ class TestParams:
         assert params["flag"] is True
         assert params["tags"] == []
 
+    def test_a_value_of_the_wrong_type_is_asked_again(self):
+        _pipeline("cli_reprompt", params_type=CliParams)
+        # limit_rows (int) is given "abc" first, then 7.
+        result = invoke("cli_reprompt", "--dry-run", "--json", input="staging\nabc\n7\n\ny\n")
+        assert result.exit_code == 0, result.output
+        assert result.output.count("→ limit_rows") == 2  # asked twice
+        params = json.loads(result.stdout[result.stdout.index("{") :])["params"]
+        assert params["limit_rows"] == 7
+
+    def test_a_flag_of_the_wrong_type_fails_with_exit_2(self):
+        _pipeline("cli_bad_flag", params_type=CliParams)
+        result = invoke("cli_bad_flag", "--no-input", "-p", "env=dev", "-p", "limit_rows=abc")
+        assert result.exit_code == 2
+        assert (
+            "--param limit_rows: Parameter 'limit_rows' must be integer, got str" in result.output
+        )
+
     def test_prompt_value_outside_choices_warns(self):
         class ChoiceParams(RuntimeParams, total=False):
             env: Annotated[NotRequired[Literal["dev", "prod"]], Param("Environment", default="dev")]
