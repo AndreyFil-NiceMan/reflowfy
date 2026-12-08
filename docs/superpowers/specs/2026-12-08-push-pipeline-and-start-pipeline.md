@@ -7,8 +7,11 @@ Status: agreed design, not yet implemented (2026-12-08).
 1. Replace the ID-shaped `IdBasedPipeline` with **`PushPipeline`**: a pipeline whose input is a
    list of any JSON-serializable objects — **records** — pushed to it by the caller, instead of
    records it pulls from a source.
-2. Add **`start_pipeline(...)`**: from inside a job (a transformation or `define_destination`),
-   start another pipeline — a `PushPipeline` with records, or any `AbstractPipeline` with params.
+2. Send a job's records to another pipeline, two ways sharing one mechanism:
+   - **`pipeline_destination(...)`** — returned from `define_destination`: the job's final
+     records become a `PushPipeline`'s pushed records. The normal way.
+   - **`start_pipeline(...)`** — called from a transformation or `define_destination`: start a
+     `PushPipeline` with any records, or a plain `AbstractPipeline` with params only.
 
 Push vs pull is the whole distinction: an `AbstractPipeline` pulls its records from its source; a
 `PushPipeline` has them pushed in, by a user calling `/run` or by another pipeline calling
@@ -25,6 +28,7 @@ Push vs pull is the whole distinction: an `AbstractPipeline` pulls its records f
 | 5 | Large payloads | Records travel inline (Postgres JSON, Kafka message). The cap is the guard; anything bigger belongs on a Kafka topic + source. |
 | 6 | `reflowfy.testing.run_pipeline(records=...)` on a `PushPipeline` | Means the pushed input. |
 | 7 | Where may `start_pipeline` be called? | Transformations and `define_destination`. Lifecycle hooks later. |
+| 8 | Destination vs function | Both: `pipeline_destination` (records → PushPipeline) and `start_pipeline` (anything else). Same buffer, same commit. |
 
 ## Step 1 — `PushPipeline`
 
@@ -63,7 +67,41 @@ declares its own `records` param.
 
 Observability: a pure API change — no new state, stats field or metric.
 
-## Step 2 — `start_pipeline`
+## Step 2 — `start_pipeline` and `pipeline_destination`
+
+Both only append a request to the job's buffer; the buffer is committed when the job succeeds
+(below). They differ only in what they append.
+
+### `pipeline_destination`
+
+```python
+def define_destination(self, records, params):
+    return pipeline_destination("enrich_orders", params={"region": "eu"})
+
+# alongside other destinations
+return fan_out(kafka_destination(topic="orders"), pipeline_destination("enrich_orders"))
+
+# per record
+@destination(per_record=True)
+def by_type(record, params):
+    return pipeline_destination("enrich_vip" if record["vip"] else "enrich_regular")
+```
+
+- `pipeline_destination(pipeline, *, params=None, rate_limit=None)` → a `BaseDestination`.
+  Returning a `PushPipeline` class bare (`return EnrichOrders`) is shorthand for
+  `pipeline_destination(EnrichOrders.name)`.
+- The records it is sent (after transformations, after dedup) become the child's pushed records.
+  The target must be a `PushPipeline`; a plain `AbstractPipeline` fails at construction.
+- `send` appends to the buffer; it never starts anything itself, so in a `fan_out` whose other
+  destination fails, nothing starts and the job's retry does not start it twice. `send` cannot
+  fail on I/O, so its retries are moot. `health_check` is always healthy.
+- `identity_config()` = `(target, params)`, so content dedup (`enable_duplicate_jobs = False`)
+  keeps a record from going to the same pipeline twice. `_group_key` groups records routed to
+  the same target+params into one request.
+- Validation (target registered, params valid) runs at construction, i.e. in
+  `define_destination` / routing — the same messages as `start_pipeline`.
+
+### `start_pipeline`
 
 ```python
 start_pipeline(
@@ -131,7 +169,7 @@ A start that fails on the manager (e.g. the pipeline was removed by a deploy) ma
 
 ### CLI and testing
 
-- `reflowfy test`: prints `→ would start enrich_orders (12 records)`, starts nothing;
+- `reflowfy test`: prints `→ would start enrich_orders (12 records)` for both forms, starts nothing;
   `--json` carries `started_pipelines`.
 - `reflowfy.testing.run_pipeline(...)` returns `result.started_pipelines` (the requests) to assert on.
 
@@ -147,8 +185,9 @@ A start that fails on the manager (e.g. the pipeline was removed by a deploy) ma
 ## Order of work
 
 1. Step 1: rename + migration (one PR).
-2. Step 2 core: buffer, table, poller, validation.
-3. Step 2 surfaces: CLI preview, `reflowfy.testing`, stats route, docs, E2E.
+2. Step 2 core: buffer, table, poller, validation, `start_pipeline`.
+3. `pipeline_destination` (+ bare-class shorthand, fan_out / per-record routing tests).
+4. Step 2 surfaces: CLI preview, `reflowfy.testing`, stats route, docs, E2E.
 
 ## Open while building (no user input needed)
 
