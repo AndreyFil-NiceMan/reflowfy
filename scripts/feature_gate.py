@@ -188,10 +188,10 @@ def gate_quality(files: list[str]) -> tuple[bool, str]:
     touched = [f for f in files if f.endswith(".py") and (ROOT / f).is_file()
                and f.startswith(("reflowfy/", "reflowfy_pytest/", "pipelines/", "tests/"))]
     steps = [
-        ["uv", "run", "ruff", "check", "reflowfy/"],
-        *([["uv", "run", "black", "--check", "--quiet", *touched]] if touched else []),
-        ["uv", "run", "pyright"],
-        ["uv", "run", "mypy", "reflowfy/"],
+        ["uv", "run", "--all-extras", "ruff", "check", "reflowfy/"],
+        *([["uv", "run", "--all-extras", "black", "--check", "--quiet", *touched]] if touched else []),
+        ["uv", "run", "--all-extras", "pyright"],
+        ["uv", "run", "--all-extras", "mypy", "reflowfy/"],
     ]
     for cmd in steps:
         if not run(cmd):
@@ -205,7 +205,7 @@ def gate_unit(files: list[str]) -> tuple[bool, str]:
     report = STAMPS / "unit-junit.xml"
     STAMPS.mkdir(exist_ok=True)
     ok = run(
-        ["uv", "run", "pytest", "tests/unit", "-q", "--cov", "--cov-report=term",
+        ["uv", "run", "--all-extras", "pytest", "tests/unit", "-q", "--cov", "--cov-report=term",
          "--timeout=300", "--timeout-method=thread", f"--junitxml={report}"]
     )
     good, summary = junit_ok(report)
@@ -247,7 +247,7 @@ def gate_e2e_dist(files: list[str]) -> tuple[bool, str]:
     report = STAMPS / "e2e-dist-junit.xml"
     STAMPS.mkdir(exist_ok=True)
     report.unlink(missing_ok=True)
-    ok = run(["uv", "run", "pytest", *tests, "-m", "not chaos", f"--junitxml={report}"])
+    ok = run(["uv", "run", "--all-extras", "pytest", *tests, "-m", "not chaos", f"--junitxml={report}"])
     good, summary = junit_ok(report)
     return ok and good, f"{', '.join(tests)}: {summary}"
 
