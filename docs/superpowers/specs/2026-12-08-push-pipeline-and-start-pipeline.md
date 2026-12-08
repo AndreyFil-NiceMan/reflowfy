@@ -28,8 +28,8 @@ Push vs pull is the whole distinction: an `AbstractPipeline` pulls its records f
 | 5 | Large payloads | Records travel inline (Postgres JSON, Kafka message). The cap is the guard; anything bigger belongs on a Kafka topic + source. |
 | 6 | `reflowfy.testing.run_pipeline(records=...)` on a `PushPipeline` | Means the pushed input. |
 | 7 | Where may `start_pipeline` be called? | Transformations and `define_destination`. Lifecycle hooks later. |
-| 9 | `records_per_job` default | 100 (was `ids_batch_size = 1`). |
 | 8 | Destination vs function | Both: `pipeline_destination` (records → PushPipeline) and `start_pipeline` (anything else). Same buffer, same commit. |
+| 9 | `records_per_job` default | 100 (was `ids_batch_size = 1`). |
 
 ## Step 1 — `PushPipeline`
 
