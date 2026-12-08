@@ -1,6 +1,7 @@
 """``reflowfy test`` inputs: finding the pipeline and collecting its parameters."""
 
 import importlib.util
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
@@ -9,6 +10,7 @@ from rich.markup import escape
 
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
+from reflowfy.cli.select import UNSET, interactive, label, select
 from reflowfy.cli.utils import console
 from reflowfy.execution.job_runner import preview_runtime_params
 
@@ -106,6 +108,10 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     from rich.prompt import Prompt
 
     console.print("\n[bold]Found multiple pipelines:[/bold]")
+    if interactive():
+        names = [p.name for p in pipelines]
+        picked = select("pipeline", names, console=console)
+        return pipelines[names.index(picked)]
     for i, p in enumerate(pipelines, 1):
         console.print(f"  {i}. {p.name}")
     choice = Prompt.ask("Select pipeline number", default="1")
@@ -176,14 +182,14 @@ def collect_params(
 
         hints = [param.type_name]
         if param.choices:
-            hints.append(f"choices: {param.choices}")
+            hints.append("choices: " + ", ".join(label(c) for c in param.choices))
         if param.param_type is list:
             hints.append("JSON [1, 2] or a plain list 1,2 / 1 2 (plain values are strings)")
         if param.required:
             hints.append("required")
-        label = f"  {param.name}"
+        heading = f"  {param.name}"
         if param.description:
-            label += f" [dim]({param.description})[/dim]"
+            heading += f" [dim]({param.description})[/dim]"
 
         # 2. Non-interactive: default, or fail.
         if no_input:
@@ -201,9 +207,21 @@ def collect_params(
             continue
 
         # 3. Prompt.
-        console.print(f"{label}  [dim]{escape(', '.join(hints))}[/dim]")
+        console.print(f"{heading}  [dim]{escape(', '.join(hints))}[/dim]")
         default_val = param.default
-        if param.param_type is bool and (default_val is not None or param.required):
+        if param.choices and interactive():
+            picked = select(
+                param.name,
+                param.choices,
+                default=UNSET if default_val is None else default_val,
+                allow_unset=not param.required and default_val is None,
+                console=console,
+            )
+            if picked is UNSET:
+                continue
+            console.print(f"    [dim]{param.name}[/dim] = {escape(repr(picked))}")
+            value = picked
+        elif param.param_type is bool and (default_val is not None or param.required):
             value = (
                 Confirm.ask(f"    → {param.name}", default=bool(default_val))
                 if default_val is not None
@@ -223,7 +241,7 @@ def collect_params(
             else:
                 default_str = ...
             while True:
-                raw = Prompt.ask(f"    → {param.name}", default=default_str)
+                raw = _choice_by_number(param, Prompt.ask(f"    → {param.name}", default=default_str))
                 value = param.coerce(raw)
                 problem = _type_problem(param, raw, value)
                 if not problem:
@@ -250,6 +268,20 @@ def _ask_optional_bool(name: str) -> Optional[bool]:
         if raw in _YES or raw in _NO:
             return raw in _YES
         console.print("    [red]Please enter y or n, or press Enter — try again[/red]")
+
+
+def _choice_by_number(param: Any, raw: str) -> Any:
+    """In the typed prompt, a row number picks that choice (``2`` → the second),
+    unless what was typed is itself one of the choices (``Literal[1, 2, 3]``)."""
+    choices = param.choices
+    text = raw.strip()
+    if not choices or not text.isdigit() or param.validate(param.coerce(raw)) is None:
+        return raw
+    number = int(text)
+    if 1 <= number <= len(choices):
+        picked = choices[number - 1]
+        return picked if isinstance(picked, str) else json.dumps(picked)
+    return raw
 
 
 def _type_problem(param: Any, raw: Any, value: Any) -> Optional[str]:

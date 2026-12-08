@@ -453,7 +453,7 @@ class TestParams:
         self._choices_pipeline()
         result = invoke("cli_choices", "--dry-run", input="qa\nprod\n")
         assert result.exit_code == 0, result.output
-        assert "choices: ['dev', 'prod']" in result.output
+        assert "choices: dev, prod" in result.output
         assert "Invalid value for env: 'qa'" in result.output and "try again" in result.output
 
     def test_flag_outside_choices_is_a_usage_error(self):
@@ -788,3 +788,120 @@ class TestHelpers:
 
     def test_user_frames_without_traceback_is_empty(self):
         assert report_mod.user_frames(ValueError("no tb")) == []
+
+
+# ---------------------------------------------------------------------------
+# The picker for choices (reflowfy/cli/select.py), wired into the prompts
+# ---------------------------------------------------------------------------
+
+
+class TestChoicePicker:
+    @pytest.fixture
+    def picks(self, monkeypatch):
+        """A terminal, and a picker that answers with what the test queued."""
+        from reflowfy.cli.commands import preview_inputs
+
+        asked: List[Dict[str, Any]] = []
+        answers: List[Any] = []
+
+        def fake_select(title: str, options: Any, **kwargs: Any) -> Any:
+            asked.append({"title": title, "options": list(options), **kwargs})
+            return answers.pop(0)
+
+        monkeypatch.setattr(preview_inputs, "interactive", lambda: True)
+        monkeypatch.setattr(preview_inputs, "select", fake_select)
+        return asked, answers
+
+    def _params(self, name: str, hint: Any) -> None:
+        class PickParams(RuntimeParams, total=False):
+            env: hint  # type: ignore[valid-type]
+            limit: Annotated[NotRequired[int], Param(default=5)]
+
+        _pipeline(name, params_type=PickParams)
+
+    def test_a_choice_param_is_picked_not_typed(self, picks):
+        asked, answers = picks
+        self._params(
+            "cli_pick_env",
+            Annotated[NotRequired[Literal["dev", "staging", "prod"]], Param(default="dev")],
+        )
+        answers.append("prod")
+        result = invoke("cli_pick_env", "--dry-run", input="\n")  # Enter for `limit`
+        assert result.exit_code == 0, result.output
+        (call,) = asked  # `limit` has no choices: typed as before
+        assert call["options"] == ["dev", "staging", "prod"]
+        assert call["default"] == "dev" and call["allow_unset"] is False
+        assert "env = 'prod'" in result.output
+        assert "'env': 'prod'" in result.output
+
+    def test_optional_without_default_offers_leave_unset(self, picks):
+        from reflowfy.cli.select import UNSET
+
+        asked, answers = picks
+        self._params("cli_pick_unset", NotRequired[Literal["a", "b"]])
+        answers.append(UNSET)
+        result = invoke("cli_pick_unset", "--dry-run", input="\n")
+        assert result.exit_code == 0, result.output
+        assert asked[0]["allow_unset"] is True and asked[0]["default"] is UNSET
+        assert "'env'" not in result.output
+
+    def test_required_has_no_unset_row(self, picks):
+        asked, answers = picks
+        self._params("cli_pick_req", Required[Literal[1, 2, 3]])
+        answers.append(2)
+        result = invoke("cli_pick_req", "--dry-run", input="\n")
+        assert result.exit_code == 0, result.output
+        assert asked[0]["allow_unset"] is False
+        assert "'env': 2" in result.output
+
+    def test_flags_and_no_input_never_open_it(self, picks):
+        asked, _ = picks
+        self._params("cli_pick_flag", Annotated[NotRequired[Literal["a", "b"]], Param(default="a")])
+        assert invoke("cli_pick_flag", "--dry-run", "-p", "env=b", input="\n").exit_code == 0
+        assert invoke("cli_pick_flag", "--dry-run", "--no-input").exit_code == 0
+        assert asked == []
+
+    def test_several_pipelines_in_a_file_are_picked(self, picks, tmp_path):
+        asked, answers = picks
+        _two_pipelines_file(tmp_path / "several.py", "cli_menu_one", "cli_menu_two")
+        answers.append("cli_menu_two")
+        result = invoke("several.py", "--dry-run")
+        assert result.exit_code == 0, result.output
+        assert asked[0]["options"] == ["cli_menu_one", "cli_menu_two"]
+        assert "Testing cli_menu_two" in result.output
+        assert "Select pipeline number" not in result.output
+
+
+class TestTypedChoiceByNumber:
+    """Not a terminal: the typed prompt also takes a row number."""
+
+    def _params(self, name: str, hint: Any) -> None:
+        class NumberParams(RuntimeParams, total=False):
+            env: hint  # type: ignore[valid-type]
+
+        _pipeline(name, params_type=NumberParams)
+
+    def test_a_number_picks_that_row(self):
+        self._params("cli_num_env", Required[Literal["dev", "staging", "prod"]])
+        result = invoke("cli_num_env", "--dry-run", input="2\n")
+        assert result.exit_code == 0, result.output
+        assert "'env': 'staging'" in result.output
+
+    def test_a_number_out_of_range_is_asked_again(self):
+        self._params("cli_num_range", Required[Literal["dev", "prod"]])
+        result = invoke("cli_num_range", "--dry-run", input="9\nprod\n")
+        assert result.exit_code == 0, result.output
+        assert "Invalid value for env: '9'" in result.output
+        assert "'env': 'prod'" in result.output
+
+    def test_a_number_that_is_a_choice_means_itself(self):
+        self._params("cli_num_ints", Required[Literal[3, 1, 2]])
+        result = invoke("cli_num_ints", "--dry-run", input="1\n")
+        assert result.exit_code == 0, result.output
+        assert "'env': 1" in result.output
+
+    def test_a_number_picks_a_non_string_choice(self):
+        self._params("cli_num_bools", Required[Literal[10, 20]])
+        result = invoke("cli_num_bools", "--dry-run", input="2\n")
+        assert result.exit_code == 0, result.output
+        assert "'env': 20" in result.output

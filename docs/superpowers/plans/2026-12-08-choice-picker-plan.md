@@ -1,6 +1,10 @@
 # Plan: pick a parameter's value from a list in `reflowfy test`
 
-Date: 2026-12-08. Status: proposed.
+Date: 2026-12-08. Status: done. `reflowfy/cli/select.py`, wired into `cli/commands/preview_inputs.py`.
+Differences from the plan below: Esc and Ctrl-C exit 1 ("Aborted!", as the other prompts'
+Ctrl-C does), not 130; and a read from the terminal is split into keys (`split_keys`),
+since a held-down arrow or fast typing arrives as one chunk (`click.getchar` reads up to 32
+bytes) and was ignored as one unknown key.
 
 ## The problem
 
@@ -33,7 +37,7 @@ values are known, so you should be able to move through them with the arrow keys
   today. A required one doesn't get that row.
 - After picking, the menu collapses to the same line other params print:
   `env = 'staging'`.
-- **Ctrl-C** aborts as it does today (exit 130). **Esc** also aborts; Enter is how you accept.
+- **Ctrl-C** aborts as it does today ("Aborted!", exit 1). **Esc** also aborts; Enter is how you accept.
 - Non-string choices (`Literal[1, 2, 3]`, `Literal[True, False]`) show their `repr` and return
   the real value, so no conversion is needed.
 
