@@ -142,6 +142,29 @@ class TestPushedRecordsInHooks:
         _, _, params, _ = self._run(_RealSourcePipeline(), [7])
         assert params["pushed_records"] == [7]
 
+    def test_a_define_jobs_override_gets_only_what_it_attached(self):
+        from reflowfy.execution.job_runner import job, run_job_records
+
+        class _OwnPlan(PushPipeline):
+            name = "push_hooks_own_plan"
+
+            def define_jobs(self, params):
+                for parent in params["records"]:
+                    yield job([{"child_of": parent["id"]}], parent_id=parent["id"])
+
+            def define_transformations(self, records, params):
+                return []
+
+            def define_destination(self, records, params):
+                return MockSource([])
+
+        pipeline = _OwnPlan()
+        (planned,) = list(plan_slices(pipeline.define_jobs({"records": [{"id": 3}]}), {}))
+        params = dict(planned.params)
+        run_job_records(planned.source, pipeline, params)
+
+        assert params == {"parent_id": 3}  # no pushed_records made up from its records
+
     def test_other_pipelines_get_no_pushed_records(self):
         from reflowfy.core.abstract_pipeline import AbstractPipeline
         from reflowfy.execution.job_runner import run_job_records

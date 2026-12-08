@@ -159,7 +159,7 @@ Notes:
   travel once, as the job's data. `fetches_by_key()` is False. The worker's per-job core
   (`job_runner._set_pushed_records`) still sets `runtime_params["pushed_records"]` to a deep copy
   of the fetched records, so transformations and `define_destination` read the job's share in
-  both modes (the copy stays as pushed while steps change the records).
+  both modes (the copy stays as pushed while steps change the records). Not when `define_jobs` is overridden: those jobs' records are what it built; it attaches `pushed_records` itself if it wants.
 - **`define_source` implemented:** the pushed records are keys. It is called once per job with a
   copy of the params holding `pushed_records` (that job's share); the job carries that copy minus
   `records`. Keys it adds stay with that job. `id_based_api_source` reads `pushed_records` (else

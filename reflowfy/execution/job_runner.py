@@ -229,11 +229,18 @@ def _set_pushed_records(pipeline: Any, records: List[Any], runtime_params: Dict[
     Without ``define_source`` the job's pushed records travel once, as its data, so the
     job carries no ``pushed_records`` param; it is filled in here from what the job
     fetched — a deep copy, so it stays the job's share as pushed while transformations
-    change the records. A ``define_source`` pipeline already has it (the keys).
+    change the records. A ``define_source`` pipeline already has it (the keys); one that
+    overrides ``define_jobs`` gets only what its own ``job(...)`` calls attach.
     """
     from reflowfy.core.push_pipeline import PUSHED_RECORDS, PushPipeline
 
-    if isinstance(pipeline, PushPipeline) and PUSHED_RECORDS not in runtime_params:
+    if (
+        isinstance(pipeline, PushPipeline)
+        # A define_jobs override plans its own jobs: their records are what it built,
+        # not pushed records (it can pass pushed_records itself with job(...)).
+        and type(pipeline).define_jobs is PushPipeline.define_jobs
+        and PUSHED_RECORDS not in runtime_params
+    ):
         runtime_params[PUSHED_RECORDS] = copy.deepcopy(records)
 
 
