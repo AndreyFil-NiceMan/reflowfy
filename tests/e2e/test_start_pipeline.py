@@ -60,10 +60,9 @@ def test_start_pipeline_starts_the_child_with_the_records(client: httpx.Client) 
     parent = _run(client, "e2e_start_parent")
     assert _wait(client, parent)["state"] == "completed"
 
-    runs = _children(client, parent)
-    assert len(runs) == 1
-    run = runs[0]
-    assert run["pipeline_name"] == "e2e_start_child"
+    runs = {r["pipeline_name"]: r for r in _children(client, parent)}
+    assert sorted(runs) == ["e2e_start_child", "e2e_start_plain_child"]  # each exactly once
+    run = runs["e2e_start_child"]
     assert run["status"] == "started"
     assert run["records"] == 5
     assert run["params"] == {"tag": "from_parent"}
@@ -75,6 +74,20 @@ def test_start_pipeline_starts_the_child_with_the_records(client: httpx.Client) 
     assert child["depth"] == 1
     assert child["total_jobs"] == 3  # 5 records, 2 per job
     assert child["runtime_params"]["tag"] == "from_parent"
+
+    plain = runs["e2e_start_plain_child"]
+    assert plain["status"] == "started"
+    assert plain["records"] is None  # not a PushPipeline: params only
+    assert plain["params"] == {"region": "eu", "count": 4}
+    plain_child = _wait(client, plain["execution_id"])
+    assert plain_child["state"] == "completed"
+    assert plain_child["parent_execution_id"] == parent
+    assert plain_child["runtime_params"]["region"] == "eu"
+    assert plain_child["jobs_failed"] == 0
+
+    # Nothing started twice: the parent's one job asked once per target.
+    again = client.get(f"/executions/{parent}/stats").json()["child_pipelines"]
+    assert again["counts"] == {"started": 2}
 
 
 def test_a_push_pipeline_class_as_the_destination(client: httpx.Client) -> None:

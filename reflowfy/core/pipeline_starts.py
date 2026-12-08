@@ -13,6 +13,7 @@ A job that fails or is dropped starts nothing, and a retried job never starts a 
 """
 
 import json
+import logging
 import os
 import uuid
 from typing import Any, Dict, List, Optional
@@ -28,6 +29,8 @@ from reflowfy.core.start_buffer import (
 DEFAULT_MAX_RECORDS = 10_000
 #: How deep a chain of pipelines starting pipelines may go, by default.
 DEFAULT_MAX_DEPTH = 10
+
+logger = logging.getLogger(__name__)
 
 _CHILD_ID_NAMESPACE = uuid.UUID("6f1c2a8e-0b7d-4c4e-9a3f-5d2b8e7c1a90")
 
@@ -144,6 +147,19 @@ def request_start(request: StartRequest, owner: str) -> None:
                 "source."
             )
     buffer.add(request)
+    # Per call, so debug: the job's summary (pipelines_started) is the info line. Names
+    # and counts only, never the records or params (they can hold record values).
+    logger.debug(
+        "Start of %s requested (%d records)",
+        request.pipeline,
+        request.record_count,
+        extra={
+            "event": "pipeline_start_requested",
+            "target_pipeline": request.pipeline,
+            "records_count": request.record_count,
+            "start_origin": request.origin,
+        },
+    )
 
 
 def start_pipeline(

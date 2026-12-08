@@ -282,3 +282,31 @@ def test_drop_current_outside_and_inside_a_job() -> None:
     with collect_starts() as buffer:
         buffer.add(StartRequest(PLAIN))
         assert drop_current(ORIGIN_CALL) == 1
+
+
+def test_each_call_logs_a_debug_line_without_the_records() -> None:
+    import logging
+
+    from reflowfy.core import pipeline_starts
+
+    seen: List[logging.LogRecord] = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record)
+
+    handler = _Keep(level=logging.DEBUG)
+    logger = pipeline_starts.logger
+    old_level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
+    try:
+        with collect_starts():
+            start_pipeline(PUSH, records=[{"secret": "x"}], params={"region": "eu"})
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_level)
+    [line] = [r for r in seen if getattr(r, "event", None) == "pipeline_start_requested"]
+    assert line.getMessage() == f"Start of {PUSH} requested (1 records)"
+    assert getattr(line, "target_pipeline") == PUSH and getattr(line, "start_origin") == "call"
+    assert "secret" not in str(line.__dict__) and "eu" not in str(line.__dict__)

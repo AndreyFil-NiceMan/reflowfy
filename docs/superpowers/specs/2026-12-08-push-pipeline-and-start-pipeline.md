@@ -1,6 +1,6 @@
 # PushPipeline and start_pipeline
 
-Status: implemented (2026-12-08). The E2E tests (tests/e2e/test_start_pipeline.py) were written but not run in the build container (no Docker).
+Status: implemented (2026-12-08). The E2E tests (tests/e2e/test_start_pipeline.py) and the distributed + chaos tests (tests/e2e_distributed/test_start_pipelines.py) were written but not run in the build container (no Docker); the nightly E2E workflow runs both.
 
 ## Goal
 

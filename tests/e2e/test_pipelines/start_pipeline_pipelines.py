@@ -1,7 +1,9 @@
 """start_pipeline / pipeline_destination E2E pipelines.
 
 - ``e2e_start_child``: a PushPipeline, 2 records per job, that the others start.
-- ``e2e_start_parent``: a transformation calls ``start_pipeline`` with the job's ids.
+- ``e2e_start_plain_child``: an ordinary pipeline (its own source) started with params.
+- ``e2e_start_parent``: a transformation calls ``start_pipeline`` twice: the PushPipeline
+  child with the job's ids, the plain child with params.
 - ``e2e_start_via_destination``: ``define_destination`` returns the child's class.
 - ``e2e_start_bad_call``: asks for a pipeline that does not exist; its job fails.
 """
@@ -52,6 +54,28 @@ def _id(record: Any) -> Any:
     return cast(Dict[str, Any], inner).get("id") if isinstance(inner, dict) else None
 
 
+class PlainChildParams(RuntimeParams, total=False):
+    region: Annotated[str, Param("Region to export")]
+    count: Annotated[NotRequired[int], Param("Records to generate", default=3)]
+
+
+class E2EStartPlainChild(AbstractPipeline[PlainChildParams]):
+    name = "e2e_start_plain_child"
+
+    def define_source(self, runtime_params: PlainChildParams) -> BaseSource:
+        return e2e_mock(count=runtime_params.get("count", 3), batch_size=10)
+
+    def define_transformations(
+        self, records: Records, runtime_params: PlainChildParams
+    ) -> Transformations:
+        return []
+
+    def define_destination(
+        self, records: Records, runtime_params: PlainChildParams
+    ) -> BaseDestination:
+        return e2e_console(pretty_print=False, max_records_display=1)
+
+
 @transformation("e2e_start_children")
 def e2e_start_children(records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
     start_pipeline(
@@ -59,6 +83,7 @@ def e2e_start_children(records: List[Any], runtime_params: Dict[str, Any]) -> Li
         records=[{"parent_id": _id(r)} for r in records],
         params={"tag": "from_parent"},
     )
+    start_pipeline("e2e_start_plain_child", params={"region": "eu", "count": 4})
     return records
 
 

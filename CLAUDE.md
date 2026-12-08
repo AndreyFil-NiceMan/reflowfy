@@ -237,7 +237,9 @@ the key, so fixtures saved before it still match. `/executions/{id}/stats` has `
 {counts: {status: n}, runs: [...]}` (the first 100 `pipeline_starts` rows through `public_row`,
 records as a count, plus the child execution's `state`). Tests:
 `tests/unit/test_pipeline_starts_surfaces.py`; E2E `tests/e2e/test_start_pipeline.py`
-(`e2e_start_parent`, `e2e_start_via_destination`, `e2e_start_bad_call` → `e2e_start_child`).
+(`e2e_start_parent` → `e2e_start_child` with records and `e2e_start_plain_child` with params,
+`e2e_start_via_destination`, `e2e_start_bad_call`); distributed + chaos
+`tests/e2e_distributed/test_start_pipelines.py` (`dist_start_parent` → `dist_start_child`).
 
 ### Typed records and hook returns
 
