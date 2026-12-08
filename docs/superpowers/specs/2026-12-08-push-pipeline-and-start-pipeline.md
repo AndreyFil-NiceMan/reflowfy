@@ -222,3 +222,5 @@ A start that fails on the manager (e.g. the pipeline was removed by a deploy) ma
 
 - Appending records to one running execution instead of a child run per parent job.
 - `start_pipeline` in lifecycle hooks / replacing the hook-side `run_pipeline`.
+- Renaming `runtime_params` / `RuntimeParams` (considered: `params`, `execution_params`; deferred —
+  ~2 500 occurrences, DB columns, and the dict is per job, not per execution).
