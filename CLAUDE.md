@@ -59,6 +59,17 @@ uv run python -m build
 
 `pytest` runs in `asyncio_mode = auto` — async test functions need no decorator.
 
+## Feature gates (enforced by hooks)
+
+A change under `reflowfy/`, `reflowfy_pytest/` or `pipelines/` is done only when the gates in
+`docs/feature-workflow.md` pass on the final code: quality (ruff, black, pyright, mypy) and a
+`/ponytail-review`, unit + coverage, the changed `tests/e2e` files, and the changed
+`tests/e2e_distributed` files. Each gate needs a test of its own kind in the diff. The `Stop`
+hook won't let you finish and `git push` is refused until
+`python3 scripts/feature_gate.py verify` passes. Any edit makes every passed gate stale.
+Never edit the gate files or add skip/xfail/ignore markers to get past them. If a gate can't
+run here (no Docker, no distributed stack), say so plainly.
+
 ## Observability (check this for every feature)
 
 Whatever the feature, before calling it done ask where it becomes invisible in
