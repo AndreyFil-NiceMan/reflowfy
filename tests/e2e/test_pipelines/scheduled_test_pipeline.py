@@ -96,7 +96,7 @@ class E2EScheduledNoDuplicatesPipeline(AbstractPipeline[RuntimeParams]):
     name = "e2e_scheduled_no_duplicates_test"
     # once a year — never auto-fires during tests
     schedules = [ScheduledRun(name="default", cron="0 0 1 1 *")]
-    enable_duplicate_jobs = False
+    enable_duplicate_records = False
 
     def define_source(self, runtime_params):
         return e2e_mock(data=_NO_DUP_FIXED_DATA, batch_size=5)

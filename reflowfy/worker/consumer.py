@@ -269,7 +269,7 @@ class KafkaJobConsumer:
 
         except CommitFailedError:
             # Group rebalanced mid-job. The outcome is already in Postgres; the message
-            # will be redelivered, so a duplicate run is possible (enable_duplicate_jobs=False
+            # will be redelivered, so a duplicate run is possible (enable_duplicate_records=False
             # dedups by content).
             logger.warning(
                 "Offset commit failed: group rebalanced; message will be redelivered",

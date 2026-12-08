@@ -139,11 +139,11 @@ class TestConstructor:
         self, isolated_registry: None
     ) -> None:
         cls = _pipeline_class("gaps_ctor_pipeline", rate_limit=10.0)
-        pipeline = cls(rate_limit=99.0, config={"k": "v"}, enable_duplicate_jobs=False)
+        pipeline = cls(rate_limit=99.0, config={"k": "v"}, enable_duplicate_records=False)
 
         assert pipeline.rate_limit == 99.0
         assert pipeline.config == {"k": "v"}
-        assert pipeline.enable_duplicate_jobs is False
+        assert pipeline.enable_duplicate_records is False
         # ...without touching the registered instance's values
         assert pipeline_registry.get("gaps_ctor_pipeline").rate_limit == 10.0  # type: ignore[union-attr]
 

@@ -1,6 +1,6 @@
 """E2E: worker-side content deduplication.
 
-enable_duplicate_jobs=False now means the WORKER deduplicates by record
+enable_duplicate_records=False now means the WORKER deduplicates by record
 content (not the manager by descriptor). Observed at the destination:
 - same payload twice  -> second run delivers nothing, deduplicated_jobs=1
 - changed payload     -> delivered again

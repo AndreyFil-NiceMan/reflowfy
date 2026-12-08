@@ -377,7 +377,7 @@ class TestScheduleIntegrationWithExecutionLifecycle:
 
 class TestScheduledPipelineNoDuplicateJobs:
     """
-    Verify that a scheduled pipeline with enable_duplicate_jobs=False does not
+    Verify that a scheduled pipeline with enable_duplicate_records=False does not
     create duplicate jobs when triggered twice with the same data.
     """
 

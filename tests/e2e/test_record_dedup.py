@@ -1,4 +1,4 @@
-"""E2E: per-record deduplication (enable_duplicate_jobs=False + dedup_key).
+"""E2E: per-record deduplication (enable_duplicate_records=False + dedup_key).
 
 Pipeline: tests/e2e/test_pipelines/record_dedup_pipeline.py — two jobs with
 overlapping ids (1-4, 3-6), records stamped with sent_at, dedup_key = (run, id).

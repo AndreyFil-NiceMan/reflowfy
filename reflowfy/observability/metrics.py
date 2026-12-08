@@ -75,7 +75,7 @@ step_retries_total = Counter(
     ["pipeline", "step"],
 )
 
-# Records dropped by enable_duplicate_jobs=False: another job already sent them
+# Records dropped by enable_duplicate_records=False: another job already sent them
 records_deduplicated_total = Counter(
     "reflowfy_records_deduplicated_total",
     "Total number of records not sent because another job already sent them",

@@ -299,7 +299,7 @@ class DLQJobArchive(Base):
 class ProcessedRecord(Base):
     """Per-record ledger for worker-side deduplication.
 
-    One row per record sent with enable_duplicate_jobs=False, keyed by the raw
+    One row per record sent with enable_duplicate_records=False, keyed by the raw
     SHA256 of ``compute_record_hash``. The worker claims a job's hashes in bulk
     (INSERT ... ON CONFLICT DO NOTHING) before sending and drops the records
     another job already holds. Kept lean on purpose — a 4M-record run is 4M rows

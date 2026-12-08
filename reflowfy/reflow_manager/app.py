@@ -337,7 +337,7 @@ async def retry_failed_jobs(
 
     Retried jobs run again from scratch: a job that had already written part of its
     records to the destination before failing writes them a second time, unless the
-    execution used ``enable_duplicate_jobs=false`` (content dedup).
+    execution used ``enable_duplicate_records=false`` (content dedup).
     """
     execution = manager.get_execution(execution_id)
     if not execution:
@@ -500,7 +500,7 @@ async def run_pipeline(
             runtime_params=request.runtime_params or {},
             rate_limit_override=request.rate_limit,
             mode=request.mode,
-            enable_duplicate_jobs=request.enable_duplicate_jobs,
+            enable_duplicate_records=request.enable_duplicate_records,
         )
 
         # Return immediately with execution details
@@ -560,7 +560,7 @@ def _dispatch_pipeline_jobs(
     runtime_params: Dict[str, Any],
     rate_limit_override: Optional[float] = None,
     mode: Optional[str] = None,
-    enable_duplicate_jobs: Optional[bool] = None,
+    enable_duplicate_records: Optional[bool] = None,
 ) -> None:
     """Background task: plan and drive the execution ``/run`` just created."""
     drive_execution(
@@ -571,7 +571,7 @@ def _dispatch_pipeline_jobs(
         runtime_params,
         log=logger,
         rate_limit_override=rate_limit_override,
-        enable_duplicate_jobs=enable_duplicate_jobs,
+        enable_duplicate_records=enable_duplicate_records,
     )
 
 

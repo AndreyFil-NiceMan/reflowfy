@@ -571,7 +571,7 @@ log lines, `step_retries` in the job's stats and `reflowfy_step_retries_total{pi
 **Rate limit.** `rate_limit = 600` (jobs per minute), or compute it in
 `define_rate_limit(params)`; `?rate_limit=` on the run overrides both. Nothing set means unlimited.
 
-**Deduplication.** `enable_duplicate_jobs = False` makes workers skip records already sent to the
+**Deduplication.** `enable_duplicate_records = False` makes workers skip records already sent to the
 same destination (across executions, for 24 h). `dedup_key = "order_id"` decides what identifies a
 record.
 

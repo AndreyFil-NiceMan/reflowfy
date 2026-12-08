@@ -20,6 +20,6 @@ class RunPipelineRequest(BaseModel):
     rate_limit: Optional[float] = None  # jobs per minute
     execution_id: Optional[str] = None
     mode: Optional[str] = None  # "local" or "distributed" (defaults to EXECUTION_MODE env var)
-    enable_duplicate_jobs: Optional[bool] = (
-        None  # None = use pipeline default; True = allow duplicates; False = each unique job runs at most once
+    enable_duplicate_records: Optional[bool] = (
+        None  # None = pipeline default; True = send every record; False = each record at most once
     )

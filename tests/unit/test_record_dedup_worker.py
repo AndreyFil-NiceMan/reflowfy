@@ -1,6 +1,6 @@
 """Per-record dedup through the real WorkerExecutor and a real (SQLite) claim table.
 
-enable_duplicate_jobs=False claims one hash per record about to be sent; records
+enable_duplicate_records=False claims one hash per record about to be sent; records
 another job already sent are dropped before the send. Checked on all three
 observability channels: the log line, JobStats on the job row, and metrics.
 """
@@ -218,25 +218,25 @@ def _pipeline(**attrs: Any) -> Any:
 
 
 def test_dedup_key_without_dedup_enabled_is_rejected():
-    with pytest.raises(ValueError, match="enable_duplicate_jobs"):
+    with pytest.raises(ValueError, match="enable_duplicate_records"):
         _pipeline()(dedup_key="id")
 
 
 def test_dedup_key_must_be_a_field_or_a_function():
     with pytest.raises(ValueError, match="field name or a function"):
-        _pipeline()(enable_duplicate_jobs=False, dedup_key=3)
+        _pipeline()(enable_duplicate_records=False, dedup_key=3)
 
 
 def test_a_staticmethod_key_resolves_to_a_function_of_record_and_params():
     cls = _pipeline(
         name="rd_staticmethod_key",
-        enable_duplicate_jobs=False,
+        enable_duplicate_records=False,
         dedup_key=staticmethod(lambda r, p: (p["tenant"], r["id"])),
     )
     pipe = cls()
     assert pipe.dedup_key({"id": 1}, {"tenant": "t"}) == ("t", 1)
     assert pipe.to_dict()["dedup_key"] == "<callable>"
-    assert cls(enable_duplicate_jobs=False, dedup_key="id").to_dict()["dedup_key"] == "id"
+    assert cls(enable_duplicate_records=False, dedup_key="id").to_dict()["dedup_key"] == "id"
 
 
 async def test_the_destination_is_rebuilt_from_the_records_kept(register, worker):  # noqa: F811

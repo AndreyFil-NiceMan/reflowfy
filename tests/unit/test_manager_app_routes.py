@@ -247,7 +247,7 @@ def test_run_accepts_persists_and_schedules_the_dispatch(client, db, background)
             "rate_limit": 120,
             "execution_id": "run-1",
             "mode": "local",
-            "enable_duplicate_jobs": False,
+            "enable_duplicate_records": False,
         },
     )
 
@@ -270,7 +270,7 @@ def test_run_accepts_persists_and_schedules_the_dispatch(client, db, background)
             "runtime_params": {"env": "prod"},
             "rate_limit_override": 120,
             "mode": "local",
-            "enable_duplicate_jobs": False,
+            "enable_duplicate_records": False,
         }
     ]
 
@@ -354,12 +354,12 @@ def test_run_does_not_touch_schedules_of_an_unscheduled_pipeline(client, monkeyp
 
 
 @pytest.mark.parametrize(
-    "enable_duplicate_jobs, dedup", [(False, True), (None, False), (True, False)]
+    "enable_duplicate_records, dedup", [(False, True), (None, False), (True, False)]
 )
 def test_dispatch_task_sets_dedup_check_on_the_jobs(
-    factory, db, monkeypatch, enable_duplicate_jobs, dedup
+    factory, db, monkeypatch, enable_duplicate_records, dedup
 ):
-    """The real background task plans the jobs; `enable_duplicate_jobs=false` marks each
+    """The real background task plans the jobs; `enable_duplicate_records=false` marks each
     payload for the worker's content dedup."""
     monkeypatch.setenv("EXECUTION_MODE", "local")
     monkeypatch.setattr(app_module, "SessionLocal", factory)
@@ -371,7 +371,7 @@ def test_dispatch_task_sets_dedup_check_on_the_jobs(
         execution_id="d",
         pipeline_name=PIPE,
         runtime_params={"env": "dev"},
-        enable_duplicate_jobs=enable_duplicate_jobs,
+        enable_duplicate_records=enable_duplicate_records,
     )
 
     db.expire_all()

@@ -145,11 +145,11 @@ class TestJobOutcomes:
 
 class TestDeduplication:
     def test_the_same_data_twice_is_delivered_once(self, manager: Manager, sink: Sink, channel: str, params: Params):
-        first = manager.run(PIPELINE, params(total=300, per_job=100), enable_duplicate_jobs=False)
+        first = manager.run(PIPELINE, params(total=300, per_job=100), enable_duplicate_records=False)
         manager.wait(first)
         assert_exactly_once(sink, channel, ids(300))
 
-        second = manager.run(PIPELINE, params(total=300, per_job=100), enable_duplicate_jobs=False)
+        second = manager.run(PIPELINE, params(total=300, per_job=100), enable_duplicate_records=False)
         stats = manager.wait(second)
 
         assert stats["state"] == "completed", stats
@@ -159,10 +159,10 @@ class TestDeduplication:
     def test_the_same_records_to_another_destination_are_new_work(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        first = manager.run(PIPELINE, params(total=300, per_job=100, dest_tag="a"), enable_duplicate_jobs=False)
+        first = manager.run(PIPELINE, params(total=300, per_job=100, dest_tag="a"), enable_duplicate_records=False)
         manager.wait(first)
 
-        second = manager.run(PIPELINE, params(total=300, per_job=100, dest_tag="b"), enable_duplicate_jobs=False)
+        second = manager.run(PIPELINE, params(total=300, per_job=100, dest_tag="b"), enable_duplicate_records=False)
         stats = manager.wait(second)
 
         assert stats["state"] == "completed" and stats["deduplicated_jobs"] == 0, stats
@@ -175,10 +175,10 @@ class TestDeduplication:
         """Pins the safe default: the whole destination config, request body included, is its
         identity. A timestamp in the body therefore makes a repeat look new — a duplicate
         write, never a lost one. (Declare dedup_identity to opt out: next test.)"""
-        first = manager.run(PIPELINE, params(total=200, per_job=100, volatile=True), enable_duplicate_jobs=False)
+        first = manager.run(PIPELINE, params(total=200, per_job=100, volatile=True), enable_duplicate_records=False)
         manager.wait(first)
 
-        second = manager.run(PIPELINE, params(total=200, per_job=100, volatile=True), enable_duplicate_jobs=False)
+        second = manager.run(PIPELINE, params(total=200, per_job=100, volatile=True), enable_duplicate_records=False)
         stats = manager.wait(second)
 
         assert stats["deduplicated_jobs"] == 0, stats
@@ -188,12 +188,12 @@ class TestDeduplication:
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
         first = manager.run(
-            PIPELINE, params(total=200, per_job=100, volatile=True, stable_identity=True), enable_duplicate_jobs=False
+            PIPELINE, params(total=200, per_job=100, volatile=True, stable_identity=True), enable_duplicate_records=False
         )
         manager.wait(first)
 
         second = manager.run(
-            PIPELINE, params(total=200, per_job=100, volatile=True, stable_identity=True), enable_duplicate_jobs=False
+            PIPELINE, params(total=200, per_job=100, volatile=True, stable_identity=True), enable_duplicate_records=False
         )
         stats = manager.wait(second)
 

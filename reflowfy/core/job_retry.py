@@ -135,7 +135,7 @@ class JobRetryConfig:
             (wins). Default: :func:`default_never_retry`.
 
     A retried job runs again from the start: records it had already sent are sent again,
-    unless the pipeline uses ``enable_duplicate_jobs = False``.
+    unless the pipeline uses ``enable_duplicate_records = False``.
     """
 
     max_retries: int = 2

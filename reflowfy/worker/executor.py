@@ -216,7 +216,7 @@ class WorkerExecutor(JobStore):
 
             stats.records_output = len(transformed_records)
 
-            # Worker-side per-record deduplication (enable_duplicate_jobs=False).
+            # Worker-side per-record deduplication (enable_duplicate_records=False).
             # Nothing to send (transformations filtered everything) is not a duplicate.
             if job_payload.get("dedup_check", False) and transformed_records:
                 job_params: Optional[Dict[str, Any]] = job_payload.get("job_params") or None

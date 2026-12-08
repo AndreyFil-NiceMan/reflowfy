@@ -291,6 +291,6 @@ reflowfy_fixtures = ["tests/fixtures", "tests/golden"]
 - A pipeline that fails while recording, or fetches nothing, is not saved.
 - A fixture for a pipeline that does one lookup per record stores one answer per
   record. Keep `--limit` small.
-- Dedup (`enable_duplicate_jobs = False`), rate limits, retries of failed jobs and
+- Dedup (`enable_duplicate_records = False`), rate limits, retries of failed jobs and
   everything else the manager and the database do are not part of a test run. For
   those, see the E2E suites (`docs/E2E_TESTING.md`).
