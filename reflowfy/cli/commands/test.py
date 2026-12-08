@@ -54,6 +54,13 @@ from reflowfy.cli.commands.preview_report import (
 logger = get_logger("cli.test")
 
 
+def _shell_set(name: str) -> bool:
+    """True if ``name`` came from the user's shell, not from the project's ``.env``."""
+    from reflowfy.cli import SHELL_ENV
+
+    return name in SHELL_ENV
+
+
 def _send_job(
     destination: Any,
     records: List[Any],
@@ -257,8 +264,10 @@ def register(app: typer.Typer) -> None:
 
         # Wire up logging BEFORE importing the pipeline file, so the user sees both
         # their own get_logger() output and any pipeline that fails to register.
-        # Plain text, not JSON — JSON lines are unreadable in a terminal preview.
-        os.environ.setdefault("LOG_JSON", "false")
+        # Plain text, not JSON — JSON lines are unreadable in a terminal preview. Only a
+        # LOG_JSON from the user's shell counts: the project's .env sets it for the services.
+        if not _shell_set("LOG_JSON"):
+            os.environ["LOG_JSON"] = "false"
         if opts.verbose >= 1:
             os.environ["LOG_LEVEL"] = "DEBUG"
         setup_logging(service_name="cli")

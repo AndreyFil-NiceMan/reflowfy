@@ -19,6 +19,11 @@ uv run pytest tests/unit/ --cov     # line+branch; fails under [tool.coverage.re
                                     # fail_under (99) — CI (.github/workflows/tests.yml)
                                     # runs ruff, pyright, mypy and this on every PR
 uv run pytest tests/unit/test_api_destination.py::TestClassName::test_name -v   # single test
+uv run pytest tests/cli             # the `reflowfy` command as a subprocess in a project made
+                                    # by `reflowfy init` (~1 min, no services; CI runs it).
+                                    # Uses the venv's entry point, else (CI, or
+                                    # REFLOWFY_CLI_FROM_SOURCE=1) `python -m reflowfy.cli.main`
+                                    # with only reflowfy's packages on PYTHONPATH.
 
 # E2E tests (build wheel, spin up full Docker stack, run, teardown)
 ./scripts/run_e2e_tests.sh                 # all suites

@@ -9,8 +9,24 @@ from typing import Optional
 
 import typer
 
+from reflowfy.cli.commands.new_cmd import check_name
 from reflowfy.cli.project import template_path as project_template
 from reflowfy.cli.utils import console, get_dockerfiles_path, get_package_path
+
+#: The starter pipeline's name in templates/pipeline_template.py; init writes --name.
+_TEMPLATE_PIPELINE_NAME = "simple_test_pipeline"
+
+
+def _write_new(path: Path, content: str, label: str) -> bool:
+    """Write a starter file unless the user already has one there (init may run again
+    in an existing project, and must never replace their code). True if written."""
+    rel = f"{path.parent.parent.name}/{path.parent.name}/{path.name}"
+    if path.exists():
+        console.print(f"  ⏭️  Kept existing {label}: {rel}", style="dim")
+        return False
+    path.write_text(content)
+    console.print(f"  ✅ Created {label}: {rel}", style="green")
+    return True
 
 
 def _find_uv() -> Optional[str]:
@@ -88,6 +104,7 @@ def register(app: typer.Typer) -> None:
         """
         from rich.panel import Panel
 
+        check_name(name, "pipeline")
         target_dir = Path(path)
         target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -109,13 +126,17 @@ def register(app: typer.Typer) -> None:
         try:
             template_path = project_template("pipeline_template.py")
 
-            content = template_path.read_text()
-            sample_pipeline.write_text(content)
+            # The pipeline is called what --name says, as the next steps below tell the
+            # user to run it (`reflowfy test <name>`).
+            content = template_path.read_text().replace(_TEMPLATE_PIPELINE_NAME, name)
+            _write_new(sample_pipeline, content, "pipeline")
 
         except Exception as e:
             console.print(f"⚠️  Could not load pipeline template: {e}", style="yellow")
             class_name = "".join(word.capitalize() for word in name.split("_"))
-            sample_pipeline.write_text(f'''"""
+            _write_new(
+                sample_pipeline,
+                f'''"""
 A simple Reflowfy pipeline.
 
 Auto-registered — no need to call pipeline_registry.register().
@@ -127,9 +148,9 @@ class {class_name}(AbstractPipeline):
     def define_source(self, runtime_params): return []
     def define_destination(self, records, runtime_params): return []
     def define_transformations(self, records, runtime_params): return []
-''')
-
-        console.print(f"  ✅ Created pipeline: src/pipelines/{name}.py", style="green")
+''',
+                "pipeline",
+            )
 
         # Tests for the sample pipeline (reflowfy.testing), and where recorded
         # fixtures go. Only for the real template: its test imports its classes.
@@ -143,7 +164,11 @@ class {class_name}(AbstractPipeline):
                 conftest.write_text(conftest_template.read_text())
             test_file = tests_dir / f"test_{name}.py"
             if "SimpleTestPipeline" in sample_pipeline.read_text() and not test_file.exists():
-                test_file.write_text(test_template.read_text().replace("__PIPELINE_MODULE__", name))
+                test_file.write_text(
+                    test_template.read_text()
+                    .replace("__PIPELINE_MODULE__", name)
+                    .replace(_TEMPLATE_PIPELINE_NAME, name)
+                )
                 console.print(f"  ✅ Created tests: tests/test_{name}.py", style="green")
         except Exception as e:
             console.print(f"  ⚠️ Could not create tests: {e}", style="yellow")
@@ -153,8 +178,7 @@ class {class_name}(AbstractPipeline):
         try:
             template_path = project_template("source_template.py")
             if template_path.exists():
-                source_file.write_text(template_path.read_text())
-                console.print("  ✅ Created source: src/sources/example_source.py", style="green")
+                _write_new(source_file, template_path.read_text(), "source")
         except Exception as e:
             console.print(f"  ⚠️ Could not create example source: {e}", style="yellow")
 
@@ -163,11 +187,7 @@ class {class_name}(AbstractPipeline):
         try:
             template_path = project_template("destination_template.py")
             if template_path.exists():
-                dest_file.write_text(template_path.read_text())
-                console.print(
-                    "  ✅ Created destination: src/destinations/example_destination.py",
-                    style="green",
-                )
+                _write_new(dest_file, template_path.read_text(), "destination")
         except Exception as e:
             console.print(f"  ⚠️ Could not create example destination: {e}", style="yellow")
 
@@ -176,11 +196,7 @@ class {class_name}(AbstractPipeline):
         try:
             template_path = project_template("transformation_template.py")
             if template_path.exists():
-                transform_file.write_text(template_path.read_text())
-                console.print(
-                    "  ✅ Created transformation: src/transformations/example_transform.py",
-                    style="green",
-                )
+                _write_new(transform_file, template_path.read_text(), "transformation")
         except Exception as e:
             console.print(f"  ⚠️ Could not create example transformation: {e}", style="yellow")
 
@@ -193,8 +209,7 @@ class {class_name}(AbstractPipeline):
             try:
                 template_path = project_template(tpl_name)
                 if template_path.exists():
-                    query_file.write_text(template_path.read_text())
-                    console.print(f"  ✅ Created query: src/queries/{out_name}", style="green")
+                    _write_new(query_file, template_path.read_text(), "query")
             except Exception as e:
                 console.print(f"  ⚠️ Could not create {out_name}: {e}", style="yellow")
 
@@ -250,8 +265,8 @@ class {class_name}(AbstractPipeline):
 
 Project structure:
   src/pipelines/          — Define your data pipelines here
-  src/sources/            — Reusable source configurations (@source decorator)
-  src/destinations/       — Reusable destination configurations (@destination decorator)
+  src/sources/            — Reusable source configurations (plain functions)
+  src/destinations/       — Reusable destination configurations (plain functions)
   src/transformations/    — Shared transformations (@transformation decorator)
   src/queries/            — Reusable query templates for sources (SQL, Elastic, etc.)
   tests/                  — Tests for your pipelines (uv add --dev "reflowfy\\[test]", then uv run pytest)
