@@ -85,7 +85,7 @@ def __getattr__(name: str) -> Any:
     return value
 
 
-__version__ = "1.1.8"
+__version__ = "1.1.9"
 
 __all__ = [
     "load_query",
