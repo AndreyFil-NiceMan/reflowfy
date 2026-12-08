@@ -2,8 +2,8 @@
 
 Every change under `reflowfy/`, `reflowfy_pytest/` or `pipelines/` is a feature (or fix) and
 is done only when it is **covered by unit, e2e and distributed tests** and **all required
-gates pass on the final code**. Hooks in `.claude/settings.json` enforce it once they're
-switched on (see "Turning the hooks on" below):
+gates pass on the final code**. Hooks in `.claude/settings.json` enforce it (see "The hooks"
+below):
 
 | Hook | What it does |
 |---|---|
@@ -151,11 +151,12 @@ order and stops at the first failure. Ponytail is separate because it needs your
 - The ponytail gate records that a review happened. It cannot prove the review was any
   good, so read the notes (`.feature-gates/ponytail-review.md`).
 
-## Turning the hooks on
+## The hooks
 
-The hooks are not in `.claude/settings.json` yet. Without them the gates are advice: an agent
-can still run `verify`, but nothing stops it from finishing or pushing. To enforce them, add
-this beside `"env"` in `.claude/settings.json`:
+They are on: `.claude/settings.json` has this `hooks` block. No agent can change the gates
+while it is there, including this script, the settings files and the workflows. To change
+them, edit them yourself (for example on GitHub), or switch the hooks off for one clone with
+`"disableAllHooks": true` in `.claude/settings.local.json`, which you write yourself.
 
 ```json
 "hooks": {
@@ -174,7 +175,3 @@ this beside `"env"` in `.claude/settings.json`:
   ]
 }
 ```
-
-Once they're on, no agent can change the gates, including this script and the settings files.
-To change them later, edit them yourself, for example on GitHub, or remove the `hooks` block
-first.
