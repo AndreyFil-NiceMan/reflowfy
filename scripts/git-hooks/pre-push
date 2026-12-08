@@ -1,0 +1,7 @@
+#!/bin/sh
+# Refuses a push while the feature gates are not satisfied (docs/feature-workflow.md).
+# Applies to every tool and person pushing from this clone, not only Claude Code.
+# Install once per clone: python3 scripts/feature_gate.py install-git-hook
+# Bypassing it (git push --no-verify) is still caught by the Feature gates CI check.
+root="$(git rev-parse --show-toplevel)" || exit 1
+exec python3 "$root/scripts/feature_gate.py" verify

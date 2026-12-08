@@ -3,6 +3,6 @@
     "ponytail@ponytail": true
   },
   "env": {
-    "REFLOWFY_REQUIRED_GATES": "quality,unit,e2e,e2e-dist,ponytail"
+    "REFLOWFY_REQUIRED_GATES": "quality,unit,e2e,e2e-dist,ponytail,review"
   }
 }

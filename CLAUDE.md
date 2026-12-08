@@ -65,12 +65,22 @@ A change under `reflowfy/`, `reflowfy_pytest/` or `pipelines/` is done only when
 covered by unit, e2e **and** distributed tests and the gates in `docs/feature-workflow.md` pass
 on the final code. Start with the coverage map `docs/features/<feature>.toml`: every changed
 source file maps to unit, e2e and distributed tests, and at least one of each kind is new or
-changed in your diff. The gates are quality (ruff, black, pyright, mypy) and a
-`/ponytail-review`; unit (the mapped tests pass, plus every changed line and branch under
-`reflowfy/` is covered); the mapped `tests/e2e` tests on Docker; and the mapped
-`tests/e2e_distributed` tests on a live stack. Finish only when
-`python3 scripts/feature_gate.py verify` passes (once the hooks are on, `Stop` and
-`git push` enforce it). Any edit makes every passed gate stale.
+changed in your diff. Each entry also has an `observability` table, which lists the logs,
+metrics and job stats the behaviour added (each must be in the added code; see "Observability"
+below) or gives `none = "<reason>"`. The gates are:
+- quality: ruff, black, pyright and mypy, plus a `/ponytail-review`;
+- unit: the mapped tests pass, and every changed line and branch under `reflowfy/` is covered;
+- e2e: the mapped `tests/e2e` tests pass on Docker, and every changed line under `reflowfy/`
+  is reached in the services (coverage measured in the containers; `e2e_exempt` lists lines
+  with a reason);
+- e2e-dist: the mapped `tests/e2e_distributed` tests pass on a live stack;
+- review: an independent read-only `claude -p` reviewer finds no blocker.
+
+Finish only when `python3 scripts/feature_gate.py verify` passes. Any edit makes every
+passed gate stale. Where `verify` is enforced:
+- `Stop` and `git push`, once the hooks are on;
+- the git `pre-push` hook (`feature_gate.py install-git-hook`);
+- CI on every PR (`.github/workflows/feature-gates.yml`).
 Never edit the gate files or add skip/xfail/ignore markers to get past them. If a gate can't
 run here (no Docker, no distributed stack), say so plainly.
 

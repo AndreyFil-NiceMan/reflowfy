@@ -17,14 +17,18 @@ changed. The unit gate also requires every changed line under reflowfy/ to be ru
     python3 scripts/feature_gate.py run e2e            # mapped tests/e2e tests, Docker stack
     python3 scripts/feature_gate.py run e2e-dist       # mapped distributed tests, live stack
     python3 scripts/feature_gate.py run ponytail --notes <file>   # record the /ponytail-review
-    python3 scripts/feature_gate.py run all            # quality, unit, e2e, e2e-dist in order
+    python3 scripts/feature_gate.py run review         # independent reviewer (claude -p, read-only)
+    python3 scripts/feature_gate.py run all            # quality, unit, e2e, e2e-dist, review
     python3 scripts/feature_gate.py verify             # exit 1 listing what is missing
+    python3 scripts/feature_gate.py check              # verify minus stamps (CI runs the gates)
+    python3 scripts/feature_gate.py install-git-hook   # git pre-push runs verify (any tool)
 
 The hooks in .claude/settings.json call ``hook-edit``, ``hook-bash`` and ``hook-stop``.
 Workflow: docs/feature-workflow.md. Stdlib only; runs on the system python3 (3.11+).
 
 Settings (environment, set by the user in .claude/settings.json ``env``, never by an agent):
-  REFLOWFY_REQUIRED_GATES       comma list, default "quality,unit,e2e,e2e-dist,ponytail"
+  REFLOWFY_REQUIRED_GATES       comma list, default "quality,unit,e2e,e2e-dist,ponytail,review"
+  REFLOWFY_REVIEW_MODEL         model for the review gate's reviewer, default the CLI's
   REFLOWFY_GATE_BASE            base ref to diff against, default merge-base with origin/main
   REFLOWFY_GATE_ALLOW_MARKERS=1 allow added skip/xfail/type: ignore/noqa/no-cover markers
   REFLOWFY_GATE_ALLOW_CONFIG=1  allow changes to pyproject's [tool.*] check settings
@@ -49,7 +53,7 @@ from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 STAMPS = ROOT / ".feature-gates"
-ALL_GATES = ("quality", "unit", "e2e", "e2e-dist", "ponytail")
+ALL_GATES = ("quality", "unit", "e2e", "e2e-dist", "ponytail", "review")
 # A change under these paths is a feature (or fix) that the gates cover.
 SOURCE_PREFIXES = ("reflowfy/", "reflowfy_pytest/", "pipelines/")
 # Agents may not edit these: they are the gates themselves.
@@ -232,10 +236,68 @@ def map_problems(base: str, files: list[str]) -> list[str]:
             if not any(is_new_or_changed(base, str(n)) for n in ids):
                 found.append(f"{where}: none of its {kind} tests is new or changed in this "
                              "diff: add or extend one for this behaviour")
+        found += observability_problems(base, files, entry.get("observability"), where)
     missing = [s for s in covered_sources(files) if s not in mapped]
     if missing:
         found.append(f"{path}: changed source files with no [[cover]] entry: "
                      + ", ".join(missing))
+    return found
+
+
+def added_source_text(base: str, files: list[str], metrics_only: bool = False) -> str:
+    """Every line the diff added under reflowfy/, joined: where a feature's new log
+    events, metric labels and job stats must show up. ``metrics_only`` keeps the lines
+    that can set a metric label: in reflowfy/observability/ (a new ``JobOutcome``), or
+    naming a counter (``.labels(``, ``count_…``, ``…_total``), so a label value that
+    only appears in a log line or a comment does not count as counted."""
+    out = []
+    for name in files:
+        if name.startswith("reflowfy/") and name.endswith(".py") and (ROOT / name).is_file():
+            text = (ROOT / name).read_text(errors="replace").splitlines()
+            lines = [text[n - 1] for n in sorted(changed_lines(base, name)) if n <= len(text)]
+            if metrics_only and not name.startswith("reflowfy/observability/"):
+                lines = [ln for ln in lines if not ln.lstrip().startswith("#")
+                         and re.search(r"\.labels\(|\bcount_\w+\(|_total\b|JobOutcome\.", ln)]
+            out += lines
+    return "\n".join(out)
+
+
+def observability_problems(base: str, files: list[str], obs: Any, where: str) -> list[str]:
+    """CLAUDE.md "Observability": an entry says what it logs, counts and stores
+    (``logs``, ``metrics``, ``stats``), each of which must appear in the code the diff
+    added, or says why it needs none (``none = "<reason>"``, judged by the review gate)."""
+    if not isinstance(obs, dict):
+        return [f"{where}: needs an `observability` table: logs/metrics/stats this behaviour "
+                "added, or none = \"<why nothing new to observe>\" (CLAUDE.md, Observability)"]
+    declared = {k: obs.get(k, []) for k in ("logs", "metrics", "stats")}
+    declared = {k: [v] if isinstance(v, str) else list(v) for k, v in declared.items()}
+    reason = str(obs.get("none", "")).strip()
+    if not any(declared.values()):
+        if len(reason) < 15:
+            return [f"{where}: observability declares nothing; list the logs/metrics/stats "
+                    "added, or give a real reason in `none`"]
+        return []
+    added = added_source_text(base, files)
+    metric_lines = added_source_text(base, files, metrics_only=True)
+    found = []
+    for kind, names in declared.items():
+        for name in names:
+            # metrics: "name" or "name{label=\"value\"}"; the name must exist in the
+            # package, a new label value must be in the added code.
+            metric = re.fullmatch(r'(\w+)\{\w+="([^"]+)"\}', str(name)) if kind == "metrics" else None
+            if metric:
+                metric_name, needle = metric.groups()
+                if not any(metric_name in f.read_text(errors="replace")
+                           for f in (ROOT / "reflowfy").rglob("*.py")):
+                    found.append(f"{where}: metric {metric_name} does not exist in reflowfy/")
+            else:
+                needle = str(name)
+            haystack = metric_lines if kind == "metrics" else added
+            if needle not in haystack:
+                found.append(f"{where}: {kind} {name!r} is declared but not in the code this "
+                             "diff added under reflowfy/"
+                             + (" (on a line that counts a metric, or in "
+                                "reflowfy/observability/)" if kind == "metrics" else ""))
     return found
 
 
@@ -347,7 +409,9 @@ def check_listed(report: Path, node_ids: list[str]) -> tuple[bool, str]:
     return True, f"{len(node_ids)} mapped test(s) passed"
 
 
-def uncovered_changed_lines(base: str, files: list[str], report: Path) -> list[str] | None:
+def uncovered_changed_lines(base: str, files: list[str], report: Path,
+                            branches: bool = True,
+                            exempt: set[tuple[str, int]] | None = None) -> list[str] | None:
     """Changed lines under reflowfy/ that the unit suite never ran, or whose branches
     it did not take both ways."""
     try:
@@ -371,11 +435,11 @@ def uncovered_changed_lines(base: str, files: list[str], report: Path) -> list[s
         measured = lines.get(name, {})
         for n in sorted(changed_lines(base, name)):
             line = measured.get(n)
-            if line is None:
-                continue  # not a statement (blank, comment, docstring) or excluded
+            if line is None or (name, n) in (exempt or set()):
+                continue  # not a statement (blank, comment, docstring), excluded or exempt
             if line.get("hits") == "0":
                 gaps.append(f"{name}:{n} never run")
-            elif line.get("branch") == "true" and not line.get(
+            elif branches and line.get("branch") == "true" and not line.get(
                     "condition-coverage", "").startswith("100%"):
                 gaps.append(f"{name}:{n} branch only partly taken "
                             f"({line.get('condition-coverage')})")
@@ -409,27 +473,75 @@ def gate_unit(files: list[str]) -> tuple[bool, str]:
     return True, f"{summary}; every changed line under reflowfy/ covered"
 
 
+def e2e_exemptions(files: list[str]) -> tuple[set[tuple[str, int]], list[str]]:
+    """``e2e_exempt = {"reflowfy/x.py:10-20" = "why e2e cannot reach it"}`` per entry."""
+    _, entries, _ = load_map(files)
+    exempt: set[tuple[str, int]] = set()
+    bad = []
+    for entry in entries:
+        table = entry.get("e2e_exempt", {})
+        for spec, reason in (table.items() if isinstance(table, dict) else []):
+            m = re.fullmatch(r"(reflowfy/\S+\.py):(\d+)(?:-(\d+))?", spec)
+            if not m or len(str(reason).strip()) < 15:
+                bad.append(f"e2e_exempt {spec!r}: needs path.py:start-end and a real reason")
+                continue
+            first, last = int(m.group(2)), int(m.group(3) or m.group(2))
+            exempt |= {(m.group(1), n) for n in range(first, last + 1)}
+    return exempt, bad
+
+
+def combine_coverage(data_dir: Path) -> Path | None:
+    """Combine the services' and the host's coverage data (their paths differ: the
+    containers run the wheel from /opt/venv) and write coverage.xml against reflowfy/."""
+    rc = data_dir / "combine.rc"
+    rc.write_text("[run]\nbranch = true\n[paths]\nsource =\n"
+                  f"    {ROOT}/reflowfy/\n    */site-packages/reflowfy/\n")
+    data = data_dir / ".coverage"
+    xml = data_dir / "coverage.xml"
+    uv = ["uv", "run", "--all-extras", "coverage"]
+    if not run([*uv, "combine", f"--rcfile={rc}", f"--data-file={data}", str(data_dir)]):
+        return None
+    if not run([*uv, "xml", f"--rcfile={rc}", f"--data-file={data}", "-o", str(xml)]):
+        return None
+    return xml
+
+
 def gate_e2e(files: list[str]) -> tuple[bool, str]:
-    problems_ = map_problems(base_ref(), files)
-    if problems_:
-        return False, "coverage map: " + "; ".join(problems_)
+    base = base_ref()
+    problems_ = map_problems(base, files)
+    exempt, bad = e2e_exemptions(files)
+    if problems_ or bad:
+        return False, "coverage map: " + "; ".join(problems_ + bad)
     node_ids = map_tests(files, "e2e")
     if shutil.which("docker") is None or subprocess.run(
         ["docker", "info"], capture_output=True
     ).returncode != 0:
         return False, "Docker is not available: the e2e gate needs the Docker stack"
     STAMPS.mkdir(exist_ok=True)
+    cov_dir = STAMPS / "e2e-coverage"
+    shutil.rmtree(cov_dir, ignore_errors=True)
     test_files = sorted({n.partition("::")[0] for n in node_ids})
     for i, test_file in enumerate(test_files):
         report = STAMPS / f"e2e-{i}-junit.xml"
         report.unlink(missing_ok=True)
         run(["./scripts/run_e2e_tests.sh", "--test-file", test_file],
-            env={"PYTEST_ADDOPTS": f"--junitxml={report}"})
+            env={"PYTEST_ADDOPTS": f"--junitxml={report}", "E2E_COVERAGE_DIR": str(cov_dir)})
         good, summary = check_listed(
             report, [n for n in node_ids if n.startswith(test_file + "::")])
         if not good:
             return False, f"{test_file}: {summary}"
-    return True, f"{len(node_ids)} mapped e2e test(s) passed on the Docker stack"
+    xml = combine_coverage(cov_dir)
+    if xml is None:
+        return False, f"no e2e coverage data collected in {cov_dir}"
+    gaps = uncovered_changed_lines(base, files, xml, branches=False, exempt=exempt)
+    if gaps is None:
+        return False, f"no e2e coverage report at {xml}"
+    if gaps:
+        return False, ("changed lines the e2e run never reached (test them end to end, or "
+                       "list them under e2e_exempt with the reason):\n    "
+                       + "\n    ".join(gaps[:40]))
+    return True, (f"{len(node_ids)} mapped e2e test(s) passed on the Docker stack; every "
+                  "changed line under reflowfy/ reached end to end")
 
 
 def gate_e2e_dist(files: list[str]) -> tuple[bool, str]:
@@ -465,11 +577,93 @@ def gate_ponytail(files: list[str], notes: str | None) -> tuple[bool, str]:
     return True, f"review recorded from {notes}"
 
 
+REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["pass", "fail"]},
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "severity": {"type": "string", "enum": ["blocker", "minor"]},
+                    "where": {"type": "string"},
+                    "problem": {"type": "string"},
+                },
+                "required": ["severity", "where", "problem"],
+            },
+        },
+    },
+    "required": ["verdict", "findings"],
+}
+
+REVIEW_PROMPT = """You are an independent reviewer of a feature in this repository. You did not
+write it. Be strict and concrete; do not change any file.
+
+The feature is the diff `git diff {base}` (committed and uncommitted changes, plus new files
+from `git status`). Its coverage map is {map_path}: each [[cover]] entry claims that the
+listed unit, e2e and e2e_dist tests prove the behaviour in `what`, and its `observability`
+table claims what it logs, counts and stores (or why it needs none).
+
+Check, reading the code and the tests themselves:
+1. Each entry's tests really exercise that behaviour and assert its outcome. A test that
+   passes whatever the code does (asserts nothing, asserts True, only checks the run did not
+   crash, mocks away the code under test) is a blocker.
+2. Behaviour the diff changes or adds that no entry covers is a blocker.
+3. Observability, by CLAUDE.md "Observability (check this for every feature)": a new
+   terminal outcome, silent short-circuit, skip, drop or decision a user would ask about
+   must be logged, and where it is an outcome also stored in job stats and counted on the
+   existing metrics. Missing ones are blockers; a `none` reason that does not hold is a
+   blocker.
+4. Anything else that would make the coverage claim false.
+
+Verdict "fail" if there is any blocker, else "pass". Name files and lines in `where`."""
+
+
+def gate_review(files: list[str]) -> tuple[bool, str]:
+    base = base_ref()
+    map_path, _, problems_ = load_map(files)
+    if problems_:
+        return False, "coverage map: " + "; ".join(problems_)
+    claude = shutil.which("claude")
+    if claude is None:
+        return False, "the claude CLI is not installed: the review gate needs it"
+    cmd = [
+        claude, "-p", REVIEW_PROMPT.format(base=base, map_path=map_path),
+        "--output-format", "json", "--json-schema", json.dumps(REVIEW_SCHEMA),
+        "--allowedTools", "Read", "Grep", "Glob",
+        "Bash(git diff:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git show:*)",
+        "--no-session-persistence",
+    ]
+    if os.environ.get("REFLOWFY_REVIEW_MODEL"):
+        cmd += ["--model", os.environ["REFLOWFY_REVIEW_MODEL"]]
+    print("\n$ claude -p <review prompt> (read-only tools)", flush=True)
+    # The reviewer is a Claude Code session too: REFLOWFY_GATE_REVIEWER makes this
+    # repo's hooks stand aside for it.
+    out = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=1800,
+                         env={**os.environ, "REFLOWFY_GATE_REVIEWER": "1"})
+    try:
+        reply = json.loads(out.stdout)
+        result = reply.get("structured_output") or json.loads(reply.get("result") or "{}")
+        verdict, findings = result["verdict"], result.get("findings", [])
+    except (ValueError, KeyError, TypeError):
+        return False, f"the reviewer gave no verdict: {(out.stderr or out.stdout)[-400:]}"
+    STAMPS.mkdir(exist_ok=True)
+    (STAMPS / "review.json").write_text(json.dumps(result, indent=2) + "\n")
+    lines = [f"[{f.get('severity')}] {f.get('where')}: {f.get('problem')}" for f in findings]
+    print("\n".join(lines) or "no findings")
+    if verdict != "pass" or any(f.get("severity") == "blocker" for f in findings):
+        return False, "the reviewer found blockers (.feature-gates/review.json):\n    " + \
+            "\n    ".join(lines)
+    return True, f"independent review passed ({len(findings)} minor finding(s))"
+
+
 GATES: dict[str, Callable[[list[str]], tuple[bool, str]]] = {
     "quality": gate_quality,
     "unit": gate_unit,
     "e2e": gate_e2e,
     "e2e-dist": gate_e2e_dist,
+    "review": gate_review,
 }
 
 
@@ -507,13 +701,9 @@ def config_changes(base: str) -> list[str]:
     return [s for s in CHECK_SECTIONS if before.get(s) != after.get(s)]
 
 
-def problems() -> list[str]:
-    base = base_ref()
-    files = changed_files(base)
-    if not source_changed(files):
-        return []
-    fp = fingerprint(files)
-    found = []
+def static_problems(base: str, files: list[str]) -> list[str]:
+    """What is wrong with the diff itself: config, markers, the coverage map."""
+    found: list[str] = []
     if os.environ.get("REFLOWFY_GATE_ALLOW_CONFIG") != "1":
         found += [
             f"pyproject [tool.{s}] changed: check settings are the user's to change"
@@ -528,6 +718,16 @@ def problems() -> list[str]:
             )
     if any(KIND_GATE[k] in required_gates() for k in KIND_GATE):
         found += [f"coverage map: {p}" for p in map_problems(base, files)]
+    return found
+
+
+def problems() -> list[str]:
+    base = base_ref()
+    files = changed_files(base)
+    if not source_changed(files):
+        return []
+    fp = fingerprint(files)
+    found = static_problems(base, files)
     for gate in required_gates():
         state = gate_state(gate, fp)
         if state != "passed":
@@ -541,7 +741,7 @@ def problems() -> list[str]:
 
 
 def cmd_run(gate: str, notes: str | None) -> int:
-    order = ["quality", "unit", "e2e", "e2e-dist"] if gate == "all" else [gate]
+    order = ["quality", "unit", "e2e", "e2e-dist", "review"] if gate == "all" else [gate]
     for name in order:
         base = base_ref()
         files = changed_files(base)
@@ -575,6 +775,35 @@ def cmd_status() -> int:
     for issue in problems():
         print(f"  ! {issue}")
     return 0
+
+
+def cmd_install_git_hook() -> int:
+    """Point this clone's git hooks at scripts/git-hooks (the pre-push gate check)."""
+    if subprocess.run(["git", "config", "core.hooksPath", "scripts/git-hooks"],
+                      cwd=ROOT).returncode != 0:
+        return 1
+    print("git pre-push hook installed: pushes now run `feature_gate.py verify`")
+    return 0
+
+
+def cmd_check() -> int:
+    """The checks that need no stamps (CI runs the gates itself). Writes
+    source_changed=true|false to $GITHUB_OUTPUT when that is set."""
+    base = base_ref()
+    files = changed_files(base)
+    changed = source_changed(files)
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a", encoding="utf-8") as fh:
+            fh.write(f"source_changed={'true' if changed else 'false'}\n")
+    if not changed:
+        print("no change under reflowfy/, reflowfy_pytest/ or pipelines/: no gates apply")
+        return 0
+    issues = static_problems(base, files)
+    for issue in issues:
+        print(f"- {issue}")
+    print("diff checks pass" if not issues else "diff checks failed")
+    return 1 if issues else 0
 
 
 def cmd_verify() -> int:
@@ -641,6 +870,8 @@ def hook_bash() -> int:
 
 def hook_stop() -> int:
     hook_input()
+    if os.environ.get("REFLOWFY_GATE_REVIEWER") == "1":
+        return 0  # the review gate's own reviewer session
     issues = problems()
     counter = STAMPS / "stop-blocks"
     if not issues:
@@ -674,6 +905,8 @@ def main(argv: list[str]) -> int:
     handlers: dict[str, Callable[[], int]] = {
         "status": cmd_status,
         "verify": cmd_verify,
+        "check": cmd_check,
+        "install-git-hook": cmd_install_git_hook,
         "hook-edit": hook_edit,
         "hook-bash": hook_bash,
         "hook-stop": hook_stop,
