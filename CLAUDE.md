@@ -146,7 +146,7 @@ Notes:
 - Reserved keys are all optional because the execution context is built per job: `define_source`/`define_jobs` run before `execution_id` et al. exist. Read them with `.get()`.
 - `PushPipeline` injects **`records`** (the caller's whole pushed list) and declares that parameter for you — do not put it in `define_parameters()`. It lives on `RuntimeParams` beside `pushed_records`, and `define_jobs` is the only hook that reads it. No job receives `records` (`PushPipeline.execution_only_params`, applied by `ResolvedPlan.job_params`); see "PushPipeline" below.
 - `BaseTransformation.apply` deliberately keeps `Dict[str, Any]` — a transformation is shared across pipelines, so it cannot name one pipeline's params type.
-- Worked examples: `typed_params_pipeline.py` (+ `tests/e2e/test_typed_params.py`), `id_based_api_advanced_pipeline_test.py`, `define_jobs_test_pipeline.py`. Derivation is unit-tested in `tests/unit/test_typed_runtime_params.py`.
+- Worked examples: `typed_params_pipeline.py` (+ `tests/e2e/test_typed_params.py`), `push_api_advanced_pipeline_test.py`, `define_jobs_test_pipeline.py`. Derivation is unit-tested in `tests/unit/test_typed_runtime_params.py`.
 
 ### PushPipeline
 
@@ -185,7 +185,7 @@ exported from `reflowfy`) called from a transformation or `define_destination` a
 run of another pipeline **once this job succeeds**. `records=` for a `PushPipeline` (its pushed
 input), params only for any other pipeline. The parent's params are not passed on.
 
-- **Checked at the call** (`check_target` + `request_start`): registered, push vs not, `records`
+- **Checked at the call** (`check_target` + `request_start`): registered (a target not in the registry triggers one project discovery per process first — `reflowfy test` on one file, or a pytest that imported only the parent, had not loaded it; `reflowfy test path/to/file.py` itself discovers the project and offers only that file's pipelines, importing a file outside the project on its own), push vs not, `records`
   not inside `params`, params JSON and valid for the target (`validate_parameters` as `/run`),
   records non-empty and JSON (the error names the position, never the value), at most
   `PIPELINE_START_MAX_RECORDS` (10 000) records per run per job, and the chain no deeper than

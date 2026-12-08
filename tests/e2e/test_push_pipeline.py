@@ -920,7 +920,7 @@ class TestProductsBatchPipelineE2E:
         print(f"✅ Products all categories: {stats['jobs_completed']}/5 jobs")
 
 
-class TestIdBasedAPIBatchPipelineE2E:
+class TestPushAPIBatchPipelineE2E:
     """E2E tests for PushPipeline sourcing from POST /users/batch."""
 
     def test_api_batch_pipeline_starts(self, client):
@@ -928,7 +928,7 @@ class TestIdBasedAPIBatchPipelineE2E:
         response = client.post(
             "/run",
             json={
-                "pipeline_name": "e2e_id_based_api_batch_pipeline_test",
+                "pipeline_name": "e2e_push_api_batch_pipeline_test",
                 "runtime_params": {
                     "records": list(range(1, 11)),  # 10 user IDs
                 },
@@ -936,14 +936,14 @@ class TestIdBasedAPIBatchPipelineE2E:
         )
 
         if response.status_code == 404:
-            pytest.skip("e2e_id_based_api_batch_pipeline_test pipeline not registered")
+            pytest.skip("e2e_push_api_batch_pipeline_test pipeline not registered")
 
         assert (
             response.status_code == 202
         ), f"Expected 202, got {response.status_code}: {response.text}"
         data = response.json()
         assert "execution_id" in data
-        assert data["pipeline_name"] == "e2e_id_based_api_batch_pipeline_test"
+        assert data["pipeline_name"] == "e2e_push_api_batch_pipeline_test"
         assert data["state"] == "pending"
 
         print(f"✅ API batch pipeline started: {data['execution_id']}")
@@ -959,7 +959,7 @@ class TestIdBasedAPIBatchPipelineE2E:
         response = client.post(
             "/run",
             json={
-                "pipeline_name": "e2e_id_based_api_batch_pipeline_test",
+                "pipeline_name": "e2e_push_api_batch_pipeline_test",
                 "runtime_params": {
                     "records": list(range(1, 21)),  # 20 user IDs (all active + inactive mix)
                     "batch_size": 5,
@@ -968,7 +968,7 @@ class TestIdBasedAPIBatchPipelineE2E:
         )
 
         if response.status_code == 404:
-            pytest.skip("e2e_id_based_api_batch_pipeline_test pipeline not registered")
+            pytest.skip("e2e_push_api_batch_pipeline_test pipeline not registered")
 
         assert response.status_code == 202
         execution_id = response.json()["execution_id"]
@@ -994,7 +994,7 @@ class TestIdBasedAPIBatchPipelineE2E:
         response = client.post(
             "/run",
             json={
-                "pipeline_name": "e2e_id_based_api_batch_pipeline_test",
+                "pipeline_name": "e2e_push_api_batch_pipeline_test",
                 "runtime_params": {
                     "records": list(range(1, 11)),  # exactly 10 IDs
                     "batch_size": 5,
@@ -1003,7 +1003,7 @@ class TestIdBasedAPIBatchPipelineE2E:
         )
 
         if response.status_code == 404:
-            pytest.skip("e2e_id_based_api_batch_pipeline_test pipeline not registered")
+            pytest.skip("e2e_push_api_batch_pipeline_test pipeline not registered")
 
         assert response.status_code == 202
         execution_id = response.json()["execution_id"]
@@ -1028,7 +1028,7 @@ class TestIdBasedAPIBatchPipelineE2E:
         response = client.post(
             "/run",
             json={
-                "pipeline_name": "e2e_id_based_api_batch_pipeline_test",
+                "pipeline_name": "e2e_push_api_batch_pipeline_test",
                 "runtime_params": {
                     "records": list(range(1, 26)),  # 25 IDs
                     "batch_size": 5,
@@ -1037,7 +1037,7 @@ class TestIdBasedAPIBatchPipelineE2E:
         )
 
         if response.status_code == 404:
-            pytest.skip("e2e_id_based_api_batch_pipeline_test pipeline not registered")
+            pytest.skip("e2e_push_api_batch_pipeline_test pipeline not registered")
 
         assert response.status_code == 202
         execution_id = response.json()["execution_id"]

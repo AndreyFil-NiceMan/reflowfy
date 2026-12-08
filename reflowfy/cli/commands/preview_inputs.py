@@ -32,6 +32,21 @@ def load_from_path(path: Path) -> None:
         raise typer.Exit(1)
 
 
+def _pipelines_in_file(path: Path) -> List["AbstractPipeline[Any]"]:
+    """The registered pipelines whose class is defined in ``path``."""
+    import sys
+
+    from reflowfy.core.registry import pipeline_registry
+
+    found: List["AbstractPipeline[Any]"] = []
+    for pipeline in pipeline_registry.list_all():
+        module = sys.modules.get(type(pipeline).__module__)
+        filename = getattr(module, "__file__", None)
+        if filename and Path(filename).resolve() == path:
+            found.append(pipeline)
+    return found
+
+
 def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     """Find the pipeline named (or filed at) ``target``.
 
@@ -40,15 +55,24 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     """
     from reflowfy.core.registry import pipeline_registry
 
+    from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
+
     path = Path(target)
     if path.suffix == ".py" or path.exists():
         if not path.exists():
             console.print(f"[red]❌ File not found: {target}[/red]")
             raise typer.Exit(1)
-        load_from_path(path.resolve())
+        # The whole project, not just this file: a pipeline it starts (start_pipeline,
+        # pipeline_destination) or a shared transformation lives in another file.
+        discover_and_load_pipelines()
+        pipelines = _pipelines_in_file(path.resolve())
+        if not pipelines:
+            # A file outside the project's pipeline folders. Imported on its own, once:
+            # a file discovery already imported would register its steps twice.
+            before = set(pipeline_registry.list_names())
+            load_from_path(path.resolve())
+            pipelines = [p for p in pipeline_registry.list_all() if p.name not in before]
     else:
-        from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
-
         discover_and_load_pipelines()
         pipeline = pipeline_registry.get(target)
         if pipeline is not None:
@@ -62,7 +86,6 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
             console.print(f"[dim]Registered pipelines: {', '.join(sorted(known))}[/dim]")
         raise typer.Exit(1)
 
-    pipelines = pipeline_registry.list_all()
     if not pipelines:
         console.print(
             "[red]❌ No pipelines found in the file. A pipeline registers itself when "

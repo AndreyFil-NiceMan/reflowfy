@@ -23,10 +23,10 @@ from tests.e2e.test_pipelines import (
 from tests.e2e.test_pipelines import elastic_source_test_pipeline as elastic_source_test_pipeline
 from tests.e2e.test_pipelines import error_pipeline_test as error_pipeline_test
 from tests.e2e.test_pipelines import (
-    id_based_api_advanced_pipeline_test as id_based_api_advanced_pipeline_test,
+    push_api_advanced_pipeline_test as push_api_advanced_pipeline_test,
 )
 from tests.e2e.test_pipelines import (
-    id_based_api_batch_pipeline_test as id_based_api_batch_pipeline_test,
+    push_api_batch_pipeline_test as push_api_batch_pipeline_test,
 )
 from tests.e2e.test_pipelines import push_pipeline_test as push_pipeline_test
 from tests.e2e.test_pipelines import kafka_dest_test_pipeline as kafka_dest_test_pipeline

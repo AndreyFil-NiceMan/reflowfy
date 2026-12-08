@@ -121,7 +121,7 @@ class TestMockAPIServer:
 class TestIDBasedAPISourceE2E:
     """E2E tests for IDBasedAPISource with pipeline execution."""
 
-    def test_id_based_source_pipeline_starts(self, client, check_mock_api):
+    def test_api_id_source_pipeline_starts(self, client, check_mock_api):
         """Test that ID-based API source pipeline can start."""
         response = client.post(
             "/run",
@@ -142,7 +142,7 @@ class TestIDBasedAPISourceE2E:
         assert "execution_id" in data
         assert data["pipeline_name"] == "e2e_api_id_source_test"
 
-    def test_id_based_source_pipeline_creates_jobs(self, client, check_mock_api):
+    def test_api_id_source_pipeline_creates_jobs(self, client, check_mock_api):
         """Test that ID-based API source creates jobs from ID list."""
         response = client.post(
             "/run",
@@ -178,7 +178,7 @@ class TestIDBasedAPISourceE2E:
         assert total_jobs > 0, f"Expected jobs to be created, got {total_jobs}"
         print(f"✅ ID-based API source pipeline created {total_jobs} jobs")
 
-    def test_id_based_source_pipeline_completes(self, client, check_mock_api):
+    def test_api_id_source_pipeline_completes(self, client, check_mock_api):
         """Test that ID-based API source pipeline runs to completion."""
         response = client.post(
             "/run",
