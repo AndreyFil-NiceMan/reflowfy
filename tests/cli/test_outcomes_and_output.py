@@ -84,6 +84,10 @@ def test_verbosity(proj):
     assert "runtime_params:" in v.out and "runtime_params:" not in quiet.out
     assert quiet.out.count("Record ") < vv.out.count("Record ")
     assert "Record 6:" in vv.out
+    # The long form counts the same way.
+    long = outcome(proj, "ok", "--dry-run", "--verbose", "--verbose")
+    assert long.code == 0, str(long)
+    assert long.out.count("Record ") == vv.out.count("Record ")
 
 
 def test_skip_record_is_reported_with_its_reason(proj):
