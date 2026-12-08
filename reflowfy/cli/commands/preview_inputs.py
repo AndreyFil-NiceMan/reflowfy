@@ -148,6 +148,18 @@ def collect_params(
             console.print("\n[dim]No parameters needed for this pipeline.[/dim]")
         return params
 
+    # /run passes keys a pipeline does not declare through, so the preview does too;
+    # it says so, since a mistyped name would otherwise silently do nothing.
+    declared = {param.name for param in parameters}
+    undeclared = {k: v for k, v in supplied.items() if k not in declared}
+    if undeclared:
+        console.print(
+            f"[yellow]⚠️  --param {escape(', '.join(undeclared))} not declared by "
+            f"{escape(pipeline.name)} (declared: {escape(', '.join(sorted(declared)))}); "
+            "passing through anyway[/yellow]"
+        )
+        params.update(undeclared)
+
     console.print("\n[bold]📝 Pipeline parameters:[/bold]")
     for param in parameters:
         # 1. Given on the command line.
@@ -191,12 +203,18 @@ def collect_params(
         # 3. Prompt.
         console.print(f"{label}  [dim]{escape(', '.join(hints))}[/dim]")
         default_val = param.default
-        if param.param_type is bool:
+        if param.param_type is bool and (default_val is not None or param.required):
             value = (
                 Confirm.ask(f"    → {param.name}", default=bool(default_val))
                 if default_val is not None
                 else Confirm.ask(f"    → {param.name}")
             )
+        elif param.param_type is bool:
+            # Optional, no default: Enter leaves it unset (Confirm would insist on y/n).
+            maybe = _ask_optional_bool(param.name)
+            if maybe is None:
+                continue
+            value = maybe
         else:
             if default_val is not None:
                 default_str: Any = str(default_val)
@@ -212,22 +230,34 @@ def collect_params(
                     break
                 console.print(f"    [red]{escape(problem)} — try again[/red]")
 
-        if param.choices and value not in param.choices:
-            console.print(
-                f"[yellow]⚠️  '{value}' not in choices {param.choices}, using anyway[/yellow]"
-            )
         params[param.name] = value
 
     return params
 
 
-def _type_problem(param: Any, raw: Any, value: Any) -> Optional[str]:
-    """Why ``value`` (``raw`` as typed, coerced) cannot be this parameter, or None.
+_YES = ("y", "yes", "true", "1")
+_NO = ("n", "no", "false", "0")
 
-    Only its type: a value outside ``choices`` is a warning, and an optional
+
+def _ask_optional_bool(name: str) -> Optional[bool]:
+    """y/n, or None for Enter."""
+    from rich.prompt import Prompt
+
+    while True:
+        raw = Prompt.ask(f"    → {name} [y/n, Enter to leave unset]", default="").strip().lower()
+        if raw == "":
+            return None
+        if raw in _YES or raw in _NO:
+            return raw in _YES
+        console.print("    [red]Please enter y or n, or press Enter — try again[/red]")
+
+
+def _type_problem(param: Any, raw: Any, value: Any) -> Optional[str]:
+    """Why ``value`` (``raw`` as typed, coerced) cannot be this parameter, or None:
+    its type, or a value outside ``choices`` — what ``/run`` would refuse. An optional
     parameter left empty stays as it was.
     """
-    if param.choices or (raw == "" and not param.required):
+    if raw == "" and not param.required:
         return None
     problem: Optional[str] = param.validate(value)
     return problem

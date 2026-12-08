@@ -24,10 +24,15 @@ uv run pytest tests/cli             # the `reflowfy` command as a subprocess in 
                                     # Uses the venv's entry point, else (CI, or
                                     # REFLOWFY_CLI_FROM_SOURCE=1) `python -m reflowfy.cli.main`
                                     # with only reflowfy's packages on PYTHONPATH.
+                                    # In-process CLI tests are tests/unit/test_cli_*.py; their
+                                    # conftest fakes `shutil.which` for docker/kubectl/helm
+                                    # (mark a test `real_tools` to opt out).
 
 # E2E tests (build wheel, spin up full Docker stack, run, teardown)
 ./scripts/run_e2e_tests.sh                 # all suites
-./scripts/run_e2e_tests.sh sources         # sources | destinations | dx | schedule
+./scripts/run_e2e_tests.sh sources         # sources | destinations | dx | schedule | cli
+                                           # (cli = tests/e2e/cli: `reflowfy test` against the
+                                           # real services, `build`, `run -d`)
 ./scripts/run_e2e_tests.sh --no-docker     # assume services already running
 ./scripts/run_e2e_tests.sh --keep-docker   # leave Docker up after tests
 ./scripts/run_e2e_tests.sh --test-file tests/e2e/test_dlq.py
@@ -115,7 +120,7 @@ HTTP POST /run → API (FastAPI) ──┐
 - **`reflowfy/api/`** — thin FastAPI front door that forwards run requests to the ReflowManager.
 - **`reflowfy/core/`** — the user-facing pipeline model and the bottom of the import stack. `abstract_pipeline.py` defines `AbstractPipeline` (with `define_source` / `define_transformations` / `define_destination` / `define_parameters` hooks). `push_pipeline.py` (`PushPipeline`) is the pipeline whose records are pushed to it (see "PushPipeline" below). `execution_context.py` carries runtime params/metadata through a run. Also the shared pieces everything above uses: the error hierarchy (`exceptions.py`, including `SourceError`/`DestinationError`/`TransformationError`, re-exported from their old modules), `record_steps.py` (record concurrency, skip-reason counting), `kafka_settings.py` (the one builder of aiokafka connection arguments + `KafkaSettings.from_env()`), `planning.py` (`chunk`).
 - **Import direction** (`tests/unit/test_layering.py`): `core` imports no connector or service; `sources`/`destinations`/`transformations` import no service and not each other; `store` imports no connector or service; `execution` and `worker` never import `reflow_manager`. There are no exceptions; a new upward import fails that test.
-- **`reflowfy/cli/`** — `typer` app (`main.py`); each subcommand registers itself from `commands/` (`init`, `new`, `run`, `build`, `check`, `deploy`, `test`). `reflowfy test` is `commands/test.py` (running batches, fixtures) + `preview_report.py` (options, `BatchReport`, rendering) + `preview_inputs.py` (finding the pipeline, collecting params).
+- **`reflowfy/cli/`** — `typer` app (`main.py`); each subcommand registers itself from `commands/` (`init`, `new`, `run`, `build`, `check`, `deploy`, `test`). `reflowfy test` is `commands/test.py` (running batches, fixtures) + `preview_report.py` (options, `BatchReport`, rendering) + `preview_inputs.py` (finding the pipeline, collecting params). `--json` writes only the report to stdout (anything a pipeline prints goes to stderr); each batch carries `jobs`. Commands that shell out call `cli/utils.require_tool` first, so a missing docker/kubectl/helm is a one-line error, not a traceback.
 - **`reflowfy/sources/`, `destinations/`, `transformations/`** — built-in connectors plus the `@transformation` and `@destination(per_record=True)` decorators (see "Decorators" below). `factories/` builds connector instances from serialized config.
 - **`reflowfy/execution/`** — the per-job core shared by the worker and `reflowfy test` (`job_runner.py`, `transformation_runner.py`), content dedup, and `DistributedExecutor` (the API's one client for the manager's `/run`: every route shares it and each call names its `mode`; `local` makes the manager use `LocalDispatcher`; its result is an `ExecutionStatus` with `store.states` string states).
 - **`reflowfy/helm/`** — packaged Helm charts (api / reflow-manager / worker) used by `reflowfy deploy` for OpenShift/Kubernetes (KEDA-autoscaled workers).

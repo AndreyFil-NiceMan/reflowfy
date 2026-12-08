@@ -8,7 +8,7 @@ from typing import List, Optional
 from urllib.parse import urlparse
 
 import reflowfy
-from reflowfy.cli.utils import console, get_helm_chart_path
+from reflowfy.cli.utils import console, get_helm_chart_path, require_tool
 from reflowfy.cli.project import RELEASE, image_repository, require_registry
 
 _SECRET_KEY_MARKERS = ("password", "secret", "token")
@@ -405,6 +405,7 @@ def register(app: typer.Typer) -> None:
         console.print("\n📋 [bold]Helm Command:[/bold]")
         console.print(" \\\n  ".join(_masked(cmd)), style="cyan")
 
+        require_tool("helm", "deploy the charts")
         console.print("\n🔧 Running Helm upgrade...", style="yellow")
         try:
             subprocess.run(cmd, check=True)

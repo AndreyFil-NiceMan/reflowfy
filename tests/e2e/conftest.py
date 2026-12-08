@@ -28,49 +28,6 @@ MOCK_HTTP_URL = os.getenv("MOCK_HTTP_URL", "http://localhost:8091")
 # ============================================================================
 
 
-@pytest.fixture(autouse=True)
-def plain_cli_output(monkeypatch):
-    """Render CLI output without ANSI codes, so substring assertions hold.
-
-    The CLI tests assert on `result.stdout` from Typer's CliRunner. Rich forces
-    colour whenever FORCE_COLOR is set in the environment — some terminals and
-    CI runners set it — and its highlighter colours numbers and quoted strings,
-    so an assertion for "3 batches" meets "3\x1b[0m\x1b[1;32m batches" and an
-    assertion for "minReplicaCount=2" meets "minReplicaCount=\x1b[1;36m2\x1b[0m".
-    Whether these tests pass then depends on who is running them.
-
-    reflowfy.cli.utils builds its Console at import time, and Rich resolves the
-    colour system once in the constructor — so clearing the environment only
-    affects Consoles built later (commands that make their own). The already-built
-    one needs its cached colour system cleared: with no colour system, Rich's
-    Style.render returns the text untouched, which is exactly plain output.
-    """
-    from reflowfy.cli.utils import console
-
-    monkeypatch.delenv("FORCE_COLOR", raising=False)
-    monkeypatch.setenv("NO_COLOR", "1")
-    monkeypatch.setattr(console, "_force_terminal", False, raising=False)
-    monkeypatch.setattr(console, "_color_system", None, raising=False)
-
-
-@pytest.fixture
-def uv_project(temp_workspace):
-    """Make the temporary workspace look like a `reflowfy init` project to the uv guard.
-
-    `reflowfy build` and `reflowfy run --build` refuse to start without
-    pyproject.toml and uv.lock (`cli.utils.check_uv_project`), because the service
-    images run `uv sync --locked`. These tests mock Docker, so the files only have
-    to exist. The guard itself is covered in tests/unit/test_init_env.py.
-
-    `temp_workspace` is defined per module (each CLI test file has its own).
-    """
-    with open(os.path.join(temp_workspace, "pyproject.toml"), "w") as f:
-        f.write('[project]\nname = "e2e-cli-test"\nversion = "0.1.0"\n')
-    with open(os.path.join(temp_workspace, "uv.lock"), "w") as f:
-        f.write("version = 1\n")
-    return temp_workspace
-
-
 def pytest_configure(config):
     """Add custom markers."""
     config.addinivalue_line(
@@ -119,7 +76,7 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.postgres)
         if "kafka" in fspath_str:
             item.add_marker(pytest.mark.kafka)
-        if "test_auto_registration" in fspath_str or "test_decorator" in fspath_str or "test_cli" in fspath_str:
+        if "test_auto_registration" in fspath_str or "test_decorator" in fspath_str:
             item.add_marker(pytest.mark.dx)
         if "test_schedule" in fspath_str:
             item.add_marker(pytest.mark.schedule)

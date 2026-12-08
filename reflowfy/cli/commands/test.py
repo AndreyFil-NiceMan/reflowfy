@@ -1,7 +1,7 @@
 """Test a pipeline locally without Docker.
 
 One execution path serves both plain pipelines and PushPipelines: each "batch" (a
-single run, or one ID batch) goes through :func:`run_batch`, and everything
+single run, or one job of a PushPipeline) goes through :func:`run_batch`, and everything
 else is presentation. That matters because the reporting below is the whole
 point of the command, and it used to be written twice.
 
@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, TypeGuard, cast
 
+import click
 import typer
 from rich.markup import escape
 
@@ -145,6 +146,7 @@ def run_batch(
             job_logger=logger,
         )
         report.fetched = result.fetched
+        report.jobs = len(result.jobs)
         report.transformed = result.records
         report.applied = result.steps
         report.jobs_dropped = result.jobs_dropped
@@ -201,7 +203,8 @@ def register(app: typer.Typer) -> None:
         fail_fast: bool = typer.Option(
             False,
             "--fail-fast",
-            help="For ID pipelines, stop at the first failed batch and exit non-zero",
+            help="For a run of several jobs (a PushPipeline), stop at the first failed job "
+            "and exit non-zero (without it, some failed jobs are reported, exit 0)",
         ),
         as_json: bool = typer.Option(
             False, "--json", help="Emit a machine-readable report on stdout"
@@ -274,11 +277,16 @@ def register(app: typer.Typer) -> None:
 
         # --json is a data channel; rich output would corrupt it, and so would log
         # lines on stdout (skips are logged), so those move to stderr.
+        # So does anything the pipeline prints (console_destination, a print() in a
+        # step): until the report, stdout is stderr.
+        report_out = sys.stdout
         if opts.as_json:
             console.quiet = True
             for handler in logging.getLogger("reflowfy").handlers:
                 if getattr(handler, "stream", None) is sys.stdout:
                     cast("logging.StreamHandler[Any]", handler).setStream(sys.stderr)
+            sys.stdout = sys.stderr
+            click.get_current_context().call_on_close(lambda: setattr(sys, "stdout", report_out))
 
         cwd = os.getcwd()
         if cwd not in sys.path:
@@ -315,9 +323,9 @@ def register(app: typer.Typer) -> None:
         failed = [r for r in reports if not r.ok]
         total_records = sum(len(r.transformed) for r in reports)
         total_skipped = sum(r.skipped for r in reports)
-        # A single-batch run has nothing to be partial about, so any failure
-        # fails the run. Per-batch ID failures are tolerated unless asked not.
-        strict = opts.fail_fast or not runs_push_batches(resolved)
+        # A run of one job has nothing to be partial about, so any failure fails it.
+        # Some failed jobs of several are tolerated unless --fail-fast.
+        strict = opts.fail_fast or not runs_push_batches(resolved) or len(reports) <= 1
 
         if opts.as_json:
             console.quiet = False
@@ -331,7 +339,7 @@ def register(app: typer.Typer) -> None:
                 "records_skipped": total_skipped,
                 "ok": not failed,
             }
-            typer.echo(json.dumps(payload, default=str, indent=2))
+            typer.echo(json.dumps(payload, default=str, indent=2), file=report_out)
             raise typer.Exit(1 if failed and strict else 0)
 
         if opts.dry_run:
@@ -508,7 +516,7 @@ def run_push_batches(
     pushed: List[Any] = list(params.get("records") or [])
     if not pushed:
         console.print("[red]❌ No records provided. The 'records' parameter is required.[/red]")
-        raise typer.Exit(1)
+        raise typer.Exit(2)  # a usage error, as when the parameter is not given at all
 
     per_job: int = pipeline.records_per_job
     batches = chunk(pushed, per_job)

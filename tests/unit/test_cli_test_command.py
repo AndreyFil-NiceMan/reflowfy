@@ -175,7 +175,7 @@ def _pipeline(
     return pipeline
 
 
-def _id_pipeline(name: str, destination: AsyncMock, bad_id: Any = None) -> None:
+def _push_keys_pipeline(name: str, destination: AsyncMock, bad_id: Any = None) -> None:
     def define_source(self, runtime_params):  # type: ignore[no-untyped-def]
         ids = runtime_params["pushed_records"]
         if bad_id in ids:
@@ -442,15 +442,32 @@ class TestParams:
             "--param limit_rows: Parameter 'limit_rows' must be integer, got str" in result.output
         )
 
-    def test_prompt_value_outside_choices_warns(self):
+    def _choices_pipeline(self):
         class ChoiceParams(RuntimeParams, total=False):
             env: Annotated[NotRequired[Literal["dev", "prod"]], Param("Environment", default="dev")]
 
         _pipeline("cli_choices", params_type=ChoiceParams)
-        result = invoke("cli_choices", "--dry-run", input="qa\n")
+
+    def test_prompt_value_outside_choices_is_asked_again(self):
+        """/run refuses a value outside choices, so the preview does not run with one."""
+        self._choices_pipeline()
+        result = invoke("cli_choices", "--dry-run", input="qa\nprod\n")
         assert result.exit_code == 0, result.output
         assert "choices: ['dev', 'prod']" in result.output
-        assert "'qa' not in choices ['dev', 'prod'], using anyway" in result.output
+        assert "Invalid value for env: 'qa'" in result.output and "try again" in result.output
+
+    def test_flag_outside_choices_is_a_usage_error(self):
+        self._choices_pipeline()
+        result = invoke("cli_choices", "--no-input", "--dry-run", "-p", "env=qa")
+        assert result.exit_code == 2
+        assert "--param env: Invalid value for env: 'qa'" in result.output
+
+    def test_undeclared_flag_is_passed_through_with_a_warning(self):
+        self._choices_pipeline()
+        result = invoke("cli_choices", "--no-input", "--dry-run", "-p", "evn=qa")
+        assert result.exit_code == 0, result.output
+        assert "--param evn not declared by cli_choices (declared: env)" in result.output
+        assert "'evn': 'qa'" in result.output
 
 
 # ---------------------------------------------------------------------------
@@ -651,7 +668,7 @@ class TestRun:
 class TestPushBatches:
     def test_records_are_previewed_one_job_at_a_time(self):
         dest = _destination()
-        _id_pipeline("cli_ids", dest)
+        _push_keys_pipeline("cli_ids", dest)
         result = invoke("cli_ids", "--no-input", "-p", "records=1,2,3")
         assert result.exit_code == 0, result.output
         assert "3 record(s) in 2 job(s) (records_per_job=2)" in result.output
@@ -660,7 +677,7 @@ class TestPushBatches:
         assert dest.send_with_retry.call_count == 2
 
     def test_one_bad_batch_is_tolerated_without_fail_fast(self):
-        _id_pipeline("cli_ids_partial", _destination(), bad_id="1")
+        _push_keys_pipeline("cli_ids_partial", _destination(), bad_id="1")
         result = invoke("cli_ids_partial", "--no-input", "-p", "records=1,2,3")
         assert result.exit_code == 0, result.output
         assert "cannot resolve id 1" in result.output
@@ -668,7 +685,7 @@ class TestPushBatches:
         assert "from 1 of 2 batch(es)" in result.output
 
     def test_fail_fast_stops_and_exits_non_zero(self):
-        _id_pipeline("cli_ids_fast", _destination(), bad_id="3")
+        _push_keys_pipeline("cli_ids_fast", _destination(), bad_id="3")
         result = invoke(
             "cli_ids_fast", "--no-input", "--dry-run", "--fail-fast", "-p", "records=1,2,3,4,5"
         )
@@ -677,7 +694,7 @@ class TestPushBatches:
         assert "Job 3/3" not in result.output
 
     def test_json_partial_failure_exits_zero_but_reports_not_ok(self):
-        _id_pipeline("cli_ids_json", _destination(), bad_id="1")
+        _push_keys_pipeline("cli_ids_json", _destination(), bad_id="1")
         result = invoke("cli_ids_json", "--no-input", "--json", "-p", "records=1,2,3")
         assert result.exit_code == 0, result.output
         payload = json.loads(result.stdout)
@@ -685,10 +702,68 @@ class TestPushBatches:
         assert [b["ok"] for b in payload["batches"]] == [False, True]
 
     def test_no_records(self):
-        _id_pipeline("cli_ids_none", _destination())
+        _push_keys_pipeline("cli_ids_none", _destination())
         result = invoke("cli_ids_none", "--no-input", "-p", "records=")
-        assert result.exit_code == 1
+        assert result.exit_code == 2
         assert "No records provided" in result.output
+
+    def test_one_failed_job_of_one_fails_the_run(self):
+        """Nothing partial about a run of one job: it fails without --fail-fast."""
+        _push_keys_pipeline("cli_ids_single", _destination(), bad_id="1")
+        result = invoke("cli_ids_single", "--no-input", "-p", "records=1")
+        assert result.exit_code == 1
+        assert "cannot resolve id 1" in result.output
+
+
+class PrintsRecords(BaseTransformation):
+    name = "prints_records"
+
+    def apply(self, records: Any, runtime_params: Dict[str, Any]) -> Any:
+        print("a print() in a step")
+        return records
+
+
+class TestJsonStdoutIsOnlyTheReport:
+    def test_what_the_pipeline_prints_goes_to_stderr(self):
+        _pipeline("cli_json_prints", transforms=[PrintsRecords()])
+        result = invoke("cli_json_prints", "--no-input", "--dry-run", "--json", "--limit", "2")
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["pipeline"] == "cli_json_prints"
+        assert "a print() in a step" in result.stderr
+
+    def test_stdout_is_restored_after_the_command(self):
+        import sys
+
+        before = sys.stdout
+        _pipeline("cli_json_restore")
+        assert invoke("cli_json_restore", "--no-input", "--dry-run", "--json").exit_code == 0
+        assert sys.stdout is before
+
+
+class TestOptionalBoolPrompt:
+    def _flag_pipeline(self, name: str) -> None:
+        class FlagParams(RuntimeParams, total=False):
+            loud: NotRequired[bool]
+
+        _pipeline(name, params_type=FlagParams)
+
+    def test_enter_leaves_it_unset(self):
+        self._flag_pipeline("cli_bool_enter")
+        result = invoke("cli_bool_enter", "--dry-run", input="\n")
+        assert result.exit_code == 0, result.output
+        assert "Params: {}" in result.output
+
+    def test_an_answer_sets_it_and_a_wrong_one_asks_again(self):
+        self._flag_pipeline("cli_bool_answer")
+        result = invoke("cli_bool_answer", "--dry-run", input="maybe\nn\n")
+        assert result.exit_code == 0, result.output
+        assert "Please enter y or n" in result.output
+        assert "Params: {'loud': False}" in result.output
+
+    def test_a_flag_that_is_not_a_boolean_is_a_usage_error(self):
+        self._flag_pipeline("cli_bool_flag")
+        result = invoke("cli_bool_flag", "--no-input", "-p", "loud=maybe")
+        assert result.exit_code == 2
 
 
 # ---------------------------------------------------------------------------

@@ -37,7 +37,7 @@ class TestCheckCommand:
     @patch("reflowfy.cli.commands.check.subprocess")
     def test_check_calls_kubectl_get_pods(self, mock_subprocess, temp_workspace):
         """Check should call kubectl with correct label selector."""
-        mock_subprocess.run.return_value = None
+        mock_subprocess.run.return_value.returncode = 0
 
         result = runner.invoke(app, ["check"])
 
@@ -49,7 +49,7 @@ class TestCheckCommand:
     @patch("reflowfy.cli.commands.check.subprocess")
     def test_check_outputs_status_message(self, mock_subprocess, temp_workspace):
         """Check should print a status checking message."""
-        mock_subprocess.run.return_value = None
+        mock_subprocess.run.return_value.returncode = 0
 
         result = runner.invoke(app, ["check"])
 

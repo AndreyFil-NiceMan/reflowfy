@@ -1,5 +1,6 @@
 """Shared utilities for CLI commands."""
 
+import shutil
 from pathlib import Path
 
 import typer
@@ -11,6 +12,7 @@ console = Console()
 def get_package_path() -> Path:
     """Get the path to the installed reflowfy package."""
     import reflowfy
+
     return Path(reflowfy.__file__).parent
 
 
@@ -60,3 +62,27 @@ def check_uv_project(project_dir: Path = Path(".")) -> None:
             style="red",
         )
         raise typer.Exit(code=1)
+
+
+#: shutil.which, by its own name so tests can fake the tools without touching shutil.
+_which = shutil.which
+
+#: Where to get each external tool a command runs.
+TOOL_HINTS = {
+    "docker": "install Docker (https://docs.docker.com/get-docker/)",
+    "kubectl": "install kubectl and log in to the cluster",
+    "helm": "install Helm 3 (https://helm.sh/docs/intro/install/)",
+}
+
+
+def require_tool(name: str, purpose: str) -> str:
+    """The path of an external command, or a clear error and exit 1 when it is not on
+    PATH (instead of a FileNotFoundError traceback from subprocess)."""
+    path = _which(name)
+    if path is None:
+        hint = TOOL_HINTS.get(name, f"install {name}")
+        console.print(
+            f"❌ '{name}' was not found on PATH; it is needed to {purpose}: {hint}.", style="red"
+        )
+        raise typer.Exit(code=1)
+    return path

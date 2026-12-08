@@ -44,6 +44,9 @@ jobs:
           uv sync --all-extras --locked
 
       - name: Local-mode E2E (leaves the stack up)
+        # All of tests/e2e, including tests/e2e/cli: the reflowfy executable sending to
+        # this stack's Kafka / mock API, reading its Elasticsearch / Postgres, the push
+        # preview against /run, and build / run on e2e_workspace.
         run: ./scripts/run_e2e_tests.sh --keep-docker
 
       - name: Switch the stack to distributed mode, with the sink

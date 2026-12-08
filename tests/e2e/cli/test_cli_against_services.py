@@ -1,0 +1,277 @@
+"""Tier 2 of the CLI test plan: `reflowfy test` sending to and reading from real services,
+the preview matching production, and `build` / `run` on the E2E workspace."""
+
+import asyncio
+import json
+import os
+import subprocess
+import time
+import uuid
+
+import httpx
+import pytest
+
+from tests.cli.conftest import REPO, run
+from tests.e2e.cli.conftest import API, KAFKA, MANAGER, WEBHOOK, live_env
+
+TOPIC = "e2e-cli"
+WORKSPACE = REPO / "e2e_workspace"
+
+
+def cli(project, *args):
+    return project.cli(*args, env=live_env())
+
+
+SENDS = """
+import os
+from typing import Any, List
+
+from typing_extensions import Annotated, NotRequired
+
+from reflowfy import AbstractPipeline, RuntimeParams, api_destination, kafka_destination, mock_source
+from reflowfy.core.runtime_params import Param
+
+
+class SendParams(RuntimeParams, total=False):
+    run: Annotated[NotRequired[str], Param(default="")]
+    to: Annotated[NotRequired[str], Param(default="kafka")]
+
+
+class Sends(AbstractPipeline[SendParams]):
+    name = "cli_sends"
+
+    def define_source(self, runtime_params: SendParams) -> Any:
+        return mock_source([{"run": runtime_params.get("run"), "n": i} for i in range(7)])
+
+    def define_transformations(self, records: List[Any], runtime_params: SendParams) -> Any:
+        return []
+
+    def define_destination(self, records: List[Any], runtime_params: SendParams) -> Any:
+        if runtime_params.get("to") == "api":
+            return api_destination(
+                url=os.environ["WEBHOOK_URL"] + "/webhook",
+                body={"records": records, "cli_run": runtime_params.get("run")},
+            )
+        return kafka_destination(
+            bootstrap_servers=os.environ["E2E_KAFKA_SERVERS"],
+            topic="e2e-cli",
+            security_protocol=os.environ["KAFKA_SECURITY_PROTOCOL"],
+            sasl_mechanism=os.environ["KAFKA_SASL_MECHANISM"],
+            sasl_username=os.environ["KAFKA_SASL_USERNAME"],
+            sasl_password=os.environ["KAFKA_SASL_PASSWORD"],
+        )
+"""
+
+READS = """
+import os
+from typing import Any, List
+
+from typing_extensions import Annotated, NotRequired
+
+from reflowfy import AbstractPipeline, RuntimeParams, console_destination, elastic_source, sql_source
+from reflowfy.core.runtime_params import Param
+
+
+class ReadParams(RuntimeParams, total=False):
+    source: Annotated[NotRequired[str], Param(default="elastic")]
+
+
+class Reads(AbstractPipeline[ReadParams]):
+    name = "cli_reads"
+
+    def define_source(self, runtime_params: ReadParams) -> Any:
+        if runtime_params.get("source") == "sql":
+            return sql_source(
+                connection_url=os.environ["SQL_CONNECTION_URL"],
+                query="SELECT * FROM test_events",
+                id_column="id",
+            )
+        return elastic_source(
+            url=os.environ["ELASTICSEARCH_URL"],
+            index="e2e-test-events",
+            base_query={"query": {"match_all": {}}},
+        )
+
+    def define_transformations(self, records: List[Any], runtime_params: ReadParams) -> Any:
+        return []
+
+    def define_destination(self, records: List[Any], runtime_params: ReadParams) -> Any:
+        return console_destination()
+"""
+
+
+async def _consume(run_id: str, expected: int, timeout: float = 30.0) -> int:
+    from aiokafka import AIOKafkaConsumer
+
+    env = live_env()
+    consumer = AIOKafkaConsumer(
+        TOPIC,
+        bootstrap_servers=KAFKA,
+        group_id=f"cli-e2e-{run_id}",
+        auto_offset_reset="earliest",
+        enable_auto_commit=False,
+        security_protocol=env["KAFKA_SECURITY_PROTOCOL"],
+        sasl_mechanism=env["KAFKA_SASL_MECHANISM"],
+        sasl_plain_username=env["KAFKA_SASL_USERNAME"],
+        sasl_plain_password=env["KAFKA_SASL_PASSWORD"],
+    )
+    await consumer.start()
+    found = 0
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and found < expected:
+            batch = await consumer.getmany(timeout_ms=1000)
+            for messages in batch.values():
+                for message in messages:
+                    value = json.loads(message.value)
+                    record = value.get("data", value) if isinstance(value, dict) else {}
+                    if record.get("run") == run_id:
+                        found += 1
+    finally:
+        await consumer.stop()
+    return found
+
+
+def test_sends_to_kafka(project):
+    project.write_pipeline("cli_sends", SENDS)
+    run_id = uuid.uuid4().hex
+    result = cli(project, "test", "cli_sends", "--no-input", "-p", f"run={run_id}")
+    assert result.code == 0, str(result)
+    assert "Sent 7 records" in result.out
+    assert asyncio.run(_consume(run_id, 7)) == 7
+
+
+def test_sends_to_the_api(project):
+    project.write_pipeline("cli_sends", SENDS)
+    run_id = uuid.uuid4().hex
+    result = cli(project, "test", "cli_sends", "--no-input", "-p", f"run={run_id}", "-p", "to=api")
+    assert result.code == 0, str(result)
+    stats = httpx.get(f"{WEBHOOK}/stats", timeout=10).json()
+    mine = [b for b in stats["batches"] if b["extra_body_fields"].get("cli_run") == run_id]
+    assert [b["record_count"] for b in mine] == [7]
+
+
+@pytest.mark.parametrize("source", ["elastic", "sql"])
+def test_reads_a_real_source(project, source):
+    project.write_pipeline("cli_reads", READS)
+    result = cli(
+        project,
+        "test",
+        "cli_reads",
+        "--no-input",
+        "--dry-run",
+        "--json",
+        "--limit",
+        "25",
+        "-p",
+        f"source={source}",
+    )
+    assert result.code == 0, str(result)
+    (batch,) = result.json["batches"]
+    assert batch["records_fetched"] == 25
+
+
+def test_a_push_preview_plans_the_jobs_production_runs():
+    """The same records through `reflowfy test` and through /run: the same jobs, each
+    with the same records."""
+    from tests.cli.conftest import _executable
+    import sys
+
+    keys = ["k1", "k2", "k3", "k4", "k5"]
+    command = [str(_executable())] if _executable() else [sys.executable, "-m", "reflowfy.cli.main"]
+    env = {**os.environ, **live_env(), "PIPELINE_MODULE": "tests.e2e.test_pipelines"}
+    env.pop("LOG_JSON", None)
+    preview = run(
+        [
+            *command,
+            "test",
+            "e2e_push_batch_pipeline_test",
+            "--no-input",
+            "--dry-run",
+            "--json",
+            "-p",
+            "records=" + ",".join(keys),
+        ],
+        REPO,
+        env,
+    )
+    assert preview.code == 0, str(preview)
+    previewed = sorted(b["records_fetched"] for b in preview.json["batches"])
+
+    with httpx.Client(base_url=MANAGER, timeout=30) as client:
+        started = client.post(
+            "/run",
+            json={
+                "pipeline_name": "e2e_push_batch_pipeline_test",
+                "runtime_params": {"records": keys},
+            },
+        )
+        assert started.status_code == 202, started.text
+        execution_id = started.json()["execution_id"]
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            state = client.get(f"/executions/{execution_id}/stats").json().get("state")
+            if state in ("completed", "failed"):
+                break
+            time.sleep(1)
+        assert state == "completed"
+        jobs = client.get(f"/executions/{execution_id}/jobs").json()
+
+    # The manager splits each pushed batch's source into jobs (batch_size=5); so does
+    # the preview, which reports per pushed batch, with its job count.
+    produced = sorted(job["stats"]["records_input"] for job in jobs)
+    assert len(jobs) == sum(b["jobs"] for b in preview.json["batches"]) == 5
+    assert sum(produced) == sum(previewed) == 25
+    assert previewed == [5, 10, 10] and produced == [5, 5, 5, 5, 5]
+
+
+def _workspace_cli(*args, **env):
+    from tests.cli.conftest import _executable
+    import sys
+
+    command = [str(_executable())] if _executable() else [sys.executable, "-m", "reflowfy.cli.main"]
+    return run([*command, *args], WORKSPACE, {**os.environ, **env})
+
+
+@pytest.mark.skipif(not WORKSPACE.exists(), reason="needs the e2e_workspace the script scaffolds")
+def test_build_builds_the_three_images():
+    tag = f"cli-e2e-{uuid.uuid4().hex[:8]}"
+    result = _workspace_cli(
+        "build",
+        "--registry",
+        "localhost:5999",
+        "--project",
+        "cli",
+        "--tag",
+        tag,
+        "--no-push",
+        REFLOWFY_BASE_IMAGE=os.getenv("REFLOWFY_BASE_IMAGE", "reflowfy-base:local"),
+    )
+    try:
+        assert result.code == 0, str(result)
+        for image in ("reflowfy-api", "reflowfy-reflow-manager", "reflowfy-worker"):
+            ref = f"localhost:5999/cli/{image}:{tag}"
+            inspect = subprocess.run(["docker", "image", "inspect", ref], capture_output=True)
+            assert inspect.returncode == 0, ref
+    finally:
+        for image in ("reflowfy-api", "reflowfy-reflow-manager", "reflowfy-worker"):
+            subprocess.run(
+                ["docker", "image", "rm", f"localhost:5999/cli/{image}:{tag}"], capture_output=True
+            )
+
+
+@pytest.mark.skipif(not WORKSPACE.exists(), reason="needs the e2e_workspace the script scaffolds")
+def test_run_detached_leaves_the_stack_answering():
+    """`reflowfy run -d` on the running stack: compose has nothing to change, and the
+    API still answers."""
+    result = _workspace_cli("run", "-d", REFLOWFY_BASE_IMAGE="reflowfy-base:local")
+    assert result.code == 0, str(result)
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        try:
+            if httpx.get(f"{API}/health", timeout=5).status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(2)
+    pytest.fail("the API did not answer /health after `reflowfy run -d`")
