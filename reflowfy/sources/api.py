@@ -24,11 +24,11 @@ class IDBasedAPISource(BaseSource):
     - ``{id}`` in ``endpoint_template`` → **per-ID mode**: one request per ID,
       ID substituted into the URL (and into string values of ``body``).
     - No ``{id}`` in template → **batch mode**: one request whose body is the
-      ``body`` you built (e.g. ``{"ids": params["current_ids"]}``).
+      ``body`` you built (e.g. ``{"ids": params["pushed_records"]}``).
 
     The request ``body`` is sent verbatim. Build it yourself in
     ``define_source(runtime_params)`` from the IDs you already have, e.g.
-    ``body={"ids": params["current_ids"]}`` or ``body=params["current_ids"]``
+    ``body={"ids": params["pushed_records"]}`` or ``body=params["pushed_records"]``
     for a raw list. A ``dict``/``list`` is sent as JSON; a ``str`` or ``bytes`` is
     sent as a raw body (set your own ``Content-Type`` via ``headers``).
     ``body=None`` sends no request body.
@@ -66,7 +66,7 @@ class IDBasedAPISource(BaseSource):
             endpoint_template: Endpoint path. Include ``{id}`` for per-ID mode
                 (e.g. ``"/users/{id}"``); omit it for batch mode.
             ids: Static list of IDs. May also arrive via runtime params
-                (``input_ids`` on an IdBasedPipeline, else ``ids``).
+                (``pushed_records`` on a PushPipeline job, else ``ids``).
             method: HTTP method.
             headers: Custom request headers.
             auth_type: ``"bearer"``, ``"apikey"``, or ``"basic"``.
@@ -129,12 +129,12 @@ class IDBasedAPISource(BaseSource):
     def _get_all_ids(self, runtime_params: Dict[str, Any]) -> List[Union[str, int]]:
         """Get all IDs from config or runtime params.
 
-        ``input_ids`` is IdBasedPipeline's injected parameter; ``ids`` is what a
-        plain AbstractPipeline names its own list (see api_example_pipeline).
+        ``pushed_records`` is a PushPipeline job's share of its pushed records; ``ids``
+        is what a plain AbstractPipeline names its own list (see api_example_pipeline).
         """
         if self.config["ids"]:
             return cast(List[Union[str, int]], self.config["ids"])
-        ids = runtime_params.get("input_ids") or runtime_params.get("ids", [])
+        ids = runtime_params.get("pushed_records") or runtime_params.get("ids", [])
         return cast(List[Union[str, int]], ids)
 
     def _extract_records(self, data: Any) -> List[Any]:
@@ -297,11 +297,11 @@ def id_based_api_source(
 
         # batch object body
         id_based_api_source(base_url="...", endpoint_template="/users/batch",
-            method="POST", body={"ids": params["current_ids"]}, response_key="users")
+            method="POST", body={"ids": params["pushed_records"]}, response_key="users")
 
         # batch raw-list body
         id_based_api_source(base_url="...", endpoint_template="/users/batch",
-            method="POST", body=params["current_ids"])
+            method="POST", body=params["pushed_records"])
 
         # per-ID GET (no body)
         id_based_api_source(base_url="...", endpoint_template="/users/{id}",

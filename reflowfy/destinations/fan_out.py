@@ -20,7 +20,7 @@ A ``@destination(per_record=True)`` function may return ``fan_out(...)`` (or a l
 a per-record multicast.
 """
 
-from typing import Any, ClassVar, Iterable, List, Sequence, cast
+from typing import Any, ClassVar, Iterable, List, Optional, Sequence, cast
 
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.record import DestinationOrList, RecordDestination, is_routable
@@ -83,16 +83,39 @@ def fan_out(
 def as_destination(produced: Any) -> Any:
     """What ``define_destination`` returned, with a list or tuple made a :func:`fan_out`.
 
-    A bare ``@destination(per_record=True)`` class (no options) is built here.
+    A bare ``@destination(per_record=True)`` class (no options) is built here, and a bare
+    :class:`~reflowfy.PushPipeline` class is ``pipeline_destination(cls.name)`` — on its
+    own or in the list.
     """
     if isinstance(produced, type):
         if issubclass(produced, RecordDestination):
             built: RecordDestination = produced()
             return built
+        target = _push_pipeline_target(produced)
+        if target is not None:
+            return target
         raise TypeError(
             f"define_destination returned the class {produced!r}, not a "
             "destination: call it with its arguments"
         )
     if isinstance(produced, (list, tuple)):
-        return fan_out(*cast(Sequence[BaseDestination], produced))
+        items = [_push_pipeline_target(d) or d for d in cast(Sequence[Any], produced)]
+        return fan_out(*cast(Sequence[BaseDestination], items))
     return produced
+
+
+def _push_pipeline_target(produced: Any) -> Optional[BaseDestination]:
+    """``pipeline_destination(cls.name)`` for a PushPipeline class; None for anything else."""
+    from reflowfy.core.push_pipeline import PushPipeline
+    from reflowfy.destinations.pipeline import pipeline_destination
+
+    if not (isinstance(produced, type) and issubclass(produced, PushPipeline)):
+        return None
+    target: type[Any] = cast(type[Any], produced)
+    name: Any = getattr(target, "name", None)
+    if not isinstance(name, str) or not name:
+        raise TypeError(
+            f"define_destination returned the PushPipeline {target.__name__}, which has "
+            "no name: only a registered pipeline can be started"
+        )
+    return pipeline_destination(name)

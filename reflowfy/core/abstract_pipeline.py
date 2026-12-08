@@ -516,9 +516,9 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     #   False = each record is sent at most once per destination: the worker
     #           claims a hash of every record it is about to send and drops the
     #           ones another job already sent (within CONTENT_DEDUP_RETENTION_HOURS)
-    enable_duplicate_jobs: bool = True
+    enable_duplicate_records: bool = True
 
-    # What identifies one record for enable_duplicate_jobs=False, read from the
+    # What identifies one record for enable_duplicate_records=False, read from the
     # record as sent (after transformations):
     #   None     = the whole record (default)
     #   "field"  = that field of the record, e.g. dedup_key = "order_id"
@@ -560,7 +560,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         self,
         rate_limit: Optional[float] = None,
         config: Optional[Dict[str, Any]] = None,
-        enable_duplicate_jobs: Optional[bool] = None,
+        enable_duplicate_records: Optional[bool] = None,
         dedup_key: Optional[Union[str, Callable[[Any, Any], Any]]] = None,
         job_retry: Optional[JobRetryConfig] = None,
     ):
@@ -570,7 +570,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         Args:
             rate_limit: Rate limit in jobs per minute
             config: Additional configuration options
-            enable_duplicate_jobs: True = jobs may run multiple times (default);
+            enable_duplicate_records: True = every record is sent (default);
                 False = each record is sent at most once per destination
             dedup_key: What identifies a record for dedup — a field name or
                 ``fn(record, runtime_params)``; None hashes the whole record
@@ -580,8 +580,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             self.rate_limit = rate_limit
         if config is not None:
             self.config = config
-        if enable_duplicate_jobs is not None:
-            self.enable_duplicate_jobs = enable_duplicate_jobs
+        if enable_duplicate_records is not None:
+            self.enable_duplicate_records = enable_duplicate_records
         if dedup_key is not None:
             self.dedup_key = dedup_key
         if job_retry is not None:
@@ -598,10 +598,10 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                     f"{self.__class__.__name__}.dedup_key must be a field name or a "
                     f"function of (record, runtime_params), got {self.dedup_key!r}"
                 )
-            if self.enable_duplicate_jobs:
+            if self.enable_duplicate_records:
                 raise ValueError(
-                    f"{self.__class__.__name__} sets dedup_key but enable_duplicate_jobs "
-                    "is True, so nothing is deduplicated: set enable_duplicate_jobs = False"
+                    f"{self.__class__.__name__} sets dedup_key but enable_duplicate_records "
+                    "is True, so nothing is deduplicated: set enable_duplicate_records = False"
                 )
 
         if self.on_invalid_record not in ("fail", "skip"):
@@ -867,8 +867,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
 
         Defaults to :meth:`define_parameters`. Subclasses override this to add
         parameters the framework injects rather than the user declaring them —
-        see :class:`~reflowfy.core.id_based_pipeline.IdBasedPipeline`, which
-        prepends the built-in ``input_ids``. Validation, defaults and API metadata all
+        see :class:`~reflowfy.core.push_pipeline.PushPipeline`, which
+        prepends the built-in ``records``. Validation, defaults and API metadata all
         read this, so an injected parameter behaves like a declared one.
         """
         return self.define_parameters()
@@ -975,7 +975,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             "rate_limit": self.rate_limit,
             "config": self.config,
             "transformations": self.get_transformation_names(),
-            "enable_duplicate_jobs": self.enable_duplicate_jobs,
+            "enable_duplicate_records": self.enable_duplicate_records,
             "job_retry": self.job_retry.to_dict() if self.job_retry is not None else None,
             "dedup_key": (
                 self.dedup_key

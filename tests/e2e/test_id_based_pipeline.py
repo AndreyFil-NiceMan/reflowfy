@@ -1,7 +1,7 @@
 """
-E2E Tests for IdBasedPipeline Feature.
+E2E Tests for PushPipeline Feature.
 
-Tests the IdBasedPipeline by running a pipeline that processes
+Tests the PushPipeline by running a pipeline that processes
 multiple IDs dynamically, each with its own source resolution.
 
 Prerequisites:
@@ -50,17 +50,17 @@ def _wait_for_completion(client, execution_id, max_wait=120):
     )
 
 
-class TestIdBasedPipelineE2E:
-    """E2E tests for the IdBasedPipeline feature."""
+class TestPushPipelineE2E:
+    """E2E tests for the PushPipeline feature."""
 
     def test_id_based_pipeline_starts(self, client):
-        """Test that IdBasedPipeline can start with a list of IDs."""
+        """Test that PushPipeline can start with a list of IDs."""
         response = client.post(
             "/run",
             json={
                 "pipeline_name": "e2e_id_based_pipeline_test",
                 "runtime_params": {
-                    "input_ids": ["alpha", "beta", "gamma"],
+                    "records": ["alpha", "beta", "gamma"],
                 },
             },
         )
@@ -76,11 +76,11 @@ class TestIdBasedPipelineE2E:
         assert data["pipeline_name"] == "e2e_id_based_pipeline_test"
         assert data["state"] == "pending"
 
-        print(f"✅ IdBasedPipeline started: {data['execution_id']}")
+        print(f"✅ PushPipeline started: {data['execution_id']}")
 
     def test_id_based_pipeline_creates_jobs_per_id(self, client):
         """
-        Test that IdBasedPipeline creates jobs for each ID.
+        Test that PushPipeline creates jobs for each ID.
 
         With 3 IDs × 10 records per ID / 5 batch size = 6 jobs total
         (2 jobs per ID).
@@ -90,7 +90,7 @@ class TestIdBasedPipelineE2E:
             json={
                 "pipeline_name": "e2e_id_based_pipeline_test",
                 "runtime_params": {
-                    "input_ids": ["id_1", "id_2", "id_3"],
+                    "records": ["id_1", "id_2", "id_3"],
                     "records_per_id": 10,  # 10 records per ID
                 },
             },
@@ -122,16 +122,16 @@ class TestIdBasedPipelineE2E:
             total_jobs == expected_jobs
         ), f"Expected {expected_jobs} jobs (3 IDs × 2 batches), got {total_jobs}"
 
-        print(f"✅ IdBasedPipeline created {total_jobs} jobs for 3 IDs")
+        print(f"✅ PushPipeline created {total_jobs} jobs for 3 IDs")
 
     def test_id_based_pipeline_completes_successfully(self, client):
-        """Test that IdBasedPipeline runs to completion with all jobs passing."""
+        """Test that PushPipeline runs to completion with all jobs passing."""
         response = client.post(
             "/run",
             json={
                 "pipeline_name": "e2e_id_based_pipeline_test",
                 "runtime_params": {
-                    "input_ids": ["user_001", "user_002"],
+                    "records": ["user_001", "user_002"],
                     "records_per_id": 5,
                 },
             },
@@ -156,16 +156,16 @@ class TestIdBasedPipelineE2E:
         assert stats["jobs_completed"] == stats["total_jobs"]
         assert stats["jobs_failed"] == 0
 
-        print(f"✅ IdBasedPipeline completed: {stats['jobs_completed']}/{stats['total_jobs']} jobs")
+        print(f"✅ PushPipeline completed: {stats['jobs_completed']}/{stats['total_jobs']} jobs")
 
     def test_id_based_pipeline_single_id(self, client):
-        """Test IdBasedPipeline works with a single ID."""
+        """Test PushPipeline works with a single ID."""
         response = client.post(
             "/run",
             json={
                 "pipeline_name": "e2e_id_based_pipeline_test",
                 "runtime_params": {
-                    "input_ids": ["single_entity"],
+                    "records": ["single_entity"],
                     "records_per_id": 5,
                 },
             },
@@ -188,7 +188,7 @@ class TestIdBasedPipelineE2E:
         print(f"✅ Single-ID pipeline completed: {stats['jobs_completed']} job")
 
     def test_id_based_pipeline_many_ids(self, client):
-        """Test IdBasedPipeline with many IDs to verify scaling."""
+        """Test PushPipeline with many IDs to verify scaling."""
         ids = [f"entity_{i}" for i in range(10)]
 
         response = client.post(
@@ -196,7 +196,7 @@ class TestIdBasedPipelineE2E:
             json={
                 "pipeline_name": "e2e_id_based_pipeline_test",
                 "runtime_params": {
-                    "input_ids": ids,
+                    "records": ids,
                     "records_per_id": 5,  # 10 IDs × 5 records / 5 batch = 10 jobs
                 },
             },
@@ -250,11 +250,11 @@ class TestIdBasedPipelineE2E:
 
 
 class TestIdBasedBatchPipelineE2E:
-    """E2E tests for IdBasedPipeline with ids_batch_size > 1."""
+    """E2E tests for PushPipeline with records_per_job > 1."""
 
     def test_ids_batch_size_groups_ids(self, client):
         """
-        Test that ids_batch_size=2 groups IDs so define_source receives
+        Test that records_per_job=2 groups IDs so define_source receives
         lists of 2 IDs, not individual IDs.
 
         6 IDs / batch_size=2 → 3 source resolutions.
@@ -266,7 +266,7 @@ class TestIdBasedBatchPipelineE2E:
             json={
                 "pipeline_name": "e2e_id_based_batch_pipeline_test",
                 "runtime_params": {
-                    "input_ids": ["a", "b", "c", "d", "e", "f"],
+                    "records": ["a", "b", "c", "d", "e", "f"],
                     "records_per_id": 5,
                 },
             },
@@ -306,7 +306,7 @@ class TestIdBasedBatchPipelineE2E:
             json={
                 "pipeline_name": "e2e_id_based_batch_pipeline_test",
                 "runtime_params": {
-                    "input_ids": ["x1", "x2", "x3", "x4", "x5"],
+                    "records": ["x1", "x2", "x3", "x4", "x5"],
                     "records_per_id": 5,
                 },
             },
@@ -338,7 +338,7 @@ class TestRawListSearchPipelineE2E:
 
     Job math (v2: one job per id-batch, worker fetches the whole batch
     response itself — ``batch_size`` no longer chunks fetched records into
-    multiple jobs):  N IDs / ids_batch_size=5 → ceil(N/5) POST calls → ceil(N/5)
+    multiple jobs):  N IDs / records_per_job=5 → ceil(N/5) POST calls → ceil(N/5)
     jobs total.
     """
 
@@ -350,7 +350,7 @@ class TestRawListSearchPipelineE2E:
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": list(range(1, 6))},
+                "runtime_params": {"records": list(range(1, 6))},
             },
         )
         if response.status_code == 404:
@@ -366,7 +366,7 @@ class TestRawListSearchPipelineE2E:
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": list(range(1, 6)), "batch_size": 5},
+                "runtime_params": {"records": list(range(1, 6)), "batch_size": 5},
             },
         )
         if response.status_code == 404:
@@ -380,12 +380,12 @@ class TestRawListSearchPipelineE2E:
         print("✅ Raw-list single batch: 1 job")
 
     def test_raw_list_pipeline_multiple_batches(self, client):
-        """20 IDs / ids_batch_size=5 → 4 POST calls → 4 jobs."""
+        """20 IDs / records_per_job=5 → 4 POST calls → 4 jobs."""
         response = client.post(
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": list(range(1, 21)), "batch_size": 5},
+                "runtime_params": {"records": list(range(1, 21)), "batch_size": 5},
             },
         )
         if response.status_code == 404:
@@ -399,12 +399,12 @@ class TestRawListSearchPipelineE2E:
         print(f"✅ Raw-list 4 batches: {stats['jobs_completed']}/4 jobs")
 
     def test_raw_list_pipeline_partial_last_batch(self, client):
-        """13 IDs / ids_batch_size=5 → batches [5,5,3] → 3 jobs."""
+        """13 IDs / records_per_job=5 → batches [5,5,3] → 3 jobs."""
         response = client.post(
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": list(range(1, 14)), "batch_size": 5},
+                "runtime_params": {"records": list(range(1, 14)), "batch_size": 5},
             },
         )
         if response.status_code == 404:
@@ -419,7 +419,7 @@ class TestRawListSearchPipelineE2E:
 
     def test_raw_list_pipeline_small_job_batches(self, client):
         """
-        10 IDs, ids_batch_size=5 → 2 POST calls (5 IDs each).
+        10 IDs, records_per_job=5 → 2 POST calls (5 IDs each).
 
         v2: one job per id-batch (worker fetches the whole batch response
         itself), so ``batch_size`` no longer chunks the fetched records into
@@ -430,7 +430,7 @@ class TestRawListSearchPipelineE2E:
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": list(range(1, 11)), "batch_size": 2},
+                "runtime_params": {"records": list(range(1, 11)), "batch_size": 2},
             },
         )
         if response.status_code == 404:
@@ -438,7 +438,7 @@ class TestRawListSearchPipelineE2E:
         assert response.status_code == 202
         stats = _wait_for_completion(client, response.json()["execution_id"])
         assert stats["state"] == "completed", f"Failed: {stats}"
-        # 10 IDs / ids_batch_size=5 = 2 id-batches → 2 jobs (one job per id-batch)
+        # 10 IDs / records_per_job=5 = 2 id-batches → 2 jobs (one job per id-batch)
         assert stats["total_jobs"] == 2
         assert stats["jobs_completed"] == 2
         assert stats["jobs_failed"] == 0
@@ -450,7 +450,7 @@ class TestRawListSearchPipelineE2E:
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": list(range(101, 106))},
+                "runtime_params": {"records": list(range(101, 106))},
             },
         )
         if response.status_code == 404:
@@ -474,7 +474,7 @@ class TestPatchBulkPipelineE2E:
     Job math (v2: one job per id-batch, worker fetches the whole batch
     response itself — ``batch_size`` no longer chunks fetched records into
     multiple jobs):
-    N IDs / ids_batch_size=8 → ceil(N/8) PATCH calls → ceil(N/8) jobs total,
+    N IDs / records_per_job=8 → ceil(N/8) PATCH calls → ceil(N/8) jobs total,
     regardless of ``active_only`` (record count per job varies, job count does not).
     """
 
@@ -486,7 +486,7 @@ class TestPatchBulkPipelineE2E:
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": list(range(1, 9))},
+                "runtime_params": {"records": list(range(1, 9))},
             },
         )
         if response.status_code == 404:
@@ -498,14 +498,14 @@ class TestPatchBulkPipelineE2E:
         """
         active_only=False — all users returned.
 
-        v2: one job per id-batch. 16 IDs / ids_batch_size=8 = 2 id-batches → 2 jobs.
+        v2: one job per id-batch. 16 IDs / records_per_job=8 = 2 id-batches → 2 jobs.
         """
         response = client.post(
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
                 "runtime_params": {
-                    "input_ids": list(range(1, 17)),
+                    "records": list(range(1, 17)),
                     "active_only": False,
                     "batch_size": 4,
                 },
@@ -527,7 +527,7 @@ class TestPatchBulkPipelineE2E:
 
         v2: one job per id-batch (job count does not depend on how many
         records the call returns). IDs [1..8] is a single id-batch
-        (ids_batch_size=8) → 1 job, regardless of how many of the 8 users
+        (records_per_job=8) → 1 job, regardless of how many of the 8 users
         come back active.
         """
         response = client.post(
@@ -535,7 +535,7 @@ class TestPatchBulkPipelineE2E:
             json={
                 "pipeline_name": self.PIPELINE,
                 "runtime_params": {
-                    "input_ids": list(range(1, 9)),  # IDs 1-8
+                    "records": list(range(1, 9)),  # IDs 1-8
                     "active_only": True,
                     "batch_size": 4,
                 },
@@ -546,7 +546,7 @@ class TestPatchBulkPipelineE2E:
         assert response.status_code == 202
         stats = _wait_for_completion(client, response.json()["execution_id"])
         assert stats["state"] == "completed", f"Failed: {stats}"
-        # 1 id-batch (8 IDs, ids_batch_size=8) → 1 job
+        # 1 id-batch (8 IDs, records_per_job=8) → 1 job
         assert stats["total_jobs"] == 1
         assert stats["jobs_completed"] == 1
         assert stats["jobs_failed"] == 0
@@ -554,14 +554,14 @@ class TestPatchBulkPipelineE2E:
 
     def test_patch_bulk_large_batch(self, client):
         """
-        v2: one job per id-batch. 32 IDs / ids_batch_size=8 = 4 id-batches → 4 jobs.
+        v2: one job per id-batch. 32 IDs / records_per_job=8 = 4 id-batches → 4 jobs.
         """
         response = client.post(
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
                 "runtime_params": {
-                    "input_ids": list(range(1, 33)),
+                    "records": list(range(1, 33)),
                     "active_only": False,
                     "batch_size": 4,
                 },
@@ -579,7 +579,7 @@ class TestPatchBulkPipelineE2E:
 
     def test_patch_bulk_partial_batch(self, client):
         """
-        v2: one job per id-batch. 20 IDs / ids_batch_size=8 → id-batches
+        v2: one job per id-batch. 20 IDs / records_per_job=8 → id-batches
         [8, 8, 4] → 3 jobs (one per id-batch, regardless of batch_size).
         """
         response = client.post(
@@ -587,7 +587,7 @@ class TestPatchBulkPipelineE2E:
             json={
                 "pipeline_name": self.PIPELINE,
                 "runtime_params": {
-                    "input_ids": list(range(1, 21)),
+                    "records": list(range(1, 21)),
                     "active_only": False,
                     "batch_size": 4,
                 },
@@ -612,9 +612,9 @@ class TestPerIdPostPipelineE2E:
     with ``{id}`` substituted in the request body.
 
     Job math:
-    N IDs / ids_batch_size=5 → N/5 define_source calls.
+    N IDs / records_per_job=5 → N/5 define_source calls.
     Each call: 5 individual POST requests grouped by batch_size=5 → 1 SourceJob.
-    Total jobs = N / ids_batch_size.
+    Total jobs = N / records_per_job.
     """
 
     PIPELINE = "e2e_per_id_post_pipeline"
@@ -625,7 +625,7 @@ class TestPerIdPostPipelineE2E:
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": list(range(1, 6))},
+                "runtime_params": {"records": list(range(1, 6))},
             },
         )
         if response.status_code == 404:
@@ -634,12 +634,12 @@ class TestPerIdPostPipelineE2E:
         print(f"✅ Per-ID POST pipeline started: {response.json()['execution_id']}")
 
     def test_per_id_post_single_batch(self, client):
-        """5 IDs / ids_batch_size=5 → 1 define_source call → 1 SourceJob."""
+        """5 IDs / records_per_job=5 → 1 define_source call → 1 SourceJob."""
         response = client.post(
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": list(range(1, 6)), "batch_size": 5},
+                "runtime_params": {"records": list(range(1, 6)), "batch_size": 5},
             },
         )
         if response.status_code == 404:
@@ -653,12 +653,12 @@ class TestPerIdPostPipelineE2E:
         print("✅ Per-ID POST single batch: 1 job")
 
     def test_per_id_post_multiple_batches(self, client):
-        """15 IDs / ids_batch_size=5 → 3 define_source calls → 3 jobs."""
+        """15 IDs / records_per_job=5 → 3 define_source calls → 3 jobs."""
         response = client.post(
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": list(range(1, 16)), "batch_size": 5},
+                "runtime_params": {"records": list(range(1, 16)), "batch_size": 5},
             },
         )
         if response.status_code == 404:
@@ -672,12 +672,12 @@ class TestPerIdPostPipelineE2E:
         print(f"✅ Per-ID POST 3 batches: {stats['jobs_completed']}/3 jobs")
 
     def test_per_id_post_partial_last_batch(self, client):
-        """12 IDs / ids_batch_size=5 → batches [5,5,2] → 3 jobs."""
+        """12 IDs / records_per_job=5 → batches [5,5,2] → 3 jobs."""
         response = client.post(
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": list(range(1, 13)), "batch_size": 5},
+                "runtime_params": {"records": list(range(1, 13)), "batch_size": 5},
             },
         )
         if response.status_code == 404:
@@ -700,7 +700,7 @@ class TestPerIdPostPipelineE2E:
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": list(range(101, 106))},
+                "runtime_params": {"records": list(range(101, 106))},
             },
         )
         if response.status_code == 404:
@@ -715,7 +715,7 @@ class TestPerIdPostPipelineE2E:
         """
         Mix of valid [1..3] and invalid [101..102] IDs.
 
-        ids_batch_size=5 → 1 batch with [1,2,3,101,102].
+        records_per_job=5 → 1 batch with [1,2,3,101,102].
         3 valid POST responses + 2 404s → 3 records.
         batch_size=5 → 3 records fit in 1 SourceJob → 1 job.
         """
@@ -724,7 +724,7 @@ class TestPerIdPostPipelineE2E:
             json={
                 "pipeline_name": self.PIPELINE,
                 "runtime_params": {
-                    "input_ids": [1, 2, 3, 101, 102],
+                    "records": [1, 2, 3, 101, 102],
                     "batch_size": 5,
                 },
             },
@@ -750,7 +750,7 @@ class TestProductsBatchPipelineE2E:
     Job math (v2: one job per id-batch, worker fetches the whole batch
     response itself — ``batch_size`` no longer chunks fetched records into
     multiple jobs):
-    N product IDs / ids_batch_size=10 → ceil(N/10) POST calls → ceil(N/10) jobs total.
+    N product IDs / records_per_job=10 → ceil(N/10) POST calls → ceil(N/10) jobs total.
     """
 
     PIPELINE = "e2e_products_batch_pipeline"
@@ -761,7 +761,7 @@ class TestProductsBatchPipelineE2E:
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": [f"prod_{i}" for i in range(1, 6)]},
+                "runtime_params": {"records": [f"prod_{i}" for i in range(1, 6)]},
             },
         )
         if response.status_code == 404:
@@ -770,13 +770,13 @@ class TestProductsBatchPipelineE2E:
         print(f"✅ Products pipeline started: {response.json()['execution_id']}")
 
     def test_products_pipeline_single_batch(self, client):
-        """v2: 10 product IDs / ids_batch_size=10 → 1 id-batch → 1 POST → 1 job."""
+        """v2: 10 product IDs / records_per_job=10 → 1 id-batch → 1 POST → 1 job."""
         response = client.post(
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
                 "runtime_params": {
-                    "input_ids": [f"prod_{i}" for i in range(1, 11)],
+                    "records": [f"prod_{i}" for i in range(1, 11)],
                     "batch_size": 5,
                 },
             },
@@ -792,13 +792,13 @@ class TestProductsBatchPipelineE2E:
         print(f"✅ Products single batch: {stats['jobs_completed']}/1 jobs")
 
     def test_products_pipeline_multiple_batches(self, client):
-        """v2: 20 product IDs / ids_batch_size=10 → 2 id-batches → 2 POST calls → 2 jobs."""
+        """v2: 20 product IDs / records_per_job=10 → 2 id-batches → 2 POST calls → 2 jobs."""
         response = client.post(
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
                 "runtime_params": {
-                    "input_ids": [f"prod_{i}" for i in range(1, 21)],
+                    "records": [f"prod_{i}" for i in range(1, 21)],
                     "batch_size": 5,
                 },
             },
@@ -815,7 +815,7 @@ class TestProductsBatchPipelineE2E:
 
     def test_products_pipeline_partial_batch(self, client):
         """
-        v2: one job per id-batch. 25 product IDs / ids_batch_size=10 →
+        v2: one job per id-batch. 25 product IDs / records_per_job=10 →
         id-batches [10,10,5] → 3 jobs (one per id-batch, regardless of
         batch_size / how many products each POST call returns).
         """
@@ -824,7 +824,7 @@ class TestProductsBatchPipelineE2E:
             json={
                 "pipeline_name": self.PIPELINE,
                 "runtime_params": {
-                    "input_ids": [f"prod_{i}" for i in range(1, 26)],
+                    "records": [f"prod_{i}" for i in range(1, 26)],
                     "batch_size": 5,
                 },
             },
@@ -849,7 +849,7 @@ class TestProductsBatchPipelineE2E:
             json={
                 "pipeline_name": self.PIPELINE,
                 "runtime_params": {
-                    "input_ids": ["prod_99", "prod_100", "prod_999"],
+                    "records": ["prod_99", "prod_100", "prod_999"],
                 },
             },
         )
@@ -879,7 +879,7 @@ class TestProductsBatchPipelineE2E:
             "/run",
             json={
                 "pipeline_name": self.PIPELINE,
-                "runtime_params": {"input_ids": ids, "batch_size": 5},
+                "runtime_params": {"records": ids, "batch_size": 5},
             },
         )
         if response.status_code == 404:
@@ -896,7 +896,7 @@ class TestProductsBatchPipelineE2E:
         """
         All 50 products cover categories A, B, C.
 
-        v2: one job per id-batch. 50 IDs / ids_batch_size=10 → 5 id-batches →
+        v2: one job per id-batch. 50 IDs / records_per_job=10 → 5 id-batches →
         5 POST calls → 5 jobs.
         """
         response = client.post(
@@ -904,7 +904,7 @@ class TestProductsBatchPipelineE2E:
             json={
                 "pipeline_name": self.PIPELINE,
                 "runtime_params": {
-                    "input_ids": [f"prod_{i}" for i in range(1, 51)],
+                    "records": [f"prod_{i}" for i in range(1, 51)],
                     "batch_size": 5,
                 },
             },
@@ -921,7 +921,7 @@ class TestProductsBatchPipelineE2E:
 
 
 class TestIdBasedAPIBatchPipelineE2E:
-    """E2E tests for IdBasedPipeline sourcing from POST /users/batch."""
+    """E2E tests for PushPipeline sourcing from POST /users/batch."""
 
     def test_api_batch_pipeline_starts(self, client):
         """Test that the API batch pipeline starts with a list of user IDs."""
@@ -930,7 +930,7 @@ class TestIdBasedAPIBatchPipelineE2E:
             json={
                 "pipeline_name": "e2e_id_based_api_batch_pipeline_test",
                 "runtime_params": {
-                    "input_ids": list(range(1, 11)),  # 10 user IDs
+                    "records": list(range(1, 11)),  # 10 user IDs
                 },
             },
         )
@@ -954,14 +954,14 @@ class TestIdBasedAPIBatchPipelineE2E:
 
         v2: one job per id-batch (worker fetches the whole POST /users/batch
         response itself; ``batch_size`` no longer chunks fetched records into
-        multiple jobs). 20 IDs / ids_batch_size=10 → 2 id-batches → 2 jobs.
+        multiple jobs). 20 IDs / records_per_job=10 → 2 id-batches → 2 jobs.
         """
         response = client.post(
             "/run",
             json={
                 "pipeline_name": "e2e_id_based_api_batch_pipeline_test",
                 "runtime_params": {
-                    "input_ids": list(range(1, 21)),  # 20 user IDs (all active + inactive mix)
+                    "records": list(range(1, 21)),  # 20 user IDs (all active + inactive mix)
                     "batch_size": 5,
                 },
             },
@@ -976,7 +976,7 @@ class TestIdBasedAPIBatchPipelineE2E:
         stats = _wait_for_completion(client, execution_id, max_wait=120)
 
         assert stats["state"] == "completed", f"Pipeline failed: {stats}"
-        # 20 IDs / ids_batch_size=10 = 2 id-batches → 2 jobs (one job per id-batch)
+        # 20 IDs / records_per_job=10 = 2 id-batches → 2 jobs (one job per id-batch)
         assert stats["total_jobs"] == 2
         assert stats["jobs_completed"] == 2
         assert stats["jobs_failed"] == 0
@@ -987,16 +987,16 @@ class TestIdBasedAPIBatchPipelineE2E:
 
     def test_api_batch_pipeline_single_batch(self, client):
         """
-        Test with exactly ids_batch_size IDs (single POST call).
+        Test with exactly records_per_job IDs (single POST call).
 
-        v2: 10 IDs / ids_batch_size=10 → 1 id-batch → 1 POST call → 1 job.
+        v2: 10 IDs / records_per_job=10 → 1 id-batch → 1 POST call → 1 job.
         """
         response = client.post(
             "/run",
             json={
                 "pipeline_name": "e2e_id_based_api_batch_pipeline_test",
                 "runtime_params": {
-                    "input_ids": list(range(1, 11)),  # exactly 10 IDs
+                    "records": list(range(1, 11)),  # exactly 10 IDs
                     "batch_size": 5,
                 },
             },
@@ -1021,7 +1021,7 @@ class TestIdBasedAPIBatchPipelineE2E:
         """
         Test with an uneven number of IDs so the last batch is smaller.
 
-        v2: one job per id-batch. 25 IDs / ids_batch_size=10 → id-batches
+        v2: one job per id-batch. 25 IDs / records_per_job=10 → id-batches
         (10, 10, 5) → 3 jobs (one per id-batch, regardless of batch_size /
         how many users each POST call returns).
         """
@@ -1030,7 +1030,7 @@ class TestIdBasedAPIBatchPipelineE2E:
             json={
                 "pipeline_name": "e2e_id_based_api_batch_pipeline_test",
                 "runtime_params": {
-                    "input_ids": list(range(1, 26)),  # 25 IDs
+                    "records": list(range(1, 26)),  # 25 IDs
                     "batch_size": 5,
                 },
             },

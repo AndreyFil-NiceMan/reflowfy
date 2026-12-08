@@ -1,8 +1,8 @@
-"""IdBasedPipeline over Kafka and a real worker pool.
+"""PushPipeline over Kafka and a real worker pool.
 
-An IdBasedPipeline plans from a list the caller passes (``input_ids``): one job per ID, or
-per ``ids_batch_size`` IDs, or whatever ``define_jobs`` makes of them. The properties:
-every ID is processed exactly once, jobs know *their* IDs (``current_ids``) and not the
+An PushPipeline plans from a list the caller passes (``records``): one job per ID, or
+per ``records_per_job`` IDs, or whatever ``define_jobs`` makes of them. The properties:
+every ID is processed exactly once, jobs know *their* IDs (``pushed_records``) and not the
 whole list, and a source that fails never looks like a source with nothing to say.
 """
 
@@ -23,7 +23,7 @@ def ids(n: int) -> List[int]:
 
 class TestPlanning:
     def test_default_is_one_job_per_id(self, manager: Manager, sink: Sink, channel: str, params: Params):
-        execution = manager.run("dist_ids_b1", params(input_ids=ids(120)))
+        execution = manager.run("dist_ids_b1", params(records=ids(120)))
 
         stats = manager.wait(execution)
 
@@ -34,7 +34,7 @@ class TestPlanning:
     def test_ids_batch_size_groups_ids_and_keeps_the_short_tail(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        execution = manager.run("dist_ids_b7", params(input_ids=ids(100)))
+        execution = manager.run("dist_ids_b7", params(records=ids(100)))
 
         stats = manager.wait(execution)
 
@@ -43,7 +43,7 @@ class TestPlanning:
         assert_exactly_once(sink, channel, ids(100))
 
     def test_ten_thousand_ids_in_batches_of_a_hundred(self, manager: Manager, sink: Sink, channel: str, params: Params):
-        execution = manager.run("dist_ids_b100", params(input_ids=ids(10000)))
+        execution = manager.run("dist_ids_b100", params(records=ids(10000)))
 
         stats = manager.wait(execution, timeout=300)
 
@@ -53,7 +53,7 @@ class TestPlanning:
     def test_define_jobs_can_fan_one_id_out_into_many_jobs(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        execution = manager.run("dist_ids_fanout", params(input_ids=ids(30)))
+        execution = manager.run("dist_ids_fanout", params(records=ids(30)))
 
         stats = manager.wait(execution)
 
@@ -68,22 +68,21 @@ class TestWhatAJobSees:
     def test_a_job_sees_only_its_own_ids_never_the_whole_list(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        """``input_ids`` exists only in define_jobs; downstream hooks read current_ids. If the
+        """``records`` exists only in define_jobs; downstream hooks read pushed_records. If the
         whole list leaked into every job, each of 100 jobs would carry 100 IDs."""
-        execution = manager.run("dist_ids_b7", params(input_ids=ids(100)))
+        execution = manager.run("dist_ids_b7", params(records=ids(100)))
         manager.wait(execution)
 
         for batch in sink.batches(channel):
             meta = batch["meta"]
-            assert meta["has_input_ids"] is False, "input_ids leaked into a job"
-            assert 1 <= len(meta["current_ids"]) <= 7
-            assert meta["current_id"] == meta["current_ids"][0]
+            assert meta["has_records"] is False, "the whole records list leaked into a job"
+            assert 1 <= len(meta["pushed_records"]) <= 7
 
 
 class TestInputs:
     def test_unusual_ids_survive_the_round_trip(self, manager: Manager, sink: Sink, channel: str, params: Params):
         odd = ["a b", "ü-ß", "x/y", "0", "-5", "emoji-\U0001f600", 2**53 + 1, ""]
-        execution = manager.run("dist_ids_b1", params(input_ids=odd))
+        execution = manager.run("dist_ids_b1", params(records=odd))
 
         stats = manager.wait(execution)
 
@@ -93,8 +92,8 @@ class TestInputs:
     @pytest.mark.characterization
     def test_repeated_ids_are_each_processed(self, manager: Manager, sink: Sink, channel: str, params: Params):
         """Pins current behaviour: the list is taken literally, so an ID listed twice runs
-        twice. If the framework ever de-duplicates input_ids, change this deliberately."""
-        execution = manager.run("dist_ids_b1", params(input_ids=[1, 1, 2, 3]))
+        twice. If the framework ever de-duplicates records, change this deliberately."""
+        execution = manager.run("dist_ids_b1", params(records=[1, 1, 2, 3]))
 
         stats = manager.wait(execution)
 
@@ -102,18 +101,18 @@ class TestInputs:
         assert sorted(sink.ids(channel)) == [1, 1, 2, 3]
 
     def test_an_empty_id_list_is_rejected_up_front(self, manager: Manager, sink: Sink, channel: str, params: Params):
-        response = manager.try_run("dist_ids_b1", params(input_ids=[]))
+        response = manager.try_run("dist_ids_b1", params(records=[]))
 
-        assert response.status_code == 422 and "input_ids" in response.text, response.text
+        assert response.status_code == 422 and "records" in response.text, response.text
         assert sink.report(channel)["records"] == 0
 
     def test_a_missing_id_list_is_rejected_up_front(self, manager: Manager, params: Params):
         response = manager.try_run("dist_ids_b1", params())
 
-        assert response.status_code == 422 and "input_ids" in response.text, response.text
+        assert response.status_code == 422 and "records" in response.text, response.text
 
     def test_a_non_list_id_parameter_is_rejected(self, manager: Manager, params: Params):
-        response = manager.try_run("dist_ids_b1", params(input_ids="1,2,3"))
+        response = manager.try_run("dist_ids_b1", params(records="1,2,3"))
         if response.status_code == 202:
             assert manager.wait(response.json()["execution_id"], timeout=60)["state"] == "failed"
         else:
@@ -122,7 +121,7 @@ class TestInputs:
 
 class TestJobOutcomes:
     def test_failing_ids_fail_only_their_own_job(self, manager: Manager, sink: Sink, channel: str, params: Params):
-        execution = manager.run("dist_ids_b7", params(input_ids=ids(28), fail_ids="10"))
+        execution = manager.run("dist_ids_b7", params(records=ids(28), fail_ids="10"))
 
         stats = manager.wait(execution)
 
@@ -132,7 +131,7 @@ class TestJobOutcomes:
 
     def test_retry_failed_completes_an_id_run(self, manager: Manager, sink: Sink, channel: str, params: Params):
         sink.flag(channel, "broken")
-        execution = manager.run("dist_ids_b7", params(input_ids=ids(21), fail_while_flag="broken"))
+        execution = manager.run("dist_ids_b7", params(records=ids(21), fail_while_flag="broken"))
         assert manager.wait(execution)["jobs_failed"] == 3
 
         sink.flag(channel, "fixed")
@@ -146,7 +145,7 @@ class TestApiSource:
     """IDBasedAPISource against the sink's mock users API, whose answers the test controls."""
 
     def test_per_id_requests_deliver_every_user(self, manager: Manager, sink: Sink, channel: str, params: Params):
-        execution = manager.run("dist_ids_api", params(input_ids=ids(50)))
+        execution = manager.run("dist_ids_api", params(records=ids(50)))
 
         stats = manager.wait(execution)
 
@@ -159,7 +158,7 @@ class TestApiSource:
     ):
         """Pins current behaviour: an ID the API does not know is skipped, not an error."""
         sink.rules(f"api:{channel}", missing_ids=[7])
-        execution = manager.run("dist_ids_api", params(input_ids=ids(20)))
+        execution = manager.run("dist_ids_api", params(records=ids(20)))
 
         stats = manager.wait(execution)
 
@@ -174,7 +173,7 @@ class TestApiSource:
         the job must fail so it can be retried — completing with that user silently
         absent loses data and looks like success."""
         sink.rules(f"api:{channel}", status_by_id={"13": status})
-        execution = manager.run("dist_ids_api", params(input_ids=ids(20)))
+        execution = manager.run("dist_ids_api", params(records=ids(20)))
 
         stats = manager.wait(execution)
 
@@ -187,7 +186,7 @@ class TestApiSource:
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
         sink.rules(f"api:{channel}", fail_first={"13": 1})  # 500 once, then fine
-        execution = manager.run("dist_ids_api", params(input_ids=ids(20)))
+        execution = manager.run("dist_ids_api", params(records=ids(20)))
         stats = manager.wait(execution)
         assert stats["state"] == "failed", f"a 500 was swallowed: {stats}"
 
@@ -197,7 +196,7 @@ class TestApiSource:
         assert_exactly_once(sink, channel, ids(20))
 
     def test_batch_mode_delivers_every_user(self, manager: Manager, sink: Sink, channel: str, params: Params):
-        execution = manager.run("dist_ids_api_batch", params(input_ids=ids(50)))
+        execution = manager.run("dist_ids_api_batch", params(records=ids(50)))
 
         stats = manager.wait(execution)
 
@@ -206,7 +205,7 @@ class TestApiSource:
 
     def test_batch_mode_server_error_fails_the_job(self, manager: Manager, sink: Sink, channel: str, params: Params):
         sink.rules(f"api:{channel}", status_by_id={"13": 500})
-        execution = manager.run("dist_ids_api_batch", params(input_ids=ids(20)))
+        execution = manager.run("dist_ids_api_batch", params(records=ids(20)))
 
         stats = manager.wait(execution)
 
@@ -215,7 +214,7 @@ class TestApiSource:
 
 class TestRateLimitAndPause:
     def test_rate_limit_spaces_id_jobs(self, manager: Manager, sink: Sink, channel: str, params: Params):
-        execution = manager.run("dist_ids_b1", params(input_ids=ids(20)), rate_limit=120)
+        execution = manager.run("dist_ids_b1", params(records=ids(20)), rate_limit=120)
 
         manager.wait(execution)
 
@@ -224,7 +223,7 @@ class TestRateLimitAndPause:
         assert_exactly_once(sink, channel, ids(20))
 
     def test_pause_and_resume_an_id_run(self, manager: Manager, sink: Sink, channel: str, params: Params):
-        execution = manager.run("dist_ids_b1", params(input_ids=ids(40)), rate_limit=60)
+        execution = manager.run("dist_ids_b1", params(records=ids(40)), rate_limit=60)
         manager.wait_jobs(execution, at_least=5)
         assert manager.post(f"/executions/{execution}/pause").status_code == 200
         time.sleep(6)
@@ -242,7 +241,7 @@ class TestCancel:
     def test_cancel_stops_an_id_run_and_cancels_the_unstarted_ids(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        execution = manager.run("dist_ids_b1", params(input_ids=ids(60)), rate_limit=60)
+        execution = manager.run("dist_ids_b1", params(records=ids(60)), rate_limit=60)
         manager.wait_jobs(execution, at_least=5)
 
         cancel = manager.post(f"/executions/{execution}/cancel")
@@ -266,7 +265,7 @@ class TestConcurrency:
 
         def fire(k: int) -> None:
             barrier.wait(timeout=30)
-            started[k] = manager.run("dist_ids_b7", {**params(input_ids=ids(k * 7)), "run": f"{channel}-{k}"})
+            started[k] = manager.run("dist_ids_b7", {**params(records=ids(k * 7)), "run": f"{channel}-{k}"})
 
         threads = [threading.Thread(target=fire, args=(k,)) for k in range(1, count + 1)]
         [t.start() for t in threads]
@@ -283,7 +282,7 @@ class TestConcurrency:
         runs = {}
         for n, pipeline in enumerate(["dist_ids_b1", "dist_ids_b7", "dist_ids_b100", "dist_ids_fanout"]):
             tag = f"{channel}-{n}"
-            runs[tag] = (pipeline, manager.run(pipeline, {**params(input_ids=ids(60)), "run": tag}))
+            runs[tag] = (pipeline, manager.run(pipeline, {**params(records=ids(60)), "run": tag}))
 
         for tag, (pipeline, execution) in runs.items():
             assert manager.wait(execution)["state"] == "completed", pipeline
@@ -297,7 +296,7 @@ class TestConcurrency:
 @pytest.mark.chaos
 class TestChaos:
     def test_a_killed_worker_loses_no_ids(self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any):
-        execution = manager.run("dist_ids_b7", params(input_ids=ids(140), slow_s=2.0), rate_limit=600)
+        execution = manager.run("dist_ids_b7", params(records=ids(140), slow_s=2.0), rate_limit=600)
         manager.wait_jobs(execution, at_least=4)
 
         chaos.kill_worker()
@@ -308,7 +307,7 @@ class TestChaos:
     def test_a_restarted_manager_resumes_an_id_run(
         self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
     ):
-        execution = manager.run("dist_ids_b1", params(input_ids=ids(100)), rate_limit=120)
+        execution = manager.run("dist_ids_b1", params(records=ids(100)), rate_limit=120)
         manager.wait_jobs(execution, at_least=10)
 
         chaos.restart_manager()

@@ -167,6 +167,17 @@ class _PlanLease:
                 )
 
 
+def _execution_depth(execution_manager: Any, execution_id: str) -> int:
+    """The execution's ``depth`` (0 when unknown)."""
+    try:
+        row = execution_manager.get_execution(execution_id)
+    except Exception:  # a depth is advisory: planning must not fail over it
+        logger.debug("Execution depth not read", exc_info=True, extra={"event": "depth_unread"})
+        return 0
+    depth: Any = getattr(row, "depth", 0)
+    return depth if isinstance(depth, int) and depth > 0 else 0
+
+
 class PipelineRunner(Recovery):
     """Executes pipelines by splitting jobs and dispatching to Kafka.
 
@@ -183,7 +194,7 @@ class PipelineRunner(Recovery):
         pipeline_name: str,
         runtime_params: Dict[str, Any],
         rate_limit_override: Optional[float] = None,
-        enable_duplicate_jobs: Optional[bool] = None,
+        enable_duplicate_records: Optional[bool] = None,
     ) -> None:
         """
         Dispatch pipeline jobs for an existing execution.
@@ -195,9 +206,9 @@ class PipelineRunner(Recovery):
             pipeline_name: Name of the registered pipeline
             runtime_params: Runtime parameters for the pipeline
             rate_limit_override: Optional override for jobs per minute
-            enable_duplicate_jobs: True = jobs may run multiple times (default);
-                False = each unique job (by content hash) runs at most once.
-                None falls back to the pipeline's own enable_duplicate_jobs setting.
+            enable_duplicate_records: True = every record is sent (default);
+                False = each record is sent at most once per destination.
+                None falls back to the pipeline's own enable_duplicate_records setting.
 
         Planning (resolving the source and saving every job) holds a heartbeated lease
         on the execution; ``executions.plan_complete`` flips to true once the last job
@@ -212,7 +223,7 @@ class PipelineRunner(Recovery):
                 pipeline_name,
                 runtime_params,
                 rate_limit_override,
-                enable_duplicate_jobs,
+                enable_duplicate_records,
                 lease,
             )
         finally:
@@ -225,7 +236,7 @@ class PipelineRunner(Recovery):
         pipeline_name: str,
         runtime_params: Dict[str, Any],
         rate_limit_override: Optional[float],
-        enable_duplicate_jobs: Optional[bool],
+        enable_duplicate_records: Optional[bool],
         plan_lease: "_PlanLease",
     ) -> None:
         """Phase 1 (plan: save every job) then Phase 2 (dispatch until done)."""
@@ -245,8 +256,8 @@ class PipelineRunner(Recovery):
         metrics.pipeline_executions_total.labels(pipeline=pipeline_name, mode=mode).inc()
 
         # Resolve effective duplicate setting: API override > pipeline default
-        if enable_duplicate_jobs is None:
-            enable_duplicate_jobs = getattr(pipeline, "enable_duplicate_jobs", True)
+        if enable_duplicate_records is None:
+            enable_duplicate_records = getattr(pipeline, "enable_duplicate_records", True)
 
         # Defaults applied and validated; define_source may add keys to plan.params.
         resolved: ResolvedPlan = pipeline.resolve(runtime_params)
@@ -296,6 +307,9 @@ class PipelineRunner(Recovery):
         # decides, without reading the pipeline class again.
         job_retry = getattr(pipeline, "job_retry", None)
         job_retry_dict = job_retry.to_dict() if job_retry is not None else None
+        # A run started by start_pipeline is that many pipelines deep: its jobs carry it,
+        # so a start_pipeline call can refuse to go past PIPELINE_START_MAX_DEPTH.
+        pipeline_depth = _execution_depth(self.execution_manager, execution_id)
 
         logger.info(
             "Splitting source data into jobs (rate: %s/min)",
@@ -332,17 +346,17 @@ class PipelineRunner(Recovery):
                     return
             context.batch_number = batch_number
             context_dict = context.to_dict()
-            # The execution's params (minus execution-only ones such as input_ids)
+            # The execution's params (minus execution-only ones such as a PushPipeline's records)
             # with this job's own merged over them.
             job_params = resolved.job_params(planned)
             context_dict["runtime_params"] = job_params
             metadata = {**context_dict, "source_metadata": None}
             if job_retry_dict is not None:
                 metadata["job_retry"] = job_retry_dict
-            if "current_ids" in job_params:
-                metadata["current_ids"] = job_params["current_ids"]
+            if pipeline_depth:
+                metadata["pipeline_depth"] = pipeline_depth
 
-            dedup_check = not enable_duplicate_jobs
+            dedup_check = not enable_duplicate_records
             job_id = str(uuid.uuid4())
 
             job_payload = build_job_payload(

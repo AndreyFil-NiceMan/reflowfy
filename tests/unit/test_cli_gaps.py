@@ -21,7 +21,7 @@ from reflowfy.cli.commands.preview_report import TestOptions as Opts
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
 from reflowfy.core.exceptions import PipelineError
-from reflowfy.core.id_based_pipeline import IdBasedPipeline
+from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.runtime_params import RuntimeParams
 from reflowfy.execution.transformation_runner import AppliedStep
@@ -451,7 +451,7 @@ def cli_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
 
 def _failing_id_pipeline(name: str, bad_id: Any) -> None:
     def fail_on(self: Any, records: Any, params: Any) -> Any:
-        if bad_id in params["current_ids"]:
+        if bad_id in params["pushed_records"]:
             raise ValueError(f"cannot enrich {bad_id}")
         return records
 
@@ -460,15 +460,15 @@ def _failing_id_pipeline(name: str, bad_id: Any) -> None:
 
     ns = {
         "name": name,
-        "ids_batch_size": 1,
+        "records_per_job": 1,
         "__module__": __name__,
         "define_source": lambda self, p: MockSource(
-            data=[{"id": i} for i in p["current_ids"]], batch_size=10
+            data=[{"id": i} for i in p["pushed_records"]], batch_size=10
         ),
         "define_transformations": lambda self, records, p: [enrich],
         "define_destination": lambda self, records, p: None,
     }
-    types.new_class(f"_{name}", (IdBasedPipeline[RuntimeParams],), {}, lambda n: n.update(ns))
+    types.new_class(f"_{name}", (PushPipeline[RuntimeParams],), {}, lambda n: n.update(ns))
 
 
 def test_fail_fast_stops_at_the_first_batch_whose_chain_fails(cli_env: None) -> None:
@@ -485,7 +485,7 @@ def test_fail_fast_stops_at_the_first_batch_whose_chain_fails(cli_env: None) -> 
             "--dry-run",
             "--fail-fast",
             "-p",
-            "input_ids=1,2,3",
+            "records=1,2,3",
         ],
     )
 

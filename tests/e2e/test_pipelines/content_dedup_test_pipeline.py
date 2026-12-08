@@ -12,10 +12,10 @@ from tests.e2e.test_pipelines.destinations import e2e_http
 
 
 class E2EContentDedupPipeline(AbstractPipeline[RuntimeParams]):
-    """Worker-side content dedup pipeline (enable_duplicate_jobs=False)."""
+    """Worker-side content dedup pipeline (enable_duplicate_records=False)."""
 
     name = "e2e_content_dedup"
-    enable_duplicate_jobs = False
+    enable_duplicate_records = False
 
     def define_source(self, runtime_params):
         payload = runtime_params.get("payload", "A")

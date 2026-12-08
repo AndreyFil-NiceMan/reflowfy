@@ -66,7 +66,7 @@ def test_fetch_per_id_ids_from_runtime_params_and_limit(transport) -> None:
     seen = transport(_users)
     src = id_based_api_source("https://api.test", "/users/{id}")
 
-    records = src.fetch({"input_ids": [7, 8, 9]}, limit=2)
+    records = src.fetch({"pushed_records": [7, 8, 9]}, limit=2)
 
     assert [r["data"]["id"] for r in records] == [7, 8]
     assert len(seen) == 2
@@ -234,7 +234,7 @@ def test_split_per_id_carries_connection_config_without_requests(transport) -> N
         params={"v": "1"},
     )
 
-    subs = list(src.split({"input_ids": [1, 2, 3]}))
+    subs = list(src.split({"pushed_records": [1, 2, 3]}))
 
     assert [s.config["ids"] for s in subs] == [[1, 2], [3]]
     assert all(s.config["auth_token"] == "t" and s.config["params"] == {"v": "1"} for s in subs)

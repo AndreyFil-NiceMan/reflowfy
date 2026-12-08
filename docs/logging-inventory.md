@@ -76,7 +76,7 @@ Uses `%`-args consistently (the good example to copy). ~35 sites.
 | 516/519 | info | Processing %d IDs (batch_size=%d): %s — **dumps full ID list** |
 | 538/548 | info | Processing ID batch: %s — **dumps IDs** |
 | 588 | info | Saved %d jobs … (from %d IDs) |
-| 599 | info | IdBasedPipeline %s: %d dispatched, %d completed, %d failed |
+| 599 | info | PushPipeline %s: %d dispatched, %d completed, %d failed |
 | 614 | warning | Could not back-fill total_batches for %s; continuing |
 | 660 | info | Waiting for batch completion… |
 | 687/689 | info | Phase 2: Executing/Dispatching batches |

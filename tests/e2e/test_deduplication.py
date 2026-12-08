@@ -1,9 +1,9 @@
 """
-E2E Tests: enable_duplicate_jobs flag.
+E2E Tests: enable_duplicate_records flag.
 
 Verifies that:
-- enable_duplicate_jobs=False  → consecutive runs skip jobs that already exist in the DB
-- enable_duplicate_jobs=True   → jobs always run with fresh UUIDs (baseline)
+- enable_duplicate_records=False  → consecutive runs skip jobs that already exist in the DB
+- enable_duplicate_records=True   → jobs always run with fresh UUIDs (baseline)
 - API override works: pipeline default can be flipped per-request
 
 Tests are designed to be idempotent — they pass whether the DB is fresh or has
@@ -71,11 +71,11 @@ def client(check_reflow_manager):
 
 
 # ============================================================================
-# Test: enable_duplicate_jobs = False  (deduplication ON)
+# Test: enable_duplicate_records = False  (deduplication ON)
 # ============================================================================
 
 class TestDedupOff:
-    """Tests for enable_duplicate_jobs=False (pipeline-level default).
+    """Tests for enable_duplicate_records=False (pipeline-level default).
 
     The e2e DB may persist between test suite runs, so any prior run will have
     already inserted the hash-based job IDs. Tests are written to be idempotent:
@@ -93,9 +93,9 @@ class TestDedupOff:
         # total_jobs may be 0 (all skipped) or >0 (first ever run) — both are valid
 
     def test_uuid_mode_always_creates_jobs(self, client):
-        """With enable_duplicate_jobs=True (API override), fresh UUIDs are used so jobs
+        """With enable_duplicate_records=True (API override), fresh UUIDs are used so jobs
         always run regardless of DB state. This is the reliable way to verify execution."""
-        execution_id = _run_pipeline(client, "e2e_dedup_off", enable_duplicate_jobs=True)
+        execution_id = _run_pipeline(client, "e2e_dedup_off", enable_duplicate_records=True)
         stats = _wait_for_completion(client, execution_id)
 
         assert stats["state"] == "completed", f"Expected completed, got {stats['state']}"
@@ -131,28 +131,28 @@ class TestDedupOff:
         )
 
     def test_api_override_enables_duplicates(self, client):
-        """enable_duplicate_jobs=True API override bypasses dedup even on a
-        pipeline whose class sets enable_duplicate_jobs=False."""
+        """enable_duplicate_records=True API override bypasses dedup even on a
+        pipeline whose class sets enable_duplicate_records=False."""
         # Ensure at least one dedup run has happened (populates hash IDs)
         _wait_for_completion(client, _run_pipeline(client, "e2e_dedup_off"))
 
         # Override to allow duplicates — must create fresh jobs via UUID
-        override_id = _run_pipeline(client, "e2e_dedup_off", enable_duplicate_jobs=True)
+        override_id = _run_pipeline(client, "e2e_dedup_off", enable_duplicate_records=True)
         override_stats = _wait_for_completion(client, override_id)
 
         assert override_stats["state"] == "completed"
         assert override_stats["total_jobs"] > 0, (
-            "enable_duplicate_jobs=True override must create new jobs"
+            "enable_duplicate_records=True override must create new jobs"
         )
         assert override_stats["jobs_completed"] == override_stats["total_jobs"]
 
 
 # ============================================================================
-# Test: enable_duplicate_jobs = True  (deduplication OFF — baseline)
+# Test: enable_duplicate_records = True  (deduplication OFF — baseline)
 # ============================================================================
 
 class TestDedupOn:
-    """Tests for enable_duplicate_jobs=True (allow duplicates, baseline)."""
+    """Tests for enable_duplicate_records=True (allow duplicates, baseline)."""
 
     def test_pipeline_always_creates_jobs(self, client):
         """UUID-based pipeline always creates jobs — no skipping ever occurs."""
@@ -181,16 +181,16 @@ class TestDedupOn:
         assert second_stats["jobs_completed"] == second_stats["total_jobs"]
 
     def test_api_override_disables_duplicates(self, client):
-        """enable_duplicate_jobs=False API override enforces dedup on a pipeline
+        """enable_duplicate_records=False API override enforces dedup on a pipeline
         that would normally allow duplicates."""
         # First override run — uses hash IDs; may or may not find existing jobs
-        first_id = _run_pipeline(client, "e2e_dedup_on", enable_duplicate_jobs=False)
+        first_id = _run_pipeline(client, "e2e_dedup_on", enable_duplicate_records=False)
         first_stats = _wait_for_completion(client, first_id)
         assert first_stats["state"] == "completed"
         assert first_stats["jobs_failed"] == 0
 
         # Second override run — hash IDs now guaranteed in DB → all skipped
-        second_id = _run_pipeline(client, "e2e_dedup_on", enable_duplicate_jobs=False)
+        second_id = _run_pipeline(client, "e2e_dedup_on", enable_duplicate_records=False)
         second_stats = _wait_for_completion(client, second_id)
 
         assert second_stats["state"] == "completed"
@@ -209,36 +209,36 @@ class TestDedupOn:
 # ============================================================================
 
 class TestPipelineApiVisibility:
-    """Verify that enable_duplicate_jobs is exposed in the pipeline API response."""
+    """Verify that enable_duplicate_records is exposed in the pipeline API response."""
 
     def test_dedup_off_pipeline_exposes_flag(self, client):
-        """Pipeline with enable_duplicate_jobs=False reports the flag via to_dict()."""
+        """Pipeline with enable_duplicate_records=False reports the flag via to_dict()."""
         info = _pipeline_info(client, "e2e_dedup_off")
         if not info:
             pytest.skip("GET /pipelines/{name} endpoint not available")
 
-        assert "enable_duplicate_jobs" in info, (
-            "Pipeline info response must include 'enable_duplicate_jobs'"
+        assert "enable_duplicate_records" in info, (
+            "Pipeline info response must include 'enable_duplicate_records'"
         )
-        assert info["enable_duplicate_jobs"] is False
+        assert info["enable_duplicate_records"] is False
 
     def test_dedup_on_pipeline_exposes_flag(self, client):
-        """Pipeline with enable_duplicate_jobs=True reports the flag via to_dict()."""
+        """Pipeline with enable_duplicate_records=True reports the flag via to_dict()."""
         info = _pipeline_info(client, "e2e_dedup_on")
         if not info:
             pytest.skip("GET /pipelines/{name} endpoint not available")
 
-        assert "enable_duplicate_jobs" in info
-        assert info["enable_duplicate_jobs"] is True
+        assert "enable_duplicate_records" in info
+        assert info["enable_duplicate_records"] is True
 
-    def test_run_request_accepts_enable_duplicate_jobs_field(self, client):
-        """POST /run accepts enable_duplicate_jobs in the request body (no 422)."""
+    def test_run_request_accepts_enable_duplicate_records_field(self, client):
+        """POST /run accepts enable_duplicate_records in the request body (no 422)."""
         response = client.post("/run", json={
             "pipeline_name": "e2e_dedup_on",
-            "enable_duplicate_jobs": False,
+            "enable_duplicate_records": False,
         })
         assert response.status_code == 202, (
-            f"POST /run rejected enable_duplicate_jobs field: {response.text}"
+            f"POST /run rejected enable_duplicate_records field: {response.text}"
         )
         # Clean up — wait for completion so it doesn't interfere with other tests
         execution_id = response.json()["execution_id"]

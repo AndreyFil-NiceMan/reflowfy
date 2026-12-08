@@ -3,7 +3,7 @@ E2E Tests for API dynamic route generation.
 
 Tests the three fixes made to reflowfy/api/routes.py:
 1. Typed query parameters (bool, int, float) are correctly parsed
-2. IdBasedPipeline exposes `ids` in the request body (not a query param)
+2. PushPipeline exposes `ids` in the request body (not a query param)
 3. Pipeline failures return HTTP 422 with an error message
 
 Uses FastAPI's TestClient — no running services required.
@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from reflowfy.api.routes import create_pipeline_routes
 from reflowfy.core.abstract_pipeline import AbstractPipeline, PipelineParameter
-from reflowfy.core.id_based_pipeline import IdBasedPipeline
+from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.execution.distributed_executor import ExecutionStatus
 from reflowfy.store.states import ExecutionState
 
@@ -100,7 +100,7 @@ class _TypedParamsPipeline(AbstractPipeline):
         return []
 
 
-class _IdBasedTestPipeline(IdBasedPipeline):
+class _IdBasedTestPipeline(PushPipeline):
     name = "_test_id_based"
 
     def define_parameters(self):
@@ -118,7 +118,7 @@ class _IdBasedTestPipeline(IdBasedPipeline):
         return []
 
 
-class _IdBasedNoExtraParamsPipeline(IdBasedPipeline):
+class _IdBasedNoExtraParamsPipeline(PushPipeline):
     name = "_test_id_based_no_extra"
 
     def define_parameters(self):
@@ -301,7 +301,7 @@ class TestTypedQueryParams:
 
 
 # ---------------------------------------------------------------------------
-# 3. IdBasedPipeline — ids in request body (Fix 2)
+# 3. PushPipeline — ids in request body (Fix 2)
 # ---------------------------------------------------------------------------
 
 
@@ -312,7 +312,7 @@ class TestIdBasedRouteBody:
         r = client.post(
             "/pipelines/_test_id_based/run",
             params={"mode": "local"},
-            json={"input_ids": [1, 2, 3]},
+            json={"records": [1, 2, 3]},
         )
         assert r.status_code == 200
 
@@ -322,10 +322,10 @@ class TestIdBasedRouteBody:
         client.post(
             "/pipelines/_test_id_based/run",
             params={"mode": "local"},
-            json={"input_ids": [10, 20, 30]},
+            json={"records": [10, 20, 30]},
         )
         _, kwargs = local.execute.call_args
-        assert kwargs["runtime_params"]["input_ids"] == [10, 20, 30]
+        assert kwargs["runtime_params"]["records"] == [10, 20, 30]
 
     def test_extra_scalar_param_passed_as_query(self, id_based_client):
         """Scalar params (e.g. `env`) are query params; only `ids` is in the body."""
@@ -334,7 +334,7 @@ class TestIdBasedRouteBody:
         client.post(
             "/pipelines/_test_id_based/run",
             params={"mode": "local", "env": "staging"},
-            json={"input_ids": [1]},
+            json={"records": [1]},
         )
         _, kwargs = local.execute.call_args
         assert kwargs["runtime_params"]["env"] == "staging"
@@ -353,7 +353,7 @@ class TestIdBasedRouteBody:
         client, _, _ = id_based_client
         r = client.post(
             "/pipelines/_test_id_based/run",
-            params={"mode": "local", "input_ids": "1,2,3"},
+            params={"mode": "local", "records": "1,2,3"},
         )
         # Without a body providing ids, the request must fail (422)
         assert r.status_code == 422
@@ -364,11 +364,11 @@ class TestIdBasedRouteBody:
         r = client.post(
             "/pipelines/_test_id_based_no_extra/run",
             params={"mode": "local"},
-            json={"input_ids": ["a", "b"]},
+            json={"records": ["a", "b"]},
         )
         assert r.status_code == 200
         _, kwargs = local.execute.call_args
-        assert kwargs["runtime_params"]["input_ids"] == ["a", "b"]
+        assert kwargs["runtime_params"]["records"] == ["a", "b"]
 
     def test_ids_can_be_strings(self, id_based_client):
         client, local, _ = id_based_client
@@ -376,7 +376,7 @@ class TestIdBasedRouteBody:
         r = client.post(
             "/pipelines/_test_id_based/run",
             params={"mode": "local"},
-            json={"input_ids": ["user-1", "user-2"]},
+            json={"records": ["user-1", "user-2"]},
         )
         assert r.status_code == 200
 
@@ -386,7 +386,7 @@ class TestIdBasedRouteBody:
         r = client.post(
             "/pipelines/_test_id_based/run",
             params={"mode": "local"},
-            json={"input_ids": []},
+            json={"records": []},
         )
         assert r.status_code == 200
 
@@ -434,7 +434,7 @@ class TestFailureResponse:
         r = client.post(
             "/pipelines/_test_id_based/run",
             params={"mode": "local"},
-            json={"input_ids": [1, 2, 3]},
+            json={"records": [1, 2, 3]},
         )
         assert r.status_code == 422
 

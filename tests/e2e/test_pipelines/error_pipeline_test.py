@@ -32,7 +32,7 @@ class ErrorPipelineTest(AbstractPipeline[RuntimeParams]):
 
     name = "error_pipeline_test"
     rate_limit = 600  # jobs per minute
-    enable_duplicate_jobs = True
+    enable_duplicate_records = True
 
     def define_source(self, runtime_params):
         return e2e_mock(count=10, batch_size=10)

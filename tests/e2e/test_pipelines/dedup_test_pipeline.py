@@ -1,12 +1,12 @@
 """
 Deduplication Test Pipelines.
 
-Two pipeline variants for testing the enable_duplicate_jobs flag:
+Two pipeline variants for testing the enable_duplicate_records flag:
 
-- E2EDedupOffPipeline (name="e2e_dedup_off"): enable_duplicate_jobs=False
+- E2EDedupOffPipeline (name="e2e_dedup_off"): enable_duplicate_records=False
   Each unique job runs at most once — second run skips all jobs.
 
-- E2EDedupOnPipeline (name="e2e_dedup_on"): enable_duplicate_jobs=True (default)
+- E2EDedupOnPipeline (name="e2e_dedup_on"): enable_duplicate_records=True (default)
   Jobs run every time — same as current baseline behavior.
 """
 
@@ -24,13 +24,13 @@ _FIXED_DATA = [
 
 
 class E2EDedupOffPipeline(AbstractPipeline[RuntimeParams]):
-    """Pipeline with deduplication enabled (enable_duplicate_jobs=False).
+    """Pipeline with deduplication enabled (enable_duplicate_records=False).
 
     The same job (identified by its content hash) will never run twice.
     """
 
     name = "e2e_dedup_off"
-    enable_duplicate_jobs = False
+    enable_duplicate_records = False
     rate_limit = 3000  # jobs per minute
 
     def define_source(self, runtime_params):
@@ -48,13 +48,13 @@ class E2EDedupOffPipeline(AbstractPipeline[RuntimeParams]):
 
 
 class E2EDedupOnPipeline(AbstractPipeline[RuntimeParams]):
-    """Pipeline with deduplication disabled (enable_duplicate_jobs=True, default).
+    """Pipeline with deduplication disabled (enable_duplicate_records=True, default).
 
     Jobs run every time regardless of prior executions — baseline behavior.
     """
 
     name = "e2e_dedup_on"
-    enable_duplicate_jobs = True
+    enable_duplicate_records = True
     rate_limit = 3000  # jobs per minute
 
     def define_source(self, runtime_params):

@@ -184,10 +184,10 @@ class TestPlanSlicesCarriesJobParams:
     def test_job_params_survive_a_source_that_splits_itself(self):
         source = MockSource(data=[{"id": 1}, {"id": 2}], batch_size=1)
 
-        slices = list(plan_slices(PlannedJob(source, {"current_ids": [7]}), {}))
+        slices = list(plan_slices(PlannedJob(source, {"pushed_records": [7]}), {}))
 
         assert len(slices) == 2
-        assert all(s.params == {"current_ids": [7]} for s in slices)
+        assert all(s.params == {"pushed_records": [7]} for s in slices)
 
     def test_a_list_of_records_is_one_job_carrying_them(self):
         slices = list(plan_slices(PlannedJob([{"id": 1}], {"current_id": 1}), {}))
@@ -221,7 +221,7 @@ class TestJobHelper:
         assert plan.job_params(slices[0]) == {"env": "prod"}
 
     def test_execution_only_params_reach_no_job(self):
-        plan = ResolvedPlan({"input_ids": [1, 2], "env": "prod"}, None, ("input_ids",))
+        plan = ResolvedPlan({"records": [1, 2], "env": "prod"}, None, ("records",))
 
         assert plan.job_params(PlannedJob([], {"current_id": 1})) == {
             "env": "prod",

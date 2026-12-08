@@ -9,7 +9,7 @@ Tests verify:
      transformation in the chain reads them.
   4. define_source can inject keys into runtime_params and they reach
      transformations in the worker.
-  5. IdBasedPipeline carries current_ids flat in runtime_params.
+  5. PushPipeline carries pushed_records flat in runtime_params.
   6. Per-batch enrichments from define_source don't bleed across batches.
 """
 
@@ -205,12 +205,12 @@ class TestDefineSourceEnrichment:
 
 
 # ---------------------------------------------------------------------------
-# Test 5: IdBasedPipeline current_ids accessible flat
+# Test 5: PushPipeline pushed_records accessible flat
 # ---------------------------------------------------------------------------
 
 
 class TestIdBasedCurrentIdsFlat:
-    """id_pipeline_add_metadata reads runtime_params.get('current_ids', [])."""
+    """id_pipeline_add_metadata reads runtime_params.get('pushed_records', [])."""
 
     def setup_method(self):
         clear_received_records()
@@ -218,7 +218,7 @@ class TestIdBasedCurrentIdsFlat:
     def test_current_ids_accessible_flat(self):
         result = trigger_pipeline(
             "e2e_id_based_pipeline_test",
-            {"input_ids": [1, 2, 3]},
+            {"records": [1, 2, 3]},
         )
         execution_id = result["execution_id"]
         status = wait_for_execution(execution_id)
@@ -228,11 +228,11 @@ class TestIdBasedCurrentIdsFlat:
         assert len(records) > 0
         for r in records:
             assert r.get("_processed_by_id_pipeline") is True
-            assert isinstance(r.get("_current_ids"), list), f"current_ids not a list: {r}"
+            assert isinstance(r.get("_current_ids"), list), f"pushed_records not a list: {r}"
 
 
 # ---------------------------------------------------------------------------
-# Test 6: IdBasedPipeline per-batch source enrichments don't bleed
+# Test 6: PushPipeline per-batch source enrichments don't bleed
 # ---------------------------------------------------------------------------
 
 
@@ -248,7 +248,7 @@ class TestIdBasedPerBatchEnrichment:
     def test_per_batch_enrichment_is_isolated(self):
         result = trigger_pipeline(
             "e2e_id_based_params_enrich",
-            {"input_ids": [10, 20]},
+            {"records": [10, 20]},
         )
         execution_id = result["execution_id"]
         status = wait_for_execution(execution_id)

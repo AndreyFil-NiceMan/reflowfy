@@ -521,6 +521,7 @@ async def test_startup_installs_the_hooks(
         RuntimeError("skip")
     ))
     monkeypatch.setattr(app_module, "init_content_dedup_scheduler", lambda: None)
+    monkeypatch.setattr(app_module, "init_start_poller", lambda f: None)
 
     await app_module._startup()
 
@@ -529,7 +530,12 @@ async def test_startup_installs_the_hooks(
 
 
 async def test_shutdown_waits_for_hooks_in_flight(monkeypatch, caplog) -> None:
-    for name in ("stop_pipeline_scheduler", "stop_dlq_scheduler", "stop_content_dedup_scheduler"):
+    for name in (
+        "stop_pipeline_scheduler",
+        "stop_dlq_scheduler",
+        "stop_start_poller",
+        "stop_content_dedup_scheduler",
+    ):
         monkeypatch.setattr(app_module, name, lambda: None)
     monkeypatch.setattr(lifecycle, "wait_for_hooks", lambda timeout=None: False)
     await app_module._shutdown()

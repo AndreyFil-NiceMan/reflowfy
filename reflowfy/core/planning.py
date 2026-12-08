@@ -38,7 +38,7 @@ class PlannedJob:
 
     ``source`` is a ``BaseSource`` (split further at planning) or a list of records
     (one job carrying them). ``params`` are merged over the execution's params for
-    this job only: the ID-based plan's ``current_ids``, or what :func:`reflowfy.job`
+    this job only: a PushPipeline's ``pushed_records``, or what :func:`reflowfy.job`
     attached. Content dedup hashes them, so two jobs with different params never
     count as duplicates of each other.
     """
@@ -55,8 +55,8 @@ class ResolvedPlan:
     may add keys to this very dict, and they reach every job.
     ``jobs``: what ``define_jobs`` returned (a source, an iterable of jobs, or a
     generator of :class:`PlannedJob`), consumed once by the planner.
-    ``execution_only``: params no single job receives (``input_ids``: a job handling
-    two IDs has no use for the other million).
+    ``execution_only``: params no single job receives (a PushPipeline's ``records``:
+    a job handling 100 records has no use for the other million).
 
     A value, not state on the pipeline: the registry shares one pipeline instance
     between every execution of it in a process, and a plan stored on that instance

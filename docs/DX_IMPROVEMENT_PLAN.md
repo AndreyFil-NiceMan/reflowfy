@@ -47,7 +47,7 @@ ValueError: Invalid cron expression '*/5 * * * ? *' in MyPipeline.schedule.
 
 ### 1.4 Deduplication Audit Trail
 
-**Problem:** When `enable_duplicate_jobs=False`, deduplicated jobs are silently dropped. Users have no way to know how many jobs were skipped or why.
+**Problem:** When `enable_duplicate_records=False`, deduplicated jobs are silently dropped. Users have no way to know how many jobs were skipped or why.
 
 **Fix:**
 - Add a `deduplicated_count` field to `ExecutionStats`

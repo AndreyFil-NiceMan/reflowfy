@@ -228,10 +228,10 @@ class TestDeduplicationAuditTrail:
     @pytest.mark.dx
     def test_dedup_count_in_stats_when_enabled(self, client):
         """Running a dedup pipeline twice shows deduplicated_jobs > 0 on second run."""
-        eid1 = _run(client, "e2e_dedup_off", enable_duplicate_jobs=False)
+        eid1 = _run(client, "e2e_dedup_off", enable_duplicate_records=False)
         _wait(client, eid1)
 
-        eid2 = _run(client, "e2e_dedup_off", enable_duplicate_jobs=False)
+        eid2 = _run(client, "e2e_dedup_off", enable_duplicate_records=False)
         stats2 = _wait(client, eid2)
 
         assert "deduplicated_jobs" in stats2, "stats must include deduplicated_jobs field"
@@ -240,8 +240,8 @@ class TestDeduplicationAuditTrail:
 
     @pytest.mark.dx
     def test_dedup_count_zero_when_duplicates_allowed(self, client):
-        """With enable_duplicate_jobs=True, deduplicated_jobs is 0."""
-        eid = _run(client, "e2e_dedup_off", enable_duplicate_jobs=True)
+        """With enable_duplicate_records=True, deduplicated_jobs is 0."""
+        eid = _run(client, "e2e_dedup_off", enable_duplicate_records=True)
         stats = _wait(client, eid)
         assert stats.get("deduplicated_jobs", 0) == 0
 

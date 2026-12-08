@@ -52,7 +52,7 @@ async def test_startup_survives_the_dedup_sweeper_failing_to_start(
 
     await app_module._startup()
 
-    assert startup_spies["order"][-1] == "pipeline_scheduler"  # everything before it ran
+    assert startup_spies["order"][-1] == "start_poller"  # everything before it ran
     assert app_module._db_ready is True
 
 

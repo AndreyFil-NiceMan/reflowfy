@@ -43,7 +43,9 @@ What happens:
   Invalid ones raise `ValueError`.
 - **`records=`** replaces the source: `define_source` is not called. Each record
   is wrapped as `{"data": record}`, the shape built-in sources return. Pass
-  `wrap=False` to use them as they are.
+  `wrap=False` to use them as they are. On a `PushPipeline`, `records=` is the
+  pushed input instead (`params["records"]`): the pipeline plans it into jobs of
+  `records_per_job`, as `/run` would, and the records are not wrapped.
 - **Transformations** run for real: sync, async and per-record, with
   `SkipRecord`, `SkipJob`, `record_type` and `validate_steps` behaving as in a job.
 - **`define_destination`** is called, so a broken one fails the test, but the
@@ -76,6 +78,7 @@ Other options: `send=False` (stop after `define_destination`), `limit=N`,
 | `result.jobs_dropped` | the reason of each job dropped with `SkipJob` |
 | `result.steps` | one `AppliedStep` per step: name, records in/out, mode, duration |
 | `result.destinations` | what `define_destination` returned per job, to assert its class and config |
+| `result.started_pipelines` | the runs the jobs would start (`start_pipeline`, `pipeline_destination`): one `StartRequest` (`pipeline`, `records`, `params`, `rate_limit`) per target and params. Nothing is started |
 | `result.jobs` | one `JobResult` per job, with the same details |
 
 Assertions that explain themselves when they fail:
@@ -242,7 +245,7 @@ reflowfy_fixtures = ["tests/fixtures", "tests/golden"]
 
   // INPUT: the records each job fetched, before any transformation
   "jobs": [[{"data": {"id": 1, "ip": "1.2.3.4"}}]],
-  "job_params": [{}],                 // params the plan attached per job (job(...), current_ids)
+  "job_params": [{}],                 // params the plan attached per job (job(...), pushed_records)
 
   // OUTSIDE WORLD: what the steps' calls answered
   "http": [{
@@ -262,7 +265,8 @@ reflowfy_fixtures = ["tests/fixtures", "tests/golden"]
     "records_skipped": 0,
     "skip_reasons": {},
     "jobs_dropped": [],
-    "destinations": [{"type": "KafkaDestination", "config": {"topic": "users"}}]   // per job
+    "destinations": [{"type": "KafkaDestination", "config": {"topic": "users"}}],  // per job
+    "started_pipelines": [[]]          // per job: runs start_pipeline / pipeline_destination would start
   },
 
   "ignore": [],
@@ -280,6 +284,9 @@ reflowfy_fixtures = ["tests/fixtures", "tests/golden"]
 - A source call is matched by the source's class and a hash of its config
   (credentials left out), so a lookup whose query depends on the record has an
   entry of its own.
+- `started_pipelines` holds each run's target, params, rate limit and records, so a
+  change in what a pipeline hands to another one fails the fixture. A fixture saved
+  before this field existed does not hold it, and it is not compared.
 - The file can be edited by hand: add a record to `jobs` (and its answers under
   `http`), then run `--update-fixture` to fill in the expected output.
 
@@ -291,6 +298,6 @@ reflowfy_fixtures = ["tests/fixtures", "tests/golden"]
 - A pipeline that fails while recording, or fetches nothing, is not saved.
 - A fixture for a pipeline that does one lookup per record stores one answer per
   record. Keep `--limit` small.
-- Dedup (`enable_duplicate_jobs = False`), rate limits, retries of failed jobs and
+- Dedup (`enable_duplicate_records = False`), rate limits, retries of failed jobs and
   everything else the manager and the database do are not part of a test run. For
   those, see the E2E suites (`docs/E2E_TESTING.md`).

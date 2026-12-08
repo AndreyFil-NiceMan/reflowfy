@@ -155,7 +155,7 @@ _BODY_PARAM_TYPES = (list, dict)
 def _is_body_param(p: Any) -> bool:
     """Whether a PipelineParameter is carried in the request body vs the query string.
 
-    List/dict values (e.g. an `input_ids` list) don't round-trip well as query params —
+    List/dict values (e.g. a PushPipeline's `records` list) don't round-trip well as query params —
     they get clunky Swagger rendering and string-coerced items — so they go in the
     body. Anything with `choices` stays a query-string dropdown.
     """
@@ -293,5 +293,5 @@ def create_pipeline_routes(app: FastAPI, pipeline: Any, client: Any) -> None:
     route under a ``{folder}`` tag (e.g. ``bob1_pipeline``). Top-level pipelines are unchanged.
     """
     # get_all_parameters() is the declared params plus any the pipeline injects
-    # (IdBasedPipeline adds the built-in 'ids').
+    # (PushPipeline adds the built-in 'records').
     _create_run_route(app, pipeline, client, pipeline.get_all_parameters())

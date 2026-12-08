@@ -84,7 +84,7 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
         "executions": [
             "execution_id", "deduplicated_jobs", "rate_limit", "driver_id",
             "driver_heartbeat_at", "plan_complete", "hooks_fired_at", "hook_error", "hooks_finished_at",
-            "parent_execution_id",
+            "parent_execution_id", "depth",
         ],
     }
     if missing:

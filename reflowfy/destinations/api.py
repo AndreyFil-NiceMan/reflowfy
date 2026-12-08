@@ -518,7 +518,7 @@ def api_destination(
             return api_destination(url="https://api.example.com/ingest", body=body,
                                    auth_type="basic", auth_token="user:pass")
 
-    With ``enable_duplicate_jobs=False`` the destination's whole config, body included,
+    With ``enable_duplicate_records=False`` the destination's whole config, body included,
     is part of every record's dedup hash ("where this record is written"). If the body
     carries the records themselves, or something that changes on every run (a timestamp,
     a request id), pass ``dedup_identity`` — any JSON-able value naming the real target,

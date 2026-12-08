@@ -113,6 +113,7 @@ def startup_spies(monkeypatch, factory) -> Dict[str, Any]:
     monkeypatch.setattr(
         app_module, "init_pipeline_scheduler", record("pipeline_scheduler", calls["scheduler"])
     )
+    monkeypatch.setattr(app_module, "init_start_poller", record("start_poller"))
     monkeypatch.setattr(app_module, "init_content_dedup_scheduler", record("dedup"))
     return calls
 
@@ -127,12 +128,14 @@ async def test_startup_migrates_loads_recovers_then_starts_the_schedulers(startu
         "recover",
         "dlq",
         "pipeline_scheduler",
+        "start_poller",
         "dedup",
     ]
     assert app_module._db_ready is True  # /health turns healthy only after init_db
     # schedulers build runners on fresh sessions
     assert startup_spies["dlq_args"] == (app_module._pipeline_runner_factory,)
     assert startup_spies["pipeline_scheduler_args"] == (app_module._pipeline_runner_factory,)
+    assert startup_spies["start_poller_args"] == (app_module._pipeline_runner_factory,)
     assert len(startup_spies["scheduler"].synced) == 1  # schedules synced from the registry
 
 
@@ -344,11 +347,12 @@ async def test_shutdown_stops_all_three_schedulers(monkeypatch):
     stopped: List[str] = []
     monkeypatch.setattr(app_module, "stop_pipeline_scheduler", lambda: stopped.append("pipeline"))
     monkeypatch.setattr(app_module, "stop_dlq_scheduler", lambda: stopped.append("dlq"))
+    monkeypatch.setattr(app_module, "stop_start_poller", lambda: stopped.append("starts"))
     monkeypatch.setattr(app_module, "stop_content_dedup_scheduler", lambda: stopped.append("dedup"))
 
     await app_module._shutdown()
 
-    assert stopped == ["pipeline", "dlq", "dedup"]
+    assert stopped == ["pipeline", "dlq", "starts", "dedup"]
 
 
 async def test_shutdown_really_stops_running_schedulers(monkeypatch):
@@ -356,6 +360,7 @@ async def test_shutdown_really_stops_running_schedulers(monkeypatch):
     import reflowfy.reflow_manager.content_dedup_scheduler as dedup_mod
     import reflowfy.reflow_manager.dlq_scheduler as dlq_mod
     import reflowfy.reflow_manager.pipeline_scheduler as pipe_mod
+    import reflowfy.reflow_manager.start_poller as poller_mod
 
     monkeypatch.setattr(dlq_mod.DLQScheduler, "_run_loop", lambda self: None)
     monkeypatch.setattr(pipe_mod.PipelineScheduler, "_run_loop", lambda self: None)
@@ -364,6 +369,9 @@ async def test_shutdown_really_stops_running_schedulers(monkeypatch):
     monkeypatch.setattr(dlq_mod, "_scheduler", None)
     monkeypatch.setattr(pipe_mod, "_scheduler", None)
     monkeypatch.setattr(dedup_mod, "_sweeper", None)
+    monkeypatch.setattr(poller_mod.PipelineStartPoller, "_run_loop", lambda self: None)
+    monkeypatch.setattr(poller_mod, "_poller", None)
+    poller_mod.init_start_poller(lambda: None)
     dlq_mod.init_dlq_scheduler(lambda: None)
     pipe_mod.init_pipeline_scheduler(lambda: None)
     dedup_mod.init_content_dedup_scheduler()
@@ -375,3 +383,4 @@ async def test_shutdown_really_stops_running_schedulers(monkeypatch):
     assert dlq_mod.get_dlq_scheduler() is None
     assert pipe_mod.get_pipeline_scheduler() is None
     assert dedup_mod._sweeper is None
+    assert poller_mod._poller is None

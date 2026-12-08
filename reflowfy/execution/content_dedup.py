@@ -76,8 +76,8 @@ def destination_identity(destination: Any) -> Dict[str, Any]:
 
 
 # Plan keys that only say which slice a job is. Two jobs can carry the same record
-# under different current_ids (overlapping slices), and that must still dedup.
-_SLICE_PARAMS = ("current_id", "current_ids", "input_ids")
+# under different pushed_records (overlapping slices), and that must still dedup.
+_SLICE_PARAMS = ("pushed_records", "records")
 
 # Rows per INSERT/DELETE statement when claiming or releasing record hashes.
 CLAIM_CHUNK_SIZE = 1000
@@ -109,7 +109,7 @@ def compute_record_hash(
     Covers the pipeline, the record's identity (see :func:`record_identity`), the
     destination (:func:`destination_identity`) and the params the plan attached to
     the job with :func:`reflowfy.job` — the same rows for another tenant are new
-    work. Slice keys (``current_ids`` et al.) are left out so overlapping slices
+    work. Slice keys (``pushed_records``, ``records``) are left out so overlapping slices
     still match. Transformation names are left out: the hash is over what is sent.
     """
     stable: Dict[str, Any] = {"pipeline_name": pipeline_name, "record": identity}

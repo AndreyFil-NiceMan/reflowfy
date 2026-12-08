@@ -47,10 +47,10 @@ def stamp_sent_at(records: Records, runtime_params: RecordDedupParams) -> Record
 
 
 class E2ERecordDedupPipeline(AbstractPipeline[RecordDedupParams]):
-    """Overlapping jobs, each record sent once (enable_duplicate_jobs=False)."""
+    """Overlapping jobs, each record sent once (enable_duplicate_records=False)."""
 
     name = "e2e_record_dedup"
-    enable_duplicate_jobs = False
+    enable_duplicate_records = False
     dedup_key = staticmethod(run_and_id)
 
     def define_jobs(self, runtime_params: RecordDedupParams) -> Iterable[Any]:

@@ -5,14 +5,14 @@ These pipelines verify the full runtime_params flow:
   1. define_source can inject keys into runtime_params before dispatch.
   2. A transformation can write new keys into runtime_params.
   3. The next transformation in the chain sees those keys.
-  4. An IdBasedPipeline carries per-batch enrichments correctly.
+  4. An PushPipeline carries per-batch enrichments correctly.
 """
 
 from typing import Any, List, Sequence
 
 from typing_extensions import Annotated
 
-from reflowfy import AbstractPipeline, IdBasedPipeline, Param, RuntimeParams
+from reflowfy import AbstractPipeline, PushPipeline, Param, RuntimeParams
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.sources.base import BaseSource
 from reflowfy.transformations.base import BaseTransformation
@@ -107,7 +107,7 @@ class E2ERevealMidChainPipeline(AbstractPipeline[RevealParams]):
 class IdBasedEnrichParams(RuntimeParams, total=False):
     """Params for :class:`E2EIdBasedParamsEnrichPipeline`.
 
-    ``current_ids`` needs no declaration — IdBasedPipeline injects it, so it is
+    ``pushed_records`` needs no declaration — PushPipeline injects it, so it is
     already on :class:`RuntimeParams`.
     """
 
@@ -115,9 +115,9 @@ class IdBasedEnrichParams(RuntimeParams, total=False):
     step1_count: Annotated[int, Param(internal=True)]  # written by params_step1_enrich
 
 
-class E2EIdBasedParamsEnrichPipeline(IdBasedPipeline[IdBasedEnrichParams]):
+class E2EIdBasedParamsEnrichPipeline(PushPipeline[IdBasedEnrichParams]):
     """
-    Verifies per-batch runtime_params enrichment for IdBasedPipeline.
+    Verifies per-batch runtime_params enrichment for PushPipeline.
 
     define_source injects 'injected_by_source' with the current ID.
     params_step1_enrich writes 'step1_count'.
@@ -126,10 +126,11 @@ class E2EIdBasedParamsEnrichPipeline(IdBasedPipeline[IdBasedEnrichParams]):
 
     name = "e2e_id_based_params_enrich"
     rate_limit = 3000  # jobs per minute
+    records_per_job = 1  # one job per pushed ID
 
     def define_source(self, runtime_params: IdBasedEnrichParams) -> BaseSource:
-        current_ids = runtime_params.get("current_ids", [])
-        runtime_params["injected_by_source"] = f"source_for_{current_ids[0]}"
+        pushed_records = runtime_params.get("pushed_records", [])
+        runtime_params["injected_by_source"] = f"source_for_{pushed_records[0]}"
         return e2e_mock(count=5, batch_size=5)
 
     def define_destination(

@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from reflowfy import (
     AbstractPipeline,
     BaseTransformation,
-    IdBasedPipeline,
+    PushPipeline,
     RecordTransformation,
     RuntimeParams,
     SkipJob,
@@ -294,7 +294,7 @@ class TestWhatCannotBeRecorded:
         with pytest.raises(FixtureError, match="fetched no records"):
             record_fixture("fx_broken")
 
-        class Ids(IdBasedPipeline[RuntimeParams]):
+        class Ids(PushPipeline[RuntimeParams]):
             name = "fx_needs_ids"
 
             def define_source(self, runtime_params):
@@ -306,7 +306,7 @@ class TestWhatCannotBeRecorded:
             def define_destination(self, records, runtime_params):
                 return kafka_destination(topic="t", bootstrap_servers="kafka:9092")
 
-        with pytest.raises(ValueError, match="input_ids"):
+        with pytest.raises(ValueError, match="records"):
             record_fixture("fx_needs_ids")
 
     def test_a_pipeline_that_only_fails_on_replay(self, server):
@@ -387,19 +387,21 @@ class TestRunContext:
         assert diff_fixture(replay(fixture), fixture) == []
 
 
-class TestIdBasedAndDroppedJobs:
+class TestPushPipelineAndDroppedJobs:
     def test_per_job_params_and_a_dropped_job_survive_the_round_trip(self):
         @transformation("fx_stamp")
         def stamp(records, params):
-            if params["current_id"] == 2:
+            (key,) = params["pushed_records"]
+            if key == 2:
                 raise SkipJob("id 2 is closed")
-            return [{**r, "for": params["current_id"], "mode": params["mode"]} for r in records]
+            return [{**r, "for": key, "mode": params["mode"]} for r in records]
 
-        class ById(IdBasedPipeline[RuntimeParams]):
+        class ById(PushPipeline[RuntimeParams]):
             name = "fx_by_id"
+            records_per_job = 1
 
             def define_source(self, runtime_params):
-                return [{"id": i} for i in runtime_params["current_ids"]]
+                return [{"id": i} for i in runtime_params["pushed_records"]]
 
             def define_transformations(self, records, runtime_params):
                 return [stamp()]
@@ -407,12 +409,12 @@ class TestIdBasedAndDroppedJobs:
             def define_destination(self, records, runtime_params):
                 return kafka_destination(topic="t", bootstrap_servers="kafka:9092")
 
-        fixture = record_fixture("fx_by_id", {"input_ids": [1, 2, 3], "mode": "full"}, limit=3)
-        assert fixture.params == {"input_ids": [1, 2, 3], "mode": "full"}
+        fixture = record_fixture("fx_by_id", {"records": [1, 2, 3], "mode": "full"}, limit=3)
+        assert fixture.params == {"records": [1, 2, 3], "mode": "full"}
         assert fixture.job_params == [
-            {"current_ids": [1], "current_id": 1},
-            {"current_ids": [2], "current_id": 2},
-            {"current_ids": [3], "current_id": 3},
+            {"pushed_records": [1]},
+            {"pushed_records": [2]},
+            {"pushed_records": [3]},
         ]
         assert fixture.jobs[1] == [{"id": 2}]
         assert fixture.expected["jobs_dropped"] == ["id 2 is closed"]

@@ -23,7 +23,7 @@ import typer
 
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
-    from reflowfy.core.id_based_pipeline import IdBasedPipeline
+    from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.cli.utils import console
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.async_utils import run_coroutine_sync
@@ -140,6 +140,7 @@ def run_batch(
         report.transformed = result.records
         report.applied = result.steps
         report.jobs_dropped = result.jobs_dropped
+        report.started_pipelines = result.started_pipelines
         report.error = result.error
 
     # Nothing is mocked here: a preview talks to the real systems.
@@ -306,7 +307,7 @@ def register(app: typer.Typer) -> None:
         total_skipped = sum(r.skipped for r in reports)
         # A single-batch run has nothing to be partial about, so any failure
         # fails the run. Per-batch ID failures are tolerated unless asked not.
-        strict = opts.fail_fast or not runs_id_batches(resolved)
+        strict = opts.fail_fast or not runs_push_batches(resolved)
 
         if opts.as_json:
             console.quiet = False
@@ -336,7 +337,7 @@ def register(app: typer.Typer) -> None:
                 f"\n[bold red]❌ Test failed: {len(failed)} of {len(reports)} "
                 f"batch(es) errored[/bold red]"
             )
-            # An ID pipeline previews many independent batches, and one bad ID
+            # A PushPipeline previews many independent jobs, and one bad record
             # should not condemn the rest — a partial failure is reported but
             # does not fail the run. --fail-fast opts into the strict reading.
             if strict:
@@ -449,24 +450,23 @@ def replay_fixture_file(pipeline: "AbstractPipeline[Any]", path: Path, update: b
 def run_pipeline_test(
     pipeline: "AbstractPipeline[Any]", params: Dict[str, Any], opts: TestOptions
 ) -> List[BatchReport]:
-    """Run the pipeline, as one batch or one per ID batch, and report each."""
-    if runs_id_batches(pipeline):
-        return run_id_batches(pipeline, params, opts)
+    """Run the pipeline, as one batch or one per job of pushed records, and report each."""
+    if runs_push_batches(pipeline):
+        return run_push_batches(pipeline, params, opts)
     return [run_single(pipeline, params, opts)]
 
 
-def runs_id_batches(pipeline: "AbstractPipeline[Any]") -> TypeGuard["IdBasedPipeline[Any]"]:
-    """True if this pipeline is previewed one batch of IDs at a time.
+def runs_push_batches(pipeline: "AbstractPipeline[Any]") -> TypeGuard["PushPipeline[Any]"]:
+    """True if this pipeline is previewed one job of pushed records at a time.
 
     A pipeline that overrides ``define_jobs`` owns its own splitting, so it
-    takes the standard path even when it is ID-based — the per-ID loop calls
-    ``define_source``, which such a pipeline need not implement.
+    takes the standard path even when it is a PushPipeline.
     """
-    from reflowfy.core.id_based_pipeline import IdBasedPipeline
+    from reflowfy.core.push_pipeline import PushPipeline
 
-    if not isinstance(pipeline, IdBasedPipeline):
+    if not isinstance(pipeline, PushPipeline):
         return False
-    return type(pipeline).define_jobs is IdBasedPipeline.define_jobs
+    return type(pipeline).define_jobs is PushPipeline.define_jobs
 
 
 def run_single(
@@ -491,32 +491,32 @@ def run_single(
     return report
 
 
-def run_id_batches(
-    pipeline: "IdBasedPipeline[Any]", params: Dict[str, Any], opts: TestOptions
+def run_push_batches(
+    pipeline: "PushPipeline[Any]", params: Dict[str, Any], opts: TestOptions
 ) -> List[BatchReport]:
-    """The ID-based path: one report per batch of IDs."""
-    ids: List[Any] = list(params.get("input_ids") or [])
-    if not ids:
-        console.print("[red]❌ No IDs provided. The 'input_ids' parameter is required.[/red]")
+    """The PushPipeline path: one report per job of pushed records."""
+    pushed: List[Any] = list(params.get("records") or [])
+    if not pushed:
+        console.print("[red]❌ No records provided. The 'records' parameter is required.[/red]")
         raise typer.Exit(1)
 
-    batch_size: int = pipeline.ids_batch_size
-    id_batches = chunk(ids, batch_size)
+    per_job: int = pipeline.records_per_job
+    batches = chunk(pushed, per_job)
     console.print(
-        f"\n[bold]🔑 IdBasedPipeline: {len(ids)} ID(s) in {len(id_batches)} batch(es) "
-        f"(ids_batch_size={batch_size})[/bold]"
+        f"\n[bold]📥 PushPipeline: {len(pushed)} record(s) in {len(batches)} job(s) "
+        f"(records_per_job={per_job})[/bold]"
     )
 
     flat_base = build_flat_params(pipeline, dict(params))
     reports: List[BatchReport] = []
 
-    for number, id_batch in enumerate(id_batches, 1):
-        label = f"Batch {number}/{len(id_batches)}: {id_batch}"
+    for number, batch in enumerate(batches, 1):
+        label = f"Job {number}/{len(batches)}: {len(batch)} record(s)"
         console.print(f"\n[bold cyan]━━━ {label} ━━━[/bold cyan]")
 
         try:
             # The manager's own batch planner, so the preview cannot drift from it.
-            planned = pipeline.plan_batch(flat_base, id_batch)
+            planned = pipeline.plan_batch(flat_base, batch)
         except Exception as exc:  # noqa: BLE001 — reported, not swallowed
             report = BatchReport(label=label, error=exc)
             reports.append(report)

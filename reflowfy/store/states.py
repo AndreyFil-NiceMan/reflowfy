@@ -78,6 +78,20 @@ class DLQStatus:
     ALL: Tuple[str, ...] = (PENDING, COMPLETED, CANCELLED)
 
 
+class PipelineStartStatus:
+    """A ``pipeline_starts`` row: a child run a job asked for (``start_pipeline``).
+
+    ``pending`` until the manager's poller starts it (``started``, with the child
+    execution created in the same commit) or cannot (``failed``, with the error).
+    """
+
+    PENDING = "pending"
+    STARTED = "started"
+    FAILED = "failed"
+
+    ALL: Tuple[str, ...] = (PENDING, STARTED, FAILED)
+
+
 class ScheduleEnabled:
     """``pipeline_schedules.enabled`` holds a string, not a boolean."""
 

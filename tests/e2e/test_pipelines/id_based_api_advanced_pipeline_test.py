@@ -13,7 +13,7 @@ from typing import Any, List, Sequence
 
 from typing_extensions import Annotated, NotRequired
 
-from reflowfy import IdBasedPipeline, Param, RuntimeParams
+from reflowfy import PushPipeline, Param, RuntimeParams
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.sources.base import BaseSource
 from reflowfy.transformations.base import BaseTransformation
@@ -36,7 +36,7 @@ class RawListSearchParams(RuntimeParams, total=False):
     batch_size: Annotated[NotRequired[int], Param("Records per SourceJob", default=5)]
 
 
-class E2ERawListSearchPipeline(IdBasedPipeline[RawListSearchParams]):
+class E2ERawListSearchPipeline(PushPipeline[RawListSearchParams]):
     """
     Sends user IDs to ``POST /users/search`` as a **raw JSON array** body.
 
@@ -48,22 +48,22 @@ class E2ERawListSearchPipeline(IdBasedPipeline[RawListSearchParams]):
     - ``batch_size=5``
 
     Pipeline config:
-    - ``ids_batch_size=5``  — 5 IDs per POST call
+    - ``records_per_job=5``  — 5 IDs per POST call
     """
 
     name = "e2e_raw_list_search_pipeline"
     rate_limit = 1200  # jobs per minute
-    ids_batch_size = 5
+    records_per_job = 5
 
     # define_parameters() is derived from RawListSearchParams.
 
     def define_source(self, runtime_params: RawListSearchParams) -> BaseSource:
-        current_ids = runtime_params.get("current_ids", [])
+        pushed_records = runtime_params.get("pushed_records", [])
         return e2e_id_based_api(
             endpoint_template="/users/search",
-            ids=current_ids,
+            ids=pushed_records,
             method="POST",
-            body=current_ids,
+            body=pushed_records,
             response_key="results",
             batch_size=runtime_params.get("batch_size", 5),
         )
@@ -92,7 +92,7 @@ class PatchBulkParams(RuntimeParams, total=False):
     batch_size: Annotated[NotRequired[int], Param("Records per SourceJob", default=4)]
 
 
-class E2EPatchBulkPipeline(IdBasedPipeline[PatchBulkParams]):
+class E2EPatchBulkPipeline(PushPipeline[PatchBulkParams]):
     """
     Sends user IDs to ``PATCH /users/bulk`` with an extra ``active_only`` field
     merged into the request body.
@@ -105,22 +105,22 @@ class E2EPatchBulkPipeline(IdBasedPipeline[PatchBulkParams]):
     - ``batch_size=4``
 
     Pipeline config:
-    - ``ids_batch_size=8``  — 8 IDs per PATCH call
+    - ``records_per_job=8``  — 8 IDs per PATCH call
     """
 
     name = "e2e_patch_bulk_pipeline"
     rate_limit = 1200  # jobs per minute
-    ids_batch_size = 8
+    records_per_job = 8
 
     # define_parameters() is derived from PatchBulkParams.
 
     def define_source(self, runtime_params: PatchBulkParams) -> BaseSource:
-        current_ids = runtime_params.get("current_ids", [])
+        pushed_records = runtime_params.get("pushed_records", [])
         return e2e_id_based_api(
             endpoint_template="/users/bulk",
-            ids=current_ids,
+            ids=pushed_records,
             method="PATCH",
-            body={"ids": current_ids, "active_only": runtime_params.get("active_only", False)},
+            body={"ids": pushed_records, "active_only": runtime_params.get("active_only", False)},
             response_key="updated",
             batch_size=runtime_params.get("batch_size", 4),
         )
@@ -145,7 +145,7 @@ class PerIdPostParams(RuntimeParams, total=False):
     batch_size: Annotated[NotRequired[int], Param("IDs grouped per SourceJob", default=5)]
 
 
-class E2EPerIdPostPipeline(IdBasedPipeline[PerIdPostParams]):
+class E2EPerIdPostPipeline(PushPipeline[PerIdPostParams]):
     """
     Calls ``POST /users/{id}/enrich`` individually for each user ID.
 
@@ -156,20 +156,20 @@ class E2EPerIdPostPipeline(IdBasedPipeline[PerIdPostParams]):
     - ``batch_size=5``
 
     Pipeline config:
-    - ``ids_batch_size=5``  — 5 IDs per define_source call
+    - ``records_per_job=5``  — 5 IDs per define_source call
     """
 
     name = "e2e_per_id_post_pipeline"
     rate_limit = 1200  # jobs per minute
-    ids_batch_size = 5
+    records_per_job = 5
 
     # define_parameters() is derived from PerIdPostParams.
 
     def define_source(self, runtime_params: PerIdPostParams) -> BaseSource:
-        current_ids = runtime_params.get("current_ids", [])
+        pushed_records = runtime_params.get("pushed_records", [])
         return e2e_id_based_api(
             endpoint_template="/users/{id}/enrich",
-            ids=current_ids,
+            ids=pushed_records,
             method="POST",
             body={"context": "e2e_test", "source_id": "{id}"},
             batch_size=runtime_params.get("batch_size", 5),
@@ -192,7 +192,7 @@ class ProductsBatchParams(RuntimeParams, total=False):
     batch_size: Annotated[NotRequired[int], Param("Records per SourceJob", default=5)]
 
 
-class E2EProductsBatchPipeline(IdBasedPipeline[ProductsBatchParams]):
+class E2EProductsBatchPipeline(PushPipeline[ProductsBatchParams]):
     """
     Looks up products from ``POST /products/lookup`` using a non-default
     body key (``product_ids`` instead of ``ids``).
@@ -205,22 +205,22 @@ class E2EProductsBatchPipeline(IdBasedPipeline[ProductsBatchParams]):
     - ``batch_size=5``
 
     Pipeline config:
-    - ``ids_batch_size=10``  — 10 product IDs per POST call
+    - ``records_per_job=10``  — 10 product IDs per POST call
     """
 
     name = "e2e_products_batch_pipeline"
     rate_limit = 1200  # jobs per minute
-    ids_batch_size = 10
+    records_per_job = 10
 
     # define_parameters() is derived from ProductsBatchParams.
 
     def define_source(self, runtime_params: ProductsBatchParams) -> BaseSource:
-        current_ids = runtime_params.get("current_ids", [])
+        pushed_records = runtime_params.get("pushed_records", [])
         return e2e_id_based_api(
             endpoint_template="/products/lookup",
-            ids=current_ids,
+            ids=pushed_records,
             method="POST",
-            body={"product_ids": current_ids},
+            body={"product_ids": pushed_records},
             response_key="items",
             batch_size=runtime_params.get("batch_size", 5),
         )

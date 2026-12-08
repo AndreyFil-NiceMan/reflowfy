@@ -251,3 +251,14 @@ def test_bucket_cleanup_errors_are_logged_not_raised(db, caplog) -> None:
     PipelineRunner(ExecutionManager(db), JobManager(db), SimpleNamespace())._drop_rate_bucket(
         "e", "p:e"
     )
+
+
+def test_a_child_executions_depth_travels_in_every_job_message(db, monkeypatch) -> None:
+    pipeline = _RatePipeline()
+    monkeypatch.setattr(pipeline_registry, "get", lambda name: pipeline)
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), SimpleNamespace())
+    monkeypatch.setattr(runner, "_drive_execution", lambda *a: (0, 0, 0))
+    runner.execution_manager.create_execution("e", _RatePipeline.name, {}, depth=2)
+    runner.run_pipeline_jobs("e", _RatePipeline.name, {})
+
+    assert db.query(Job).one().job_payload["metadata"]["pipeline_depth"] == 2

@@ -14,7 +14,7 @@ from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
     AbstractPipeline,
-    IdBasedPipeline,
+    PushPipeline,
     Param,
     PipelineParameter,
     RuntimeParams,
@@ -76,7 +76,7 @@ class TestParamsFromTypedDict:
         """RuntimeParams' own keys are the execution context, not parameters."""
         names = {p.name for p in params_from_typeddict(SampleParams)}
         assert "execution_id" not in names
-        assert "current_ids" not in names
+        assert "pushed_records" not in names
         assert "env" in names
 
     def test_bare_runtime_params_derives_nothing(self):
@@ -182,12 +182,12 @@ class TestDerivedDefineParameters:
         assert pipeline.apply_defaults({"anything": 1}) == {"anything": 1}
 
     def test_id_based_pipeline_derives_and_keeps_input_ids(self):
-        """IdBasedPipeline prepends its own `input_ids` parameter to the derived ones."""
+        """PushPipeline prepends its own `records` parameter to the derived ones."""
 
         class IdParams(RuntimeParams, total=False):
             region: Annotated[NotRequired[str], Param("Region", default="eu")]
 
-        class IdPipeline(IdBasedPipeline[IdParams]):
+        class IdPipeline(PushPipeline[IdParams]):
             name = "unit_typed_params_id_based"
 
             def define_source(self, runtime_params: IdParams) -> List[Any]:
@@ -200,7 +200,7 @@ class TestDerivedDefineParameters:
                 return []
 
         params = _by_name(IdPipeline().get_all_parameters())
-        assert params["input_ids"].required is True
+        assert params["records"].required is True
         assert params["region"].default == "eu"
 
     def test_subclass_inherits_declared_params(self):
@@ -220,7 +220,7 @@ class TestDerivedDefineParameters:
 
 
 class TestInputIdsIsAFrameworkKey:
-    """`input_ids` is reflowfy's key, injected by IdBasedPipeline.
+    """`records` is reflowfy's key, injected by PushPipeline.
 
     It lives on RuntimeParams so a `define_jobs` override reads it typed, and
     it must never be derived as a user parameter — `get_all_parameters` adds
@@ -237,11 +237,11 @@ class TestInputIdsIsAFrameworkKey:
         class IdParams(RuntimeParams, total=False):
             region: Annotated[NotRequired[str], Param("Region", default="eu")]
 
-        class IdPipeline(IdBasedPipeline[IdParams]):
+        class IdPipeline(PushPipeline[IdParams]):
             name = "unit_typed_params_input_ids"
 
             def define_jobs(self, runtime_params: IdParams):
-                for entity_id in runtime_params.get("input_ids", []):
+                for entity_id in runtime_params.get("records", []):
                     yield entity_id
 
             def define_destination(self, records, runtime_params):  # type: ignore[no-untyped-def]
@@ -251,7 +251,7 @@ class TestInputIdsIsAFrameworkKey:
                 return []
 
         names = [p.name for p in IdPipeline().get_all_parameters()]
-        assert names == ["input_ids", "region"]
+        assert names == ["records", "region"]
 
     def test_a_plain_pipeline_may_still_own_a_param_called_ids(self):
         """The rename is what makes this safe: `ids` is no longer reserved."""

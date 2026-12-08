@@ -43,8 +43,14 @@ from reflowfy.testing.runner import (
 FIXTURE_VERSION = 1
 
 # Written by the framework per run; a recorded job must not bring its old ones back.
-_RESERVED_PARAMS = {"execution_id", "batch_id", "pipeline_name", "created_at", "skip_reason",
-                    "skip_extra"}
+_RESERVED_PARAMS = {
+    "execution_id",
+    "batch_id",
+    "pipeline_name",
+    "created_at",
+    "skip_reason",
+    "skip_extra",
+}
 # The ones that differ from run to run. A fixture keeps the recorded values and a
 # replay runs with them, so a step that stamps `execution_id` into its records
 # produces the same records every time.
@@ -63,7 +69,7 @@ class PipelineFixture:
     jobs: List[List[Any]] = field(default_factory=lambda: [])
     """The records each job fetched, before any transformation."""
     job_params: List[Dict[str, Any]] = field(default_factory=lambda: [])
-    """The params the plan attached to each job (``job(...)``, ``current_ids``)."""
+    """The params the plan attached to each job (``job(...)``, ``pushed_records``)."""
     http: List[Dict[str, Any]] = field(default_factory=lambda: [])
     source_calls: List[Dict[str, Any]] = field(default_factory=lambda: [])
     step_outputs: Dict[str, List[Any]] = field(default_factory=lambda: {})
@@ -161,6 +167,22 @@ def expected_from(result: PipelineResult) -> Dict[str, Any]:
                 for job in result.jobs
             ]
         ),
+        # The runs each job would start (start_pipeline, pipeline_destination), records
+        # included: what is handed to another pipeline is output too.
+        "started_pipelines": to_json_safe(
+            [
+                [
+                    {
+                        "pipeline": request.pipeline,
+                        "params": request.params,
+                        "rate_limit": request.rate_limit,
+                        "records": request.records,
+                    }
+                    for request in job.started_pipelines
+                ]
+                for job in result.jobs
+            ]
+        ),
     }
 
 
@@ -227,6 +249,13 @@ def diff_fixture(result: PipelineResult, fixture: PipelineFixture) -> List[str]:
             )
     for key in ("records_skipped", "skip_reasons", "jobs_dropped", "destinations"):
         lines.extend(diff_values(expected.get(key), actual[key], key))
+    # Fixtures saved before started_pipelines existed do not hold it: not compared.
+    if "started_pipelines" in expected:
+        lines.extend(
+            diff_values(
+                expected["started_pipelines"], actual["started_pipelines"], "started_pipelines"
+            )
+        )
     return lines
 
 
@@ -336,7 +365,12 @@ def record_fixture(
     session = Session("record", max_body_bytes=max_body_kb * 1024)
     with activate(session):
         result = execute(
-            fork, flat, lambda: fork.define_jobs(flat), session, send=False, limit=limit,
+            fork,
+            flat,
+            lambda: fork.define_jobs(flat),
+            session,
+            send=False,
+            limit=limit,
             hooks=hooks,
         )
     if result.error is not None:

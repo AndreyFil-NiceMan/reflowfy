@@ -108,7 +108,7 @@ HTTP POST /run → API (FastAPI) ──┐
 - **`reflowfy/store/`** — persistence shared by the manager, the worker and content dedup: `models.py`, `db_settings.py` (`database_url()`, keepalive settings), `states.py` (`JobState`/`ExecutionState`/`DLQStatus`/`ScheduleEnabled` string constants with their groups — write a state through them, never as a literal; `ExecutionState.FROM` — the states each execution state may be entered from — and `jobs_dispatched(counts)`) and `leases.py` (`JobLeases`: the worker heartbeat and the manager's job leases, read together; both services log `job_lease_too_short` at startup when the running lease is under 3 heartbeats).
 - **`reflowfy/worker/`** — `consumer.py` (`KafkaJobConsumer`) pulls jobs off Kafka; `executor.py` (`WorkerExecutor`) runs a job end to end on top of `job_store.py` (`JobStore`: the claim, heartbeat, outcome and retry writes, all fenced by the claim token, plus the content-dedup claims) and records `job_stats.py` (`JobStats`).
 - **`reflowfy/api/`** — thin FastAPI front door that forwards run requests to the ReflowManager.
-- **`reflowfy/core/`** — the user-facing pipeline model and the bottom of the import stack. `abstract_pipeline.py` defines `AbstractPipeline` (with `define_source` / `define_transformations` / `define_destination` / `define_parameters` hooks). `id_based_pipeline.py` is a specialization for ID-range sharding. `execution_context.py` carries runtime params/metadata through a run. Also the shared pieces everything above uses: the error hierarchy (`exceptions.py`, including `SourceError`/`DestinationError`/`TransformationError`, re-exported from their old modules), `record_steps.py` (record concurrency, skip-reason counting), `kafka_settings.py` (the one builder of aiokafka connection arguments + `KafkaSettings.from_env()`), `planning.py` (`chunk`).
+- **`reflowfy/core/`** — the user-facing pipeline model and the bottom of the import stack. `abstract_pipeline.py` defines `AbstractPipeline` (with `define_source` / `define_transformations` / `define_destination` / `define_parameters` hooks). `push_pipeline.py` (`PushPipeline`) is the pipeline whose records are pushed to it (see "PushPipeline" below). `execution_context.py` carries runtime params/metadata through a run. Also the shared pieces everything above uses: the error hierarchy (`exceptions.py`, including `SourceError`/`DestinationError`/`TransformationError`, re-exported from their old modules), `record_steps.py` (record concurrency, skip-reason counting), `kafka_settings.py` (the one builder of aiokafka connection arguments + `KafkaSettings.from_env()`), `planning.py` (`chunk`).
 - **Import direction** (`tests/unit/test_layering.py`): `core` imports no connector or service; `sources`/`destinations`/`transformations` import no service and not each other; `store` imports no connector or service; `execution` and `worker` never import `reflow_manager`. There are no exceptions; a new upward import fails that test.
 - **`reflowfy/cli/`** — `typer` app (`main.py`); each subcommand registers itself from `commands/` (`init`, `new`, `run`, `build`, `check`, `deploy`, `test`). `reflowfy test` is `commands/test.py` (running batches, fixtures) + `preview_report.py` (options, `BatchReport`, rendering) + `preview_inputs.py` (finding the pipeline, collecting params).
 - **`reflowfy/sources/`, `destinations/`, `transformations/`** — built-in connectors plus the `@transformation` and `@destination(per_record=True)` decorators (see "Decorators" below). `factories/` builds connector instances from serialized config.
@@ -123,7 +123,7 @@ The manager dispatches a JSON message per planned slice on Kafka topic `reflow.j
 
 Pipelines register themselves with **no explicit registry calls**. `AbstractPipeline` uses a metaclass (`PipelineMeta`) that instantiates and registers any subclass defining a `name` attribute at class-definition time. If `__init__` raises (e.g. missing config), registration is **silently skipped** — a pipeline that fails to construct simply won't appear, with no error. The `pipeline_registry` (`core/registry.py`) is a thread-safe singleton and registration is idempotent by name.
 
-**The registered instance is shared, so planning is a value.** The registry holds one instance per pipeline. `resolve(params)` validates, applies defaults, calls `define_jobs` and returns a `ResolvedPlan(params, jobs, execution_only)` (`core/planning.py`), storing nothing on the pipeline. It used to store the plan on the instance (`_source`, `_resolved_params`), and executions of the same pipeline running at once (a burst of `/run` calls, two schedules firing together) overwrote each other's plan: 16 simultaneous runs all got the wrong job count, most of them none. `tests/unit/test_concurrent_executions.py` forces that interleaving. Each job of a plan is a `PlannedJob(source, params)`: `plan_slices` yields them, `reflowfy.job(records, **params)` builds one, `IdBasedPipeline.plan_batch` builds one per ID batch (the manager and `reflowfy test` both use it), and `ResolvedPlan.job_params(job)` is the one merge (execution params minus `execution_only_params` — `input_ids` for an ID-based pipeline — plus the job's own). Anything new that stores per-execution state on a pipeline instance reintroduces the bug.
+**The registered instance is shared, so planning is a value.** The registry holds one instance per pipeline. `resolve(params)` validates, applies defaults, calls `define_jobs` and returns a `ResolvedPlan(params, jobs, execution_only)` (`core/planning.py`), storing nothing on the pipeline. It used to store the plan on the instance (`_source`, `_resolved_params`), and executions of the same pipeline running at once (a burst of `/run` calls, two schedules firing together) overwrote each other's plan: 16 simultaneous runs all got the wrong job count, most of them none. `tests/unit/test_concurrent_executions.py` forces that interleaving. Each job of a plan is a `PlannedJob(source, params)`: `plan_slices` yields them, `reflowfy.job(records, **params)` builds one, `PushPipeline.plan_batch` builds one per batch of pushed records (the manager and `reflowfy test` both use it), and `ResolvedPlan.job_params(job)` is the one merge (execution params minus `execution_only_params` — `records` for a PushPipeline — plus the job's own). Anything new that stores per-execution state on a pipeline instance reintroduces the bug.
 
 `PipelineMeta` also records the pipeline's params TypedDict (see below) from the subscripted base, reading `namespace["__orig_bases__"]` before it instantiates the class.
 
@@ -143,9 +143,103 @@ Notes:
 - `P` defaults to `Any` (PEP 696, via `typing_extensions`), **not** to `RuntimeParams`. That is what keeps the ~130 unsubscripted `AbstractPipeline` subclasses working: defaulting to `RuntimeParams` makes every pre-existing hook annotated `Dict[str, Any]` a Liskov violation.
 - TypedDicts are closed, so a pipeline that declares `MyParams` must also declare the enrichment keys its own code *writes* into `runtime_params` (see `tests/e2e/test_pipelines/runtime_params_enrichment_pipeline.py`). Untyped pipelines are unaffected.
 - Reserved keys are all optional because the execution context is built per job: `define_source`/`define_jobs` run before `execution_id` et al. exist. Read them with `.get()`.
-- `IdBasedPipeline` injects **`input_ids`** (the caller's whole list) and declares that parameter for you — do not put it in `define_parameters()`. It lives on `RuntimeParams` beside `current_ids`/`current_id`, and `define_jobs` is the only hook that reads it: it runs once, before any job exists, so there is no "current" slice yet. No job receives `input_ids` (`IdBasedPipeline.execution_only_params`, applied by `ResolvedPlan.job_params`), so downstream hooks read `current_ids`/`current_id` — reading `input_ids` there would mean every job processing every ID. It was renamed from `ids` on 2026-08-23 so it no longer collides with pipelines that legitimately declare their own `ids` parameter (`pipelines/api_example_pipeline.py`); `IDBasedAPISource._get_all_ids` accepts either.
+- `PushPipeline` injects **`records`** (the caller's whole pushed list) and declares that parameter for you — do not put it in `define_parameters()`. It lives on `RuntimeParams` beside `pushed_records`, and `define_jobs` is the only hook that reads it. No job receives `records` (`PushPipeline.execution_only_params`, applied by `ResolvedPlan.job_params`); see "PushPipeline" below.
 - `BaseTransformation.apply` deliberately keeps `Dict[str, Any]` — a transformation is shared across pipelines, so it cannot name one pipeline's params type.
 - Worked examples: `typed_params_pipeline.py` (+ `tests/e2e/test_typed_params.py`), `id_based_api_advanced_pipeline_test.py`, `define_jobs_test_pipeline.py`. Derivation is unit-tested in `tests/unit/test_typed_runtime_params.py`.
+
+### PushPipeline
+
+`core/push_pipeline.py`. An `AbstractPipeline` *pulls* its records from its source; a
+`PushPipeline` has them *pushed* in: `{"records": [...]}` in the `/run` body (any JSON objects).
+`define_jobs` splits them into jobs of `records_per_job` (default **100**) via `plan_batch`:
+
+- **No `define_source` (default):** each job's records are its share of the pushed records,
+  verbatim (a list → `StaticSource`), and the job carries **no params of its own** — the records
+  travel once, as the job's data. `fetches_by_key()` is False.
+- **`define_source` implemented:** the pushed records are keys. It is called once per job with a
+  copy of the params holding `pushed_records` (that job's share); the job carries that copy minus
+  `records`. Keys it adds stay with that job. `id_based_api_source` reads `pushed_records` (else
+  its own `ids`).
+- `define_jobs` overridden: owns the planning, reads `params["records"]`; `define_source` is then
+  optional.
+- `records` is validated as a non-empty list; declaring it in `define_parameters()` raises.
+  `to_dict()` reports `type: "push"`, `records_per_job`. The worker logs `pushed_records_count`
+  (never the records) in the job's `log_context`.
+- `reflowfy test` previews one report per job (`Job n/N: k record(s)`); `reflowfy.testing.run_pipeline(records=…)`
+  on a PushPipeline is the pushed input (not wrapped, planned by the pipeline).
+  `reflowfy new pipeline --push` scaffolds one.
+- Replaced `IdBasedPipeline` on 2026-12-08 with no alias: `input_ids` → `records`,
+  `current_ids` → `pushed_records`, `current_id` removed, `ids_batch_size` (default 1) →
+  `records_per_job` (default 100). Spec: `docs/superpowers/specs/2026-12-08-push-pipeline-and-start-pipeline.md`.
+  Tests: `tests/unit/test_push_pipeline_resolve_source.py`, `test_job_planning_scale.py`,
+  `test_core_gaps.py::TestPushPipeline`; E2E `tests/e2e/test_id_based_pipeline.py`.
+
+### Starting a pipeline from a job: `start_pipeline`
+
+`start_pipeline(name, *, records=None, params=None, rate_limit=None)` (`core/pipeline_starts.py`,
+exported from `reflowfy`) called from a transformation or `define_destination` asks for a child
+run of another pipeline **once this job succeeds**. `records=` for a `PushPipeline` (its pushed
+input), params only for any other pipeline. The parent's params are not passed on.
+
+- **Checked at the call** (`check_target` + `request_start`): registered, push vs not, `records`
+  not inside `params`, params JSON and valid for the target (`validate_parameters` as `/run`),
+  records non-empty and JSON (the error names the position, never the value), at most
+  `PIPELINE_START_MAX_RECORDS` (10 000) records per run per job, and the chain no deeper than
+  `PIPELINE_START_MAX_DEPTH` (10). `PipelineStartError` is a `PipelineError` and a `ValueError`,
+  so no retry retries it.
+- **Buffered per job** (`core/start_buffer.py`, a `ContextVar` like `count_retries`):
+  `collect_starts(depth)` around the job in `execute_job`. Requests with the same (target,
+  params, rate_limit) become one run, records concatenated (per-record steps: completion
+  order). The retry engine enters `attempt_scope()` around every attempt, so a retried or
+  `on_error="skip"`ped call asks once. Requests made in `define_destination` carry
+  `ORIGIN_DEFINE_DESTINATION` and are dropped before the dedup re-resolution calls it again.
+- **Saved with the job**: `JobStore._write_job_row` inserts `pipeline_starts` rows (status
+  `pending`, `depth` = the job's + 1) in the transaction that marks the job `completed`, fenced
+  by the claim. The row's PK is the child's execution id, `uuid5(job_id + group_key)`
+  (`child_execution_id`), and the insert is `ON CONFLICT DO NOTHING`, so a job run twice starts
+  each child once. A job that fails, is dropped (`SkipJob`, empty) or is fully deduplicated
+  starts nothing (`pipeline_starts_dropped`); a partly deduplicated one keeps its starts.
+- **Started by the manager**: `reflow_manager/start_poller.py` (`PipelineStartPoller`, every
+  `PIPELINE_START_POLL_SECONDS`, 2) claims pending rows `FOR UPDATE SKIP LOCKED`, stages each
+  with `start.stage_execution(..., rate_limit, parent_execution_id, depth)` and marks it
+  `started` in one commit, then `start_in_background`. Runtime params are the row's params plus
+  `records`. A child that cannot start (pipeline gone, params no longer valid) is marked
+  `failed` with `error`; the parent job is not affected. `executions.depth` reaches the jobs as
+  `metadata["pipeline_depth"]` (planner), read by the worker's `_depth_of`.
+- Observability: `pipelines_started` info log (`Asked to start X (n run(s), m records)`),
+  `started_pipelines: {target: {runs, records}}` in the job's `stats`,
+  `reflowfy_pipeline_starts_total{pipeline, target, status}` with status `requested` /
+  `dropped` (worker) and `started` / `failed` (poller), `pipeline_started` /
+  `pipeline_start_failed` logs on the manager. Tests: `tests/unit/test_pipeline_starts.py`,
+  `test_pipeline_starts_worker.py`.
+
+**`pipeline_destination(name, *, params=None, rate_limit=None)`** (`destinations/pipeline.py`,
+exported with `PipelineDestination`) is the same thing as a destination: the records the job
+sends become the pushed input of a run of that `PushPipeline`. Built (and its target checked)
+in `define_destination`; `send` adds one request with origin `destination` through
+`request_start` (same limits, same commit with the job); `health_check` is True;
+`identity_config` is `{pipeline, params}` (not the rate limit). Returning a **bare `PushPipeline`
+class** from `define_destination` (alone or in a list) is `pipeline_destination(cls.name)`
+(`fan_out.as_destination` → `_push_pipeline_target`). It works in `fan_out` and from a
+`@destination(per_record=True)` function: records routed to the same target and params group
+into one run. Tests: `tests/unit/test_pipeline_destination.py`, the `pipeline_destination`
+cases in `test_pipeline_starts_worker.py`.
+
+**Where it shows.** `reflowfy.testing`'s `execute` wraps each job in `collect_starts()`:
+`JobResult.started_pipelines` / `PipelineResult.started_pipelines` (grouped `StartRequest`s,
+none for a failed or dropped job). When the records go to the capture (or are not sent), the
+job's `PipelineDestination`s — found through `destinations_for` on a record destination — are
+asked as their send would (`runner._would_start`), so a test and a `--dry-run` see them too.
+`reflowfy test` prints `→ would start X (N records, params …)` per run and `started_pipelines`
+in `--json`; nothing is started. A fixture's `expected` holds `started_pipelines` per job
+(target, params, rate limit, records) and `diff_fixture` compares it only when the fixture has
+the key, so fixtures saved before it still match. `/executions/{id}/stats` has `depth` and `child_pipelines:
+{counts: {status: n}, runs: [...]}` (the first 100 `pipeline_starts` rows through `public_row`,
+records as a count, plus the child execution's `state`). Tests:
+`tests/unit/test_pipeline_starts_surfaces.py`; E2E `tests/e2e/test_start_pipeline.py`
+(`e2e_start_parent` → `e2e_start_child` with records and `e2e_start_plain_child` with params,
+`e2e_start_via_destination`, `e2e_start_bad_call`); distributed + chaos
+`tests/e2e_distributed/test_start_pipelines.py` (`dist_start_parent` → `dist_start_child`).
 
 ### Typed records and hook returns
 
@@ -380,8 +474,8 @@ services.
 - **`reflowfy test` runs on the same loop**: `cli/commands/test.py::run_batch` calls
   `runner.execute` in a `passthrough` session, passing a `sender` (prints,
   health-checks, sends) and its own `job_logger`. So the preview, `run_pipeline`
-  and fixtures cannot drift; like production, an ID-based preview's jobs no longer
-  see `input_ids`.
+  and fixtures cannot drift; like production, a PushPipeline preview's jobs do not
+  see the whole `records` list.
 - **Which step is running** is known without wrapping steps: the runner re-resolves
   `define_transformations` before every step, so the n-th resolution of a job
   precedes step n (`runner._instrument`). Frozen/recording steps are swapped in at
@@ -754,13 +848,13 @@ On SIGTERM the worker **drains**: it stops taking messages, lets the job in prog
 
 **Pause during planning** cannot stop the planner half way — its position in the source lives in the manager's memory — so it means: planning finishes, nothing is dispatched until `/resume`. That holds for a pause before planning starts too: the planner's `pending → running` loses, it plans anyway and the execution stays `paused`; a cancel or force-fail before then ends planning before it begins (`plan_aborted`).
 
-**Automatic retries (`job_retry`, opt-in).** A pipeline with `job_retry = JobRetryConfig(max_retries=2, backoff_seconds=30, multiplier=2, max_backoff_seconds=600, retry_on=..., never_retry=...)` (`core/job_retry.py`; also an `__init__` kwarg) has its failed jobs retried; `None` (default) changes nothing. The manager puts `config.to_dict()` (exception classes as import paths) in every job's `metadata["job_retry"]` and **the worker decides** (`WorkerExecutor._finish_failed_job`): the error — or anything in its `__cause__`/`original_error` chain — matches `retry_on` and not `never_retry` (which wins), and fewer than `max_retries` retries were scheduled (counted in the job's previous `stats`) → the job goes back to `pending` with `jobs.next_attempt_at = now + backoff` (exponential, capped; an error's `retry_after` is honoured up to the cap), `attempts` reset to 0, the error kept; otherwise `failed` as before. Defaults: `retry_on` = `SourceError`, `DestinationError`, `TimeoutError`, `ConnectionError`, `socket.gaierror`, `httpx.TransportError`; `never_retry` = `RecordValidationError`, `StepOutputError`, `PermanentDestinationError`, `KeyError`, `TypeError`, `ValueError` (so `TemplateError`) — bad data and bugs fail the same way every time. A failed health check counts as a `DestinationError`. A retry is not scheduled once the execution is cancelled/failed (the update is guarded on the execution's state). The drive loop only fetches pending jobs whose `next_attempt_at` has passed, and the execution cannot end while one waits (it is still `pending`); `mark_job_dispatched(sent_after=…)` leaves a retry scheduled after the send pending, and the worker's claim refuses a pending job whose backoff has not passed (an old message delivered again). Content-dedup claims are released on every failure, so the retry re-claims its records; a retried job runs from the start and re-sends what it had written unless `enable_duplicate_jobs = False`. Retries live on the manager/worker path (local and distributed); `reflowfy test` runs a job once. Observability: `Job failed (X), retry 1/2 in 30s` (`job_retry_scheduled`) / `… not retried: …` (`job_retry_exhausted`), `retry_count` + `error_history` (type + 200-char message, last 5) and `retry_scheduled`/`retry_in_seconds` in the job's `stats` (only for a `job_retry` pipeline; a job that succeeds after retries keeps `retry_count`/`error_history`, so it does not look like a first-time success), `reflowfy_jobs_processed_total{status="retry_scheduled"}` (and not `jobs_failed_total` until the final failure), `jobs_retry_scheduled` in `/executions/{id}/stats`. Tests: `tests/unit/test_job_retry.py`, `test_job_retry_worker.py`.
+**Automatic retries (`job_retry`, opt-in).** A pipeline with `job_retry = JobRetryConfig(max_retries=2, backoff_seconds=30, multiplier=2, max_backoff_seconds=600, retry_on=..., never_retry=...)` (`core/job_retry.py`; also an `__init__` kwarg) has its failed jobs retried; `None` (default) changes nothing. The manager puts `config.to_dict()` (exception classes as import paths) in every job's `metadata["job_retry"]` and **the worker decides** (`WorkerExecutor._finish_failed_job`): the error — or anything in its `__cause__`/`original_error` chain — matches `retry_on` and not `never_retry` (which wins), and fewer than `max_retries` retries were scheduled (counted in the job's previous `stats`) → the job goes back to `pending` with `jobs.next_attempt_at = now + backoff` (exponential, capped; an error's `retry_after` is honoured up to the cap), `attempts` reset to 0, the error kept; otherwise `failed` as before. Defaults: `retry_on` = `SourceError`, `DestinationError`, `TimeoutError`, `ConnectionError`, `socket.gaierror`, `httpx.TransportError`; `never_retry` = `RecordValidationError`, `StepOutputError`, `PermanentDestinationError`, `KeyError`, `TypeError`, `ValueError` (so `TemplateError`) — bad data and bugs fail the same way every time. A failed health check counts as a `DestinationError`. A retry is not scheduled once the execution is cancelled/failed (the update is guarded on the execution's state). The drive loop only fetches pending jobs whose `next_attempt_at` has passed, and the execution cannot end while one waits (it is still `pending`); `mark_job_dispatched(sent_after=…)` leaves a retry scheduled after the send pending, and the worker's claim refuses a pending job whose backoff has not passed (an old message delivered again). Content-dedup claims are released on every failure, so the retry re-claims its records; a retried job runs from the start and re-sends what it had written unless `enable_duplicate_records = False`. Retries live on the manager/worker path (local and distributed); `reflowfy test` runs a job once. Observability: `Job failed (X), retry 1/2 in 30s` (`job_retry_scheduled`) / `… not retried: …` (`job_retry_exhausted`), `retry_count` + `error_history` (type + 200-char message, last 5) and `retry_scheduled`/`retry_in_seconds` in the job's `stats` (only for a `job_retry` pipeline; a job that succeeds after retries keeps `retry_count`/`error_history`, so it does not look like a first-time success), `reflowfy_jobs_processed_total{status="retry_scheduled"}` (and not `jobs_failed_total` until the final failure), `jobs_retry_scheduled` in `/executions/{id}/stats`. Tests: `tests/unit/test_job_retry.py`, `test_job_retry_worker.py`.
 
 **`job_retry` vs `JOB_MAX_ATTEMPTS`.** Two different things, side by side: `JOB_MAX_ATTEMPTS` caps how often a job whose **worker disappeared** (no heartbeat, never reported) is re-run by the lease sweep; `job_retry.max_retries` caps how often a job that **failed with an error** is re-run. Each scheduled retry resets `attempts`, so it gets the full lease budget again.
 
 **Step retries (`RetryConfig`, `core/retry.py`).** The third retry, inside the job and right away: one `RetryConfig(max_attempts=3, min_wait_seconds=1, max_wait_seconds=60, multiplier=2, retry_on=None, never_retry=None)` for all three steps — `elastic_source(..., retry=)` (also `sql_source`/`s3_source`/`id_based_api_source`, `source.with_retry(cfg)` on any source, or a `retry` class attribute on a custom one), `@transformation(..., retry=)` (or a `retry` class attribute on a `BaseTransformation` subclass, checked by `TransformationMeta`), and the destinations' existing `retry_config=` (default stays 3 attempts; it moved off tenacity onto the shared engine, `destinations.base.RetryConfig` re-exports it). Off by default for sources and transformations. Wait before retry n is `multiplier * 2**(n-1)` clamped to the bounds (tenacity's `wait_exponential`); an error's `retry_after` replaces it, capped. `retry_on`/`never_retry` left `None` mean the step's defaults: `step_defaults()` = `job_retry`'s (`SourceError`, `DestinationError`, timeouts, connection errors; never `KeyError`/`TypeError`/`ValueError`/validation), `destination_defaults()` = `DestinationError` minus `PermanentDestinationError`; matched along the cause chain, `never_retry` wins, `SkipJob`/`SkipRecord` never. Where: `job_runner.fetch_records` retries fetch *and* materialize (a generator fails while read); `transformation_runner` retries a batch step (sync or async) on the batch it got; a per-record step retries only the failing record in `RecordTransformation._apply_one` / `SyncRecordTransformation._apply_all_sync` (each attempt gets the full `timeout`; `on_error` applies after the last); `BaseDestination.send_with_retry`. A source's retry rides beside `config` in the job descriptor (`"retry": cfg.to_dict()`, exception classes by import path; `SourceFactory.from_descriptor` rebuilds it — the worker uses it), and `plan_slices` copies it onto slices that `split()` built without one. Exhausted, the error goes on as before — to `job_retry` if the pipeline has one. Observability: `step_retry` log per retry (step, attempt, max_attempts, error_type, retry_in_seconds — type, never the message; `debug` for per-record steps, else `info`), `step_retries: {step: n}` in the job's `stats` (only when non-zero, filled live by `count_retries(stats.step_retries)` around the job in `execute_job`: a `ContextVar` shared by the job's tasks and threads), `reflowfy_step_retries_total{pipeline, step}` with step = `source:<Class>`, the transformation's name, or `destination:<Class>`. Tests: `tests/unit/test_step_retry.py`.
 
-**Retrying failures by hand.** Without `job_retry` nothing retries a `failed` job by itself (the DLQ is not a failure sink). `POST /executions/{id}/retry-failed[?error_contains=text]` requeues the execution's failed jobs (attempts reset, error cleared), reopens the execution and restarts its loop; a retried job runs from scratch, so one that failed after a partial write sends those records again unless the run used `enable_duplicate_jobs=false`. A paused execution answers 409; a running one just picks the requeued jobs up. The route requeues first and then reopens (CAS from terminal), starting a loop only when the reopen won.
+**Retrying failures by hand.** Without `job_retry` nothing retries a `failed` job by itself (the DLQ is not a failure sink). `POST /executions/{id}/retry-failed[?error_contains=text]` requeues the execution's failed jobs (attempts reset, error cleared), reopens the execution and restarts its loop; a retried job runs from scratch, so one that failed after a partial write sends those records again unless the run used `enable_duplicate_records=false`. A paused execution answers 409; a running one just picks the requeued jobs up. The route requeues first and then reopens (CAS from terminal), starting a loop only when the reopen won.
 
 **Rate limit.** `pipeline_runner.resolve_rate_limit`: the `/run` `rate_limit` override > the rate persisted on the execution > `pipeline.define_rate_limit(params)` > the `rate_limit` attribute (`define_rate_limit` returning None falls through). Nothing set = **unlimited**: there is no global default. The result is persisted on the execution (`executions.rate_limit`) at planning and reused when a restarted manager resumes it. The token bucket is **per execution** (`rate_limit_state` row keyed `execution_bucket_key(pipeline, execution_id)` = `<pipeline>:<execution_id>`), so concurrent runs of one pipeline don't overwrite each other's rate; an unlimited execution writes no row, and the row is deleted when the execution ends (drive loop `finally`, and the terminal listener). Tests: `tests/unit/test_rate_limit_resolution.py`.
 
@@ -776,23 +870,23 @@ Optional pipeline methods `on_execution_complete(summary, params)`, `on_executio
 
 ### Content deduplication & DLQ
 
-Job IDs are plain `uuid4`. Idempotency is enforced **worker-side, per record**: when `enable_duplicate_jobs=False` the manager sets `dedup_check` on the payload, and right before the send the worker hashes every record it is about to write (`execution/content_dedup.py` `compute_record_hash`: pipeline name + the record's identity + `destination_identity()` — the destination's class and config, **minus credentials** — + the params the plan attached with `job(...)`, minus the slice keys `current_id`/`current_ids`/`input_ids`). It claims those hashes in bulk in `processed_records` (raw 32-byte digest PK, `INSERT … ON CONFLICT DO NOTHING RETURNING`, 1000 per statement) and drops the records another job already holds. Overlapping slices, reordered records and a job with one changed record are all handled; a job with nothing new ends `deduplicated`, a partly new one `completed` with `records_deduplicated` in its stats. A claim already held by the *same* `job_id` counts as won (a job re-run after its worker died is not a duplicate of itself), the worker releases its claims on any exit including shutdown, and a job whose transformations dropped every record is not a duplicate. When records were dropped, `define_destination` is called again with the records kept: it saw them all, and an `api_destination` body is sent verbatim.
+Job IDs are plain `uuid4`. Idempotency is enforced **worker-side, per record**: when `enable_duplicate_records=False` the manager sets `dedup_check` on the payload, and right before the send the worker hashes every record it is about to write (`execution/content_dedup.py` `compute_record_hash`: pipeline name + the record's identity + `destination_identity()` — the destination's class and config, **minus credentials** — + the params the plan attached with `job(...)`, minus the slice keys `pushed_records`/`records`). It claims those hashes in bulk in `processed_records` (raw 32-byte digest PK, `INSERT … ON CONFLICT DO NOTHING RETURNING`, 1000 per statement) and drops the records another job already holds. Overlapping slices, reordered records and a job with one changed record are all handled; a job with nothing new ends `deduplicated`, a partly new one `completed` with `records_deduplicated` in its stats. A claim already held by the *same* `job_id` counts as won (a job re-run after its worker died is not a duplicate of itself), the worker releases its claims on any exit including shutdown, and a job whose transformations dropped every record is not a duplicate. When records were dropped, `define_destination` is called again with the records kept: it saw them all, and an `api_destination` body is sent verbatim.
 
 What is hashed is the record **as sent** (after transformations), so a transformation that stamps `processed_at` makes every record new work. `dedup_key` names what identifies a record instead:
 
 ```python
 class OrdersById(AbstractPipeline[RuntimeParams]):
     name = "orders_by_id"
-    enable_duplicate_jobs = False
+    enable_duplicate_records = False
     dedup_key = "order_id"                     # a field of the record
 
 class OrdersPerTenant(AbstractPipeline[TenantParams]):
     name = "orders_per_tenant"
-    enable_duplicate_jobs = False
+    enable_duplicate_records = False
     dedup_key = staticmethod(lambda record, params: (params.get("tenant"), record["order_id"]))
 ```
 
-A callable gets `(record, runtime_params)` — use the params when part of the identity lives only there — and must be wrapped in `staticmethod` in a class body. A missing field fails the job (`KeyError`) instead of sending unchecked. A key that leaves a field out means a change to that field is **not** resent until the claim expires. `dedup_key` with `enable_duplicate_jobs = True` raises in `__init__`. Two traps: per-job params count, so jobs tagged differently (`job(rows, slice="a")`) never dedup against each other; and an `api_destination` whose body carries the records makes the body part of every hash, so it needs `dedup_identity=` (see `tests/e2e/test_pipelines/record_dedup_pipeline.py`, `tests/unit/test_record_dedup_worker.py`).
+A callable gets `(record, runtime_params)` — use the params when part of the identity lives only there — and must be wrapped in `staticmethod` in a class body. A missing field fails the job (`KeyError`) instead of sending unchecked. A key that leaves a field out means a change to that field is **not** resent until the claim expires. `dedup_key` with `enable_duplicate_records = True` raises in `__init__`. Two traps: per-job params count, so jobs tagged differently (`job(rows, slice="a")`) never dedup against each other; and an `api_destination` whose body carries the records makes the body part of every hash, so it needs `dedup_identity=` (see `tests/e2e/test_pipelines/record_dedup_pipeline.py`, `tests/unit/test_record_dedup_worker.py`).
 
 Observability: `Job <id>: N of M records already processed — dropped`, `records_deduplicated` on the job's stats, and `reflowfy_records_deduplicated_total{pipeline}` (a fully deduplicated job is still `jobs_processed_total{status="deduplicated"}`).
 
@@ -804,7 +898,7 @@ The **DLQ is not a failure sink** despite the name — nothing auto-populates it
 
 ### Distributed E2E suite
 
-`tests/e2e_distributed/` tests AbstractPipeline and IdBasedPipeline over **Kafka and real workers** against a deployment you point it at (see its README); `tests/e2e` below only covers local mode. Pipelines write to a sink that keeps a delivery ledger, and each test asserts every record arrived exactly once. It skips as a whole when no deployment is reachable. `pytest -m chaos` kills pods and needs `E2E_DIST_KILL_WORKER_CMD` / `E2E_DIST_RESTART_MANAGER_CMD`.
+`tests/e2e_distributed/` tests AbstractPipeline and PushPipeline over **Kafka and real workers** against a deployment you point it at (see its README); `tests/e2e` below only covers local mode. Pipelines write to a sink that keeps a delivery ledger, and each test asserts every record arrived exactly once. It skips as a whole when no deployment is reachable. `pytest -m chaos` kills pods and needs `E2E_DIST_KILL_WORKER_CMD` / `E2E_DIST_RESTART_MANAGER_CMD`.
 
 **Running it on the local Docker stack** (no cluster needed): after `./scripts/run_e2e_tests.sh --keep-docker`, copy `tests/e2e_distributed/pipelines/dist_*.py` into `e2e_workspace/tests/e2e/test_pipelines/`, bring the stack up with `-f docker-compose.yml -f ../scripts/e2e-distributed.override.yml -f ../scripts/e2e-distributed-sink.override.yml up -d --build worker reflow-manager api e2e-sink`, and run with `E2E_DIST_MANAGER_URL=http://localhost:8002 E2E_DIST_SINK_URL=http://localhost:8090`. Elasticsearch tests: index `docs` with `seq` 1..20000 into `localhost:9201`, then `E2E_DIST_ES=1 E2E_DIST_ES_INTERNAL_URL=http://reflofy-e2e-elasticsearch:9200`. Chaos: `E2E_DIST_KILL_WORKER_CMD='docker restart -t 0 reflofy-e2e-worker'`, `E2E_DIST_RESTART_MANAGER_CMD='docker restart -t 0 reflofy-e2e-reflow-manager'`. The sink is mounted from `e2e_workspace/tests`, so copy an edited `sink/server.py` there and restart it. The `E2E (nightly)` workflow (`.github/workflows/e2e-nightly.yml`, 02:17 UTC and `workflow_dispatch`) does all of this on a runner — local-mode suite, the distributed suite with ES (seeded by `scripts/seed_es_docs.py`), `tests/e2e` authoring/framework-gaps over Kafka, then chaos — and dumps the service logs on failure. The framework-gaps features (custom source with `secret()`, transformation options/`should_apply_transformation`/`on_error`/the one-record contract, `fan_out`, multicast, `JobRetryConfig`, 404 not retried, hooks, chaining, `define_rate_limit`) are `test_framework_gaps.py` there and in `tests/e2e`; the latter also runs over Kafka with `scripts/e2e-distributed.override.yml`.
 

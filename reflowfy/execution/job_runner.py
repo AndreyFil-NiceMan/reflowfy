@@ -23,6 +23,7 @@ from reflowfy.core.exceptions import RecordValidationError, SkipJob, pipeline_st
 from reflowfy.core.planning import PlannedJob
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
+from reflowfy.core.start_buffer import ORIGIN_DEFINE_DESTINATION, origin_scope
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
@@ -127,14 +128,14 @@ def job(records: List[Any], **params: Any) -> PlannedJob:
     ``define_jobs`` decides what a job is; this is how it says what a job is
     *about*. The params are merged into that job's ``runtime_params``, so
     transformations and ``define_destination`` can read them — the way the
-    built-in ID-based plan passes ``current_id``/``current_ids``. Without it a
+    built-in PushPipeline plan passes ``pushed_records``. Without it a
     custom plan's jobs all share the execution's params and cannot tell each
     other apart.
 
     Example:
         >>> def define_jobs(self, params):
-        ...     for entity_id in params.get("input_ids", []):
-        ...         yield job(fetch_rows(entity_id), current_id=entity_id)
+        ...     for entity in params.get("records", []):
+        ...         yield job(fetch_rows(entity["id"]), entity_id=entity["id"])
     """
     return PlannedJob(records, params)
 
@@ -321,7 +322,8 @@ async def run_job_records_async(
         )
         applied = checks + applied
         steps = applied
-        with pipeline_step("define_destination", name):
+        # Starts it asks for are tagged, so the worker can drop them if it calls it again.
+        with pipeline_step("define_destination", name), origin_scope(ORIGIN_DEFINE_DESTINATION):
             # A list is several destinations: fan_out(...) sends every record to each.
             destination = as_destination(
                 await call_hook(pipeline.define_destination, transformed_records, runtime_params)

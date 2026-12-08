@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
-from reflowfy.core.id_based_pipeline import IdBasedPipeline
+from reflowfy.core.push_pipeline import PushPipeline
 
 
 def _make_pipeline(pipeline_file: Path, name: str, base: type = AbstractPipeline) -> Any:
@@ -150,38 +150,38 @@ def test_result_is_cached_and_file_read_once(tmp_path: Path) -> None:
 
 
 # ============================================================================
-# IdBasedPipeline gets the same loader (shared QueryLoaderMixin)
+# PushPipeline gets the same loader (shared QueryLoaderMixin)
 # ============================================================================
 
 
-def test_id_based_pipeline_loads_query_from_queries_folder(tmp_path: Path) -> None:
+def test_push_pipeline_loads_query_from_queries_folder(tmp_path: Path) -> None:
     (tmp_path / "queries").mkdir()
     (tmp_path / "queries" / "by_id.sql").write_text("SELECT * FROM t WHERE id = {{ current_id }}")
 
     pipeline = _make_pipeline(
-        tmp_path / "pipelines" / "p.py", "id_based_sql", base=IdBasedPipeline
+        tmp_path / "pipelines" / "p.py", "id_based_sql", base=PushPipeline
     )
 
     assert pipeline.load_query("by_id.sql") == "SELECT * FROM t WHERE id = {{ current_id }}"
 
 
-def test_id_based_pipeline_parses_json_and_raw_text(tmp_path: Path) -> None:
+def test_push_pipeline_parses_json_and_raw_text(tmp_path: Path) -> None:
     (tmp_path / "queries").mkdir()
     (tmp_path / "queries" / "q.json").write_text('{"term": {"id": 1}}')
 
     pipeline = _make_pipeline(
-        tmp_path / "pipelines" / "p.py", "id_based_json", base=IdBasedPipeline
+        tmp_path / "pipelines" / "p.py", "id_based_json", base=PushPipeline
     )
 
     assert pipeline.load_query("q.json") == {"term": {"id": 1}}
     assert pipeline.load_query_text("q.json") == '{"term": {"id": 1}}'
 
 
-def test_id_based_pipeline_missing_query_raises(tmp_path: Path) -> None:
+def test_push_pipeline_missing_query_raises(tmp_path: Path) -> None:
     (tmp_path / "queries").mkdir()
 
     pipeline = _make_pipeline(
-        tmp_path / "pipelines" / "p.py", "id_based_missing", base=IdBasedPipeline
+        tmp_path / "pipelines" / "p.py", "id_based_missing", base=PushPipeline
     )
 
     with pytest.raises(FileNotFoundError):

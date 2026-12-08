@@ -16,6 +16,14 @@ from reflowfy.core.exceptions import pipeline_step
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.retry import count_retries
+from reflowfy.core.start_buffer import (
+    ORIGIN_DEFINE_DESTINATION,
+    collect_starts,
+    drop_current,
+    current_buffer,
+    origin_scope,
+    summarize,
+)
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
@@ -40,6 +48,14 @@ def _carries_job_retry(job_payload: Dict[str, Any]) -> bool:
     """Whether the job message carries a ``job_retry`` config (not whether it parses)."""
     raw: Any = job_payload.get("metadata")
     return isinstance(raw, dict) and isinstance(cast(Dict[str, Any], raw).get("job_retry"), dict)
+
+
+def _depth_of(metadata: Any) -> int:
+    """How many pipelines deep the job's execution is (``pipeline_depth``; 0 if unset)."""
+    if not isinstance(metadata, dict):
+        return 0
+    depth: Any = cast(Dict[str, Any], metadata).get("pipeline_depth")
+    return depth if isinstance(depth, int) and depth > 0 else 0
 
 
 class WorkerExecutor(JobStore):
@@ -84,6 +100,51 @@ class WorkerExecutor(JobStore):
         ):
             metrics.jobs_failed_total.labels(pipeline=pipeline, error_type=stats.error_type).inc()
 
+    @staticmethod
+    def _take_starts(stats: JobStats) -> None:
+        """Move the job's start requests onto ``stats``, to be saved with its outcome."""
+        starts = current_buffer()
+        if starts is None or not starts.requests:
+            return
+        stats.pipeline_starts = starts.grouped()
+        stats.started_pipelines = summarize(stats.pipeline_starts)
+
+    @staticmethod
+    def _drop_starts(pipeline_name: str, why: str) -> None:
+        """The job ends without starting the pipelines it asked for: say so, and count it."""
+        starts = current_buffer()
+        if starts is None or not starts.requests:
+            return
+        dropped = summarize(starts.grouped())
+        logger.info(
+            "Not starting %s: %s",
+            ", ".join(sorted(dropped)),
+            why,
+            extra={"event": "pipeline_starts_dropped", "targets": sorted(dropped), "reason": why},
+        )
+        for target, counts in dropped.items():
+            metrics.pipeline_starts_total.labels(
+                pipeline=pipeline_name, target=target, status="dropped"
+            ).inc(counts["runs"])
+
+    @staticmethod
+    def _report_starts(pipeline_name: str, stats: JobStats) -> None:
+        """Log and count the child runs this job saved (the manager starts them)."""
+        if not stats.started_pipelines:
+            return
+        logger.info(
+            "Asked to start %s",
+            ", ".join(
+                f"{target} ({c['runs']} run(s), {c['records']} records)"
+                for target, c in sorted(stats.started_pipelines.items())
+            ),
+            extra={"event": "pipelines_started", "started_pipelines": stats.started_pipelines},
+        )
+        for target, counts in stats.started_pipelines.items():
+            metrics.pipeline_starts_total.labels(
+                pipeline=pipeline_name, target=target, status="requested"
+            ).inc(counts["runs"])
+
     async def execute_job(self, job_payload: Dict[str, Any]) -> bool:
         """Execute a job: bind log context, continue the trace, record metrics."""
         stats = JobStats()
@@ -99,23 +160,25 @@ class WorkerExecutor(JobStore):
             # Inside try so a malformed trace carrier can't skip metric recording.
             metadata: Dict[str, Any] = job_payload.get("metadata") or {}
             parent = extract_and_attach(metadata)
-            # ponytail: log the count of current_ids, not the list — it can be huge.
+            # Log the count of pushed_records, never the records: they can be huge
+            # and hold record values.
             job_params: Dict[str, Any] = metadata.get("runtime_params") or {}
-            current_ids: Any = metadata.get("current_ids")
+            pushed: Any = job_params.get("pushed_records")
             with log_context(
                 execution_id=execution_id,
                 job_id=job_id,
                 pipeline_name=pipeline_name,
-                current_id=job_params.get("current_id"),
-                current_ids_count=(
-                    len(cast(List[Any], current_ids)) if isinstance(current_ids, list) else None
+                pushed_records_count=(
+                    len(cast(List[Any], pushed)) if isinstance(pushed, list) else None
                 ),
             ):
                 with trace.get_tracer("worker").start_as_current_span(
                     "process_job", context=parent
                 ):
-                    # Step retries made during the job land on its stats as they happen.
-                    with count_retries(stats.step_retries):
+                    # Step retries made during the job land on its stats as they happen;
+                    # pipelines the job asks to start are collected, saved with its outcome.
+                    stats.start_depth = _depth_of(metadata)
+                    with count_retries(stats.step_retries), collect_starts(stats.start_depth):
                         return await self._execute_job_inner(
                             job_payload, stats, execution_id, job_id, pipeline_name
                         )
@@ -204,6 +267,7 @@ class WorkerExecutor(JobStore):
                 stats.success = True
                 stats.records_output = 0
                 stats.end_time = time.time()
+                self._drop_starts(pipeline_name, "the job was dropped")
                 await self._update_job_in_db(execution_id, job_id, stats)
                 return True
 
@@ -216,7 +280,7 @@ class WorkerExecutor(JobStore):
 
             stats.records_output = len(transformed_records)
 
-            # Worker-side per-record deduplication (enable_duplicate_jobs=False).
+            # Worker-side per-record deduplication (enable_duplicate_records=False).
             # Nothing to send (transformations filtered everything) is not a duplicate.
             if job_payload.get("dedup_check", False) and transformed_records:
                 job_params: Optional[Dict[str, Any]] = job_payload.get("job_params") or None
@@ -239,6 +303,9 @@ class WorkerExecutor(JobStore):
                     stats.success = True
                     stats.records_output = 0
                     stats.end_time = time.time()
+                    # Its records were processed by another job, which asked for its own
+                    # starts: asking again would start every child twice.
+                    self._drop_starts(pipeline_name, "every record was already processed")
                     await self._update_job_in_db(execution_id, job_id, stats)
                     return True
                 if stats.records_deduplicated:
@@ -258,7 +325,11 @@ class WorkerExecutor(JobStore):
                     # alone, and routing again would report its skips twice.
                     if not isinstance(destination, RecordDestination):
                         await destination.close()
-                        with pipeline_step("define_destination", pipeline_name):
+                        # Starts the first call asked for are replaced by this call's.
+                        drop_current(ORIGIN_DEFINE_DESTINATION)
+                        with pipeline_step("define_destination", pipeline_name), origin_scope(
+                            ORIGIN_DEFINE_DESTINATION
+                        ):
                             # User code: off the loop, like the first call (job_runner).
                             destination = as_destination(
                                 await call_hook(pipeline.define_destination, kept, runtime_params)
@@ -286,6 +357,7 @@ class WorkerExecutor(JobStore):
                 stats.end_time = time.time()
                 if claimed_record_hashes:
                     await self._release_claims(claimed_record_hashes, job_id)
+                self._drop_starts(pipeline_name, "the job failed")
                 await self._finish_failed_job(
                     job_payload,
                     execution_id,
@@ -309,6 +381,7 @@ class WorkerExecutor(JobStore):
 
             stats.success = True
             stats.end_time = time.time()
+            self._take_starts(stats)
 
             logger.info(
                 "Job completed (%.2fs, %d records)",
@@ -323,7 +396,8 @@ class WorkerExecutor(JobStore):
                 },
             )
 
-            await self._update_job_in_db(execution_id, job_id, stats)
+            if await self._update_job_in_db(execution_id, job_id, stats):
+                self._report_starts(pipeline_name, stats)
 
             return True
 
@@ -345,6 +419,7 @@ class WorkerExecutor(JobStore):
 
             if claimed_record_hashes:
                 await self._release_claims(claimed_record_hashes, job_id)
+            self._drop_starts(pipeline_name, "the job failed")
 
             # Failed, or back to pending when the pipeline's job_retry retries this error.
             await self._finish_failed_job(job_payload, execution_id, job_id, stats, e)
