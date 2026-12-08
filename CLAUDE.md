@@ -213,6 +213,18 @@ input), params only for any other pipeline. The parent's params are not passed o
   `pipeline_start_failed` logs on the manager. Tests: `tests/unit/test_pipeline_starts.py`,
   `test_pipeline_starts_worker.py`.
 
+**`pipeline_destination(name, *, params=None, rate_limit=None)`** (`destinations/pipeline.py`,
+exported with `PipelineDestination`) is the same thing as a destination: the records the job
+sends become the pushed input of a run of that `PushPipeline`. Built (and its target checked)
+in `define_destination`; `send` adds one request with origin `destination` through
+`request_start` (same limits, same commit with the job); `health_check` is True;
+`identity_config` is `{pipeline, params}` (not the rate limit). Returning a **bare `PushPipeline`
+class** from `define_destination` (alone or in a list) is `pipeline_destination(cls.name)`
+(`fan_out.as_destination` → `_push_pipeline_target`). It works in `fan_out` and from a
+`@destination(per_record=True)` function: records routed to the same target and params group
+into one run. Tests: `tests/unit/test_pipeline_destination.py`, the `pipeline_destination`
+cases in `test_pipeline_starts_worker.py`.
+
 ### Typed records and hook returns
 
 `reflowfy` exports the names a pipeline author needs to annotate a hook without a deep import: `Record` (`Dict[str, Any]`), `Records` (`List[Record]`), `Transformations` (`Sequence[BaseTransformation]`), plus `BaseSource` and `BaseDestination`. `Record`/`Records`/`TypedRecord` live in `core/types.py`; `Transformations` beside `BaseTransformation` in `transformations/base.py` (so `core` never imports transformations).

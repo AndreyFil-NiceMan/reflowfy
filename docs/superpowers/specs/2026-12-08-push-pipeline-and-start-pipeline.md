@@ -1,6 +1,6 @@
 # PushPipeline and start_pipeline
 
-Status: being implemented (2026-12-08): step 0, step 1 and the step 2 core are done.
+Status: being implemented (2026-12-08): steps 0 to 3 are done.
 
 ## Goal
 

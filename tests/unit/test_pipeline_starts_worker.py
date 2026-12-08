@@ -448,3 +448,105 @@ def test_depth_of_reads_the_job_metadata() -> None:
     assert _depth_of(None) == 0
     assert _depth_of({}) == 0
     assert _depth_of({"pipeline_depth": 4}) == 4
+
+
+# ----- pipeline_destination through the worker ------------------------------------------
+
+
+def _no_ask(records: List[Any]) -> None:
+    return None
+
+
+def _register_destination(monkeypatch: pytest.MonkeyPatch, produced: Any) -> None:
+    pipe = SimpleNamespace(
+        name=PIPE,
+        define_transformations=lambda records, params: [_Starts(_no_ask)],
+        define_destination=lambda records, params: produced,
+    )
+    real_get = pipeline_registry.get
+    monkeypatch.setattr(
+        pipeline_registry, "get", lambda name: pipe if name == PIPE else real_get(name)
+    )
+
+
+async def test_the_job_records_become_the_childs_pushed_input(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reflowfy import pipeline_destination
+
+    _register_destination(monkeypatch, pipeline_destination(PUSH, params={"region": "eu"}))
+
+    assert await _run(db_file, _payload()) is True
+
+    rows = _starts(db)
+    assert [(r.pipeline_name, r.records, r.params) for r in rows] == [
+        (PUSH, [{"id": 1}, {"id": 2}], {"region": "eu"})
+    ]
+    assert _job(db).stats["started_pipelines"] == {PUSH: {"runs": 1, "records": 2}}
+
+
+async def test_a_bare_push_pipeline_class_through_the_worker(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_pipeline_destination import _NoParamsTarget  # type: ignore[import-not-found]
+
+    _register_destination(monkeypatch, _NoParamsTarget)
+
+    assert await _run(db_file, _payload()) is True
+
+    assert [(r.pipeline_name, r.records) for r in _starts(db)] == [
+        (_NoParamsTarget.name, [{"id": 1}, {"id": 2}])
+    ]
+
+
+async def test_beside_a_failing_optional_destination_the_start_commits(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reflowfy import fan_out, pipeline_destination
+    from reflowfy.core.exceptions import DestinationError
+    from reflowfy.destinations.base import BaseDestination, RetryConfig
+
+    class _Down(BaseDestination):
+        def __init__(self) -> None:
+            super().__init__({"down": True}, RetryConfig(max_attempts=1))
+
+        async def send(self, records: List[Any], metadata: Any = None) -> None:
+            raise DestinationError("down", "unreachable")
+
+        async def health_check(self) -> bool:
+            return True
+
+    down = _Down()
+    _register_destination(
+        monkeypatch,
+        fan_out(pipeline_destination(PUSH, params={"region": "eu"}), down, optional=[down]),
+    )
+
+    assert await _run(db_file, _payload()) is True
+
+    job = _job(db)
+    assert job.state == "completed"
+    assert job.stats["destinations_failed_optional"]
+    assert [r.records for r in _starts(db)] == [[{"id": 1}, {"id": 2}]]
+
+
+async def test_records_routed_per_record_become_one_run_per_target_and_params(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reflowfy import pipeline_destination
+    from reflowfy.destinations.decorators import destination
+
+    @destination(per_record=True)
+    def by_parity(record: Any, params: Any) -> Any:
+        region = "even" if record["id"] % 2 == 0 else "odd"
+        return pipeline_destination(PUSH, params={"region": region})
+
+    _register_destination(monkeypatch, by_parity)
+
+    assert await _run(db_file, _payload()) is True
+
+    rows = sorted(_starts(db), key=lambda r: r.params["region"])
+    assert [(r.params, r.records) for r in rows] == [
+        ({"region": "even"}, [{"id": 2}]),
+        ({"region": "odd"}, [{"id": 1}]),
+    ]
