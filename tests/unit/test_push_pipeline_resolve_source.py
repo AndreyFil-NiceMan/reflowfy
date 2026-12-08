@@ -95,3 +95,69 @@ class TestPlanBatch:
         assert isinstance(job.source, StaticSource)
         assert job.source.fetch({}) == [{"a": 1}]
         assert job.params == {}
+
+
+class TestPushedRecordsInHooks:
+    """Every hook of a PushPipeline job reads its share in ``pushed_records``."""
+
+    def _run(self, pipeline, batch):
+        from reflowfy.execution.job_runner import run_job_records
+
+        planned = pipeline.plan_batch({"records": batch}, batch)
+        (slice_,) = list(plan_slices(planned, {}))
+        params = dict(planned.params)
+        records, out, _, destination = run_job_records(slice_.source, pipeline, params)
+        return records, out, params, destination
+
+    def test_default_mode_transformation_reads_pushed_records_as_pushed(self):
+        from reflowfy.transformations.decorators import transformation
+
+        seen = {}
+
+        @transformation(name="push_hooks_read_pushed")
+        def read_pushed(records, params):
+            seen["pushed"] = params["pushed_records"]
+            for record in records:
+                record["id"] *= 10  # in place: pushed_records must not follow
+            return records
+
+        class _Default(PushPipeline):
+            name = "push_hooks_default"
+
+            def define_transformations(self, records, params):
+                return [read_pushed()]
+
+            def define_destination(self, records, params):
+                seen["at_destination"] = params["pushed_records"]
+                return MockSource([])
+
+        _, out, params, _ = self._run(_Default(), [{"id": 1}, {"id": 2}])
+
+        assert out == [{"id": 10}, {"id": 20}]
+        assert seen["pushed"] == [{"id": 1}, {"id": 2}]
+        assert seen["at_destination"] == [{"id": 1}, {"id": 2}]
+        assert params["pushed_records"] == [{"id": 1}, {"id": 2}]
+
+    def test_define_source_mode_keeps_the_keys_not_the_fetched_records(self):
+        _, _, params, _ = self._run(_RealSourcePipeline(), [7])
+        assert params["pushed_records"] == [7]
+
+    def test_other_pipelines_get_no_pushed_records(self):
+        from reflowfy.core.abstract_pipeline import AbstractPipeline
+        from reflowfy.execution.job_runner import run_job_records
+
+        class _Plain(AbstractPipeline):
+            name = "push_hooks_plain"
+
+            def define_source(self, params):
+                return StaticSource([{"id": 1}])
+
+            def define_transformations(self, records, params):
+                return []
+
+            def define_destination(self, records, params):
+                return MockSource([])
+
+        params: dict = {}
+        run_job_records(StaticSource([{"id": 1}]), _Plain(), params)
+        assert "pushed_records" not in params

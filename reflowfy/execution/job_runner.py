@@ -13,6 +13,7 @@ test/preview paths cannot drift from what the worker actually runs.
 """
 
 import asyncio
+import copy
 import time
 import uuid
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple, cast
@@ -221,6 +222,20 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
             )
 
 
+def _set_pushed_records(pipeline: Any, records: List[Any], runtime_params: Dict[str, Any]) -> None:
+    """Give a default-mode PushPipeline's hooks ``runtime_params["pushed_records"]``.
+
+    Without ``define_source`` the job's pushed records travel once, as its data, so the
+    job carries no ``pushed_records`` param; it is filled in here from what the job
+    fetched — a deep copy, so it stays the job's share as pushed while transformations
+    change the records. A ``define_source`` pipeline already has it (the keys).
+    """
+    from reflowfy.core.push_pipeline import PUSHED_RECORDS, PushPipeline
+
+    if isinstance(pipeline, PushPipeline) and PUSHED_RECORDS not in runtime_params:
+        runtime_params[PUSHED_RECORDS] = copy.deepcopy(records)
+
+
 async def fetch_records(source: Any, runtime_params: Dict[str, Any]) -> List[Any]:
     """One job's records from its source, as a JSON-safe list.
 
@@ -311,6 +326,7 @@ async def run_job_records_async(
             # slice can match zero docs). Nothing to transform; skip so transformations
             # aren't invoked on []. Every caller already treats empty records as a no-op.
             return records, [], [], None
+        _set_pushed_records(pipeline, records, runtime_params)
         checked = records
         checks: List[AppliedStep] = []
         if getattr(pipeline, "record_type", None) is not None:

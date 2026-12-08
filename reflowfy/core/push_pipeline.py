@@ -17,7 +17,9 @@ Example (the pushed records are the data — the default):
     ...     def define_destination(self, records, params):
     ...         return kafka_destination(topic="orders")
 
-Each job's records go straight to the transformations; nothing is fetched.
+Each job's records go straight to the transformations; nothing is fetched. Its hooks
+also find them, as pushed, in ``params["pushed_records"]`` (the worker sets it from the
+job's records: a transformation that changes the records does not change it).
 
 Example (the pushed records are keys to fetch with) — implement ``define_source``; the
 job's share of the records is ``params["pushed_records"]``:
@@ -45,8 +47,9 @@ splitting. It reads the whole list from ``params["records"]``; wrap each job in
 
 ``records`` is the caller's whole list, and ``define_jobs`` is the only hook that reads
 it: no job receives it (``execution_only_params``), since a job handling 100 records has
-no use for the other million. Downstream, a job's records are its ``records`` argument
-(default mode) or ``params["pushed_records"]`` (``define_source`` mode).
+no use for the other million. Downstream, a job's share of the pushed records is
+``params["pushed_records"]`` in either mode; in default mode they are also its
+``records`` argument.
 """
 
 import logging
@@ -64,7 +67,7 @@ logger = logging.getLogger(__name__)
 
 #: The built-in parameter every PushPipeline takes: the records pushed to it.
 RECORDS_PARAM = "records"
-#: The job's share of the pushed records, in ``define_source`` mode.
+#: The job's share of the pushed records, as every hook of that job sees it.
 PUSHED_RECORDS = "pushed_records"
 
 _RECORDS_PARAMETER = PipelineParameter(

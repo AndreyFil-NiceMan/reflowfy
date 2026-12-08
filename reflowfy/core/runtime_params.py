@@ -67,8 +67,8 @@ class RuntimeParams(TypedDict, total=False):
     # once, before any job exists, so it is the one hook that reads it. The
     # manager strips it from each job before dispatch (a job handling 100
     # records has no use for the other million). `pushed_records` is one job's
-    # share, set only when the pipeline implements `define_source` (the pushed
-    # records are keys to fetch with); otherwise they are the job's records.
+    # share of them, as pushed: with `define_source` it travels as the job's param
+    # (the keys to fetch with); without, the worker sets it from the job's records.
     records: List[Any]
     pushed_records: List[Any]
     # Written by the framework when a hook raises SkipJob: the reason the job
