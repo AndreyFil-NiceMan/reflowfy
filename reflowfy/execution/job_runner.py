@@ -238,7 +238,7 @@ def _set_pushed_records(pipeline: Any, records: List[Any], runtime_params: Dict[
         isinstance(pipeline, PushPipeline)
         # A define_jobs override plans its own jobs: their records are what it built,
         # not pushed records (it can pass pushed_records itself with job(...)).
-        and type(pipeline).define_jobs is PushPipeline.define_jobs
+        and cast(Any, pipeline).plans_pushed_records()
         and PUSHED_RECORDS not in runtime_params
     ):
         runtime_params[PUSHED_RECORDS] = copy.deepcopy(records)

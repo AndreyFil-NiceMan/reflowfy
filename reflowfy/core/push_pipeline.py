@@ -122,6 +122,13 @@ class PushPipeline(AbstractPipeline[P]):
         """True if this pipeline implements ``define_source`` (pushed records are keys)."""
         return type(self).define_source is not PushPipeline.define_source
 
+    def plans_pushed_records(self) -> bool:
+        """True if the built-in ``define_jobs`` plans the jobs (one per batch of records).
+
+        False for a ``define_jobs`` override: its jobs' records are what it built.
+        """
+        return type(self).define_jobs is PushPipeline.define_jobs
+
     def define_jobs(self, runtime_params: P) -> Iterator[Any]:
         """
         Plan one job per ``records_per_job`` pushed records.
