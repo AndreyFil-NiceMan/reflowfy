@@ -161,3 +161,19 @@ class TestPushedRecordsInHooks:
         params: dict = {}
         run_job_records(StaticSource([{"id": 1}]), _Plain(), params)
         assert "pushed_records" not in params
+
+
+def test_a_local_run_gives_hooks_every_reserved_key_a_worker_job_has():
+    # reflowfy test / reflowfy.testing used to leave out batch_number, total_batches,
+    # retry_count and is_retry, so a hook reading one worked on a worker only.
+    from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
+    from reflowfy.execution.job_runner import preview_runtime_params
+
+    flat = preview_runtime_params("p", {"env": "dev"})
+    on_worker = build_flat_runtime_params_from_metadata({"runtime_params": {"env": "dev"}})
+
+    assert set(flat) == set(on_worker)
+    assert flat["env"] == "dev" and flat["pipeline_name"] == "p"
+    assert (flat["batch_number"], flat["total_batches"]) == (1, 1)
+    assert (flat["retry_count"], flat["is_retry"]) == (0, False)
+    assert flat["execution_id"] and flat["batch_id"] and flat["created_at"]

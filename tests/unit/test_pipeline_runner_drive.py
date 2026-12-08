@@ -873,6 +873,43 @@ def test_planning_flushes_one_checkpoint_batch_at_a_time(db, monkeypatch):
     assert seen == {"rate": 30.0}  # the class rate_limit, no /run override
 
 
+class _CountedPlan(AbstractPipeline[RuntimeParams]):
+    name = "phase3_runner_counted_plan"
+
+    def define_jobs(self, runtime_params: Any):
+        for i in range(int(runtime_params["n"])):
+            yield job([{"i": i}], slice_id=i)
+
+    def define_transformations(self, records: Any, runtime_params: Any):
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any):
+        raise AssertionError("not reached")
+
+
+@pytest.mark.parametrize("jobs, batches", [(4, 2), (5, 3), (1, 1), (0, 0)])
+def test_total_batches_counts_only_batches_that_hold_jobs(db, monkeypatch, jobs, batches):
+    # 4 jobs in batches of 2 are 2 batches: the flush at exactly 2 must not count a
+    # third, empty one (it did, so every job of such a run saw total_batches one high).
+    monkeypatch.setattr(runner_mod, "CHECKPOINT_BATCH_SIZE", 2)
+    db.add(
+        Execution(
+            execution_id="e", pipeline_name=_CountedPlan.name, state="pending", plan_complete=False
+        )
+    )
+    db.commit()
+    runner = _runner(db)
+    backfilled: List[int] = []
+    monkeypatch.setattr(runner, "_backfill_total_batches", lambda eid, n: backfilled.append(n))
+    monkeypatch.setattr(runner, "_drive_execution", lambda eid, name, rate: (0, 0, 0))
+
+    runner.run_pipeline_jobs("e", _CountedPlan.name, {"n": jobs})
+
+    assert backfilled == [batches]
+    db.expire_all()
+    assert {j.batch_number for j in db.query(Job).all()} == set(range(1, batches + 1))
+
+
 # ----- _PlanLease -----------------------------------------------------------------
 
 

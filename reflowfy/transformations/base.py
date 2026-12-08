@@ -101,7 +101,8 @@ class BaseTransformation(QueryLoaderMixin, metaclass=TransformationMeta):
             records: List of records to transform
             runtime_params: Flat dict of all pipeline params — both the user-supplied runtime
                 parameters (e.g. env, multiplier) and execution-context keys (execution_id,
-                batch_id, pipeline_name, created_at, pushed_records for a PushPipeline that fetches by key).
+                batch_id, pipeline_name, created_at, batch_number, total_batches, retry_count,
+                is_retry, and pushed_records — the job's share — on a PushPipeline).
                 This is the same dict that define_source / define_destination receive.
                 Mutations are visible to subsequent transformations and the destination.
 

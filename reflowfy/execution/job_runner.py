@@ -19,7 +19,7 @@ import uuid
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple, cast
 
 from reflowfy.core.async_utils import call_hook, run_coroutine_sync
-from reflowfy.core.execution_context import ExecutionContext
+from reflowfy.core.execution_context import ExecutionContext, build_flat_runtime_params
 from reflowfy.core.exceptions import RecordValidationError, SkipJob, pipeline_step
 from reflowfy.core.planning import PlannedJob
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
@@ -145,23 +145,24 @@ def preview_runtime_params(pipeline_name: str, params: Dict[str, Any]) -> Dict[s
     """The flat runtime_params a local run starts from: ``params`` plus the reserved keys.
 
     For the callers that run a pipeline outside the manager (``reflowfy test`` and
-    ``reflowfy.testing``), which have no execution row to take the IDs from.
+    ``reflowfy.testing``), which have no execution row to take the IDs from. Every
+    reserved key a worker's job has is set (one batch, a first attempt), so a hook
+    that reads one behaves the same here as on a worker.
     """
     context = ExecutionContext(
         execution_id=str(uuid.uuid4()),
         pipeline_name=pipeline_name,
         runtime_params=params,
     )
-    flat = dict(params)
-    flat.update(
-        {
-            "execution_id": context.execution_id,
-            "batch_id": context.batch_id,
-            "pipeline_name": context.pipeline_name,
-            "created_at": context.created_at.isoformat(),
-        }
+    return build_flat_runtime_params(
+        params,
+        execution_id=context.execution_id,
+        batch_id=context.batch_id or "",
+        pipeline_name=context.pipeline_name,
+        created_at=context.created_at.isoformat(),
+        batch_number=1,
+        total_batches=1,
     )
-    return flat
 
 
 def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJob]:

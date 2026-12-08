@@ -38,6 +38,7 @@ def _propagate_logs(monkeypatch):
     listens on the root logger."""
     monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
 
+
 pytestmark = pytest.mark.real_claim
 
 PIPE = "job_retry_worker_pipeline"
@@ -221,6 +222,53 @@ async def test_a_retried_job_that_succeeds_completes(db, db_file, monkeypatch):
     assert "error_type" not in job.stats  # the final run did not fail
 
 
+async def test_a_retried_job_sees_its_retry_count(db, db_file, monkeypatch):
+    # The manager plans every job as a first attempt; a job job_retry sent again must
+    # still tell its hooks so (retry_count/is_retry used to stay 0/False).
+    seen: List[Dict[str, Any]] = []
+    destination = _Destination([TimeoutError("slow"), TimeoutError("slow")])
+    pipe = SimpleNamespace(
+        name=PIPE,
+        define_transformations=lambda records, params: [],
+        define_destination=lambda records, params: (
+            seen.append({k: params[k] for k in ("retry_count", "is_retry")}) or destination
+        ),
+    )
+    monkeypatch.setattr(pipeline_registry, "get", lambda name: pipe)
+    retry = JobRetryConfig(max_retries=2, backoff_seconds=0)
+
+    assert await _run(db_file, _payload(retry)) is False
+    _make_due(db)
+    assert await _run(db_file, _payload(retry)) is False
+    _make_due(db)
+    assert await _run(db_file, _payload(retry)) is True
+
+    assert seen == [
+        {"retry_count": 0, "is_retry": False},
+        {"retry_count": 1, "is_retry": True},
+        {"retry_count": 2, "is_retry": True},
+    ]
+
+
+async def test_without_job_retry_the_retry_count_is_not_read(db, db_file, monkeypatch):
+    seen: List[Dict[str, Any]] = []
+    destination = _Destination([])
+    pipe = SimpleNamespace(
+        name=PIPE,
+        define_transformations=lambda records, params: [],
+        define_destination=lambda records, params: seen.append(dict(params)) or destination,
+    )
+    monkeypatch.setattr(pipeline_registry, "get", lambda name: pipe)
+
+    async def boom(self, job_id):
+        raise AssertionError("read without job_retry")
+
+    monkeypatch.setattr(WorkerExecutor, "_previous_retries", boom)
+
+    assert await _run(db_file, _payload(None)) is True
+    assert seen[0]["retry_count"] == 0 and seen[0]["is_retry"] is False
+
+
 async def test_an_error_that_is_not_retried_fails_at_once(db, db_file, monkeypatch, caplog):
     caplog.set_level("INFO", logger="reflowfy")
     _register(monkeypatch, _Destination([KeyError("missing")]))
@@ -336,9 +384,7 @@ def test_retry_fields_stay_out_of_stats_without_job_retry() -> None:
     assert not {"retry_count", "error_history", "retry_scheduled"} & set(stats)
 
 
-async def test_a_first_time_success_with_job_retry_has_no_retry_fields(
-    db, db_file, monkeypatch
-):
+async def test_a_first_time_success_with_job_retry_has_no_retry_fields(db, db_file, monkeypatch):
     _register(monkeypatch, _Destination([]))
     assert await _run(db_file, _payload(JobRetryConfig())) is True
     assert "retry_count" not in (_job(db).stats or {})

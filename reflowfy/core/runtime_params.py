@@ -58,8 +58,13 @@ class RuntimeParams(TypedDict, total=False):
     batch_id: str
     pipeline_name: str
     created_at: str  # ISO 8601 string, not a datetime
+    # The checkpoint batch (of CHECKPOINT_BATCH_SIZE jobs) this job was planned in,
+    # 1-based, and how many there are; `reflowfy test` runs one batch (1 of 1).
     batch_number: int
     total_batches: int
+    # How many automatic retries (`job_retry`) this job already used, and whether
+    # this run is one of them. 0/False on a first attempt and wherever nothing
+    # retries a job by itself (a re-run after a lost worker, /retry-failed).
     retry_count: int
     is_retry: bool
     # PushPipeline only. `records` is the caller's whole pushed list, and exists
