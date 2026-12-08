@@ -55,14 +55,17 @@ def _import(path: Path, module_name: str) -> Any:
 def rendered(tmp_path, monkeypatch) -> Path:
     """Render the template the way users get it, through `reflowfy init`.
 
-    `init` copies it verbatim, so the packaged file itself is what gets
-    imported (which also lets coverage attribute the lines to it).
+    `init` copies it with one change, the pipeline's name (``--name``), so the
+    packaged file itself is what gets imported (which also lets coverage
+    attribute the lines to it).
     """
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(app, ["init", "proj", "--name", "first_pipe"])
     assert result.exit_code == 0, result.output
     path = tmp_path / "proj" / "src" / "pipelines" / "first_pipe.py"
-    assert path.read_text() == TEMPLATE.read_text()
+    expected = TEMPLATE.read_text().replace('"simple_test_pipeline"', '"first_pipe"')
+    assert path.read_text() == expected
+    assert 'name = "first_pipe"' in expected  # what `reflowfy test first_pipe` finds
     return TEMPLATE
 
 

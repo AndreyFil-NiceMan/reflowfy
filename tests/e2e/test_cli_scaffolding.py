@@ -87,7 +87,7 @@ def test_reflowfy_new_source(temp_workspace):
     
     with open("src/sources/my_custom_api.py") as f:
         content = f.read()
-        assert "def my_custom_api(**overrides):" in content
+        assert "def my_custom_api(**overrides: Any) -> BaseSource:" in content
         assert not [line for line in content.splitlines() if line.startswith("@")]
 
 
@@ -102,7 +102,7 @@ def test_reflowfy_new_destination(temp_workspace):
     
     with open("src/destinations/my_custom_db.py") as f:
         content = f.read()
-        assert "def my_custom_db(**overrides):" in content
+        assert "def my_custom_db(**overrides: Any) -> BaseDestination:" in content
         # A plain function: no decorator line (the docstring may mention one).
         assert not [line for line in content.splitlines() if line.startswith("@")]
 
@@ -118,9 +118,8 @@ def test_reflowfy_new_transformation(temp_workspace):
     
     with open("src/transformations/clean_data.py") as f:
         content = f.read()
-        # The template uses a class based approach by default, we look for class name
-        assert "class CleanData(BaseTransformation):" in content
-        assert 'name = "clean_data"' in content
+        # A @transformation function, the recommended style
+        assert "@transformation\ndef clean_data(records: Records" in content
 
 
 def test_reflowfy_init_with_custom_path(temp_workspace):

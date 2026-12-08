@@ -1,8 +1,25 @@
 """Scaffold new Reflowfy components."""
 
+import keyword
 from pathlib import Path
 
 import typer
+
+
+def check_name(name: str, what: str) -> None:
+    """Refuse a name the generated code cannot use: it becomes a module, a function or a
+    class's ``name`` and is imported as ``pipelines.<name>``, so it must be a Python
+    identifier and not a keyword. Exits 2 (a usage error) with nothing written."""
+    if name.isidentifier() and not keyword.iskeyword(name):
+        return
+    from reflowfy.cli.utils import console
+
+    console.print(
+        f"❌ {name!r} is not a valid {what} name: use letters, digits and underscores, "
+        "not starting with a digit, and not a Python keyword (e.g. my_pipeline).",
+        style="red",
+    )
+    raise typer.Exit(2)
 
 
 def _pipeline_test(name: str, push: bool = False) -> str:
@@ -144,6 +161,7 @@ def register(app: typer.Typer) -> None:
 
         console = Console()
 
+        check_name(name, "pipeline")
         target = Path("src") / "pipelines" / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
@@ -257,6 +275,7 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
 
         console = Console()
 
+        check_name(name, "source")
         target = Path("src") / "sources" / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
@@ -270,10 +289,12 @@ Reusable source: {name}
 A plain function returning a configured source: import it in any pipeline.
 """
 
-import os
+from typing import Any
+
+from reflowfy import BaseSource
 
 
-def {name}(**overrides):
+def {name}(**overrides: Any) -> BaseSource:
     """
     Reusable source configuration.
 
@@ -283,7 +304,8 @@ def {name}(**overrides):
         def define_source(self, runtime_params):
             return {name}(index="my-index")
     """
-    # Example: return elastic_source(url=os.getenv("ELASTICSEARCH_URL"), **overrides)
+    # Example (import os, and elastic_source from reflowfy):
+    #   return elastic_source(url=os.environ["ELASTICSEARCH_URL"], **overrides)
     raise NotImplementedError("Configure your source here")
 ''')
         console.print(f"✅ Created source: {target}", style="green")
@@ -297,6 +319,7 @@ def {name}(**overrides):
 
         console = Console()
 
+        check_name(name, "destination")
         target = Path("src") / "destinations" / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
@@ -311,10 +334,12 @@ A plain function returning a configured destination: import it in any pipeline.
 To send each record to its own destination, use @destination(per_record=True).
 """
 
-import os
+from typing import Any
+
+from reflowfy import BaseDestination
 
 
-def {name}(**overrides):
+def {name}(**overrides: Any) -> BaseDestination:
     """
     Reusable destination configuration.
 
@@ -324,7 +349,8 @@ def {name}(**overrides):
         def define_destination(self, records, runtime_params):
             return {name}(topic="my-topic")
     """
-    # Example: return kafka_destination(bootstrap_servers=os.getenv("KAFKA_SERVERS"), **overrides)
+    # Example (import os, and kafka_destination from reflowfy):
+    #   return kafka_destination(bootstrap_servers=os.environ["KAFKA_SERVERS"], **overrides)
     raise NotImplementedError("Configure your destination here")
 ''')
         console.print(f"✅ Created destination: {target}", style="green")
@@ -338,6 +364,7 @@ def {name}(**overrides):
 
         console = Console()
 
+        check_name(name, "transformation")
         target = Path("src") / "transformations" / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
@@ -345,35 +372,33 @@ def {name}(**overrides):
 
         target.parent.mkdir(parents=True, exist_ok=True)
 
-        class_name = "".join(word.capitalize() for word in name.split("_"))
-
         target.write_text(f'''"""
 Transformation: {name}
 
-Auto-registered via metaclass — just import and use in any pipeline.
+Registered when the module is imported. Use it in any pipeline:
+
+    from transformations.{name} import {name}
+
+    def define_transformations(self, records, runtime_params):
+        return [{name}]
 """
 
-from reflowfy import BaseTransformation
+from typing import Any, Dict
+
+from reflowfy import Records, transformation
 
 
-class {class_name}(BaseTransformation):
-    """{class_name} transformation."""
+@transformation
+def {name}(records: Records, runtime_params: Dict[str, Any]) -> Records:
+    """
+    Transform a batch of records.
 
-    name = "{name}"
-
-    def apply(self, records, runtime_params):
-        """
-        Transform a batch of records.
-
-        Args:
-            records: List of record dicts
-            runtime_params: Flat dict of user params + execution-context keys.
-                Mutations written here are visible to subsequent transformations.
-
-        Returns:
-            Transformed list of records
-        """
-        # Your transformation logic here
-        return records
+    runtime_params is a flat dict of your pipeline's params and the execution-context
+    keys; annotate it with your pipeline's params type to have it checked. For one
+    record at a time, use @transformation(per_record=True) on a function of
+    (record, runtime_params) that returns the record, a list of records, or None.
+    """
+    # Your transformation logic here
+    return records
 ''')
         console.print(f"✅ Created transformation: {target}", style="green")

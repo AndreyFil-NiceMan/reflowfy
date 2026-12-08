@@ -1,6 +1,6 @@
 # CLI test plan: the `reflowfy` command as a user runs it
 
-Date: 2026-12-08. Status: proposal.
+Date: 2026-12-08. Status: step 1 done (`tests/cli/`: harness, rows 1–3); steps 2–5 to do.
 
 ## Why
 
@@ -154,3 +154,18 @@ with its unit test.
 - The generated code (`init`, `new …`) is proven to run, test and type-check.
 - The two bugs found today (path mode not discovering the project; `pushed_records` missing in
   default mode) each have a Tier 1 test that fails on 1.1.9.
+
+## Step 1: what the suite found (fixed in the same PR)
+
+- `init --name X` wrote `name = "simple_test_pipeline"`, so its own "Next steps"
+  (`reflowfy test X`) failed. Now the pipeline and its starter test are named X.
+- Running `init` again overwrote the user's pipeline, example source/destination/transformation
+  and query files. Now an existing file is kept ("Kept existing …").
+- `reflowfy test` printed JSON log lines in a fresh project: the `.env` (written for the services)
+  sets `LOG_JSON=true`, and the CLI loads it. Now only a `LOG_JSON` from the shell counts
+  (`reflowfy.cli.SHELL_ENV`, taken before the `.env` is loaded).
+- `new` and `init --name` accepted names that cannot be imported (`Bad-Name`, `123x`, `class`,
+  `with space`). Now they are refused with exit 2, and nothing is written.
+- The `new source|destination|transformation` stubs failed pyright strict (no annotations, an
+  unused import). They are typed now, and the transformation is a `@transformation` function.
+- The init panel still pointed at the removed source/destination decorators.
