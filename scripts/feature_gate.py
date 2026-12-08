@@ -20,7 +20,7 @@ changed. The unit gate also requires every changed line under reflowfy/ to be ru
     python3 scripts/feature_gate.py run review         # independent reviewer (claude -p, read-only)
     python3 scripts/feature_gate.py run all            # quality, unit, e2e, e2e-dist, review
     python3 scripts/feature_gate.py verify             # exit 1 listing what is missing
-    python3 scripts/feature_gate.py check              # verify minus stamps (CI runs the gates)
+    python3 scripts/feature_gate.py check              # verify minus stamps (the diff checks only)
     python3 scripts/feature_gate.py install-git-hook   # git pre-push runs verify (any tool)
 
 The hooks in .claude/settings.json call ``hook-edit``, ``hook-bash`` and ``hook-stop``.
@@ -787,7 +787,7 @@ def cmd_install_git_hook() -> int:
 
 
 def cmd_check() -> int:
-    """The checks that need no stamps (CI runs the gates itself). Writes
+    """The checks that need no stamps: the coverage map, markers, config. Writes
     source_changed=true|false to $GITHUB_OUTPUT when that is set."""
     base = base_ref()
     files = changed_files(base)

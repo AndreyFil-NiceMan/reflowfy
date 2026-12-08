@@ -79,8 +79,7 @@ below) or gives `none = "<reason>"`. The gates are:
 Finish only when `python3 scripts/feature_gate.py verify` passes. Any edit makes every
 passed gate stale. Where `verify` is enforced:
 - `Stop` and `git push`, once the hooks are on;
-- the git `pre-push` hook (`feature_gate.py install-git-hook`);
-- CI on every PR (`.github/workflows/feature-gates.yml`).
+- the git `pre-push` hook (`feature_gate.py install-git-hook`).
 Never edit the gate files or add skip/xfail/ignore markers to get past them. If a gate can't
 run here (no Docker, no distributed stack), say so plainly.
 

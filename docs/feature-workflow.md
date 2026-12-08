@@ -138,21 +138,7 @@ order and stops at the first failure. Ponytail is separate because it needs your
 
 - **git pre-push.** `python3 scripts/feature_gate.py install-git-hook` (once per clone) sets
   `core.hooksPath` to `scripts/git-hooks/`, whose `pre-push` runs `verify`. Every push from
-  that clone is checked, whatever tool or agent makes it. `git push --no-verify` skips it,
-  and CI catches that.
-- **CI** (`.github/workflows/feature-gates.yml`, on every PR). It runs on the PR's final
-  code, diffed against the PR's base:
-  - `feature_gate.py check`: the coverage map, observability, added skip/ignore markers and
-    check-setting changes, without stamps;
-  - the quality, unit and e2e gates (Docker works on GitHub runners);
-  - the review gate, when the repository has an `ANTHROPIC_API_KEY` secret (otherwise a
-    warning; secrets don't reach PRs from forks). Set `REFLOWFY_REVIEW_MODEL` as a
-    repository variable to pick the model.
-  
-  Not in CI: the distributed gate, which needs a live stack (the nightly E2E workflow runs
-  `tests/e2e_distributed`), and ponytail (interactive). A PR that changes no source file
-  only runs `check`. Make the workflow a required check in the branch protection
-  settings to block merging on it.
+  that clone is checked, whatever tool or agent makes it. `git push --no-verify` skips it.
 
 ## For the user
 
