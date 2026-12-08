@@ -10,7 +10,6 @@ paths behind ``/dlq/.../dispatch`` share that failure handling. All on SQLite.
 import logging
 import threading
 import time
-from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 

@@ -66,7 +66,7 @@ jobs:
         # tests/cli runs the CLI as a subprocess in a project made by `reflowfy init`.
         # reflowfy is not installed here, so the suite runs `python -m reflowfy.cli.main`
         # with only reflowfy's packages on PYTHONPATH (tests/cli/conftest.py).
-        run: uv run --locked --no-build --no-sync pytest tests/cli --timeout=600 -p no:randomly
+        run: uv run --locked --no-build --no-sync pytest tests/cli --timeout=600 -p no:randomly -n auto
 
       - name: Upload coverage report
         if: always() && matrix.python-version == '3.13'

@@ -20,8 +20,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.app as app_module
 import reflowfy.reflow_manager.drive_loop as loop_mod
-import reflowfy.reflow_manager.pipeline_runner as runner_mod
-import reflowfy.reflow_manager.recovery as recovery_mod
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.runtime_params import RuntimeParams
 from reflowfy.execution.job_runner import job
@@ -57,8 +55,15 @@ def _jobs(db: Session, **states: int) -> None:
     n = 0
     for state, count in states.items():
         for _ in range(count):
-            db.add(Job(job_id=f"j{n}", execution_id="e", job_payload={"job_id": f"j{n}"},
-                       batch_number=1, state=state))
+            db.add(
+                Job(
+                    job_id=f"j{n}",
+                    execution_id="e",
+                    job_payload={"job_id": f"j{n}"},
+                    batch_number=1,
+                    state=state,
+                )
+            )
             n += 1
     db.commit()
 
@@ -114,8 +119,15 @@ class _Dispatcher:
     def __init__(self) -> None:
         self.sent = []
 
-    async def dispatch_jobs_batch(self, jobs, pipeline_name, rate_limit=None, on_sent=None,
-                                  should_stop=None, on_unsendable=None):
+    async def dispatch_jobs_batch(
+        self,
+        jobs,
+        pipeline_name,
+        rate_limit=None,
+        on_sent=None,
+        should_stop=None,
+        on_unsendable=None,
+    ):
         for payload in jobs:
             self.sent.append(payload["job_id"])
             on_sent(payload)
@@ -135,7 +147,9 @@ def test_a_cancelled_execution_is_not_dispatched_and_stays_cancelled(db, monkeyp
     ReflowManager(db, execution_mode="local").cancel_execution("e")
     dispatcher = _Dispatcher()
 
-    PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher)._drive_execution("e", "p", None)
+    PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher)._drive_execution(
+        "e", "p", None
+    )
 
     assert dispatcher.sent == []
     db.expire_all()
@@ -154,11 +168,26 @@ async def test_a_worker_cannot_claim_a_cancelled_job(tmp_path):
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        await conn.execute(Execution.__table__.insert().values(
-            execution_id="e", pipeline_name="p", state="cancelled", created_at=now, updated_at=now))
-        await conn.execute(Job.__table__.insert().values(
-            job_id="j", execution_id="e", job_payload={}, state="cancelled", attempts=0,
-            created_at=now, updated_at=now))
+        await conn.execute(
+            Execution.__table__.insert().values(
+                execution_id="e",
+                pipeline_name="p",
+                state="cancelled",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        await conn.execute(
+            Job.__table__.insert().values(
+                job_id="j",
+                execution_id="e",
+                job_payload={},
+                state="cancelled",
+                attempts=0,
+                created_at=now,
+                updated_at=now,
+            )
+        )
     await engine.dispose()
 
     worker = WorkerExecutor(database_url=url)
@@ -172,8 +201,11 @@ async def test_a_cancelled_job_message_is_skipped_counted_and_commits(monkeypatc
     from reflowfy.core.registry import pipeline_registry
     from reflowfy.observability import metrics
 
-    pipe = SimpleNamespace(name="p", define_transformations=lambda r, p: [],
-                           define_destination=lambda r, p: (_ for _ in ()).throw(AssertionError("ran")))
+    pipe = SimpleNamespace(
+        name="p",
+        define_transformations=lambda r, p: [],
+        define_destination=lambda r, p: (_ for _ in ()).throw(AssertionError("ran")),
+    )
     monkeypatch.setattr(pipeline_registry, "get", lambda name: pipe)
     worker = WorkerExecutor(database_url="postgresql://x/y")
     monkeypatch.setattr(worker, "_claim_job", AsyncMock(return_value="cancelled"))
@@ -181,12 +213,22 @@ async def test_a_cancelled_job_message_is_skipped_counted_and_commits(monkeypatc
     monkeypatch.setattr(worker, "_update_job_in_db", update)
 
     before = metrics.jobs_processed_total.labels(pipeline="p", status="cancelled")._value.get()
-    ok = await worker.execute_job({"schema_version": 2, "execution_id": "e", "job_id": "j",
-                                   "pipeline_name": "p", "metadata": {}})
+    ok = await worker.execute_job(
+        {
+            "schema_version": 2,
+            "execution_id": "e",
+            "job_id": "j",
+            "pipeline_name": "p",
+            "metadata": {},
+        }
+    )
 
     assert ok is True  # commit the offset: the job is finished as far as Kafka is concerned
     update.assert_not_awaited()  # and the job row keeps its `cancelled` state
-    assert metrics.jobs_processed_total.labels(pipeline="p", status="cancelled")._value.get() == before + 1
+    assert (
+        metrics.jobs_processed_total.labels(pipeline="p", status="cancelled")._value.get()
+        == before + 1
+    )
 
 
 # ----- the planner ----------------------------------------------------------------
@@ -212,10 +254,16 @@ class _SlowPlan(AbstractPipeline[RuntimeParams]):
 
 
 def test_planning_stops_when_the_execution_is_cancelled(engine, db, monkeypatch):
-    db.add(Execution(execution_id="e", pipeline_name=_SlowPlan.name, state="pending", plan_complete=False))
+    db.add(
+        Execution(
+            execution_id="e", pipeline_name=_SlowPlan.name, state="pending", plan_complete=False
+        )
+    )
     db.commit()
     driven: List[Any] = []
-    monkeypatch.setattr(PipelineRunner, "_drive_execution", lambda *a, **k: driven.append(1) or (0, 0, 0))
+    monkeypatch.setattr(
+        PipelineRunner, "_drive_execution", lambda *a, **k: driven.append(1) or (0, 0, 0)
+    )
     runner = PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher=None)  # type: ignore[arg-type]
 
     _SlowPlan.bind = engine
@@ -285,7 +333,9 @@ def test_patch_refuses_a_state_that_does_not_exist(db, client):
 
 def test_patch_can_force_fail_a_stuck_run(db, client):
     _execution(db)
-    response = client.patch("/executions/e/state", json={"state": "failed", "error_message": "stuck"})
+    response = client.patch(
+        "/executions/e/state", json={"state": "failed", "error_message": "stuck"}
+    )
     assert response.status_code == 200
     db.expire_all()
     execution = db.query(Execution).one()

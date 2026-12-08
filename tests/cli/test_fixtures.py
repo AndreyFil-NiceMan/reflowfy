@@ -109,3 +109,70 @@ def test_a_fixture_of_another_pipeline_is_refused(proj):
     result = proj.cli("test", "my_pipeline", "--fixture", FIXTURE)
     assert result.code != 0, str(result)
     assert "fixtured" in result.text
+
+
+FETCHER = """
+import os
+from typing import Any, Dict, List
+
+import httpx
+
+from reflowfy import AbstractPipeline, Records, RuntimeParams, console_destination, mock_source, transformation
+
+
+@transformation
+def lookup(records: Records, runtime_params: Dict[str, Any]) -> Records:
+    body = httpx.get(os.environ["CLI_TEST_URL"], trust_env=False).text
+    return [{**r, "size": len(body)} for r in records]
+
+
+class Fetcher(AbstractPipeline[RuntimeParams]):
+    name = "fetcher"
+
+    def define_source(self, runtime_params: RuntimeParams) -> Any:
+        return mock_source([{"id": 1}])
+
+    def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return [lookup]
+
+    def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return console_destination()
+"""
+
+
+@pytest.fixture
+def big_answer():
+    """A local server answering every GET with 3 KB."""
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = b"x" * 3 * 1024
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/big"
+    server.shutdown()
+
+
+def test_max_body_kb_caps_what_a_fixture_stores(project, big_answer):
+    project.write_pipeline("fetcher", FETCHER)
+    env = {"CLI_TEST_URL": big_answer}
+    args = ("test", "fetcher", "--no-input", "--save-fixture", FIXTURE)
+
+    refused = project.cli(*args, "--max-body-kb", "2", env=env)
+    assert refused.code != 0, str(refused)
+    assert "3 KB" in refused.text and "--max-body-kb" in refused.text
+    assert not (project.path / FIXTURE).exists()
+
+    stored = project.cli(*args, "--max-body-kb", "4", env=env)
+    assert stored.code == 0, str(stored)
+    assert "xxxx" in (project.path / FIXTURE).read_text()

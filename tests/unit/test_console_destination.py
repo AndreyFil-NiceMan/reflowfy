@@ -2,7 +2,6 @@
 
 from datetime import datetime, timezone
 
-import pytest
 
 from reflowfy.destinations.base import RetryConfig
 from reflowfy.destinations.console import ConsoleDestination, console_destination

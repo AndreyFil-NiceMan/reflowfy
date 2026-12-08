@@ -210,6 +210,7 @@ class TestRun:
 class TestCheck:
     def test_lists_reflowfy_pods(self, monkeypatch):
         seen: List[List[str]] = []
+
         def run(cmd: List[str], **kw: Any) -> MagicMock:
             seen.append(cmd)
             return MagicMock(returncode=0)

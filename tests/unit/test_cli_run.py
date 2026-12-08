@@ -60,9 +60,7 @@ class TestRunCommand:
         assert len(calls) == 2
 
         # First call: build
-        assert calls[0] == call(
-            ["docker", "compose", "build", "--no-cache"], check=True
-        )
+        assert calls[0] == call(["docker", "compose", "build", "--no-cache"], check=True)
         # Second call: up
         assert calls[1] == call(["docker", "compose", "up"])
 
@@ -89,8 +87,6 @@ class TestRunCommand:
         assert len(calls) == 2
 
         # Build step
-        assert calls[0] == call(
-            ["docker", "compose", "build", "--no-cache"], check=True
-        )
+        assert calls[0] == call(["docker", "compose", "build", "--no-cache"], check=True)
         # Up step with -d
         assert calls[1] == call(["docker", "compose", "up", "-d"])

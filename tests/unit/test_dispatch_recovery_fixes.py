@@ -25,8 +25,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.drive_loop as loop_mod
-import reflowfy.reflow_manager.pipeline_runner as runner_mod
-import reflowfy.reflow_manager.recovery as recovery_mod
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Base, Execution, Job
@@ -83,8 +81,15 @@ class _FakeDispatcher:
         self.complete = complete
         self.calls: List[int] = []
 
-    async def dispatch_jobs_batch(self, jobs, pipeline_name, rate_limit=None,
-                                  on_sent=None, should_stop=None, on_unsendable=None):
+    async def dispatch_jobs_batch(
+        self,
+        jobs,
+        pipeline_name,
+        rate_limit=None,
+        on_sent=None,
+        should_stop=None,
+        on_unsendable=None,
+    ):
         self.calls.append(len(jobs))
         sent = 0
         for payload in jobs:
@@ -198,8 +203,15 @@ def test_pause_mid_chunk_stops_sending(db):
     _add_jobs(db, 4)
 
     class _PausingDispatcher(_FakeDispatcher):
-        async def dispatch_jobs_batch(self, jobs, pipeline_name, rate_limit=None,
-                                      on_sent=None, should_stop=None, on_unsendable=None):
+        async def dispatch_jobs_batch(
+            self,
+            jobs,
+            pipeline_name,
+            rate_limit=None,
+            on_sent=None,
+            should_stop=None,
+            on_unsendable=None,
+        ):
             sent = 0
             for payload in jobs:
                 if should_stop():
@@ -340,14 +352,22 @@ async def test_claim_job_transitions(tmp_path):
         await conn.run_sync(Base.metadata.create_all)
         await conn.execute(
             Execution.__table__.insert().values(
-                execution_id="e", pipeline_name="p", state="running",
-                created_at=_now(), updated_at=_now(),
+                execution_id="e",
+                pipeline_name="p",
+                state="running",
+                created_at=_now(),
+                updated_at=_now(),
             )
         )
         await conn.execute(
             Job.__table__.insert().values(
-                job_id="j", execution_id="e", job_payload={}, state="dispatched",
-                attempts=0, created_at=_now(), updated_at=_now(),
+                job_id="j",
+                execution_id="e",
+                job_payload={},
+                state="dispatched",
+                attempts=0,
+                created_at=_now(),
+                updated_at=_now(),
             )
         )
     await engine.dispose()
@@ -395,7 +415,6 @@ def test_drive_loop_survives_a_database_outage(db, monkeypatch):
     assert db.query(Execution).one().state == "completed"
 
 
-
 # ----- dispatch-loop ownership lease ---------------------------------------------
 
 
@@ -431,9 +450,7 @@ def test_drive_loop_stands_by_then_takes_over_a_dead_loop(db, monkeypatch):
     async def sleep_and_age(seconds):
         waits["n"] += 1
         if waits["n"] == 3:  # the dead pod's heartbeat goes stale
-            db.query(Execution).update(
-                {"driver_heartbeat_at": _now() - timedelta(seconds=600)}
-            )
+            db.query(Execution).update({"driver_heartbeat_at": _now() - timedelta(seconds=600)})
             db.commit()
         await real_sleep(0)
 
@@ -452,8 +469,15 @@ def test_drive_loop_stops_when_another_loop_took_over(db):
     _add_jobs(db, 3)
 
     class _Thief(_FakeDispatcher):
-        async def dispatch_jobs_batch(self, jobs, pipeline_name, rate_limit=None,
-                                      on_sent=None, should_stop=None, on_unsendable=None):
+        async def dispatch_jobs_batch(
+            self,
+            jobs,
+            pipeline_name,
+            rate_limit=None,
+            on_sent=None,
+            should_stop=None,
+            on_unsendable=None,
+        ):
             self.db.query(Execution).update({"driver_id": "other"})
             self.db.commit()
             return 0
@@ -487,8 +511,12 @@ def test_release_drivers_on_host_frees_only_that_hosts_leases(db):
 def test_release_drivers_on_host_frees_planner_and_recovery_leases_too(db):
     """A planner killed by a container restart left its lease to expire, so recovery
     waited DRIVER_LEASE_SECONDS for nothing."""
-    for eid, owner in (("e", "plan:pod-a:12:ab"), ("e2", "recover:pod-a:3:cd"),
-                       ("e3", "plan:pod-b:1:ef"), ("e4", "pod-a2:9:aa")):
+    for eid, owner in (
+        ("e", "plan:pod-a:12:ab"),
+        ("e2", "recover:pod-a:3:cd"),
+        ("e3", "plan:pod-b:1:ef"),
+        ("e4", "pod-a2:9:aa"),
+    ):
         if eid != "e":
             db.add(Execution(execution_id=eid, pipeline_name="p", state="pending"))
         db.commit()
@@ -521,15 +549,23 @@ async def test_heartbeat_refreshes_updated_at_only_while_running(tmp_path, monke
         await conn.run_sync(Base.metadata.create_all)
         await conn.execute(
             Execution.__table__.insert().values(
-                execution_id="e", pipeline_name="p", state="running",
-                created_at=old, updated_at=old,
+                execution_id="e",
+                pipeline_name="p",
+                state="running",
+                created_at=old,
+                updated_at=old,
             )
         )
         for job_id, state in (("run", "running"), ("done", "completed")):
             await conn.execute(
                 Job.__table__.insert().values(
-                    job_id=job_id, execution_id="e", job_payload={}, state=state,
-                    attempts=1, created_at=old, updated_at=old,
+                    job_id=job_id,
+                    execution_id="e",
+                    job_payload={},
+                    state=state,
+                    attempts=1,
+                    created_at=old,
+                    updated_at=old,
                 )
             )
     await engine.dispose()
@@ -558,7 +594,9 @@ async def test_heartbeat_refreshes_updated_at_only_while_running(tmp_path, monke
 def test_a_beating_job_survives_the_running_lease(db):
     """The manager side of the contract: a fresh updated_at keeps a running job."""
     beating = _add_jobs(db, 1, state="running", updated_at=_now(), attempts=1)
-    silent = _add_jobs(db, 1, state="running", updated_at=_now() - timedelta(minutes=10), attempts=1)
+    silent = _add_jobs(
+        db, 1, state="running", updated_at=_now() - timedelta(minutes=10), attempts=1
+    )
 
     result = JobManager(db).reclaim_expired_leases(
         "e", running_lease_seconds=300, dispatch_lease_seconds=3600, max_attempts=3
@@ -575,7 +613,9 @@ def test_a_beating_job_survives_the_running_lease(db):
 
 def test_requeue_failed_resets_jobs_and_filters_by_error(db):
     a = _add_jobs(db, 1, state="failed", attempts=3, error_message="No search context found")
-    b = _add_jobs(db, 1, state="failed", attempts=3, error_message="Destination health check failed")
+    b = _add_jobs(
+        db, 1, state="failed", attempts=3, error_message="Destination health check failed"
+    )
     ok = _add_jobs(db, 1, state="completed")
     jm = JobManager(db)
 
@@ -692,14 +732,23 @@ def test_an_unsendable_job_fails_the_job_and_the_run_ends(db):
     _add_jobs(db, 3)
 
     class _Dispatcher(_FakeDispatcher):
-        async def dispatch_jobs_batch(self, jobs, pipeline_name, rate_limit=None, on_sent=None,
-                                      should_stop=None, on_unsendable=None):
+        async def dispatch_jobs_batch(
+            self,
+            jobs,
+            pipeline_name,
+            rate_limit=None,
+            on_sent=None,
+            should_stop=None,
+            on_unsendable=None,
+        ):
             for payload in jobs:
                 if payload["job_id"] == "j1":
                     on_unsendable(payload, "The job message is too large for Kafka")
                     continue
                 on_sent(payload)
-                self.db.query(Job).filter(Job.job_id == payload["job_id"]).update({"state": "completed"})
+                self.db.query(Job).filter(Job.job_id == payload["job_id"]).update(
+                    {"state": "completed"}
+                )
                 self.db.commit()
             return 2
 

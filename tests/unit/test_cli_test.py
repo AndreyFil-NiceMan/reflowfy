@@ -34,18 +34,18 @@ def temp_workspace():
 def clean_pipeline_registry():
     """Clean pipeline registry before and after each test to prevent auto-discovery pollution."""
     from reflowfy.core.registry import pipeline_registry
-    
+
     # Save the original registry state
     original = {}
-    if hasattr(pipeline_registry, '_pipelines'):
+    if hasattr(pipeline_registry, "_pipelines"):
         original = pipeline_registry._pipelines.copy()
         # Clear for the test
         pipeline_registry._pipelines.clear()
-        
+
     yield
-    
+
     # Restore after the test
-    if hasattr(pipeline_registry, '_pipelines'):
+    if hasattr(pipeline_registry, "_pipelines"):
         pipeline_registry._pipelines.clear()
         pipeline_registry._pipelines.update(original)
 
