@@ -30,6 +30,28 @@ Push vs pull is the whole distinction: an `AbstractPipeline` pulls its records f
 | 7 | Where may `start_pipeline` be called? | Transformations and `define_destination`. Lifecycle hooks later. |
 | 8 | Destination vs function | Both: `pipeline_destination` (records → PushPipeline) and `start_pipeline` (anything else). Same buffer, same commit. |
 | 9 | `records_per_job` default | 100 (was `ids_batch_size = 1`). |
+| 10 | `enable_duplicate_jobs` | Renamed `enable_duplicate_records` — dedup is per record, not per job. Old name removed, no alias. |
+
+## Step 0 — `enable_duplicate_jobs` → `enable_duplicate_records`
+
+The setting has been per-record content dedup since the worker-side rewrite; the name still
+says "jobs". Rename it everywhere, old name removed (no users yet, as decision 3):
+
+- `AbstractPipeline.enable_duplicate_records` class attribute and `__init__` kwarg
+  (`core/abstract_pipeline.py`), its `dedup_key` check message and `to_dict()` key.
+- Manager: `/run` request body (`reflow_manager/schemas.py`), the query parameter in `app.py`,
+  `ReflowManager.run_pipeline_jobs` / `PipelineRunner` arguments.
+- Comments/docstrings in worker, destinations, store, observability.
+- Tests (`tests/unit`, `tests/e2e`, `tests/e2e_distributed`), `README.md`, CLAUDE.md,
+  `docs/TESTING_PIPELINES.md`, and `docs/enable_duplicate_jobs.md` →
+  `docs/enable_duplicate_records.md`. Dated specs/plans under `docs/superpowers/` stay as
+  written (history).
+- Unchanged: the payload flag `dedup_check`, the `processed_records` table, the
+  `records_deduplicated` stats field and `reflowfy_records_deduplicated_total` metric.
+- `pipeline_destination`'s dedup (step 2) is described with the new name.
+
+Pure rename: no new state, stats or metric. Done first, as its own small PR, so the
+`PushPipeline` diff does not carry it.
 
 ## Step 1 — `PushPipeline`
 
@@ -96,8 +118,7 @@ def by_type(record, params):
 - `send` appends to the buffer; it never starts anything itself, so in a `fan_out` whose other
   destination fails, nothing starts and the job's retry does not start it twice. `send` cannot
   fail on I/O, so its retries are moot. `health_check` is always healthy.
-- `identity_config()` = `(target, params)`, so content dedup (`enable_duplicate_jobs = False`)
-  keeps a record from going to the same pipeline twice. `_group_key` groups records routed to
+- `identity_config()` = `(target, params)`, so content dedup (`enable_duplicate_records = False`) keeps a record from going to the same pipeline twice. `_group_key` groups records routed to
   the same target+params into one request.
 - Validation (target registered, params valid) runs at construction, i.e. in
   `define_destination` / routing — the same messages as `start_pipeline`.
@@ -185,7 +206,8 @@ A start that fails on the manager (e.g. the pipeline was removed by a deploy) ma
 
 ## Order of work
 
-1. Step 1: rename + migration (one PR).
+0. Step 0: `enable_duplicate_records` rename (one small PR).
+1. Step 1: `PushPipeline` rename + migration (one PR).
 2. Step 2 core: buffer, table, poller, validation, `start_pipeline`.
 3. `pipeline_destination` (+ bare-class shorthand, fan_out / per-record routing tests).
 4. Step 2 surfaces: CLI preview, `reflowfy.testing`, stats route, docs, E2E.
