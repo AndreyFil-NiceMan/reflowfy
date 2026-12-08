@@ -13,7 +13,7 @@ Prerequisites:
     - Mock HTTP server running on localhost:8091
 
 Run with:
-    pytest tests/e2e/test_id_based_define_jobs.py -v
+    pytest tests/e2e/test_push_define_jobs.py -v
 """
 
 import os
@@ -26,7 +26,7 @@ from tests.e2e.polling import POLL_INTERVAL
 BASE_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
 MOCK_URL = os.getenv("MOCK_HTTP_BASE_URL", "http://localhost:8091")
 
-PIPELINE_NAME = "e2e_id_based_define_jobs"
+PIPELINE_NAME = "e2e_push_define_jobs"
 PARENT_IDS = [7, 8]
 CHILDREN_PER_ID = 3
 EXPECTED_JOBS = len(PARENT_IDS) * CHILDREN_PER_ID
@@ -67,7 +67,7 @@ def _received(execution_id: str) -> list:
     return [r for r in records if r.get("_execution_id") == execution_id]
 
 
-class TestIdBasedDefineJobs:
+class TestPushDefineJobs:
     """define_jobs owns the splitting for a PushPipeline."""
 
     def setup_method(self):
@@ -106,9 +106,9 @@ class TestIdBasedDefineJobs:
         records = _received(execution_id)
         assert len(records) == EXPECTED_JOBS
         for record in records:
-            assert record["saw_ids_param"] is False, (
-                f"Worker received the full 'ids' list in runtime_params: {record}"
-            )
+            assert (
+                record["saw_ids_param"] is False
+            ), f"Worker received the full 'ids' list in runtime_params: {record}"
 
     def test_each_job_runs_with_the_params_its_plan_gave_it(
         self, check_reflow_manager, check_mock_http
@@ -120,7 +120,7 @@ class TestIdBasedDefineJobs:
         records = _received(execution_id)
         assert len(records) == EXPECTED_JOBS
         for record in records:
-            # Every child of parent 7 must see current_id 7, not 8 and not None.
-            assert record["job_current_id"] == record["parent_id"], (
-                f"Job ran with the wrong per-job params: {record}"
-            )
+            # Every child of parent 7 must see parent_id 7, not 8 and not None.
+            assert (
+                record["job_parent_id"] == record["parent_id"]
+            ), f"Job ran with the wrong per-job params: {record}"

@@ -104,8 +104,8 @@ class E2ERevealMidChainPipeline(AbstractPipeline[RevealParams]):
         return trans
 
 
-class IdBasedEnrichParams(RuntimeParams, total=False):
-    """Params for :class:`E2EIdBasedParamsEnrichPipeline`.
+class PushEnrichParams(RuntimeParams, total=False):
+    """Params for :class:`E2EPushParamsEnrichPipeline`.
 
     ``pushed_records`` needs no declaration — PushPipeline injects it, so it is
     already on :class:`RuntimeParams`.
@@ -115,7 +115,7 @@ class IdBasedEnrichParams(RuntimeParams, total=False):
     step1_count: Annotated[int, Param(internal=True)]  # written by params_step1_enrich
 
 
-class E2EIdBasedParamsEnrichPipeline(PushPipeline[IdBasedEnrichParams]):
+class E2EPushParamsEnrichPipeline(PushPipeline[PushEnrichParams]):
     """
     Verifies per-batch runtime_params enrichment for PushPipeline.
 
@@ -124,21 +124,21 @@ class E2EIdBasedParamsEnrichPipeline(PushPipeline[IdBasedEnrichParams]):
     params_step2_verify reads it and confirms the injected source key is present.
     """
 
-    name = "e2e_id_based_params_enrich"
+    name = "e2e_push_params_enrich"
     rate_limit = 3000  # jobs per minute
     records_per_job = 1  # one job per pushed ID
 
-    def define_source(self, runtime_params: IdBasedEnrichParams) -> BaseSource:
+    def define_source(self, runtime_params: PushEnrichParams) -> BaseSource:
         pushed_records = runtime_params.get("pushed_records", [])
         runtime_params["injected_by_source"] = f"source_for_{pushed_records[0]}"
         return e2e_mock(count=5, batch_size=5)
 
     def define_destination(
-        self, records: List[Any], runtime_params: IdBasedEnrichParams
+        self, records: List[Any], runtime_params: PushEnrichParams
     ) -> BaseDestination:
         return e2e_http(body={"records": records})
 
     def define_transformations(
-        self, records: List[Any], runtime_params: IdBasedEnrichParams
+        self, records: List[Any], runtime_params: PushEnrichParams
     ) -> Sequence[BaseTransformation]:
         return [params_step1_enrich(), params_step2_verify()]

@@ -168,7 +168,7 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
 
     - A source is split with :meth:`BaseSource.split` (one job per narrowed source);
       a duck-typed source with no ``split`` is one job.
-    - A :class:`PlannedJob` (from :func:`job` or the ID-based plan) keeps its params
+    - A :class:`PlannedJob` (from :func:`job` or a PushPipeline's plan) keeps its params
       on every job its source splits into; a list of records as its source is one
       job carrying them.
     - Any other iterable is the plan itself: each element is one job, a list of

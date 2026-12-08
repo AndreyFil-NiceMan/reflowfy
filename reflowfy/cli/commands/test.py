@@ -1,6 +1,6 @@
 """Test a pipeline locally without Docker.
 
-One execution path serves both plain and ID-based pipelines: each "batch" (a
+One execution path serves both plain pipelines and PushPipelines: each "batch" (a
 single run, or one ID batch) goes through :func:`run_batch`, and everything
 else is presentation. That matters because the reporting below is the whole
 point of the command, and it used to be written twice.

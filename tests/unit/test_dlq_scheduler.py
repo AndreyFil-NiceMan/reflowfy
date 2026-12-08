@@ -98,7 +98,9 @@ class _Fake:
         self.on_start: Optional[Callable[[str], None]] = None
 
     def stage(self, db: Session, execution_id: str, pipeline_name: str, params: Dict[str, Any]):
-        self.calls.append({"pipeline": pipeline_name, "params": params, "execution_id": execution_id})
+        self.calls.append(
+            {"pipeline": pipeline_name, "params": params, "execution_id": execution_id}
+        )
         if self.error:
             raise self.error
         if self.fail_if and self.fail_if(params):
@@ -167,13 +169,13 @@ def test_poll_with_nothing_due_runs_nothing(db):
 
 
 def test_every_due_job_runs_with_its_own_params(db):
-    _dlq(db, "a", current_id=1)
-    _dlq(db, "a", current_id=2)
+    _dlq(db, "a", slice_id=1)
+    _dlq(db, "a", slice_id=2)
     calls: List[Dict[str, Any]] = []
 
     _scheduler(calls)._poll_and_process()
 
-    assert sorted(c["params"]["current_id"] for c in calls) == [1, 2]
+    assert sorted(c["params"]["slice_id"] for c in calls) == [1, 2]
 
 
 def test_a_failed_run_reschedules_with_backoff(db):

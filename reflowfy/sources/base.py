@@ -54,7 +54,7 @@ class BaseSource(ABC):
 
     # Params the planner attached to this one job, merged into its
     # runtime_params before it runs. None = the job just gets the execution's
-    # params. Set by the ID-based plan and by reflowfy.job(); never serialized
+    # params. Set by a PushPipeline's plan and by reflowfy.job(); never serialized
     # onto the wire, since it travels in the job message's metadata instead.
     job_params: Optional[Dict[str, Any]] = None
 

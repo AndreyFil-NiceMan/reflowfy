@@ -827,7 +827,7 @@ class _BatchedPlan(AbstractPipeline[RuntimeParams]):
 
     def define_jobs(self, runtime_params: Any):
         for i in range(5):
-            yield job([{"i": i}], current_id=i)
+            yield job([{"i": i}], slice_id=i)
 
     def define_transformations(self, records: Any, runtime_params: Any):
         return []
@@ -864,7 +864,7 @@ def test_planning_flushes_one_checkpoint_batch_at_a_time(db, monkeypatch):
     assert inserts == [2, 2, 1]  # streamed, never more than one batch buffered
     db.expire_all()
     jobs = db.query(Job).all()
-    by_id = sorted((j.job_payload["job_params"]["current_id"], j.batch_number) for j in jobs)
+    by_id = sorted((j.job_payload["job_params"]["slice_id"], j.batch_number) for j in jobs)
     assert by_id == [(0, 1), (1, 1), (2, 2), (3, 2), (4, 3)]
     execution = _exec(db)
     assert execution.total_jobs == 5

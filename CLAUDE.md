@@ -172,7 +172,7 @@ Notes:
   `current_ids` → `pushed_records`, `current_id` removed, `ids_batch_size` (default 1) →
   `records_per_job` (default 100). Spec: `docs/superpowers/specs/2026-12-08-push-pipeline-and-start-pipeline.md`.
   Tests: `tests/unit/test_push_pipeline_resolve_source.py`, `test_job_planning_scale.py`,
-  `test_core_gaps.py::TestPushPipeline`; E2E `tests/e2e/test_id_based_pipeline.py`.
+  `test_core_gaps.py::TestPushPipeline`; E2E `tests/e2e/test_push_pipeline.py`.
 
 ### Starting a pipeline from a job: `start_pipeline`
 

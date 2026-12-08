@@ -156,22 +156,18 @@ def test_result_is_cached_and_file_read_once(tmp_path: Path) -> None:
 
 def test_push_pipeline_loads_query_from_queries_folder(tmp_path: Path) -> None:
     (tmp_path / "queries").mkdir()
-    (tmp_path / "queries" / "by_id.sql").write_text("SELECT * FROM t WHERE id = {{ current_id }}")
+    (tmp_path / "queries" / "by_id.sql").write_text("SELECT * FROM t WHERE id = {{ order_id }}")
 
-    pipeline = _make_pipeline(
-        tmp_path / "pipelines" / "p.py", "id_based_sql", base=PushPipeline
-    )
+    pipeline = _make_pipeline(tmp_path / "pipelines" / "p.py", "push_sql", base=PushPipeline)
 
-    assert pipeline.load_query("by_id.sql") == "SELECT * FROM t WHERE id = {{ current_id }}"
+    assert pipeline.load_query("by_id.sql") == "SELECT * FROM t WHERE id = {{ order_id }}"
 
 
 def test_push_pipeline_parses_json_and_raw_text(tmp_path: Path) -> None:
     (tmp_path / "queries").mkdir()
     (tmp_path / "queries" / "q.json").write_text('{"term": {"id": 1}}')
 
-    pipeline = _make_pipeline(
-        tmp_path / "pipelines" / "p.py", "id_based_json", base=PushPipeline
-    )
+    pipeline = _make_pipeline(tmp_path / "pipelines" / "p.py", "push_json", base=PushPipeline)
 
     assert pipeline.load_query("q.json") == {"term": {"id": 1}}
     assert pipeline.load_query_text("q.json") == '{"term": {"id": 1}}'
@@ -180,9 +176,7 @@ def test_push_pipeline_parses_json_and_raw_text(tmp_path: Path) -> None:
 def test_push_pipeline_missing_query_raises(tmp_path: Path) -> None:
     (tmp_path / "queries").mkdir()
 
-    pipeline = _make_pipeline(
-        tmp_path / "pipelines" / "p.py", "id_based_missing", base=PushPipeline
-    )
+    pipeline = _make_pipeline(tmp_path / "pipelines" / "p.py", "push_missing", base=PushPipeline)
 
     with pytest.raises(FileNotFoundError):
         pipeline.load_query("nope.sql")

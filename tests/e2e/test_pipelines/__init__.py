@@ -28,7 +28,7 @@ from tests.e2e.test_pipelines import (
 from tests.e2e.test_pipelines import (
     id_based_api_batch_pipeline_test as id_based_api_batch_pipeline_test,
 )
-from tests.e2e.test_pipelines import id_based_pipeline_test as id_based_pipeline_test
+from tests.e2e.test_pipelines import push_pipeline_test as push_pipeline_test
 from tests.e2e.test_pipelines import kafka_dest_test_pipeline as kafka_dest_test_pipeline
 from tests.e2e.test_pipelines import rate_limit_test_pipeline as rate_limit_test_pipeline
 from tests.e2e.test_pipelines import (

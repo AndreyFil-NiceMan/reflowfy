@@ -22,7 +22,9 @@ def ids(n: int) -> List[int]:
 
 
 class TestPlanning:
-    def test_default_is_one_job_per_id(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_default_is_one_job_per_id(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         execution = manager.run("dist_ids_b1", params(records=ids(120)))
 
         stats = manager.wait(execution)
@@ -31,7 +33,7 @@ class TestPlanning:
         assert_exactly_once(sink, channel, ids(120))
         assert {b["size"] for b in sink.batches(channel)} == {1}
 
-    def test_ids_batch_size_groups_ids_and_keeps_the_short_tail(
+    def test_records_per_job_groups_ids_and_keeps_the_short_tail(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
         execution = manager.run("dist_ids_b7", params(records=ids(100)))
@@ -42,7 +44,9 @@ class TestPlanning:
         assert sorted(b["size"] for b in sink.batches(channel)) == [2] + [7] * 14
         assert_exactly_once(sink, channel, ids(100))
 
-    def test_ten_thousand_ids_in_batches_of_a_hundred(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_ten_thousand_ids_in_batches_of_a_hundred(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         execution = manager.run("dist_ids_b100", params(records=ids(10000)))
 
         stats = manager.wait(execution, timeout=300)
@@ -61,7 +65,7 @@ class TestPlanning:
         assert_exactly_once(sink, channel, [f"{p}-{c}" for p in ids(30) for c in range(3)])
         # each child job knew which parent it belongs to (the params job(...) attached)
         for batch in sink.batches(channel):
-            assert batch["meta"]["current_id"] is not None
+            assert batch["meta"]["parent_id"] in ids(30), batch
 
 
 class TestWhatAJobSees:
@@ -80,7 +84,9 @@ class TestWhatAJobSees:
 
 
 class TestInputs:
-    def test_unusual_ids_survive_the_round_trip(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_unusual_ids_survive_the_round_trip(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         odd = ["a b", "ü-ß", "x/y", "0", "-5", "emoji-\U0001f600", 2**53 + 1, ""]
         execution = manager.run("dist_ids_b1", params(records=odd))
 
@@ -90,7 +96,9 @@ class TestInputs:
         assert_exactly_once(sink, channel, odd)
 
     @pytest.mark.characterization
-    def test_repeated_ids_are_each_processed(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_repeated_ids_are_each_processed(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         """Pins current behaviour: the list is taken literally, so an ID listed twice runs
         twice. If the framework ever de-duplicates records, change this deliberately."""
         execution = manager.run("dist_ids_b1", params(records=[1, 1, 2, 3]))
@@ -100,7 +108,9 @@ class TestInputs:
         assert stats["state"] == "completed" and stats["total_jobs"] == 4, stats
         assert sorted(sink.ids(channel)) == [1, 1, 2, 3]
 
-    def test_an_empty_id_list_is_rejected_up_front(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_an_empty_id_list_is_rejected_up_front(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         response = manager.try_run("dist_ids_b1", params(records=[]))
 
         assert response.status_code == 422 and "records" in response.text, response.text
@@ -120,7 +130,9 @@ class TestInputs:
 
 
 class TestJobOutcomes:
-    def test_failing_ids_fail_only_their_own_job(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_failing_ids_fail_only_their_own_job(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         execution = manager.run("dist_ids_b7", params(records=ids(28), fail_ids="10"))
 
         stats = manager.wait(execution)
@@ -129,7 +141,9 @@ class TestJobOutcomes:
         assert stats["state"] == "failed" and stats["jobs_failed"] == 1, stats
         assert_exactly_once(sink, channel, [i for i in ids(28) if not 8 <= i <= 14])
 
-    def test_retry_failed_completes_an_id_run(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_retry_failed_completes_an_id_run(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         sink.flag(channel, "broken")
         execution = manager.run("dist_ids_b7", params(records=ids(21), fail_while_flag="broken"))
         assert manager.wait(execution)["jobs_failed"] == 3
@@ -144,7 +158,9 @@ class TestJobOutcomes:
 class TestApiSource:
     """IDBasedAPISource against the sink's mock users API, whose answers the test controls."""
 
-    def test_per_id_requests_deliver_every_user(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_per_id_requests_deliver_every_user(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         execution = manager.run("dist_ids_api", params(records=ids(50)))
 
         stats = manager.wait(execution)
@@ -195,7 +211,9 @@ class TestApiSource:
         assert manager.wait(execution)["state"] == "completed"
         assert_exactly_once(sink, channel, ids(20))
 
-    def test_batch_mode_delivers_every_user(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_batch_mode_delivers_every_user(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         execution = manager.run("dist_ids_api_batch", params(records=ids(50)))
 
         stats = manager.wait(execution)
@@ -203,7 +221,9 @@ class TestApiSource:
         assert stats["state"] == "completed", stats
         assert_exactly_once(sink, channel, ids(50))
 
-    def test_batch_mode_server_error_fails_the_job(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_batch_mode_server_error_fails_the_job(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         sink.rules(f"api:{channel}", status_by_id={"13": 500})
         execution = manager.run("dist_ids_api_batch", params(records=ids(20)))
 
@@ -213,7 +233,9 @@ class TestApiSource:
 
 
 class TestRateLimitAndPause:
-    def test_rate_limit_spaces_id_jobs(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_rate_limit_spaces_id_jobs(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         execution = manager.run("dist_ids_b1", params(records=ids(20)), rate_limit=120)
 
         manager.wait(execution)
@@ -222,7 +244,9 @@ class TestRateLimitAndPause:
         assert 7.0 <= max(arrivals) - min(arrivals) <= 40.0
         assert_exactly_once(sink, channel, ids(20))
 
-    def test_pause_and_resume_an_id_run(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_pause_and_resume_an_id_run(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         execution = manager.run("dist_ids_b1", params(records=ids(40)), rate_limit=60)
         manager.wait_jobs(execution, at_least=5)
         assert manager.post(f"/executions/{execution}/pause").status_code == 200
@@ -265,7 +289,9 @@ class TestConcurrency:
 
         def fire(k: int) -> None:
             barrier.wait(timeout=30)
-            started[k] = manager.run("dist_ids_b7", {**params(records=ids(k * 7)), "run": f"{channel}-{k}"})
+            started[k] = manager.run(
+                "dist_ids_b7", {**params(records=ids(k * 7)), "run": f"{channel}-{k}"}
+            )
 
         threads = [threading.Thread(target=fire, args=(k,)) for k in range(1, count + 1)]
         [t.start() for t in threads]
@@ -278,16 +304,22 @@ class TestConcurrency:
             assert_exactly_once(sink, f"{channel}-{k}", ids(k * 7))
             sink.reset(f"{channel}-{k}")
 
-    def test_concurrent_id_runs_do_not_mix(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_concurrent_id_runs_do_not_mix(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         runs = {}
-        for n, pipeline in enumerate(["dist_ids_b1", "dist_ids_b7", "dist_ids_b100", "dist_ids_fanout"]):
+        for n, pipeline in enumerate(
+            ["dist_ids_b1", "dist_ids_b7", "dist_ids_b100", "dist_ids_fanout"]
+        ):
             tag = f"{channel}-{n}"
             runs[tag] = (pipeline, manager.run(pipeline, {**params(records=ids(60)), "run": tag}))
 
         for tag, (pipeline, execution) in runs.items():
             assert manager.wait(execution)["state"] == "completed", pipeline
             expected: List[Any] = (
-                [f"{p}-{c}" for p in ids(60) for c in range(3)] if pipeline == "dist_ids_fanout" else ids(60)
+                [f"{p}-{c}" for p in ids(60) for c in range(3)]
+                if pipeline == "dist_ids_fanout"
+                else ids(60)
             )
             assert_exactly_once(sink, tag, expected)
             sink.reset(tag)
@@ -295,7 +327,9 @@ class TestConcurrency:
 
 @pytest.mark.chaos
 class TestChaos:
-    def test_a_killed_worker_loses_no_ids(self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any):
+    def test_a_killed_worker_loses_no_ids(
+        self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
+    ):
         execution = manager.run("dist_ids_b7", params(records=ids(140), slow_s=2.0), rate_limit=600)
         manager.wait_jobs(execution, at_least=4)
 

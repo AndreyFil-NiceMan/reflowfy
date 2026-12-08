@@ -165,9 +165,9 @@ class TestTransformationChainEnrichment:
         assert len(records) > 0, "expected records at the destination"
         for r in records:
             assert r.get("_reveal_step1") is True, f"first transform did not run: {r}"
-            assert r.get("second_applied") is True, (
-                f"second transformation was not applied — mid-chain param not honored: {r}"
-            )
+            assert (
+                r.get("second_applied") is True
+            ), f"second transformation was not applied — mid-chain param not honored: {r}"
 
 
 # ---------------------------------------------------------------------------
@@ -193,15 +193,15 @@ class TestDefineSourceEnrichment:
         records = get_received_records()
         assert len(records) > 0
         for r in records:
-            assert r.get("_injected_by_source") == "hello_from_source", (
-                f"define_source enrichment not visible in transformation: {r}"
-            )
+            assert (
+                r.get("_injected_by_source") == "hello_from_source"
+            ), f"define_source enrichment not visible in transformation: {r}"
             saw_injected = r.get("_saw_injected")
             if saw_injected is None:
                 saw_injected = r.get("saw_injected")
-            assert saw_injected == "hello_from_source", (
-                f"define_source enrichment not visible in step2: {r}"
-            )
+            assert (
+                saw_injected == "hello_from_source"
+            ), f"define_source enrichment not visible in step2: {r}"
 
 
 # ---------------------------------------------------------------------------
@@ -209,15 +209,15 @@ class TestDefineSourceEnrichment:
 # ---------------------------------------------------------------------------
 
 
-class TestIdBasedCurrentIdsFlat:
+class TestPushedRecordsFlat:
     """id_pipeline_add_metadata reads runtime_params.get('pushed_records', [])."""
 
     def setup_method(self):
         clear_received_records()
 
-    def test_current_ids_accessible_flat(self):
+    def test_pushed_records_accessible_flat(self):
         result = trigger_pipeline(
-            "e2e_id_based_pipeline_test",
+            "e2e_push_pipeline_test",
             {"records": [1, 2, 3]},
         )
         execution_id = result["execution_id"]
@@ -228,7 +228,7 @@ class TestIdBasedCurrentIdsFlat:
         assert len(records) > 0
         for r in records:
             assert r.get("_processed_by_id_pipeline") is True
-            assert isinstance(r.get("_current_ids"), list), f"pushed_records not a list: {r}"
+            assert isinstance(r.get("_pushed_records"), list), f"pushed_records not a list: {r}"
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +236,7 @@ class TestIdBasedCurrentIdsFlat:
 # ---------------------------------------------------------------------------
 
 
-class TestIdBasedPerBatchEnrichment:
+class TestPushPerBatchEnrichment:
     """
     Each batch gets its own 'injected_by_source' key from define_source.
     Enrichments from batch N must not appear in batch N+1's records.
@@ -247,7 +247,7 @@ class TestIdBasedPerBatchEnrichment:
 
     def test_per_batch_enrichment_is_isolated(self):
         result = trigger_pipeline(
-            "e2e_id_based_params_enrich",
+            "e2e_push_params_enrich",
             {"records": [10, 20]},
         )
         execution_id = result["execution_id"]
