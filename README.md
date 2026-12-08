@@ -461,6 +461,46 @@ To use the pushed records as keys instead (fetch a user per ID, say), implement
 `runtime_params["pushed_records"]`. The whole list is `runtime_params["records"]`, which only
 `define_jobs` sees.
 
+#### Starting another pipeline from a job
+
+A transformation (or `define_destination`) can start another pipeline. The run starts once
+the job succeeds; a job that fails or is dropped starts nothing, and a job that runs again
+does not start it twice.
+
+```python
+from reflowfy import start_pipeline, transformation
+
+@transformation
+def find_new_customers(records, runtime_params):
+    new = [r["customer"] for r in records if r.get("is_new")]
+    if new:
+        start_pipeline("onboard_customers", records=new)       # a PushPipeline: its input
+    start_pipeline("daily_report", params={"region": "eu"})     # any other pipeline: params only
+    return records
+```
+
+Calls in one job with the same target and params become one run, with their records
+concatenated. The parent's params are not passed on. Records must be JSON, at most
+`PIPELINE_START_MAX_RECORDS` (10 000) per run per job; a chain of pipelines starting
+pipelines stops at `PIPELINE_START_MAX_DEPTH` (10). A mistake (unknown pipeline, invalid params)
+fails the job at the call.
+
+To send a job's records to a `PushPipeline`, make it the destination:
+
+```python
+from reflowfy import pipeline_destination
+
+def define_destination(self, records, runtime_params):
+    return pipeline_destination("enrich_orders", params={"region": "eu"})
+    # or simply: return EnrichOrders   (the PushPipeline class, when it needs no params)
+```
+
+It works like any destination: in a list or `fan_out` beside a Kafka topic, or returned per
+record by a `@destination(per_record=True)` function. `reflowfy test` shows
+`→ would start enrich_orders (2 records)` and starts nothing; in a test,
+`run_pipeline(...).started_pipelines`. `/executions/{id}/stats` lists the child runs
+(`child_pipelines`).
+
 ### 4. Logging and Errors
 
 **Logging.** Get a logger at module level with `get_logger(__name__)`. There is no `self` to reach for — it works the same in a transformation, a source factory, or a plain helper:
@@ -659,6 +699,9 @@ class Users(AsyncSource):
   5xx, 429 and connection errors are, honouring `Retry-After`.
 - **Console** (`console_destination`): structured output for local debugging.
 
+- **Another pipeline** (`pipeline_destination`, or a `PushPipeline` class): the job's records
+  become the pushed input of a run of that pipeline.
+
 Return a list (or `fan_out(a, b, optional=[b])`) from `define_destination` to send every record
 to several destinations, or a `@destination(per_record=True)` function to choose one per record.
 
@@ -676,6 +719,8 @@ Services are configured with environment variables. The ones you are most likely
 | `REFLOWFY_API_TOKEN` | API, manager | unset | bearer token required on every route but `/health`, `/metrics` |
 | `TRANSFORM_CONCURRENCY` | worker | `16` | default records in flight for per-record steps and destinations |
 | `MAX_IN_FLIGHT_JOBS` | manager | `1000` | jobs dispatched but not finished, per execution |
+| `PIPELINE_START_MAX_RECORDS`, `PIPELINE_START_MAX_DEPTH` | worker | `10000`, `10` | `start_pipeline` limits: records per child run per job, chain depth |
+| `PIPELINE_START_POLL_SECONDS` | manager | `2` | how often child runs asked for by jobs are started |
 | `JOB_HEARTBEAT_SECONDS`, `JOB_RUNNING_LEASE_SECONDS`, `JOB_MAX_ATTEMPTS` | worker, manager | `30`, `300`, `3` | when a job whose worker disappeared is re-run |
 | `LOG_LEVEL`, `LOG_JSON`, `LOG_DESTINATION` | all | `INFO`, `true`, `stdout` | logging (`elastic` / `both` ship to Elasticsearch) |
 | `API_HOST`, `API_PORT` | API | `0.0.0.0`, `8000` | where the API listens |

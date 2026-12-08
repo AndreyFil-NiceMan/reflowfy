@@ -78,6 +78,7 @@ Other options: `send=False` (stop after `define_destination`), `limit=N`,
 | `result.jobs_dropped` | the reason of each job dropped with `SkipJob` |
 | `result.steps` | one `AppliedStep` per step: name, records in/out, mode, duration |
 | `result.destinations` | what `define_destination` returned per job, to assert its class and config |
+| `result.started_pipelines` | the runs the jobs would start (`start_pipeline`, `pipeline_destination`): one `StartRequest` (`pipeline`, `records`, `params`, `rate_limit`) per target and params. Nothing is started |
 | `result.jobs` | one `JobResult` per job, with the same details |
 
 Assertions that explain themselves when they fail:

@@ -16,6 +16,7 @@ if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotation
     pass
 from reflowfy.cli.utils import console
 from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.start_buffer import StartRequest
 from reflowfy.execution.transformation_runner import SKIPPED_MODE, AppliedStep
 from reflowfy.core.exceptions import TransformationError
 
@@ -57,6 +58,8 @@ class BatchReport:
     sent_count: int = 0
     jobs_dropped: List[str] = field(default_factory=lambda: [])
     """``SkipJob`` reasons, one per job the pipeline dropped."""
+    started_pipelines: List[StartRequest] = field(default_factory=lambda: [])
+    """Runs the jobs would start (``start_pipeline``, ``pipeline_destination``)."""
 
     @property
     def ok(self) -> bool:
@@ -76,6 +79,15 @@ class BatchReport:
             "sent": self.sent,
             "sent_count": self.sent_count,
             "jobs_dropped": list(self.jobs_dropped),
+            "started_pipelines": [
+                {
+                    "pipeline": r.pipeline,
+                    "records": r.record_count,
+                    "params": r.params,
+                    "rate_limit": r.rate_limit,
+                }
+                for r in self.started_pipelines
+            ],
             "steps": [
                 {
                     "name": s.name,
@@ -299,3 +311,12 @@ def report_batch(report: BatchReport, opts: TestOptions, indent: str = "") -> No
         render_failure(report.error, opts, indent)
         return
     render_records(report, opts, indent)
+    render_starts(report, indent)
+
+
+def render_starts(report: BatchReport, indent: str = "") -> None:
+    """One line per run the batch would start. A preview starts nothing."""
+    for request in report.started_pipelines:
+        what = f"{request.record_count} records" if request.records is not None else "no records"
+        params = f", params {request.params}" if request.params else ""
+        console.print(f"{indent}[cyan]→ would start {request.pipeline} ({what}{params})[/cyan]")

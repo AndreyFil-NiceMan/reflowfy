@@ -215,6 +215,9 @@ class ReflowManager:
             "runtime_params": execution.runtime_params,
             "rate_limit": execution.rate_limit,
             "parent_execution_id": execution.parent_execution_id,
+            "depth": execution.depth or 0,
+            # Runs its jobs asked for (start_pipeline / pipeline_destination).
+            "child_pipelines": self._child_pipelines(execution_id),
             # Lifecycle hooks: when they fired (once the execution ended) and
             # what failed in them. Never part of the execution's own state.
             "hooks": {
@@ -230,6 +233,38 @@ class ReflowManager:
             },
             "checkpoints": checkpoints,
         }
+
+    def _child_pipelines(self, execution_id: str, limit: int = 100) -> Dict[str, Any]:
+        """The runs this execution's jobs started: counts by status, and the first
+        ``limit`` requests (``pipeline_starts`` rows, records as a count) with the
+        child execution's state once it exists."""
+        from sqlalchemy import func
+
+        from reflowfy.reflow_manager.redaction import public_row
+        from reflowfy.store.models import PipelineStart
+
+        counts: Dict[str, int] = {}
+        for status, count in (
+            self.db.query(PipelineStart.status, func.count())
+            .filter(PipelineStart.parent_execution_id == execution_id)
+            .group_by(PipelineStart.status)
+            .all()
+        ):
+            counts[status] = count
+        rows = (
+            self.db.query(PipelineStart, Execution.state)
+            .outerjoin(Execution, Execution.execution_id == PipelineStart.execution_id)
+            .filter(PipelineStart.parent_execution_id == execution_id)
+            .order_by(PipelineStart.created_at, PipelineStart.execution_id)
+            .limit(limit)
+            .all()
+        )
+        runs: List[Dict[str, Any]] = []
+        for start, state in rows:
+            run = public_row(start)
+            run["state"] = state
+            runs.append(run)
+        return {"counts": counts, "runs": runs}
 
     def _get_batch_checkpoint_stats(self, execution_id: str) -> List[Dict[str, Any]]:
         """Get stats grouped by batch_number using unified Job table."""

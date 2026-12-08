@@ -10,15 +10,17 @@ in-memory capture, and the network is answered by mocks or a recorded fixture.
 import copy
 import inspect
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
 from reflowfy.core.serialization import to_json_safe
+from reflowfy.core.start_buffer import collect_starts
 from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.pool import loop_pool_scope
+from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.job_runner import (
     log_job_dropped,
     log_skipped_records,
@@ -248,6 +250,32 @@ def _log_job(job: JobResult, logger: Any = logger) -> None:
         log_job_dropped(logger, str(job.skip_reason), job.params.get("skip_extra"))
 
 
+def _pipeline_targets(destination: Any, records: List[Any]) -> List[Tuple[Any, List[Any]]]:
+    """The ``pipeline_destination``s among what a job would send to, with their records."""
+    from reflowfy.destinations.pipeline import PipelineDestination
+
+    if isinstance(destination, PipelineDestination):
+        return [(destination, list(records))]
+    if not isinstance(destination, RecordDestination):
+        return []
+    found: Dict[int, Tuple[Any, List[Any]]] = {}
+    for record in records:
+        for target in destination.destinations_for(record):
+            if isinstance(target, PipelineDestination):
+                found.setdefault(id(target), (target, []))[1].append(record)
+    return list(found.values())
+
+
+async def _would_start(destination: Any, records: List[Any]) -> None:
+    """Ask, as their send would, for the runs a job's ``pipeline_destination``s start.
+
+    For a job whose records go to the capture, not to what ``define_destination``
+    returned: a pipeline destination writes nothing but a request, so a test sees it.
+    """
+    for target, routed in _pipeline_targets(destination, records):
+        await target.send(routed)
+
+
 async def _send(target: BaseDestination, records: List[Any], params: Dict[str, Any]) -> None:
     # Sent and closed in one loop, with this job's connection pool: a Kafka producer
     # belongs to its loop (as in ``reflowfy test`` and the worker).
@@ -310,7 +338,7 @@ def execute(
                 with log_context(
                     execution_id=job_params.get("execution_id"),
                     pipeline_name=job_params.get("pipeline_name"),
-                ):
+                ), collect_starts() as starts:
                     fetched, job.records, job.steps, job.destination = run_job_records(
                         sub, fork, job_params, limit=remaining
                     )
@@ -329,7 +357,13 @@ def execute(
                         else:
                             target = job.destination if destination == "real" else capture
                         run_coroutine_sync(_send(target, job.records, job_params))
+                        if target is capture:
+                            run_coroutine_sync(_would_start(job.destination, job.records))
                         job.sent = True
+                    elif job.records:  # not sent: what its pipeline destinations would ask
+                        run_coroutine_sync(_would_start(job.destination, job.records))
+                    if not job.skip_reason:
+                        job.started_pipelines = starts.grouped()
             except Exception as exc:  # noqa: BLE001 - reported on the result
                 job.error = exc
                 raw = session.main_fetches.get(id(sub))

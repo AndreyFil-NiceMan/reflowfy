@@ -140,6 +140,7 @@ def run_batch(
         report.transformed = result.records
         report.applied = result.steps
         report.jobs_dropped = result.jobs_dropped
+        report.started_pipelines = result.started_pipelines
         report.error = result.error
 
     # Nothing is mocked here: a preview talks to the real systems.

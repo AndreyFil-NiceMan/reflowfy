@@ -225,6 +225,18 @@ class** from `define_destination` (alone or in a list) is `pipeline_destination(
 into one run. Tests: `tests/unit/test_pipeline_destination.py`, the `pipeline_destination`
 cases in `test_pipeline_starts_worker.py`.
 
+**Where it shows.** `reflowfy.testing`'s `execute` wraps each job in `collect_starts()`:
+`JobResult.started_pipelines` / `PipelineResult.started_pipelines` (grouped `StartRequest`s,
+none for a failed or dropped job). When the records go to the capture (or are not sent), the
+job's `PipelineDestination`s — found through `destinations_for` on a record destination — are
+asked as their send would (`runner._would_start`), so a test and a `--dry-run` see them too.
+`reflowfy test` prints `→ would start X (N records, params …)` per run and `started_pipelines`
+in `--json`; nothing is started. `/executions/{id}/stats` has `depth` and `child_pipelines:
+{counts: {status: n}, runs: [...]}` (the first 100 `pipeline_starts` rows through `public_row`,
+records as a count, plus the child execution's `state`). Tests:
+`tests/unit/test_pipeline_starts_surfaces.py`; E2E `tests/e2e/test_start_pipeline.py`
+(`e2e_start_parent`, `e2e_start_via_destination`, `e2e_start_bad_call` → `e2e_start_child`).
+
 ### Typed records and hook returns
 
 `reflowfy` exports the names a pipeline author needs to annotate a hook without a deep import: `Record` (`Dict[str, Any]`), `Records` (`List[Record]`), `Transformations` (`Sequence[BaseTransformation]`), plus `BaseSource` and `BaseDestination`. `Record`/`Records`/`TypedRecord` live in `core/types.py`; `Transformations` beside `BaseTransformation` in `transformations/base.py` (so `core` never imports transformations).

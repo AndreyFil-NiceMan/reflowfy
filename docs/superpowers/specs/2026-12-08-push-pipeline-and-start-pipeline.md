@@ -1,6 +1,6 @@
 # PushPipeline and start_pipeline
 
-Status: being implemented (2026-12-08): steps 0 to 3 are done.
+Status: implemented (2026-12-08). The E2E tests (tests/e2e/test_start_pipeline.py) were written but not run in the build container (no Docker).
 
 ## Goal
 

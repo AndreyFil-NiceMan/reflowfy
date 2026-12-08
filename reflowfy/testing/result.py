@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from reflowfy.core.start_buffer import StartRequest
 from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.core.record_steps import count_skip_reason
 
@@ -26,6 +27,9 @@ class JobResult:
     skip_reason: Optional[str] = None
     """Why the pipeline dropped the job with ``SkipJob``, if it did."""
     error: Optional[BaseException] = None
+    started_pipelines: List[StartRequest] = field(default_factory=lambda: [])
+    """The runs this job would start (``start_pipeline``, ``pipeline_destination``), one per
+    target and params. Empty for a job that failed or was dropped, as in production."""
 
 
 @dataclass
@@ -48,6 +52,11 @@ class PipelineResult:
     def sent(self) -> List[Any]:
         """Every record sent to the destination, across jobs, in order."""
         return [record for job in self.jobs if job.sent for record in job.records]
+
+    @property
+    def started_pipelines(self) -> List[StartRequest]:
+        """Every run the jobs would start, in job order. Nothing is started by a test."""
+        return [request for job in self.jobs for request in job.started_pipelines]
 
     @property
     def records(self) -> List[Any]:
