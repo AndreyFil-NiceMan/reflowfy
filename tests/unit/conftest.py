@@ -47,3 +47,13 @@ def _no_lifecycle_listener():
     from reflowfy.reflow_manager import lifecycle
 
     lifecycle.uninstall()
+
+
+@pytest.fixture(autouse=True)
+def _no_start_target_discovery(monkeypatch):
+    """start_pipeline discovers the project when its target is missing. Under the unit
+    suite the cwd is this repo, whose example pipelines must not be imported into the
+    registry mid-test: count discovery as done unless a test resets it."""
+    from reflowfy.core import pipeline_starts
+
+    monkeypatch.setattr(pipeline_starts, "_discovery_ran", True)

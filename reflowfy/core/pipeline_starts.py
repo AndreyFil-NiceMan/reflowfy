@@ -71,6 +71,27 @@ def _json_values(owner: str, what: str, values: List[Any]) -> None:
             ) from None
 
 
+_discovery_ran = False
+
+
+def _discovered(pipeline: str) -> Any:
+    """``pipeline`` after discovering the project's pipelines, once per process.
+
+    A run that loaded only some of the project — ``reflowfy test`` on one file, a pytest
+    that imported only the parent's module — has not registered the pipeline it starts.
+    The services discover everything at startup, so for them this finds nothing new.
+    """
+    global _discovery_ran
+    from reflowfy.core.registry import pipeline_registry
+
+    if not _discovery_ran:
+        _discovery_ran = True
+        from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
+
+        discover_and_load_pipelines()
+    return pipeline_registry.get(pipeline)
+
+
 def check_target(
     pipeline: str,
     *,
@@ -88,7 +109,7 @@ def check_target(
     from reflowfy.core.registry import pipeline_registry
 
     owner = owner or f"start_pipeline({pipeline!r})"
-    target = pipeline_registry.get(pipeline)
+    target = pipeline_registry.get(pipeline) or _discovered(pipeline)
     if target is None:
         raise PipelineStartError(
             f"{owner}: no pipeline named {pipeline!r} is registered"

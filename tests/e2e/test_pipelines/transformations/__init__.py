@@ -6,8 +6,8 @@ Import any transformation from this module and instantiate it in define_transfor
 
 The second argument to every transformation function is runtime_params — a flat
 mutable dict that merges user-supplied pipeline parameters with execution-context
-keys (execution_id, batch_id, pipeline_name, created_at, pushed_records for id-based
-pipelines). Any keys written into runtime_params are visible to subsequent
+keys (execution_id, batch_id, pipeline_name, created_at, pushed_records for a
+PushPipeline). Any keys written into runtime_params are visible to subsequent
 transformations and to the destination within the same job execution.
 """
 

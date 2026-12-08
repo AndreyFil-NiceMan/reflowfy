@@ -207,6 +207,28 @@ def invoke(*args: str, input: Optional[str] = None) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _two_pipelines_file(path: Any, first: str, second: str) -> None:
+    """A file defining two pipelines, as a user's module would."""
+    body = "\n".join(textwrap.dedent(f"""
+            class P{i}(AbstractPipeline[RuntimeParams]):
+                name = "{name}"
+
+                def define_source(self, runtime_params):
+                    return MockSource(data=[{{"id": 1}}])
+
+                def define_transformations(self, records, runtime_params):
+                    return []
+
+                def define_destination(self, records, runtime_params):
+                    return console_destination()
+            """) for i, name in enumerate((first, second)))
+    path.write_text(
+        "from reflowfy import AbstractPipeline, RuntimeParams\n"
+        "from reflowfy.sources.mock import MockSource\n"
+        "from reflowfy.destinations.console import console_destination\n" + body
+    )
+
+
 class TestResolvePipeline:
     def test_by_name(self):
         _pipeline("cli_by_name")
@@ -254,6 +276,41 @@ class TestResolvePipeline:
         assert "Testing cli_from_file" in result.output
         assert "Fetched 2 records" in result.output
 
+    def test_by_path_discovers_the_rest_of_the_project(self, tmp_path, monkeypatch):
+        # A pipeline the file starts lives in another file: it must be registered too.
+        project = tmp_path / "cli_path_project"
+        project.mkdir()
+        _two_pipelines_file(project / "parent.py", "cli_path_parent", "cli_path_other")
+        calls: List[str] = []
+
+        def discover(*args: Any, **kwargs: Any) -> int:
+            calls.append("discover")
+            _pipeline("cli_path_child")  # another project file
+            import importlib
+
+            sys.path.insert(0, str(tmp_path))  # as discovery does with the cwd
+            importlib.import_module("cli_path_project.parent")
+            return 2
+
+        monkeypatch.setattr(
+            "reflowfy.core.pipeline_discovery.discover_and_load_pipelines", discover
+        )
+        result = invoke(str(project / "parent.py"), "--no-input", input="1\n")
+
+        assert calls == ["discover"]
+        assert pipeline_registry.get("cli_path_child") is not None
+        # Only the file's own pipelines are offered, not the whole project's.
+        assert result.exit_code == 1, result.output
+        assert "Found: cli_path_parent, cli_path_other" in result.output
+
+    def test_a_file_outside_the_project_is_loaded_once(self, tmp_path):
+        _pipeline("cli_project_pipeline")  # registered by discovery, not in the file
+        path = tmp_path / "elsewhere.py"
+        _two_pipelines_file(path, "cli_outside_one", "cli_outside_two")
+        result = invoke(str(path), "--no-input")
+        assert result.exit_code == 1
+        assert "Found: cli_outside_one, cli_outside_two" in result.output
+
     def test_missing_file(self):
         result = invoke("nowhere/missing.py", "--no-input")
         assert result.exit_code == 1
@@ -274,9 +331,7 @@ class TestResolvePipeline:
         assert "No pipelines found in the file" in result.output
 
     def test_several_pipelines_with_no_input_refuses_to_guess(self, tmp_path):
-        _pipeline("cli_multi_one")
-        _pipeline("cli_multi_two")
-        (tmp_path / "several.py").write_text("X = 1\n")
+        _two_pipelines_file(tmp_path / "several.py", "cli_multi_one", "cli_multi_two")
         result = invoke("several.py", "--no-input")
         assert result.exit_code == 1
         assert "2 pipelines in that file; name the one you want" in result.output
@@ -284,18 +339,14 @@ class TestResolvePipeline:
 
     @pytest.mark.parametrize("choice, expected", [("2", "cli_pick_two"), ("", "cli_pick_one")])
     def test_several_pipelines_prompts_for_one(self, tmp_path, choice, expected):
-        _pipeline("cli_pick_one")
-        _pipeline("cli_pick_two")
-        (tmp_path / "several.py").write_text("X = 1\n")
+        _two_pipelines_file(tmp_path / "several.py", "cli_pick_one", "cli_pick_two")
         result = invoke("several.py", "--dry-run", input=f"{choice}\n")
         assert result.exit_code == 0, result.output
         assert "Found multiple pipelines" in result.output
         assert f"Testing {expected}" in result.output
 
     def test_several_pipelines_invalid_choice(self, tmp_path):
-        _pipeline("cli_bad_one")
-        _pipeline("cli_bad_two")
-        (tmp_path / "several.py").write_text("X = 1\n")
+        _two_pipelines_file(tmp_path / "several.py", "cli_bad_one", "cli_bad_two")
         result = invoke("several.py", input="9\n")
         assert result.exit_code == 1
         assert "Invalid choice" in result.output
