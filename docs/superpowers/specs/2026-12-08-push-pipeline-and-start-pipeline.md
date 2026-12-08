@@ -28,6 +28,7 @@ Push vs pull is the whole distinction: an `AbstractPipeline` pulls its records f
 | 5 | Large payloads | Records travel inline (Postgres JSON, Kafka message). The cap is the guard; anything bigger belongs on a Kafka topic + source. |
 | 6 | `reflowfy.testing.run_pipeline(records=...)` on a `PushPipeline` | Means the pushed input. |
 | 7 | Where may `start_pipeline` be called? | Transformations and `define_destination`. Lifecycle hooks later. |
+| 9 | `records_per_job` default | 100 (was `ids_batch_size = 1`). |
 | 8 | Destination vs function | Both: `pipeline_destination` (records → PushPipeline) and `start_pipeline` (anything else). Same buffer, same commit. |
 
 ## Step 1 — `PushPipeline`
@@ -43,7 +44,7 @@ class EnrichOrders(PushPipeline[EnrichParams]):
 
 - `/run` body: `{"records": [...], ...params}`. `records` is required and must be a non-empty list.
 - **Default (no `define_source`)**: the pushed records are split into jobs of `records_per_job`
-  (default 1? — see "Open while building"), and each job's records go straight to the
+  (default **100**; a pipeline that fetches per record sets it to 1), and each job's records go straight to the
   transformations, no fetch (today's "`define_source` returns a list" case, now the default).
 - **With `define_source(params)`**: the pushed records are keys; the job's slice is
   `params["pushed_records"]` and the hook returns a source to fetch with them.
@@ -191,8 +192,6 @@ A start that fails on the manager (e.g. the pipeline was removed by a deploy) ma
 
 ## Open while building (no user input needed)
 
-- `records_per_job` default: 1 (today's `ids_batch_size`) vs something larger now that records
-  are usually the data itself.
 - Poll interval, and whether the poller shares the DLQ scheduler's loop.
 - Exact behaviour of the commit when the destination is a `fan_out` with a failed optional
   destination (job completes → commit).
