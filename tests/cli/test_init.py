@@ -1,7 +1,12 @@
 """Plan row 2: `reflowfy init`, and the project it makes working as written."""
 
 import json
-import tomllib
+import sys
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # 3.10: tomli is installed there (black, build and pytest need it)
+    import tomli as tomllib
 
 
 def test_creates_the_project(project):
