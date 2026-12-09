@@ -2,7 +2,7 @@
 
 import io
 
-import click
+import typer
 import pytest
 from rich.console import Console
 
@@ -97,14 +97,14 @@ class TestSelect:
 
     @pytest.mark.parametrize("keys", [["\x1b"], [DOWN, "\x03"]])
     def test_cancel_aborts(self, keys):
-        with pytest.raises(click.Abort):
+        with pytest.raises(typer.Abort):
             _pick(keys, ["dev", "prod"])
 
     def test_a_keyboard_interrupt_while_reading_aborts(self):
         def interrupted() -> str:
             raise KeyboardInterrupt
 
-        with pytest.raises(click.Abort):
+        with pytest.raises(typer.Abort):
             select("env", ["a"], console=Console(file=io.StringIO()), getchar=interrupted)
 
 

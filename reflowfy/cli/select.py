@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable, Optional, Sequence
 
 import click
+import typer
 from rich.console import Console
 from rich.markup import escape
 from rich.text import Text
@@ -114,7 +115,7 @@ def select(
 ) -> Any:
     """Show ``options`` and return the one picked (``UNSET`` for the
     ``(leave unset)`` row, shown first when ``allow_unset``). The cursor starts on
-    ``default`` when it is one of them. Esc or Ctrl-C raises ``click.Abort``.
+    ``default`` when it is one of them. Esc or Ctrl-C raises ``typer.Abort``.
     """
     from rich.live import Live
 
@@ -137,5 +138,7 @@ def select(
                     break
             live.update(render(rows, state, default), refresh=True)
     if state.cancelled:
-        raise click.Abort()
+        # typer's own Abort: typer 0.29+ vendors click, and its CLI does not catch the
+        # separate click package's Abort (a traceback instead of "Aborted!").
+        raise typer.Abort()
     return rows[state.index]
