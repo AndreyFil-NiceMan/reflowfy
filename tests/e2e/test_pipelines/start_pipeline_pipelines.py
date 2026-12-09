@@ -6,6 +6,9 @@
   child with the job's ids, the plain child with params.
 - ``e2e_start_via_destination``: ``define_destination`` returns the child's class.
 - ``e2e_start_bad_call``: asks for a pipeline that does not exist; its job fails.
+- ``e2e_start_per_record``: an async per-record step (with a timeout) asks for the push
+  child once per record, and a per-record destination (with a timeout) routes them.
+  Production merges the job's requests into one run; ``reflowfy test`` runs one per call.
 """
 
 from typing import Any, Dict, List, cast
@@ -14,6 +17,7 @@ from typing_extensions import Annotated, NotRequired
 
 from reflowfy import (
     AbstractPipeline,
+    destination,
     BaseDestination,
     BaseSource,
     Param,
@@ -140,3 +144,29 @@ class E2EStartBadCall(AbstractPipeline[RuntimeParams]):
         self, records: Records, runtime_params: RuntimeParams
     ) -> BaseDestination:
         return e2e_console(pretty_print=False, max_records_display=1)
+
+
+@transformation("e2e_start_each", per_record=True, concurrency=4, timeout=5.0)
+async def e2e_start_each(record: Any, runtime_params: Dict[str, Any]) -> Any:
+    start_pipeline("e2e_start_child", records=[{"parent_id": _id(record)}])
+    return record
+
+
+@destination(name="e2e_start_route", per_record=True, timeout=5.0)
+async def e2e_start_route(record: Any, runtime_params: Dict[str, Any]) -> Any:
+    return e2e_console(pretty_print=False, max_records_display=1)
+
+
+class E2EStartPerRecord(AbstractPipeline[RuntimeParams]):
+    name = "e2e_start_per_record"
+
+    def define_source(self, runtime_params: RuntimeParams) -> BaseSource:
+        return e2e_mock(count=6, batch_size=6)
+
+    def define_transformations(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> Transformations:
+        return [e2e_start_each]
+
+    def define_destination(self, records: Records, runtime_params: RuntimeParams) -> Any:
+        return e2e_start_route

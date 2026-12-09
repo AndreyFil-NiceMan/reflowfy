@@ -76,6 +76,21 @@ class TestDelivery:
         assert child["parent_execution_id"] == parent and child["depth"] == 1, child
         assert child["total_jobs"] == 2  # 20 records, records_per_job 10
 
+    def test_a_job_calling_once_per_record_starts_one_merged_child(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        """Twenty start_pipeline calls per job: the worker merges them into one run per job
+        (only `reflowfy test` runs one per call, at the call)."""
+        parent = manager.run("dist_start_parent", params(total=60, per_job=20, via="split_call"))
+
+        stats = manager.wait(parent)
+        assert stats["state"] == "completed" and stats["total_jobs"] == 3, stats
+        rows = wait_children(manager, parent, runs=3)
+
+        assert sorted(r["records"] for r in rows) == [20, 20, 20], rows
+        assert {r["state"] for r in rows} == {"completed"}, rows
+        assert_exactly_once(sink, channel, ids(60))
+
     def test_a_failed_parent_job_starts_nothing(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):

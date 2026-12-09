@@ -16,7 +16,7 @@ from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
 from reflowfy.core.serialization import to_json_safe
-from reflowfy.core.start_buffer import collect_starts
+from reflowfy.core.start_buffer import StartBuffer, collect_starts
 from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.pool import loop_pool_scope
@@ -190,7 +190,9 @@ def _instrument(
             elif name in hooks.capture:
                 job_index = progress.job
                 steps[position] = _RecordingStep(
-                    step, session, lambda out: hooks.captured.setdefault(name, {}).update({job_index: out})
+                    step,
+                    session,
+                    lambda out: hooks.captured.setdefault(name, {}).update({job_index: out}),
                 )
             session.current_step = name
         return steps
@@ -203,7 +205,9 @@ def _instrument(
     if inspect.iscoroutinefunction(original):
         # An async hook stays async, so the runner awaits it on the job's loop.
 
-        async def define_transformations_async(records: List[Any], runtime_params: Any) -> List[Any]:
+        async def define_transformations_async(
+            records: List[Any], runtime_params: Any
+        ) -> List[Any]:
             start()
             return swap(await original(records, runtime_params))
 
@@ -298,6 +302,7 @@ def execute(
     hooks: Optional[StepHooks] = None,
     sender: Optional[Callable[[Any, List[Any], Dict[str, Any]], None]] = None,
     job_logger: Any = None,
+    depth: int = 0,
 ) -> PipelineResult:
     """Plan and run every job of a private copy of a pipeline inside ``session``.
 
@@ -308,6 +313,7 @@ def execute(
     ``sender(destination, records, job_params)`` replaces how a job's records are
     sent (``reflowfy test`` prints and health-checks); it raises to fail the job.
     ``job_logger`` is where the skip/drop lines go (default ``reflowfy.testing``).
+    ``depth`` is the run's place in a chain of started pipelines (0: started by a user).
     """
     result = PipelineResult(pipeline=fork.name, params=flat)
     progress = _Progress()
@@ -334,11 +340,15 @@ def execute(
             progress.job, progress.resolutions = job.index, 0
             session.main_sources.add(id(sub))
             patch_sources()
+            starts = StartBuffer(depth=depth)
             try:
-                with log_context(
-                    execution_id=job_params.get("execution_id"),
-                    pipeline_name=job_params.get("pipeline_name"),
-                ), collect_starts() as starts:
+                with (
+                    log_context(
+                        execution_id=job_params.get("execution_id"),
+                        pipeline_name=job_params.get("pipeline_name"),
+                    ),
+                    collect_starts(buffer=starts),
+                ):
                     fetched, job.records, job.steps, job.destination = run_job_records(
                         sub, fork, job_params, limit=remaining
                     )
@@ -374,6 +384,7 @@ def execute(
                 result.error = exc
                 break
             finally:
+                job.followed = list(starts.followed)
                 session.in_job = False
                 session.current_step = None
                 session.main_sources.discard(id(sub))
@@ -438,8 +449,11 @@ def run_pipeline(
         >>> assert result.ok
         >>> assert result.sent == [{"data": {"id": 1, "amount": 10.0}, "tax": 2.0}]
     """
-    given = [name for name, value in (("records", records), ("jobs", jobs), ("source", source))
-             if value is not None]
+    given = [
+        name
+        for name, value in (("records", records), ("jobs", jobs), ("source", source))
+        if value is not None
+    ]
     if len(given) > 1:
         raise ValueError(f"pass only one of records, jobs and source (got {', '.join(given)})")
 
@@ -478,9 +492,7 @@ def run_pipeline(
     def go(session: Session) -> PipelineResult:
         for source_type, stubbed in (source_stubs or {}).items():
             session.sources(source_type, stubbed)
-        return execute(
-            fork, flat, plan, session, destination=destination, send=send, limit=limit
-        )
+        return execute(fork, flat, plan, session, destination=destination, send=send, limit=limit)
 
     active = current_session()
     if active is not None:

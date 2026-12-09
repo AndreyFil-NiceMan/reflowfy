@@ -171,6 +171,87 @@ def test_reads_a_real_source(project, source):
     assert batch["records_fetched"] == 25
 
 
+FOLLOWS = """
+import os
+from typing import Any, List
+
+from typing_extensions import Annotated, NotRequired
+
+from reflowfy import (
+    AbstractPipeline,
+    PushPipeline,
+    RuntimeParams,
+    console_destination,
+    kafka_destination,
+    mock_source,
+    start_pipeline,
+    transformation,
+)
+from reflowfy.core.runtime_params import Param
+
+
+class FollowParams(RuntimeParams, total=False):
+    run: Annotated[NotRequired[str], Param(default="")]
+
+
+@transformation(per_record=True, timeout=0.05)
+async def ask(record: Any, runtime_params: Any) -> Any:
+    start_pipeline(
+        "cli_follow_child",
+        records=[{"run": runtime_params.get("run"), "n": record.get("data", record)["n"]}],
+    )
+    return record
+
+
+class FollowParent(AbstractPipeline[FollowParams]):
+    name = "cli_follow_parent"
+
+    def define_source(self, runtime_params: FollowParams) -> Any:
+        return mock_source([{"n": i} for i in range(3)])
+
+    def define_transformations(self, records: List[Any], runtime_params: FollowParams) -> Any:
+        return [ask]
+
+    def define_destination(self, records: List[Any], runtime_params: FollowParams) -> Any:
+        return console_destination(max_records_display=0)
+
+
+class FollowChild(PushPipeline[RuntimeParams]):
+    name = "cli_follow_child"
+
+    def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return []
+
+    def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return kafka_destination(
+            bootstrap_servers=os.environ["E2E_KAFKA_SERVERS"],
+            topic="e2e-cli",
+            security_protocol=os.environ["KAFKA_SECURITY_PROTOCOL"],
+            sasl_mechanism=os.environ["KAFKA_SASL_MECHANISM"],
+            sasl_username=os.environ["KAFKA_SASL_USERNAME"],
+            sasl_password=os.environ["KAFKA_SASL_PASSWORD"],
+        )
+"""
+
+
+def test_a_started_pipeline_runs_at_the_call_and_sends_for_real(project):
+    """`reflowfy test` runs the child each start_pipeline asks for, where it was asked
+    (inside a per-record step whose 50 ms timeout a real Kafka send outlasts), and the
+    child's records reach the real broker."""
+    project.write_pipeline("cli_follow", FOLLOWS)
+    run_id = uuid.uuid4().hex
+    result = cli(project, "test", "cli_follow_parent", "--no-input", "-p", f"run={run_id}")
+    assert result.code == 0, str(result)
+    out = " ".join(result.out.split())  # the terminal width wraps long lines
+    assert out.count("↳ start_pipeline → cli_follow_child (depth 1, 1 records)") == 3
+    assert "production starts 1 run with 3 records" in out
+    assert asyncio.run(_consume(run_id, 3)) == 3
+
+    listed = cli(project, "test", "cli_follow_parent", "--no-input", "--no-follow-starts")
+    assert listed.code == 0, str(listed)
+    assert "→ would start cli_follow_child (3 records)" in listed.out and "↳" not in listed.out
+
+
 def test_a_push_preview_plans_the_jobs_production_runs():
     """The same records through `reflowfy test` and through /run: the same jobs, each
     with the same records."""

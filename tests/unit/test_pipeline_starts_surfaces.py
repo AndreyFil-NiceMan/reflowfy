@@ -134,7 +134,8 @@ def test_a_failed_job_reports_no_start() -> None:
 
 
 def _invoke(*args: str) -> Any:
-    return CliRunner().invoke(app, ["test", *args])
+    # Listing mode: tests/unit/test_cli_follow_starts.py runs the starts (the default).
+    return CliRunner().invoke(app, ["test", "--no-follow-starts", *args])
 
 
 @pytest.mark.parametrize("dry_run", [True, False])

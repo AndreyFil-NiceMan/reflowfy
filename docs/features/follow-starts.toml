@@ -1,0 +1,78 @@
+feature = "reflowfy test runs the pipelines a job starts, at the call"
+
+[[cover]]
+what = "A follower hook on start requests: set only by reflowfy test, it sees every checked request at the call; the time a followed run takes does not count toward a per-record timeout (the step's own time still does)"
+source = [
+    "reflowfy/core/start_buffer.py",
+    "reflowfy/core/pipeline_starts.py",
+    "reflowfy/transformations/base.py",
+    "reflowfy/destinations/record.py",
+    "reflowfy/core/async_utils.py",
+]
+unit = [
+    "tests/unit/test_cli_follow_starts.py::test_the_follower_sees_each_checked_request_and_the_job_keeps_it",
+    "tests/unit/test_cli_follow_starts.py::test_without_a_follower_nothing_is_followed",
+    "tests/unit/test_cli_follow_starts.py::test_a_followed_run_does_not_count_toward_the_steps_timeout",
+    "tests/unit/test_cli_follow_starts.py::test_the_steps_own_time_still_times_out_while_following",
+    "tests/unit/test_cli_follow_starts.py::test_on_error_skip_still_skips_a_timed_out_record_while_following",
+    "tests/unit/test_cli_follow_starts.py::test_not_following_the_timeout_is_asyncio_wait_for",
+    "tests/unit/test_cli_follow_starts.py::test_a_record_destination_route_while_following",
+    "tests/unit/test_cli_follow_starts.py::test_the_follow_clock_counts_overlapping_runs_once",
+    "tests/unit/test_cli_follow_starts.py::test_a_start_request_error_still_propagates_when_following",
+]
+# The services never set a follower: their e2e test proves the timeouts and the merge are
+# unchanged there; the CLI one runs a child (a real Kafka send) inside a 50 ms timeout.
+e2e = [
+    "tests/e2e/test_start_pipeline.py::test_production_merges_the_calls_of_one_job_into_one_run",
+    "tests/e2e/cli/test_cli_against_services.py::test_a_started_pipeline_runs_at_the_call_and_sends_for_real",
+]
+# Workers never follow: proves the worker still merges a job's calls into one run.
+e2e_dist = [
+    "tests/e2e_distributed/test_start_pipelines.py::TestDelivery::test_a_job_calling_once_per_record_starts_one_merged_child",
+]
+
+[cover.observability]
+none = "an internal hook: the worker and manager never set it, so production behaviour, logs and metrics are unchanged; reflowfy test's own logs are in the next entry"
+
+[[cover]]
+what = "reflowfy test follows starts by default: each started pipeline runs nested where it was asked, depth-limited, one at a time; notes where production would differ; --no-follow-starts lists them only"
+source = [
+    "reflowfy/cli/commands/test.py",
+    "reflowfy/cli/commands/preview_report.py",
+    "reflowfy/testing/runner.py",
+    "reflowfy/testing/result.py",
+    "reflowfy/testing/cassette.py",
+]
+unit = [
+    "tests/unit/test_cli_follow_starts.py::test_the_child_runs_at_the_call_before_the_next_step",
+    "tests/unit/test_cli_follow_starts.py::test_without_follow_starts_nothing_runs",
+    "tests/unit/test_cli_follow_starts.py::test_a_plain_child_gets_its_params_with_defaults",
+    "tests/unit/test_cli_follow_starts.py::test_dry_run_reaches_the_child",
+    "tests/unit/test_cli_follow_starts.py::test_a_pipeline_destination_runs_the_child_at_the_send",
+    "tests/unit/test_cli_follow_starts.py::test_a_failing_child_fails_the_run_not_the_job",
+    "tests/unit/test_cli_follow_starts.py::test_a_pipeline_that_starts_itself_stops_at_the_depth_limit",
+    "tests/unit/test_cli_follow_starts.py::test_concurrent_calls_run_one_child_at_a_time",
+    "tests/unit/test_cli_follow_starts.py::test_without_the_lock_the_children_would_overlap",
+    "tests/unit/test_cli_follow_starts.py::test_a_followed_run_does_not_trip_the_timeout_of_the_step_that_asked",
+    "tests/unit/test_cli_follow_starts.py::test_fail_fast_stops_at_a_batch_whose_child_failed",
+    "tests/unit/test_cli_follow_starts.py::test_fixtures_say_they_do_not_follow",
+    "tests/unit/test_cli_follow_starts.py::test_requests_production_merges_are_noted",
+    "tests/unit/test_cli_follow_starts.py::test_a_run_production_would_not_start_is_noted",
+    "tests/unit/test_cli_follow_starts.py::test_the_command_follows_by_default",
+    "tests/unit/test_cli_follow_starts.py::test_no_follow_starts_only_lists_them",
+    "tests/unit/test_cli_follow_starts.py::test_a_failing_child_fails_the_command",
+    "tests/unit/test_cli_follow_starts.py::test_the_json_report_nests_the_children",
+    "tests/unit/test_cli_follow_starts.py::test_a_nested_run_gives_the_session_back",
+    "tests/unit/test_cli_follow_starts.py::test_run_pipeline_never_follows",
+]
+e2e = [
+    "tests/e2e/test_start_pipeline.py::test_reflowfy_test_runs_each_call_where_it_was_made",
+    "tests/e2e/cli/test_cli_against_services.py::test_a_started_pipeline_runs_at_the_call_and_sends_for_real",
+]
+# A CLI feature: the distributed test proves only that workers are unchanged by it.
+e2e_dist = [
+    "tests/e2e_distributed/test_start_pipelines.py::TestDelivery::test_a_job_calling_once_per_record_starts_one_merged_child",
+]
+
+[cover.observability]
+logs = ["pipeline_start_followed", "pipeline_start_divergent", "pipeline_start_follow_failed"]

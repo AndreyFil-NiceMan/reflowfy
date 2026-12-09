@@ -269,8 +269,27 @@ cases in `test_pipeline_starts_worker.py`.
 none for a failed or dropped job). When the records go to the capture (or are not sent), the
 job's `PipelineDestination`s — found through `destinations_for` on a record destination — are
 asked as their send would (`runner._would_start`), so a test and a `--dry-run` see them too.
-`reflowfy test` prints `→ would start X (N records, params …)` per run and `started_pipelines`
-in `--json`; nothing is started. A fixture's `expected` holds `started_pipelines` per job
+**`reflowfy test` runs them, at the call (default since 2026-12-09).** `run_pipeline_test`
+installs `start_buffer.follow_starts(follow_start)`; `request_start` calls the follower after
+its checks (`StartBuffer.root().followed` keeps each request), and `follow_start` runs the
+target right there as a nested preview (`run_pipeline_test(depth=…)`, the manager's params:
+defaults + `records`), indented under `↳ start_pipeline → X (depth n, k records)`. Children
+run one at a time per calling depth (lock, not per process: a grandchild is asked from a
+child's thread while its caller waits); the cassette `Session.nested()` gives the job state
+back; the depth limit is the real `PIPELINE_START_MAX_DEPTH` check (`execute(depth=)` →
+`collect_starts`). While a follower is set, a per-record `timeout=` does not count the time a
+followed run takes inside the call (`core/async_utils.wait_for`, used by
+`RecordTransformation._call_one` and `RecordDestination._call_async`; `request_start` wraps the
+follower in `timed_follow`, which a `FollowClock` counts, paused while a run is in progress, even
+in a thread): the child never trips the step's timeout, the step's own time still does. A
+child's failure fails the command (`BatchReport.tree_ok`, `--fail-fast` too; log
+`pipeline_start_follow_failed`), not the job that asked. `start_notes(job)` compares
+`JobResult.followed` with `started_pipelines` and notes (yellow, `--json` `start_notes`, log
+`pipeline_start_divergent`) where production differs: calls merged into one run, or none for a
+failed/dropped job or a failed step attempt. `--json` nests `children` per batch. The worker,
+`reflowfy.testing.run_pipeline` and fixtures never follow (fixtures say so); `--no-follow-starts` restores the
+old listing (`→ would start X (N records, params …)`). With it on, that line reads
+`→ production would start X`. Tests: `tests/unit/test_cli_follow_starts.py`. A fixture's `expected` holds `started_pipelines` per job
 (target, params, rate limit, records) and `diff_fixture` compares it only when the fixture has
 the key, so fixtures saved before it still match. `/executions/{id}/stats` has `depth` and `child_pipelines:
 {counts: {status: n}, runs: [...]}` (the first 100 `pipeline_starts` rows through `public_row`,

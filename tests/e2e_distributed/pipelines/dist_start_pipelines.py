@@ -4,6 +4,8 @@ dist_start_parent   ``total`` generated records in jobs of ``per_job``; every jo
                     records to a run of ``dist_start_child``, by ``via``:
                       ``call``         start_pipeline(...) in a transformation, and the parent
                                        delivers its own records to ``<run>.parent``
+                      ``split_call``   as ``call``, but one start_pipeline per record: the
+                                       worker merges them into one run per job
                       ``destination``  define_destination returns pipeline_destination(...)
                                        (nothing else: the send is the request)
                       ``fan_out``      a list: the parent's own delivery + pipeline_destination
@@ -49,7 +51,9 @@ class DistStartParams(RuntimeParams, total=False):
     ]
     total: Annotated[NotRequired[int], Param("Records to generate", default=200)]
     per_job: Annotated[NotRequired[int], Param("Records per parent job", default=20)]
-    via: Annotated[NotRequired[str], Param("call | destination | fan_out", default="destination")]
+    via: Annotated[
+        NotRequired[str], Param("call | split_call | destination | fan_out", default="destination")
+    ]
     slow_s: Annotated[NotRequired[float], Param("Sleep per parent job", default=0.0)]
     child_slow_s: Annotated[NotRequired[float], Param("Sleep per child job", default=0.0)]
     child_channels: Annotated[
@@ -92,6 +96,11 @@ def dist_start_parent_step(records: Records, runtime_params: DistStartParams) ->
             records=[{"id": r["id"]} for r in records],
             params=_child_params(runtime_params),
         )
+    if runtime_params.get("via") == "split_call":
+        for record in records:
+            start_pipeline(
+                CHILD, records=[{"id": record["id"]}], params=_child_params(runtime_params)
+            )
     return records
 
 
@@ -114,7 +123,7 @@ class DistStartParent(AbstractPipeline[DistStartParams]):
         via = runtime_params.get("via", "destination")
         sink = runtime_params.get("sink_url", SINK)
         own = f"{runtime_params['run']}.parent"
-        if via == "call":
+        if via in ("call", "split_call"):
             return _deliver(sink, own, records)
         to_child = pipeline_destination(CHILD, params=_child_params(runtime_params))
         if via == "fan_out":
