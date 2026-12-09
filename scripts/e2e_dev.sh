@@ -192,7 +192,7 @@ ensure_workspace_scaffolded() {
         return 0
     fi
     if [ -d "$WORKSPACE" ]; then
-        log_info "Workspace out of date (templates or scripts/e2e_lib.sh changed); recreating it..."
+        log_info "Workspace out of date (templates, scripts/e2e_lib.sh or the infra compose changed); recreating it..."
         stop_stack
         rm -rf "$WORKSPACE"
     fi

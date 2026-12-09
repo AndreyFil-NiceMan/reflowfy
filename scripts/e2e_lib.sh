@@ -270,7 +270,7 @@ reset_kafka_topics() {
 workspace_recipe_hash() {
     (
         cd "$PROJECT_ROOT" && \
-        find reflowfy/templates scripts/e2e_lib.sh -type f ! -name '*.pyc' -print0 \
+        find reflowfy/templates scripts/e2e_lib.sh docker-compose.e2e-infra.yml -type f ! -name '*.pyc' -print0 \
             | LC_ALL=C sort -z | xargs -0 sha256sum
     ) | sha256sum | cut -c1-16
 }

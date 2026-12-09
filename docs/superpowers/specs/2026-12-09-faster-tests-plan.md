@@ -267,3 +267,42 @@ Gate files are not touched.
   `test_destination_base_and_api.py::test_api_health_head_ok_and_5xx`, …): that is a
   real wait (a flush interval, `health_retry_delay`) that a test could patch to 0.
   Worth ~10 s serial; small next to xdist.
+
+## Results (2026-12-09 night, 4-core sandbox, measured)
+
+### What was slow, and why
+
+| Where | Before | After | Cause and fix |
+|---|---|---|---|
+| Four E2E tests (schedule pause, scheduler auto-fire/advance, multi-schedule, manager crash recovery) | 336 s | ~39 s | The schedule tests waited for real cron minutes; they now make the row due (`next_run_at` in the past, `_make_due` in `test_schedule.py`). The crash test ran 30 jobs/min; it runs 120/min and asserts the restart still lands mid-run. |
+| Kafka start (both runners, nightly) | ~40 s fresh, 49.6 s on a restart | a few s fresh, 26.5 s on a restart | `/etc/confluent/docker/ensure` runs `cub zk-ready`, which cannot connect with SASL on and waited out its 40 s timeout every start. Dropped it; the compose command now waits for the previous broker's ZooKeeper registration instead (what the 40 s was covering by accident: without it a restarted broker exits with `NodeExists`). |
+| Kafka topic reset / create | 11.3 s | ~1 s | `kafka-topics` JVM per call → aiokafka admin client (`scripts/e2e_kafka.py`). |
+| Dev-stack reset between runs | ~35 s | ~15 s | containers stopped/started directly (`docker stop -t 1`), Postgres schema drop, Kafka through the admin API. |
+| API (and manager) start with `LOG_DESTINATION=elastic` | +5 s | — (patch, not applied) | uvicorn's `dictConfig` closes `ElasticLogHandler` while holding logging's module lock; `close()` joins the shipper, which needs that lock mid-bulk. Ready patch with tests: `patches/2026-12-09-elastic-handler-close-deadlock.patch` (a `reflowfy/` change: needs the feature gates). |
+
+### Runs
+
+| Run | Wall time | Result |
+|---|---|---|
+| `run_e2e_tests.sh` before (baseline) | 667 s (tests 571 s) | 371 passed |
+| `e2e_dev.sh up`, cold, fresh workspace | 59.7 s → 22.6 s | — |
+| `e2e_dev.sh test` (whole local suite), before the test fixes | 578 s | 369 passed, 2 deselected |
+| `e2e_dev.sh test dist` (distributed, no chaos) | 850 s (tests 828 s, setup ~22 s, no image build) | 113 passed |
+| Unit, serial / `-n auto` / `-n 3 --cov` | 72 s / 30 s / 44 s | 2702 passed; coverage 99.71% under xdist |
+
+Slowest distributed tests (all inherent waits on one worker or on cron/pause windows):
+`test_many_tiny_jobs` 89 s (1500 jobs, one worker), `test_a_paused_schedule_stops_cron_runs_only`
+63 s (talks to the manager over HTTP only, so the `_make_due` trick needs a DB the suite
+does not have), pause/resume tests ~55 s each.
+
+### Left for a person (blocked here)
+
+- **CI unit step:** add `-n auto` to `pytest tests/unit … --cov` in `.github/workflows/tests.yml`
+  (coverage verified above). Edits to `.github/workflows/` are blocked for the agent by the
+  repo's hook.
+- **Image layer cache in the nightly:** `docker/setup-buildx-action` + `cache-from/to: type=gha`
+  for `reflowfy-base`. New actions must be pinned by SHA (as the workflow does); the SHAs
+  could not be looked up from this session.
+- **The log handler patch**, through the feature gates.
+- **More workers for `test_many_tiny_jobs`** (or a smaller job count) would cut the largest
+  distributed test; it measures dispatch at scale, so that is a judgement call.
