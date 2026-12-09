@@ -6,15 +6,23 @@
 # Kafka, Elasticsearch). This script keeps all of that and, per run, only resets the
 # state and restarts the two app services, which run the repo's code by bind mount:
 #
-#   ./scripts/e2e_dev.sh up             # start / bring up to date (idempotent)
+#   ./scripts/e2e_dev.sh up [--distributed|--local]
+#                                       # start / bring up to date (idempotent). The
+#                                       # mode is remembered; default local.
 #   ./scripts/e2e_dev.sh test [ARGS]    # up + reset + pytest; ARGS: a suite name
-#                                       # (sources|destinations|dx|schedule|cli|all)
+#                                       # (sources|destinations|dx|schedule|cli|all,
+#                                       # or dist / chaos: tests/e2e_distributed, which
+#                                       # switch the stack to distributed first)
 #                                       # or pytest arguments; none = tests/e2e/
 #   ./scripts/e2e_dev.sh reset          # empty Postgres, Kafka topics, ES, mocks; reseed
 #   ./scripts/e2e_dev.sh reload         # restart manager + API (picks up code edits)
 #   ./scripts/e2e_dev.sh status         # containers and image in use
 #   ./scripts/e2e_dev.sh down [--purge] # remove containers and volumes
 #                                       # (--purge: also the workspace and the image)
+#
+# Distributed mode is the production path: the manager sends jobs over Kafka to a
+# worker container, and the delivery sink of tests/e2e_distributed runs too, with
+# that suite's pipelines loaded. tests/e2e also runs in it (over Kafka).
 #
 # What it does NOT test, unlike the full run: the wheel, `reflowfy init` as a user
 # runs it, the scaffolded Dockerfiles and `uv sync --locked` in the images. CI, the
@@ -40,7 +48,12 @@ source "$PROJECT_ROOT/scripts/e2e_lib.sh"
 DEPS_IMAGE_RECIPE=1
 DEV_COMPOSE=docker-compose.dev.yml
 DEV_INFRA_COMPOSE=docker-compose.dev-infra.yml
-APP_SERVICES=(reflow-manager api)
+DEV_DIST_COMPOSE=docker-compose.dev-dist.yml
+MODE_FILE=.e2e-dev-mode
+# The pipelines the services load (tests.e2e.test_pipelines): the repo's own, plus in
+# distributed mode tests/e2e_distributed/pipelines/dist_*.py. A copy, mounted over
+# /app/tests/e2e/test_pipelines, refreshed by `up` and `test`.
+DEV_PIPELINES=dev-pipelines
 
 # These two drive `reflowfy build` / `reflowfy run -d` on the workspace, i.e. the
 # Dockerfiles and image builds this mode skips; `run -d` would also replace the
@@ -58,8 +71,25 @@ usage() {
 # Helpers
 # ------------------------------------------------------------------------------
 
+current_mode() {
+    if [ -f "$WORKSPACE/$MODE_FILE" ]; then cat "$WORKSPACE/$MODE_FILE"; else echo local; fi
+}
+
+# The app services of the current mode, one per line (read with mapfile).
+app_services() {
+    printf '%s\n' reflow-manager api
+    if [ "$(current_mode)" = distributed ]; then
+        printf '%s\n' worker e2e-sink
+    fi
+}
+
+# Every compose file of the app, in both modes: the distributed files are always
+# listed, so `up` in local mode can still find (and remove) a worker left running.
 app_compose() {
-    (cd "$WORKSPACE" && docker compose -f docker-compose.yml -f "$DEV_COMPOSE" "$@")
+    (cd "$WORKSPACE" && docker compose -f docker-compose.yml -f "$DEV_COMPOSE" \
+        -f "$PROJECT_ROOT/scripts/e2e-distributed.override.yml" \
+        -f "$PROJECT_ROOT/scripts/e2e-distributed-sink.override.yml" \
+        -f "$DEV_DIST_COMPOSE" "$@")
 }
 
 infra_compose() {
@@ -161,10 +191,12 @@ ensure_workspace_scaffolded() {
 # with the repo's code mounted read-only. Rewritten on every `up` (the image tag and
 # the paths are in them).
 write_dev_overrides() {
-    local mounts
+    local mounts execution_mode=local
     mounts="      - $PROJECT_ROOT/reflowfy:/opt/reflowfy-src/reflowfy:ro
       - $PROJECT_ROOT/tests:/app/tests:ro
+      - $WORKSPACE/$DEV_PIPELINES:/app/tests/e2e/test_pipelines:ro
       - $WORKSPACE/src:/app/src:ro"
+    [ "$(current_mode)" = distributed ] && execution_mode=distributed
 
     cat > "$WORKSPACE/$DEV_COMPOSE" <<EOF
 # Written by scripts/e2e_dev.sh; do not edit (rewritten on every run).
@@ -184,6 +216,7 @@ services:
     command: ["python", "-m", "reflowfy.reflow_manager.app"]
     environment:
       PYTHONPATH: /opt/reflowfy-src:/app/src:/app
+      EXECUTION_MODE: $execution_mode
     volumes:
 $mounts
     healthcheck:
@@ -199,6 +232,25 @@ $mounts
     healthcheck:
       interval: 2s
       retries: 60
+EOF
+
+    # Applied after scripts/e2e-distributed*.override.yml; its services are started
+    # only in distributed mode.
+    cat > "$WORKSPACE/$DEV_DIST_COMPOSE" <<EOF
+# Written by scripts/e2e_dev.sh; do not edit (rewritten on every run).
+services:
+  worker:
+    image: $DEPS_IMAGE
+    pull_policy: never
+    working_dir: /app
+    command: ["python", "-m", "reflowfy.worker.main"]
+    environment:
+      PYTHONPATH: /opt/reflowfy-src:/app/src:/app
+    volumes:
+$mounts
+  e2e-sink:
+    volumes:
+      - $PROJECT_ROOT/tests:/app/tests:ro
 EOF
 
     cat > "$WORKSPACE/$DEV_INFRA_COMPOSE" <<EOF
@@ -283,10 +335,51 @@ reset_mocks() {
 }
 
 # ------------------------------------------------------------------------------
+# Modes
+# ------------------------------------------------------------------------------
+
+# The pipelines the services load: the repo's tests/e2e/test_pipelines, plus the
+# distributed suite's in distributed mode. Copied, not mounted one by one: the
+# directory is mounted over /app/tests/e2e/test_pipelines inside the read-only
+# tests/ mount, where no new file can be added.
+sync_pipelines() {
+    local dir="$WORKSPACE/$DEV_PIPELINES"
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    cp -r "$PROJECT_ROOT/tests/e2e/test_pipelines/." "$dir/"
+    if [ "$(current_mode)" = distributed ]; then
+        cp "$PROJECT_ROOT"/tests/e2e_distributed/pipelines/dist_*.py "$dir/"
+    fi
+    find "$dir" -name __pycache__ -prune -exec rm -rf {} +
+    chmod -R a+rX "$dir"
+}
+
+# set_mode local|distributed (before write_dev_overrides).
+set_mode() {
+    local want=$1
+    if [ "$(current_mode)" != "$want" ]; then
+        log_info "Switching the dev stack to $want mode"
+    fi
+    echo "$want" > "$WORKSPACE/$MODE_FILE"
+}
+
+# What tests/e2e_distributed reads (the same values as the nightly workflow).
+export_dist_env() {
+    export E2E_DIST_MANAGER_URL="$E2E_MANAGER_URL"
+    export E2E_DIST_SINK_URL="http://localhost:8090"
+    export E2E_DIST_ES=1
+    export E2E_DIST_ES_INTERNAL_URL="http://reflofy-e2e-elasticsearch:9200"
+    export E2E_DIST_KILL_WORKER_CMD="docker restart -t 0 reflofy-e2e-worker"
+    export E2E_DIST_RESTART_MANAGER_CMD="docker restart -t 0 reflofy-e2e-reflow-manager"
+}
+
+# ------------------------------------------------------------------------------
 # Commands
 # ------------------------------------------------------------------------------
 
+# cmd_up [--distributed|--local]
 cmd_up() {
+    local mode_arg=${1:-}
     timer_start "preflight"
     docker_preflight
     ensure_host_env
@@ -296,26 +389,52 @@ cmd_up() {
 
     timer_start "workspace"
     ensure_workspace_scaffolded
+    case $mode_arg in
+        --distributed) set_mode distributed ;;
+        --local) set_mode local ;;
+        "") [ -f "$WORKSPACE/$MODE_FILE" ] || set_mode local ;;
+        *) log_error "up: unknown option $mode_arg"; return 2 ;;
+    esac
     write_dev_overrides
+    sync_pipelines
 
     timer_start "start infrastructure"
     # A no-op for containers already running with the same configuration. No
     # --remove-orphans: both files are one compose project, so each file's services
     # are the other's "orphans".
     infra_compose up -d
-    app_compose up -d --no-build postgres "${APP_SERVICES[@]}"
+    local services
+    mapfile -t services < <(app_services)
+    app_compose up -d --no-build postgres "${services[@]}"
+    if [ "$(current_mode)" = local ]; then
+        app_compose rm -sf worker e2e-sink > /dev/null 2>&1 || true
+    fi
 
     timer_start "wait for services"
     wait_for_kafka 120
+    # The worker subscribes to reflow.jobs; create the topics before it needs them.
+    create_kafka_topics
     wait_for_postgres
     wait_for_stack
-    wait_for_service "$E2E_API_URL/health" "API" 60
+    wait_for_extra_services
     timer_stop
 }
 
+# The API, and in distributed mode the worker's metrics port and the sink.
+wait_for_extra_services() {
+    wait_for_service "$E2E_API_URL/health" "API" 60
+    if [ "$(current_mode)" = distributed ]; then
+        wait_for_service "http://localhost:9102/metrics" "Worker" 120
+        wait_for_service "http://localhost:8090/health" "Sink" 60
+    fi
+}
+
 cmd_reset() {
+    local services
+    mapfile -t services < <(app_services)
+
     timer_start "stop app services"
-    app_compose stop -t 5 "${APP_SERVICES[@]}"
+    app_compose stop -t 5 "${services[@]}"
 
     timer_start "reset Postgres"
     reset_postgres
@@ -325,46 +444,72 @@ cmd_reset() {
     reset_elasticsearch
     timer_start "restart mocks"
     reset_mocks
+    sync_pipelines
 
     timer_start "start app services"
     # --no-deps: Postgres is already up, and the waits below are ours.
-    app_compose up -d --no-build --no-deps "${APP_SERVICES[@]}"
-    wait_for_app
+    app_compose up -d --no-build --no-deps "${services[@]}"
+    wait_for_service "$E2E_MANAGER_URL/health" "ReflowManager" 120
+    wait_for_extra_services
     wait_for_service "http://localhost:8091/health" "Mock HTTP server" 60
     wait_for_service "http://localhost:8092/health" "Mock API server" 60
 
     timer_start "seed test data"
     cd "$PROJECT_ROOT"
     seed_test_data
+    if [ "$(current_mode)" = distributed ]; then
+        log_info "  - Elasticsearch docs for the distributed suite (needs_es)..."
+        uv run --no-sync python scripts/seed_es_docs.py --url "$E2E_ES_URL" --count 20000
+    fi
     timer_stop
 }
 
 cmd_reload() {
+    local services
+    mapfile -t services < <(app_services)
     timer_start "restart app services"
-    app_compose restart -t 5 "${APP_SERVICES[@]}"
-    wait_for_app
+    sync_pipelines
+    app_compose restart -t 5 "${services[@]}"
+    wait_for_service "$E2E_MANAGER_URL/health" "ReflowManager" 120
+    wait_for_extra_services
     timer_stop
 }
 
 cmd_test() {
-    cmd_up
+    local args=("$@") paths mode_arg=""
+    case ${args[0]:-} in
+        dist | distributed)
+            mode_arg=--distributed
+            args=(tests/e2e_distributed -m "not chaos" "${args[@]:1}")
+            ;;
+        chaos)
+            mode_arg=--distributed
+            args=(tests/e2e_distributed -m chaos "${args[@]:1}")
+            ;;
+        "")
+            args=(tests/e2e/)
+            ;;
+        *)
+            if paths=$(suite_paths "${args[0]}") && [ -n "$paths" ]; then
+                local paths_arr
+                read -r -a paths_arr <<< "$paths"
+                args=("${paths_arr[@]}" "${args[@]:1}")
+            fi
+            ;;
+    esac
+
+    cmd_up $mode_arg
     cmd_reset
 
     timer_start "tests"
     cd "$PROJECT_ROOT"
     export_test_env
-    local args=("$@") paths
-    if [ ${#args[@]} -eq 0 ]; then
-        args=(tests/e2e/)
-    elif paths=$(suite_paths "${args[0]}") && [ -n "$paths" ]; then
-        read -r -a paths_arr <<< "$paths"
-        args=("${paths_arr[@]}" "${args[@]:1}")
-    fi
+    [ "$(current_mode)" = distributed ] && export_dist_env
     local code=0
     pytest "${args[@]}" "${DESELECT[@]}" -v --tb=short -ra || code=$?
     timer_stop
     if [ $code -eq 0 ]; then
-        log_success "E2E tests passed (dev stack)"
+        log_success "E2E tests passed (dev stack, $(current_mode) mode)"
     else
         log_error "E2E tests failed (exit code $code)"
     fi
@@ -377,6 +522,7 @@ cmd_status() {
         log_warning "No workspace; run: $0 up"
         return 0
     fi
+    log_info "Mode: $(current_mode)"
     docker ps -a --filter "name=reflofy-e2e-" --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
 }
 
@@ -403,17 +549,15 @@ case $COMMAND in
         ;;
 esac
 
+require_stack() {
+    [ -f "$WORKSPACE/$DEV_COMPOSE" ] || { log_error "No dev stack; run: $0 up"; exit 1; }
+}
+
 case $COMMAND in
-    up) cmd_up ;;
+    up) cmd_up "$@" ;;
     test) cmd_test "$@" ;;
-    reset)
-        [ -f "$WORKSPACE/$DEV_COMPOSE" ] || { log_error "No dev stack; run: $0 up"; exit 1; }
-        cmd_reset
-        ;;
-    reload)
-        [ -f "$WORKSPACE/$DEV_COMPOSE" ] || { log_error "No dev stack; run: $0 up"; exit 1; }
-        cmd_reload
-        ;;
+    reset) require_stack; cmd_reset ;;
+    reload) require_stack; cmd_reload ;;
     status) cmd_status ;;
     down) cmd_down "$@" ;;
     -h | --help | help | "") usage ;;
