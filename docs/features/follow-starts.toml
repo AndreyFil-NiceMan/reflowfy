@@ -36,6 +36,8 @@ e2e_dist = [
     "tests/e2e_distributed/test_start_pipelines.py::TestDelivery::test_a_job_calling_once_per_record_starts_one_merged_child",
 ]
 
+e2e_exempt = { "reflowfy/core/async_utils.py:54" = "a step's own time running out while following; unit-tested (test_the_steps_own_time_still_times_out_while_following)", "reflowfy/core/async_utils.py:60-61" = "a timed call cancelled while following; unit-tested (test_cancelling_a_timed_call_while_following_cancels_its_work)" }
+
 [cover.observability]
 none = "an internal hook: the worker and manager never set it, so production behaviour, logs and metrics are unchanged; reflowfy test's own logs are in the next entry"
 
@@ -76,11 +78,14 @@ unit = [
 e2e = [
     "tests/e2e/test_start_pipeline.py::test_reflowfy_test_runs_each_call_where_it_was_made",
     "tests/e2e/cli/test_cli_against_services.py::test_a_started_pipeline_runs_at_the_call_and_sends_for_real",
+    "tests/e2e/cli/test_cli_against_services.py::test_a_started_pipeline_that_fails_fails_the_command",
 ]
 # A CLI feature: the distributed test proves only that workers are unchanged by it.
 e2e_dist = [
     "tests/e2e_distributed/test_start_pipelines.py::TestDelivery::test_a_job_calling_once_per_record_starts_one_merged_child",
 ]
+
+e2e_exempt = { "reflowfy/cli/commands/test.py:249-251" = "run_pipeline_test itself raising for a child (unknown pipeline after the check); unit-tested (test_follow_start_outside_a_batch_and_for_an_unknown_pipeline)", "reflowfy/cli/commands/test.py:273" = "pipeline gone between check_target and the run; unit-tested (test_follow_start_outside_a_batch_and_for_an_unknown_pipeline)", "reflowfy/cli/commands/test.py:305-310" = "note for a failed or dropped job that asked; unit-tested (test_a_run_production_would_not_start_is_noted)", "reflowfy/cli/commands/test.py:459-460" = "fixture runs say they do not follow; unit-tested (test_fixtures_say_they_do_not_follow)", "reflowfy/cli/commands/test.py:681" = "define_jobs failure, line changed only to pass the indent; existing unit tests", "reflowfy/cli/commands/test.py:704" = "push run with no records, line changed only to pass the indent; existing unit tests", "reflowfy/cli/commands/test.py:730" = "push planning failure, line changed only to pass the indent; existing unit tests", "reflowfy/cli/commands/test.py:748" = "--fail-fast stop line; unit-tested (test_fail_fast_stops_at_a_batch_whose_child_failed)", "reflowfy/testing/runner.py:208" = "formatting only (black on a file this diff touches), no behaviour change", "reflowfy/testing/runner.py:452" = "formatting only (black on a file this diff touches), no behaviour change", "reflowfy/testing/runner.py:495" = "formatting only (black on a file this diff touches), no behaviour change" }
 
 [cover.observability]
 logs = [

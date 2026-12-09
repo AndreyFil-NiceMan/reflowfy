@@ -220,6 +220,40 @@ class FollowParent(AbstractPipeline[FollowParams]):
         return console_destination(max_records_display=0)
 
 
+@transformation(per_record=True)
+async def ask_broken(record: Any, runtime_params: Any) -> Any:
+    start_pipeline("cli_follow_broken_child", records=[{"n": record.get("data", record)["n"]}])
+    return record
+
+
+@transformation
+def breaks(records: List[Any], runtime_params: Any) -> List[Any]:
+    raise RuntimeError("child broke")
+
+
+class FollowBrokenParent(AbstractPipeline[FollowParams]):
+    name = "cli_follow_broken_parent"
+
+    def define_source(self, runtime_params: FollowParams) -> Any:
+        return mock_source([{"n": 1}])
+
+    def define_transformations(self, records: List[Any], runtime_params: FollowParams) -> Any:
+        return [ask_broken]
+
+    def define_destination(self, records: List[Any], runtime_params: FollowParams) -> Any:
+        return console_destination(max_records_display=0)
+
+
+class FollowBrokenChild(PushPipeline[RuntimeParams]):
+    name = "cli_follow_broken_child"
+
+    def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return [breaks]
+
+    def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return console_destination(max_records_display=0)
+
+
 class FollowChild(PushPipeline[RuntimeParams]):
     name = "cli_follow_child"
 
@@ -261,6 +295,15 @@ def test_a_started_pipeline_runs_at_the_call_and_sends_for_real(project):
     listed = cli(project, "test", "cli_follow_parent", "--no-input", "--no-follow-starts")
     assert listed.code == 0, str(listed)
     assert "→ would start cli_follow_child (3 records)" in listed.out and "↳" not in listed.out
+
+
+def test_a_started_pipeline_that_fails_fails_the_command(project):
+    """The child's failure fails `reflowfy test` (not the job that asked), and says so."""
+    project.write_pipeline("cli_follow", FOLLOWS)
+    result = cli(project, "test", "cli_follow_broken_parent", "--no-input")
+    assert result.code == 1, str(result)
+    assert "child broke" in result.text
+    assert "event=pipeline_start_follow_failed" in result.text
 
 
 def test_a_push_preview_plans_the_jobs_production_runs():
