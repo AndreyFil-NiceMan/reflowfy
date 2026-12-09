@@ -658,6 +658,17 @@ TypedDict (`on_invalid_record = "skip"` drops bad ones instead of failing the jo
 `validate_steps = True` checks each step's output against its return annotation.
 
 **Schedules.** `schedules = [ScheduledRun(name="nightly", cron="0 2 * * *", params={...})]`.
+Pause the cron runs from the API without a redeploy, and resume them later:
+
+```bash
+curl -X POST localhost:8000/schedules/my_pipeline/pause -d '{"reason": "db migration"}' \
+     -H 'Content-Type: application/json'                      # every schedule of the pipeline
+curl -X POST localhost:8000/schedules/my_pipeline/nightly/pause   # one named schedule
+curl -X POST localhost:8000/schedules/my_pipeline/resume          # next run: next cron time
+curl localhost:8000/schedules                                     # paused, paused_at, paused_reason
+```
+
+A pause stops only the scheduler: a manual run still works, and the pause survives restarts.
 
 **Lifecycle hooks and chaining.** `on_execution_complete(summary, params)`,
 `on_execution_failed(...)` and `on_execution_cancelled(...)` run once when an execution ends;

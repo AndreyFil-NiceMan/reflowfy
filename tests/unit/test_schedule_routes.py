@@ -1,6 +1,7 @@
 """`/schedules/*` and `/archive/jobs*` routes (schedule_routes.py) against SQLite."""
 
-from datetime import datetime, timedelta
+import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -154,6 +155,7 @@ def test_schedule_stats_aggregates_the_pipelines_executions(client, scheduled):
         "cron_expression": "0 * * * *",
         "next_run_at": (T0 + timedelta(minutes=5)).isoformat(),
         "enabled": True,
+        "paused": False,
         "last_execution_id": "run-2",
         "last_execution_state": "failed",
         "last_triggered_at": T0.isoformat(),
@@ -174,6 +176,146 @@ def test_schedule_stats_with_no_executions_and_a_purged_last_run(client, schedul
 
 def test_schedule_stats_for_an_unscheduled_pipeline_is_404(client, scheduled):
     assert client.get("/schedules/unrelated/stats").status_code == 404
+
+
+# ----- /schedules/.../pause and /resume ----------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _propagate_logs(monkeypatch):
+    """configure_logging() (run by other tests) stops "reflowfy" propagating; caplog
+    listens on the root logger."""
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+
+
+def _row(db: Session, pipeline: str, name: str) -> PipelineSchedule:
+    db.expire_all()
+    return db.query(PipelineSchedule).filter_by(pipeline_name=pipeline, schedule_name=name).one()
+
+
+def test_pause_every_schedule_of_a_pipeline(client, scheduled, caplog):
+    caplog.set_level(logging.INFO, logger="reflowfy.reflow_manager.schedule_routes")
+    response = client.post("/schedules/nightly/pause", json={"reason": "db migration"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["pipeline_name"] == "nightly"
+    assert body["changed"] == ["daily", "hourly"]
+    for schedule in body["schedules"]:
+        assert schedule["paused"] is True
+        assert schedule["paused_reason"] == "db migration"
+        assert schedule["paused_at"] is not None
+    assert _row(scheduled, "nightly", "hourly").paused is True
+    assert _row(scheduled, "other", "default").paused is False  # other pipelines untouched
+    events = [r for r in caplog.records if getattr(r, "event", None) == "schedule_paused"]
+    assert sorted(getattr(r, "schedule_name") for r in events) == ["daily", "hourly"]
+    # The reason is the caller's free text: stored on the row, never logged.
+    assert {getattr(r, "has_reason") for r in events} == {True}
+    assert all("db migration" not in str(r.__dict__) for r in caplog.records)
+
+
+def test_pause_without_a_body_has_no_reason(client, scheduled):
+    response = client.post("/schedules/other/pause")
+    assert response.status_code == 200
+    (schedule,) = response.json()["schedules"]
+    assert schedule["paused"] is True and schedule["paused_reason"] is None
+
+
+def test_pause_one_named_schedule(client, scheduled):
+    body = client.post("/schedules/nightly/hourly/pause", json={}).json()
+
+    assert body["changed"] == ["hourly"]
+    assert [s["schedule_name"] for s in body["schedules"]] == ["hourly"]
+    assert _row(scheduled, "nightly", "hourly").paused is True
+    assert _row(scheduled, "nightly", "daily").paused is False
+
+
+def test_pausing_a_paused_schedule_changes_nothing(client, scheduled):
+    client.post("/schedules/nightly/hourly/pause", json={"reason": "first"})
+    paused_at = _row(scheduled, "nightly", "hourly").paused_at
+
+    body = client.post("/schedules/nightly/pause", json={"reason": "second"}).json()
+
+    assert body["changed"] == ["daily"]  # hourly was already paused
+    hourly = _row(scheduled, "nightly", "hourly")
+    assert (hourly.paused_at, hourly.paused_reason) == (paused_at, "first")
+
+
+def test_resume_clears_the_pause_and_moves_next_run_into_the_future(client, scheduled, caplog):
+    caplog.set_level(logging.INFO, logger="reflowfy.reflow_manager.schedule_routes")
+    client.post("/schedules/nightly/pause", json={"reason": "x"})
+    # Paused long enough that the old next_run_at (T0 + 5 min) is in the past.
+    assert _row(scheduled, "nightly", "hourly").next_run_at < datetime.now()
+
+    body = client.post("/schedules/nightly/resume").json()
+
+    assert body["changed"] == ["daily", "hourly"]
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    for name, minute_of_cron in (("hourly", 0), ("daily", 0)):
+        row = _row(scheduled, "nightly", name)
+        assert (row.paused, row.paused_at, row.paused_reason) == (False, None, None)
+        assert now < row.next_run_at <= now + timedelta(days=1)
+        assert row.next_run_at.minute == minute_of_cron
+    assert _row(scheduled, "nightly", "daily").next_run_at.hour == 3
+    events = [r for r in caplog.records if getattr(r, "event", None) == "schedule_resumed"]
+    assert sorted(getattr(r, "schedule_name") for r in events) == ["daily", "hourly"]
+
+
+def test_resume_one_named_schedule(client, scheduled):
+    client.post("/schedules/nightly/pause")
+
+    body = client.post("/schedules/nightly/daily/resume").json()
+
+    assert body["changed"] == ["daily"]
+    assert _row(scheduled, "nightly", "daily").paused is False
+    assert _row(scheduled, "nightly", "hourly").paused is True
+
+
+def test_resuming_a_running_schedule_changes_nothing(client, scheduled):
+    before = _row(scheduled, "nightly", "hourly").next_run_at
+
+    body = client.post("/schedules/nightly/hourly/resume").json()
+
+    assert body["changed"] == []
+    assert _row(scheduled, "nightly", "hourly").next_run_at == before  # timer kept
+
+
+@pytest.mark.parametrize(
+    "path, detail",
+    [
+        ("/schedules/unrelated/pause", "'unrelated'"),
+        ("/schedules/unrelated/resume", "'unrelated'"),
+        ("/schedules/nightly/nope/pause", "'nope' of 'nightly'"),
+        ("/schedules/nightly/nope/resume", "'nope' of 'nightly'"),
+    ],
+)
+def test_pause_or_resume_of_an_unknown_schedule_is_404(client, scheduled, path, detail):
+    response = client.post(path)
+    assert response.status_code == 404
+    assert detail in response.json()["detail"]
+
+
+def test_pause_reason_is_bounded(client, scheduled):
+    response = client.post("/schedules/nightly/pause", json={"reason": "x" * 501})
+    assert response.status_code == 422
+
+
+def test_pause_and_resume_answer_through_public_row(client, scheduled):
+    """Schedule params can hold credentials: the answer is redacted like every route's."""
+    _schedule(scheduled, "secret", "default", runtime_params={"password": "hunter2"})
+    scheduled.commit()
+
+    for action in ("pause", "resume"):
+        (schedule,) = client.post(f"/schedules/secret/{action}").json()["schedules"]
+        assert "hunter2" not in str(schedule)
+
+
+def test_the_stats_report_a_paused_schedule(client, scheduled):
+    client.post("/schedules/nightly/daily/pause")
+    by_name = {
+        s["schedule_name"]: s for s in client.get("/schedules/nightly/stats").json()["schedules"]
+    }
+    assert (by_name["daily"]["paused"], by_name["hourly"]["paused"]) == (True, False)
 
 
 # ----- /archive/jobs ----------------------------------------------------------------

@@ -10,6 +10,8 @@ that loads tests/e2e/test_pipelines/.
 Run with: pytest tests/e2e/test_schedule.py -v
 """
 
+import datetime as dt
+import os
 import time
 import uuid
 
@@ -17,13 +19,15 @@ import httpx
 import pytest
 from tests.e2e.polling import POLL_INTERVAL
 
-
 TIMEOUT = 30.0
 SCHEDULED_PIPELINE = "e2e_scheduled_test"
 SLOW_SCHEDULED_PIPELINE = "e2e_scheduled_slow_test"
 NO_DUPLICATES_SCHEDULED_PIPELINE = "e2e_scheduled_no_duplicates_test"
 MULTI_SCHEDULE_PIPELINE = "e2e_multi_schedule_test"
 MULTI_SCHEDULE_FREQUENT_PIPELINE = "e2e_multi_schedule_frequent_test"
+PAUSE_PIPELINE = "e2e_scheduled_pause_test"
+# Pause/resume go through the public API, which forwards them to the manager.
+API_URL = os.getenv("E2E_API_URL", "http://localhost:8003")
 
 
 # ---------------------------------------------------------------------------
@@ -46,7 +50,9 @@ def _get_all_schedules(client: httpx.Client, pipeline_name: str) -> list[dict]:
     return [e for e in resp.json()["schedules"] if e["pipeline_name"] == pipeline_name]
 
 
-def _get_named_schedule(client: httpx.Client, pipeline_name: str, schedule_name: str) -> dict | None:
+def _get_named_schedule(
+    client: httpx.Client, pipeline_name: str, schedule_name: str
+) -> dict | None:
     for entry in _get_all_schedules(client, pipeline_name):
         if entry["schedule_name"] == schedule_name:
             return entry
@@ -54,13 +60,21 @@ def _get_named_schedule(client: httpx.Client, pipeline_name: str, schedule_name:
 
 
 def _wait_for_new_execution(
-    client: httpx.Client, pipeline_name: str, schedule_name: str, prior_execution_id: str | None, max_wait: int
+    client: httpx.Client,
+    pipeline_name: str,
+    schedule_name: str,
+    prior_execution_id: str | None,
+    max_wait: int,
 ) -> str:
     """Poll a named schedule's last_execution_id until it changes, return the new id."""
     deadline = time.time() + max_wait
     while time.time() < deadline:
         entry = _get_named_schedule(client, pipeline_name, schedule_name)
-        if entry and entry.get("last_execution_id") and entry["last_execution_id"] != prior_execution_id:
+        if (
+            entry
+            and entry.get("last_execution_id")
+            and entry["last_execution_id"] != prior_execution_id
+        ):
             return entry["last_execution_id"]
         time.sleep(POLL_INTERVAL)
     raise TimeoutError(
@@ -199,9 +213,9 @@ class TestManualTriggerResetsSchedule:
         # next_run_at must still be in the future
         nra_str = entry["next_run_at"].rstrip("Z").split("+")[0]
         next_run = dt.datetime.fromisoformat(nra_str)
-        assert next_run > dt.datetime.now(dt.timezone.utc).replace(tzinfo=None), (
-            f"next_run_at ({next_run}) should be in the future"
-        )
+        assert next_run > dt.datetime.now(dt.timezone.utc).replace(
+            tzinfo=None
+        ), f"next_run_at ({next_run}) should be in the future"
 
     def test_manual_run_creates_execution_record(self, reflow_client):
         execution_id = f"e2e-sched-{uuid.uuid4().hex[:8]}"
@@ -221,9 +235,9 @@ class TestManualTriggerResetsSchedule:
 
         entry = _get_schedule(reflow_client, SCHEDULED_PIPELINE)
         assert entry is not None
-        assert entry.get("last_triggered_at") is not None, (
-            "last_triggered_at should be set after manual trigger"
-        )
+        assert (
+            entry.get("last_triggered_at") is not None
+        ), "last_triggered_at should be set after manual trigger"
 
 
 class TestSchedulerAutoTrigger:
@@ -282,9 +296,9 @@ class TestSchedulerAutoTrigger:
         while time.time() < deadline:
             entry = _get_schedule(reflow_client, SCHEDULED_PIPELINE)
             if entry and entry["next_run_at"] != next_run_before:
-                assert entry["next_run_at"] > next_run_before, (
-                    "next_run_at should advance forward after auto-fire"
-                )
+                assert (
+                    entry["next_run_at"] > next_run_before
+                ), "next_run_at should advance forward after auto-fire"
                 return
             time.sleep(POLL_INTERVAL)
 
@@ -306,9 +320,7 @@ class TestScheduleIdempotency:
         resp = reflow_client.get("/schedules")
         schedules = resp.json()["schedules"]
         keys = [(s["pipeline_name"], s["schedule_name"]) for s in schedules]
-        assert len(keys) == len(set(keys)), (
-            f"Duplicate schedule rows detected: {keys}"
-        )
+        assert len(keys) == len(set(keys)), f"Duplicate schedule rows detected: {keys}"
 
     def test_schedule_row_stable_between_requests(self, reflow_client):
         """Two rapid GET /schedules calls return the same cron_expression."""
@@ -332,9 +344,10 @@ class TestScheduleIntegrationWithExecutionLifecycle:
         assert resp.status_code == 202
 
         stats = _wait_for_execution(reflow_client, execution_id, max_wait=60)
-        assert stats["state"] in ("completed", "failed"), (
-            f"Unexpected terminal state: {stats['state']}"
-        )
+        assert stats["state"] in (
+            "completed",
+            "failed",
+        ), f"Unexpected terminal state: {stats['state']}"
 
     def test_next_run_at_is_strictly_in_future_after_manual_trigger(self, reflow_client):
         """next_run_at must always be a future timestamp after a manual trigger."""
@@ -352,9 +365,9 @@ class TestScheduleIntegrationWithExecutionLifecycle:
         next_run = dt.datetime.fromisoformat(next_run_str_clean)
         now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
 
-        assert next_run > now, (
-            f"next_run_at ({next_run}) should be in the future but it is in the past (now={now})"
-        )
+        assert (
+            next_run > now
+        ), f"next_run_at ({next_run}) should be in the future but it is in the past (now={now})"
 
     def test_schedule_entry_persists_across_multiple_runs(self, reflow_client):
         """Schedule row must remain stable (not deleted/recreated) across runs."""
@@ -370,9 +383,9 @@ class TestScheduleIntegrationWithExecutionLifecycle:
         entry_after = _get_schedule(reflow_client, SCHEDULED_PIPELINE)
         assert entry_after is not None
         # created_at must not change — row is updated, not recreated
-        assert entry_after["created_at"] == created_at_before, (
-            "Schedule row was recreated (created_at changed) — should be an upsert"
-        )
+        assert (
+            entry_after["created_at"] == created_at_before
+        ), "Schedule row was recreated (created_at changed) — should be an upsert"
 
 
 class TestScheduledPipelineNoDuplicateJobs:
@@ -384,9 +397,7 @@ class TestScheduledPipelineNoDuplicateJobs:
     def test_no_duplicate_pipeline_appears_in_schedules(self, reflow_client):
         """The no-duplicates pipeline must be registered as a schedule."""
         entry = _get_schedule(reflow_client, NO_DUPLICATES_SCHEDULED_PIPELINE)
-        assert entry is not None, (
-            f"'{NO_DUPLICATES_SCHEDULED_PIPELINE}' not found in /schedules"
-        )
+        assert entry is not None, f"'{NO_DUPLICATES_SCHEDULED_PIPELINE}' not found in /schedules"
 
     def test_second_run_with_same_data_produces_no_new_jobs(self, reflow_client):
         """
@@ -408,9 +419,10 @@ class TestScheduledPipelineNoDuplicateJobs:
         assert resp1.status_code == 202, f"First run failed: {resp1.text}"
 
         stats1 = _wait_for_execution(reflow_client, exec_id_1, max_wait=60)
-        assert stats1["state"] in ("completed", "failed"), (
-            f"First execution did not reach terminal state: {stats1['state']}"
-        )
+        assert stats1["state"] in (
+            "completed",
+            "failed",
+        ), f"First execution did not reach terminal state: {stats1['state']}"
         jobs_first_run = stats1.get("total_jobs", 0)
         assert jobs_first_run > 0, "First run should have dispatched at least one job"
 
@@ -425,20 +437,21 @@ class TestScheduledPipelineNoDuplicateJobs:
         assert resp2.status_code == 202, f"Second run failed: {resp2.text}"
 
         stats2 = _wait_for_execution(reflow_client, exec_id_2, max_wait=60)
-        assert stats2["state"] in ("completed", "failed"), (
-            f"Second execution did not reach terminal state: {stats2['state']}"
-        )
+        assert stats2["state"] in (
+            "completed",
+            "failed",
+        ), f"Second execution did not reach terminal state: {stats2['state']}"
 
         # New semantics: the second run still creates/dispatches jobs, but the
         # worker deduplicates them by content (same static data).
         assert stats2["state"] == "completed", stats2
         assert stats2["jobs_failed"] == 0
-        assert stats2.get("deduplicated_jobs", 0) == stats2.get("total_jobs", 0), (
-            "second run with identical data must be fully deduplicated by the worker"
-        )
-        assert stats2.get("total_jobs", 0) > 0, (
-            "jobs are always created now; dedup is a worker outcome"
-        )
+        assert stats2.get("deduplicated_jobs", 0) == stats2.get(
+            "total_jobs", 0
+        ), "second run with identical data must be fully deduplicated by the worker"
+        assert (
+            stats2.get("total_jobs", 0) > 0
+        ), "jobs are always created now; dedup is a worker outcome"
 
 
 class TestMultiSchedulePipeline:
@@ -450,12 +463,16 @@ class TestMultiSchedulePipeline:
     def test_both_named_schedules_are_registered(self, reflow_client):
         entries = _get_all_schedules(reflow_client, MULTI_SCHEDULE_PIPELINE)
         names = {e["schedule_name"] for e in entries}
-        assert names == {"morning", "evening"}, (
-            f"expected both named schedules registered, got: {names}"
-        )
+        assert names == {
+            "morning",
+            "evening",
+        }, f"expected both named schedules registered, got: {names}"
 
     def test_each_schedule_keeps_its_own_cron_and_params(self, reflow_client):
-        entries = {e["schedule_name"]: e for e in _get_all_schedules(reflow_client, MULTI_SCHEDULE_PIPELINE)}
+        entries = {
+            e["schedule_name"]: e
+            for e in _get_all_schedules(reflow_client, MULTI_SCHEDULE_PIPELINE)
+        }
 
         assert entries["morning"]["cron_expression"] == "0 9 1 1 *"
         assert entries["morning"]["runtime_params"] == {"speed": "fast"}
@@ -484,12 +501,8 @@ class TestMultiScheduleParamsReachTheFiredExecution:
 
     @pytest.mark.slow
     def test_fast_and_full_schedules_fire_with_their_own_params(self, reflow_client):
-        fast_before = _get_named_schedule(
-            reflow_client, MULTI_SCHEDULE_FREQUENT_PIPELINE, "fast"
-        )
-        full_before = _get_named_schedule(
-            reflow_client, MULTI_SCHEDULE_FREQUENT_PIPELINE, "full"
-        )
+        fast_before = _get_named_schedule(reflow_client, MULTI_SCHEDULE_FREQUENT_PIPELINE, "fast")
+        full_before = _get_named_schedule(reflow_client, MULTI_SCHEDULE_FREQUENT_PIPELINE, "full")
         assert fast_before is not None and full_before is not None
 
         fast_execution_id = _wait_for_new_execution(
@@ -521,3 +534,117 @@ class TestMultiScheduleParamsReachTheFiredExecution:
             f"got {full_stats['total_jobs']} — its runtime_params were not threaded "
             "through to the fired execution"
         )
+
+
+# ---------------------------------------------------------------------------
+# Pause and resume (through the public API)
+# ---------------------------------------------------------------------------
+
+
+def _utc_now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+
+
+def _parse(ts: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(ts.rstrip("Z").split("+")[0])
+
+
+@pytest.fixture
+def api_client(check_reflow_manager):
+    with httpx.Client(base_url=API_URL, timeout=60.0) as client:
+        yield client
+
+
+class TestPauseAndResumeSchedules:
+    """POST /schedules/.../pause stops cron runs only; resume starts them again."""
+
+    @pytest.mark.slow
+    def test_a_paused_schedule_stops_cron_runs_until_resumed(self, api_client, reflow_client):
+        try:
+            resp = api_client.post(f"/schedules/{PAUSE_PIPELINE}/pause", json={"reason": "e2e"})
+            assert resp.status_code == 200, resp.text
+            (schedule,) = resp.json()["schedules"]
+            assert (schedule["paused"], schedule["paused_reason"]) == (True, "e2e")
+
+            # A fire that started before the pause may still land; after it, none may.
+            time.sleep(3 * POLL_INTERVAL)
+            paused = _get_named_schedule(reflow_client, PAUSE_PIPELINE, "default")
+            assert paused is not None and paused["paused"] is True
+            last_before = paused["last_execution_id"]
+
+            # Wait past the time it would have fired, plus a few scheduler polls (2 s).
+            fire_at = _parse(paused["next_run_at"])
+            while _utc_now() < fire_at + dt.timedelta(seconds=8):
+                time.sleep(POLL_INTERVAL)
+            still = _get_named_schedule(reflow_client, PAUSE_PIPELINE, "default")
+            assert still is not None
+            assert still["last_execution_id"] == last_before, "a paused schedule fired"
+            assert _parse(still["next_run_at"]) < _utc_now()  # due, and held back
+
+            # A manual run still works while paused.
+            execution_id = f"e2e-paused-manual-{uuid.uuid4().hex[:8]}"
+            resp = reflow_client.post(
+                "/run", json={"pipeline_name": PAUSE_PIPELINE, "execution_id": execution_id}
+            )
+            assert resp.status_code == 202, resp.text
+            assert _wait_for_execution(reflow_client, execution_id)["state"] == "completed"
+
+            resp = api_client.post(f"/schedules/{PAUSE_PIPELINE}/resume")
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            assert body["changed"] == ["default"]
+            (schedule,) = body["schedules"]
+            assert schedule["paused"] is False
+            assert _parse(schedule["next_run_at"]) > _utc_now()  # not fired at once
+
+            new_execution = _wait_for_new_execution(
+                reflow_client, PAUSE_PIPELINE, "default", last_before, max_wait=90
+            )
+            assert new_execution.startswith("sched-default-")
+        finally:
+            api_client.post(f"/schedules/{PAUSE_PIPELINE}/resume")
+
+    def test_pause_and_resume_one_named_schedule(self, api_client, reflow_client):
+        """e2e_multi_schedule_test fires once a year, so pausing it holds nothing up."""
+        base = f"/schedules/{MULTI_SCHEDULE_PIPELINE}"
+        try:
+            resp = api_client.post(f"{base}/morning/pause")
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["changed"] == ["morning"]
+
+            listed = {s["schedule_name"]: s for s in api_client.get(base).json()["schedules"]}
+            assert (listed["morning"]["paused"], listed["evening"]["paused"]) == (True, False)
+            assert listed["morning"]["paused_reason"] is None
+
+            stats = reflow_client.get(f"{base}/stats").json()["schedules"]
+            paused_by_name = {s["schedule_name"]: s["paused"] for s in stats}
+            assert paused_by_name == {"morning": True, "evening": False}
+
+            again = api_client.post(f"{base}/morning/pause").json()
+            assert again["changed"] == []  # already paused
+
+            resp = api_client.post(f"{base}/morning/resume")
+            assert resp.status_code == 200
+            assert resp.json()["changed"] == ["morning"]
+            stats = {
+                s["schedule_name"]: s
+                for s in api_client.get("/schedules").json()["schedules"]
+                if s["pipeline_name"] == MULTI_SCHEDULE_PIPELINE
+            }
+            assert stats["morning"]["paused"] is False
+        finally:
+            api_client.post(f"{base}/morning/resume")
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/schedules/e2e_no_such_pipeline/pause",
+            "/schedules/e2e_no_such_pipeline/resume",
+            f"/schedules/{MULTI_SCHEDULE_PIPELINE}/no_such_schedule/pause",
+            f"/schedules/{MULTI_SCHEDULE_PIPELINE}/no_such_schedule/resume",
+        ],
+    )
+    def test_an_unknown_schedule_is_404_through_the_api(self, api_client, path):
+        resp = api_client.post(path)
+        assert resp.status_code == 404
+        assert "not found" in resp.json()["detail"]
