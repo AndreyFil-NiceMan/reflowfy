@@ -61,7 +61,7 @@ e2e = [
     "tests/e2e/test_schedule.py::TestPauseAndResumeSchedules::test_an_unknown_schedule_is_404_through_the_api",
 ]
 e2e_dist = ["tests/e2e_distributed/test_schedules.py::test_a_paused_schedule_stops_cron_runs_only"]
-e2e_exempt = { "reflowfy/api/schedule_routes.py:39-47" = "manager unreachable: the e2e stack keeps the manager up, unit-tested with a refused connection", "reflowfy/api/schedule_routes.py:52-63" = "manager 5xx: no e2e route makes the manager fail, unit-tested with a 500" }
+e2e_exempt = { "reflowfy/api/schedule_routes.py:44-52" = "manager unreachable: the e2e stack keeps the manager up, unit-tested with a refused connection", "reflowfy/api/schedule_routes.py:57-68" = "manager 5xx: no e2e route makes the manager fail, unit-tested with a 500" }
 
 [cover.observability]
 logs = ["schedule_manager_unreachable"]
