@@ -65,6 +65,7 @@ unit = [
     "tests/unit/test_cli_follow_starts.py::test_no_follow_starts_only_lists_them",
     "tests/unit/test_cli_follow_starts.py::test_a_failing_child_fails_the_command",
     "tests/unit/test_cli_follow_starts.py::test_the_json_report_nests_the_children",
+    "tests/unit/test_cli_follow_starts.py::test_json_uses_typers_context_not_the_click_package",
     "tests/unit/test_cli_follow_starts.py::test_a_nested_run_gives_the_session_back",
     "tests/unit/test_cli_follow_starts.py::test_run_pipeline_never_follows",
 ]

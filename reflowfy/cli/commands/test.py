@@ -21,7 +21,6 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, TypeGuard, cast
 
-import click
 import typer
 from rich.markup import escape
 
@@ -325,6 +324,7 @@ def register(app: typer.Typer) -> None:
 
     @app.command()
     def test(
+        ctx: typer.Context,
         pipeline: str = typer.Argument(
             ...,
             help="Pipeline name (e.g. my_pipeline) or file path (pipelines/my_pipeline.py)",
@@ -441,7 +441,9 @@ def register(app: typer.Typer) -> None:
                 if getattr(handler, "stream", None) is sys.stdout:
                     cast("logging.StreamHandler[Any]", handler).setStream(sys.stderr)
             sys.stdout = sys.stderr
-            click.get_current_context().call_on_close(lambda: setattr(sys, "stdout", report_out))
+            # typer's own context: typer 0.29+ vendors click, so `click.get_current_context()`
+            # (the separate click package) has none and raised under `--json`.
+            ctx.call_on_close(lambda: setattr(sys, "stdout", report_out))
 
         cwd = os.getcwd()
         if cwd not in sys.path:

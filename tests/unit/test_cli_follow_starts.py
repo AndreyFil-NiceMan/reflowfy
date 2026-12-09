@@ -489,6 +489,28 @@ def test_the_json_report_nests_the_children() -> None:
     assert batch["start_notes"][0].startswith(f"{_Child.name}: ran 8 run(s)")
 
 
+def test_json_uses_typers_context_not_the_click_package(monkeypatch: Any) -> None:
+    """typer 0.29+ vendors click: the separate click package then has no context, and
+    `--json` crashed with "There is no active click context" (a clean pip install)."""
+    import sys
+
+    import click
+
+    real = click.get_current_context
+
+    def no_context(silent: bool = False) -> Any:  # only for reflowfy: typer's own calls work
+        if sys._getframe(1).f_globals.get("__name__", "").startswith("reflowfy."):
+            raise RuntimeError("There is no active click context.")
+        return real(silent)
+
+    monkeypatch.setattr(click, "get_current_context", no_context)
+
+    result = _invoke(_Parent.name, "--json", "--dry-run")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["batches"][0]["ok"] is True
+
+
 def test_fixtures_say_they_do_not_follow(tmp_path: Any) -> None:
     result = _invoke(_Parent.name, "--save-fixture", str(tmp_path / "f.json"))
 
