@@ -413,7 +413,7 @@ def test_run_detached_leaves_the_stack_answering():
     pytest.fail("the API did not answer /health after `reflowfy run -d`")
 
 
-def test_cancelling_the_picker_aborts_cleanly_and_sends_nothing(project):
+def test_cancelling_the_picker_aborts_cleanly_on_the_locked_typer(project):
     """Esc at an arrow-key picker ends `reflowfy test` with "Aborted!" and a failing exit
     code, not a traceback (typer 0.29+ vendors click and does not catch click's Abort)."""
     from tests.cli.test_choice_picker import ESC, PICKY, in_terminal
@@ -427,3 +427,26 @@ def test_cancelling_the_picker_aborts_cleanly_and_sends_nothing(project):
     assert code != 0, out
     assert "Aborted" in out, out
     assert "Traceback" not in out, out
+
+
+def test_cancelling_the_picker_aborts_cleanly_on_the_latest_typer(
+    project, latest_typer_python, import_root
+):
+    """The same Esc, with the CLI run by a typer 0.29+ whose click is its own: raising the
+    click package's Abort there prints a traceback; typer's own prints "Aborted."."""
+    from tests.cli.test_choice_picker import ESC, PICKY, in_terminal
+
+    project.write_pipeline("record_seen", P.RECORDER, folder="transformations")
+    project.write_pipeline("picky", PICKY)
+    env = {
+        k: v
+        for k, v in project.env.items()
+        if k not in ("REFLOWFY_NO_MENU", "COVERAGE_PROCESS_START")
+    }
+    env["PYTHONPATH"] = str(import_root)
+    command = [str(latest_typer_python), "-m", "reflowfy.cli.main"]
+    code, out = in_terminal(
+        [*command, "test", "picky", "--dry-run"], project.path, env, [("Enter picks", ESC)]
+    )
+    assert code != 0, out
+    assert "Aborted" in out and "Traceback" not in out, out

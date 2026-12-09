@@ -167,6 +167,34 @@ def _scaffold(
     return path
 
 
+@pytest.fixture(scope="session")
+def latest_typer_python(tmp_path_factory):
+    """A venv with reflowfy's dependencies and the newest typer, which is what
+    `pip install reflowfy` gets (the lock pins 0.24; 0.29+ vendors its own click)."""
+    python = tmp_path_factory.mktemp("latest_typer") / "venv" / "bin" / "python"
+    subprocess.run(
+        ["uv", "venv", "-q", str(python.parent.parent), "--python", sys.executable],
+        check=True,
+        timeout=120,
+    )
+    subprocess.run(
+        [
+            "uv",
+            "pip",
+            "install",
+            "-q",
+            "--python",
+            str(python),
+            "-r",
+            str(REPO / "pyproject.toml"),
+            "typer>=0.29",
+        ],
+        check=True,
+        timeout=600,
+    )
+    return python
+
+
 @pytest.fixture
 def project(
     _scaffold: Path, tmp_path: Path, cli_command: List[str], base_env: Dict[str, str]

@@ -83,6 +83,7 @@ e2e = [
 # A CLI feature: the distributed test proves only that workers are unchanged by it.
 e2e_dist = [
     "tests/e2e_distributed/test_start_pipelines.py::TestDelivery::test_a_job_calling_once_per_record_starts_one_merged_child",
+    "tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink",
 ]
 
 e2e_exempt = { "reflowfy/cli/commands/test.py:249-251" = "run_pipeline_test itself raising for a child (unknown pipeline after the check); unit-tested (test_follow_start_outside_a_batch_and_for_an_unknown_pipeline)", "reflowfy/cli/commands/test.py:273" = "pipeline gone between check_target and the run; unit-tested (test_follow_start_outside_a_batch_and_for_an_unknown_pipeline)", "reflowfy/cli/commands/test.py:305-310" = "note for a failed or dropped job that asked; unit-tested (test_a_run_production_would_not_start_is_noted)", "reflowfy/cli/commands/test.py:459-460" = "fixture runs say they do not follow; unit-tested (test_fixtures_say_they_do_not_follow)", "reflowfy/cli/commands/test.py:681" = "define_jobs failure, line changed only to pass the indent; existing unit tests", "reflowfy/cli/commands/test.py:704" = "push run with no records, line changed only to pass the indent; existing unit tests", "reflowfy/cli/commands/test.py:730" = "push planning failure, line changed only to pass the indent; existing unit tests", "reflowfy/cli/commands/test.py:748" = "--fail-fast stop line; unit-tested (test_fail_fast_stops_at_a_batch_whose_child_failed)", "reflowfy/testing/runner.py:208" = "formatting only (black on a file this diff touches), no behaviour change", "reflowfy/testing/runner.py:452" = "formatting only (black on a file this diff touches), no behaviour change", "reflowfy/testing/runner.py:495" = "formatting only (black on a file this diff touches), no behaviour change" }
@@ -103,14 +104,17 @@ unit = [
     "tests/unit/test_cli_select.py::TestSelect::test_cancel_aborts",
     "tests/unit/test_cli_select.py::TestSelect::test_a_keyboard_interrupt_while_reading_aborts",
 ]
-# A real pseudo-terminal Esc through the real CLI, with the live services' environment.
+# A real pseudo-terminal Esc through the real CLI: on the locked typer 0.24 (measured for
+# coverage), and on the newest typer in a venv of its own, the only one where the old
+# click.Abort differs from typer's and prints a traceback.
 e2e = [
-    "tests/e2e/cli/test_cli_against_services.py::test_cancelling_the_picker_aborts_cleanly_and_sends_nothing",
+    "tests/e2e/cli/test_cli_against_services.py::test_cancelling_the_picker_aborts_cleanly_on_the_locked_typer",
+    "tests/e2e/cli/test_cli_against_services.py::test_cancelling_the_picker_aborts_cleanly_on_the_latest_typer",
 ]
-# The picker is a local CLI feature with nothing distributed in it: this only proves Esc
-# still aborts cleanly where the distributed suite runs. The class check is the unit test.
+# The picker has nothing distributed in it: the same Esc on the newest typer, from a
+# project in the distributed suite's environment.
 e2e_dist = [
-    "tests/e2e_distributed/test_cli_cancel.py::test_cancelling_the_picker_aborts_cleanly_with_a_deployment_up",
+    "tests/e2e_distributed/test_cli_cancel.py::test_cancelling_the_picker_aborts_cleanly_on_the_latest_typer",
 ]
 
 [cover.observability]
