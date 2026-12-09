@@ -1,0 +1,67 @@
+feature = "Pause and resume cron schedules from the API"
+
+[[cover]]
+what = """A paused schedule does not fire (the poll skips it) while a manual /run still works;
+the pause is its own column, survives the startup sync (which logs each schedule still paused),
+and is added to existing databases by a migration"""
+source = [
+    "reflowfy/store/models.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/pipeline_scheduler.py",
+]
+unit = [
+    "tests/unit/test_pipeline_scheduler_loop.py::test_a_paused_schedule_does_not_fire_even_when_due",
+    "tests/unit/test_pipeline_scheduler.py::test_sync_keeps_a_paused_schedule_paused_and_says_so",
+    "tests/unit/test_db_hardening.py::test_a_missing_schedule_paused_column_is_added",
+]
+e2e = ["tests/e2e/test_schedule.py::TestPauseAndResumeSchedules::test_a_paused_schedule_stops_cron_runs_until_resumed"]
+e2e_dist = ["tests/e2e_distributed/test_schedules.py::test_a_paused_schedule_stops_cron_runs_only"]
+e2e_exempt = { "reflowfy/reflow_manager/pipeline_scheduler.py:263-276" = "logged only when the manager restarts with a schedule paused; the e2e stack is not restarted mid-run, unit-tested" }
+
+[cover.observability]
+logs = ["schedule_still_paused"]
+
+[[cover]]
+what = """POST /schedules/{pipeline}[/{schedule}]/pause and /resume on the manager: row-locked,
+only rows not already in that state change, resume sets next_run_at from now, 404 for an
+unknown pipeline or schedule, answers through public_row; /stats reports paused"""
+source = ["reflowfy/reflow_manager/schedule_routes.py"]
+unit = [
+    "tests/unit/test_schedule_routes.py::test_pause_every_schedule_of_a_pipeline",
+    "tests/unit/test_schedule_routes.py::test_resume_clears_the_pause_and_moves_next_run_into_the_future",
+    "tests/unit/test_schedule_routes.py::test_pause_or_resume_of_an_unknown_schedule_is_404",
+    "tests/unit/test_schedule_routes.py::test_pause_and_resume_answer_through_public_row",
+    "tests/unit/test_schedule_routes.py::test_the_stats_report_a_paused_schedule",
+]
+e2e = [
+    "tests/e2e/test_schedule.py::TestPauseAndResumeSchedules::test_pause_and_resume_one_named_schedule",
+    "tests/e2e/test_schedule.py::TestPauseAndResumeSchedules::test_an_unknown_schedule_is_404_through_the_api",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_schedules.py::test_a_paused_schedule_stops_cron_runs_only",
+    "tests/e2e_distributed/test_schedules.py::test_pausing_an_unknown_schedule_is_404",
+]
+
+[cover.observability]
+logs = ["schedule_paused", "schedule_resumed"]
+
+[[cover]]
+what = """The public API serves GET /schedules, /schedules/{pipeline} and the pause/resume routes
+by forwarding them to the manager with the API token; 404/422 passed on, anything else a 502"""
+source = ["reflowfy/api/app.py", "reflowfy/api/schedule_routes.py"]
+unit = [
+    "tests/unit/test_api_schedule_routes.py::test_pause_and_resume_are_forwarded",
+    "tests/unit/test_api_schedule_routes.py::test_a_manager_error_is_a_502",
+    "tests/unit/test_api_schedule_routes.py::test_a_request_value_never_reaches_the_log",
+    "tests/unit/test_api_schedule_routes.py::test_an_unreachable_manager_is_a_502",
+    "tests/unit/test_api_schedule_routes.py::test_the_api_app_serves_the_schedule_routes",
+]
+e2e = [
+    "tests/e2e/test_schedule.py::TestPauseAndResumeSchedules::test_a_paused_schedule_stops_cron_runs_until_resumed",
+    "tests/e2e/test_schedule.py::TestPauseAndResumeSchedules::test_an_unknown_schedule_is_404_through_the_api",
+]
+e2e_dist = ["tests/e2e_distributed/test_schedules.py::test_a_paused_schedule_stops_cron_runs_only"]
+e2e_exempt = { "reflowfy/api/schedule_routes.py:44-52" = "manager unreachable: the e2e stack keeps the manager up, unit-tested with a refused connection", "reflowfy/api/schedule_routes.py:57-68" = "manager 5xx: no e2e route makes the manager fail, unit-tested with a 500" }
+
+[cover.observability]
+logs = ["schedule_manager_unreachable"]

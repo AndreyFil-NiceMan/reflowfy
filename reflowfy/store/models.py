@@ -16,6 +16,7 @@ from sqlalchemy import (
 from reflowfy.store.states import DLQStatus, PipelineStartStatus, ScheduleEnabled
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+
 class Base(DeclarativeBase):
     """The declarative base every table derives from."""
 
@@ -385,6 +386,12 @@ class PipelineSchedule(Base):
     Manual triggers (POST /run) update last_triggered_at and recalculate
     next_run_at for every schedule of that pipeline, to prevent overlapping
     executions.
+
+    ``enabled`` and ``paused`` are two different switches. ``enabled`` says the
+    schedule is still declared in code: the startup sync owns it and sets it again
+    on every start. ``paused`` is set through the API (``POST /schedules/.../pause``)
+    and only through it, so it survives restarts. A schedule fires only while it is
+    enabled and not paused; a manual ``/run`` works either way.
     """
 
     __tablename__ = "pipeline_schedules"
@@ -398,6 +405,9 @@ class PipelineSchedule(Base):
     last_execution_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     # Stored as string to avoid SQLAlchemy Boolean portability quirks
     enabled: Mapped[str] = mapped_column(String(10), default=ScheduleEnabled.TRUE, nullable=False)
+    paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    paused_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    paused_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
@@ -423,6 +433,9 @@ class PipelineSchedule(Base):
             ),
             "last_execution_id": self.last_execution_id,
             "enabled": self.enabled == ScheduleEnabled.TRUE,
+            "paused": bool(self.paused),
+            "paused_at": self.paused_at.isoformat() if self.paused_at else None,
+            "paused_reason": self.paused_reason,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }

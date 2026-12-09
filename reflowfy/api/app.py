@@ -20,6 +20,7 @@ from reflowfy.observability import (  # noqa: F401  (register families)
 from reflowfy.observability.logging import setup_logging
 from reflowfy.observability.tracing import init_tracing, instrument_fastapi
 from reflowfy.api.routes import create_pipeline_routes, pipeline_folder, pipeline_route_base
+from reflowfy.api.schedule_routes import router as schedule_router
 from reflowfy.execution.distributed_executor import DistributedExecutor
 
 # Named explicitly: the Dockerfiles start this with `python -m`, where __name__ is "__main__" and a
@@ -76,6 +77,9 @@ def create_app() -> FastAPI:
 
     init_tracing(service_name="api")
     instrument_fastapi(app)
+
+    # Read schedules and pause/resume cron runs (forwarded to the manager)
+    app.include_router(schedule_router)
 
     # Health check endpoint
     @app.get("/health")

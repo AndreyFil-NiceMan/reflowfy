@@ -24,10 +24,11 @@ proof that the data arrived.
 | `test_push_pipelines.py` | One job per ID, `records_per_job`, fan-out via `define_jobs`, odd IDs, the API source with injected failures, chaos |
 | `test_destination_concurrency.py` | Per-record `api_destination` (`per_record=True`): one request per record with the id filled into the URL, `body_field`, the `concurrency` cap per job (counted by the sink), a failed record failing its job, retry-failed |
 | `pipelines/dist_start_pipelines.py`, `test_start_pipelines.py` | `start_pipeline` and `pipeline_destination` (alone and in a list): every parent job starts one `PushPipeline` child with its records, the parent's params not passed on, a failed parent job starts nothing, `child_pipelines` in the parent's stats; chaos: a killed worker and a restarted manager start each child once |
+| `pipelines/dist_schedule_pipelines.py`, `test_schedules.py` | Pausing a cron schedule: a paused `dist_scheduled` (every minute) does not fire, a manual run still delivers through the workers, a resumed one fires again at its next cron time. `E2E_DIST_API_URL` sends pause/resume through the public API; `E2E_DIST_SCHEDULER_POLL_SECONDS` (30) is the deployment's scheduler poll. The test leaves the schedule paused |
 | `test_async_pipelines.py` | Async per-record transformations: delivery, the concurrency cap per job (counted by the sink), 404/5xx per record, retry-failed, a long async step that must not get the worker evicted, chaos |
 
 Pipelines: `dist_abstract`, `dist_abstract_es`, `dist_async`, `dist_per_record`, `dist_ids_b1`, `dist_ids_b7`, `dist_ids_b100`,
-`dist_ids_fanout`, `dist_ids_api`, `dist_ids_api_batch`, `dist_authoring`, `dist_start_parent`, `dist_start_child`.
+`dist_ids_fanout`, `dist_ids_api`, `dist_ids_api_batch`, `dist_authoring`, `dist_start_parent`, `dist_start_child`, `dist_scheduled`.
 
 ## Running it
 
