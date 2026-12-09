@@ -67,7 +67,7 @@ from reflowfy.core.runtime_params import P, Param, RuntimeParams
 from reflowfy.core.registry import pipeline_registry
 
 if TYPE_CHECKING:
-    from reflowfy.destinations.base import BaseDestination
+    from reflowfy.destinations.base import Destinations
     from reflowfy.sources.base import BaseSource
     from reflowfy.transformations.base import BaseTransformation, Transformations
 
@@ -756,20 +756,22 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     @abstractmethod
     def define_destination(
         self, records: List[Any], runtime_params: P
-    ) -> "BaseDestination | type[BaseDestination] | Awaitable[BaseDestination]":
+    ) -> "Destinations | Awaitable[Destinations]":
         """
         Define the destination to use based on post-transformation records and runtime params.
 
         May be ``async def`` (awaited on the worker's loop); a regular def runs in a thread.
         A ``@destination(per_record=True)`` without options may be returned bare
-        (``return route_by_region``) or called (``route_by_region()``).
+        (``return route_by_region``) or called (``route_by_region()``). A list sends
+        every record to each (``fan_out``), and may hold a ``@destination(per_record=True)``:
+        ``return [route_by_region, pipeline_destination("enrich")]``.
 
         Args:
             records: Post-transformation records for the current job/batch
             runtime_params: Parameters provided by the user at runtime
 
         Returns:
-            A configured BaseDestination instance
+            A configured destination, or a list of them (``Destinations``)
 
         Example:
             >>> def define_destination(self, records, params):

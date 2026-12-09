@@ -46,7 +46,7 @@ def wait_children(
 
 
 class TestDelivery:
-    @pytest.mark.parametrize("via", ["destination", "call", "fan_out"])
+    @pytest.mark.parametrize("via", ["destination", "call", "fan_out", "router_fan_out"])
     def test_every_parent_job_starts_one_child_with_its_records(
         self,
         manager: Manager,
@@ -71,6 +71,10 @@ class TestDelivery:
         assert_exactly_once(sink, channel, ids(200))
         if via != "destination":
             assert_exactly_once(sink, parent_channel, ids(200))
+        if via == "router_fan_out":
+            # Each job: odd and even ids are two destinations, and the child is a third.
+            jobs = manager.jobs(parent)
+            assert {j["stats"]["destinations"] for j in jobs} == {3}, jobs
 
         child = manager.stats(rows[0]["execution_id"])
         assert child["parent_execution_id"] == parent and child["depth"] == 1, child

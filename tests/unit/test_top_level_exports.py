@@ -70,3 +70,14 @@ def test_other_import_errors_propagate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib, "import_module", fake)
     with pytest.raises(ImportError, match="^broken$"):
         getattr(reflowfy, "run_pipeline")
+
+
+def test_destinations_is_what_define_destination_returns() -> None:
+    from reflowfy.core.abstract_pipeline import AbstractPipeline
+    from reflowfy.destinations.base import Destinations
+
+    assert reflowfy.Destinations is Destinations
+    # The hook's return names it. That a list return then type-checks is proven by
+    # pyright on the e2e pipelines annotated `-> Destinations` (quality gate).
+    returns = AbstractPipeline.define_destination.__annotations__["return"]
+    assert returns == "Destinations | Awaitable[Destinations]"

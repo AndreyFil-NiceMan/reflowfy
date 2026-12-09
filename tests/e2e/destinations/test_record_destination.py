@@ -128,3 +128,66 @@ async def test_unknown_regions_fail_the_job_with_nothing_written():
     assert stats.get("state") in ("completed", "failed"), stats
     assert stats["jobs_failed"] == stats["total_jobs"] == 2, stats
     assert await _consume_run(run, expected=0, timeout=10.0) == []
+
+
+def _children(execution_id: str, expected: int, max_wait: float = 60) -> List[Dict[str, Any]]:
+    """The execution's child runs, once the manager's poller has started all of them."""
+    deadline = time.time() + max_wait
+    runs: List[Dict[str, Any]] = []
+    with httpx.Client(base_url=REFLOW_MANAGER_URL, timeout=60.0) as manager:
+        while time.time() < deadline:
+            stats = manager.get(f"/executions/{execution_id}/stats").json()
+            runs = stats["child_pipelines"]["runs"]
+            if len(runs) >= expected and all(r["status"] != "pending" for r in runs):
+                return runs
+            time.sleep(POLL_INTERVAL)
+    raise TimeoutError(f"children of {execution_id} not started: {runs}")
+
+
+def _wait(execution_id: str) -> Dict[str, Any]:
+    deadline = time.time() + MAX_WAIT
+    stats: Dict[str, Any] = {}
+    with httpx.Client(base_url=REFLOW_MANAGER_URL, timeout=60.0) as manager:
+        while time.time() < deadline:
+            stats = manager.get(f"/executions/{execution_id}/stats").json()
+            if stats.get("state") in ("completed", "failed", "cancelled"):
+                return stats
+            time.sleep(POLL_INTERVAL)
+    raise TimeoutError(f"{execution_id} did not finish: {stats}")
+
+
+async def test_a_list_with_the_per_record_destination_and_a_pipeline():
+    """[region_topics_skip, pipeline_destination(child)]: Kafka per region, and the same
+    records to a child run; a record the router skips goes to neither."""
+    run = f"rd-child-{uuid.uuid4().hex[:8]}"
+    execution_id, stats = _run_and_wait({"run": run, "scenario": "with_child", "count": 30})
+
+    assert stats.get("state") == "completed", stats
+    assert stats["jobs_completed"] == 2, stats
+    kept = [i for i in range(1, 31) if i % 5 != 0]
+    found = await _consume_run(run, expected=len(kept))
+    assert sorted(r["id"] for _, r in found) == kept  # exactly once, unknowns skipped
+    for topic, record in found:
+        assert TOPICS[topic] == record["region"]
+
+    job_stats = _job_stats(execution_id)
+    reason = {"e2e_region_topics_skip: KeyError": 3}
+    assert all(s.get("record_skip_reasons") == reason for s in job_stats), job_stats
+    assert all(s.get("destinations") == 4 for s in job_stats), job_stats  # 3 topics + child
+    assert all(s.get("destinations_failed_optional") == 0 for s in job_stats), job_stats
+    assert all(
+        s.get("started_pipelines") == {"e2e_start_child": {"runs": 1, "records": 12}}
+        for s in job_stats
+    ), job_stats
+
+    # One child run per job, with the 12 records that job kept.
+    runs = _children(execution_id, expected=2)
+    assert [(r["pipeline_name"], r["records"], r["status"]) for r in runs] == [
+        ("e2e_start_child", 12, "started")
+    ] * 2
+    for child_run in runs:
+        child = _wait(child_run["execution_id"])
+        assert child["state"] == "completed", child
+        assert child["parent_execution_id"] == execution_id
+        assert child["runtime_params"]["tag"] == run
+        assert child["total_jobs"] == 6  # 12 records, 2 per job

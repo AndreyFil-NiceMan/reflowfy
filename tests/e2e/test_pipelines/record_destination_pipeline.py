@@ -9,7 +9,12 @@ writes to three topics. ``scenario`` picks the destination function:
 - ``skip``: every 5th record's region is unknown, and ``on_error="skip"`` drops it
   (reason ``KeyError``) while the rest of the job is sent;
 - ``fail``: the same unknown regions with the default ``on_error="fail"``, so every
-  job containing one fails before it writes anything.
+  job containing one fails before it writes anything;
+- ``with_child``: ``define_destination`` returns ``[region_topics_skip,
+  pipeline_destination("e2e_start_child")]``: the per-record destination routes each
+  record to its topic and every record it keeps also goes to one run of the child.
+  Unknown regions are skipped by the whole list (reason
+  ``e2e_region_topics_skip: KeyError``), so the child gets exactly the records Kafka got.
 
 The test consumes the three topics and checks where each record landed.
 """
@@ -23,11 +28,13 @@ from typing_extensions import Annotated, NotRequired, Required
 from reflowfy import (
     AbstractPipeline,
     BaseDestination,
+    Destinations,
     Param,
     Record,
     Records,
     RuntimeParams,
     Transformations,
+    pipeline_destination,
     transformation,
 )
 from reflowfy.destinations.kafka import kafka_destination
@@ -46,7 +53,7 @@ class RecordDestinationParams(RuntimeParams, total=False):
 
     run: Annotated[Required[str], Param("Stamped on every record, so a test finds its own")]
     scenario: Annotated[
-        NotRequired[Literal["route", "skip", "fail"]],
+        NotRequired[Literal["route", "skip", "fail", "with_child"]],
         Param("Which destination function routes the records", default="route"),
     ]
     count: Annotated[NotRequired[int], Param("Records to generate", default=30)]
@@ -77,9 +84,7 @@ def region_topics(record: Record, runtime_params: RecordDestinationParams) -> Ba
 
 
 @destination("e2e_region_topics_skip", per_record=True, on_error="skip")
-def region_topics_skip(
-    record: Record, runtime_params: RecordDestinationParams
-) -> BaseDestination:
+def region_topics_skip(record: Record, runtime_params: RecordDestinationParams) -> BaseDestination:
     return _region_destination(record)
 
 
@@ -102,7 +107,14 @@ class E2ERecordDestinationPipeline(AbstractPipeline[RecordDestinationParams]):
 
     def define_destination(
         self, records: Records, runtime_params: RecordDestinationParams
-    ) -> BaseDestination:
-        if runtime_params.get("scenario", "route") == "skip":
+    ) -> Destinations:
+        scenario = runtime_params.get("scenario", "route")
+        if scenario == "with_child":
+            # The shared per-record destination, bare, beside what only this run needs.
+            return [
+                region_topics_skip,
+                pipeline_destination("e2e_start_child", params={"tag": runtime_params["run"]}),
+            ]
+        if scenario == "skip":
             return region_topics_skip()
         return region_topics()
