@@ -164,8 +164,8 @@ def following() -> bool:
 
 
 class FollowClock:
-    """Seconds followed starts took inside one timed call (a per-record step or route with
-    a ``timeout``), counting a run still in progress: that time is not the call's own."""
+    """Seconds followed runs took, counting a run still in progress (overlapping runs once):
+    time a per-record step or route with a ``timeout`` did not spend on its own work."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -191,27 +191,29 @@ class FollowClock:
             return self._total + running
 
 
-_follow_clock: ContextVar[Optional[FollowClock]] = ContextVar("reflowfy_follow_clock", default=None)
+#: One clock per calling depth. A followed run blocks the job's loop (``start_pipeline``
+#: is sync), so every timed call of that depth waits on it, not only the one that asked;
+#: deeper calls run inside the child and keep their own time.
+_clocks: Dict[int, FollowClock] = {}
+_clocks_lock = threading.Lock()
+
+
+def _depth_clock(depth: int) -> FollowClock:
+    with _clocks_lock:
+        return _clocks.setdefault(depth, FollowClock())
+
+
+def follow_seconds() -> float:
+    """Seconds runs followed from the running job's depth have taken so far (0 outside a
+    job). A timed call subtracts what passed while it ran."""
+    buffer = _current.get()
+    return _depth_clock(buffer.depth).seconds() if buffer is not None else 0.0
 
 
 @contextmanager
-def follow_clock() -> Generator[FollowClock, None, None]:
-    """Clock the followed starts made inside this block (tasks created here included)."""
-    clock = FollowClock()
-    token = _follow_clock.set(clock)
-    try:
-        yield clock
-    finally:
-        _follow_clock.reset(token)
-
-
-@contextmanager
-def timed_follow() -> Generator[None, None, None]:
-    """Around a follower call: its time goes to the enclosing :func:`follow_clock`."""
-    clock = _follow_clock.get()
-    if clock is None:
-        yield
-        return
+def timed_follow(depth: int) -> Generator[None, None, None]:
+    """Around a follower called from a job at ``depth``: the run is clocked for it."""
+    clock = _depth_clock(depth)
     clock.enter()
     try:
         yield

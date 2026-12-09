@@ -415,7 +415,8 @@ def test_requests_production_merges_are_noted(caplog: pytest.LogCaptureFixture) 
 
     assert reports[0].start_notes == [
         f"{_Child.name}: ran 8 run(s) with 8 records at the calls; production starts 1 run "
-        "with 8 records (requests with the same params merge)"
+        "with 8 records (it merges requests with the same "
+        "params, and drops those of a failed attempt)"
     ]
 
 
@@ -490,6 +491,8 @@ def test_the_json_report_nests_the_children() -> None:
 
 def test_fixtures_say_they_do_not_follow(tmp_path: Any) -> None:
     result = _invoke(_Parent.name, "--save-fixture", str(tmp_path / "f.json"))
+
+    assert "event=pipeline_start_follow_skipped" in result.output  # the CLI's log line
 
     assert result.exit_code == 0, result.output
     assert "Fixtures do not run the pipelines a job starts." in result.output
@@ -714,3 +717,44 @@ def test_cancelling_a_timed_call_while_following_cancels_its_work() -> None:
     with follow_starts(lambda request, depth: None):
         run_coroutine_sync(main())
     assert cancelled == ["inner"]
+
+
+@transformation(per_record=True, concurrency=2, timeout=0.2)
+async def follow_one_asks_one_waits(record: Any, params: Any) -> Any:
+    if record["id"] == 0:
+        start_pipeline(_Child.name, records=[0])  # blocks the loop for the child's run
+    else:
+        await asyncio.sleep(0.05)  # real async work, in flight while the loop is blocked
+    return record
+
+
+class _Siblings(_Parent):
+    name = "follow_siblings"
+
+    def define_source(self, params: Any) -> Any:
+        return StaticSource([{"id": 0}, {"id": 1}])
+
+    def define_transformations(self, records: Any, params: Any) -> Any:
+        return [follow_one_asks_one_waits]
+
+
+def test_a_sibling_record_is_not_timed_out_by_a_run_that_blocks_the_loop() -> None:
+    with follow_starts(lambda request, depth: time.sleep(0.5)):
+        result = run_pipeline(_Siblings.name, wrap=False)
+
+    assert result.ok, result.error
+    assert len(result.jobs[0].records) == 2
+
+
+def test_runs_followed_from_another_depth_do_not_pause_this_one() -> None:
+    from reflowfy.core.start_buffer import follow_seconds, timed_follow
+
+    assert follow_seconds() == 0.0  # outside a job
+    with collect_starts(depth=7):
+        before = follow_seconds()
+        with timed_follow(8):
+            time.sleep(0.02)
+        assert follow_seconds() == before
+        with timed_follow(7):
+            time.sleep(0.02)
+        assert follow_seconds() >= before + 0.02

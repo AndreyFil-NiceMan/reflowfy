@@ -187,7 +187,7 @@ def request_start(request: StartRequest, owner: str) -> None:
     follower = current_follower()
     if follower is not None:
         buffer.root().followed.append(request)
-        with timed_follow():
+        with timed_follow(buffer.depth):
             follower(request, buffer.depth + 1)
 
 

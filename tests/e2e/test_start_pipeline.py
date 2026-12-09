@@ -141,5 +141,6 @@ def test_reflowfy_test_runs_each_call_where_it_was_made() -> None:
     assert all(c.reports[0].fetched == 1 for c in report.children)
     assert report.start_notes == [
         "e2e_start_child: ran 6 run(s) with 6 records at the calls; production starts 1 run "
-        "with 6 records (requests with the same params merge)"
+        "with 6 records (it merges requests with the same "
+        "params, and drops those of a failed attempt)"
     ]

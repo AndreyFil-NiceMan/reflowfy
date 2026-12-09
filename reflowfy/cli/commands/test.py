@@ -311,7 +311,8 @@ def start_notes(job: Any) -> List[str]:
         elif len(requests) > 1 or production.record_count != requests[0].record_count:
             notes.append(
                 f"{name}: ran {runs} at the calls; production starts 1 run with "
-                f"{production.record_count} records (requests with the same params merge)"
+                f"{production.record_count} records (it merges requests with the same "
+                "params, and drops those of a failed attempt)"
             )
     for note in notes:
         logger.info("%s", note, extra={"event": "pipeline_start_divergent"})
@@ -453,6 +454,10 @@ def register(app: typer.Typer) -> None:
             raise typer.Exit(2)
         if opts.follow_starts and (fixture is not None or save_fixture is not None):
             console.print("[dim]Fixtures do not run the pipelines a job starts.[/dim]")
+            logger.info(
+                "Fixtures do not run the pipelines a job starts",
+                extra={"event": "pipeline_start_follow_skipped"},
+            )
         if fixture is not None:
             replay_fixture_file(resolved, fixture, update=update_fixture)
             return

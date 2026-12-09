@@ -280,14 +280,18 @@ back; the depth limit is the real `PIPELINE_START_MAX_DEPTH` check (`execute(dep
 `collect_starts`). While a follower is set, a per-record `timeout=` does not count the time a
 followed run takes inside the call (`core/async_utils.wait_for`, used by
 `RecordTransformation._call_one` and `RecordDestination._call_async`; `request_start` wraps the
-follower in `timed_follow`, which a `FollowClock` counts, paused while a run is in progress, even
-in a thread): the child never trips the step's timeout, the step's own time still does. A
+follower in `timed_follow(depth)`, counted by one `FollowClock` per calling depth, a run still in
+progress included). Per depth, not per call: `start_pipeline` is sync, so a child run blocks the
+loop and every sibling record of that depth waits on it too. The child never trips a step's
+timeout, the step's own time still does. A cancelled call cancels its work. Clocks and the per-depth locks
+are process-wide, keyed by depth only: fine for one `reflowfy test` run per process, wrong for
+two unrelated runs at once in one process. Each child logs `pipeline_start_followed`. A
 child's failure fails the command (`BatchReport.tree_ok`, `--fail-fast` too; log
 `pipeline_start_follow_failed`), not the job that asked. `start_notes(job)` compares
 `JobResult.followed` with `started_pipelines` and notes (yellow, `--json` `start_notes`, log
 `pipeline_start_divergent`) where production differs: calls merged into one run, or none for a
 failed/dropped job or a failed step attempt. `--json` nests `children` per batch. The worker,
-`reflowfy.testing.run_pipeline` and fixtures never follow (fixtures say so); `--no-follow-starts` restores the
+`reflowfy.testing.run_pipeline` and fixtures never follow (fixtures say so, log `pipeline_start_follow_skipped`); `--no-follow-starts` restores the
 old listing (`→ would start X (N records, params …)`). With it on, that line reads
 `→ production would start X`. Tests: `tests/unit/test_cli_follow_starts.py`. A fixture's `expected` holds `started_pipelines` per job
 (target, params, rate limit, records) and `diff_fixture` compares it only when the fixture has

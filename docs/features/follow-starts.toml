@@ -18,6 +18,9 @@ unit = [
     "tests/unit/test_cli_follow_starts.py::test_not_following_the_timeout_is_asyncio_wait_for",
     "tests/unit/test_cli_follow_starts.py::test_a_record_destination_route_while_following",
     "tests/unit/test_cli_follow_starts.py::test_the_follow_clock_counts_overlapping_runs_once",
+    "tests/unit/test_cli_follow_starts.py::test_a_sibling_record_is_not_timed_out_by_a_run_that_blocks_the_loop",
+    "tests/unit/test_cli_follow_starts.py::test_runs_followed_from_another_depth_do_not_pause_this_one",
+    "tests/unit/test_cli_follow_starts.py::test_cancelling_a_timed_call_while_following_cancels_its_work",
     "tests/unit/test_cli_follow_starts.py::test_a_start_request_error_still_propagates_when_following",
 ]
 # The services never set a follower: their e2e test proves the timeouts and the merge are
@@ -65,6 +68,8 @@ unit = [
     "tests/unit/test_cli_follow_starts.py::test_a_nested_run_gives_the_session_back",
     "tests/unit/test_cli_follow_starts.py::test_run_pipeline_never_follows",
 ]
+# The real evidence is the CLI one (a subprocess, a real Kafka send); the first runs the
+# services' own e2e pipeline through the preview in process.
 e2e = [
     "tests/e2e/test_start_pipeline.py::test_reflowfy_test_runs_each_call_where_it_was_made",
     "tests/e2e/cli/test_cli_against_services.py::test_a_started_pipeline_runs_at_the_call_and_sends_for_real",
@@ -75,4 +80,9 @@ e2e_dist = [
 ]
 
 [cover.observability]
-logs = ["pipeline_start_followed", "pipeline_start_divergent", "pipeline_start_follow_failed"]
+logs = [
+    "pipeline_start_followed",
+    "pipeline_start_divergent",
+    "pipeline_start_follow_failed",
+    "pipeline_start_follow_skipped",
+]

@@ -7,7 +7,7 @@ import inspect
 import time
 from typing import Any, Awaitable, Callable, Coroutine, Sequence, TypeVar
 
-from reflowfy.core.start_buffer import follow_clock, following
+from reflowfy.core.start_buffer import follow_seconds, following
 
 T = TypeVar("T")
 
@@ -34,20 +34,22 @@ def run_coroutine_sync(coro: Coroutine[Any, Any, T]) -> T:
 
 async def wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
     """``asyncio.wait_for(make(), timeout)``, except while ``reflowfy test`` follows
-    started pipelines: the time a followed run takes inside the call is not counted, so
-    the child never trips the step's timeout while the step's own time still does.
+    started pipelines: the time runs followed from this job's depth take while the call
+    waits is not counted (one blocks the loop, so a sibling record waits on it too), so a
+    child never trips a step's timeout while the step's own time still does.
 
     Raises ``asyncio.TimeoutError``, as ``asyncio.wait_for`` does.
     """
     if not following():
         return await asyncio.wait_for(make(), timeout)
-    started = time.monotonic()
-    with follow_clock() as followed:  # set before the task: it copies the context
-        task = asyncio.ensure_future(make())
+    started, followed = time.monotonic(), follow_seconds()
+    task = asyncio.ensure_future(make())
     try:
         while True:
-            # A run still in progress (in a thread, the loop free) pauses the clock too.
-            remaining = timeout + followed.seconds() - (time.monotonic() - started)
+            # Runs followed meanwhile (by this call or a sibling blocking the loop, or one
+            # still in progress in a thread) are not this call's time.
+            paused = follow_seconds() - followed
+            remaining = timeout + paused - (time.monotonic() - started)
             if remaining <= 0:
                 raise asyncio.TimeoutError()
             done, _ = await asyncio.wait({task}, timeout=remaining)
