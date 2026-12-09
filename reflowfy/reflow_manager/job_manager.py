@@ -33,7 +33,10 @@ class JobManager:
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         self.db.execute(
             insert(Job),
-            [{**row, "state": JobState.PENDING, "created_at": now, "updated_at": now} for row in rows],
+            [
+                {**row, "state": JobState.PENDING, "created_at": now, "updated_at": now}
+                for row in rows
+            ],
         )
         self.db.commit()
 
@@ -78,6 +81,8 @@ class JobManager:
         self,
         execution_id: str,
         state: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> List[Job]:
         """
         Get jobs for an execution.
@@ -85,18 +90,22 @@ class JobManager:
         Args:
             execution_id: Execution identifier
             state: Optional state filter
+            limit: At most this many jobs (None: all of them)
+            offset: Jobs to skip first, in the same order
 
         Returns:
-            List of Job objects
+            List of Job objects, oldest first (job_id breaks ties, so pages are stable:
+            a plan saves its jobs in bulk, with equal created_at)
         """
-        query = self.db.query(Job).filter(
-            Job.execution_id == execution_id
-        )
+        query = self.db.query(Job).filter(Job.execution_id == execution_id)
 
         if state:
             query = query.filter(Job.state == state)
 
-        return query.order_by(Job.created_at).all()
+        query = query.order_by(Job.created_at, Job.job_id).offset(offset)
+        if limit is not None:
+            query = query.limit(limit)
+        return query.all()
 
     def mark_job_dispatched(self, job_id: str, sent_after: Optional[datetime] = None) -> None:
         """Record that one job's message was sent, right after the send.
@@ -157,7 +166,9 @@ class JobManager:
         Returns:
             Number of jobs requeued.
         """
-        query = self.db.query(Job).filter(Job.execution_id == execution_id, Job.state == JobState.FAILED)
+        query = self.db.query(Job).filter(
+            Job.execution_id == execution_id, Job.state == JobState.FAILED
+        )
         if error_contains:
             query = query.filter(Job.error_message.contains(error_contains))
         requeued = query.update(
@@ -270,9 +281,11 @@ class JobManager:
         if stats:
             update_data["stats"] = stats
 
-        updated = self.db.query(Job).filter(
-            Job.job_id == job_id
-        ).update(update_data, synchronize_session=False)  # pyright: ignore[reportArgumentType]
+        updated = (
+            self.db.query(Job)
+            .filter(Job.job_id == job_id)
+            .update(update_data, synchronize_session=False)
+        )
 
         self.db.commit()
 
@@ -294,9 +307,12 @@ class JobManager:
         # Expire cached objects to see external updates from workers
         self.db.expire_all()
 
-        rows = self.db.query(Job.state, func.count(Job.job_id)).filter(
-            Job.execution_id == execution_id
-        ).group_by(Job.state).all()
+        rows = (
+            self.db.query(Job.state, func.count(Job.job_id))
+            .filter(Job.execution_id == execution_id)
+            .group_by(Job.state)
+            .all()
+        )
 
         # Every state, so a new one is counted (as 0) without touching this.
         counts = {"total": 0, **{state: 0 for state in JobState.ALL}}
@@ -317,6 +333,7 @@ class JobManager:
         Column(JSON) to PostgreSQL's json type, and jsonb_set only accepts jsonb.
         """
         from sqlalchemy import text
+
         self.db.execute(
             text(
                 "UPDATE jobs "

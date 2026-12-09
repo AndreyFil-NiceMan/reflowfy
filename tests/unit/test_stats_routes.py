@@ -350,3 +350,18 @@ def test_dlq_avg_retry_count_covers_every_status(client, mixed):
     alpha = _by_name(client.get("/stats/dlq").json()["pipelines"])["alpha"]
     # alpha's DLQ jobs have retry counts 0, 0 and 3
     assert alpha["avg_retry_count"] == 1.0
+
+
+@pytest.mark.parametrize(
+    "path, params",
+    [
+        ("/stats/pipelines/alpha", {"limit": -1}),
+        ("/stats/pipelines/alpha", {"limit": 0}),
+        ("/stats/failures", {"limit": -1}),
+    ],
+)
+def test_a_limit_below_one_is_a_422_not_a_500(client, mixed, path, params):
+    """Postgres rejects LIMIT -1: it used to reach the database and answer 500."""
+    response = client.get(path, params=params)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["query", "limit"]

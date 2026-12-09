@@ -4,7 +4,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -244,8 +244,8 @@ def resume_schedule(
 @router.get("/archive/jobs")
 def list_archived_jobs(
     pipeline_name: Optional[str] = None,
-    limit: int = 100,
-    offset: int = 0,
+    limit: int = Query(100, ge=1),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """List permanently failed DLQ jobs from the archive (exceeded max_retries)."""

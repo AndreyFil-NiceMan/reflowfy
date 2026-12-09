@@ -391,3 +391,11 @@ def test_archived_job_detail_unknown_is_404(client):
     response = client.get("/archive/jobs/12345")
     assert response.status_code == 404
     assert "12345" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("params", [{"limit": -5}, {"limit": 0}, {"offset": -1}])
+def test_archive_paging_out_of_range_is_a_422_not_a_500(client, params):
+    """`min(limit, 500)` kept a negative limit negative: Postgres answered it with a 500."""
+    response = client.get("/archive/jobs", params=params)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["query", next(iter(params))]

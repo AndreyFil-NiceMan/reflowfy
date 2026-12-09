@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func, case, desc
 
@@ -174,7 +174,7 @@ async def get_pipeline_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
 @router.get("/pipelines/{pipeline_name}")
 async def get_pipeline_detail(
     pipeline_name: str,
-    limit: int = 10,
+    limit: int = Query(10, ge=1),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """
@@ -302,7 +302,7 @@ async def get_pipeline_detail(
 @router.get("/failures")
 async def get_failure_stats(
     pipeline_name: Optional[str] = None,
-    limit: int = 20,
+    limit: int = Query(20, ge=1),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """
