@@ -1,0 +1,58 @@
+feature = "A @destination(per_record=True) inside a list / fan_out from define_destination"
+
+[[cover]]
+what = "A list or fan_out may hold a @destination(per_record=True), bare or called: each record goes where it chooses and to the other destinations; a record it skips is skipped by the whole fan-out with the reason '<its name>: <reason>'; its failure names it; optional= makes all it chooses optional; its concurrency is the job's limit; a per-record function may not return a fan-out holding one"
+source = [
+    "reflowfy/destinations/fan_out.py",
+    "reflowfy/destinations/record.py",
+]
+unit = [
+    "tests/unit/test_fan_out.py::TestPerRecordInside::test_a_bare_one_in_a_list_routes_each_record_and_sends_to_the_rest",
+    "tests/unit/test_fan_out.py::TestPerRecordInside::test_called_in_fan_out_it_sees_the_runtime_params",
+    "tests/unit/test_fan_out.py::TestPerRecordInside::test_a_record_it_skips_is_skipped_by_the_whole_fan_out",
+    "tests/unit/test_fan_out.py::TestPerRecordInside::test_two_that_skip_one_record_count_it_once",
+    "tests/unit/test_fan_out.py::TestPerRecordInside::test_its_failure_fails_the_route_naming_it",
+    "tests/unit/test_fan_out.py::TestPerRecordInside::test_an_async_one_is_awaited",
+    "tests/unit/test_fan_out.py::TestPerRecordInside::test_optional_makes_everything_it_chooses_optional",
+    "tests/unit/test_fan_out.py::TestPerRecordInside::test_its_concurrency_is_the_jobs_limit",
+    "tests/unit/test_fan_out.py::TestPerRecordInside::test_a_record_function_may_not_return_one_holding_a_router",
+    "tests/unit/test_fan_out.py::TestPerRecordInside::test_the_job_runner_reports_it_as_the_fan_out_route_step",
+    "tests/unit/test_fan_out.py::TestPerRecordInside::test_the_worker_sends_and_counts_both",
+    "tests/unit/test_fan_out.py::TestFanOut::test_bad_arguments_fail_at_construction",
+]
+e2e = [
+    "tests/e2e/destinations/test_record_destination.py::test_a_list_with_the_per_record_destination_and_a_pipeline",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_start_pipelines.py::TestDelivery::test_every_parent_job_starts_one_child_with_its_records",
+]
+
+[cover.observability]
+# The fan-out is the existing route step: its records_routed log, the record-skip path
+# (records_skipped / record_skip_reasons in stats, reflowfy_records_skipped_total
+# {transformation="fan_out"}) and the destinations count. Skips from the inner destination
+# reach them with its name in the reason; no new outcome, state or decision.
+none = "no new outcome: routing through the existing fan_out route step, whose records_routed log, record skips (stats + reflowfy_records_skipped_total) and destinations stat already report it; the inner destination's name is in each skip reason"
+
+[[cover]]
+what = "define_destination's return type takes a list (Destinations, exported from reflowfy), so a list or a bare per-record destination in it type-checks"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/destinations/base.py",
+    "reflowfy/__init__.py",
+]
+unit = [
+    "tests/unit/test_fan_out.py::TestPerRecordInside::test_the_job_runner_reports_it_as_the_fan_out_route_step",
+    "tests/unit/test_top_level_exports.py::test_destinations_is_what_define_destination_returns",
+]
+# Both pipelines annotate `-> Destinations` and return a list holding a bare
+# @destination(per_record=True); pyright (quality gate) checks them.
+e2e = [
+    "tests/e2e/destinations/test_record_destination.py::test_a_list_with_the_per_record_destination_and_a_pipeline",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_start_pipelines.py::TestDelivery::test_every_parent_job_starts_one_child_with_its_records",
+]
+
+[cover.observability]
+none = "type annotation and export only: nothing runs differently"

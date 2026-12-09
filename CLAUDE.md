@@ -305,7 +305,7 @@ records as a count, plus the child execution's `state`). Tests:
 
 ### Typed records and hook returns
 
-`reflowfy` exports the names a pipeline author needs to annotate a hook without a deep import: `Record` (`Dict[str, Any]`), `Records` (`List[Record]`), `Transformations` (`Sequence[BaseTransformation]`), plus `BaseSource` and `BaseDestination`. `Record`/`Records`/`TypedRecord` live in `core/types.py`; `Transformations` beside `BaseTransformation` in `transformations/base.py` (so `core` never imports transformations).
+`reflowfy` exports the names a pipeline author needs to annotate a hook without a deep import: `Record` (`Dict[str, Any]`), `Records` (`List[Record]`), `Transformations` (`Sequence[BaseTransformation]`), `Destinations` (one destination, a bare per-record class, or a sequence of them — what `define_destination` returns), plus `BaseSource` and `BaseDestination`. `Record`/`Records`/`TypedRecord` live in `core/types.py`; `Transformations` beside `BaseTransformation` in `transformations/base.py` (so `core` never imports transformations).
 
 **Top-level exports.** Everything a pipeline author touches is importable from `reflowfy`: connectors (`elastic_source`, `sql_source`, `s3_source`, `id_based_api_source`, `mock_source`, `kafka_destination`, `api_destination`, `console_destination`, `fan_out`), `secret`, `RetryConfig`/`JobRetryConfig`, `ExecutionSummary`/`run_pipeline`, and the errors (`PermanentDestinationError`, `SecretError`, `SourceRoundTripError`, `SourceContractError`, `SqlTemplateError`, …), and `AsyncSource` beside `BaseSource`. `s3_source` (optional boto3) and `run_pipeline` (pulls in the manager's database layer) load on first use through a module `__getattr__`, with `TYPE_CHECKING` imports so they stay typed; `tests/unit/test_top_level_exports.py` checks every `__all__` name resolves.
 
@@ -745,6 +745,23 @@ Like any record destination it is **not** re-resolved after dedup drops records,
 `api_destination` whose body carries the records belongs in `per_record=True` mode there.
 `fan_out` and `PermanentDestinationError` are exported from `reflowfy` (also importable from
 `reflowfy.destinations.fan_out` / `.base`). Tests: `tests/unit/test_fan_out.py`.
+
+**A `@destination(per_record=True)` in the list** (since 2026-12-09): `[by_region,
+pipeline_destination("x")]` or `fan_out(by_region(env=...), d2)` — bare or called. Each record
+goes where it chooses *and* to the others, so a shared router stays generic and the pipeline that
+needs more adds it beside it. `FanOut._targets_of` asks each inner router's own `_targets_of` (the
+first half of `RecordDestination.route`: its sync/async call, `timeout`, `concurrency`,
+`on_error`, its name in a failure) and merges the per-record targets; the fan-out keeps the groups,
+pool and bookkeeping. A record an inner router skips is skipped by the **whole** fan-out (a skip
+drops the record), reason `"<router name>: <reason>"`, counted once. `optional=[router]` makes all
+it chooses optional; the job's `effective_concurrency` is the lowest inner router's.
+`fixed_targets()` is None then, so a per-record *function* returning such a fan-out fails
+(`returned FanOut … which chooses destinations per record itself`). A fan-out inside a fan-out is
+still refused. `define_destination` is typed `-> Destinations | Awaitable[Destinations]`
+(`destinations/base.py`, exported): a list return used to fail pyright's override check.
+Tests: `test_fan_out.py::TestPerRecordInside`; E2E
+`tests/e2e/destinations/test_record_destination.py::test_a_list_with_the_per_record_destination_and_a_pipeline`
+(`scenario="with_child"`); distributed `test_start_pipelines.py` `via="router_fan_out"`.
 
 ### Connection pool per worker
 

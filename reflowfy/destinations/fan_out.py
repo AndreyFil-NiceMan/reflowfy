@@ -8,6 +8,17 @@ and every record goes to each destination::
         audit = api_destination(url="https://audit.example.com/events", per_record=True)
         return fan_out(archive, audit, optional=[audit])
 
+A ``@destination(per_record=True)`` may be one of them: each record goes where it
+chooses, and to the others too. So a destination reused across pipelines stays as it
+is, and the pipeline that needs more adds it beside it::
+
+    def define_destination(self, records, runtime_params):
+        return [by_region, pipeline_destination("enrich_orders")]
+
+A record that one of them skips (``SkipRecord``, ``on_error="skip"``) is skipped by the
+whole fan-out, with the reason ``"<its name>: <reason>"``: a skip drops the record. When
+it has a ``concurrency``, the lowest one is the job's limit.
+
 It is a :class:`~reflowfy.destinations.record.RecordDestination` that sends every
 record to all of them, so everything a record destination does applies: each
 destination is sent and retried on its own (one that fails does not re-send the
@@ -17,17 +28,30 @@ destination that fails fails the job; an ``optional`` one is logged and counted
 (``destinations_failed_optional`` in the job's stats) and the job completes.
 
 A ``@destination(per_record=True)`` function may return ``fan_out(...)`` (or a list) as well, for
-a per-record multicast.
+a per-record multicast — of destinations, not of other ``@destination(per_record=True)``.
 """
 
-from typing import Any, ClassVar, Iterable, List, Optional, Sequence, cast
+from typing import Any, ClassVar, Iterable, List, Optional, Sequence, Union, cast
 
 from reflowfy.destinations.base import BaseDestination
-from reflowfy.destinations.record import DestinationOrList, RecordDestination, is_routable
+from reflowfy.destinations.record import (
+    DestinationOrList,
+    RecordDestination,
+    RouteSkip,
+    RouteTargets,
+    is_routable,
+)
+
+FanOutItem = Union[DestinationOrList, "type[RecordDestination]"]
+"""What ``fan_out`` takes: destinations, a list of them, or a ``@destination(per_record=True)``
+(bare or called)."""
 
 
 class FanOut(RecordDestination):
-    """Every record to every one of ``destinations``; ``optional`` ones may fail."""
+    """Every record to every one of ``destinations``; ``optional`` ones may fail.
+
+    A :class:`RecordDestination` among them sends each record where it chooses.
+    """
 
     name: ClassVar[str] = "fan_out"
 
@@ -36,47 +60,86 @@ class FanOut(RecordDestination):
         destinations: Sequence[BaseDestination],
         optional: Iterable[BaseDestination] = (),
     ) -> None:
-        super().__init__()
         if not destinations:
             raise ValueError("fan_out: give at least one destination")
         for destination in destinations:
-            if not is_routable(destination):  # an untyped caller can pass anything
+            # An untyped caller can pass anything.
+            if not (is_routable(destination) or _is_router(destination)):
                 raise TypeError(
                     f"fan_out: {type(destination).__name__} is not a destination it can send "
-                    "to; give destinations such as kafka_destination(...) (not another "
-                    "fan_out or @destination(per_record=True))"
+                    "to; give destinations such as kafka_destination(...) or a "
+                    "@destination(per_record=True), not another fan_out"
                 )
+        # Before super().__init__: it sizes the job's request budget from them.
         self._targets: List[BaseDestination] = list(destinations)
+        self._routers = [cast(RecordDestination, d) for d in self._targets if _is_router(d)]
+        super().__init__()
         target_ids = {id(d) for d in self._targets}
         self._optional = {id(d) for d in optional}
         if not self._optional <= target_ids:
             raise ValueError("fan_out: every optional= destination must also be passed to fan_out")
 
-    def fixed_targets(self) -> List[tuple[BaseDestination, bool]]:
-        """(destination, optional) for each destination, in the order given."""
+    def effective_concurrency(self) -> int:
+        """The lowest of its ``@destination(per_record=True)``'s limits, if it has any."""
+        if self._routers:
+            return min(router.effective_concurrency() for router in self._routers)
+        return super().effective_concurrency()
+
+    def fixed_targets(self) -> Optional[List[tuple[BaseDestination, bool]]]:
+        """(destination, optional) for each destination, in the order given; None when
+        one of them chooses per record."""
+        if self._routers:
+            return None
         return [(d, id(d) in self._optional) for d in self._targets]
 
-    def destination_for_record(self, record: Any, runtime_params: Any) -> Any:
-        return self
+    async def _targets_of(
+        self, records: List[Any], runtime_params: Any
+    ) -> List[Union[RouteTargets, RouteSkip]]:
+        results: List[Union[RouteTargets, RouteSkip]] = [[] for _ in records]
+        for item in self._targets:
+            optional = id(item) in self._optional
+            if not isinstance(item, RecordDestination):
+                for targets in results:
+                    if not isinstance(targets, RouteSkip):
+                        targets.append((item, optional))
+                continue
+            # Its own function, timeout, concurrency and on_error; its failure names it.
+            chosen = await item._targets_of(records, runtime_params)
+            for index, theirs in enumerate(chosen):
+                targets = results[index]
+                if isinstance(targets, RouteSkip):
+                    continue  # an earlier one skipped it: one reason per record
+                if isinstance(theirs, RouteSkip):
+                    results[index] = RouteSkip(f"{item.name}: {theirs.reason}")
+                else:
+                    # Optional in the fan-out makes all it chooses optional.
+                    targets.extend((d, opt or optional) for d, opt in theirs)
+        return results
+
+
+def _is_router(destination: Any) -> bool:
+    """A ``@destination(per_record=True)`` (not a fan-out) that may sit in a fan-out."""
+    return isinstance(destination, RecordDestination) and not isinstance(destination, FanOut)
 
 
 def fan_out(
-    *destinations: DestinationOrList,
+    *destinations: FanOutItem,
     optional: Iterable[BaseDestination] = (),
 ) -> FanOut:
     """Send every record to each of ``destinations``.
 
     Args:
-        *destinations: Destinations, or one list of them.
+        *destinations: Destinations, or one list of them. A ``@destination(per_record=True)``
+            sends each record where it chooses; given bare, it is built with no options.
         optional: Those of ``destinations`` whose failure is logged and counted
             (``destinations_failed_optional``) instead of failing the job.
     """
     flat: List[BaseDestination] = []
     for item in destinations:
         if isinstance(item, (list, tuple)):
-            flat.extend(cast(Sequence[BaseDestination], item))
+            flat.extend(_built(d) for d in cast(Sequence[Any], item))
         else:
-            flat.append(cast(BaseDestination, item))
+            flat.append(_built(item))
     return FanOut(flat, optional)
 
 
@@ -87,6 +150,13 @@ def as_destination(produced: Any) -> Any:
     :class:`~reflowfy.PushPipeline` class is ``pipeline_destination(cls.name)`` — on its
     own or in the list.
     """
+    if isinstance(produced, (list, tuple)):
+        return fan_out(*cast(Sequence[Any], produced))
+    return _built(produced)
+
+
+def _built(produced: Any) -> Any:
+    """``produced``, or the destination a bare class stands for; anything else as it is."""
     if isinstance(produced, type):
         if issubclass(produced, RecordDestination):
             built: RecordDestination = produced()
@@ -98,9 +168,6 @@ def as_destination(produced: Any) -> Any:
             f"define_destination returned the class {produced!r}, not a "
             "destination: call it with its arguments"
         )
-    if isinstance(produced, (list, tuple)):
-        items = [_push_pipeline_target(d) or d for d in cast(Sequence[Any], produced)]
-        return fan_out(*cast(Sequence[BaseDestination], items))
     return produced
 
 

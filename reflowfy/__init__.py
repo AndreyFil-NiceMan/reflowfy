@@ -35,7 +35,7 @@ from reflowfy.transformations.base import (
 )
 from reflowfy.core.exceptions import StepOutputError, TransformationError
 from reflowfy.sources.base import AsyncSource, BaseSource, SourceContractError
-from reflowfy.destinations.base import BaseDestination
+from reflowfy.destinations.base import BaseDestination, Destinations
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
@@ -76,9 +76,7 @@ def __getattr__(name: str) -> Any:
         module = importlib.import_module(module_name)
     except ImportError as exc:
         if name == "s3_source":
-            raise ImportError(
-                "reflowfy.s3_source needs boto3: pip install boto3"
-            ) from exc
+            raise ImportError("reflowfy.s3_source needs boto3: pip install boto3") from exc
         raise
     value = getattr(module, name)
     globals()[name] = value
@@ -113,6 +111,8 @@ __all__ = [
     # A source whose fetch is a coroutine: implement `async def fetch_async`.
     "AsyncSource",
     "BaseDestination",
+    # What define_destination returns: one destination, or a list (each record to each).
+    "Destinations",
     "Param",
     "pipeline_registry",
     "chunk",

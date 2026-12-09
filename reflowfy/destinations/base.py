@@ -1,7 +1,7 @@
 """Base destination interface with retry logic."""
 
 from abc import ABC, abstractmethod
-from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Type, TypeVar, Union
 
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
@@ -177,3 +177,15 @@ def check_concurrency(destination_type: str, concurrency: object) -> int:
 def is_retryable(error: BaseException) -> bool:
     """What ``send_with_retry`` retries: a DestinationError that is not permanent."""
     return isinstance(error, DestinationError) and not isinstance(error, PermanentDestinationError)
+
+
+Destinations = Union[
+    BaseDestination,
+    Type[BaseDestination],
+    Sequence[Union[BaseDestination, Type[BaseDestination]]],
+]
+"""What ``define_destination`` returns: one destination, or a list sent every record.
+
+A ``@destination(per_record=True)`` that takes no options may be the class itself
+(``by_region``); a list may mix it with others: ``[by_region, pipeline_destination("x")]``.
+"""

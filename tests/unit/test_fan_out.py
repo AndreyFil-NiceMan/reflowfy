@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+from reflowfy.core.record_steps import default_record_concurrency
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.fan_out import FanOut, as_destination, fan_out
 from reflowfy.destinations.record import RecordDestination, RecordDestinationError
@@ -21,6 +22,9 @@ from reflowfy.worker.job_stats import JobStats
 from test_record_destination import (  # type: ignore[import-not-found]
     Sink,
     _records,
+    by_topic,
+    by_topic_serial,
+    by_topic_skip,
     dedup_worker,  # noqa: F401  (fixture)
     reset_sink,  # noqa: F401  (autouse fixture)
 )
@@ -81,7 +85,7 @@ class TestFanOut:
             fan_out()
         with pytest.raises(TypeError, match="str is not a destination"):
             fan_out(Sink("a"), "topic")  # type: ignore[arg-type]
-        with pytest.raises(TypeError, match="FanOut is not a destination"):
+        with pytest.raises(TypeError, match="FanOut is not a destination.*not another fan_out"):
             fan_out(fan_out(Sink("a")))
         with pytest.raises(ValueError, match="optional= destination must also be passed"):
             fan_out(Sink("a"), optional=[Sink("b")])
@@ -278,6 +282,117 @@ class TestWorkerDedup:
         third = await self._run(dedup_worker, "fo-dedup", "j3", _records("x", "y"))
         assert third.deduplicated and third.records_deduplicated == 2
         assert len(Sink.ledger["a"]) == 2 and len(Sink.ledger["b"]) == 2
+
+
+# ---------------------------------------------------------------- a per-record destination inside
+
+
+class TestPerRecordInside:
+    """``[by_topic, Sink("b")]``: each record goes where by_topic chooses, and to b."""
+
+    async def test_a_bare_one_in_a_list_routes_each_record_and_sends_to_the_rest(self):
+        dest = as_destination([by_topic, Sink("b")])
+        assert isinstance(dest, FanOut)
+        records = _records("eu", "us", "eu")
+        await _route_and_send(dest, records)
+        assert [r["id"] for r in Sink.ledger["dev.eu"]] == [1, 3]
+        assert [r["id"] for r in Sink.ledger["dev.us"]] == [2]
+        assert Sink.ledger["b"] == records
+        assert [d.config["topic"] for d in dest.destinations_for(records[1])] == ["dev.us", "b"]
+
+    async def test_called_in_fan_out_it_sees_the_runtime_params(self):
+        dest = fan_out(Sink("b"), by_topic())
+        result = await dest.route(_records("eu"), {"env": "prod"})
+        await dest.send_with_retry(result.records, {})
+        assert set(Sink.ledger) == {"b", "prod.eu"}
+        assert dest.fixed_targets() is None  # targets depend on the record
+
+    async def test_a_record_it_skips_is_skipped_by_the_whole_fan_out(self):
+        dest = as_destination([by_topic_skip, Sink("b")])
+        result = await dest.route(_records("eu", "ignored", "nowhere"), {})
+        assert [r["id"] for r in result.records] == [1]
+        assert result.skip_reasons == {
+            "rd_by_topic_skip: region ignored": 1,
+            "rd_by_topic_skip: KeyError": 1,
+        }
+        await dest.send_with_retry(result.records, {})
+        assert set(Sink.ledger) == {"t.eu", "b"} and len(Sink.ledger["b"]) == 1
+
+    async def test_two_that_skip_one_record_count_it_once(self):
+        result = await fan_out(by_topic_skip(), by_topic_skip()).route(_records("ignored"), {})
+        assert result.records == [] and result.skip_reasons == {
+            "rd_by_topic_skip: region ignored": 1
+        }
+
+    async def test_its_failure_fails_the_route_naming_it(self):
+        with pytest.raises(RecordDestinationError, match="'rd_by_topic' failed on record 2 of 2"):
+            await as_destination([Sink("b"), by_topic]).route(
+                [{"id": 1, "region": "eu"}, {"id": 2}], {}
+            )
+        assert Sink.ledger == {}  # nothing sent
+
+    async def test_an_async_one_is_awaited(self):
+        @destination("fo_async_route", per_record=True)
+        async def lookup(record: Any, params: Any) -> Sink:
+            return Sink(f"a.{record['region']}")
+
+        await _route_and_send(as_destination([lookup, Sink("b")]), _records("eu"))
+        assert set(Sink.ledger) == {"a.eu", "b"}
+
+    async def test_optional_makes_everything_it_chooses_optional(self):
+        Sink.fail_topics = {"dev.eu": 9}
+        router = by_topic()
+        dest = fan_out(router, Sink("b"), optional=[router])
+        await _route_and_send(dest, _records("eu"))
+        assert dest.failed_optional == ["Sink"] and set(Sink.ledger) == {"b"}
+
+    def test_its_concurrency_is_the_jobs_limit(self):
+        assert fan_out(by_topic_serial(), Sink("b")).effective_concurrency() == 1
+        default = default_record_concurrency()
+        assert fan_out(by_topic(), Sink("b")).effective_concurrency() == default
+        assert fan_out(Sink("b")).effective_concurrency() == default
+
+    async def test_a_record_function_may_not_return_one_holding_a_router(self):
+        @destination("fo_returns_router_fan_out", per_record=True)
+        def nested(record: Any, params: Any) -> Any:
+            return fan_out(by_topic(), Sink("b"))
+
+        with pytest.raises(
+            RecordDestinationError,
+            match="returned FanOut for record 1 of 1, which chooses destinations per record",
+        ):
+            await nested().route(_records("eu"), {})
+
+    async def test_the_job_runner_reports_it_as_the_fan_out_route_step(self):
+        pipe = _Multi("fo-runner-router", lambda: [by_topic_skip, Sink("b")])
+        records, sent, applied, dest = await run_job_records_async(
+            StaticSource(_records("eu", "ignored")), pipe, {}
+        )
+        assert isinstance(dest, FanOut) and len(dest.destinations) == 2
+        step = applied[-1]
+        assert (step.name, step.mode, step.records_in, step.records_out) == (
+            "fan_out",
+            ROUTE_MODE,
+            2,
+            1,
+        )
+        assert step.skip_reasons == {"rd_by_topic_skip: region ignored": 1}
+        assert [r["region"] for r in sent] == ["eu"]
+
+    async def test_the_worker_sends_and_counts_both(self, request: pytest.FixtureRequest):
+        register = request.getfixturevalue("register")
+        stub_worker = request.getfixturevalue("stub_worker")
+        register(_Multi("fo-worker-router", lambda: [by_topic_skip, Sink("b")]))
+        with capture_logs("reflowfy.destinations.record") as logs:
+            ok = await stub_worker.execute_job(
+                _payload("fo-worker-router", records=_records("eu", "us", "ignored"))
+            )
+        stats: JobStats = stub_worker.updates[-1]
+        assert ok and stats.success
+        assert stats.destinations == 3 and stats.records_output == 2
+        assert stats.record_skip_reasons == {"rd_by_topic_skip: region ignored": 1}
+        assert set(Sink.ledger) == {"t.eu", "t.us", "b"} and len(Sink.ledger["b"]) == 2
+        assert any("fan_out routed 2 records to 3 destinations" in m for m in logs)
 
 
 def test_fan_out_is_a_record_destination_named_fan_out():

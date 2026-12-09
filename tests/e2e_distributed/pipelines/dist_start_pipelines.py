@@ -9,6 +9,10 @@ dist_start_parent   ``total`` generated records in jobs of ``per_job``; every jo
                       ``destination``  define_destination returns pipeline_destination(...)
                                        (nothing else: the send is the request)
                       ``fan_out``      a list: the parent's own delivery + pipeline_destination
+                      ``router_fan_out`` a list: a ``@destination(per_record=True)`` (bare)
+                                       that sends each record to ``<run>.parent`` by
+                                       ``PUT /record``, odd and even ids as two destinations,
+                                       + pipeline_destination
                     (The bare-class shorthand needs a child without required params; it is
                     covered by tests/e2e and the unit tests.)
                     ``child_channels`` gives each job's child its own sink channel
@@ -27,12 +31,14 @@ from typing_extensions import Annotated, NotRequired, Required
 from reflowfy import (
     AbstractPipeline,
     BaseDestination,
+    Destinations,
     Param,
     PushPipeline,
     Records,
     RuntimeParams,
     Transformations,
     chunk,
+    destination,
     job,
     pipeline_destination,
     start_pipeline,
@@ -52,7 +58,8 @@ class DistStartParams(RuntimeParams, total=False):
     total: Annotated[NotRequired[int], Param("Records to generate", default=200)]
     per_job: Annotated[NotRequired[int], Param("Records per parent job", default=20)]
     via: Annotated[
-        NotRequired[str], Param("call | split_call | destination | fan_out", default="destination")
+        NotRequired[str],
+        Param("call | split_call | destination | fan_out | router_fan_out", default="destination"),
     ]
     slow_s: Annotated[NotRequired[float], Param("Sleep per parent job", default=0.0)]
     child_slow_s: Annotated[NotRequired[float], Param("Sleep per child job", default=0.0)]
@@ -84,6 +91,17 @@ def _child_params(params: DistStartParams) -> Dict[str, Any]:
 def _deliver(sink: str, channel: str, records: Records) -> BaseDestination:
     body = {"records": [{"id": r["id"]} for r in records]}
     return api_destination(url=f"{sink}/ingest/{channel}", body=body)
+
+
+@destination("dist_start_by_parity", per_record=True)
+def dist_start_by_parity(record: Any, runtime_params: DistStartParams) -> BaseDestination:
+    """The parent's own delivery, chosen per record: two destinations (odd, even)."""
+    return api_destination(
+        url=f"{runtime_params.get('sink_url', SINK)}/record/{runtime_params['run']}.parent/{{id}}",
+        method="PUT",
+        per_record=True,
+        params={"job": "even" if record["id"] % 2 == 0 else "odd"},
+    )
 
 
 @transformation("dist_start_parent_step")
@@ -119,7 +137,7 @@ class DistStartParent(AbstractPipeline[DistStartParams]):
     ) -> Transformations:
         return [dist_start_parent_step()]
 
-    def define_destination(self, records: Records, runtime_params: DistStartParams) -> Any:
+    def define_destination(self, records: Records, runtime_params: DistStartParams) -> Destinations:
         via = runtime_params.get("via", "destination")
         sink = runtime_params.get("sink_url", SINK)
         own = f"{runtime_params['run']}.parent"
@@ -128,6 +146,8 @@ class DistStartParent(AbstractPipeline[DistStartParams]):
         to_child = pipeline_destination(CHILD, params=_child_params(runtime_params))
         if via == "fan_out":
             return [_deliver(sink, own, records), to_child]
+        if via == "router_fan_out":
+            return [dist_start_by_parity, to_child]
         return to_child
 
 
