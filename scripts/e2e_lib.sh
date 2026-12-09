@@ -195,22 +195,20 @@ wait_for_service() {
     return 1
 }
 
+# Kafka topic chores go through scripts/e2e_kafka.py: one Python process on the host
+# (aiokafka admin, the SASL listener on localhost:9095) instead of a `kafka-topics`
+# JVM per call (~2 s each) through `docker exec`.
+e2e_kafka() {
+    python "$PROJECT_ROOT/scripts/e2e_kafka.py" "$@"
+}
+
 wait_for_kafka() {
     local max_wait=${1:-90}
     log_info "Waiting for Kafka to be healthy..."
-
-    # Each probe starts a JVM (~2 s), so the probe itself is the pacing.
-    local deadline=$((SECONDS + max_wait))
-    while [ $SECONDS -lt $deadline ]; do
-        if docker exec "$E2E_KAFKA_CONTAINER" kafka-topics --list --bootstrap-server localhost:29092 > /dev/null 2>&1; then
-            log_success "Kafka is ready"
-            return 0
-        fi
-        sleep 1
-        echo -n "."
-    done
-    echo ""
-
+    if e2e_kafka wait --timeout "$max_wait"; then
+        log_success "Kafka is ready"
+        return 0
+    fi
     log_error "Kafka not ready after ${max_wait}s"
     log_info "Kafka logs:"
     docker logs "$E2E_KAFKA_CONTAINER" 2>&1 | tail -30
@@ -245,25 +243,22 @@ wait_for_stack() {
 # Kafka topics
 # ------------------------------------------------------------------------------
 
-# Create the E2E topics, all in one `docker exec` and in parallel: every kafka-topics
-# call starts a JVM, and seven of them one after another took ~12 s.
+# Create the E2E topics (1 partition each) if missing, and wait until they exist.
 create_kafka_topics() {
     log_info "Creating Kafka topics..."
-    docker exec "$E2E_KAFKA_CONTAINER" bash -c '
-        for topic in "$@"; do
-            kafka-topics --create --topic "$topic" --bootstrap-server localhost:29092 \
-                --replication-factor 1 --partitions 1 --if-not-exists > /dev/null 2>&1 &
-        done
-        wait' _ "${E2E_TOPICS[@]}"
-    local existing_topics topic
-    existing_topics=$(docker exec "$E2E_KAFKA_CONTAINER" kafka-topics --list --bootstrap-server localhost:29092 2>/dev/null)
-    for topic in "${E2E_TOPICS[@]}"; do
-        grep -qx "$topic" <<< "$existing_topics" || {
-            log_error "Kafka topic $topic was not created"
-            return 1
-        }
-    done
+    e2e_kafka create "${E2E_TOPICS[@]}" || {
+        log_error "Kafka topics were not created"
+        return 1
+    }
     log_success "Kafka topics created"
+}
+
+# Delete every non-internal topic (tests may auto-create more than E2E_TOPICS), wait
+# until the broker has dropped them, and create the E2E topics again. A broker that
+# stays up keeps every message, and the Kafka tests read from `earliest`.
+reset_kafka_topics() {
+    log_info "Resetting Kafka topics..."
+    e2e_kafka reset "${E2E_TOPICS[@]}"
 }
 
 # ------------------------------------------------------------------------------

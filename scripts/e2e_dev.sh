@@ -83,6 +83,17 @@ app_services() {
     fi
 }
 
+# The containers of the current mode's app services (fixed names, see the compose files).
+app_containers() {
+    local service
+    while read -r service; do
+        case $service in
+            e2e-sink) echo reflofy-e2e-sink ;;
+            *) echo "reflofy-e2e-$service" ;;
+        esac
+    done < <(app_services)
+}
+
 # Every compose file of the app, in both modes: the distributed files are always
 # listed, so `up` in local mode can still find (and remove) a worker left running.
 # The dev files come last: they set EXECUTION_MODE for the current mode, over
@@ -296,29 +307,6 @@ reset_postgres() {
         CREATE SCHEMA public;" > /dev/null
 }
 
-# A broker that stays up keeps every message: the Kafka tests read from `earliest`
-# with a new consumer group, so they would see earlier runs' messages. Delete every
-# non-internal topic (tests may have auto-created more than E2E_TOPICS), wait until
-# the deletions are done, then create the E2E topics again.
-reset_kafka() {
-    log_info "Resetting Kafka topics..."
-    docker exec "$E2E_KAFKA_CONTAINER" bash -c '
-        b=localhost:29092
-        list() { kafka-topics --list --bootstrap-server "$b" 2>/dev/null | grep -v "^_" || true; }
-        for topic in $(list); do
-            kafka-topics --delete --topic "$topic" --bootstrap-server "$b" > /dev/null 2>&1 &
-        done
-        wait
-        for _ in $(seq 1 30); do
-            left=$(list)
-            [ -z "$left" ] && exit 0
-            sleep 1
-        done
-        echo "topics still present after delete: $left" >&2
-        exit 1'
-    create_kafka_topics
-}
-
 # Every non-system index: the seed index and the log indices (reflowfy-logs-*). Names
 # are listed, not wildcarded: ES 8 refuses a wildcard DELETE by default.
 reset_elasticsearch() {
@@ -432,16 +420,20 @@ wait_for_extra_services() {
 }
 
 cmd_reset() {
-    local services
-    mapfile -t services < <(app_services)
+    # The containers exist (`up` ran): stop and start them with docker itself, all at
+    # once. `docker compose start/up` starts them one after another in dependency
+    # order and waits for each healthcheck (the manager's runs every 2 s), which cost
+    # ~6 s per reset; the API only forwards to the manager and needs no order.
+    local containers
+    mapfile -t containers < <(app_containers)
 
     timer_start "stop app services"
-    app_compose stop -t 5 "${services[@]}"
+    docker stop -t 1 "${containers[@]}" > /dev/null
 
     timer_start "reset Postgres"
     reset_postgres
     timer_start "reset Kafka"
-    reset_kafka
+    reset_kafka_topics
     timer_start "reset Elasticsearch"
     reset_elasticsearch
     timer_start "restart mocks"
@@ -449,8 +441,7 @@ cmd_reset() {
     sync_pipelines
 
     timer_start "start app services"
-    # --no-deps: Postgres is already up, and the waits below are ours.
-    app_compose up -d --no-build --no-deps "${services[@]}"
+    docker start "${containers[@]}" > /dev/null
     wait_for_service "$E2E_MANAGER_URL/health" "ReflowManager" 120
     wait_for_extra_services
     wait_for_service "http://localhost:8091/health" "Mock HTTP server" 60
@@ -467,11 +458,11 @@ cmd_reset() {
 }
 
 cmd_reload() {
-    local services
-    mapfile -t services < <(app_services)
+    local containers
+    mapfile -t containers < <(app_containers)
     timer_start "restart app services"
     sync_pipelines
-    app_compose restart -t 5 "${services[@]}"
+    docker restart -t 1 "${containers[@]}" > /dev/null
     wait_for_service "$E2E_MANAGER_URL/health" "ReflowManager" 120
     wait_for_extra_services
     timer_stop
@@ -488,8 +479,10 @@ cmd_test() {
             mode_arg=--distributed
             args=(tests/e2e_distributed -m chaos "${args[@]:1}")
             ;;
-        "")
-            args=(tests/e2e/)
+        "" | -*)
+            # Options only (or nothing): run all of tests/e2e with them. Without a
+            # path pytest would collect the whole of tests/, unit tests included.
+            args=(tests/e2e/ "${args[@]}")
             ;;
         *)
             if paths=$(suite_paths "${args[0]}") && [ -n "$paths" ]; then
