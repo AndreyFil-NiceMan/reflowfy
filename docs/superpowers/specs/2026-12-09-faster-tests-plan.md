@@ -245,3 +245,25 @@ Gate files are not touched.
   runner end to end with `--no-docker` (wheel, scaffold, `uv lock`, cleanup, timings,
   exit code passed through). **Not verified:** anything that needs a daemon — the
   first `e2e_dev.sh up` / `test` on a real machine is the real test.
+
+## Phase 0 numbers: unit tests (measured 2026-12-09, 4 cores)
+
+| Run | Wall time | Result |
+|---|---|---|
+| `pytest tests/unit -p no:randomly` (serial) | 72 s | 2702 passed, 5 skipped |
+| `pytest tests/unit -n auto` | 30 s | 2702 passed, 5 skipped |
+
+- The suite passes under xdist as it is, ~2.4× faster on 4 cores. CI already
+  installs `pytest-xdist` (it runs `tests/cli -n auto`); the unit step does not
+  use it yet. Still to check before switching CI: `--cov` under `-n auto` gives
+  the same total (pytest-cov combines worker data), and a few repeated runs stay
+  green (order-dependent state shows up only sometimes).
+- No single test dominates: the slowest is 5.5 s
+  (`test_testing_pytest_plugin.py::test_a_recorded_fixture_is_a_test`, scaffolds a
+  project and runs pytest in it). Several take exactly 1.00 s or 2.00 s
+  (`test_observability.py::test_build_client_selects_auth`,
+  `test_tls_verification_off_by_default`, `test_http_url_omits_tls_kwargs`,
+  `test_close_is_registered_to_run_at_exit`,
+  `test_destination_base_and_api.py::test_api_health_head_ok_and_5xx`, …): that is a
+  real wait (a flush interval, `health_retry_delay`) that a test could patch to 0.
+  Worth ~10 s serial; small next to xdist.
