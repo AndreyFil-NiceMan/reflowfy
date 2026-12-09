@@ -285,6 +285,7 @@ Gate files are not touched.
 | Run | Wall time | Result |
 |---|---|---|
 | `run_e2e_tests.sh` before (baseline) | 667 s (tests 571 s) | 371 passed |
+| `run_e2e_tests.sh` after (all of the above but the log patch) | **298 s** (tests 248 s; Kafka wait 38.8 → 2.2 s, topics 5.6 → 1.0 s) | 371 passed |
 | `e2e_dev.sh up`, cold, fresh workspace | 59.7 s → 22.6 s | — |
 | `e2e_dev.sh test` (whole local suite), before the test fixes | 578 s | 369 passed, 2 deselected |
 | `e2e_dev.sh test dist` (distributed, no chaos) | 850 s (tests 828 s, setup ~22 s, no image build) | 113 passed |
