@@ -85,11 +85,13 @@ app_services() {
 
 # Every compose file of the app, in both modes: the distributed files are always
 # listed, so `up` in local mode can still find (and remove) a worker left running.
+# The dev files come last: they set EXECUTION_MODE for the current mode, over
+# e2e-distributed.override.yml's `distributed`.
 app_compose() {
-    (cd "$WORKSPACE" && docker compose -f docker-compose.yml -f "$DEV_COMPOSE" \
+    (cd "$WORKSPACE" && docker compose -f docker-compose.yml \
         -f "$PROJECT_ROOT/scripts/e2e-distributed.override.yml" \
         -f "$PROJECT_ROOT/scripts/e2e-distributed-sink.override.yml" \
-        -f "$DEV_DIST_COMPOSE" "$@")
+        -f "$DEV_COMPOSE" -f "$DEV_DIST_COMPOSE" "$@")
 }
 
 infra_compose() {
