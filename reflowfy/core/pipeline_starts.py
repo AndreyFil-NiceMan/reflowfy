@@ -22,7 +22,9 @@ from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.start_buffer import (
     StartRequest,
     current_buffer,
+    current_follower,
     current_origin,
+    timed_follow,
 )
 
 #: Records one job may hand to one child run (one target + params), by default.
@@ -181,6 +183,12 @@ def request_start(request: StartRequest, owner: str) -> None:
             "start_origin": request.origin,
         },
     )
+    # `reflowfy test` runs the child here, at the call (see start_buffer.follow_starts).
+    follower = current_follower()
+    if follower is not None:
+        buffer.root().followed.append(request)
+        with timed_follow(buffer.depth):
+            follower(request, buffer.depth + 1)
 
 
 def start_pipeline(

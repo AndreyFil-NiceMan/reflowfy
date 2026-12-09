@@ -108,3 +108,39 @@ def test_a_call_that_can_never_run_fails_the_job(client: httpx.Client) -> None:
     assert stats["state"] == "failed"
     assert stats["jobs_failed"] == 1
     assert stats["child_pipelines"] == {"counts": {}, "runs": []}
+
+
+def test_production_merges_the_calls_of_one_job_into_one_run(client: httpx.Client) -> None:
+    """Six per-record calls (inside a step with a timeout) in one job: one child run."""
+    parent = _run(client, "e2e_start_per_record")
+    assert _wait(client, parent)["state"] == "completed"
+
+    runs = _children(client, parent)
+    assert [(r["pipeline_name"], r["records"]) for r in runs] == [("e2e_start_child", 6)]
+    assert _wait(client, runs[0]["execution_id"])["state"] == "completed"
+
+
+def test_reflowfy_test_runs_each_call_where_it_was_made() -> None:
+    """The same pipeline through `reflowfy test`: a child run at each call, and a note
+    that production merges them."""
+    from reflowfy.cli.commands.preview_report import TestOptions
+    from reflowfy.cli.commands.test import run_pipeline_test
+    from reflowfy.core.registry import pipeline_registry
+    from tests.e2e.test_pipelines import start_pipeline_pipelines  # registers them
+
+    assert start_pipeline_pipelines.E2EStartPerRecord.name == "e2e_start_per_record"
+    pipeline = pipeline_registry.get("e2e_start_per_record")
+    assert pipeline is not None
+
+    [report] = run_pipeline_test(pipeline, {}, TestOptions(follow_starts=True))
+
+    assert report.tree_ok, report.error
+    assert [(c.request.pipeline, c.depth, c.request.record_count) for c in report.children] == [
+        ("e2e_start_child", 1, 1)
+    ] * 6
+    assert all(c.reports[0].fetched == 1 for c in report.children)
+    assert report.start_notes == [
+        "e2e_start_child: ran 6 run(s) with 6 records at the calls; production starts 1 run "
+        "with 6 records (it merges requests with the same "
+        "params, and drops those of a failed attempt)"
+    ]

@@ -16,10 +16,11 @@ import json
 import logging
 import os
 import sys
+import threading
+from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, TypeGuard, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, TypeGuard, cast
 
-import click
 import typer
 from rich.markup import escape
 
@@ -35,6 +36,12 @@ from reflowfy.sources.static import StaticSource
 from reflowfy.observability.logging import get_logger, setup_logging
 from reflowfy.core.exceptions import TransformationError
 from reflowfy.core.record_steps import top_skip_reasons
+from reflowfy.core.start_buffer import (
+    ORIGIN_DESTINATION,
+    StartRequest,
+    follow_starts,
+    following,
+)
 
 from reflowfy.cli.commands.preview_inputs import (
     build_flat_params,
@@ -45,9 +52,11 @@ from reflowfy.cli.commands.preview_inputs import (
 )
 from reflowfy.cli.commands.preview_report import (
     BatchReport,
+    ChildRun,
     TestOptions,
     render_failure,
     render_params,
+    render_start_notes,
     report_batch,
     summarize,
 )
@@ -109,6 +118,7 @@ def run_batch(
     opts: TestOptions,
     label: Optional[str] = None,
     indent: str = "",
+    depth: int = 0,
 ) -> BatchReport:
     """Fetch + transform + send each job, through the same loop ``reflowfy.testing`` uses.
 
@@ -144,6 +154,7 @@ def run_batch(
             limit=opts.limit,
             sender=send,
             job_logger=logger,
+            depth=depth,
         )
         report.fetched = result.fetched
         report.jobs = len(result.jobs)
@@ -152,14 +163,20 @@ def run_batch(
         report.jobs_dropped = result.jobs_dropped
         report.started_pipelines = result.started_pipelines
         report.error = result.error
+        for job in result.jobs:
+            report.start_notes.extend(start_notes(job))
 
     # Nothing is mocked here: a preview talks to the real systems.
-    active = current_session()
-    if active is not None:
-        go(active)
-    else:
-        with activate(Session("passthrough")) as session:
-            go(session)
+    token = _batch.set((report, indent))  # where a pipeline started at a call reports
+    try:
+        active = current_session()
+        if active is not None:
+            go(active)
+        else:
+            with activate(Session("passthrough")) as session:
+                go(session)
+    finally:
+        _batch.reset(token)
 
     exc = report.error
     if isinstance(exc, TransformationError) and report.fetched == 0:
@@ -172,11 +189,142 @@ def run_batch(
     return report
 
 
+#: The batch running in this context, and its indent: a pipeline started at a call
+#: reports under it.
+_batch: ContextVar[Optional[Tuple[BatchReport, str]]] = ContextVar(
+    "reflowfy_test_batch", default=None
+)
+#: One child run at a time per calling depth: the records of a per-record step call
+#: at once, and their runs would print over each other. Per depth, because a child's
+#: own steps (on another thread) start grandchildren while the caller still waits.
+# ponytail: process-wide like start_buffer._clocks: one `reflowfy test` run per process.
+_follow_locks: Dict[int, threading.Lock] = {}
+_follow_locks_guard = threading.Lock()
+
+
+def _follow_lock(depth: int) -> threading.Lock:
+    with _follow_locks_guard:
+        return _follow_locks.setdefault(depth, threading.Lock())
+
+
+def follow_start(request: StartRequest, depth: int, opts: TestOptions) -> None:
+    """Run a started pipeline right where ``start_pipeline`` (or a
+    ``pipeline_destination``) asked for it, as a preview of its own.
+
+    Production starts it once the job succeeds, with every request of the job to the
+    same target and params merged into one run; ``start_notes`` says where the two
+    differ. Its failure fails the command, not the job that asked (as in production).
+    """
+    from reflowfy.testing.cassette import current_session
+
+    with _follow_lock(depth - 1):
+        parent = _batch.get()
+        indent = (parent[1] if parent is not None else "") + "    "
+        child = ChildRun(request=request, depth=depth)
+        how = "pipeline_destination" if request.origin == ORIGIN_DESTINATION else "start_pipeline"
+        what = f"{request.record_count} records" if request.records is not None else "no records"
+        console.print(
+            f"\n{indent}[bold magenta]↳ {how} → {escape(request.pipeline)} "
+            f"(depth {depth}, {what})[/bold magenta]"
+        )
+        logger.info(
+            "Running %s at the call (depth %d, %d records)",
+            request.pipeline,
+            depth,
+            request.record_count,
+            extra={
+                "event": "pipeline_start_followed",
+                "target_pipeline": request.pipeline,
+                "pipeline_depth": depth,
+                "records_count": request.record_count,
+            },
+        )
+        session = current_session()
+        assert session is not None  # a job is running, inside run_batch's session
+        with session.nested():
+            try:
+                child.reports = run_pipeline_test(
+                    _started(request), _child_params(request), opts, depth=depth, indent=indent
+                )
+            except Exception as exc:  # the child's failure, reported on its run
+                child.reports = [BatchReport(error=exc)]
+                render_failure(exc, opts, indent)
+        if not child.ok:
+            logger.warning(
+                "%s, started at the call (depth %d), failed",
+                request.pipeline,
+                depth,
+                extra={
+                    "event": "pipeline_start_follow_failed",
+                    "target_pipeline": request.pipeline,
+                    "pipeline_depth": depth,
+                },
+            )
+        if parent is not None:
+            parent[0].children.append(child)
+
+
+def _started(request: StartRequest) -> "AbstractPipeline[Any]":
+    from reflowfy.core.registry import pipeline_registry
+
+    # check_target found it (discovering the project if it had to), so this is rare.
+    target = pipeline_registry.get(request.pipeline)
+    if target is None:
+        raise LookupError(f"no pipeline named {request.pipeline!r} is registered")
+    return target
+
+
+def _child_params(request: StartRequest) -> Dict[str, Any]:
+    """The child run's params, as the manager's start poller builds them."""
+    from reflowfy.core.push_pipeline import RECORDS_PARAM
+
+    target = _started(request)
+    params: Dict[str, Any] = dict(target.apply_defaults(dict(request.params)))
+    if request.records is not None:
+        params[RECORDS_PARAM] = list(request.records)
+    return params
+
+
+def start_notes(job: Any) -> List[str]:
+    """Where the runs one job made at its calls differ from what production starts.
+
+    Production starts nothing for a job that failed or was dropped, nothing for a
+    step attempt that failed (and was retried), and one run per target and params
+    with the records of every request merged.
+    """
+    started = {r.group_key(): r for r in job.started_pipelines}
+    ran: Dict[str, List[StartRequest]] = {}
+    for request in job.followed:
+        ran.setdefault(request.group_key(), []).append(request)
+    notes: List[str] = []
+    for key, requests in ran.items():
+        name = requests[0].pipeline
+        runs = f"{len(requests)} run(s) with {sum(r.record_count for r in requests)} records"
+        production = started.get(key)
+        if production is None:
+            why = (
+                "the job failed"
+                if job.error is not None
+                else "the job was dropped" if job.skip_reason else "the attempt that asked failed"
+            )
+            notes.append(f"{name}: ran {runs} at the call; production starts none ({why})")
+        elif len(requests) > 1 or production.record_count != requests[0].record_count:
+            notes.append(
+                f"{name}: ran {runs} at the calls; production starts 1 run with "
+                f"{production.record_count} records (it merges requests with the same "
+                "params, and drops those of a failed attempt)"
+            )
+    for note in notes:
+        logger.info("%s", note, extra={"event": "pipeline_start_divergent"})
+    return notes
+
+
 def register(app: typer.Typer) -> None:
     """Register the test command."""
 
     @app.command()
     def test(
+        ctx: typer.Context,
         pipeline: str = typer.Argument(
             ...,
             help="Pipeline name (e.g. my_pipeline) or file path (pipelines/my_pipeline.py)",
@@ -245,6 +393,12 @@ def register(app: typer.Typer) -> None:
         max_body_kb: int = typer.Option(
             256, "--max-body-kb", help="With --save-fixture: largest HTTP response stored"
         ),
+        follow: bool = typer.Option(
+            True,
+            "--follow-starts/--no-follow-starts",
+            help="Run the pipelines start_pipeline / pipeline_destination start, at the "
+            "call (default). --no-follow-starts only lists them.",
+        ),
     ) -> None:
         """
         Test a pipeline locally without Docker.
@@ -263,6 +417,7 @@ def register(app: typer.Typer) -> None:
             verbose=verbose,
             fail_fast=fail_fast,
             as_json=as_json,
+            follow_starts=follow,
         )
 
         # Wire up logging BEFORE importing the pipeline file, so the user sees both
@@ -286,7 +441,9 @@ def register(app: typer.Typer) -> None:
                 if getattr(handler, "stream", None) is sys.stdout:
                     cast("logging.StreamHandler[Any]", handler).setStream(sys.stderr)
             sys.stdout = sys.stderr
-            click.get_current_context().call_on_close(lambda: setattr(sys, "stdout", report_out))
+            # typer's own context: typer 0.29+ vendors click, so `click.get_current_context()`
+            # (the separate click package) has none and raised under `--json`.
+            ctx.call_on_close(lambda: setattr(sys, "stdout", report_out))
 
         cwd = os.getcwd()
         if cwd not in sys.path:
@@ -298,6 +455,12 @@ def register(app: typer.Typer) -> None:
         if update_fixture and fixture is None:
             console.print("[red]❌ --update-fixture needs --fixture <file>[/red]")
             raise typer.Exit(2)
+        if opts.follow_starts and (fixture is not None or save_fixture is not None):
+            console.print("[dim]Fixtures do not run the pipelines a job starts.[/dim]")
+            logger.info(
+                "Fixtures do not run the pipelines a job starts",
+                extra={"event": "pipeline_start_follow_skipped"},
+            )
         if fixture is not None:
             replay_fixture_file(resolved, fixture, update=update_fixture)
             return
@@ -320,7 +483,7 @@ def register(app: typer.Typer) -> None:
 
         reports = run_pipeline_test(resolved, params, opts)
 
-        failed = [r for r in reports if not r.ok]
+        failed = [r for r in reports if not r.tree_ok]
         total_records = sum(len(r.transformed) for r in reports)
         total_skipped = sum(r.skipped for r in reports)
         # A run of one job has nothing to be partial about, so any failure fails it.
@@ -466,12 +629,26 @@ def replay_fixture_file(pipeline: "AbstractPipeline[Any]", path: Path, update: b
 
 
 def run_pipeline_test(
-    pipeline: "AbstractPipeline[Any]", params: Dict[str, Any], opts: TestOptions
+    pipeline: "AbstractPipeline[Any]",
+    params: Dict[str, Any],
+    opts: TestOptions,
+    depth: int = 0,
+    indent: str = "",
 ) -> List[BatchReport]:
-    """Run the pipeline, as one batch or one per job of pushed records, and report each."""
+    """Run the pipeline, as one batch or one per job of pushed records, and report each.
+
+    With ``opts.follow_starts`` a pipeline it starts runs at the call, nested here.
+    """
+    if opts.follow_starts and not following():
+        console.print(
+            "[dim]Pipelines it starts run at the call; their time does not count "
+            "toward a per-record timeout (--no-follow-starts to only list them).[/dim]"
+        )
+        with follow_starts(lambda request, at: follow_start(request, at, opts)):
+            return run_pipeline_test(pipeline, params, opts, depth, indent)
     if runs_push_batches(pipeline):
-        return run_push_batches(pipeline, params, opts)
-    return [run_single(pipeline, params, opts)]
+        return run_push_batches(pipeline, params, opts, depth, indent)
+    return [run_single(pipeline, params, opts, depth, indent)]
 
 
 def runs_push_batches(pipeline: "AbstractPipeline[Any]") -> TypeGuard["PushPipeline[Any]"]:
@@ -488,7 +665,11 @@ def runs_push_batches(pipeline: "AbstractPipeline[Any]") -> TypeGuard["PushPipel
 
 
 def run_single(
-    pipeline: "AbstractPipeline[Any]", params: Dict[str, Any], opts: TestOptions
+    pipeline: "AbstractPipeline[Any]",
+    params: Dict[str, Any],
+    opts: TestOptions,
+    depth: int = 0,
+    indent: str = "",
 ) -> BatchReport:
     """The standard path: one source (or job plan), one report."""
     flat = build_flat_params(pipeline, dict(params))
@@ -497,40 +678,48 @@ def run_single(
         source = pipeline.define_jobs(flat)
     except Exception as exc:  # noqa: BLE001 — reported, not swallowed
         report = BatchReport(error=exc)
-        render_failure(exc, opts)
+        render_failure(exc, opts, indent)
         return report
 
-    console.print(f"\n[bold]🔌 Source:[/bold] {summarize(source, opts.verbose)}")
-    render_params(flat, opts)
-    console.print(f"\n[cyan]Fetching records (limit={opts.limit})...[/cyan]")
+    console.print(f"\n{indent}[bold]🔌 Source:[/bold] {summarize(source, opts.verbose)}")
+    render_params(flat, opts, indent=indent)
+    console.print(f"\n{indent}[cyan]Fetching records (limit={opts.limit})...[/cyan]")
 
-    report = run_batch(pipeline, source, flat, opts)
-    report_batch(report, opts)
+    report = run_batch(pipeline, source, flat, opts, indent=indent, depth=depth)
+    report_batch(report, opts, indent)
+    render_start_notes(report, indent)
     return report
 
 
 def run_push_batches(
-    pipeline: "PushPipeline[Any]", params: Dict[str, Any], opts: TestOptions
+    pipeline: "PushPipeline[Any]",
+    params: Dict[str, Any],
+    opts: TestOptions,
+    depth: int = 0,
+    indent: str = "",
 ) -> List[BatchReport]:
     """The PushPipeline path: one report per job of pushed records."""
     pushed: List[Any] = list(params.get("records") or [])
     if not pushed:
-        console.print("[red]❌ No records provided. The 'records' parameter is required.[/red]")
+        console.print(
+            f"{indent}[red]❌ No records provided. The 'records' parameter is required.[/red]"
+        )
         raise typer.Exit(2)  # a usage error, as when the parameter is not given at all
 
     per_job: int = pipeline.records_per_job
     batches = chunk(pushed, per_job)
     console.print(
-        f"\n[bold]📥 PushPipeline: {len(pushed)} record(s) in {len(batches)} job(s) "
+        f"\n{indent}[bold]📥 PushPipeline: {len(pushed)} record(s) in {len(batches)} job(s) "
         f"(records_per_job={per_job})[/bold]"
     )
 
     flat_base = build_flat_params(pipeline, dict(params))
     reports: List[BatchReport] = []
+    inner = indent + "  "
 
     for number, batch in enumerate(batches, 1):
         label = f"Job {number}/{len(batches)}: {len(batch)} record(s)"
-        console.print(f"\n[bold cyan]━━━ {label} ━━━[/bold cyan]")
+        console.print(f"\n{indent}[bold cyan]━━━ {label} ━━━[/bold cyan]")
 
         try:
             # The manager's own batch planner, so the preview cannot drift from it.
@@ -538,7 +727,7 @@ def run_push_batches(
         except Exception as exc:  # noqa: BLE001 — reported, not swallowed
             report = BatchReport(label=label, error=exc)
             reports.append(report)
-            render_failure(exc, opts, indent="  ")
+            render_failure(exc, opts, indent=inner)
             if opts.fail_fast:
                 break
             continue
@@ -547,15 +736,16 @@ def run_push_batches(
         if isinstance(source, list):
             source = StaticSource(cast(List[Any], source))
         flat = {**flat_base, **planned.params}
-        console.print(f"  [bold]🔌 Source:[/bold] {summarize(source, opts.verbose)}")
-        render_params(flat, opts, indent="  ")
+        console.print(f"{inner}[bold]🔌 Source:[/bold] {summarize(source, opts.verbose)}")
+        render_params(flat, opts, indent=inner)
 
-        report = run_batch(pipeline, source, flat, opts, label=label, indent="  ")
+        report = run_batch(pipeline, source, flat, opts, label=label, indent=inner, depth=depth)
         reports.append(report)
-        report_batch(report, opts, indent="  ")
+        report_batch(report, opts, indent=inner)
+        render_start_notes(report, inner)
 
-        if not report.ok and opts.fail_fast:
-            console.print("  [dim]stopping — --fail-fast is set[/dim]")
+        if not report.tree_ok and opts.fail_fast:
+            console.print(f"{inner}[dim]stopping — --fail-fast is set[/dim]")
             break
 
     return reports

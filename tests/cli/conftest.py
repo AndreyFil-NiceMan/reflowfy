@@ -96,6 +96,8 @@ def base_env(import_root: Path) -> Dict[str, str]:
     )
     if _executable() is None:
         env["PYTHONPATH"] = str(import_root)
+    if os.environ.get("E2E_CLI_COVERAGE_RCFILE"):  # the e2e gate measures each CLI run
+        env["COVERAGE_PROCESS_START"] = os.environ["E2E_CLI_COVERAGE_RCFILE"]
     return env
 
 
@@ -163,6 +165,34 @@ def _scaffold(
     result = run([*cli_command, "init", str(path), "--no-lock"], path.parent, base_env)
     assert result.code == 0, str(result)
     return path
+
+
+@pytest.fixture(scope="session")
+def latest_typer_python(tmp_path_factory):
+    """A venv with reflowfy's dependencies and the newest typer, which is what
+    `pip install reflowfy` gets (the lock pins 0.24; 0.29+ vendors its own click)."""
+    python = tmp_path_factory.mktemp("latest_typer") / "venv" / "bin" / "python"
+    subprocess.run(
+        ["uv", "venv", "-q", str(python.parent.parent), "--python", sys.executable],
+        check=True,
+        timeout=120,
+    )
+    subprocess.run(
+        [
+            "uv",
+            "pip",
+            "install",
+            "-q",
+            "--python",
+            str(python),
+            "-r",
+            str(REPO / "pyproject.toml"),
+            "typer>=0.29",
+        ],
+        check=True,
+        timeout=600,
+    )
+    return python
 
 
 @pytest.fixture

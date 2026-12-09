@@ -65,7 +65,7 @@ from typing import (
 
 from typing_extensions import Concatenate
 
-from reflowfy.core.async_utils import for_each_concurrently
+from reflowfy.core.async_utils import for_each_concurrently, wait_for
 from reflowfy.core.options import option_binder
 from reflowfy.core.exceptions import PipelineError, SkipJob, SkipRecord
 from reflowfy.destinations.base import BaseDestination, ConnectionPool
@@ -292,8 +292,8 @@ class RecordDestination(BaseDestination):
         if self.timeout is None:
             return await self.destination_for_record(record, runtime_params)
         try:
-            return await asyncio.wait_for(
-                self.destination_for_record(record, runtime_params), self.timeout
+            return await wait_for(
+                lambda: self.destination_for_record(record, runtime_params), self.timeout
             )
         except asyncio.TimeoutError as exc:
             # The bare asyncio.TimeoutError says nothing on its own.

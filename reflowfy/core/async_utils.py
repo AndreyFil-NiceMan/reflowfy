@@ -4,7 +4,10 @@ import asyncio
 import concurrent.futures
 import contextvars
 import inspect
+import time
 from typing import Any, Awaitable, Callable, Coroutine, Sequence, TypeVar
+
+from reflowfy.core.start_buffer import follow_seconds, following
 
 T = TypeVar("T")
 
@@ -27,6 +30,35 @@ def run_coroutine_sync(coro: Coroutine[Any, Any, T]) -> T:
     context = contextvars.copy_context()
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(context.run, asyncio.run, coro).result()
+
+
+async def wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
+    """``asyncio.wait_for(make(), timeout)``, except while ``reflowfy test`` follows
+    started pipelines: the time runs followed from this job's depth take while the call
+    waits is not counted (one blocks the loop, so a sibling record waits on it too), so a
+    child never trips a step's timeout while the step's own time still does.
+
+    Raises ``asyncio.TimeoutError``, as ``asyncio.wait_for`` does.
+    """
+    if not following():
+        return await asyncio.wait_for(make(), timeout)
+    started, followed = time.monotonic(), follow_seconds()
+    task = asyncio.ensure_future(make())
+    try:
+        while True:
+            # Runs followed meanwhile (by this call or a sibling blocking the loop, or one
+            # still in progress in a thread) are not this call's time.
+            paused = follow_seconds() - followed
+            remaining = timeout + paused - (time.monotonic() - started)
+            if remaining <= 0:
+                raise asyncio.TimeoutError()
+            done, _ = await asyncio.wait({task}, timeout=remaining)
+            if done:
+                return task.result()
+    finally:  # timed out, or this call was cancelled: the call goes with it
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 async def call_hook(fn: Callable[..., Any], *args: Any) -> Any:

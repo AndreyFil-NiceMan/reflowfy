@@ -17,6 +17,7 @@ from tests.cli.conftest import (  # noqa: F401
     base_env,
     cli_command,
     import_root,
+    latest_typer_python,
     project,
 )
 

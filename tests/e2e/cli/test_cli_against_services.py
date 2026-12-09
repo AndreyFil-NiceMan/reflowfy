@@ -11,6 +11,7 @@ import uuid
 import httpx
 import pytest
 
+from tests.cli import pipelines as P
 from tests.cli.conftest import REPO, run
 from tests.e2e.cli.conftest import API, KAFKA, MANAGER, WEBHOOK, live_env
 
@@ -171,6 +172,141 @@ def test_reads_a_real_source(project, source):
     assert batch["records_fetched"] == 25
 
 
+FOLLOWS = """
+import asyncio
+import os
+from typing import Any, List
+
+from typing_extensions import Annotated, NotRequired
+
+from reflowfy import (
+    AbstractPipeline,
+    PushPipeline,
+    RuntimeParams,
+    console_destination,
+    kafka_destination,
+    mock_source,
+    start_pipeline,
+    transformation,
+)
+from reflowfy.core.runtime_params import Param
+
+
+class FollowParams(RuntimeParams, total=False):
+    run: Annotated[NotRequired[str], Param(default="")]
+
+
+@transformation(per_record=True, timeout=0.05)
+async def ask(record: Any, runtime_params: Any) -> Any:
+    # Off the loop, so the 50 ms timer can fire while the child sends to Kafka: only
+    # leaving the followed run's time out keeps this record from timing out.
+    await asyncio.to_thread(
+        start_pipeline,
+        "cli_follow_child",
+        records=[{"run": runtime_params.get("run"), "n": record.get("data", record)["n"]}],
+    )
+    return record
+
+
+class FollowParent(AbstractPipeline[FollowParams]):
+    name = "cli_follow_parent"
+
+    def define_source(self, runtime_params: FollowParams) -> Any:
+        return mock_source([{"n": i} for i in range(3)])
+
+    def define_transformations(self, records: List[Any], runtime_params: FollowParams) -> Any:
+        return [ask]
+
+    def define_destination(self, records: List[Any], runtime_params: FollowParams) -> Any:
+        return console_destination(max_records_display=0)
+
+
+@transformation(per_record=True)
+async def ask_broken(record: Any, runtime_params: Any) -> Any:
+    start_pipeline("cli_follow_broken_child", records=[{"n": record.get("data", record)["n"]}])
+    return record
+
+
+@transformation
+def breaks(records: List[Any], runtime_params: Any) -> List[Any]:
+    raise RuntimeError("child broke")
+
+
+class FollowBrokenParent(AbstractPipeline[FollowParams]):
+    name = "cli_follow_broken_parent"
+
+    def define_source(self, runtime_params: FollowParams) -> Any:
+        return mock_source([{"n": 1}])
+
+    def define_transformations(self, records: List[Any], runtime_params: FollowParams) -> Any:
+        return [ask_broken]
+
+    def define_destination(self, records: List[Any], runtime_params: FollowParams) -> Any:
+        return console_destination(max_records_display=0)
+
+
+class FollowBrokenChild(PushPipeline[RuntimeParams]):
+    name = "cli_follow_broken_child"
+
+    def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return [breaks]
+
+    def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return console_destination(max_records_display=0)
+
+
+class FollowChild(PushPipeline[RuntimeParams]):
+    name = "cli_follow_child"
+
+    def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return []
+
+    def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return kafka_destination(
+            bootstrap_servers=os.environ["E2E_KAFKA_SERVERS"],
+            topic="e2e-cli",
+            security_protocol=os.environ["KAFKA_SECURITY_PROTOCOL"],
+            sasl_mechanism=os.environ["KAFKA_SASL_MECHANISM"],
+            sasl_username=os.environ["KAFKA_SASL_USERNAME"],
+            sasl_password=os.environ["KAFKA_SASL_PASSWORD"],
+        )
+"""
+
+
+def test_a_started_pipeline_runs_at_the_call_and_sends_for_real(project):
+    """`reflowfy test` runs the child each start_pipeline asks for, where it was asked
+    (inside a per-record step whose 50 ms timeout a real Kafka send outlasts), and the
+    child's records reach the real broker."""
+    project.write_pipeline("cli_follow", FOLLOWS)
+    run_id = uuid.uuid4().hex
+    result = cli(project, "test", "cli_follow_parent", "--no-input", "-p", f"run={run_id}")
+    assert result.code == 0, str(result)
+    out = " ".join(result.out.split())  # the terminal width wraps long lines
+    assert out.count("↳ start_pipeline → cli_follow_child (depth 1, 1 records)") == 3
+    assert "production starts 1 run with 3 records" in out
+    assert asyncio.run(_consume(run_id, 3)) == 3
+
+    as_json = cli(project, "test", "cli_follow_parent", "--no-input", "--json", "--dry-run")
+    assert as_json.code == 0, str(as_json)
+    (batch,) = as_json.json["batches"]
+    assert [child["pipeline"] for child in batch["children"]] == ["cli_follow_child"] * 3
+    assert all(child["ok"] and child["depth"] == 1 for child in batch["children"])
+    assert batch["start_notes"] and "production starts 1 run" in batch["start_notes"][0]
+
+    listed = cli(project, "test", "cli_follow_parent", "--no-input", "--no-follow-starts")
+    assert listed.code == 0, str(listed)
+    assert "→ would start cli_follow_child (3 records)" in listed.out and "↳" not in listed.out
+
+
+def test_a_started_pipeline_that_fails_fails_the_command(project):
+    """The child's failure fails `reflowfy test` (not the job that asked), and says so."""
+    project.write_pipeline("cli_follow", FOLLOWS)
+    result = cli(project, "test", "cli_follow_broken_parent", "--no-input")
+    assert result.code == 1, str(result)
+    assert "child broke" in result.text
+    assert "event=pipeline_start_follow_failed" in result.text
+
+
 def test_a_push_preview_plans_the_jobs_production_runs():
     """The same records through `reflowfy test` and through /run: the same jobs, each
     with the same records."""
@@ -275,3 +411,42 @@ def test_run_detached_leaves_the_stack_answering():
             pass
         time.sleep(2)
     pytest.fail("the API did not answer /health after `reflowfy run -d`")
+
+
+def test_cancelling_the_picker_aborts_cleanly_on_the_locked_typer(project):
+    """Esc at an arrow-key picker ends `reflowfy test` with "Aborted!" and a failing exit
+    code, not a traceback (typer 0.29+ vendors click and does not catch click's Abort)."""
+    from tests.cli.test_choice_picker import ESC, PICKY, in_terminal
+
+    project.write_pipeline("record_seen", P.RECORDER, folder="transformations")
+    project.write_pipeline("picky", PICKY)
+    env = {k: v for k, v in {**project.env, **live_env()}.items() if k != "REFLOWFY_NO_MENU"}
+    code, out = in_terminal(
+        [*project.command, "test", "picky", "--dry-run"], project.path, env, [("Enter picks", ESC)]
+    )
+    assert code != 0, out
+    assert "Aborted" in out, out
+    assert "Traceback" not in out, out
+
+
+def test_cancelling_the_picker_aborts_cleanly_on_the_latest_typer(
+    project, latest_typer_python, import_root
+):
+    """The same Esc, with the CLI run by a typer 0.29+ whose click is its own: raising the
+    click package's Abort there prints a traceback; typer's own prints "Aborted."."""
+    from tests.cli.test_choice_picker import ESC, PICKY, in_terminal
+
+    project.write_pipeline("record_seen", P.RECORDER, folder="transformations")
+    project.write_pipeline("picky", PICKY)
+    env = {
+        k: v
+        for k, v in project.env.items()
+        if k not in ("REFLOWFY_NO_MENU", "COVERAGE_PROCESS_START")
+    }
+    env["PYTHONPATH"] = str(import_root)
+    command = [str(latest_typer_python), "-m", "reflowfy.cli.main"]
+    code, out = in_terminal(
+        [*command, "test", "picky", "--dry-run"], project.path, env, [("Enter picks", ESC)]
+    )
+    assert code != 0, out
+    assert "Aborted" in out and "Traceback" not in out, out

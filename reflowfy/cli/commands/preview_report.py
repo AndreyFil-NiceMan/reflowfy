@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 
 import reflowfy
+from rich.markup import escape
 
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     pass
@@ -43,6 +44,8 @@ class TestOptions:
     verbose: int = 0
     fail_fast: bool = False
     as_json: bool = False
+    follow_starts: bool = False
+    """Run what ``start_pipeline``/``pipeline_destination`` ask for, at the call."""
 
 
 @dataclass
@@ -62,10 +65,19 @@ class BatchReport:
     """``SkipJob`` reasons, one per job the pipeline dropped."""
     started_pipelines: List[StartRequest] = field(default_factory=lambda: [])
     """Runs the jobs would start (``start_pipeline``, ``pipeline_destination``)."""
+    children: List["ChildRun"] = field(default_factory=lambda: [])
+    """The started pipelines this batch ran at the call (``--follow-starts``)."""
+    start_notes: List[str] = field(default_factory=lambda: [])
+    """Where what ran at the call differs from what production would start."""
 
     @property
     def ok(self) -> bool:
         return self.error is None
+
+    @property
+    def tree_ok(self) -> bool:
+        """This batch and every pipeline it started succeeded."""
+        return self.ok and all(child.ok for child in self.children)
 
     @property
     def skipped(self) -> int:
@@ -105,9 +117,38 @@ class BatchReport:
             ],
             "ok": self.ok,
         }
+        if self.children:
+            out["children"] = [child.to_dict() for child in self.children]
+        if self.start_notes:
+            out["start_notes"] = list(self.start_notes)
         if self.error is not None:
             out["error"] = describe_error(self.error)
         return out
+
+
+@dataclass
+class ChildRun:
+    """A started pipeline that ``reflowfy test`` ran at the call."""
+
+    request: StartRequest
+    depth: int
+    reports: List[BatchReport] = field(default_factory=lambda: [])
+
+    @property
+    def ok(self) -> bool:
+        return all(report.tree_ok for report in self.reports)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "pipeline": self.request.pipeline,
+            "depth": self.depth,
+            "origin": self.request.origin,
+            "records": self.request.record_count,
+            "params": self.request.params,
+            "rate_limit": self.request.rate_limit,
+            "batches": [report.to_dict() for report in self.reports],
+            "ok": self.ok,
+        }
 
 
 def describe_error(exc: BaseException) -> Dict[str, Any]:
@@ -319,8 +360,19 @@ def report_batch(report: BatchReport, opts: TestOptions, indent: str = "") -> No
 
 
 def render_starts(report: BatchReport, indent: str = "") -> None:
-    """One line per run the batch would start. A preview starts nothing."""
+    """One line per run the batch's jobs start in production.
+
+    A plain preview starts nothing. Following starts, the runs already ran (above, at
+    their calls), so this line is what production would do with them.
+    """
+    verb = "production would start" if report.children else "would start"
     for request in report.started_pipelines:
         what = f"{request.record_count} records" if request.records is not None else "no records"
         params = f", params {request.params}" if request.params else ""
-        console.print(f"{indent}[cyan]→ would start {request.pipeline} ({what}{params})[/cyan]")
+        console.print(f"{indent}[cyan]→ {verb} {request.pipeline} ({what}{params})[/cyan]")
+
+
+def render_start_notes(report: BatchReport, indent: str = "") -> None:
+    """Where the runs made at the call differ from what production would start."""
+    for note in report.start_notes:
+        console.print(f"{indent}[yellow]⚠️  {escape(note)}[/yellow]")

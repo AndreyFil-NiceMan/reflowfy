@@ -16,10 +16,11 @@ engine can use it.
 
 import json
 import threading
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Dict, Generator, List, Optional
+from typing import Any, Callable, Dict, Generator, List, Optional
 
 #: ``start_pipeline`` called from a transformation (or any other job code).
 ORIGIN_CALL = "call"
@@ -62,7 +63,14 @@ class StartBuffer:
         self.depth = depth
         self.parent = parent
         self._requests: List[StartRequest] = []
+        #: Requests a follower (``reflowfy test``) ran at the call, kept on the job's
+        #: root buffer whatever later happens to the attempt or the job.
+        self.followed: List[StartRequest] = []
         self._lock = threading.Lock()
+
+    def root(self) -> "StartBuffer":
+        """The job's own buffer (an attempt's buffer hangs under it)."""
+        return self if self.parent is None else self.parent.root()
 
     def add(self, request: StartRequest) -> None:
         with self._lock:
@@ -139,10 +147,99 @@ def drop_current(origin: str) -> int:
     return buffer.drop_origin(origin) if buffer is not None else 0
 
 
+#: Called with each checked request and the child's depth, at the call. Set only by
+#: ``reflowfy test``, which runs the child there; the worker never sets it.
+Follower = Callable[[StartRequest, int], None]
+_follower: ContextVar[Optional[Follower]] = ContextVar("reflowfy_start_follower", default=None)
+
+
+def current_follower() -> Optional[Follower]:
+    return _follower.get()
+
+
+def following() -> bool:
+    """True while start requests are run at the call: a per-record timeout then leaves
+    out the time the followed runs take (``async_utils.wait_for``)."""
+    return _follower.get() is not None
+
+
+class FollowClock:
+    """Seconds followed runs took, counting a run still in progress (overlapping runs once):
+    time a per-record step or route with a ``timeout`` did not spend on its own work."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._total = 0.0
+        self._running = 0
+        self._since = 0.0
+
+    def enter(self) -> None:
+        with self._lock:
+            if self._running == 0:
+                self._since = time.monotonic()
+            self._running += 1
+
+    def leave(self) -> None:
+        with self._lock:
+            self._running -= 1
+            if self._running == 0:
+                self._total += time.monotonic() - self._since
+
+    def seconds(self) -> float:
+        with self._lock:
+            running = time.monotonic() - self._since if self._running else 0.0
+            return self._total + running
+
+
+#: One clock per calling depth. A followed run blocks the job's loop (``start_pipeline``
+#: is sync), so every timed call of that depth waits on it, not only the one that asked;
+#: deeper calls run inside the child and keep their own time.
+# ponytail: process-wide, keyed by depth only: right for one `reflowfy test` per process;
+# two unrelated runs at once would share a depth's clock (key it by run if that is needed).
+_clocks: Dict[int, FollowClock] = {}
+_clocks_lock = threading.Lock()
+
+
+def _depth_clock(depth: int) -> FollowClock:
+    with _clocks_lock:
+        return _clocks.setdefault(depth, FollowClock())
+
+
+def follow_seconds() -> float:
+    """Seconds runs followed from the running job's depth have taken so far (0 outside a
+    job). A timed call subtracts what passed while it ran."""
+    buffer = _current.get()
+    return _depth_clock(buffer.depth).seconds() if buffer is not None else 0.0
+
+
 @contextmanager
-def collect_starts(depth: int = 0) -> Generator[StartBuffer, None, None]:
-    """Collect the start requests made inside this block (one job)."""
-    buffer = StartBuffer(depth=depth)
+def timed_follow(depth: int) -> Generator[None, None, None]:
+    """Around a follower called from a job at ``depth``: the run is clocked for it."""
+    clock = _depth_clock(depth)
+    clock.enter()
+    try:
+        yield
+    finally:
+        clock.leave()
+
+
+@contextmanager
+def follow_starts(follower: Follower) -> Generator[None, None, None]:
+    """Run ``follower`` on every start request made inside this block."""
+    token = _follower.set(follower)
+    try:
+        yield
+    finally:
+        _follower.reset(token)
+
+
+@contextmanager
+def collect_starts(
+    depth: int = 0, buffer: Optional[StartBuffer] = None
+) -> Generator[StartBuffer, None, None]:
+    """Collect the start requests made inside this block (one job), into ``buffer``
+    when the caller made it (to read it after the block, even if the block raised)."""
+    buffer = buffer if buffer is not None else StartBuffer(depth=depth)
     token = _current.set(buffer)
     try:
         yield buffer

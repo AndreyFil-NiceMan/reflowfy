@@ -20,6 +20,7 @@ from typing import (
 
 from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.query_loader import QueryLoaderMixin
+from reflowfy.core.async_utils import wait_for
 from reflowfy.core.retry import RetryConfig, retry_async, retry_sync
 from reflowfy.core.record_steps import (
     count_skip_reason,
@@ -341,7 +342,7 @@ class RecordTransformation(AsyncTransformation):
         if self.timeout is None:
             return await self.apply_record(record, runtime_params)
         try:
-            return await asyncio.wait_for(self.apply_record(record, runtime_params), self.timeout)
+            return await wait_for(lambda: self.apply_record(record, runtime_params), self.timeout)
         except asyncio.TimeoutError as exc:
             # The bare asyncio.TimeoutError says nothing on its own.
             raise TimeoutError(f"timed out after {self.timeout}s") from exc

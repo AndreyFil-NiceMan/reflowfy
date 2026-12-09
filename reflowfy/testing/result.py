@@ -30,6 +30,9 @@ class JobResult:
     started_pipelines: List[StartRequest] = field(default_factory=lambda: [])
     """The runs this job would start (``start_pipeline``, ``pipeline_destination``), one per
     target and params. Empty for a job that failed or was dropped, as in production."""
+    followed: List[StartRequest] = field(default_factory=lambda: [])
+    """Every request ``reflowfy test`` ran at the call (``follow_starts``), one per call,
+    whether or not the attempt or the job then succeeded."""
 
 
 @dataclass

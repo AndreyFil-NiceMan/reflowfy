@@ -346,6 +346,16 @@ class Session:
 
     # -- shared --------------------------------------------------------------
 
+    @contextmanager
+    def nested(self) -> Generator[None, None, None]:
+        """A run inside a running job (``reflowfy test`` running a started pipeline at
+        the call): the inner run resets the job state, so the outer job gets it back."""
+        saved = (self.in_job, self.current_step)
+        try:
+            yield
+        finally:
+            self.in_job, self.current_step = saved
+
     def _unmocked(self, what: str, fix: str) -> UnmockedCallError:
         who = f"step '{self.current_step}'" if self.current_step else "the pipeline"
         return UnmockedCallError(f"{who} made {what}, which nothing in this test answers. {fix}")
@@ -369,7 +379,9 @@ class Session:
             stored = self._next(queue) if queue else None
         if stored is not None:
             return RawResponse(
-                int(stored.get("status", 200)), dict(stored.get("headers") or {}), decode_body(stored)
+                int(stored.get("status", 200)),
+                dict(stored.get("headers") or {}),
+                decode_body(stored),
             )
         if self.mode == "replay":
             raise self._unmocked(
@@ -466,9 +478,7 @@ class Session:
             _in_source_call.reset(token)
         return self._keep_source_records(source, records)
 
-    async def source_fetch_async(
-        self, source: Any, fetch: Callable[[], Awaitable[Any]]
-    ) -> Any:
+    async def source_fetch_async(self, source: Any, fetch: Callable[[], Awaitable[Any]]) -> Any:
         """:meth:`source_fetch` for an ``AsyncSource.fetch_async`` made from inside a step."""
         answer = self._source_answer(source)
         if answer is not _MISSING:

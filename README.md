@@ -503,8 +503,11 @@ def define_destination(self, records, runtime_params):
 ```
 
 It works like any destination: in a list or `fan_out` beside a Kafka topic, or returned per
-record by a `@destination(per_record=True)` function. `reflowfy test` shows
-`→ would start enrich_orders (2 records)` and starts nothing; in a test,
+record by a `@destination(per_record=True)` function. `reflowfy test` runs the started
+pipeline right where it was asked (nested in the output, `↳ pipeline_destination →
+enrich_orders`), and says where production would differ (production merges a job's requests
+to one target into one run, after the job succeeds). `--no-follow-starts` only lists them
+(`→ would start enrich_orders (2 records)`); in a test,
 `run_pipeline(...).started_pipelines`. `/executions/{id}/stats` lists the child runs
 (`child_pipelines`).
 

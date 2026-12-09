@@ -145,7 +145,7 @@ HTTP POST /run → API (FastAPI) ──┐
 - **`reflowfy/api/`** — thin FastAPI front door that forwards run requests to the ReflowManager.
 - **`reflowfy/core/`** — the user-facing pipeline model and the bottom of the import stack. `abstract_pipeline.py` defines `AbstractPipeline` (with `define_source` / `define_transformations` / `define_destination` / `define_parameters` hooks). `push_pipeline.py` (`PushPipeline`) is the pipeline whose records are pushed to it (see "PushPipeline" below). `execution_context.py` carries runtime params/metadata through a run. Also the shared pieces everything above uses: the error hierarchy (`exceptions.py`, including `SourceError`/`DestinationError`/`TransformationError`, re-exported from their old modules), `record_steps.py` (record concurrency, skip-reason counting), `kafka_settings.py` (the one builder of aiokafka connection arguments + `KafkaSettings.from_env()`), `planning.py` (`chunk`).
 - **Import direction** (`tests/unit/test_layering.py`): `core` imports no connector or service; `sources`/`destinations`/`transformations` import no service and not each other; `store` imports no connector or service; `execution` and `worker` never import `reflow_manager`. There are no exceptions; a new upward import fails that test.
-- **`reflowfy/cli/`** — `typer` app (`main.py`); each subcommand registers itself from `commands/` (`init`, `new`, `run`, `build`, `check`, `deploy`, `test`). `reflowfy test` is `commands/test.py` (running batches, fixtures) + `preview_report.py` (options, `BatchReport`, rendering) + `preview_inputs.py` (finding the pipeline, collecting params). `--json` writes only the report to stdout (anything a pipeline prints goes to stderr); each batch carries `jobs`. Commands that shell out call `cli/utils.require_tool` first, so a missing docker/kubectl/helm is a one-line error, not a traceback. A parameter with `choices` (a `Literal`), and the pipeline when a file holds several, is picked with the arrow keys (`cli/select.py`: pure `split_keys`/`step`/`render`, `select` reads keys with `click.getchar` and redraws with Rich `Live`) when stdin and stdout are a terminal and `REFLOWFY_NO_MENU` is unset; otherwise the typed prompt, which also takes a row number. `-p` and `--no-input` never open it. Tests: `tests/unit/test_cli_select.py`, `test_cli_test_command.py::TestChoicePicker`, and `tests/cli/test_choice_picker.py` (a real pseudo-terminal).
+- **`reflowfy/cli/`** — `typer` app (`main.py`); each subcommand registers itself from `commands/` (`init`, `new`, `run`, `build`, `check`, `deploy`, `test`). `reflowfy test` is `commands/test.py` (running batches, fixtures) + `preview_report.py` (options, `BatchReport`, rendering) + `preview_inputs.py` (finding the pipeline, collecting params). `--json` writes only the report to stdout (anything a pipeline prints goes to stderr); each batch carries `jobs`. typer 0.29+ vendors its own click (`typer._click`; the lock pins 0.24, but `pip install reflowfy` gets the latest): never call context-dependent `click` functions (`click.get_current_context()` crashed `--json`); take `ctx: typer.Context`. `cli/select.py` raises `typer.Abort` (the separate click package's `Abort` is not caught by such a typer). Commands that shell out call `cli/utils.require_tool` first, so a missing docker/kubectl/helm is a one-line error, not a traceback. A parameter with `choices` (a `Literal`), and the pipeline when a file holds several, is picked with the arrow keys (`cli/select.py`: pure `split_keys`/`step`/`render`, `select` reads keys with `click.getchar` and redraws with Rich `Live`) when stdin and stdout are a terminal and `REFLOWFY_NO_MENU` is unset; otherwise the typed prompt, which also takes a row number. `-p` and `--no-input` never open it. Tests: `tests/unit/test_cli_select.py`, `test_cli_test_command.py::TestChoicePicker`, and `tests/cli/test_choice_picker.py` (a real pseudo-terminal).
 - **`reflowfy/sources/`, `destinations/`, `transformations/`** — built-in connectors plus the `@transformation` and `@destination(per_record=True)` decorators (see "Decorators" below). `factories/` builds connector instances from serialized config.
 - **`reflowfy/execution/`** — the per-job core shared by the worker and `reflowfy test` (`job_runner.py`, `transformation_runner.py`), content dedup, and `DistributedExecutor` (the API's one client for the manager's `/run`: every route shares it and each call names its `mode`; `local` makes the manager use `LocalDispatcher`; its result is an `ExecutionStatus` with `store.states` string states).
 - **`reflowfy/helm/`** — packaged Helm charts (api / reflow-manager / worker) used by `reflowfy deploy` for OpenShift/Kubernetes (KEDA-autoscaled workers).
@@ -269,8 +269,31 @@ cases in `test_pipeline_starts_worker.py`.
 none for a failed or dropped job). When the records go to the capture (or are not sent), the
 job's `PipelineDestination`s — found through `destinations_for` on a record destination — are
 asked as their send would (`runner._would_start`), so a test and a `--dry-run` see them too.
-`reflowfy test` prints `→ would start X (N records, params …)` per run and `started_pipelines`
-in `--json`; nothing is started. A fixture's `expected` holds `started_pipelines` per job
+**`reflowfy test` runs them, at the call (default since 2026-12-09).** `run_pipeline_test`
+installs `start_buffer.follow_starts(follow_start)`; `request_start` calls the follower after
+its checks (`StartBuffer.root().followed` keeps each request), and `follow_start` runs the
+target right there as a nested preview (`run_pipeline_test(depth=…)`, the manager's params:
+defaults + `records`), indented under `↳ start_pipeline → X (depth n, k records)`. Children
+run one at a time per calling depth (lock, not per process: a grandchild is asked from a
+child's thread while its caller waits); the cassette `Session.nested()` gives the job state
+back; the depth limit is the real `PIPELINE_START_MAX_DEPTH` check (`execute(depth=)` →
+`collect_starts`). While a follower is set, a per-record `timeout=` does not count the time a
+followed run takes inside the call (`core/async_utils.wait_for`, used by
+`RecordTransformation._call_one` and `RecordDestination._call_async`; `request_start` wraps the
+follower in `timed_follow(depth)`, counted by one `FollowClock` per calling depth, a run still in
+progress included). Per depth, not per call: `start_pipeline` is sync, so a child run blocks the
+loop and every sibling record of that depth waits on it too. The child never trips a step's
+timeout, the step's own time still does. A cancelled call cancels its work. Clocks and the per-depth locks
+are process-wide, keyed by depth only: fine for one `reflowfy test` run per process, wrong for
+two unrelated runs at once in one process. Each child logs `pipeline_start_followed`. A
+child's failure fails the command (`BatchReport.tree_ok`, `--fail-fast` too; log
+`pipeline_start_follow_failed`), not the job that asked. `start_notes(job)` compares
+`JobResult.followed` with `started_pipelines` and notes (yellow, `--json` `start_notes`, log
+`pipeline_start_divergent`) where production differs: calls merged into one run, or none for a
+failed/dropped job or a failed step attempt. `--json` nests `children` per batch. The worker,
+`reflowfy.testing.run_pipeline` and fixtures never follow (fixtures say so, log `pipeline_start_follow_skipped`); `--no-follow-starts` restores the
+old listing (`→ would start X (N records, params …)`). With it on, that line reads
+`→ production would start X`. Tests: `tests/unit/test_cli_follow_starts.py`. A fixture's `expected` holds `started_pipelines` per job
 (target, params, rate limit, records) and `diff_fixture` compares it only when the fixture has
 the key, so fixtures saved before it still match. `/executions/{id}/stats` has `depth` and `child_pipelines:
 {counts: {status: n}, runs: [...]}` (the first 100 `pipeline_starts` rows through `public_row`,
