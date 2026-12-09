@@ -130,6 +130,20 @@ def test_a_manager_error_is_a_502(client, monkeypatch, sent, caplog):
         r for r in caplog.records if r.__dict__.get("event") == "schedule_manager_unreachable"
     ]
     assert record.__dict__["status_code"] == 500
+    assert record.__dict__["route"] == "/schedules/{pipeline_name}/resume"
+
+
+def test_a_request_value_never_reaches_the_log(client, monkeypatch, sent, caplog):
+    """The log names the route template, not the path: a name could carry a line break."""
+    _manager(monkeypatch, sent, lambda request: httpx.Response(500, text="boom"))
+
+    client.post("/schedules/evil%0Aforged/one%0Atwo/pause", json={"reason": "r"})
+
+    (record,) = [
+        r for r in caplog.records if r.__dict__.get("event") == "schedule_manager_unreachable"
+    ]
+    assert record.__dict__["route"] == "/schedules/{pipeline_name}/{schedule_name}/pause"
+    assert "forged" not in record.getMessage() and "path" not in record.__dict__
 
 
 def test_an_unreachable_manager_is_a_502(client, monkeypatch, sent, caplog):

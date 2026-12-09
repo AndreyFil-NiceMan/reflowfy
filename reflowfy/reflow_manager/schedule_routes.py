@@ -150,16 +150,19 @@ def _pause(
     for row in changed:
         row.paused, row.paused_at, row.paused_reason = True, now, reason
     db.commit()
+    # The names logged are the stored row's, not the request's, and the reason (free text
+    # from the caller, kept on the row) is not logged: a line break in it would forge a log
+    # line.
     for row in changed:
         logger.info(
             "Paused schedule '%s' of '%s': it will not fire until resumed",
             row.schedule_name,
-            pipeline_name,
+            row.pipeline_name,
             extra={
                 "event": "schedule_paused",
-                "pipeline_name": pipeline_name,
+                "pipeline_name": row.pipeline_name,
                 "schedule_name": row.schedule_name,
-                "paused_reason": reason,
+                "has_reason": reason is not None,
             },
         )
     return _changed_response(pipeline_name, rows, changed)
@@ -178,11 +181,11 @@ def _resume(db: Session, pipeline_name: str, schedule_name: Optional[str]) -> Di
         logger.info(
             "Resumed schedule '%s' of '%s': next run at %s",
             row.schedule_name,
-            pipeline_name,
+            row.pipeline_name,
             row.next_run_at.isoformat(),
             extra={
                 "event": "schedule_resumed",
-                "pipeline_name": pipeline_name,
+                "pipeline_name": row.pipeline_name,
                 "schedule_name": row.schedule_name,
             },
         )

@@ -31,7 +31,12 @@ class PauseScheduleRequest(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=500)
 
 
-async def _forward(method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Any:
+async def _forward(
+    method: str, route: str, path: str, body: Optional[Dict[str, Any]] = None
+) -> Any:
+    """Send ``method path`` to the manager. ``route`` is the route's template
+    (``/schedules/{pipeline_name}/pause``): the logs name it, never the path, which holds
+    request values (a name could carry a line break into the log)."""
     manager_url = os.getenv("REFLOW_MANAGER_URL", "http://localhost:8001")
     try:
         async with httpx.AsyncClient(timeout=10.0, headers=auth_headers()) as client:
@@ -40,9 +45,9 @@ async def _forward(method: str, path: str, body: Optional[Dict[str, Any]] = None
         logger.warning(
             "Could not reach the manager for %s %s: %s",
             method,
-            path,
+            route,
             type(e).__name__,
-            extra={"event": "schedule_manager_unreachable", "path": path},
+            extra={"event": "schedule_manager_unreachable", "route": route},
         )
         return JSONResponse(status_code=502, content={"error": "Schedules are unavailable"})
     if response.status_code < 400:
@@ -52,11 +57,11 @@ async def _forward(method: str, path: str, body: Optional[Dict[str, Any]] = None
     logger.warning(
         "The manager answered %s %s with HTTP %d",
         method,
-        path,
+        route,
         response.status_code,
         extra={
             "event": "schedule_manager_unreachable",
-            "path": path,
+            "route": route,
             "status_code": response.status_code,
         },
     )
@@ -75,13 +80,13 @@ def _pause_body(request: Optional[PauseScheduleRequest]) -> Dict[str, Any]:
 @router.get("/schedules")
 async def list_schedules() -> Any:
     """Every schedule, with ``enabled`` (declared in code) and ``paused`` (by the API)."""
-    return await _forward("GET", "/schedules")
+    return await _forward("GET", "/schedules", "/schedules")
 
 
 @router.get("/schedules/{pipeline_name}")
 async def get_schedules(pipeline_name: str) -> Any:
     """A pipeline's named schedules, each with its last execution."""
-    return await _forward("GET", f"/schedules/{_q(pipeline_name)}")
+    return await _forward("GET", "/schedules/{pipeline_name}", f"/schedules/{_q(pipeline_name)}")
 
 
 @router.post("/schedules/{pipeline_name}/pause")
@@ -93,13 +98,20 @@ async def pause_pipeline_schedules(
     A manual run still works. Pausing what is already paused changes nothing; the pause
     survives restarts.
     """
-    return await _forward("POST", f"/schedules/{_q(pipeline_name)}/pause", _pause_body(request))
+    return await _forward(
+        "POST",
+        "/schedules/{pipeline_name}/pause",
+        f"/schedules/{_q(pipeline_name)}/pause",
+        _pause_body(request),
+    )
 
 
 @router.post("/schedules/{pipeline_name}/resume")
 async def resume_pipeline_schedules(pipeline_name: str) -> Any:
     """Resume every schedule of a pipeline; each next fires at its next cron time."""
-    return await _forward("POST", f"/schedules/{_q(pipeline_name)}/resume")
+    return await _forward(
+        "POST", "/schedules/{pipeline_name}/resume", f"/schedules/{_q(pipeline_name)}/resume"
+    )
 
 
 @router.post("/schedules/{pipeline_name}/{schedule_name}/pause")
@@ -110,11 +122,18 @@ async def pause_schedule(
 ) -> Any:
     """Pause one named schedule of a pipeline."""
     return await _forward(
-        "POST", f"/schedules/{_q(pipeline_name)}/{_q(schedule_name)}/pause", _pause_body(request)
+        "POST",
+        "/schedules/{pipeline_name}/{schedule_name}/pause",
+        f"/schedules/{_q(pipeline_name)}/{_q(schedule_name)}/pause",
+        _pause_body(request),
     )
 
 
 @router.post("/schedules/{pipeline_name}/{schedule_name}/resume")
 async def resume_schedule(pipeline_name: str, schedule_name: str) -> Any:
     """Resume one named schedule; it next fires at its next cron time."""
-    return await _forward("POST", f"/schedules/{_q(pipeline_name)}/{_q(schedule_name)}/resume")
+    return await _forward(
+        "POST",
+        "/schedules/{pipeline_name}/{schedule_name}/resume",
+        f"/schedules/{_q(pipeline_name)}/{_q(schedule_name)}/resume",
+    )

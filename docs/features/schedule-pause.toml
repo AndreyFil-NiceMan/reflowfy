@@ -52,6 +52,7 @@ source = ["reflowfy/api/app.py", "reflowfy/api/schedule_routes.py"]
 unit = [
     "tests/unit/test_api_schedule_routes.py::test_pause_and_resume_are_forwarded",
     "tests/unit/test_api_schedule_routes.py::test_a_manager_error_is_a_502",
+    "tests/unit/test_api_schedule_routes.py::test_a_request_value_never_reaches_the_log",
     "tests/unit/test_api_schedule_routes.py::test_an_unreachable_manager_is_a_502",
     "tests/unit/test_api_schedule_routes.py::test_the_api_app_serves_the_schedule_routes",
 ]

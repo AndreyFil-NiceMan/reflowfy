@@ -209,7 +209,9 @@ def test_pause_every_schedule_of_a_pipeline(client, scheduled, caplog):
     assert _row(scheduled, "other", "default").paused is False  # other pipelines untouched
     events = [r for r in caplog.records if getattr(r, "event", None) == "schedule_paused"]
     assert sorted(getattr(r, "schedule_name") for r in events) == ["daily", "hourly"]
-    assert {getattr(r, "paused_reason") for r in events} == {"db migration"}
+    # The reason is the caller's free text: stored on the row, never logged.
+    assert {getattr(r, "has_reason") for r in events} == {True}
+    assert all("db migration" not in str(r.__dict__) for r in caplog.records)
 
 
 def test_pause_without_a_body_has_no_reason(client, scheduled):

@@ -949,7 +949,8 @@ rows not already in that state (`changed` in the answer); resume sets `next_run_
 next cron time from now, so a schedule paused past its time does not fire at once.
 Observability: `schedule_paused` / `schedule_resumed` logs, `schedule_still_paused` at
 startup for each declared schedule still paused, `schedule_manager_unreachable` on the API;
-no metric (a pause is state, readable from `/schedules`). Tests:
+logs carry the stored row's names and the API's route template (`route`), never a request
+value or the pause reason (log injection, Sonar S5145: `has_reason` instead); no metric (a pause is state, readable from `/schedules`). Tests:
 `tests/unit/test_schedule_routes.py`, `test_api_schedule_routes.py`,
 `test_pipeline_scheduler*.py`; E2E `tests/e2e/test_schedule.py::TestPauseAndResumeSchedules`
 (`e2e_scheduled_pause_test`); distributed `tests/e2e_distributed/test_schedules.py`
