@@ -143,12 +143,14 @@ class TestCrashRecovery:
 
         # 1. Start pipeline with slow rate limit to allow time for restart
         # crash_recovery_test pipeline has 500 items / 10 batch_size = 50 jobs.
-        # Using 30 jobs/min (0.5/sec) = ~100 seconds total execution time
+        # 120 jobs/min (2/sec) = ~25 seconds: the restart below happens within the first
+        # second or two and the manager is back in a few, so most jobs are still ahead of
+        # it (asserted after the restart). It was 30/min (~100 s), the slowest E2E test.
         response = client.post(
             "/run",
             json={
                 "pipeline_name": "crash_recovery_test",
-                "rate_limit": 30,  # Slow - 1 job every 2 seconds
+                "rate_limit": 120,
             },
         )
 
@@ -214,8 +216,15 @@ class TestCrashRecovery:
         assert restored, "ReflowManager failed to recover after restart"
         print("✅ ReflowManager recovered!")
 
+        # The restart must have landed mid-run, or this test proves nothing.
+        after_restart = client.get(f"/executions/{execution_id}/stats").json()
+        assert after_restart["jobs_completed"] < after_restart["total_jobs"], (
+            "the execution finished before the manager came back; the restart was not "
+            f"mid-run ({after_restart['jobs_completed']}/{after_restart['total_jobs']})"
+        )
+
         # 5. Verify pipeline completes
-        # With 50 jobs at 0.5/sec, completion takes up to 100+ seconds after restart
+        # With 50 jobs at 2/sec, completion takes about 25 seconds after restart
         max_wait = 180
         start = time.time()
         stats = None
