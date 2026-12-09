@@ -77,6 +77,7 @@ def test_destinations_is_what_define_destination_returns() -> None:
     from reflowfy.destinations.base import Destinations
 
     assert reflowfy.Destinations is Destinations
-    # The hook's return names it, so a list (or a bare per-record destination) type-checks.
+    # The hook's return names it. That a list return then type-checks is proven by
+    # pyright on the e2e pipelines annotated `-> Destinations` (quality gate).
     returns = AbstractPipeline.define_destination.__annotations__["return"]
     assert returns == "Destinations | Awaitable[Destinations]"

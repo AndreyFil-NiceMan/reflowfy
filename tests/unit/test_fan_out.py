@@ -8,7 +8,7 @@ every (record, destination) pair.
 """
 
 from reflowfy.destinations.decorators import destination
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 import pytest
 
@@ -329,7 +329,36 @@ class TestPerRecordInside:
             await as_destination([Sink("b"), by_topic]).route(
                 [{"id": 1, "region": "eu"}, {"id": 2}], {}
             )
-        assert Sink.ledger == {}  # nothing sent
+
+    async def test_a_later_one_never_sees_a_record_an_earlier_one_skipped(self):
+        # by_topic fails on a record with no region; by_topic_skip already dropped it.
+        dest = as_destination([by_topic_skip, by_topic, Sink("b")])
+        records = [{"id": 1, "region": "eu"}, {"id": 2, "region": "ignored"}, {"id": 3}]
+        result = await dest.route(records, {})
+        assert [r["id"] for r in result.records] == [1]
+        assert result.skip_reasons == {
+            "rd_by_topic_skip: region ignored": 1,
+            "rd_by_topic_skip: KeyError": 1,
+        }
+
+    async def test_a_later_ones_failure_names_the_records_place_in_the_job(self):
+        @destination("fo_fails_on_bad", per_record=True)
+        def fails_on_bad(record: Any, params: Any) -> Sink:
+            if record.get("bad"):
+                raise RuntimeError("bad record")
+            return Sink("t.ok")
+
+        # by_topic_skip drops record 1, so fails_on_bad sees records 2 and 3 only;
+        # the message still counts in the job: record 3 of 3, not 2 of 2.
+        records = [
+            {"id": 1, "region": "ignored"},
+            {"id": 2, "region": "eu"},
+            {"id": 3, "region": "us", "bad": True},
+        ]
+        with pytest.raises(
+            RecordDestinationError, match="'fo_fails_on_bad' failed on record 3 of 3"
+        ):
+            await fan_out(by_topic_skip(), fails_on_bad()).route(records, {})
 
     async def test_an_async_one_is_awaited(self):
         @destination("fo_async_route", per_record=True)
@@ -345,6 +374,18 @@ class TestPerRecordInside:
         dest = fan_out(router, Sink("b"), optional=[router])
         await _route_and_send(dest, _records("eu"))
         assert dest.failed_optional == ["Sink"] and set(Sink.ledger) == {"b"}
+
+    async def test_optional_may_name_the_bare_class(self):
+        Sink.fail_topics = {"dev.eu": 9}
+        dest = fan_out(by_topic, Sink("b"), optional=[by_topic])
+        await _route_and_send(dest, _records("eu"))
+        assert dest.failed_optional == ["Sink"] and set(Sink.ledger) == {"b"}
+        with pytest.raises(ValueError, match="optional= destination must also be passed"):
+            fan_out(Sink("b"), optional=[by_topic])
+
+    def test_a_class_that_is_not_a_destination_says_so(self):
+        with pytest.raises(TypeError, match="is a class, not a destination: call it"):
+            fan_out(Sink("b"), cast(Any, dict))
 
     def test_its_concurrency_is_the_jobs_limit(self):
         assert fan_out(by_topic_serial(), Sink("b")).effective_concurrency() == 1

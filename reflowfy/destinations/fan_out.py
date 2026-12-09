@@ -31,7 +31,7 @@ A ``@destination(per_record=True)`` function may return ``fan_out(...)`` (or a l
 a per-record multicast — of destinations, not of other ``@destination(per_record=True)``.
 """
 
-from typing import Any, ClassVar, Iterable, List, Optional, Sequence, Union, cast
+from typing import Any, ClassVar, Dict, Iterable, List, Optional, Sequence, Union, cast
 
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.record import (
@@ -103,12 +103,15 @@ class FanOut(RecordDestination):
                     if not isinstance(targets, RouteSkip):
                         targets.append((item, optional))
                 continue
+            # Only the records no earlier one skipped: a skip drops the record, so a
+            # later destination's on_error must not fail the job over it.
+            live = [i for i, targets in enumerate(results) if not isinstance(targets, RouteSkip)]
             # Its own function, timeout, concurrency and on_error; its failure names it.
-            chosen = await item._targets_of(records, runtime_params)
-            for index, theirs in enumerate(chosen):
-                targets = results[index]
-                if isinstance(targets, RouteSkip):
-                    continue  # an earlier one skipped it: one reason per record
+            chosen = await item._targets_of(
+                [records[i] for i in live], runtime_params, positions=live, total=len(records)
+            )
+            for index, theirs in zip(live, chosen):
+                targets = cast(RouteTargets, results[index])  # live: not skipped
                 if isinstance(theirs, RouteSkip):
                     results[index] = RouteSkip(f"{item.name}: {theirs.reason}")
                 else:
@@ -124,7 +127,7 @@ def _is_router(destination: Any) -> bool:
 
 def fan_out(
     *destinations: FanOutItem,
-    optional: Iterable[BaseDestination] = (),
+    optional: Iterable[Union[BaseDestination, "type[RecordDestination]"]] = (),
 ) -> FanOut:
     """Send every record to each of ``destinations``.
 
@@ -132,15 +135,26 @@ def fan_out(
         *destinations: Destinations, or one list of them. A ``@destination(per_record=True)``
             sends each record where it chooses; given bare, it is built with no options.
         optional: Those of ``destinations`` whose failure is logged and counted
-            (``destinations_failed_optional``) instead of failing the job.
+            (``destinations_failed_optional``) instead of failing the job. A bare
+            ``@destination(per_record=True)`` here means the one built from it above.
     """
     flat: List[BaseDestination] = []
+    built_from: Dict[int, BaseDestination] = {}  # id(bare class) -> what it was built into
+
+    def add(item: Any) -> None:
+        built = _built(item)
+        if built is not item:
+            built_from.setdefault(id(item), built)
+        flat.append(built)
+
     for item in destinations:
         if isinstance(item, (list, tuple)):
-            flat.extend(_built(d) for d in cast(Sequence[Any], item))
+            for each in cast(Sequence[Any], item):
+                add(each)
         else:
-            flat.append(_built(item))
-    return FanOut(flat, optional)
+            add(item)
+    chosen = [built_from.get(id(d), cast(BaseDestination, d)) for d in optional]
+    return FanOut(flat, chosen)
 
 
 def as_destination(produced: Any) -> Any:
@@ -164,10 +178,7 @@ def _built(produced: Any) -> Any:
         target = _push_pipeline_target(produced)
         if target is not None:
             return target
-        raise TypeError(
-            f"define_destination returned the class {produced!r}, not a "
-            "destination: call it with its arguments"
-        )
+        raise TypeError(f"{produced!r} is a class, not a destination: call it with its arguments")
     return produced
 
 

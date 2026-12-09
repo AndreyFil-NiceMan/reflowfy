@@ -261,14 +261,21 @@ class RecordDestination(BaseDestination):
         return RouteResult(kept, skip_reasons)
 
     async def _targets_of(
-        self, records: List[Any], runtime_params: Any
+        self,
+        records: List[Any],
+        runtime_params: Any,
+        positions: Optional[Sequence[int]] = None,
+        total: Optional[int] = None,
     ) -> List[Union[RouteTargets, RouteSkip]]:
         """Each record's ``(destination, optional)`` targets, or why it was skipped.
 
         Calls the function for every record; records nothing and sends nothing.
+        ``positions``/``total``: where ``records`` sit in the job, for messages, when
+        they are a part of it (a fan-out passes only the records not yet skipped).
         """
-        total = len(records)
-        results: List[Union[RouteTargets, RouteSkip, None]] = [None] * total
+        at = list(positions) if positions is not None else list(range(len(records)))
+        of = total if total is not None else len(records)
+        results: List[Union[RouteTargets, RouteSkip, None]] = [None] * len(records)
 
         if inspect.iscoroutinefunction(self.destination_for_record):
 
@@ -276,9 +283,9 @@ class RecordDestination(BaseDestination):
                 try:
                     produced = await self._call_async(record, runtime_params)
                 except Exception as exc:
-                    results[index] = self._on_failure(exc, index, total)
+                    results[index] = self._on_failure(exc, at[index], of)
                 else:
-                    results[index] = self._checked(produced, index, total)
+                    results[index] = self._checked(produced, at[index], of)
 
             await for_each_concurrently(records, self.effective_concurrency(), route_one)
         else:
@@ -288,9 +295,9 @@ class RecordDestination(BaseDestination):
                     try:
                         produced = self.destination_for_record(record, runtime_params)
                     except Exception as exc:
-                        results[index] = self._on_failure(exc, index, total)
+                        results[index] = self._on_failure(exc, at[index], of)
                     else:
-                        results[index] = self._checked(produced, index, total)
+                        results[index] = self._checked(produced, at[index], of)
 
             # User code: off the event loop, which the worker's Kafka heartbeat needs.
             await asyncio.to_thread(route_all)

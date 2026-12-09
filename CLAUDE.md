@@ -753,7 +753,9 @@ needs more adds it beside it. `FanOut._targets_of` asks each inner router's own 
 first half of `RecordDestination.route`: its sync/async call, `timeout`, `concurrency`,
 `on_error`, its name in a failure) and merges the per-record targets; the fan-out keeps the groups,
 pool and bookkeeping. A record an inner router skips is skipped by the **whole** fan-out (a skip
-drops the record), reason `"<router name>: <reason>"`, counted once. `optional=[router]` makes all
+drops the record), reason `"<router name>: <reason>"`, counted once; a later router is asked only
+about the records still live (`_targets_of(positions=, total=)`, so its errors still say `record N
+of M` of the job). `optional=[router]` — the instance, or the bare class `fan_out` built — makes all
 it chooses optional; the job's `effective_concurrency` is the lowest inner router's.
 `fixed_targets()` is None then, so a per-record *function* returning such a fan-out fails
 (`returned FanOut … which chooses destinations per record itself`). A fan-out inside a fan-out is
