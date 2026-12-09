@@ -93,8 +93,14 @@ class FanOut(RecordDestination):
         return [(d, id(d) in self._optional) for d in self._targets]
 
     async def _targets_of(
-        self, records: List[Any], runtime_params: Any
+        self,
+        records: List[Any],
+        runtime_params: Any,
+        positions: Optional[Sequence[int]] = None,
+        total: Optional[int] = None,
     ) -> List[Union[RouteTargets, RouteSkip]]:
+        at = list(positions) if positions is not None else list(range(len(records)))
+        of = total if total is not None else len(records)
         results: List[Union[RouteTargets, RouteSkip]] = [[] for _ in records]
         for item in self._targets:
             optional = id(item) in self._optional
@@ -108,7 +114,10 @@ class FanOut(RecordDestination):
             live = [i for i, targets in enumerate(results) if not isinstance(targets, RouteSkip)]
             # Its own function, timeout, concurrency and on_error; its failure names it.
             chosen = await item._targets_of(
-                [records[i] for i in live], runtime_params, positions=live, total=len(records)
+                [records[i] for i in live],
+                runtime_params,
+                positions=[at[i] for i in live],
+                total=of,
             )
             for index, theirs in zip(live, chosen):
                 targets = cast(RouteTargets, results[index])  # live: not skipped

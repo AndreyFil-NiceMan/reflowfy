@@ -360,6 +360,12 @@ class TestPerRecordInside:
         ):
             await fan_out(by_topic_skip(), fails_on_bad()).route(records, {})
 
+    async def test_given_positions_it_passes_them_on(self):
+        # How a caller routing part of a job names the records: by their place in it.
+        dest = fan_out(by_topic(), Sink("b"))
+        with pytest.raises(RecordDestinationError, match="failed on record 8 of 9"):
+            await dest._targets_of([{"id": 1}], {}, positions=[7], total=9)
+
     async def test_an_async_one_is_awaited(self):
         @destination("fo_async_route", per_record=True)
         async def lookup(record: Any, params: Any) -> Sink:
