@@ -158,8 +158,8 @@ def current_follower() -> Optional[Follower]:
 
 
 def following() -> bool:
-    """True while start requests are run at the call: per-record timeouts are off then,
-    because the child runs inside the step that asked for it."""
+    """True while start requests are run at the call: a per-record timeout then leaves
+    out the time the followed runs take (``async_utils.wait_for``)."""
     return _follower.get() is not None
 
 
@@ -194,6 +194,8 @@ class FollowClock:
 #: One clock per calling depth. A followed run blocks the job's loop (``start_pipeline``
 #: is sync), so every timed call of that depth waits on it, not only the one that asked;
 #: deeper calls run inside the child and keep their own time.
+# ponytail: process-wide, keyed by depth only: right for one `reflowfy test` per process;
+# two unrelated runs at once would share a depth's clock (key it by run if that is needed).
 _clocks: Dict[int, FollowClock] = {}
 _clocks_lock = threading.Lock()
 

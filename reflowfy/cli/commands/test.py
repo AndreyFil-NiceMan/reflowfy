@@ -198,6 +198,7 @@ _batch: ContextVar[Optional[Tuple[BatchReport, str]]] = ContextVar(
 #: One child run at a time per calling depth: the records of a per-record step call
 #: at once, and their runs would print over each other. Per depth, because a child's
 #: own steps (on another thread) start grandchildren while the caller still waits.
+# ponytail: process-wide like start_buffer._clocks: one `reflowfy test` run per process.
 _follow_locks: Dict[int, threading.Lock] = {}
 _follow_locks_guard = threading.Lock()
 
