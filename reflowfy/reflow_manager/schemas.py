@@ -1,8 +1,8 @@
 """Pydantic schemas for ReflowManager API."""
 
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class UpdateExecutionStateRequest(BaseModel):
@@ -17,9 +17,12 @@ class RunPipelineRequest(BaseModel):
 
     pipeline_name: str
     runtime_params: Optional[Dict[str, Any]] = None
-    rate_limit: Optional[float] = None  # jobs per minute
+    # Jobs per minute; 0 = unlimited. Checked here: a negative rate used to be accepted
+    # (202) and then fail the run in the background.
+    rate_limit: Optional[float] = Field(None, ge=0)
     execution_id: Optional[str] = None
-    mode: Optional[str] = None  # "local" or "distributed" (defaults to EXECUTION_MODE env var)
+    # Defaults to the EXECUTION_MODE env var. Any other string used to run distributed.
+    mode: Optional[Literal["local", "distributed"]] = None
     enable_duplicate_records: Optional[bool] = (
         None  # None = pipeline default; True = send every record; False = each record at most once
     )

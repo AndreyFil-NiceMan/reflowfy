@@ -471,3 +471,11 @@ def test_pipeline_dispatch_failure_is_logged(client, runner, logs):
 
     assert {r.event for r in logs.records if hasattr(r, "event")} >= {"dlq_dispatch_error"}
     assert all(r.trigger == "manual" for r in logs.events("dlq_dispatch_error"))
+
+
+@pytest.mark.parametrize("params", [{"limit": -1}, {"limit": 0}, {"offset": -1}])
+def test_dlq_paging_out_of_range_is_a_422_not_a_500(client, params):
+    """A negative LIMIT/OFFSET used to reach Postgres and answer 500."""
+    response = client.get("/dlq/jobs", params=params)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["query", next(iter(params))]

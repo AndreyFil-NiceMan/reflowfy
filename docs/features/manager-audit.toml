@@ -1,0 +1,60 @@
+feature = "Reflow manager audit: request validation and paging fixes"
+
+[[cover]]
+what = """Paging parameters of /stats/pipelines/{name}, /stats/failures, /dlq/jobs and
+/archive/jobs are bounded (limit >= 1, offset >= 0): out of range is a 422, it used to reach
+Postgres and answer 500"""
+source = [
+    "reflowfy/reflow_manager/stats_routes.py",
+    "reflowfy/reflow_manager/dlq_routes.py",
+    "reflowfy/reflow_manager/schedule_routes.py",
+]
+unit = [
+    "tests/unit/test_stats_routes.py::test_a_limit_below_one_is_a_422_not_a_500",
+    "tests/unit/test_dlq_routes.py::test_dlq_paging_out_of_range_is_a_422_not_a_500",
+    "tests/unit/test_schedule_routes.py::test_archive_paging_out_of_range_is_a_422_not_a_500",
+]
+e2e = [
+    "tests/e2e/test_stats_routes.py::TestDashboardStats::test_out_of_range_paging_is_a_422_not_a_500",
+    "tests/e2e/test_stats_routes.py::TestDashboardStats::test_stats_count_a_completed_and_a_failed_run",
+    "tests/e2e/test_stats_routes.py::TestDLQArchive::test_an_unstartable_dlq_job_is_archived_and_reported",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_manager_routes.py::TestDashboardStats::test_out_of_range_paging_is_a_422_not_a_500",
+    "tests/e2e_distributed/test_manager_routes.py::TestDashboardStats::test_a_distributed_run_is_counted_on_the_dashboard",
+    "tests/e2e_distributed/test_manager_routes.py::TestDLQ::test_dispatching_a_dlq_job_runs_it_over_kafka_exactly_once",
+]
+
+[cover.observability]
+none = "request validation only: FastAPI answers 422 before the route runs, no new outcome"
+
+[[cover]]
+what = """/run refuses a negative rate_limit and an unknown mode with a 422 and creates nothing;
+both used to answer 202 (the negative rate then failed the run in the background, an unknown
+mode silently ran distributed)"""
+source = ["reflowfy/reflow_manager/schemas.py"]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_run_with_an_invalid_rate_or_mode_is_422_and_creates_nothing",
+    "tests/unit/test_manager_app_routes.py::test_run_accepts_a_zero_rate_and_both_modes",
+]
+e2e = ["tests/e2e/test_reflow_manager.py::TestErrorHandling::test_an_invalid_rate_or_mode_is_refused_before_anything_starts"]
+e2e_dist = ["tests/e2e_distributed/test_manager_routes.py::TestRunValidation::test_an_invalid_rate_or_mode_is_a_422_and_starts_nothing"]
+
+[cover.observability]
+none = "request validation only: a 422 before an execution exists, nothing to count on a job"
+
+[[cover]]
+what = """GET /executions/{id}/jobs takes optional limit/offset (bounded, 422 out of range) and
+orders by created_at then job_id, so pages are stable; without limit it returns every job,
+as before"""
+source = ["reflowfy/reflow_manager/app.py", "reflowfy/reflow_manager/job_manager.py"]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_jobs_are_paged_in_a_stable_order",
+    "tests/unit/test_manager_app_routes.py::test_jobs_paging_out_of_range_is_422",
+    "tests/unit/test_manager_app_routes.py::test_jobs_list_and_state_filter",
+]
+e2e = ["tests/e2e/test_stats_routes.py::TestExecutionJobsPaging::test_jobs_page_in_a_stable_order"]
+e2e_dist = ["tests/e2e_distributed/test_manager_routes.py::TestExecutionJobs::test_jobs_page_through_a_distributed_run_without_gaps_or_repeats"]
+
+[cover.observability]
+none = "a read route's paging: no new state, outcome or decision to log"

@@ -101,6 +101,24 @@ class TestErrorHandling:
 
         assert response.status_code == 422
 
+    @pytest.mark.parametrize("options", [{"rate_limit": -1}, {"mode": "Local"}])
+    def test_an_invalid_rate_or_mode_is_refused_before_anything_starts(
+        self, client, unique_execution_id, options
+    ):
+        """Both used to answer 202: a negative rate then failed the run in the background,
+        and an unknown mode silently ran distributed."""
+        response = client.post(
+            "/run",
+            json={
+                "pipeline_name": "e2e_stats_test",
+                "execution_id": unique_execution_id,
+                **options,
+            },
+        )
+
+        assert response.status_code == 422, response.text
+        assert client.get(f"/executions/{unique_execution_id}/stats").status_code == 404
+
     def test_get_nonexistent_execution_stats_returns_404(self, client):
         """Test that getting stats for nonexistent execution returns 404."""
         response = client.get("/executions/nonexistent-id/stats")
@@ -163,9 +181,9 @@ class TestCrashRecovery:
                 print(f"  [DEBUG] Stats error: {e}")
                 pass
 
-        assert can_proceed, (
-            f"Pipeline did not reach running state with dispatched jobs (last state: {pipeline_state})"
-        )
+        assert (
+            can_proceed
+        ), f"Pipeline did not reach running state with dispatched jobs (last state: {pipeline_state})"
 
         print("\n⚡ Restarting ReflowManager (simulating crash)...")
 
@@ -220,9 +238,9 @@ class TestCrashRecovery:
 
             time.sleep(POLL_INTERVAL)
 
-        assert final_state == "completed", (
-            f"Pipeline failed to complete after recovery (State: {final_state})"
-        )
+        assert (
+            final_state == "completed"
+        ), f"Pipeline failed to complete after recovery (State: {final_state})"
 
         # Verify stats
         if stats is None:

@@ -4,7 +4,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from reflowfy.reflow_manager.redaction import public_row
@@ -99,8 +99,8 @@ async def schedule_dlq_job(
 async def list_dlq_jobs(
     pipeline_name: Optional[str] = None,
     status_filter: Optional[str] = None,
-    limit: int = 100,
-    offset: int = 0,
+    limit: int = Query(100, ge=1),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """List DLQ jobs with optional filters."""

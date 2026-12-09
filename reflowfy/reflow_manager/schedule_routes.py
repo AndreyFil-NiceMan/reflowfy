@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -108,8 +108,8 @@ def get_schedule_stats(pipeline_name: str, db: Session = Depends(get_db)) -> Dic
 @router.get("/archive/jobs")
 def list_archived_jobs(
     pipeline_name: Optional[str] = None,
-    limit: int = 100,
-    offset: int = 0,
+    limit: int = Query(100, ge=1),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """List permanently failed DLQ jobs from the archive (exceeded max_retries)."""

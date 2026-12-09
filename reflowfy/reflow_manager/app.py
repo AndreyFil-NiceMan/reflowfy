@@ -6,7 +6,7 @@ import socket
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
-from fastapi import FastAPI, HTTPException, Depends, status, BackgroundTasks
+from fastapi import FastAPI, HTTPException, Depends, Query, status, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
@@ -373,10 +373,16 @@ async def retry_failed_jobs(
 async def get_jobs(
     execution_id: str,
     state: Optional[str] = None,
+    limit: Optional[int] = Query(None, ge=1),
+    offset: int = Query(0, ge=0),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> List[Dict[str, Any]]:
-    """Get jobs for an execution."""
-    jobs = manager.job_manager.get_jobs(execution_id, state)
+    """Get jobs for an execution, oldest first; ``limit``/``offset`` page through them.
+
+    Without ``limit`` every job is returned, as before: for a run of millions of jobs,
+    page instead.
+    """
+    jobs = manager.job_manager.get_jobs(execution_id, state, limit=limit, offset=offset)
     if not jobs and not manager.get_execution(execution_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -652,9 +658,7 @@ async def _startup() -> None:
     _failed_components.clear()
     _start_component("DLQ Scheduler", lambda: init_dlq_scheduler(_pipeline_runner_factory))
     _start_component("Pipeline Scheduler", _start_pipeline_scheduler)
-    _start_component(
-        "Pipeline Start Poller", lambda: init_start_poller(_pipeline_runner_factory)
-    )
+    _start_component("Pipeline Start Poller", lambda: init_start_poller(_pipeline_runner_factory))
     _start_component("Content Dedup Sweeper", init_content_dedup_scheduler)
     _start_component("Hook Sweeper", lambda: lifecycle.init_hook_sweeper(engine))
 

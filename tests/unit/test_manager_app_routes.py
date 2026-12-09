@@ -238,6 +238,33 @@ def test_run_with_invalid_parameters_is_422(client, db, background, params, frag
     assert background["dispatch"] == []
 
 
+@pytest.mark.parametrize(
+    "options",
+    [{"rate_limit": -1}, {"mode": "Local"}, {"mode": "kafka"}],
+)
+def test_run_with_an_invalid_rate_or_mode_is_422_and_creates_nothing(
+    client, db, background, options
+):
+    # Both used to answer 202: a negative rate then failed the run in the background,
+    # and an unknown mode silently ran distributed.
+    response = client.post(
+        "/run", json={"pipeline_name": PIPE, "runtime_params": {"env": "dev"}, **options}
+    )
+
+    assert response.status_code == 422, response.text
+    assert db.query(Execution).count() == 0
+    assert background["dispatch"] == []
+
+
+@pytest.mark.parametrize("options", [{"rate_limit": 0}, {"mode": "local"}, {"mode": "distributed"}])
+def test_run_accepts_a_zero_rate_and_both_modes(client, background, options):
+    response = client.post(
+        "/run", json={"pipeline_name": PIPE, "runtime_params": {"env": "dev"}, **options}
+    )
+
+    assert response.status_code == 202, response.text
+
+
 def test_run_accepts_persists_and_schedules_the_dispatch(client, db, background):
     response = client.post(
         "/run",
@@ -557,6 +584,26 @@ def test_jobs_list_and_state_filter(client, with_jobs):
     failed = client.get("/executions/e/jobs", params={"state": "failed"}).json()
     assert {j["job_id"] for j in failed} == {"j2", "j4"}
     assert client.get("/executions/e/jobs", params={"state": "running"}).json() == []
+
+
+def test_jobs_are_paged_in_a_stable_order(client, db):
+    _execution(db, "running")
+    same = datetime(2026, 1, 1)  # a plan saves its jobs in bulk: equal created_at
+    for job_id in ("j3", "j1", "j4", "j2"):
+        _job(db, job_id, "pending", created_at=same)
+
+    pages = [
+        [j["job_id"] for j in client.get("/executions/e/jobs", params=p).json()]
+        for p in ({"limit": 2}, {"limit": 2, "offset": 2}, {"offset": 3}, {"offset": 9})
+    ]
+
+    assert pages == [["j1", "j2"], ["j3", "j4"], ["j4"], []]
+
+
+@pytest.mark.parametrize("params", [{"limit": 0}, {"offset": -1}])
+def test_jobs_paging_out_of_range_is_422(client, db, params):
+    _execution(db, "running")
+    assert client.get("/executions/e/jobs", params=params).status_code == 422
 
 
 def test_jobs_of_an_unknown_execution_is_404(client):
