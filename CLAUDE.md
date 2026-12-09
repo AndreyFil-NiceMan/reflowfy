@@ -49,7 +49,12 @@ uv run pytest tests/cli -n auto     # the `reflowfy` command as a subprocess in 
 ./scripts/e2e_dev.sh up                    # start / bring up to date (idempotent)
 ./scripts/e2e_dev.sh test                  # reset + all of tests/e2e/
 ./scripts/e2e_dev.sh test destinations     # a suite name, or any pytest args
+./scripts/e2e_dev.sh test dist             # tests/e2e_distributed (not chaos) over Kafka + a worker;
+                                           # switches the stack to distributed mode (`up --local` back)
+./scripts/e2e_dev.sh test chaos            # the -m chaos tests (docker restart/kill commands preset)
 ./scripts/e2e_dev.sh reload | reset | status | down [--purge]
+# Kafka topics are reset/created through aiokafka's admin API (scripts/e2e_kafka.py), not
+# a kafka-topics JVM per call. Builds behind a TLS-intercepting proxy: E2E_PYTHON_IMAGE (below).
 
 # Lint / format / type-check (line-length 100; mypy strict; pyright strict)
 uv run ruff check reflowfy/
