@@ -640,6 +640,18 @@ cd "$PROJECT_ROOT"
 if [ -n "${E2E_COVERAGE_DIR:-}" ]; then
     export COVERAGE_FILE="$E2E_COVERAGE_DIR/.coverage.host"
     export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} --cov=reflowfy --cov-branch --cov-report="
+    # The CLI tests (tests/e2e/cli) run `reflowfy` as a subprocess with a clean
+    # environment; tests/cli/conftest.py passes this on as COVERAGE_PROCESS_START, so
+    # coverage's .pth measures each run into the same dir. Not COVERAGE_PROCESS_START
+    # itself: pytest-cov already measures the pytest process.
+    cat > "$E2E_COVERAGE_DIR/cli.coveragerc" <<COVEOF
+[run]
+data_file = $E2E_COVERAGE_DIR/.coverage
+parallel = true
+branch = true
+source = reflowfy
+COVEOF
+    export E2E_CLI_COVERAGE_RCFILE="$E2E_COVERAGE_DIR/cli.coveragerc"
 fi
 
 if [ -n "$TEST_FILE" ]; then

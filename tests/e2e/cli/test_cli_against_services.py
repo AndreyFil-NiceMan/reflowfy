@@ -251,6 +251,13 @@ def test_a_started_pipeline_runs_at_the_call_and_sends_for_real(project):
     assert "production starts 1 run with 3 records" in out
     assert asyncio.run(_consume(run_id, 3)) == 3
 
+    as_json = cli(project, "test", "cli_follow_parent", "--no-input", "--json", "--dry-run")
+    assert as_json.code == 0, str(as_json)
+    (batch,) = as_json.json["batches"]
+    assert [child["pipeline"] for child in batch["children"]] == ["cli_follow_child"] * 3
+    assert all(child["ok"] and child["depth"] == 1 for child in batch["children"])
+    assert batch["start_notes"] and "production starts 1 run" in batch["start_notes"][0]
+
     listed = cli(project, "test", "cli_follow_parent", "--no-input", "--no-follow-starts")
     assert listed.code == 0, str(listed)
     assert "→ would start cli_follow_child (3 records)" in listed.out and "↳" not in listed.out

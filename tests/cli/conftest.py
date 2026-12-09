@@ -96,6 +96,8 @@ def base_env(import_root: Path) -> Dict[str, str]:
     )
     if _executable() is None:
         env["PYTHONPATH"] = str(import_root)
+    if os.environ.get("E2E_CLI_COVERAGE_RCFILE"):  # the e2e gate measures each CLI run
+        env["COVERAGE_PROCESS_START"] = os.environ["E2E_CLI_COVERAGE_RCFILE"]
     return env
 
 
