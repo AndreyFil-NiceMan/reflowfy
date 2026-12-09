@@ -595,6 +595,14 @@ async def follow_timed_step(record: Any, params: Any) -> Any:
     return record
 
 
+@transformation(per_record=True, timeout=0.05)
+async def follow_timed_threaded(record: Any, params: Any) -> Any:
+    # Off the loop: the 50 ms timer can fire while the child runs, so only leaving the
+    # followed time out (async_utils.wait_for) keeps this record from timing out.
+    await asyncio.to_thread(start_pipeline, _Child.name, records=[record["id"]])
+    return record
+
+
 @transformation(per_record=True, on_error="skip", timeout=0.05)
 async def follow_timed_skip(record: Any, params: Any) -> Any:
     await asyncio.sleep(params.get("own_s", 0))
@@ -621,6 +629,13 @@ class _Timed(_Parent):
         return _quiet()
 
 
+class _TimedThreaded(_Timed):
+    name = "follow_timed_threaded"
+
+    def define_transformations(self, records: Any, params: Any) -> Any:
+        return [follow_timed_threaded]
+
+
 class _TimedSkip(_Timed):
     name = "follow_timed_skip"
 
@@ -635,6 +650,13 @@ def _timed(pipeline: str, own_s: float, follower: Any = _slow_follower) -> Any:
 
 def test_a_followed_run_does_not_count_toward_the_steps_timeout() -> None:
     result = _timed(_Timed.name, own_s=0)
+
+    assert result.ok, result.error
+
+
+def test_a_followed_run_off_the_loop_does_not_trip_the_timeout() -> None:
+    # Plain asyncio.wait_for would fire here: the loop is free while the child runs.
+    result = _timed(_TimedThreaded.name, own_s=0)
 
     assert result.ok, result.error
 

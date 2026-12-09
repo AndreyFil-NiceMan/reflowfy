@@ -324,7 +324,11 @@ cd "$WORKSPACE"
 # Run reflowfy init
 log_info "Running reflowfy init..."
 # --no-lock: the lock is made below, once the reflowfy pin is relaxed.
-uv run python -m reflowfy.cli.main init . --name e2e_pipeline --no-lock || {
+# --no-sync on every `uv run` from here: UV_PROJECT_ENVIRONMENT points at this repo's
+# .venv, so a syncing `uv run` re-syncs it to whichever project it finds (the repo's,
+# or the workspace's with reflowfy from PyPI) and replaces the wheel just installed:
+# the host-side tests (tests/e2e/cli) then ran PyPI's reflowfy, not this checkout.
+uv run --no-sync python -m reflowfy.cli.main init . --name e2e_pipeline --no-lock || {
     log_error "reflowfy init failed"
     exit 1
 }
@@ -541,7 +545,7 @@ if [ "$SKIP_DOCKER" = false ]; then
     # local mode the services do not need Kafka to start.
     log_info "Starting main Reflowfy services..."
     ensure_workspace
-    uv run python -m reflowfy.cli.main run --detach &
+    uv run --no-sync python -m reflowfy.cli.main run --detach &
     RUN_PID=$!
 
     # Kafka must be up before the topics can be created (the tests need them, the
@@ -607,11 +611,11 @@ if [ "$SKIP_DOCKER" = false ]; then
 
     log_info "  - PostgreSQL data..."
     export SQL_CONNECTION_URL="postgresql://reflowfy:reflowfy@localhost:5433/reflowfy"
-    uv run python tests/e2e/sources/init_sql_test_data.py || log_warning "Failed to init SQL data"
+    uv run --no-sync python tests/e2e/sources/init_sql_test_data.py || log_warning "Failed to init SQL data"
 
     log_info "  - Elasticsearch data..."
     export ELASTICSEARCH_URL="http://localhost:9201"
-    uv run python tests/e2e/sources/init_elastic_test_data.py || log_warning "Failed to init Elastic data"
+    uv run --no-sync python tests/e2e/sources/init_elastic_test_data.py || log_warning "Failed to init Elastic data"
 
     # Export Kafka SASL config for tests running on host
     export E2E_KAFKA_SERVERS="localhost:9095"

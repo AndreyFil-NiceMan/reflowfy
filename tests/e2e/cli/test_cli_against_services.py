@@ -172,6 +172,7 @@ def test_reads_a_real_source(project, source):
 
 
 FOLLOWS = """
+import asyncio
 import os
 from typing import Any, List
 
@@ -196,7 +197,10 @@ class FollowParams(RuntimeParams, total=False):
 
 @transformation(per_record=True, timeout=0.05)
 async def ask(record: Any, runtime_params: Any) -> Any:
-    start_pipeline(
+    # Off the loop, so the 50 ms timer can fire while the child sends to Kafka: only
+    # leaving the followed run's time out keeps this record from timing out.
+    await asyncio.to_thread(
+        start_pipeline,
         "cli_follow_child",
         records=[{"run": runtime_params.get("run"), "n": record.get("data", record)["n"]}],
     )
