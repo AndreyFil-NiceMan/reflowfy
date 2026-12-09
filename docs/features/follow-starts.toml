@@ -94,3 +94,24 @@ logs = [
     "pipeline_start_follow_failed",
     "pipeline_start_follow_skipped",
 ]
+
+[[cover]]
+what = "Cancelling the arrow-key picker (Esc, Ctrl-C) raises typer.Abort, so the CLI prints Aborted! instead of a traceback on typer 0.29+, which vendors click"
+source = ["reflowfy/cli/select.py"]
+unit = [
+    "tests/unit/test_cli_select.py::TestSelect::test_cancel_raises_the_abort_of_typers_own_click",
+    "tests/unit/test_cli_select.py::TestSelect::test_cancel_aborts",
+    "tests/unit/test_cli_select.py::TestSelect::test_a_keyboard_interrupt_while_reading_aborts",
+]
+# A real pseudo-terminal Esc through the real CLI, with the live services' environment.
+e2e = [
+    "tests/e2e/cli/test_cli_against_services.py::test_cancelling_the_picker_aborts_cleanly_and_sends_nothing",
+]
+# The picker is a local CLI feature with nothing distributed in it: this only proves Esc
+# still aborts cleanly where the distributed suite runs. The class check is the unit test.
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_cancel.py::test_cancelling_the_picker_aborts_cleanly_with_a_deployment_up",
+]
+
+[cover.observability]
+none = "a CLI cancel path: the exit is the user's own, and a cancelled preview records no job, log decision or metric"

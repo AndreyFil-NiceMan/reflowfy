@@ -11,6 +11,7 @@ import uuid
 import httpx
 import pytest
 
+from tests.cli import pipelines as P
 from tests.cli.conftest import REPO, run
 from tests.e2e.cli.conftest import API, KAFKA, MANAGER, WEBHOOK, live_env
 
@@ -410,3 +411,19 @@ def test_run_detached_leaves_the_stack_answering():
             pass
         time.sleep(2)
     pytest.fail("the API did not answer /health after `reflowfy run -d`")
+
+
+def test_cancelling_the_picker_aborts_cleanly_and_sends_nothing(project):
+    """Esc at an arrow-key picker ends `reflowfy test` with "Aborted!" and a failing exit
+    code, not a traceback (typer 0.29+ vendors click and does not catch click's Abort)."""
+    from tests.cli.test_choice_picker import ESC, PICKY, in_terminal
+
+    project.write_pipeline("record_seen", P.RECORDER, folder="transformations")
+    project.write_pipeline("picky", PICKY)
+    env = {k: v for k, v in {**project.env, **live_env()}.items() if k != "REFLOWFY_NO_MENU"}
+    code, out = in_terminal(
+        [*project.command, "test", "picky", "--dry-run"], project.path, env, [("Enter picks", ESC)]
+    )
+    assert code != 0, out
+    assert "Aborted" in out, out
+    assert "Traceback" not in out, out

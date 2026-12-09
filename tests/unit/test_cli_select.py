@@ -100,6 +100,18 @@ class TestSelect:
         with pytest.raises(typer.Abort):
             _pick(keys, ["dev", "prod"])
 
+    def test_cancel_raises_the_abort_of_typers_own_click(self, monkeypatch):
+        """typer 0.29+ vendors click, so its Abort is a different class from the click
+        package's and only its own is caught by its CLI. The locked typer 0.24 re-exports
+        click's, so stand in for the vendored one with a class of its own."""
+
+        class VendoredAbort(Exception):
+            pass
+
+        monkeypatch.setattr(typer, "Abort", VendoredAbort)
+        with pytest.raises(VendoredAbort):
+            _pick(["\x1b"], ["dev", "prod"])
+
     def test_a_keyboard_interrupt_while_reading_aborts(self):
         def interrupted() -> str:
             raise KeyboardInterrupt
