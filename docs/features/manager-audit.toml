@@ -53,8 +53,16 @@ unit = [
     "tests/unit/test_manager_app_routes.py::test_jobs_paging_out_of_range_is_422",
     "tests/unit/test_manager_app_routes.py::test_jobs_list_and_state_filter",
 ]
-e2e = ["tests/e2e/test_stats_routes.py::TestExecutionJobsPaging::test_jobs_page_in_a_stable_order"]
-e2e_dist = ["tests/e2e_distributed/test_manager_routes.py::TestExecutionJobs::test_jobs_page_through_a_distributed_run_without_gaps_or_repeats"]
+e2e = [
+    "tests/e2e/test_stats_routes.py::TestExecutionJobsPaging::test_jobs_page_in_a_stable_order",
+    "tests/e2e/test_execution_lifecycle.py::TestRetryFailed::test_retry_requeues_failed_jobs_and_runs_them_again",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_manager_routes.py::TestExecutionJobs::test_jobs_page_through_a_distributed_run_without_gaps_or_repeats",
+    "tests/e2e_distributed/test_abstract_pipelines.py::TestJobOutcomes::test_retry_failed_finishes_a_failed_execution_exactly_once",
+    "tests/e2e_distributed/test_abstract_pipelines.py::TestDelivery::test_a_job_over_the_kafka_message_limit_never_completes_with_data_missing",
+]
+e2e_exempt = { "reflowfy/reflow_manager/job_manager.py:284-288" = "black reflowed this call only (no behaviour change); update_job_state runs only for a job too large for Kafka, which needs distributed mode: covered by the mapped e2e_dist test, not reachable in the local-mode e2e stack" }
 
 [cover.observability]
 none = "a read route's paging: no new state, outcome or decision to log"
