@@ -7,6 +7,7 @@ Due-time polling is not tested here: a real deployment polls every 15 minutes.
 """
 
 import time
+import uuid
 from typing import Any, Callable, Dict, List
 
 import pytest
@@ -74,9 +75,13 @@ class TestRunValidation:
     def test_an_invalid_rate_or_mode_is_a_422_and_starts_nothing(
         self, manager: Manager, sink: Sink, channel: str, params: Params, options: Dict[str, Any]
     ):
-        response = manager.try_run(PIPELINE, params(total=10, per_job=5), **options)
+        execution = f"dist-refused-{uuid.uuid4().hex[:8]}"
+        response = manager.try_run(
+            PIPELINE, params(total=10, per_job=5), execution_id=execution, **options
+        )
 
         assert response.status_code == 422, response.text
+        assert manager.http.get(f"/executions/{execution}/stats").status_code == 404
         time.sleep(3)
         assert sink.ids(channel) == []
 
