@@ -1,6 +1,8 @@
 # Faster unit and E2E test runs — plan
 
-Status: proposal (2026-12-09). Nothing implemented yet.
+Status (2026-12-09): Phase 0 (E2E step timings) and Phase 1 (`scripts/e2e_dev.sh`)
+written; not yet run against a Docker daemon. See "Implementation notes" at the end
+for where they differ from the plan below.
 
 ## Goal
 
@@ -200,3 +202,46 @@ Gate files are not touched.
 - Kafka test isolation and startup: https://docs.spring.io/spring-kafka/reference/testing.html ,
   https://dzone.com/articles/isolation-in-testing-with-kafka ,
   https://developer.confluent.io/confluent-tutorials/kafka-native-testcontainers/kafka/
+
+## Implementation notes (Phases 0 and 1)
+
+- **Shared steps** moved to `scripts/e2e_lib.sh`, sourced by both runners: the venv
+  pins, logging, the Docker preflight, the waits, the Kafka topics, `reflowfy init`
+  plus every workspace edit (`scaffold_workspace` / `configure_workspace`), seeding,
+  the host test environment and the suite names. `run_e2e_tests.sh` behaves as
+  before, with two small changes: the preflight now fails at once when the daemon
+  is unreachable (it used to fail later, in the first `docker build`), and every
+  suite gets `-ra`.
+- **Timings:** `timer_start "<step>"` in both runners, a table at exit (from the EXIT
+  trap, so a failed run reports too), and `E2E_TIMINGS_FILE=<path>` appends
+  `timestamp, runner, git rev, step, seconds` lines for comparing runs.
+- **One workspace, not a separate `e2e_workspace-dev/`:** `tests/e2e/cli` hardcodes
+  `e2e_workspace`, and the container names, ports and network are shared anyway, so
+  the two runners could not be up at once. They share the lock instead. The workspace
+  carries `.e2e-stamp` (a hash of `reflowfy/templates/` and `e2e_lib.sh`); the dev
+  stack re-scaffolds when it differs.
+- **Dev compose overrides** (`docker-compose.dev.yml`, `docker-compose.dev-infra.yml`,
+  written into the workspace on every `up`): the manager, the API and both mocks run
+  `reflowfy-base:deps-<hash>` (hash of `uv.lock`, `Dockerfile.base`, the
+  `E2E_*_IMAGE` values and a recipe version); `reflowfy/` mounted at
+  `/opt/reflowfy-src` first on `PYTHONPATH`, `tests/` and the workspace `src/`
+  mounted read-only; healthchecks every 2 s instead of 10–30 s. pgAdmin is not
+  started.
+- **Runs as root** in the dev stack (the images run as UID 10001): a bind mount is
+  only readable by 10001 if the checkout is world-readable, which depends on the
+  developer's umask. The full run keeps checking the non-root user.
+- **Not in fast mode:** `E2E_COVERAGE_DIR` (paths in the containers differ from the
+  host's; needs a `[paths]` mapping), and the two `tests/e2e/cli` tests that run
+  `reflowfy build` / `reflowfy run -d` on the workspace (deselected: they test the
+  image builds this mode skips, and `run -d` would replace the dev containers).
+- **Reset order:** stop manager + API → drop/recreate schema `public` → delete every
+  non-internal Kafka topic, wait until gone (30 s cap), recreate the E2E topics →
+  delete every non-system ES index by name → restart the mocks → start manager + API
+  (`--no-deps`; startup recreates the tables) → wait for `/health` → seed.
+- **Verified here without Docker:** `bash -n` and shellcheck (clean on the new files);
+  `docker compose config` on the merged dev files; `scaffold_workspace` and the
+  overrides in a scratch directory; the Kafka reset script against a fake
+  `kafka-topics` (topics deleted; a topic that never goes fails after 30 s); the full
+  runner end to end with `--no-docker` (wheel, scaffold, `uv lock`, cleanup, timings,
+  exit code passed through). **Not verified:** anything that needs a daemon — the
+  first `e2e_dev.sh up` / `test` on a real machine is the real test.

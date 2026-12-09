@@ -37,6 +37,19 @@ uv run pytest tests/cli -n auto     # the `reflowfy` command as a subprocess in 
 ./scripts/run_e2e_tests.sh --no-docker     # assume services already running
 ./scripts/run_e2e_tests.sh --keep-docker   # leave Docker up after tests
 ./scripts/run_e2e_tests.sh --test-file tests/e2e/test_dlq.py
+                                           # prints per-step timings at the end;
+                                           # E2E_TIMINGS_FILE=<path> appends them as TSV
+
+# E2E dev stack: stays up between runs, for the edit-and-rerun loop. Runs the repo's
+# reflowfy/ and tests/ by bind mount on a dependency-only image (rebuilt only when
+# uv.lock changes); each `test` resets Postgres, Kafka topics, ES indices and the mocks.
+# Skips what only the full run tests (wheel, scaffolded Dockerfiles, image builds),
+# so CI, nightly and the e2e gate keep using run_e2e_tests.sh. Shares e2e_workspace/,
+# the container names and the lock with it. Shared steps: scripts/e2e_lib.sh.
+./scripts/e2e_dev.sh up                    # start / bring up to date (idempotent)
+./scripts/e2e_dev.sh test                  # reset + all of tests/e2e/
+./scripts/e2e_dev.sh test destinations     # a suite name, or any pytest args
+./scripts/e2e_dev.sh reload | reset | status | down [--purge]
 
 # Lint / format / type-check (line-length 100; mypy strict; pyright strict)
 uv run ruff check reflowfy/
