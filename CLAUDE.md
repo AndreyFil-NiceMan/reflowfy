@@ -935,6 +935,26 @@ This is content idempotency across executions. Within one execution, the job-lev
 
 The **DLQ is not a failure sink** despite the name — nothing auto-populates it. It is a "run this pipeline later with these params" queue: `POST /dlq/schedule` takes a `job_payload` that is really *runtime params* (an unregistered pipeline answers 404, as `/run` does), and `dlq_scheduler.py` starts a run with them when due (`start.stage_execution` in the poll's transaction: pipeline and params checked and the execution added — a failure there retries/archives the DLQ job — then, after the commit, planned and driven on a thread of its own by `start_in_background`, so a long run no longer holds the poll's row locks; a later failure ends the execution `failed`, as for `/run`). DLQ statuses are `store.states.DLQStatus`: `pending → completed | cancelled` (there is no `processing`: it was never committed). `DELETE /dlq/jobs/{id}` is one `UPDATE … WHERE status = 'pending'`, so a cancel racing a poll that started the run answers 400 instead of overwriting `completed`. Due jobs of one pipeline are grouped by identical params — one execution per distinct set, so every job runs with its own params (`/dlq/pipelines/{name}/dispatch` returns all of them as `execution_ids`). `dlq_routes.py` handles inspection. `pipeline_scheduler.py` runs cron-scheduled pipelines (5-field cron, validated at class-definition time in the metaclass).
 
+**Pausing schedules.** `POST /schedules/{pipeline}/pause` (every schedule of it) or
+`/schedules/{pipeline}/{schedule}/pause`, optional body `{"reason": …}`, and the matching
+`/resume`, on the manager (`schedule_routes.py`) and on the public API
+(`api/schedule_routes.py`, which forwards with the token, passes 404/422 on and answers 502
+otherwise; it also forwards `GET /schedules` and `/schedules/{pipeline}`). The flag is
+`pipeline_schedules.paused` (+ `paused_at`, `paused_reason`), **not** `enabled`: `enabled`
+means "still declared in code" and `sync_schedules_from_registry` sets it on every start, so a
+pause kept there was undone by the next restart; the sync never writes `paused`. The poll
+skips paused rows; a manual `/run` still runs (and still pushes `next_run_at` out). Pause and
+resume lock the rows (`FOR UPDATE`, against the poll's `SKIP LOCKED`) and change only the
+rows not already in that state (`changed` in the answer); resume sets `next_run_at` to the
+next cron time from now, so a schedule paused past its time does not fire at once.
+Observability: `schedule_paused` / `schedule_resumed` logs, `schedule_still_paused` at
+startup for each declared schedule still paused, `schedule_manager_unreachable` on the API;
+no metric (a pause is state, readable from `/schedules`). Tests:
+`tests/unit/test_schedule_routes.py`, `test_api_schedule_routes.py`,
+`test_pipeline_scheduler*.py`; E2E `tests/e2e/test_schedule.py::TestPauseAndResumeSchedules`
+(`e2e_scheduled_pause_test`); distributed `tests/e2e_distributed/test_schedules.py`
+(`dist_scheduled`, left paused when the test ends).
+
 ### Distributed E2E suite
 
 `tests/e2e_distributed/` tests AbstractPipeline and PushPipeline over **Kafka and real workers** against a deployment you point it at (see its README); `tests/e2e` below only covers local mode. Pipelines write to a sink that keeps a delivery ledger, and each test asserts every record arrived exactly once. It skips as a whole when no deployment is reachable. `pytest -m chaos` kills pods and needs `E2E_DIST_KILL_WORKER_CMD` / `E2E_DIST_RESTART_MANAGER_CMD`.

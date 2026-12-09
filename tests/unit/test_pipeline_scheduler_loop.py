@@ -49,7 +49,6 @@ def _registered_pipelines() -> Any:
         pipeline_registry.unregister(name)
 
 
-
 def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
@@ -87,6 +86,7 @@ def _schedule(
     *,
     due: bool = True,
     enabled: str = "true",
+    paused: bool = False,
     cron: str = "*/5 * * * *",
     **params: Any,
 ) -> None:
@@ -99,6 +99,7 @@ def _schedule(
             runtime_params=params,
             next_run_at=_now() + offset,
             enabled=enabled,
+            paused=paused,
         )
     )
     db.commit()
@@ -174,6 +175,29 @@ def test_poll_fires_only_due_enabled_schedules(sessions, sync_threads):
             "runtime_params": {"region": "eu"},
         }
     ]
+
+
+def test_a_paused_schedule_does_not_fire_even_when_due(sessions, sync_threads):
+    """Pause stops only cron runs: a paused row that is due is left exactly as it was
+    (its timer too, so resume decides when it next fires), while its unpaused sibling
+    fires."""
+    db = sessions()
+    _schedule(db, "due", "held", paused=True)
+    _schedule(db, "due", "live")
+    held_next = _rows(db)["due/held"].next_run_at
+    ran: List[Dict[str, Any]] = []
+
+    PipelineScheduler(pipeline_runner_factory=lambda: _Runner(sessions, ran))._poll_and_trigger()
+
+    rows = _rows(db)
+    held = rows["due/held"]
+    assert (held.next_run_at, held.last_triggered_at, held.last_execution_id) == (
+        held_next,
+        None,
+        None,
+    )
+    assert rows["due/live"].last_execution_id is not None
+    assert [r["execution_id"] for r in ran] == [rows["due/live"].last_execution_id]
 
 
 def test_each_due_named_schedule_gets_its_own_execution(sessions, sync_threads):

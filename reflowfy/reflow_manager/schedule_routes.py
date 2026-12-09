@@ -1,17 +1,29 @@
 """Schedule management routes for ReflowManager."""
 
+import logging
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import get_db
+from reflowfy.reflow_manager.pipeline_scheduler import next_run_after
 from reflowfy.store.models import DLQJobArchive, Execution, PipelineSchedule
 from reflowfy.store.states import ExecutionState, ScheduleEnabled
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
+
+
+class PauseScheduleRequest(BaseModel):
+    """Optional body of a pause: why, shown on the schedule until it is resumed."""
+
+    reason: Optional[str] = Field(default=None, max_length=500)
 
 
 @router.get("/schedules")
@@ -86,6 +98,7 @@ def get_schedule_stats(pipeline_name: str, db: Session = Depends(get_db)) -> Dic
                 "cron_expression": row.cron_expression,
                 "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None,
                 "enabled": row.enabled == ScheduleEnabled.TRUE,
+                "paused": bool(row.paused),
                 "last_execution_id": row.last_execution_id,
                 "last_execution_state": last_exec_state,
                 "last_triggered_at": (
@@ -103,6 +116,126 @@ def get_schedule_stats(pipeline_name: str, db: Session = Depends(get_db)) -> Dic
         "pending_executions": by_state.get(ExecutionState.PENDING, 0),
         "schedules": schedules,
     }
+
+
+def _locked_schedules(
+    db: Session, pipeline_name: str, schedule_name: Optional[str]
+) -> List[PipelineSchedule]:
+    """The schedules a pause/resume acts on, row-locked until the commit (404 if none).
+
+    The lock is what makes the change safe against the scheduler: its poll takes due
+    rows ``FOR UPDATE SKIP LOCKED``, so it either fired a row before this call locked
+    it, or skips it now and sees the new ``paused`` on its next poll.
+    """
+    query = db.query(PipelineSchedule).filter(PipelineSchedule.pipeline_name == pipeline_name)
+    if schedule_name is not None:
+        query = query.filter(PipelineSchedule.schedule_name == schedule_name)
+    rows = query.order_by(PipelineSchedule.schedule_name).with_for_update().all()
+    if not rows:
+        what = (
+            f"'{pipeline_name}'"
+            if schedule_name is None
+            else f"'{schedule_name}' of '{pipeline_name}'"
+        )
+        raise HTTPException(status_code=404, detail=f"Schedule {what} not found")
+    return rows
+
+
+def _pause(
+    db: Session, pipeline_name: str, schedule_name: Optional[str], reason: Optional[str]
+) -> Dict[str, Any]:
+    rows = _locked_schedules(db, pipeline_name, schedule_name)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    changed = [row for row in rows if not row.paused]  # already paused: left as it was
+    for row in changed:
+        row.paused, row.paused_at, row.paused_reason = True, now, reason
+    db.commit()
+    for row in changed:
+        logger.info(
+            "Paused schedule '%s' of '%s': it will not fire until resumed",
+            row.schedule_name,
+            pipeline_name,
+            extra={
+                "event": "schedule_paused",
+                "pipeline_name": pipeline_name,
+                "schedule_name": row.schedule_name,
+                "paused_reason": reason,
+            },
+        )
+    return _changed_response(pipeline_name, rows, changed)
+
+
+def _resume(db: Session, pipeline_name: str, schedule_name: Optional[str]) -> Dict[str, Any]:
+    rows = _locked_schedules(db, pipeline_name, schedule_name)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    changed = [row for row in rows if row.paused]
+    for row in changed:
+        row.paused, row.paused_at, row.paused_reason = False, None, None
+        # From now, not the old next_run_at: one paused past its time would fire at once.
+        row.next_run_at = next_run_after(row.cron_expression, now)
+    db.commit()
+    for row in changed:
+        logger.info(
+            "Resumed schedule '%s' of '%s': next run at %s",
+            row.schedule_name,
+            pipeline_name,
+            row.next_run_at.isoformat(),
+            extra={
+                "event": "schedule_resumed",
+                "pipeline_name": pipeline_name,
+                "schedule_name": row.schedule_name,
+            },
+        )
+    return _changed_response(pipeline_name, rows, changed)
+
+
+def _changed_response(
+    pipeline_name: str, rows: List[PipelineSchedule], changed: List[PipelineSchedule]
+) -> Dict[str, Any]:
+    return {
+        "pipeline_name": pipeline_name,
+        "changed": [row.schedule_name for row in changed],
+        "schedules": [public_row(row) for row in rows],
+    }
+
+
+@router.post("/schedules/{pipeline_name}/pause")
+def pause_pipeline_schedules(
+    pipeline_name: str,
+    request: Optional[PauseScheduleRequest] = Body(default=None),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Pause every schedule of a pipeline: no cron run starts until it is resumed.
+
+    A manual ``/run`` still works. Pausing a schedule that is already paused changes
+    nothing (``changed`` lists the ones this call paused). The pause survives restarts.
+    """
+    return _pause(db, pipeline_name, None, request.reason if request else None)
+
+
+@router.post("/schedules/{pipeline_name}/resume")
+def resume_pipeline_schedules(pipeline_name: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Resume every schedule of a pipeline; each next fires at its next cron time from now."""
+    return _resume(db, pipeline_name, None)
+
+
+@router.post("/schedules/{pipeline_name}/{schedule_name}/pause")
+def pause_schedule(
+    pipeline_name: str,
+    schedule_name: str,
+    request: Optional[PauseScheduleRequest] = Body(default=None),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Pause one named schedule of a pipeline (see ``POST /schedules/{pipeline}/pause``)."""
+    return _pause(db, pipeline_name, schedule_name, request.reason if request else None)
+
+
+@router.post("/schedules/{pipeline_name}/{schedule_name}/resume")
+def resume_schedule(
+    pipeline_name: str, schedule_name: str, db: Session = Depends(get_db)
+) -> Dict[str, Any]:
+    """Resume one named schedule; it next fires at its next cron time from now."""
+    return _resume(db, pipeline_name, schedule_name)
 
 
 @router.get("/archive/jobs")

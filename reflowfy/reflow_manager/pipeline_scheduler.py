@@ -25,6 +25,12 @@ logger = logging.getLogger(__name__)
 PIPELINE_SCHEDULER_POLL_INTERVAL = int(os.getenv("PIPELINE_SCHEDULER_POLL_INTERVAL_SECONDS", "30"))
 
 
+def next_run_after(cron_expression: str, after: datetime) -> datetime:
+    """The cron expression's next fire time after ``after``."""
+    cron = croniter(cron_expression, after)
+    return cron.get_next(datetime)
+
+
 class PipelineScheduler(PeriodicTask):
     """
     Background scheduler for cron-based pipeline execution.
@@ -60,6 +66,7 @@ class PipelineScheduler(PeriodicTask):
                 db.query(PipelineSchedule)
                 .filter(
                     PipelineSchedule.enabled == ScheduleEnabled.TRUE,
+                    PipelineSchedule.paused.is_(False),
                     PipelineSchedule.next_run_at <= now,
                 )
                 .with_for_update(skip_locked=True)
@@ -167,8 +174,7 @@ class PipelineScheduler(PeriodicTask):
     @staticmethod
     def _compute_next_run(cron_expression: str, after: datetime) -> datetime:
         """Return the next scheduled datetime after `after` for the given cron expression."""
-        cron = croniter(cron_expression, after)
-        return cron.get_next(datetime)
+        return next_run_after(cron_expression, after)
 
     def sync_schedules_from_registry(self, db: Session) -> None:
         """
@@ -181,6 +187,11 @@ class PipelineScheduler(PeriodicTask):
         - Changed params (cron unchanged) → UPDATE params, leave next_run_at
         - Unchanged → leave next_run_at as-is (preserves timer)
         - (pipeline, schedule name) no longer declared → soft-disable
+
+        ``paused`` is never written here: it belongs to the pause/resume routes, so a
+        schedule paused through the API stays paused across restarts and redeploys.
+        Each one still paused is logged (``schedule_still_paused``), so a forgotten
+        pause does not look like a scheduler that stopped firing.
         """
         from reflowfy.core.registry import pipeline_registry
 
@@ -249,9 +260,26 @@ class PipelineScheduler(PeriodicTask):
                     if existing.runtime_params != run.params:
                         existing.runtime_params = run.params
 
+                    if existing.paused:
+                        logger.info(
+                            "Schedule '%s' for '%s' is paused (since %s): it will not fire "
+                            "until resumed",
+                            run.name,
+                            pipeline.name,
+                            existing.paused_at.isoformat() if existing.paused_at else "?",
+                            extra={
+                                "event": "schedule_still_paused",
+                                "schedule_name": run.name,
+                                "pipeline_name": pipeline.name,
+                                "paused_reason": existing.paused_reason,
+                            },
+                        )
+
         # Soft-disable schedules that are no longer declared by any pipeline
         all_schedule_rows = (
-            db.query(PipelineSchedule).filter(PipelineSchedule.enabled == ScheduleEnabled.TRUE).all()
+            db.query(PipelineSchedule)
+            .filter(PipelineSchedule.enabled == ScheduleEnabled.TRUE)
+            .all()
         )
 
         for row in all_schedule_rows:

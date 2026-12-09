@@ -41,6 +41,7 @@ class MultiScheduleParams(RuntimeParams, total=False):
 
     speed: NotRequired[Literal["fast", "full"]]
 
+
 # Unique per service startup so stale hashes from previous runs never block run 1,
 # but stable within a single service lifetime so run 2 sees run 1's hashes.
 _SERVICE_RUN_ID = str(uuid.uuid4())
@@ -58,6 +59,30 @@ class E2EScheduledTestPipeline(AbstractPipeline[RuntimeParams]):
 
     def define_source(self, runtime_params):
         return e2e_mock(count=5, batch_size=5)
+
+    def define_destination(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> BaseDestination:
+        return e2e_console()
+
+    def define_transformations(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> Transformations:
+        return []
+
+
+class E2EScheduledPausePipeline(AbstractPipeline[RuntimeParams]):
+    """E2E scheduled pipeline that tests pause and resume — fires every minute.
+
+    Its own pipeline, so pausing it cannot hold up the other schedule tests'
+    auto-fire checks on ``e2e_scheduled_test``.
+    """
+
+    name = "e2e_scheduled_pause_test"
+    schedules = [ScheduledRun(name="default", cron="* * * * *")]
+
+    def define_source(self, runtime_params):
+        return e2e_mock(count=2, batch_size=2)
 
     def define_destination(
         self, records: Records, runtime_params: RuntimeParams

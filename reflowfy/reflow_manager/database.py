@@ -109,6 +109,12 @@ def _apply_column_migrations() -> None:
         "ON executions(parent_execution_id)",
         # start_pipeline chains: how many pipelines deep this run is
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS depth INTEGER NOT NULL DEFAULT 0",
+        # Schedules paused through the API (POST /schedules/.../pause); the startup sync
+        # leaves these alone, so a pause survives restarts
+        "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL "
+        "DEFAULT FALSE",
+        "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused_at TIMESTAMP",
+        "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused_reason TEXT",
         # Retention sweeper filters on completed_at; partial index skips unfinished rows
         "CREATE INDEX IF NOT EXISTS idx_executions_completed_at "
         "ON executions(completed_at) WHERE completed_at IS NOT NULL",
@@ -132,9 +138,9 @@ def _apply_column_migrations() -> None:
     }
 
     inspector = inspect(engine)
+    tables = {m.group(1) for m in map(_ADD_COLUMN.match, migrations) if m}
     existing = {
-        table: {column["name"] for column in inspector.get_columns(table)}
-        for table in ("jobs", "executions")
+        table: {column["name"] for column in inspector.get_columns(table)} for table in tables
     }
     for stmt in migrations:
         add_column = _ADD_COLUMN.match(stmt)
