@@ -528,15 +528,17 @@ class TestChaos:
     ):
         """uvicorn.run closes the Elasticsearch log handler while holding logging's module
         lock; joining the shipper there deadlocked until its 5 s timeout, so the API took
-        ~6.5 s to serve after every restart. A run sent through the restarted API then goes
+        ~6.4 s to serve after every restart. A run sent through the restarted API then goes
         over Kafka to the workers like any other."""
         from tests.e2e_distributed.conftest import API_RESTART_BUDGET_S, API_URL
 
         took = chaos.restart_api()
         assert took < API_RESTART_BUDGET_S, f"the API took {took:.1f} s to serve again"
 
+        listed = httpx.get(f"{API_URL}/pipelines", timeout=30).json()["pipelines"]
+        run_path = next(p["run_path"] for p in listed if p["name"] == PIPELINE)
         response = httpx.post(
-            f"{API_URL}/pipelines/{PIPELINE}/run", params=params(total=40, per_job=4), timeout=60
+            f"{API_URL}{run_path}", params=params(total=40, per_job=4), timeout=60
         )
         assert response.status_code == 200, response.text
         stats = manager.wait(response.json()["execution_id"], timeout=300)

@@ -14,7 +14,7 @@ variables (defaults in parentheses):
     E2E_DIST_API_URL            the public API as the test runner sees it   (http://localhost:8000)
     E2E_DIST_RESTART_API_CMD    shell command that restarts the API         (enables the @chaos API test)
     E2E_DIST_API_RESTART_BUDGET_S  seconds the API may take to serve again once that command
-                                returns (4.5: a container restart; a cluster that schedules a
+                                returns (5.0: a container restart; a cluster that schedules a
                                 new pod needs more)
 
 The pipelines in ``pipelines/dist_pipelines.py`` must be built into the deployment's images.
@@ -40,7 +40,7 @@ KILL_WORKER_CMD = os.getenv("E2E_DIST_KILL_WORKER_CMD", "")
 RESTART_MANAGER_CMD = os.getenv("E2E_DIST_RESTART_MANAGER_CMD", "")
 API_URL = os.getenv("E2E_DIST_API_URL", "http://localhost:8000")
 RESTART_API_CMD = os.getenv("E2E_DIST_RESTART_API_CMD", "")
-API_RESTART_BUDGET_S = float(os.getenv("E2E_DIST_API_RESTART_BUDGET_S", "4.5"))
+API_RESTART_BUDGET_S = float(os.getenv("E2E_DIST_API_RESTART_BUDGET_S", "5.0"))
 
 
 def pytest_configure(config: pytest.Config) -> None:

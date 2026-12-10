@@ -598,23 +598,25 @@ def test_chart_passes_the_pod_identity_to_every_service():
         assert 'include "reflowfy.observability.env"' in (templates / service).read_text()
 
 
-def test_dict_config_does_not_wait_on_a_shipper_mid_flush(monkeypatch):
+def test_close_under_the_logging_lock_does_not_wait_on_a_shipper_mid_flush(monkeypatch):
     """uvicorn.run calls logging.config.dictConfig, which closes our handler while
-    holding logging's module lock. A shipper mid-bulk needs that lock (urllib3 logs
-    at debug), so joining it there waited out the whole join timeout: 5 s on every
-    API and manager start."""
-    import logging.config
+    holding logging's module lock. A shipper mid-bulk needs that lock (urllib3 logs at
+    debug), so joining it there waited out the whole join timeout: the API took ~6.4 s
+    to serve after every start. Reproduced here as dictConfig does it (close() under the
+    lock), without dictConfig itself, which would shut down every handler of the process."""
     import threading
 
     flushing = threading.Event()
+    shipped = []
     probe = logging.getLogger("reflowfy-test.urllib3-like")
 
     def fake_bulk(client, actions, **kw):
         acts = list(actions)
         flushing.set()
-        time.sleep(0.2)  # let dictConfig take the module lock first
+        time.sleep(0.2)  # let the test take the module lock first
         probe.manager._clear_cache()  # force isEnabledFor to take the lock
         probe.isEnabledFor(logging.DEBUG)
+        shipped.extend(acts)
         return (len(acts), [])
 
     monkeypatch.setattr("reflowfy.observability.elastic_handler.helpers.bulk", fake_bulk)
@@ -626,15 +628,34 @@ def test_dict_config_does_not_wait_on_a_shipper_mid_flush(monkeypatch):
         queue_max=100,
     )
     h.setFormatter(ECSJSONFormatter("api"))
-    holder = logging.getLogger("reflowfy-test.dictconfig")
-    holder.addHandler(h)
     try:
         h.emit(_record("starting"))
         assert flushing.wait(2)
+        h.emit(_record("tail"))  # still queued when the handler is closed
         started = time.monotonic()
-        logging.config.dictConfig({"version": 1, "disable_existing_loggers": False})
+        with logging._lock:
+            h.close()
         assert time.monotonic() - started < 2
+        h._thread.join(timeout=5)  # the shipper finishes once the lock is free...
+        assert not h._thread.is_alive()
+        assert len(shipped) == 2  # ...and ships the tail
     finally:
-        holder.removeHandler(h)
-    h._thread.join(timeout=5)  # the shipper still finishes once the lock is free
-    assert not h._thread.is_alive()
+        h._stop.set()
+
+
+def test_the_lock_probe_sees_only_this_threads_hold():
+    """The fix rests on logging._lock being an RLock with _is_owned (CPython). If a Python
+    upgrade changes that, the probe would quietly say False and the 5 s wait come back:
+    fail here instead."""
+    import threading
+
+    from reflowfy.observability.elastic_handler import _holds_logging_lock
+
+    assert not _holds_logging_lock()
+    with logging._lock:
+        assert _holds_logging_lock()
+        seen = []
+        other = threading.Thread(target=lambda: seen.append(_holds_logging_lock()))
+        other.start()
+        other.join()
+        assert seen == [False]

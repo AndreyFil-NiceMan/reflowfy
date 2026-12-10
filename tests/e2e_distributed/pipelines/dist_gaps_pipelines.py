@@ -34,7 +34,9 @@ NO_RETRY = RetryConfig(max_attempts=1)
 
 class GapsParams(RuntimeParams, total=False):
     run: Required[str]
-    sink_url: Annotated[NotRequired[str], Param("Sink base URL as the workers see it", default=SINK)]
+    sink_url: Annotated[
+        NotRequired[str], Param("Sink base URL as the workers see it", default=SINK)
+    ]
     total: Annotated[NotRequired[int], Param("Records", default=20)]
     per_job: Annotated[NotRequired[int], Param("Records per job", default=5)]
     scenario: Annotated[NotRequired[str], Param("What to exercise", default="")]
@@ -52,7 +54,9 @@ def _jobs(params: Any) -> List[List[Dict[str, Any]]]:
     return chunk(records, size=int(params.get("per_job", 5)))
 
 
-def _ingest(params: Any, channel: str, records: List[Any], retry: Optional[RetryConfig] = None, **extra: Any) -> Any:
+def _ingest(
+    params: Any, channel: str, records: List[Any], retry: Optional[RetryConfig] = None, **extra: Any
+) -> Any:
     return api_destination(
         url=f"{_sink(params)}/ingest/{channel}",
         body={"records": [{"id": r["id"]} for r in records], **extra},
@@ -61,7 +65,9 @@ def _ingest(params: Any, channel: str, records: List[Any], retry: Optional[Retry
 
 
 def _per_record(params: Any, channel: str) -> Any:
-    return api_destination(url=f"{_sink(params)}/record/{channel}/{{id}}", method="PUT", per_record=True)
+    return api_destination(
+        url=f"{_sink(params)}/record/{channel}/{{id}}", method="PUT", per_record=True
+    )
 
 
 # --------------------------------------------------------------------------------
@@ -149,12 +155,18 @@ class DistGapsTransform(AbstractPipeline[GapsParams]):
         return _jobs(runtime_params)
 
     def define_transformations(self, records: List[Any], runtime_params: GapsParams) -> List[Any]:
-        steps: List[Any] = [dist_gaps_label(label="dist"), dist_gaps_declined(), dist_gaps_skip_odd()]
+        steps: List[Any] = [
+            dist_gaps_label(label="dist"),
+            dist_gaps_declined(),
+            dist_gaps_skip_odd(),
+        ]
         if runtime_params.get("scenario") == "contract":
             steps.append(dist_gaps_returns_tuple())
         return steps
 
-    def should_apply_transformation(self, transformation: Any, runtime_params: GapsParams, records: List[Any]) -> bool:
+    def should_apply_transformation(
+        self, transformation: Any, runtime_params: GapsParams, records: List[Any]
+    ) -> bool:
         return transformation.name != "dist_gaps_declined"
 
     def define_destination(self, records: List[Any], runtime_params: GapsParams) -> Any:
@@ -195,7 +207,10 @@ class DistGapsDest(AbstractPipeline[GapsParams]):
             optional = _ingest(runtime_params, f"{run}-opt", records, retry=NO_RETRY)
             return fan_out(_ingest(runtime_params, run, records), optional, optional=[optional])
         if mode == "list":
-            return [_ingest(runtime_params, run, records), _ingest(runtime_params, f"{run}-copy", records)]
+            return [
+                _ingest(runtime_params, run, records),
+                _ingest(runtime_params, f"{run}-copy", records),
+            ]
         if mode == "multicast":
             return dist_gaps_multicast()
         raise ValueError(f"unknown mode {mode!r}")
@@ -258,7 +273,11 @@ class DistGapsHooks(AbstractPipeline[GapsParams]):
         if runtime_params.get("chain"):
             run_pipeline(
                 self.name,
-                {"run": f"{runtime_params['run']}-child", "sink_url": _sink(runtime_params), "total": 3},
+                {
+                    "run": f"{runtime_params['run']}-child",
+                    "sink_url": _sink(runtime_params),
+                    "total": 3,
+                },
             )
 
     def on_execution_failed(self, summary: ExecutionSummary, runtime_params: GapsParams) -> None:

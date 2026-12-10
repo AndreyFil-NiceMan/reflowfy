@@ -5,6 +5,9 @@ in-process — its /metrics reflects job execution and its logs (configured with
 LOG_DESTINATION=elastic by the harness) ship to the e2e Elasticsearch.
 """
 
+import os
+import shlex
+import shutil
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -14,6 +17,11 @@ import pytest
 
 from tests.e2e.conftest import API_URL, ELASTICSEARCH_URL, REFLOW_MANAGER_URL
 from tests.e2e.polling import POLL_INTERVAL
+
+RESTART_API_CMD = os.getenv("E2E_RESTART_API_CMD", "docker restart -t 1 reflofy-e2e-api")
+# The deadlock added a 5 s join to a ~1.5 s start; 5 s separates the two with room for a
+# slow runner. E2E_API_RESTART_BUDGET_S raises it where starts are slower still.
+API_RESTART_BUDGET_S = float(os.getenv("E2E_API_RESTART_BUDGET_S", "5.0"))
 
 
 def test_metrics_endpoint_exposes_reflowfy_families(check_reflow_manager):
@@ -82,17 +90,15 @@ def test_logs_land_in_elastic(check_reflow_manager, check_elasticsearch, reflow_
 def test_the_api_restarts_quickly_and_ships_its_startup_logs(check_elasticsearch):
     """uvicorn.run closes our Elasticsearch log handler (logging.config.dictConfig)
     while holding logging's module lock. Joining the shipper there deadlocked it
-    until the 5 s join timeout, so the API took ~6.5 s to answer after a restart.
+    until the 5 s join timeout, so the API took ~6.4 s to answer after a restart.
     The lines logged before uvicorn took over still reach Elasticsearch."""
     from elasticsearch import Elasticsearch
 
+    command = shlex.split(RESTART_API_CMD)
+    if not command or shutil.which(command[0]) is None:
+        pytest.skip(f"cannot restart the API here ({RESTART_API_CMD!r}; set E2E_RESTART_API_CMD)")
     restarted_at = datetime.now(timezone.utc)
-    subprocess.run(
-        ["docker", "restart", "-t", "1", "reflofy-e2e-api"],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     started = time.monotonic()
     healthy_after = None
     while time.monotonic() - started < 30:
@@ -105,7 +111,9 @@ def test_the_api_restarts_quickly_and_ships_its_startup_logs(check_elasticsearch
         time.sleep(0.1)
 
     assert healthy_after is not None, "the API did not come back within 30 s"
-    assert healthy_after < 4.5, f"the API took {healthy_after:.1f} s to answer after a restart"
+    assert (
+        healthy_after < API_RESTART_BUDGET_S
+    ), f"the API took {healthy_after:.1f} s to answer after a restart"
 
     es = Elasticsearch(hosts=[ELASTICSEARCH_URL])
     query = {
