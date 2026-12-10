@@ -79,7 +79,7 @@ current_mode() {
 app_services() {
     printf '%s\n' reflow-manager api
     if [ "$(current_mode)" = distributed ]; then
-        printf '%s\n' worker worker-2 e2e-sink
+        printf '%s\n' worker worker-2 worker-3 worker-4 e2e-sink
     fi
 }
 
@@ -262,6 +262,8 @@ services:
     volumes:
 $mounts
   worker-2: *dev-worker
+  worker-3: *dev-worker
+  worker-4: *dev-worker
   e2e-sink:
     volumes:
       - $PROJECT_ROOT/tests:/app/tests:ro
@@ -364,6 +366,11 @@ export_dist_env() {
     export E2E_DIST_RESTART_MANAGER_CMD="docker restart -t 0 reflofy-e2e-reflow-manager"
     export E2E_DIST_API_URL="$E2E_API_URL"
     export E2E_DIST_RESTART_API_CMD="docker restart -t 1 reflofy-e2e-api"
+    # The stack's scheduler polls every 2 s (configure_workspace); the tests assume 30
+    # unless told, and wait that out twice.
+    export E2E_DIST_SCHEDULER_POLL_SECONDS=2
+    # Lets the schedule test make its schedule due instead of waiting for the cron minute.
+    export E2E_DIST_DATABASE_URL="postgresql://reflowfy:reflowfy@localhost:5433/reflowfy"
 }
 
 # ------------------------------------------------------------------------------
@@ -400,7 +407,7 @@ cmd_up() {
     mapfile -t services < <(app_services)
     app_compose up -d --no-build postgres "${services[@]}"
     if [ "$(current_mode)" = local ]; then
-        app_compose rm -sf worker worker-2 e2e-sink > /dev/null 2>&1 || true
+        app_compose rm -sf worker worker-2 worker-3 worker-4 e2e-sink > /dev/null 2>&1 || true
     fi
 
     timer_start "wait for services"
@@ -476,7 +483,10 @@ cmd_test() {
     case ${args[0]:-} in
         dist | distributed)
             mode_arg=--distributed
-            args=(tests/e2e_distributed -m "not chaos" "${args[@]:1}")
+            # Most of this suite waits (pause windows, rate limits, cron), so tests
+            # overlap well: -n 4 halves it. Per test, not per file; the schedule tests
+            # share one schedule and stay together (xdist_group in test_schedules.py).
+            args=(tests/e2e_distributed -m "not chaos" -n "${E2E_DIST_XDIST:-4}" --dist loadgroup "${args[@]:1}")
             ;;
         chaos)
             mode_arg=--distributed

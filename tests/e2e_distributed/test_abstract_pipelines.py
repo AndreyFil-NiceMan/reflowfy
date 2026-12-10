@@ -279,7 +279,8 @@ class TestPauseResume:
     def test_pause_stops_dispatch_and_resume_finishes_exactly_once(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        execution = manager.run(PIPELINE, params(total=40, per_job=1), rate_limit=60)  # 1 job/s
+        # 20 jobs: enough to pause mid-run; every job left after the resume costs 1 s.
+        execution = manager.run(PIPELINE, params(total=20, per_job=1), rate_limit=60)  # 1 job/s
         manager.wait_jobs(execution, at_least=5)
 
         assert manager.post(f"/executions/{execution}/pause").status_code == 200
@@ -287,12 +288,12 @@ class TestPauseResume:
         settled = sink.report(channel)["records"]
         time.sleep(8)
         assert sink.report(channel)["records"] == settled, "jobs were dispatched while paused"
-        assert 5 <= settled < 40
+        assert 5 <= settled < 20
 
         assert manager.post(f"/executions/{execution}/resume").status_code == 200
         stats = manager.wait(execution)
         assert stats["state"] == "completed", stats
-        assert_exactly_once(sink, channel, ids(40))
+        assert_exactly_once(sink, channel, ids(20))
 
     def test_pausing_a_finished_execution_is_refused(
         self, manager: Manager, channel: str, params: Params
@@ -399,7 +400,10 @@ class TestCancelAndStateControl:
         time.sleep(4)
         assert manager.post(f"/executions/{execution}/pause").status_code == 200
 
-        time.sleep(25)  # the plan (15 s) is over by now
+        deadline = time.time() + 60  # the plan takes ~15 s
+        while (stats := manager.stats(execution))["total_jobs"] < 5 and time.time() < deadline:
+            time.sleep(0.5)
+        time.sleep(3)  # a dispatch would follow the plan at once
         stats = manager.stats(execution)
         assert stats["state"] == "paused" and stats["total_jobs"] == 5, stats
         assert sink.report(channel)["records"] == 0, "dispatched while paused"

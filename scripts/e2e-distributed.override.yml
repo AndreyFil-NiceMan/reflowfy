@@ -13,10 +13,12 @@
 #   uv run pytest tests/e2e/test_typed_params.py   # now runs over Kafka
 #
 # --build matters: docker compose otherwise reuses a stale worker image.
-# worker-2 is a second consumer in the same group, so jobs run on two workers as in
-# production (reflow.jobs has 4 partitions, scripts/e2e_lib.sh). Start it with
-# `up ... worker worker-2 ...`; a test that reads one worker's metrics at :9102 sees
-# only that worker's share.
+# worker-2..4 are more consumers in the same group, one per partition of reflow.jobs
+# (4, scripts/e2e_lib.sh), so jobs run on several workers as in production. The
+# distributed suite runs its tests in parallel, and a worker runs one job at a time: with
+# two workers, one test's 25 s jobs held up every other test. Start them with
+# `up ... worker worker-2 worker-3 worker-4 ...`; a test that reads one worker's metrics
+# at :9102 sees only that worker's share.
 services:
   reflow-manager:
     environment:
@@ -59,4 +61,14 @@ services:
   worker-2:
     <<: *worker
     container_name: reflofy-e2e-worker-2
+    ports: []
+
+  worker-3:
+    <<: *worker
+    container_name: reflofy-e2e-worker-3
+    ports: []
+
+  worker-4:
+    <<: *worker
+    container_name: reflofy-e2e-worker-4
     ports: []

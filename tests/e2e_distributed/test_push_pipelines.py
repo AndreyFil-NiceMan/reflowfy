@@ -247,18 +247,20 @@ class TestRateLimitAndPause:
     def test_pause_and_resume_an_id_run(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        execution = manager.run("dist_ids_b1", params(records=ids(40)), rate_limit=60)
+        # 20 ids: enough to pause mid-run; every job left after the resume costs 1 s.
+        execution = manager.run("dist_ids_b1", params(records=ids(20)), rate_limit=60)
         manager.wait_jobs(execution, at_least=5)
         assert manager.post(f"/executions/{execution}/pause").status_code == 200
         time.sleep(6)
         settled = sink.report(channel)["records"]
         time.sleep(6)
         assert sink.report(channel)["records"] == settled
+        assert 5 <= settled < 20
 
         assert manager.post(f"/executions/{execution}/resume").status_code == 200
 
         assert manager.wait(execution)["state"] == "completed"
-        assert_exactly_once(sink, channel, ids(40))
+        assert_exactly_once(sink, channel, ids(20))
 
 
 class TestCancel:
