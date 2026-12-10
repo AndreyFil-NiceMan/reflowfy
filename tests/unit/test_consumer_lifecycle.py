@@ -154,6 +154,8 @@ class TestStart:
             "retry_backoff_ms": 500,
             "metadata_max_age_ms": 30000,
             "max_poll_interval_ms": 3600000,
+            "session_timeout_ms": 10000,
+            "heartbeat_interval_ms": 3000,
             "max_poll_records": 1,
         }
 
@@ -161,6 +163,14 @@ class TestStart:
         monkeypatch.setenv("KAFKA_MAX_POLL_INTERVAL_MS", "120000")
         consumer = await _run(_worker(), [])
         assert consumer.kwargs["max_poll_interval_ms"] == 120000
+
+    async def test_session_timeout_and_heartbeat_from_env(self, fake_kafka, monkeypatch):
+        """How soon a killed worker's partitions move to the others."""
+        monkeypatch.setenv("KAFKA_SESSION_TIMEOUT_MS", "6000")
+        monkeypatch.setenv("KAFKA_HEARTBEAT_INTERVAL_MS", "1000")
+        consumer = await _run(_worker(), [])
+        assert consumer.kwargs["session_timeout_ms"] == 6000
+        assert consumer.kwargs["heartbeat_interval_ms"] == 1000
 
     async def test_tls_settings_reach_the_consumer(self, fake_kafka):
         """TLS-only used to be dropped (plaintext), and SASL_SSL had no ssl_context."""

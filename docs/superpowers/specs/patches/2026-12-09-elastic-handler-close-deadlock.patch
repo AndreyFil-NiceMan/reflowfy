@@ -1,0 +1,154 @@
+diff --git a/reflowfy/observability/elastic_handler.py b/reflowfy/observability/elastic_handler.py
+index ae9474d..27196a7 100644
+--- a/reflowfy/observability/elastic_handler.py
++++ b/reflowfy/observability/elastic_handler.py
+@@ -23,6 +23,12 @@ from elasticsearch import Elasticsearch, helpers
+ from reflowfy.observability import metrics
+ 
+ 
++def _holds_logging_lock() -> bool:
++    """Whether this thread holds logging's module lock (an RLock since Python 3.2)."""
++    is_owned = getattr(getattr(logging, "_lock", None), "_is_owned", None)
++    return bool(is_owned()) if callable(is_owned) else False
++
++
+ class ElasticLogHandler(logging.Handler):
+     """Bounded, batching, non-blocking Elasticsearch log shipper."""
+ 
+@@ -75,7 +81,12 @@ class ElasticLogHandler(logging.Handler):
+ 
+     def close(self) -> None:
+         self._stop.set()
+-        self._thread.join(timeout=5)
++        # logging.config.dictConfig (uvicorn.run, at every service start) closes the
++        # handlers while holding logging's module lock, and the shipper takes that lock
++        # as soon as urllib3 logs a debug line mid-bulk: joining it then waited out the
++        # whole timeout. It is a daemon that ships the tail once the lock is free.
++        if not _holds_logging_lock():
++            self._thread.join(timeout=5)
+         super().close()
+ 
+     # --- internals ---
+diff --git a/tests/e2e/test_observability.py b/tests/e2e/test_observability.py
+index c803ddc..09c379e 100644
+--- a/tests/e2e/test_observability.py
++++ b/tests/e2e/test_observability.py
+@@ -5,12 +5,14 @@ in-process — its /metrics reflects job execution and its logs (configured with
+ LOG_DESTINATION=elastic by the harness) ship to the e2e Elasticsearch.
+ """
+ 
++import subprocess
+ import time
++from datetime import datetime, timezone
+ 
+ import httpx
+ import pytest
+ 
+-from tests.e2e.conftest import ELASTICSEARCH_URL, REFLOW_MANAGER_URL
++from tests.e2e.conftest import API_URL, ELASTICSEARCH_URL, REFLOW_MANAGER_URL
+ from tests.e2e.polling import POLL_INTERVAL
+ 
+ 
+@@ -67,3 +69,53 @@ def test_logs_land_in_elastic(check_reflow_manager, check_elasticsearch, reflow_
+         time.sleep(POLL_INTERVAL)
+ 
+     assert total > 0, "no reflowfy logs found in Elasticsearch (reflowfy-logs-*)"
++
++
++def test_the_api_restarts_quickly_and_ships_its_startup_logs(check_elasticsearch):
++    """uvicorn.run closes our Elasticsearch log handler (logging.config.dictConfig)
++    while holding logging's module lock. Joining the shipper there deadlocked it
++    until the 5 s join timeout, so the API took ~6.5 s to answer after a restart.
++    The lines logged before uvicorn took over still reach Elasticsearch."""
++    from elasticsearch import Elasticsearch
++
++    restarted_at = datetime.now(timezone.utc)
++    subprocess.run(
++        ["docker", "restart", "-t", "1", "reflofy-e2e-api"],
++        check=True,
++        stdout=subprocess.DEVNULL,
++        stderr=subprocess.DEVNULL,
++    )
++    started = time.monotonic()
++    healthy_after = None
++    while time.monotonic() - started < 30:
++        try:
++            if httpx.get(f"{API_URL}/health", timeout=1.0).status_code == 200:
++                healthy_after = time.monotonic() - started
++                break
++        except httpx.HTTPError:
++            pass
++        time.sleep(0.1)
++
++    assert healthy_after is not None, "the API did not come back within 30 s"
++    assert healthy_after < 4.5, f"the API took {healthy_after:.1f} s to answer after a restart"
++
++    es = Elasticsearch(hosts=[ELASTICSEARCH_URL])
++    query = {
++        "bool": {
++            "filter": [
++                {"match": {"service.name": "api"}},
++                {"match_phrase": {"event.action": "service_listen"}},
++                {"range": {"@timestamp": {"gte": restarted_at.isoformat()}}},
++            ]
++        }
++    }
++    deadline = time.time() + 30
++    hits = 0
++    while time.time() < deadline:
++        es.indices.refresh(index="reflowfy-logs*", ignore_unavailable=True)
++        res = es.search(index="reflowfy-logs*", query=query, size=0, ignore_unavailable=True)
++        hits = res["hits"]["total"]["value"]
++        if hits:
++            break
++        time.sleep(POLL_INTERVAL)
++    assert hits, "the API's startup line (service_listen) never reached Elasticsearch"
+diff --git a/tests/unit/test_observability.py b/tests/unit/test_observability.py
+index cfa6128..fd02846 100644
+--- a/tests/unit/test_observability.py
++++ b/tests/unit/test_observability.py
+@@ -581,3 +581,44 @@ def test_chart_passes_the_pod_identity_to_every_service():
+         assert f"name: {var}" in block and f"fieldPath: {path}" in block
+     for service in ("api.yaml", "reflow-manager.yaml", "worker.yaml"):
+         assert 'include "reflowfy.observability.env"' in (templates / service).read_text()
++
++
++def test_dict_config_does_not_wait_on_a_shipper_mid_flush(monkeypatch):
++    """uvicorn.run calls logging.config.dictConfig, which closes our handler while
++    holding logging's module lock. A shipper mid-bulk needs that lock (urllib3 logs
++    at debug), so joining it there waited out the whole join timeout: 5 s on every
++    API and manager start."""
++    import logging.config
++    import threading
++
++    flushing = threading.Event()
++    probe = logging.getLogger("reflowfy-test.urllib3-like")
++
++    def fake_bulk(client, actions, **kw):
++        acts = list(actions)
++        flushing.set()
++        time.sleep(0.2)  # let dictConfig take the module lock first
++        probe.manager._clear_cache()  # force isEnabledFor to take the lock
++        probe.isEnabledFor(logging.DEBUG)
++        return (len(acts), [])
++
++    monkeypatch.setattr(
++        "reflowfy.observability.elastic_handler.helpers.bulk", fake_bulk
++    )
++    h = ElasticLogHandler(
++        service_name="api", client=object(),
++        flush_docs=1, flush_seconds=0.05, queue_max=100,
++    )
++    h.setFormatter(ECSJSONFormatter("api"))
++    holder = logging.getLogger("reflowfy-test.dictconfig")
++    holder.addHandler(h)
++    try:
++        h.emit(_record("starting"))
++        assert flushing.wait(2)
++        started = time.monotonic()
++        logging.config.dictConfig({"version": 1, "disable_existing_loggers": False})
++        assert time.monotonic() - started < 2
++    finally:
++        holder.removeHandler(h)
++    h._thread.join(timeout=5)  # the shipper still finishes once the lock is free
++    assert not h._thread.is_alive()

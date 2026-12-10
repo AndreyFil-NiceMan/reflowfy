@@ -1,0 +1,403 @@
+# shellcheck shell=bash disable=SC2034
+# ==============================================================================
+# Shared pieces of the E2E runners: scripts/run_e2e_tests.sh (full, from scratch)
+# and scripts/e2e_dev.sh (persistent stack). Sourced, never run.
+#
+# Whatever both runners must do the same way lives here — how the workspace is
+# scaffolded and edited, the Kafka topics, the waits, the seed data, the test
+# environment — so the fast mode cannot drift from the full run.
+#
+# Needs PROJECT_ROOT and WORKSPACE set by the caller.
+# ==============================================================================
+
+: "${PROJECT_ROOT:?PROJECT_ROOT must be set before sourcing e2e_lib.sh}"
+: "${WORKSPACE:?WORKSPACE must be set before sourcing e2e_lib.sh}"
+
+# Pin every uv command to THIS project's venv.
+#
+# The run cd's into $WORKSPACE, so uv searches upward for a pyproject.toml. If this
+# checkout is nested inside another project — a git worktree under .claude/worktrees/
+# is exactly that — uv finds the OUTER pyproject.toml and installs into the outer
+# project's venv, silently replacing its dependencies. Naming the environment
+# explicitly stops the search from ever mattering.
+export UV_PROJECT_ENVIRONMENT="$PROJECT_ROOT/.venv"
+# `uv pip` ignores UV_PROJECT_ENVIRONMENT: it resolves VIRTUAL_ENV first, then
+# searches cwd and its parents for a .venv. `uv pip install --force-reinstall`
+# on the built wheel is the call that rewrites dependencies, so it needs the
+# same pin or the upward search is back.
+export VIRTUAL_ENV="$PROJECT_ROOT/.venv"
+# pytest is invoked bare, which otherwise requires the caller to have activated a
+# venv first. Putting this venv's bin on PATH is what activation does.
+export PATH="$PROJECT_ROOT/.venv/bin:$PATH"
+
+# Fixed names the tests and the compose edits rely on. (Some are used only by
+# e2e_dev.sh: SC2034 is disabled for this file at the top.)
+E2E_NETWORK="e2e_workspace_reflowfy-network"
+E2E_KAFKA_CONTAINER="reflofy-e2e-kafka"
+E2E_POSTGRES_CONTAINER="reflofy-e2e-postgres"
+E2E_MOCK_CONTAINERS=(reflofy-e2e-mock-http reflofy-e2e-mock-api)
+E2E_ES_URL="http://localhost:9201"
+E2E_MANAGER_URL="http://localhost:8002"
+E2E_API_URL="http://localhost:8003"
+
+# One partition each: the concurrency test checks that concurrency=1 keeps order;
+# e2e-rd-*: one @destination(per_record=True) job writes to all three
+# (tests/e2e/destinations/test_record_destination.py).
+# NAME or NAME:PARTITIONS. reflow.jobs has 6, one per worker of the distributed stack, so
+# every worker takes jobs (the manager sends them unkeyed, spread over the partitions); the test topics
+# keep 1, since the ordering tests read one partition.
+E2E_TOPICS=(reflow.jobs:6 e2e-test-destination e2e-kafka-concurrency e2e-kafka-headers
+            e2e-rd-eu e2e-rd-us e2e-rd-apac e2e-cli)
+
+# ------------------------------------------------------------------------------
+# Output
+# ------------------------------------------------------------------------------
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+log_info() { echo -e "${BLUE}[INFO]${NC} $1"; }
+log_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
+log_warning() { echo -e "${YELLOW}[WARNING]${NC} $1"; }
+log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
+
+# ------------------------------------------------------------------------------
+# Step timing
+#
+#   timer_start "build wheel"   # ends the step in progress, if any, and starts one
+#   timer_stop                  # ends the step in progress
+#   timer_report                # table of every step + total; call it from the EXIT trap
+#
+# E2E_TIMINGS_FILE=<path> also appends one tab-separated line per step
+# (timestamp, runner, git revision, step, seconds), to compare runs over time.
+# ------------------------------------------------------------------------------
+_TIMING_NAMES=()
+_TIMING_SECS=()
+_TIMER_NAME=""
+_TIMER_T0=""
+_TIMER_RUN_T0=""
+
+_timer_now() {
+    # EPOCHREALTIME (bash 5) has sub-second precision; `date +%s` is the fallback.
+    if [ -n "${EPOCHREALTIME:-}" ]; then
+        printf '%s' "${EPOCHREALTIME/,/.}"
+    else
+        date +%s
+    fi
+}
+
+_timer_diff() {
+    awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", b - a }'
+}
+
+timer_start() {
+    timer_stop
+    [ -n "$_TIMER_RUN_T0" ] || _TIMER_RUN_T0=$(_timer_now)
+    _TIMER_NAME=$1
+    _TIMER_T0=$(_timer_now)
+}
+
+timer_stop() {
+    [ -n "$_TIMER_NAME" ] || return 0
+    _TIMING_NAMES+=("$_TIMER_NAME")
+    _TIMING_SECS+=("$(_timer_diff "$_TIMER_T0" "$(_timer_now)")")
+    _TIMER_NAME=""
+}
+
+# timer_report <runner label>
+timer_report() {
+    timer_stop
+    [ "${#_TIMING_NAMES[@]}" -gt 0 ] || return 0
+    local runner=${1:-e2e} total i stamp rev
+    total=$(_timer_diff "$_TIMER_RUN_T0" "$(_timer_now)")
+    echo ""
+    echo -e "${BLUE}---- Step timings ($runner) ----${NC}"
+    for i in "${!_TIMING_NAMES[@]}"; do
+        printf '  %-48s %8ss\n' "${_TIMING_NAMES[$i]}" "${_TIMING_SECS[$i]}"
+    done
+    printf '  %-48s %8ss\n' "TOTAL" "$total"
+    if [ -n "${E2E_TIMINGS_FILE:-}" ]; then
+        stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        rev=$(git -C "$PROJECT_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)
+        {
+            for i in "${!_TIMING_NAMES[@]}"; do
+                printf '%s\t%s\t%s\t%s\t%s\n' "$stamp" "$runner" "$rev" "${_TIMING_NAMES[$i]}" "${_TIMING_SECS[$i]}"
+            done
+            printf '%s\t%s\t%s\t%s\t%s\n' "$stamp" "$runner" "$rev" "TOTAL" "$total"
+        } >> "$E2E_TIMINGS_FILE" || log_warning "Could not append timings to $E2E_TIMINGS_FILE"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Docker
+# ------------------------------------------------------------------------------
+
+# Fails (returns 1) on a Docker daemon that cannot start containers.
+docker_preflight() {
+    if ! docker info > /dev/null 2>&1; then
+        log_error "The Docker daemon is not reachable (docker info failed)."
+        return 1
+    fi
+
+    local docker_client docker_server ctd_running ctd_shim
+    docker_client=$(docker version --format '{{.Client.Version}}' 2>/dev/null || echo "")
+    docker_server=$(docker version --format '{{.Server.Version}}' 2>/dev/null || echo "")
+    if [ -n "$docker_client" ] && [ -n "$docker_server" ] && \
+       [ "$docker_client" != "$docker_server" ]; then
+        log_warning "Docker client ($docker_client) != server ($docker_server)."
+        log_warning "The docker daemon was not restarted after an upgrade."
+        log_warning "Fix: sudo systemctl restart docker"
+    fi
+
+    # The check that actually matters. containerd -- not dockerd -- spawns the
+    # shim, so an upgrade that restarts docker but not containerd leaves a
+    # running containerd from before the upgrade exec'ing the new shim binary.
+    # They disagree on the shim's bootstrap format and EVERY container dies with
+    # a mangled protocol string:
+    #   failed to start shim: ... unsupported protocol: Yunix
+    # Matching docker/client versions do not rule this out, so compare the
+    # containerd revision docker reports against the shim binary on disk.
+    ctd_running=$(docker info --format '{{.ContainerdCommit.ID}}' 2>/dev/null || echo "")
+    ctd_shim=$(containerd-shim-runc-v2 -v 2>/dev/null | awk '/Revision/{print $2}')
+    if [ -n "$ctd_running" ] && [ -n "$ctd_shim" ] && [ "$ctd_running" != "$ctd_shim" ]; then
+        log_error "containerd revision mismatch — containers cannot start."
+        log_error "  running containerd: $ctd_running"
+        log_error "  shim on disk:       $ctd_shim"
+        log_error "containerd was not restarted after an upgrade."
+        log_error "Fix: sudo systemctl restart containerd docker"
+        return 1
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Waits
+# ------------------------------------------------------------------------------
+wait_for_service() {
+    local url=$1
+    local name=$2
+    local max_wait=${3:-60}
+
+    log_info "Waiting for $name at $url..."
+
+    # A deadline rather than a sum of sleeps, and a short sleep: the services come up
+    # while other steps run, so most of these checks pass on the first try or soon after.
+    local deadline=$((SECONDS + max_wait))
+    while [ $SECONDS -lt $deadline ]; do
+        if curl -sf "$url" > /dev/null 2>&1; then
+            log_success "$name is ready"
+            return 0
+        fi
+        sleep 0.5
+        echo -n "."
+    done
+    echo ""
+
+    log_error "$name not available after ${max_wait}s"
+    return 1
+}
+
+# Kafka topic chores go through scripts/e2e_kafka.py: one Python process on the host
+# (aiokafka admin, the SASL listener on localhost:9095) instead of a `kafka-topics`
+# JVM per call (~2 s each) through `docker exec`.
+e2e_kafka() {
+    python "$PROJECT_ROOT/scripts/e2e_kafka.py" "$@"
+}
+
+wait_for_kafka() {
+    local max_wait=${1:-90}
+    log_info "Waiting for Kafka to be healthy..."
+    if e2e_kafka wait --timeout "$max_wait"; then
+        log_success "Kafka is ready"
+        return 0
+    fi
+    log_error "Kafka not ready after ${max_wait}s"
+    log_info "Kafka logs:"
+    docker logs "$E2E_KAFKA_CONTAINER" 2>&1 | tail -30
+    return 1
+}
+
+wait_for_postgres() {
+    log_info "Waiting for PostgreSQL..."
+    local i
+    for i in $(seq 1 120); do
+        if docker exec "$E2E_POSTGRES_CONTAINER" pg_isready -U reflowfy > /dev/null 2>&1; then
+            log_success "PostgreSQL is ready"
+            return 0
+        fi
+        sleep 0.5
+    done
+    log_error "PostgreSQL not ready after 60s"
+    return 1
+}
+
+# Elasticsearch, the manager and the mock servers (Postgres and Kafka have their own).
+wait_for_stack() {
+    wait_for_service "$E2E_ES_URL/_cluster/health" "Elasticsearch" 90 || return 1
+    wait_for_service "$E2E_MANAGER_URL/health" "ReflowManager" 120 || return 1
+    wait_for_service "http://localhost:8091/health" "Mock HTTP server" 60 || return 1
+    wait_for_service "http://localhost:8092/health" "Mock API server" 60 || {
+        log_warning "Mock API server not available"
+    }
+}
+
+# ------------------------------------------------------------------------------
+# Kafka topics
+# ------------------------------------------------------------------------------
+
+# Create the E2E topics (1 partition each) if missing, and wait until they exist.
+create_kafka_topics() {
+    log_info "Creating Kafka topics..."
+    e2e_kafka create "${E2E_TOPICS[@]}" || {
+        log_error "Kafka topics were not created"
+        return 1
+    }
+    log_success "Kafka topics created"
+}
+
+# Delete every non-internal topic (tests may auto-create more than E2E_TOPICS), wait
+# until the broker has dropped them, and create the E2E topics again. A broker that
+# stays up keeps every message, and the Kafka tests read from `earliest`.
+reset_kafka_topics() {
+    log_info "Resetting Kafka topics..."
+    e2e_kafka reset "${E2E_TOPICS[@]}"
+}
+
+# ------------------------------------------------------------------------------
+# Workspace
+# ------------------------------------------------------------------------------
+
+# A hash of everything the scaffolded workspace is made from: the templates and this
+# file (the edits below). A workspace whose .e2e-stamp differs is out of date.
+workspace_recipe_hash() {
+    (
+        cd "$PROJECT_ROOT" && \
+        find reflowfy/templates scripts/e2e_lib.sh docker-compose.e2e-infra.yml -type f ! -name '*.pyc' -print0 \
+            | LC_ALL=C sort -z | xargs -0 sha256sum
+    ) | sha256sum | cut -c1-16
+}
+
+# `reflowfy init` into $WORKSPACE (which must not exist), then every edit both runners
+# need. Leaves the shell in $WORKSPACE. Not done here (runner-specific): the reflowfy
+# pin, `uv lock`, Dockerfile.base and coverage.
+scaffold_workspace() {
+    mkdir -p "$WORKSPACE"
+    cd "$WORKSPACE" || return 1
+
+    log_info "Running reflowfy init..."
+    # --no-lock: the full run makes the lock once the reflowfy pin is relaxed; the dev
+    # stack builds no service image, so it needs none.
+    # --no-sync on every `uv run`: UV_PROJECT_ENVIRONMENT points at this repo's .venv,
+    # so a syncing `uv run` re-syncs it to whichever project it finds (the repo's, or
+    # the workspace's with reflowfy from PyPI) and replaces what is installed there.
+    uv run --no-sync python -m reflowfy.cli.main init . --name e2e_pipeline --no-lock || {
+        log_error "reflowfy init failed"
+        return 1
+    }
+
+    local dir file
+    for dir in src/pipelines src/sources src/destinations src/transformations src/queries; do
+        [ -d "$dir" ] || { log_error "Missing expected directory after init: $dir"; return 1; }
+    done
+    for file in src/pipelines/e2e_pipeline.py .env Dockerfile.api Dockerfile.reflow-manager \
+                Dockerfile.worker docker-compose.yml pyproject.toml .dockerignore; do
+        [ -f "$file" ] || { log_error "Missing expected file after init: $file"; return 1; }
+    done
+    log_success "Workspace initialized and verified"
+
+    configure_workspace || return 1
+    workspace_recipe_hash > .e2e-stamp
+}
+
+# The E2E edits to a freshly scaffolded workspace (cwd = $WORKSPACE).
+configure_workspace() {
+    log_info "Modifying docker-compose.yml for E2E..."
+
+    # Change container names to avoid conflicts
+    sed -i 's/container_name: reflowfy-/container_name: reflofy-e2e-/g' docker-compose.yml
+
+    # Change ports to E2E ports (5432->5433, 8001->8002, 8000->8003)
+    sed -i "s/'5432:5432'/'5433:5432'/g" docker-compose.yml
+    sed -i "s/'8001:8001'/'8002:8001'/g" docker-compose.yml
+    sed -i "s/'8000:8000'/'8003:8000'/g" docker-compose.yml
+    sed -i "s/'5050:80'/'5051:80'/g" docker-compose.yml
+
+    # Add environment variables for E2E test sources (elasticsearch, sql, mock servers)
+    sed -i '/EXECUTION_MODE: local/a\      ELASTICSEARCH_URL: http://reflofy-e2e-elasticsearch:9200\n      SQL_CONNECTION_URL: postgresql://reflowfy:reflowfy@postgres:5432/reflowfy\n      MOCK_HTTP_URL: http://reflofy-e2e-mock-http:8091/webhook\n      MOCK_API_URL: http://reflofy-e2e-mock-api:8092\n      DLQ_POLL_INTERVAL_SECONDS: 5\n      PIPELINE_SCHEDULER_POLL_INTERVAL_SECONDS: 2' docker-compose.yml
+
+    # Ship logs to the e2e Elasticsearch so the observability suite can assert on them.
+    # The generated docker-compose.yml forwards these from .env via ${VAR} interpolation,
+    # so we set them in .env rather than as compose keys (avoids duplicate-key errors).
+    printf '\nLOG_DESTINATION=elastic\nELASTIC_LOG_URL=http://reflofy-e2e-elasticsearch:9200\n' >> .env
+
+    # Point Kafka to the internal e2e-kafka container
+    sed -i "s|KAFKA_BOOTSTRAP_SERVERS: 'ignored:9092'|KAFKA_BOOTSTRAP_SERVERS: 'reflofy-e2e-kafka:29092'|g" docker-compose.yml
+
+    # Change PIPELINE_MODULE to load E2E test pipelines
+    sed -i 's/PIPELINE_MODULE: pipelines/PIPELINE_MODULE: tests.e2e.test_pipelines/g' docker-compose.yml
+
+    # Modify Dockerfiles to also COPY tests folder for E2E pipeline module
+    log_info "Adding tests folder to Dockerfiles..."
+    local dockerfile
+    for dockerfile in Dockerfile.api Dockerfile.reflow-manager Dockerfile.worker; do
+        sed -i 's|COPY src/ src/|COPY src/ src/\nCOPY tests/ tests/|' "$dockerfile"
+    done
+
+    # Copy E2E test pipelines to pipelines/ folder
+    log_info "Copying E2E test pipelines..."
+    cp -r "$PROJECT_ROOT/tests/e2e/test_pipelines/"* src/pipelines/ || true
+
+    # Copy tests folder for mock servers and test pipelines
+    cp -r "$PROJECT_ROOT/tests" .
+
+    # Copy E2E infrastructure compose file
+    cp "$PROJECT_ROOT/docker-compose.e2e-infra.yml" .
+
+    # The infra compose creates the network "e2e_workspace_reflowfy-network"; the
+    # workspace compose joins it as an external network.
+    sed -i '/^networks:/,/^volumes:/{
+  /driver: bridge/c\    name: e2e_workspace_reflowfy-network\n    external: true
+}' docker-compose.yml
+
+    log_success "Workspace configured for E2E"
+}
+
+# ------------------------------------------------------------------------------
+# Test data and environment
+# ------------------------------------------------------------------------------
+
+# Run from $PROJECT_ROOT. Both scripts drop and recreate their data first.
+seed_test_data() {
+    log_info "Initializing test data..."
+    log_info "  - PostgreSQL data..."
+    SQL_CONNECTION_URL="postgresql://reflowfy:reflowfy@localhost:5433/reflowfy" \
+        uv run --no-sync python tests/e2e/sources/init_sql_test_data.py || log_warning "Failed to init SQL data"
+    log_info "  - Elasticsearch data..."
+    ELASTICSEARCH_URL="$E2E_ES_URL" \
+        uv run --no-sync python tests/e2e/sources/init_elastic_test_data.py || log_warning "Failed to init Elastic data"
+}
+
+# What the host-side tests read to reach the services.
+export_test_env() {
+    export SQL_CONNECTION_URL="postgresql://reflowfy:reflowfy@localhost:5433/reflowfy"
+    export ELASTICSEARCH_URL="$E2E_ES_URL"
+    # Kafka SASL config for tests running on the host
+    export E2E_KAFKA_SERVERS="localhost:9095"
+    export KAFKA_SECURITY_PROTOCOL="SASL_PLAINTEXT"
+    export KAFKA_SASL_MECHANISM="PLAIN"
+    export KAFKA_SASL_USERNAME="admin"
+    export KAFKA_SASL_PASSWORD="admin-secret"
+}
+
+# Test paths for a suite name shared by both runners; prints nothing for an unknown name.
+suite_paths() {
+    case $1 in
+        sources) echo "tests/e2e/sources/" ;;
+        destinations) echo "tests/e2e/destinations/" ;;
+        dx) echo "tests/e2e/test_auto_registration.py tests/e2e/test_decorator_components.py" ;;
+        schedule) echo "tests/e2e/test_schedule.py tests/e2e/test_worker_content_dedup.py" ;;
+        cli) echo "tests/e2e/cli/" ;;
+        all) echo "tests/e2e/" ;;
+    esac
+}

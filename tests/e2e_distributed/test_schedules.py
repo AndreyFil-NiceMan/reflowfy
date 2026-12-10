@@ -21,6 +21,10 @@ API_URL = os.getenv("E2E_DIST_API_URL", "")
 # The scheduler polls every PIPELINE_SCHEDULER_POLL_INTERVAL_SECONDS (30 by default; 2 on
 # the local E2E stack): a schedule that was going to fire has done so by then.
 POLL_SLACK_S = float(os.getenv("E2E_DIST_SCHEDULER_POLL_SECONDS", "30")) + 5
+# Optional: the deployment's database as the test host reaches it. With it the test makes
+# the schedule due instead of waiting for its cron minute (up to 60 s, twice); without it
+# (a remote cluster) it waits as before.
+DATABASE_URL = os.getenv("E2E_DIST_DATABASE_URL", "")
 
 
 def _now() -> dt.datetime:
@@ -32,14 +36,20 @@ def _parse(ts: str) -> dt.datetime:
 
 
 @pytest.fixture
-def control(manager: Manager) -> Iterator[httpx.Client]:
-    """Where pause/resume are sent: the API if configured, else the manager. The schedule
-    is left paused afterwards (see dist_schedule_pipelines.py)."""
+def routes(manager: Manager) -> Iterator[httpx.Client]:
+    """Where pause/resume are sent: the API if configured, else the manager."""
     client = httpx.Client(base_url=API_URL, timeout=60.0) if API_URL else manager.http
     yield client
-    client.post(f"/schedules/{PIPELINE}/pause", json={"reason": "distributed suite idle"})
     if API_URL:
         client.close()
+
+
+@pytest.fixture
+def control(routes: httpx.Client) -> Iterator[httpx.Client]:
+    """``routes`` for a test that changes the schedule: it is left paused afterwards (see
+    dist_schedule_pipelines.py). Only one test does, so the suite can run in parallel."""
+    yield routes
+    routes.post(f"/schedules/{PIPELINE}/pause", json={"reason": "distributed suite idle"})
 
 
 def _schedule(manager: Manager) -> Dict[str, Any]:
@@ -47,6 +57,31 @@ def _schedule(manager: Manager) -> Dict[str, Any]:
     assert response.status_code == 200, f"{PIPELINE} has no schedule: {response.text}"
     (schedule,) = response.json()["schedules"]
     return dict(schedule)
+
+
+def _make_due() -> bool:
+    """Set the schedule's next_run_at a second in the past, as if its cron time had come.
+    What fires it is unchanged: the scheduler's own query for enabled, unpaused rows with
+    next_run_at <= now. False when no database is configured."""
+    if not DATABASE_URL:
+        return False
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(DATABASE_URL)
+    try:
+        with engine.begin() as conn:
+            updated = conn.execute(
+                text(
+                    "UPDATE pipeline_schedules"
+                    " SET next_run_at = (now() AT TIME ZONE 'utc') - interval '1 second'"
+                    " WHERE pipeline_name = :pipeline"
+                ),
+                {"pipeline": PIPELINE},
+            ).rowcount
+    finally:
+        engine.dispose()
+    assert updated == 1, f"{PIPELINE}: {updated} schedule rows"
+    return True
 
 
 def _wait_for_fire(manager: Manager, after: Optional[str], timeout: float) -> str:
@@ -75,9 +110,12 @@ def test_a_paused_schedule_stops_cron_runs_only(
     held = _schedule(manager)
     assert (held["paused"], held["paused_reason"]) == (True, "dist test")
     last_before = held["last_execution_id"]
-    fire_at = _parse(held["next_run_at"])
-    while _now() < fire_at + dt.timedelta(seconds=POLL_SLACK_S):
-        time.sleep(2)
+    if _make_due():
+        time.sleep(POLL_SLACK_S)  # several polls see it due
+    else:
+        fire_at = _parse(held["next_run_at"])
+        while _now() < fire_at + dt.timedelta(seconds=POLL_SLACK_S):
+            time.sleep(2)
     still = _schedule(manager)
     assert still["last_execution_id"] == last_before, "a paused schedule fired"
 
@@ -93,13 +131,14 @@ def test_a_paused_schedule_stops_cron_runs_only(
     assert resumed["paused"] is False
     assert _parse(resumed["next_run_at"]) > _now() - dt.timedelta(seconds=1)  # not at once
 
+    _make_due()
     fired = _wait_for_fire(manager, last_before, timeout=60 + 2 * POLL_SLACK_S)
     assert fired.startswith("sched-default-")
     stats = manager.wait(fired)
     assert (stats["state"], stats["jobs_completed"]) == ("completed", 2), stats
 
 
-def test_pausing_an_unknown_schedule_is_404(control: httpx.Client) -> None:
+def test_pausing_an_unknown_schedule_is_404(routes: httpx.Client) -> None:
     for path in (f"/schedules/{PIPELINE}/nope/pause", "/schedules/dist_no_such/resume"):
-        response = control.post(path)
+        response = routes.post(path)
         assert response.status_code == 404, response.text

@@ -23,6 +23,12 @@ from elasticsearch import Elasticsearch, helpers
 from reflowfy.observability import metrics
 
 
+def _holds_logging_lock() -> bool:
+    """Whether this thread holds logging's module lock (an RLock since Python 3.2)."""
+    is_owned = getattr(getattr(logging, "_lock", None), "_is_owned", None)
+    return bool(is_owned()) if callable(is_owned) else False
+
+
 class ElasticLogHandler(logging.Handler):
     """Bounded, batching, non-blocking Elasticsearch log shipper."""
 
@@ -75,7 +81,12 @@ class ElasticLogHandler(logging.Handler):
 
     def close(self) -> None:
         self._stop.set()
-        self._thread.join(timeout=5)
+        # logging.config.dictConfig (uvicorn.run, at every service start) closes the
+        # handlers while holding logging's module lock, and the shipper takes that lock
+        # as soon as urllib3 logs a debug line mid-bulk: joining it then waited out the
+        # whole timeout. It is a daemon that ships the tail once the lock is free.
+        if not _holds_logging_lock():
+            self._thread.join(timeout=5)
         super().close()
 
     # --- internals ---
