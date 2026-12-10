@@ -32,9 +32,10 @@ def client(check_reflow_manager):
         yield c
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def reset_mock_http(check_mock_http):
-    """Reset mock HTTP server before each test."""
+    """Reset the mock HTTP server: only for the test that reads it (the others read the
+    manager's stats, and a reset would wipe what other files' tests are counting)."""
     try:
         httpx.delete(f"{MOCK_HTTP_URL}/reset", timeout=5.0)
     except Exception:
@@ -61,9 +62,7 @@ def _run_pipeline(client, pipeline_name, *, rate_limit=None, runtime_params=None
     if response.status_code == 404:
         pytest.skip(f"Pipeline '{pipeline_name}' not registered")
 
-    assert response.status_code == 202, (
-        f"Expected 202, got {response.status_code}: {response.text}"
-    )
+    assert response.status_code == 202, f"Expected 202, got {response.status_code}: {response.text}"
     execution_id = response.json()["execution_id"]
 
     deadline = time.monotonic() + MAX_WAIT
@@ -91,9 +90,9 @@ class TestRateLimiting:
         _, stats, elapsed = _run_pipeline(client, "e2e_slow_rate")
 
         assert stats["state"] == "completed", f"Pipeline failed: {stats}"
-        assert elapsed >= 3.0, (
-            f"Expected ≥ 3 s for rate=60/min, 5 batches but finished in {elapsed:.2f} s"
-        )
+        assert (
+            elapsed >= 3.0
+        ), f"Expected ≥ 3 s for rate=60/min, 5 batches but finished in {elapsed:.2f} s"
 
     def test_fast_rate_no_throttle(self, client, check_mock_http):
         """
@@ -103,9 +102,7 @@ class TestRateLimiting:
         _, stats, elapsed = _run_pipeline(client, "e2e_fast_rate")
 
         assert stats["state"] == "completed", f"Pipeline failed: {stats}"
-        assert elapsed < 10.0, (
-            f"rate=30000/min pipeline took {elapsed:.2f} s — unexpectedly slow"
-        )
+        assert elapsed < 10.0, f"rate=30000/min pipeline took {elapsed:.2f} s — unexpectedly slow"
 
     @pytest.mark.slow
     def test_runtime_rate_override(self, client, check_mock_http):
@@ -114,14 +111,12 @@ class TestRateLimiting:
         passes rate_limit=60 (1 job/s) in the request body, overriding it.
         With 5 batches at 1/s the run should still take ≥ 3 s.
         """
-        _, stats, elapsed = _run_pipeline(
-            client, "e2e_rate_override", rate_limit=60.0
-        )
+        _, stats, elapsed = _run_pipeline(client, "e2e_rate_override", rate_limit=60.0)
 
         assert stats["state"] == "completed", f"Pipeline failed: {stats}"
-        assert elapsed >= 3.0, (
-            f"Override to rate=60/min should throttle but finished in {elapsed:.2f} s"
-        )
+        assert (
+            elapsed >= 3.0
+        ), f"Override to rate=60/min should throttle but finished in {elapsed:.2f} s"
 
     @pytest.mark.slow
     def test_concurrent_pipelines_isolated(self, client, check_mock_http):
@@ -161,11 +156,11 @@ class TestRateLimiting:
 
         assert stats["state"] == "completed"
         completed = stats.get("jobs_completed", 0)
-        assert completed == 5, (
-            f"Expected 5 completed jobs (5 batches), got {completed}. Stats: {stats}"
-        )
+        assert (
+            completed == 5
+        ), f"Expected 5 completed jobs (5 batches), got {completed}. Stats: {stats}"
 
-    def test_records_reach_destination(self, client, check_mock_http):
+    def test_records_reach_destination(self, client, reset_mock_http):
         """
         Fast pipeline: all records should arrive at the mock HTTP destination.
         """
@@ -180,5 +175,7 @@ class TestRateLimiting:
 
         assert resp["total"] > 0, "No records received by mock HTTP server"
         records = resp["records"]
-        assert any("_rl_dispatched_at" in r for r in records), "Passthrough transformation was not applied to any record"
+        assert any(
+            "_rl_dispatched_at" in r for r in records
+        ), "Passthrough transformation was not applied to any record"
         assert any("_rl_batch_id" in r for r in records), "batch_id not stamped in any record"

@@ -50,7 +50,9 @@ JOB_DISPATCH_LEASE_SECONDS = JOB_LEASES.dispatch_lease_seconds
 
 JOB_MAX_ATTEMPTS = JOB_LEASES.max_attempts
 
-LEASE_CHECK_INTERVAL = 60.0  # seconds between lease sweeps
+# Seconds between lease sweeps. A stack with short leases (the distributed chaos tests)
+# sweeps every few seconds; with the default 60 a lost job waited up to a minute more.
+LEASE_CHECK_INTERVAL = float(os.getenv("JOB_LEASE_SWEEP_SECONDS", "60"))
 
 # The dispatcher hands control back to the drive loop this often, so lease sweeps
 # and the in-flight cap are re-evaluated even at very low rate limits.

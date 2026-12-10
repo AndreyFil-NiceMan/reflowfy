@@ -56,10 +56,12 @@ jobs:
 
       - name: Unit tests with coverage
         # fail_under in [tool.coverage.report] is the gate. --timeout fails a hung test
-        # and dumps every thread's stack, so the log shows where it stuck.
+        # and dumps every thread's stack, so the log shows where it stuck. -n auto: the
+        # suite is safe under xdist and pytest-cov combines the workers' data (99.71%,
+        # 72 s serial -> 30 s on 4 cores, measured 2026-12-09).
         run: >-
           uv run --locked --no-build --no-sync
-          pytest tests/unit --timeout=300 --timeout-method=thread
+          pytest tests/unit -n auto --timeout=300 --timeout-method=thread
           --cov --cov-report=term --cov-report=xml
 
       - name: CLI tests (the reflowfy command in a scaffolded project)

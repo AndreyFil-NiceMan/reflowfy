@@ -41,7 +41,10 @@ class TestAsyncDelivery:
         assert delivered_users(sink, channel) == {str(i): f"user-{i}" for i in ids(500)}
         assert sink.api_stats(channel)["calls"] == 500
         for item in manager.jobs(execution):
-            assert set(item["stats"]["transformation_times"]) == {"dist_behaviors", "dist_lookup_user"}
+            assert set(item["stats"]["transformation_times"]) == {
+                "dist_behaviors",
+                "dist_lookup_user",
+            }
 
     def test_the_lookups_overlap_within_a_job_but_never_exceed_the_cap(
         self, manager: Manager, sink: Sink, channel: str, params: Params
@@ -80,7 +83,9 @@ class TestAsyncDelivery:
         }
         assert by_job == {2: {"skip requested": 2}, 1: {"skip requested": 1}}, by_job
 
-    def test_a_404_drops_only_that_record(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_a_404_drops_only_that_record(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         sink.api_rules(channel, missing_ids=[7, 42])
         execution = manager.run(PIPELINE, params(total=100, per_job=25))
 
@@ -137,11 +142,11 @@ class TestTheWorkerStaysResponsive:
     def test_a_long_async_step_does_not_get_the_worker_evicted(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        """Each job spends ~25 s in the async step (50 lookups x 1 s, 2 at a time), far past
-        the Kafka session timeout. The step awaits on the worker's own loop, so a stalled loop
+        """Each job spends ~15 s in the async step (50 lookups x 0.6 s, 2 at a time), past
+        the Kafka session timeout (10 s). The step awaits on the worker's own loop, so a stalled loop
         would miss heartbeats, the group would rebalance, and the job would run twice. It must
         run once: one attempt per job and nothing delivered twice."""
-        sink.api_rules(channel, slow_ms=1000)
+        sink.api_rules(channel, slow_ms=600)
         execution = manager.run(PIPELINE, params(total=100, per_job=50, concurrency=2))
 
         stats = manager.wait(execution, timeout=600)
@@ -160,11 +165,13 @@ class TestAsyncChaos:
         """The kill lands while jobs are awaiting lookups, before their write; the lease
         re-runs them. Nothing lost, nothing written twice."""
         sink.api_rules(channel, slow_ms=500)
-        execution = manager.run(PIPELINE, params(total=200, per_job=20, concurrency=2), rate_limit=600)
+        execution = manager.run(
+            PIPELINE, params(total=120, per_job=20, concurrency=2), rate_limit=600
+        )
         manager.wait_jobs(execution, at_least=2)
 
         chaos.kill_worker()
 
         stats = manager.wait(execution, timeout=900)
         assert stats["state"] == "completed", stats
-        assert_exactly_once(sink, channel, ids(200))
+        assert_exactly_once(sink, channel, ids(120))

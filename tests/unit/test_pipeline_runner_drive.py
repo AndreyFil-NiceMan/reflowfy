@@ -970,3 +970,23 @@ async def test_run_async_inside_a_uvloop_that_nest_asyncio_cannot_patch(monkeypa
     fake.apply = refuse  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "nest_asyncio", fake)
     assert loop_mod._run_async(_answer()) == 42
+
+
+@pytest.mark.parametrize("env, expected", [({}, 60.0), ({"JOB_LEASE_SWEEP_SECONDS": "5"}, 5.0)])
+def test_the_lease_sweep_interval_comes_from_the_environment(
+    env: Dict[str, str], expected: float
+) -> None:
+    """Read at import, like the other drive-loop tunables: a fresh interpreter sees it."""
+    import os
+    import subprocess
+
+    probe = "import reflowfy.reflow_manager.drive_loop as d; print(d.LEASE_CHECK_INTERVAL)"
+    clean = {k: v for k, v in os.environ.items() if k != "JOB_LEASE_SWEEP_SECONDS"}
+    out = subprocess.run(
+        [sys.executable, "-c", probe],
+        env={**clean, **env},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert float(out.strip().splitlines()[-1]) == expected

@@ -12,7 +12,13 @@ from typing import Any, Callable, Dict, List
 
 import pytest
 
-from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
+from tests.e2e_distributed.helpers import (
+    Manager,
+    Sink,
+    assert_exactly_once,
+    wait_until_nothing_in_flight,
+    wait_until_sent,
+)
 
 Params = Callable[..., Dict[str, Any]]
 
@@ -247,13 +253,14 @@ class TestRateLimitAndPause:
     def test_pause_and_resume_an_id_run(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        execution = manager.run("dist_ids_b1", params(records=ids(40)), rate_limit=60)
-        manager.wait_jobs(execution, at_least=5)
+        execution = manager.run("dist_ids_b1", params(records=ids(40)), rate_limit=120)
+        wait_until_sent(manager, execution, at_least=5)
         assert manager.post(f"/executions/{execution}/pause").status_code == 200
-        time.sleep(6)
+        wait_until_nothing_in_flight(manager, execution)
         settled = sink.report(channel)["records"]
-        time.sleep(6)
+        time.sleep(4)
         assert sink.report(channel)["records"] == settled
+        assert 5 <= settled < 40
 
         assert manager.post(f"/executions/{execution}/resume").status_code == 200
 
@@ -271,9 +278,9 @@ class TestCancel:
         cancel = manager.post(f"/executions/{execution}/cancel")
 
         assert cancel.status_code == 200 and cancel.json()["cancelled_jobs"] > 0, cancel.text
-        time.sleep(8)
+        wait_until_nothing_in_flight(manager, execution)
         settled = sink.report(channel)["records"]
-        time.sleep(6)
+        time.sleep(4)
         assert sink.report(channel)["records"] == settled, "ids were processed after the cancel"
         assert 5 <= settled < 60
         assert manager.stats(execution)["state"] == "cancelled"
@@ -330,18 +337,19 @@ class TestChaos:
     def test_a_killed_worker_loses_no_ids(
         self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
     ):
-        execution = manager.run("dist_ids_b7", params(records=ids(140), slow_s=2.0), rate_limit=600)
+        execution = manager.run("dist_ids_b7", params(records=ids(84), slow_s=1.0), rate_limit=600)
         manager.wait_jobs(execution, at_least=4)
 
         chaos.kill_worker()
 
         assert manager.wait(execution, timeout=900)["state"] == "completed"
-        assert_exactly_once(sink, channel, ids(140))
+        assert_exactly_once(sink, channel, ids(84))
 
     def test_a_restarted_manager_resumes_an_id_run(
         self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
     ):
-        execution = manager.run("dist_ids_b1", params(records=ids(100)), rate_limit=120)
+        # 10 jobs/s: the restart (a few seconds) lands with most of the 100 still ahead.
+        execution = manager.run("dist_ids_b1", params(records=ids(100)), rate_limit=600)
         manager.wait_jobs(execution, at_least=10)
 
         chaos.restart_manager()

@@ -142,9 +142,17 @@ services:
         # Wait for Zookeeper via simple TCP (bypasses cub's SASL issue)
         echo "Waiting for Zookeeper..."
         while ! nc -z e2e-zookeeper 2181 2>/dev/null; do sleep 1; done
+        # A restarted broker finds its previous registration until that ZooKeeper
+        # session expires (~18 s) and would exit with NodeExists: wait it out. A fresh
+        # stack has none, so this costs one ~1 s check.
+        while zookeeper-shell e2e-zookeeper:2181 stat /brokers/ids/1 > /dev/null 2>&1; do
+          echo "Waiting for the previous broker registration to expire..."
+          sleep 2
+        done
         echo "Zookeeper is ready, starting Kafka..."
-        # Run Confluent's configure + launch directly (skips cub zk-ready)
-        /etc/confluent/docker/ensure
+        # Run Confluent's configure + launch directly. Not /etc/confluent/docker/ensure:
+        # its `cub zk-ready` cannot connect with SASL on and waited out its 40 s timeout
+        # on every start; the nc loop above is the ZooKeeper check.
         /etc/confluent/docker/configure
         /etc/confluent/docker/launch
     networks:

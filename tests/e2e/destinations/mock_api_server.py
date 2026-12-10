@@ -133,10 +133,12 @@ async def get_records(limit: int = 100, offset: int = 0):
 
 @app.delete("/reset")
 async def reset_data():
+    """Clear what /webhook received. Not the per-run logs (/items, /gaps): their run keys
+    are unique per test, and a reset by one test would wipe another's while the E2E
+    suite runs in parallel."""
     global received_records, received_batches
     received_records = []
     received_batches = []
-    item_runs.clear()
     return {"status": "reset"}
 
 
@@ -186,9 +188,7 @@ async def receive_item(
         body: Any = json.loads(raw) if raw else None
     except ValueError:
         body = raw.decode("utf-8", "replace")
-    state.received.append(
-        {"item_id": item_id, "method": request.method, "job": job, "body": body}
-    )
+    state.received.append({"item_id": item_id, "method": request.method, "job": job, "body": body})
     return {"status": "received", "item_id": item_id}
 
 

@@ -17,6 +17,7 @@ import uuid
 
 import httpx
 import pytest
+from sqlalchemy import create_engine, text
 from tests.e2e.polling import POLL_INTERVAL
 
 TIMEOUT = 30.0
@@ -28,6 +29,10 @@ MULTI_SCHEDULE_FREQUENT_PIPELINE = "e2e_multi_schedule_frequent_test"
 PAUSE_PIPELINE = "e2e_scheduled_pause_test"
 # Pause/resume go through the public API, which forwards them to the manager.
 API_URL = os.getenv("E2E_API_URL", "http://localhost:8003")
+# The manager's own database, to make a schedule due without waiting for its cron time.
+SQL_CONNECTION_URL = os.getenv(
+    "SQL_CONNECTION_URL", "postgresql://reflowfy:reflowfy@localhost:5433/reflowfy_e2e"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -57,6 +62,37 @@ def _get_named_schedule(
         if entry["schedule_name"] == schedule_name:
             return entry
     return None
+
+
+def _make_due(pipeline_name: str, schedule_name: str | None = None) -> bool:
+    """Set the schedule's next_run_at a second in the past, as if its cron time had come.
+
+    The tests that wait for a cron fire used to wait for the next minute boundary (up to
+    60 s each, ~4 min per run); the scheduler polls every 2 s in E2E, so a due row fires
+    at its next poll. What fires it is unchanged: the scheduler's own query for enabled,
+    unpaused rows with next_run_at <= now. Returns False when the database cannot be
+    reached from the test host (a remote deployment); the test then waits for the cron
+    time as before.
+    """
+    query = (
+        "UPDATE pipeline_schedules"
+        " SET next_run_at = (now() AT TIME ZONE 'utc') - interval '1 second'"
+        " WHERE pipeline_name = :pipeline"
+    )
+    params = {"pipeline": pipeline_name}
+    if schedule_name is not None:
+        query += " AND schedule_name = :schedule"
+        params["schedule"] = schedule_name
+    try:
+        engine = create_engine(SQL_CONNECTION_URL)
+        try:
+            with engine.begin() as conn:
+                updated = conn.execute(text(query), params).rowcount
+        finally:
+            engine.dispose()
+    except Exception:
+        return False
+    return updated > 0
 
 
 def _wait_for_new_execution(
@@ -267,6 +303,7 @@ class TestSchedulerAutoTrigger:
         assert entry_before is not None
 
         last_exec_before = entry_before.get("last_execution_id")
+        _make_due(SCHEDULED_PIPELINE)
 
         # Wait up to 90s for a new auto-triggered execution
         max_wait = 90
@@ -287,6 +324,7 @@ class TestSchedulerAutoTrigger:
     @pytest.mark.slow
     def test_scheduler_advances_next_run_at_after_auto_fire(self, reflow_client):
         """After an auto-fire, next_run_at must advance to the next cron tick."""
+        _make_due(SCHEDULED_PIPELINE)  # read below: the past time it fires at
         entry_before = _get_schedule(reflow_client, SCHEDULED_PIPELINE)
         assert entry_before is not None
         next_run_before = entry_before["next_run_at"]
@@ -504,6 +542,7 @@ class TestMultiScheduleParamsReachTheFiredExecution:
         fast_before = _get_named_schedule(reflow_client, MULTI_SCHEDULE_FREQUENT_PIPELINE, "fast")
         full_before = _get_named_schedule(reflow_client, MULTI_SCHEDULE_FREQUENT_PIPELINE, "full")
         assert fast_before is not None and full_before is not None
+        _make_due(MULTI_SCHEDULE_FREQUENT_PIPELINE)  # both schedules
 
         fast_execution_id = _wait_for_new_execution(
             reflow_client,
@@ -568,6 +607,8 @@ class TestPauseAndResumeSchedules:
 
             # A fire that started before the pause may still land; after it, none may.
             time.sleep(3 * POLL_INTERVAL)
+            # Due now, not at the next minute: the wait below is then a few polls.
+            _make_due(PAUSE_PIPELINE, "default")
             paused = _get_named_schedule(reflow_client, PAUSE_PIPELINE, "default")
             assert paused is not None and paused["paused"] is True
             last_before = paused["last_execution_id"]
@@ -597,6 +638,7 @@ class TestPauseAndResumeSchedules:
             assert schedule["paused"] is False
             assert _parse(schedule["next_run_at"]) > _utc_now()  # not fired at once
 
+            _make_due(PAUSE_PIPELINE, "default")
             new_execution = _wait_for_new_execution(
                 reflow_client, PAUSE_PIPELINE, "default", last_before, max_wait=90
             )
