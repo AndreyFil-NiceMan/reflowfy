@@ -5,12 +5,14 @@ in-process — its /metrics reflects job execution and its logs (configured with
 LOG_DESTINATION=elastic by the harness) ship to the e2e Elasticsearch.
 """
 
+import subprocess
 import time
+from datetime import datetime, timezone
 
 import httpx
 import pytest
 
-from tests.e2e.conftest import ELASTICSEARCH_URL, REFLOW_MANAGER_URL
+from tests.e2e.conftest import API_URL, ELASTICSEARCH_URL, REFLOW_MANAGER_URL
 from tests.e2e.polling import POLL_INTERVAL
 
 
@@ -67,3 +69,53 @@ def test_logs_land_in_elastic(check_reflow_manager, check_elasticsearch, reflow_
         time.sleep(POLL_INTERVAL)
 
     assert total > 0, "no reflowfy logs found in Elasticsearch (reflowfy-logs-*)"
+
+
+def test_the_api_restarts_quickly_and_ships_its_startup_logs(check_elasticsearch):
+    """uvicorn.run closes our Elasticsearch log handler (logging.config.dictConfig)
+    while holding logging's module lock. Joining the shipper there deadlocked it
+    until the 5 s join timeout, so the API took ~6.5 s to answer after a restart.
+    The lines logged before uvicorn took over still reach Elasticsearch."""
+    from elasticsearch import Elasticsearch
+
+    restarted_at = datetime.now(timezone.utc)
+    subprocess.run(
+        ["docker", "restart", "-t", "1", "reflofy-e2e-api"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    started = time.monotonic()
+    healthy_after = None
+    while time.monotonic() - started < 30:
+        try:
+            if httpx.get(f"{API_URL}/health", timeout=1.0).status_code == 200:
+                healthy_after = time.monotonic() - started
+                break
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.1)
+
+    assert healthy_after is not None, "the API did not come back within 30 s"
+    assert healthy_after < 4.5, f"the API took {healthy_after:.1f} s to answer after a restart"
+
+    es = Elasticsearch(hosts=[ELASTICSEARCH_URL])
+    query = {
+        "bool": {
+            "filter": [
+                {"match": {"service.name": "api"}},
+                {"match_phrase": {"event.action": "service_listen"}},
+                {"range": {"@timestamp": {"gte": restarted_at.isoformat()}}},
+            ]
+        }
+    }
+    deadline = time.time() + 30
+    hits = 0
+    while time.time() < deadline:
+        es.indices.refresh(index="reflowfy-logs*", ignore_unavailable=True)
+        res = es.search(index="reflowfy-logs*", query=query, size=0, ignore_unavailable=True)
+        hits = res["hits"]["total"]["value"]
+        if hits:
+            break
+        time.sleep(POLL_INTERVAL)
+    assert hits, "the API's startup line (service_listen) never reached Elasticsearch"

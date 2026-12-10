@@ -43,7 +43,10 @@ E2E_API_URL="http://localhost:8003"
 # One partition each: the concurrency test checks that concurrency=1 keeps order;
 # e2e-rd-*: one @destination(per_record=True) job writes to all three
 # (tests/e2e/destinations/test_record_destination.py).
-E2E_TOPICS=(reflow.jobs e2e-test-destination e2e-kafka-concurrency e2e-kafka-headers
+# NAME or NAME:PARTITIONS. reflow.jobs has 4 so the distributed stack's two workers both
+# take jobs (the manager sends them unkeyed, spread over the partitions); the test topics
+# keep 1, since the ordering tests read one partition.
+E2E_TOPICS=(reflow.jobs:4 e2e-test-destination e2e-kafka-concurrency e2e-kafka-headers
             e2e-rd-eu e2e-rd-us e2e-rd-apac e2e-cli)
 
 # ------------------------------------------------------------------------------

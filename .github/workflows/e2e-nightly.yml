@@ -56,7 +56,7 @@ jobs:
           docker compose -f docker-compose.yml \
             -f ../scripts/e2e-distributed.override.yml \
             -f ../scripts/e2e-distributed-sink.override.yml \
-            up -d --build worker reflow-manager api e2e-sink
+            up -d --build worker worker-2 reflow-manager api e2e-sink
           for _ in $(seq 1 60); do
             curl -fsS "$E2E_DIST_MANAGER_URL/health" >/dev/null && exit 0
             sleep 5
@@ -76,10 +76,12 @@ jobs:
         # tests/e2e runs over Kafka with e2e-distributed.override.yml in place.
         run: uv run pytest tests/e2e/test_authoring_api.py tests/e2e/test_framework_gaps.py --timeout=1800 -v
 
-      - name: Chaos (kills a worker / the manager)
+      - name: Chaos (kills a worker / the manager, restarts the API)
         env:
           E2E_DIST_KILL_WORKER_CMD: docker restart -t 0 reflofy-e2e-worker
           E2E_DIST_RESTART_MANAGER_CMD: docker restart -t 0 reflofy-e2e-reflow-manager
+          E2E_DIST_API_URL: http://localhost:8003
+          E2E_DIST_RESTART_API_CMD: docker restart -t 1 reflofy-e2e-api
         run: uv run pytest tests/e2e_distributed -m chaos --timeout=1800 -v
 
       - name: Service logs
@@ -89,7 +91,7 @@ jobs:
           docker compose -f docker-compose.yml \
             -f ../scripts/e2e-distributed.override.yml \
             -f ../scripts/e2e-distributed-sink.override.yml \
-            logs --tail=300 reflow-manager worker api e2e-sink || true
+            logs --tail=300 reflow-manager worker worker-2 api e2e-sink || true
 
       - name: Tear down
         if: always()

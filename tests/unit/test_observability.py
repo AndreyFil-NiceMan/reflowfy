@@ -581,3 +581,44 @@ def test_chart_passes_the_pod_identity_to_every_service():
         assert f"name: {var}" in block and f"fieldPath: {path}" in block
     for service in ("api.yaml", "reflow-manager.yaml", "worker.yaml"):
         assert 'include "reflowfy.observability.env"' in (templates / service).read_text()
+
+
+def test_dict_config_does_not_wait_on_a_shipper_mid_flush(monkeypatch):
+    """uvicorn.run calls logging.config.dictConfig, which closes our handler while
+    holding logging's module lock. A shipper mid-bulk needs that lock (urllib3 logs
+    at debug), so joining it there waited out the whole join timeout: 5 s on every
+    API and manager start."""
+    import logging.config
+    import threading
+
+    flushing = threading.Event()
+    probe = logging.getLogger("reflowfy-test.urllib3-like")
+
+    def fake_bulk(client, actions, **kw):
+        acts = list(actions)
+        flushing.set()
+        time.sleep(0.2)  # let dictConfig take the module lock first
+        probe.manager._clear_cache()  # force isEnabledFor to take the lock
+        probe.isEnabledFor(logging.DEBUG)
+        return (len(acts), [])
+
+    monkeypatch.setattr(
+        "reflowfy.observability.elastic_handler.helpers.bulk", fake_bulk
+    )
+    h = ElasticLogHandler(
+        service_name="api", client=object(),
+        flush_docs=1, flush_seconds=0.05, queue_max=100,
+    )
+    h.setFormatter(ECSJSONFormatter("api"))
+    holder = logging.getLogger("reflowfy-test.dictconfig")
+    holder.addHandler(h)
+    try:
+        h.emit(_record("starting"))
+        assert flushing.wait(2)
+        started = time.monotonic()
+        logging.config.dictConfig({"version": 1, "disable_existing_loggers": False})
+        assert time.monotonic() - started < 2
+    finally:
+        holder.removeHandler(h)
+    h._thread.join(timeout=5)  # the shipper still finishes once the lock is free
+    assert not h._thread.is_alive()

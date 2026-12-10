@@ -463,6 +463,26 @@ class TestChaos:
         assert stats["state"] == "completed", stats
         assert_exactly_once(sink, channel, ids(300))
 
+    def test_a_restarted_api_serves_at_once_and_its_runs_arrive(
+        self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
+    ):
+        """uvicorn.run closes the Elasticsearch log handler while holding logging's module
+        lock; joining the shipper there deadlocked until its 5 s timeout, so the API took
+        ~6.5 s to serve after every restart. A run sent through the restarted API then goes
+        over Kafka to the workers like any other."""
+        from tests.e2e_distributed.conftest import API_RESTART_BUDGET_S, API_URL
+
+        took = chaos.restart_api()
+        assert took < API_RESTART_BUDGET_S, f"the API took {took:.1f} s to serve again"
+
+        response = httpx.post(
+            f"{API_URL}/pipelines/{PIPELINE}/run", params=params(total=40, per_job=4), timeout=60
+        )
+        assert response.status_code == 200, response.text
+        stats = manager.wait(response.json()["execution_id"], timeout=300)
+        assert stats["state"] == "completed" and stats["total_jobs"] == 10, stats
+        assert_exactly_once(sink, channel, ids(40))
+
     def test_a_restarted_manager_resumes_the_run(self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any):
         execution = manager.run(PIPELINE, params(total=100, per_job=1), rate_limit=120)
         manager.wait_jobs(execution, at_least=10)

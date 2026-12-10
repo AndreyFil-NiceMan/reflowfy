@@ -11,6 +11,11 @@ variables (defaults in parentheses):
     E2E_DIST_ES=1               also run the Elasticsearch tests (index "docs" with seq 1..N)
     E2E_DIST_KILL_WORKER_CMD    shell command that force-kills one worker   (enables @chaos worker tests)
     E2E_DIST_RESTART_MANAGER_CMD  shell command that force-kills the manager (enables @chaos manager tests)
+    E2E_DIST_API_URL            the public API as the test runner sees it   (http://localhost:8000)
+    E2E_DIST_RESTART_API_CMD    shell command that restarts the API         (enables the @chaos API test)
+    E2E_DIST_API_RESTART_BUDGET_S  seconds the API may take to serve again once that command
+                                returns (4.5: a container restart; a cluster that schedules a
+                                new pod needs more)
 
 The pipelines in ``pipelines/dist_pipelines.py`` must be built into the deployment's images.
 See README.md.
@@ -33,6 +38,9 @@ SINK_INTERNAL_URL = os.getenv("E2E_DIST_SINK_INTERNAL_URL", "http://e2e-sink:808
 ES_INTERNAL_URL = os.getenv("E2E_DIST_ES_INTERNAL_URL", "http://es:9200")
 KILL_WORKER_CMD = os.getenv("E2E_DIST_KILL_WORKER_CMD", "")
 RESTART_MANAGER_CMD = os.getenv("E2E_DIST_RESTART_MANAGER_CMD", "")
+API_URL = os.getenv("E2E_DIST_API_URL", "http://localhost:8000")
+RESTART_API_CMD = os.getenv("E2E_DIST_RESTART_API_CMD", "")
+API_RESTART_BUDGET_S = float(os.getenv("E2E_DIST_API_RESTART_BUDGET_S", "4.5"))
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -131,6 +139,19 @@ class Chaos:
                 pass
             time.sleep(2)
         raise AssertionError("manager did not come back within 180s")
+
+    def restart_api(self) -> float:
+        """Restart the API; return the seconds from the command's return until it serves."""
+        self._run(RESTART_API_CMD, "RESTART_API")
+        started = time.monotonic()
+        while time.monotonic() - started < 180:
+            try:
+                if httpx.get(f"{API_URL}/health", timeout=1).status_code == 200:
+                    return time.monotonic() - started
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.1)
+        raise AssertionError("the API did not come back within 180s")
 
 
 @pytest.fixture

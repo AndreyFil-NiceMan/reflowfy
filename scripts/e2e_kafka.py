@@ -5,7 +5,8 @@ reset needed a dozen of them (~11 s). This talks to the broker's SASL listener o
 host (localhost:9095, the one the host-side tests use) with aiokafka's admin client.
 
     python scripts/e2e_kafka.py wait [--timeout 120]
-    python scripts/e2e_kafka.py create TOPIC...      # 1 partition each, if missing
+    python scripts/e2e_kafka.py create TOPIC...      # if missing; TOPIC or TOPIC:PARTITIONS
+                                                     # (default 1)
     python scripts/e2e_kafka.py reset TOPIC...       # delete every non-internal topic,
                                                      # wait until gone, create TOPIC...
 
@@ -20,7 +21,7 @@ import logging
 import os
 import sys
 import time
-from typing import Any, List, Set
+from typing import Any, Dict, List, Set
 
 from aiokafka.admin import AIOKafkaAdminClient, NewTopic
 from aiokafka.errors import (
@@ -46,9 +47,19 @@ async def _user_topics(admin: Any) -> Set[str]:
     return {t for t in await admin.list_topics() if not t.startswith("_")}
 
 
-async def _create(admin: Any, topics: List[str]) -> None:
+def _parse(specs: List[str]) -> Dict[str, int]:
+    """`name` or `name:partitions` -> {name: partitions}."""
+    topics: Dict[str, int] = {}
+    for spec in specs:
+        name, _, count = spec.partition(":")
+        topics[name] = int(count) if count else 1
+    return topics
+
+
+async def _create(admin: Any, specs: List[str]) -> None:
     # Creation is asynchronous on the broker, and a topic still being deleted (right
     # after a reset) refuses to be created yet: retry the missing ones until listed.
+    topics = _parse(specs)
     deadline = time.monotonic() + 30
     left = set(topics)
     while time.monotonic() < deadline:
@@ -57,7 +68,10 @@ async def _create(admin: Any, topics: List[str]) -> None:
             return
         try:
             await admin.create_topics(
-                [NewTopic(name=t, num_partitions=1, replication_factor=1) for t in sorted(left)]
+                [
+                    NewTopic(name=t, num_partitions=topics[t], replication_factor=1)
+                    for t in sorted(left)
+                ]
             )
         except (TopicAlreadyExistsError, KafkaError):
             pass

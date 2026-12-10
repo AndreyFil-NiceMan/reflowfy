@@ -1,0 +1,15 @@
+feature = "The API no longer waits 5 s at startup on the Elasticsearch log handler"
+
+[[cover]]
+what = """uvicorn.run calls logging.config.dictConfig, which closes ElasticLogHandler while holding
+logging's module lock. close() joined the shipper thread, which needs that lock as soon as
+urllib3 logs a debug line mid-bulk, so it waited out the 5 s join timeout: the API took ~6.5 s
+to serve after every start. close() now skips the join when the caller holds the lock; the
+daemon shipper still ships the tail once the lock is free."""
+source = ["reflowfy/observability/elastic_handler.py"]
+unit = ["tests/unit/test_observability.py::test_dict_config_does_not_wait_on_a_shipper_mid_flush"]
+e2e = ["tests/e2e/test_observability.py::test_the_api_restarts_quickly_and_ships_its_startup_logs"]
+e2e_dist = ["tests/e2e_distributed/test_abstract_pipelines.py::TestChaos::test_a_restarted_api_serves_at_once_and_its_runs_arrive"]
+
+[cover.observability]
+none = "a startup-latency fix: no new outcome, state or decision to log, store or count"
