@@ -79,7 +79,7 @@ current_mode() {
 app_services() {
     printf '%s\n' reflow-manager api
     if [ "$(current_mode)" = distributed ]; then
-        printf '%s\n' worker worker-2 worker-3 worker-4 e2e-sink
+        printf '%s\n' worker worker-2 worker-3 worker-4 worker-5 worker-6 e2e-sink
     fi
 }
 
@@ -264,6 +264,8 @@ $mounts
   worker-2: *dev-worker
   worker-3: *dev-worker
   worker-4: *dev-worker
+  worker-5: *dev-worker
+  worker-6: *dev-worker
   e2e-sink:
     volumes:
       - $PROJECT_ROOT/tests:/app/tests:ro
@@ -358,6 +360,8 @@ set_mode() {
 
 # What tests/e2e_distributed reads (the same values as the nightly workflow).
 export_dist_env() {
+    # `-p tests.e2e_distributed.long_first` is imported before pytest adds the rootdir.
+    export PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}"
     export E2E_DIST_MANAGER_URL="$E2E_MANAGER_URL"
     export E2E_DIST_SINK_URL="http://localhost:8090"
     export E2E_DIST_ES=1
@@ -407,7 +411,7 @@ cmd_up() {
     mapfile -t services < <(app_services)
     app_compose up -d --no-build postgres "${services[@]}"
     if [ "$(current_mode)" = local ]; then
-        app_compose rm -sf worker worker-2 worker-3 worker-4 e2e-sink > /dev/null 2>&1 || true
+        app_compose rm -sf worker worker-2 worker-3 worker-4 worker-5 worker-6 e2e-sink > /dev/null 2>&1 || true
     fi
 
     timer_start "wait for services"
@@ -479,18 +483,20 @@ cmd_reload() {
 }
 
 cmd_test() {
-    local args=("$@") paths mode_arg="" phases=""
+    local args=("$@") paths mode_arg="" phases="" chaos_phases=""
     case ${args[0]:-} in
         dist | distributed)
             mode_arg=--distributed
             # Most of this suite waits (rate limits, pauses, polls), not the machine:
             # 12 processes on 4 cores take it from ~13 min to under 2 (8: ~2, 16: no
             # better; worksteal measured slower). Every test has its own sink channel.
-            args=(tests/e2e_distributed -m "not chaos" -n "${E2E_DIST_XDIST:-12}" --dist load "${args[@]:1}")
+            args=(tests/e2e_distributed -m "not chaos" -n "${E2E_DIST_XDIST:-12}" --dist load
+                  -p tests.e2e_distributed.long_first "${args[@]:1}")
             ;;
         chaos)
             mode_arg=--distributed
             args=(tests/e2e_distributed -m chaos "${args[@]:1}")
+            chaos_phases=1
             ;;
         "" | -*)
             # Options only (or nothing): run all of tests/e2e with them. Without a
@@ -518,7 +524,14 @@ cmd_test() {
     export_test_env
     [ "$(current_mode)" = distributed ] && export_dist_env
     local code=0
-    if [ -n "$phases" ]; then
+    if [ -n "$chaos_phases" ]; then
+        # Worker kills and the API restart together: each test tolerates a worker
+        # killed at any moment (that is what it checks). Then the manager restarts,
+        # one at a time: a restart fails any other run that is still planning.
+        pytest "${args[@]}" -k "not manager" -n "${E2E_CHAOS_XDIST:-6}" --dist load \
+            -v --tb=short -ra || code=$?
+        pytest "${args[@]}" -k manager -v --tb=short -ra || code=$?
+    elif [ -n "$phases" ]; then
         pytest "${args[@]}" "${DESELECT[@]}" -m "not serial and not webhook_reader" \
             -n "${E2E_XDIST:-6}" --dist loadgroup -v --tb=short -ra || code=$?
         pytest "${args[@]}" "${DESELECT[@]}" -m webhook_reader -v --tb=short -ra || code=$?

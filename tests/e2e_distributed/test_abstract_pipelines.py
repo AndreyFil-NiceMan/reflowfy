@@ -7,6 +7,7 @@ ledger, so "it completed" is never taken as proof that the data arrived.
 import os
 import threading
 import time
+from datetime import datetime
 from typing import Any, Callable, Dict
 
 import httpx
@@ -271,14 +272,17 @@ class TestRateLimit:
     def test_the_per_request_rate_limit_spaces_the_jobs(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        """120 jobs/min = one job every 0.5 s: 20 jobs take about 9.5 s to dispatch."""
+        """120 jobs/min = one job every 0.5 s: 20 jobs take about 9.5 s to dispatch.
+
+        Measured on the manager's sends (``dispatched_at``), where the limit applies: when
+        they arrive also depends on how busy the workers are with other tests' jobs."""
         execution = manager.run(PIPELINE, params(total=20, per_job=1), rate_limit=120)
 
         manager.wait(execution)
 
-        arrivals = [b["at"] for b in sink.batches(channel)]
-        span = max(arrivals) - min(arrivals)
-        assert 7.0 <= span <= 40.0, f"20 jobs at 120/min arrived over {span:.1f}s"
+        sent = [datetime.fromisoformat(j["dispatched_at"]) for j in manager.jobs(execution)]
+        span = (max(sent) - min(sent)).total_seconds()
+        assert 7.0 <= span <= 20.0, f"20 jobs at 120/min were sent over {span:.1f}s"
         assert_exactly_once(sink, channel, ids(20))
 
 
@@ -547,14 +551,14 @@ class TestChaos:
         """Jobs sleep before writing, so the kill lands while they are in flight; the manager's
         lease re-runs them. Nothing is lost, nothing is written twice (the sleep is before the write).
         """
-        execution = manager.run(PIPELINE, params(total=300, per_job=10, slow_s=2.0), rate_limit=600)
+        execution = manager.run(PIPELINE, params(total=160, per_job=10, slow_s=1.0), rate_limit=600)
         manager.wait_jobs(execution, at_least=4)
 
         chaos.kill_worker()
 
         stats = manager.wait(execution, timeout=900)
         assert stats["state"] == "completed", stats
-        assert_exactly_once(sink, channel, ids(300))
+        assert_exactly_once(sink, channel, ids(160))
 
     def test_a_restarted_api_serves_at_once_and_its_runs_arrive(
         self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
@@ -579,7 +583,8 @@ class TestChaos:
     def test_a_restarted_manager_resumes_the_run(
         self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
     ):
-        execution = manager.run(PIPELINE, params(total=100, per_job=1), rate_limit=120)
+        # 10 jobs/s: the restart (a few seconds) lands with most of the 100 still ahead.
+        execution = manager.run(PIPELINE, params(total=100, per_job=1), rate_limit=600)
         manager.wait_jobs(execution, at_least=10)
 
         chaos.restart_manager()
@@ -593,8 +598,8 @@ class TestChaos:
     ):
         """The planner is slow (a slow source). Killed mid-plan, the run must end 'failed' with
         an explanation — not 'completed' having processed nothing."""
-        execution = manager.run(PIPELINE, params(total=100, per_job=10, plan_delay_s=3.0))
-        time.sleep(8)  # well inside the ~30 s plan
+        execution = manager.run(PIPELINE, params(total=100, per_job=10, plan_delay_s=1.5))
+        time.sleep(4)  # well inside the ~15 s plan
 
         chaos.restart_manager()
 

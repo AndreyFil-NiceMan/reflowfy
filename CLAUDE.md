@@ -52,8 +52,8 @@ uv run pytest tests/cli -n auto     # the `reflowfy` command as a subprocess in 
                                            # tests that count the mock /webhook, then the two that
                                            # restart a service (markers in tests/e2e/conftest.py)
 ./scripts/e2e_dev.sh test destinations     # a suite name, or any pytest args
-./scripts/e2e_dev.sh test dist             # tests/e2e_distributed (not chaos) over Kafka + four workers
-                                           # (worker..worker-4, one per reflow.jobs partition), tests
+./scripts/e2e_dev.sh test dist             # tests/e2e_distributed (not chaos) over Kafka + six workers
+                                           # (worker..worker-6, one per reflow.jobs partition), tests
                                            # --dist load at -n 12 (E2E_DIST_XDIST); <2 min, was 13;
                                            # switches the stack to distributed mode (`up --local` back)
 ./scripts/e2e_dev.sh test chaos            # the -m chaos tests (docker restart/kill commands preset)
@@ -925,7 +925,7 @@ Job states: `pending → dispatched → running → completed | failed | dedupli
 
 On SIGTERM the worker **drains**: it stops taking messages, lets the job in progress finish and commit, then leaves the consumer group (`KafkaJobConsumer.request_stop`; a second signal exits at once). A job longer than the pod's `terminationGracePeriodSeconds` (120 s in the chart) is still killed mid-way and re-run once its heartbeat lease expires, re-sending what it had already written.
 
-**Leases** (swept every 60 s by the drive loop): a worker refreshes a running job's `updated_at` every `JOB_HEARTBEAT_SECONDS` (default 30), so `running` with no heartbeat for `JOB_RUNNING_LEASE_SECONDS` (default 300) → back to `pending`, or `failed` after `JOB_MAX_ATTEMPTS` (default 3) claims, counted as `status="lease_expired"`; `dispatched` but never claimed after `JOB_DISPATCH_LEASE_SECONDS` (default 3600) → re-sent. A long job is never mistaken for a dead one; a killed worker is noticed after about 5 minutes. The chart gives workers `terminationGracePeriodSeconds: 120` to finish the job in hand on SIGTERM.
+**Leases** (swept by the drive loop every `JOB_LEASE_SWEEP_SECONDS`, default 60): a worker refreshes a running job's `updated_at` every `JOB_HEARTBEAT_SECONDS` (default 30), so `running` with no heartbeat for `JOB_RUNNING_LEASE_SECONDS` (default 300) → back to `pending`, or `failed` after `JOB_MAX_ATTEMPTS` (default 3) claims, counted as `status="lease_expired"`; `dispatched` but never claimed after `JOB_DISPATCH_LEASE_SECONDS` (default 3600) → re-sent. A long job is never mistaken for a dead one; a killed worker is noticed after about 5 minutes. The chart gives workers `terminationGracePeriodSeconds: 120` to finish the job in hand on SIGTERM. A worker killed without leaving the consumer group holds its partitions until the broker's session timeout (`KAFKA_SESSION_TIMEOUT_MS`, default 10 000; `KAFKA_HEARTBEAT_INTERVAL_MS` 3000), then they move to the other workers; the distributed test stack sets 6 s and short leases (`scripts/e2e-distributed.override.yml`).
 
 **Stopping an execution.** `POST /executions/{id}/cancel` moves a pending, running or paused execution to `cancelled` (terminal), marks every job no worker has started — `pending` or `dispatched` — `cancelled`, and the dispatch loop and the planner stop within about a second (a blocking source call, e.g. the enumeration before the first slice, finishes first). Messages already in Kafka are skipped: the worker's claim (`pending|dispatched → running`) fails for a cancelled job, so it is committed and counted as `reflowfy_jobs_processed_total{status="cancelled"}`. Jobs already `running` cannot be interrupted and finish, so a little more may be delivered after the call returns. Stats show `jobs_cancelled`. A finished execution answers 409.
 

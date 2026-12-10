@@ -60,7 +60,7 @@ jobs:
           docker compose -f docker-compose.yml \
             -f ../scripts/e2e-distributed.override.yml \
             -f ../scripts/e2e-distributed-sink.override.yml \
-            up -d --build worker worker-2 worker-3 worker-4 reflow-manager api e2e-sink
+            up -d --build worker worker-2 worker-3 worker-4 worker-5 worker-6 reflow-manager api e2e-sink
           for _ in $(seq 1 60); do
             curl -fsS "$E2E_DIST_MANAGER_URL/health" >/dev/null && exit 0
             sleep 5
@@ -73,8 +73,9 @@ jobs:
 
       - name: Distributed E2E (no chaos)
         env:
+          PYTHONPATH: .  # for -p tests.e2e_distributed.long_first
           E2E_DIST_ES: "1"
-        run: uv run pytest tests/e2e_distributed -m "not chaos" -n 12 --dist load --timeout=1800 -v
+        run: uv run pytest tests/e2e_distributed -m "not chaos" -n 12 --dist load -p tests.e2e_distributed.long_first --timeout=1800 -v
 
       - name: Local E2E suite again, over Kafka and real workers
         # tests/e2e runs over Kafka with e2e-distributed.override.yml in place.
@@ -86,7 +87,11 @@ jobs:
           E2E_DIST_RESTART_MANAGER_CMD: docker restart -t 0 reflofy-e2e-reflow-manager
           E2E_DIST_API_URL: http://localhost:8003
           E2E_DIST_RESTART_API_CMD: docker restart -t 1 reflofy-e2e-api
-        run: uv run pytest tests/e2e_distributed -m chaos --timeout=1800 -v
+        # Worker kills in parallel, then the manager restarts one at a time (a restart would
+        # break the other tests' requests), as `scripts/e2e_dev.sh test chaos`.
+        run: |
+          uv run pytest tests/e2e_distributed -m chaos -k "not manager" -n 6 --dist load --timeout=1800 -v
+          uv run pytest tests/e2e_distributed -m chaos -k manager --timeout=1800 -v
 
       - name: Service logs
         if: failure()
@@ -95,7 +100,7 @@ jobs:
           docker compose -f docker-compose.yml \
             -f ../scripts/e2e-distributed.override.yml \
             -f ../scripts/e2e-distributed-sink.override.yml \
-            logs --tail=300 reflow-manager worker worker-2 worker-3 worker-4 api e2e-sink || true
+            logs --tail=300 reflow-manager worker worker-2 worker-3 worker-4 worker-5 worker-6 api e2e-sink || true
 
       - name: Tear down
         if: always()

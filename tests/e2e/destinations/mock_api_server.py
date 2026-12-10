@@ -188,9 +188,7 @@ async def receive_item(
         body: Any = json.loads(raw) if raw else None
     except ValueError:
         body = raw.decode("utf-8", "replace")
-    state.received.append(
-        {"item_id": item_id, "method": request.method, "job": job, "body": body}
-    )
+    state.received.append({"item_id": item_id, "method": request.method, "job": job, "body": body})
     return {"status": "received", "item_id": item_id}
 
 

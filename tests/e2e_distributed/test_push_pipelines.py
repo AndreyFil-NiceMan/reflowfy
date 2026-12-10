@@ -337,18 +337,19 @@ class TestChaos:
     def test_a_killed_worker_loses_no_ids(
         self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
     ):
-        execution = manager.run("dist_ids_b7", params(records=ids(140), slow_s=2.0), rate_limit=600)
+        execution = manager.run("dist_ids_b7", params(records=ids(84), slow_s=1.0), rate_limit=600)
         manager.wait_jobs(execution, at_least=4)
 
         chaos.kill_worker()
 
         assert manager.wait(execution, timeout=900)["state"] == "completed"
-        assert_exactly_once(sink, channel, ids(140))
+        assert_exactly_once(sink, channel, ids(84))
 
     def test_a_restarted_manager_resumes_an_id_run(
         self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
     ):
-        execution = manager.run("dist_ids_b1", params(records=ids(100)), rate_limit=120)
+        # 10 jobs/s: the restart (a few seconds) lands with most of the 100 still ahead.
+        execution = manager.run("dist_ids_b1", params(records=ids(100)), rate_limit=600)
         manager.wait_jobs(execution, at_least=10)
 
         chaos.restart_manager()

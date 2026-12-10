@@ -13,16 +13,22 @@
 #   uv run pytest tests/e2e/test_typed_params.py   # now runs over Kafka
 #
 # --build matters: docker compose otherwise reuses a stale worker image.
-# worker-2..4 are more consumers in the same group, one per partition of reflow.jobs
-# (4, scripts/e2e_lib.sh), so jobs run on several workers as in production. The
+# worker-2..6 are more consumers in the same group, one per partition of reflow.jobs
+# (6, scripts/e2e_lib.sh), so jobs run on several workers as in production. The
 # distributed suite runs its tests in parallel, and a worker runs one job at a time: with
 # two workers, one test's 25 s jobs held up every other test. Start them with
-# `up ... worker worker-2 worker-3 worker-4 ...`; a test that reads one worker's metrics
+# `up ... worker worker-2 ... worker-6 ...`; a test that reads one worker's metrics
 # at :9102 sees only that worker's share.
 services:
   reflow-manager:
     environment:
       EXECUTION_MODE: distributed
+      # Short leases, so the chaos tests (a killed worker, a killed manager) recover in
+      # seconds rather than the production 5 min / 1 min. Heartbeats stay 5x inside.
+      JOB_HEARTBEAT_SECONDS: "3"
+      JOB_RUNNING_LEASE_SECONDS: "15"
+      DRIVER_LEASE_SECONDS: "15"
+      JOB_LEASE_SWEEP_SECONDS: "3"
 
   worker: &worker
     build:
@@ -54,6 +60,11 @@ services:
       LOG_DESTINATION: stdout
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_JSON: 'false'
+      JOB_HEARTBEAT_SECONDS: "3"  # see reflow-manager
+      JOB_RUNNING_LEASE_SECONDS: "15"
+      # A killed worker's partitions move to the others after 6 s instead of 10.
+      KAFKA_SESSION_TIMEOUT_MS: "6000"
+      KAFKA_HEARTBEAT_INTERVAL_MS: "1000"
     networks:
       - reflowfy-network
     restart: unless-stopped
@@ -71,4 +82,12 @@ services:
   worker-4:
     <<: *worker
     container_name: reflofy-e2e-worker-4
+    ports: []
+  worker-5:
+    <<: *worker
+    container_name: reflofy-e2e-worker-5
+    ports: []
+  worker-6:
+    <<: *worker
+    container_name: reflofy-e2e-worker-6
     ports: []

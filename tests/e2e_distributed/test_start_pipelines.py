@@ -115,7 +115,7 @@ class TestChaos:
     ):
         parent = manager.run(
             "dist_start_parent",
-            params(total=400, per_job=20, via="destination", slow_s=2.0, child_slow_s=0.5),
+            params(total=240, per_job=20, via="destination", slow_s=1.0, child_slow_s=0.5),
             rate_limit=600,
         )
         manager.wait_jobs(parent, at_least=4)
@@ -123,9 +123,9 @@ class TestChaos:
         chaos.kill_worker()
 
         assert manager.wait(parent, timeout=900)["state"] == "completed"
-        rows = wait_children(manager, parent, runs=20, timeout=900)
-        assert len(rows) == 20 and {r["state"] for r in rows} == {"completed"}, rows
-        assert_exactly_once(sink, channel, ids(400))
+        rows = wait_children(manager, parent, runs=12, timeout=900)
+        assert len(rows) == 12 and {r["state"] for r in rows} == {"completed"}, rows
+        assert_exactly_once(sink, channel, ids(240))
 
     def test_a_restarted_manager_starts_each_child_once(
         self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any

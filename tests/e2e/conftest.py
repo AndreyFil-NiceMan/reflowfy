@@ -55,6 +55,7 @@ def pytest_configure(config):
 #   (marker "webhook_reader"; /items and /gaps are per run and need nothing);
 # - files that read the DLQ as a whole, which the manager's DLQ poller acts on: one
 #   group. (test_schedule.py is the only file that changes schedules: its own group.)
+# Each entry is a file or a test id; a prefix of the test id matches.
 WEBHOOK_READERS = (
     "destinations/test_api_destination.py",
     "sources/test_elastic_composite.py",
@@ -66,7 +67,7 @@ WEBHOOK_READERS = (
     "test_concurrent_pipelines.py",
     "test_elastic_routed_destinations.py",
     "test_push_define_jobs.py",
-    "test_rate_limiting.py",
+    "test_rate_limiting.py::TestRateLimiting::test_records_reach_destination",
     "test_record_dedup.py",
     "test_runtime_params_destination.py",
     "test_runtime_params_flow.py",
@@ -97,9 +98,9 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         relative = os.path.relpath(str(item.fspath), E2E_DIR)
         item.add_marker(pytest.mark.xdist_group(group_of.get(relative, relative)))
-        if relative in WEBHOOK_READERS:
-            item.add_marker(pytest.mark.webhook_reader)
         test_id = relative + "::" + "::".join(item.nodeid.split("::")[1:])
+        if test_id.startswith(WEBHOOK_READERS):
+            item.add_marker(pytest.mark.webhook_reader)
         if test_id.startswith(SERIAL):
             item.add_marker(pytest.mark.serial)
 

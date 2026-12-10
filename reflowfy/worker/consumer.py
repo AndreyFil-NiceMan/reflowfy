@@ -92,6 +92,11 @@ class KafkaJobConsumer:
             # A job is processed inline between polls, so one big job must fit in this
             # window or the broker evicts us from the group. Default 5 min is too short.
             "max_poll_interval_ms": int(os.getenv("KAFKA_MAX_POLL_INTERVAL_MS", "3600000")),
+            # How long the broker waits on a worker that stopped heartbeating (killed, no
+            # clean leave) before it rebalances that worker's partitions to the others.
+            # aiokafka's defaults (10 s, heartbeat every 3 s) unless set.
+            "session_timeout_ms": int(os.getenv("KAFKA_SESSION_TIMEOUT_MS", "10000")),
+            "heartbeat_interval_ms": int(os.getenv("KAFKA_HEARTBEAT_INTERVAL_MS", "3000")),
             "max_poll_records": 1,
         }
 
