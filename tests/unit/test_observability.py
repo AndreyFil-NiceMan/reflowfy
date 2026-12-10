@@ -19,6 +19,7 @@ def _record(msg="hi"):
 
 # --- ECS formatter + setup_logging ---
 
+
 def test_ecs_formatter_emits_expected_fields():
     rec = _record("hello")
     rec.execution_id = "exec-1"
@@ -79,6 +80,7 @@ def test_unknown_destination_falls_back_to_stdout(monkeypatch):
 
 # --- ElasticLogHandler ---
 
+
 def test_bulk_flush_ships_batched_docs(monkeypatch):
     shipped = []
 
@@ -87,12 +89,13 @@ def test_bulk_flush_ships_batched_docs(monkeypatch):
         shipped.extend(acts)
         return (len(acts), [])
 
-    monkeypatch.setattr(
-        "reflowfy.observability.elastic_handler.helpers.bulk", fake_bulk
-    )
+    monkeypatch.setattr("reflowfy.observability.elastic_handler.helpers.bulk", fake_bulk)
     h = ElasticLogHandler(
-        service_name="worker", client=object(),
-        flush_docs=3, flush_seconds=0.2, queue_max=100,
+        service_name="worker",
+        client=object(),
+        flush_docs=3,
+        flush_seconds=0.2,
+        queue_max=100,
     )
     h.setFormatter(ECSJSONFormatter("worker"))
     for i in range(3):
@@ -112,12 +115,13 @@ def test_close_ships_lines_still_queued(monkeypatch):
         shipped.append(len(acts))
         return (len(acts), [])
 
-    monkeypatch.setattr(
-        "reflowfy.observability.elastic_handler.helpers.bulk", fake_bulk
-    )
+    monkeypatch.setattr("reflowfy.observability.elastic_handler.helpers.bulk", fake_bulk)
     h = ElasticLogHandler(
-        service_name="cli", client=object(),
-        flush_docs=2, flush_seconds=10, queue_max=100,
+        service_name="cli",
+        client=object(),
+        flush_docs=2,
+        flush_seconds=10,
+        queue_max=100,
     )
     h.setFormatter(ECSJSONFormatter("cli"))
     for i in range(5):
@@ -129,9 +133,7 @@ def test_close_ships_lines_still_queued(monkeypatch):
 
 def test_close_is_registered_to_run_at_exit(monkeypatch):
     registered = []
-    monkeypatch.setattr(
-        "reflowfy.observability.elastic_handler.atexit.register", registered.append
-    )
+    monkeypatch.setattr("reflowfy.observability.elastic_handler.atexit.register", registered.append)
     h = ElasticLogHandler(service_name="cli", client=object())
     try:
         assert registered == [h.close]
@@ -192,8 +194,12 @@ def test_a_process_that_exits_at_once_ships_every_line(tmp_path):
     }
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", _SHIP_AND_EXIT], env=env, cwd=tmp_path,
-            capture_output=True, text=True, timeout=30,
+            [sys.executable, "-c", _SHIP_AND_EXIT],
+            env=env,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
     finally:
         server.shutdown()
@@ -203,18 +209,20 @@ def test_a_process_that_exits_at_once_ships_every_line(tmp_path):
 
 def test_doc_level_rejections_are_counted(monkeypatch):
     """ES accepting the request but rejecting docs must NOT be silently lost."""
+
     def fake_bulk(client, actions, **kw):
         acts = list(actions)
         # simulate ES rejecting every doc (e.g. data-stream template conflict)
         return (0, [{"index": {"status": 400, "error": "boom"}} for _ in acts])
 
-    monkeypatch.setattr(
-        "reflowfy.observability.elastic_handler.helpers.bulk", fake_bulk
-    )
+    monkeypatch.setattr("reflowfy.observability.elastic_handler.helpers.bulk", fake_bulk)
     before = m.logs_dropped_total._value.get()
     h = ElasticLogHandler(
-        service_name="worker", client=object(),
-        flush_docs=2, flush_seconds=0.2, queue_max=100,
+        service_name="worker",
+        client=object(),
+        flush_docs=2,
+        flush_seconds=0.2,
+        queue_max=100,
     )
     h.setFormatter(ECSJSONFormatter("worker"))
     for i in range(2):
@@ -299,8 +307,11 @@ def test_queue_full_drops_oldest_and_counts(monkeypatch):
     )
     before = m.logs_dropped_total._value.get()
     h = ElasticLogHandler(
-        service_name="worker", client=object(),
-        flush_docs=10_000, flush_seconds=10, queue_max=2,
+        service_name="worker",
+        client=object(),
+        flush_docs=10_000,
+        flush_seconds=10,
+        queue_max=2,
     )
     h._paused = True  # don't drain, force the queue to fill
     h.setFormatter(ECSJSONFormatter("worker"))
@@ -312,6 +323,7 @@ def test_queue_full_drops_oldest_and_counts(monkeypatch):
 
 
 # --- context binding ---
+
 
 def test_log_context_injects_and_clears():
     records = []
@@ -359,6 +371,7 @@ def test_extra_may_repeat_a_bound_context_field():
 
 # --- trace propagation ---
 
+
 def test_traceparent_roundtrips_through_metadata():
     from opentelemetry import trace
     from opentelemetry.sdk.trace import TracerProvider
@@ -388,6 +401,7 @@ def test_build_job_payload_carries_traceparent(monkeypatch):
 
 
 # --- metrics wiring ---
+
 
 def test_metrics_endpoint_exposes_counter():
     from fastapi import FastAPI
@@ -428,6 +442,7 @@ def test_record_job_metrics_skips_records_on_failure():
 
 
 # --- hermetic fields, event names, context binding ---
+
 
 def _fmt(rec, **kw):
     return json.loads(ECSJSONFormatter(**kw).format(rec))
@@ -602,12 +617,13 @@ def test_dict_config_does_not_wait_on_a_shipper_mid_flush(monkeypatch):
         probe.isEnabledFor(logging.DEBUG)
         return (len(acts), [])
 
-    monkeypatch.setattr(
-        "reflowfy.observability.elastic_handler.helpers.bulk", fake_bulk
-    )
+    monkeypatch.setattr("reflowfy.observability.elastic_handler.helpers.bulk", fake_bulk)
     h = ElasticLogHandler(
-        service_name="api", client=object(),
-        flush_docs=1, flush_seconds=0.05, queue_max=100,
+        service_name="api",
+        client=object(),
+        flush_docs=1,
+        flush_seconds=0.05,
+        queue_max=100,
     )
     h.setFormatter(ECSJSONFormatter("api"))
     holder = logging.getLogger("reflowfy-test.dictconfig")

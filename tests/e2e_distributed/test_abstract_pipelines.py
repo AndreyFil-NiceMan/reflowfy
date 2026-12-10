@@ -22,7 +22,9 @@ def ids(n: int) -> range:
 
 
 class TestDelivery:
-    def test_every_record_is_delivered_exactly_once(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_every_record_is_delivered_exactly_once(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         execution = manager.run(PIPELINE, params(total=1000, per_job=100))
 
         stats = manager.wait(execution)
@@ -31,7 +33,9 @@ class TestDelivery:
         assert (stats["total_jobs"], stats["jobs_completed"], stats["jobs_failed"]) == (10, 10, 0)
         assert_exactly_once(sink, channel, ids(1000))
 
-    def test_the_short_last_job_is_not_lost(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_the_short_last_job_is_not_lost(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         execution = manager.run(PIPELINE, params(total=1001, per_job=100))
 
         stats = manager.wait(execution)
@@ -48,7 +52,9 @@ class TestDelivery:
         assert stats["state"] == "completed" and stats["total_jobs"] == 1500, stats
         assert_exactly_once(sink, channel, ids(1500))
 
-    def test_an_empty_plan_completes_with_no_jobs(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_an_empty_plan_completes_with_no_jobs(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         execution = manager.run(PIPELINE, params(total=0))
 
         stats = manager.wait(execution, timeout=60)
@@ -56,8 +62,12 @@ class TestDelivery:
         assert stats["state"] == "completed" and stats["total_jobs"] == 0, stats
         assert sink.report(channel)["records"] == 0
 
-    def test_transformations_can_filter_and_expand(self, manager: Manager, sink: Sink, channel: str, params: Params):
-        execution = manager.run(PIPELINE, params(total=200, per_job=50, drop_even=True, expand=True))
+    def test_transformations_can_filter_and_expand(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        execution = manager.run(
+            PIPELINE, params(total=200, per_job=50, drop_even=True, expand=True)
+        )
 
         stats = manager.wait(execution)
 
@@ -65,7 +75,9 @@ class TestDelivery:
         expected = [i * 10 + n for i in ids(200) if i % 2 for n in (0, 1)]
         assert_exactly_once(sink, channel, expected)
 
-    def test_large_records_travel_whole(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_large_records_travel_whole(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         """100 KB records, five per job: ~500 KB Kafka messages and ~500 KB HTTP bodies."""
         execution = manager.run(PIPELINE, params(total=50, per_job=5, pad_kb=100))
 
@@ -89,7 +101,9 @@ class TestDelivery:
 
 
 class TestJobOutcomes:
-    def test_skipped_jobs_complete_and_deliver_nothing(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_skipped_jobs_complete_and_deliver_nothing(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         execution = manager.run(PIPELINE, params(total=500, per_job=100, skip_jobs="1,3"))
 
         stats = manager.wait(execution)
@@ -136,20 +150,30 @@ class TestJobOutcomes:
         execution = manager.run(PIPELINE, params(total=200, per_job=100, fail_jobs="0"))
         manager.wait(execution)
 
-        none = manager.post(f"/executions/{execution}/retry-failed", params={"error_contains": "no such text"})
-        some = manager.post(f"/executions/{execution}/retry-failed", params={"error_contains": "injected failure"})
+        none = manager.post(
+            f"/executions/{execution}/retry-failed", params={"error_contains": "no such text"}
+        )
+        some = manager.post(
+            f"/executions/{execution}/retry-failed", params={"error_contains": "injected failure"}
+        )
 
         assert none.json()["requeued"] == 0
         assert some.json()["requeued"] == 1
 
 
 class TestDeduplication:
-    def test_the_same_data_twice_is_delivered_once(self, manager: Manager, sink: Sink, channel: str, params: Params):
-        first = manager.run(PIPELINE, params(total=300, per_job=100), enable_duplicate_records=False)
+    def test_the_same_data_twice_is_delivered_once(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        first = manager.run(
+            PIPELINE, params(total=300, per_job=100), enable_duplicate_records=False
+        )
         manager.wait(first)
         assert_exactly_once(sink, channel, ids(300))
 
-        second = manager.run(PIPELINE, params(total=300, per_job=100), enable_duplicate_records=False)
+        second = manager.run(
+            PIPELINE, params(total=300, per_job=100), enable_duplicate_records=False
+        )
         stats = manager.wait(second)
 
         assert stats["state"] == "completed", stats
@@ -159,10 +183,14 @@ class TestDeduplication:
     def test_the_same_records_to_another_destination_are_new_work(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        first = manager.run(PIPELINE, params(total=300, per_job=100, dest_tag="a"), enable_duplicate_records=False)
+        first = manager.run(
+            PIPELINE, params(total=300, per_job=100, dest_tag="a"), enable_duplicate_records=False
+        )
         manager.wait(first)
 
-        second = manager.run(PIPELINE, params(total=300, per_job=100, dest_tag="b"), enable_duplicate_records=False)
+        second = manager.run(
+            PIPELINE, params(total=300, per_job=100, dest_tag="b"), enable_duplicate_records=False
+        )
         stats = manager.wait(second)
 
         assert stats["state"] == "completed" and stats["deduplicated_jobs"] == 0, stats
@@ -175,10 +203,14 @@ class TestDeduplication:
         """Pins the safe default: the whole destination config, request body included, is its
         identity. A timestamp in the body therefore makes a repeat look new — a duplicate
         write, never a lost one. (Declare dedup_identity to opt out: next test.)"""
-        first = manager.run(PIPELINE, params(total=200, per_job=100, volatile=True), enable_duplicate_records=False)
+        first = manager.run(
+            PIPELINE, params(total=200, per_job=100, volatile=True), enable_duplicate_records=False
+        )
         manager.wait(first)
 
-        second = manager.run(PIPELINE, params(total=200, per_job=100, volatile=True), enable_duplicate_records=False)
+        second = manager.run(
+            PIPELINE, params(total=200, per_job=100, volatile=True), enable_duplicate_records=False
+        )
         stats = manager.wait(second)
 
         assert stats["deduplicated_jobs"] == 0, stats
@@ -188,12 +220,16 @@ class TestDeduplication:
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
         first = manager.run(
-            PIPELINE, params(total=200, per_job=100, volatile=True, stable_identity=True), enable_duplicate_records=False
+            PIPELINE,
+            params(total=200, per_job=100, volatile=True, stable_identity=True),
+            enable_duplicate_records=False,
         )
         manager.wait(first)
 
         second = manager.run(
-            PIPELINE, params(total=200, per_job=100, volatile=True, stable_identity=True), enable_duplicate_records=False
+            PIPELINE,
+            params(total=200, per_job=100, volatile=True, stable_identity=True),
+            enable_duplicate_records=False,
         )
         stats = manager.wait(second)
 
@@ -202,7 +238,9 @@ class TestDeduplication:
 
 
 class TestRateLimit:
-    def test_the_per_request_rate_limit_spaces_the_jobs(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_the_per_request_rate_limit_spaces_the_jobs(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         """120 jobs/min = one job every 0.5 s: 20 jobs take about 9.5 s to dispatch."""
         execution = manager.run(PIPELINE, params(total=20, per_job=1), rate_limit=120)
 
@@ -233,7 +271,9 @@ class TestPauseResume:
         assert stats["state"] == "completed", stats
         assert_exactly_once(sink, channel, ids(40))
 
-    def test_pausing_a_finished_execution_is_refused(self, manager: Manager, channel: str, params: Params):
+    def test_pausing_a_finished_execution_is_refused(
+        self, manager: Manager, channel: str, params: Params
+    ):
         execution = manager.run(PIPELINE, params(total=10, per_job=10))
         manager.wait(execution)
 
@@ -275,7 +315,9 @@ class TestCancelAndStateControl:
         assert manager.post(f"/executions/{execution}/retry-failed").json()["requeued"] == 0
         assert manager.stats(execution)["state"] == "cancelled"
 
-    def test_cancelling_a_paused_run(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_cancelling_a_paused_run(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         execution = manager.run(PIPELINE, params(total=60, per_job=1), rate_limit=60)
         manager.wait_jobs(execution, at_least=3)
         manager.post(f"/executions/{execution}/pause")
@@ -302,7 +344,12 @@ class TestCancelAndStateControl:
         )
         assert forced.status_code == 200
         assert manager.stats(execution)["state"] == "failed"
-        assert manager.http.patch(f"/executions/{execution}/state", json={"state": "failed"}).status_code == 409
+        assert (
+            manager.http.patch(
+                f"/executions/{execution}/state", json={"state": "failed"}
+            ).status_code
+            == 409
+        )
 
     def test_cancel_during_planning_abandons_the_plan(
         self, manager: Manager, sink: Sink, channel: str, params: Params
@@ -340,18 +387,21 @@ class TestCancelAndStateControl:
 
 
 class TestConcurrency:
-    def test_concurrent_executions_do_not_mix(self, manager: Manager, sink: Sink, channel: str, params: Params):
+    def test_concurrent_executions_do_not_mix(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
         runs = {}
         for n in range(4):
             tag = f"{channel}-{n}"
-            runs[tag] = manager.run(PIPELINE, {**params(total=400 + n * 10, per_job=50), "run": tag})
+            runs[tag] = manager.run(
+                PIPELINE, {**params(total=400 + n * 10, per_job=50), "run": tag}
+            )
 
         for tag, execution in runs.items():
             assert manager.wait(execution)["state"] == "completed"
         for n, tag in enumerate(runs):
             assert_exactly_once(sink, tag, ids(400 + n * 10))
             sink.reset(tag)
-
 
     def test_runs_started_at_the_same_instant_each_get_their_own_plan(
         self, manager: Manager, sink: Sink, channel: str, params: Params
@@ -365,7 +415,9 @@ class TestConcurrency:
 
         def fire(k: int) -> None:
             barrier.wait(timeout=30)
-            started[k] = manager.run(PIPELINE, {**params(total=k * 100, per_job=100), "run": f"{channel}-{k}"})
+            started[k] = manager.run(
+                PIPELINE, {**params(total=k * 100, per_job=100), "run": f"{channel}-{k}"}
+            )
 
         threads = [threading.Thread(target=fire, args=(k,)) for k in range(1, count + 1)]
         [t.start() for t in threads]
@@ -374,9 +426,9 @@ class TestConcurrency:
 
         for k, execution in sorted(started.items()):
             stats = manager.wait(execution, timeout=300)
-            assert stats["state"] == "completed" and stats["total_jobs"] == k, (
-                f"run {k} should plan {k} jobs, planned {stats['total_jobs']}: {stats}"
-            )
+            assert (
+                stats["state"] == "completed" and stats["total_jobs"] == k
+            ), f"run {k} should plan {k} jobs, planned {stats['total_jobs']}: {stats}"
             assert_exactly_once(sink, f"{channel}-{k}", ids(k * 100))
             sink.reset(f"{channel}-{k}")
 
@@ -397,7 +449,9 @@ class TestApi:
         assert response.status_code == 422, f"{response.status_code}: {response.text}"
         assert "run" in response.text
 
-    def test_a_typo_in_a_parameter_name_is_reported_not_silently_ignored(self, manager: Manager, params: Params):
+    def test_a_typo_in_a_parameter_name_is_reported_not_silently_ignored(
+        self, manager: Manager, params: Params
+    ):
         response = manager.try_run(PIPELINE, params(totl=5, per_job=5))
 
         assert response.status_code == 202
@@ -412,7 +466,9 @@ class TestApi:
         else:
             assert 400 <= response.status_code < 500, response.text
 
-    def test_a_reused_execution_id_is_a_client_error_not_a_crash(self, manager: Manager, params: Params):
+    def test_a_reused_execution_id_is_a_client_error_not_a_crash(
+        self, manager: Manager, params: Params
+    ):
         execution = manager.run(PIPELINE, params(total=10, per_job=10))
         manager.wait(execution)
 
@@ -439,7 +495,8 @@ class TestElasticsearchSource:
         self, manager: Manager, sink: Sink, channel: str, es_params: Params, mode: str
     ):
         execution = manager.run(
-            "dist_abstract_es", es_params(min_seq=1, max_seq=20000, docs_per_job=500, window_mode=mode)
+            "dist_abstract_es",
+            es_params(min_seq=1, max_seq=20000, docs_per_job=500, window_mode=mode),
         )
 
         stats = manager.wait(execution, timeout=600)
@@ -451,9 +508,12 @@ class TestElasticsearchSource:
 
 @pytest.mark.chaos
 class TestChaos:
-    def test_a_killed_worker_loses_nothing(self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any):
+    def test_a_killed_worker_loses_nothing(
+        self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
+    ):
         """Jobs sleep before writing, so the kill lands while they are in flight; the manager's
-        lease re-runs them. Nothing is lost, nothing is written twice (the sleep is before the write)."""
+        lease re-runs them. Nothing is lost, nothing is written twice (the sleep is before the write).
+        """
         execution = manager.run(PIPELINE, params(total=300, per_job=10, slow_s=2.0), rate_limit=600)
         manager.wait_jobs(execution, at_least=4)
 
@@ -483,7 +543,9 @@ class TestChaos:
         assert stats["state"] == "completed" and stats["total_jobs"] == 10, stats
         assert_exactly_once(sink, channel, ids(40))
 
-    def test_a_restarted_manager_resumes_the_run(self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any):
+    def test_a_restarted_manager_resumes_the_run(
+        self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
+    ):
         execution = manager.run(PIPELINE, params(total=100, per_job=1), rate_limit=120)
         manager.wait_jobs(execution, at_least=10)
 

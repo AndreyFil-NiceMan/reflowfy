@@ -65,7 +65,9 @@ def _deployment_is_reachable() -> None:
         manager = httpx.get(f"{MANAGER_URL}/health", timeout=5)
         sink = httpx.get(f"{SINK_URL}/health", timeout=5)
     except httpx.HTTPError as exc:
-        pytest.skip(f"no distributed deployment reachable ({exc}); see tests/e2e_distributed/README.md")
+        pytest.skip(
+            f"no distributed deployment reachable ({exc}); see tests/e2e_distributed/README.md"
+        )
     if manager.status_code != 200 or sink.status_code != 200:
         pytest.skip(f"manager {manager.status_code} / sink {sink.status_code}: not healthy")
     names = {p["name"] for p in httpx.get(f"{MANAGER_URL}/pipelines", timeout=10).json()}

@@ -30,7 +30,11 @@ def test_pipeline_run_records_metrics(check_reflow_manager, reflow_client):
     before = httpx.get(f"{REFLOW_MANAGER_URL}/metrics", timeout=10.0).text
 
     resp = reflow_client.post(
-        "/run", json={"pipeline_name": "e2e_api_dest_test", "runtime_params": {"tenant_id": "obs-e2e", "env": "staging"}}
+        "/run",
+        json={
+            "pipeline_name": "e2e_api_dest_test",
+            "runtime_params": {"tenant_id": "obs-e2e", "env": "staging"},
+        },
     )
     assert resp.status_code in (200, 202), resp.text
 
@@ -55,7 +59,11 @@ def test_logs_land_in_elastic(check_reflow_manager, check_elasticsearch, reflow_
 
     # Trigger activity so there are fresh logs to ship.
     reflow_client.post(
-        "/run", json={"pipeline_name": "e2e_api_dest_test", "runtime_params": {"tenant_id": "obs-e2e", "env": "staging"}}
+        "/run",
+        json={
+            "pipeline_name": "e2e_api_dest_test",
+            "runtime_params": {"tenant_id": "obs-e2e", "env": "staging"},
+        },
     )
 
     deadline = time.time() + 40
