@@ -1,0 +1,19 @@
+# Reflowfy project
+
+This project uses the Reflowfy framework (`pip install reflowfy`). Pipelines live in `src/pipelines/`.
+
+For anything about writing, testing or running a pipeline, load the `reflowfy` skill first. If your tool has no skills, run `reflowfy docs` to list topics and `reflowfy docs <topic>` to read one.
+
+## Commands
+
+- `reflowfy test <pipeline> --no-input --json -p key=value`: run a pipeline locally, no Docker, no network. This is how you check your work. It exits non-zero on failure.
+- `reflowfy new pipeline <name> [--push]`, `reflowfy new source|destination|transformation <name>`: scaffold.
+- `uv run pytest`: project tests. `uv add <package>`: add a dependency (updates `uv.lock`).
+- `reflowfy run --build`: full local stack in Docker. Only when asked.
+
+## Rules
+
+- Declare parameters as a TypedDict subclassing `RuntimeParams` and pass it as `AbstractPipeline[MyParams]`.
+- No per-execution state on the pipeline instance.
+- Credentials via `secret("ENV_NAME")`; never log records or credentials.
+- Done means `reflowfy test` passes and a test using `reflowfy.testing.run_pipeline` exists.
