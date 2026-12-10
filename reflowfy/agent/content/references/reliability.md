@@ -1,0 +1,66 @@
+# Reliability and run control
+
+## Three layers of retry
+
+| Layer | Set with | Scope |
+| --- | --- | --- |
+| Step retry | `RetryConfig(max_attempts, min_wait_seconds, max_wait_seconds, multiplier, retry_on, never_retry)` via `source(retry=)`, `@transformation(retry=)`, `retry_config=` on destinations | One call inside the job, immediately. Off for sources and transformations; destinations default to 3 attempts. |
+| Job retry | `job_retry = JobRetryConfig(max_retries=2, backoff_seconds=30, multiplier=2, max_backoff_seconds=600, retry_on=..., never_retry=...)` | A failed job goes back to `pending` after a backoff, decided by the worker. Off by default. |
+| Lease recovery | environment variables | A job whose worker disappeared is re-run after its lease expires. Always on. |
+
+- Errors are matched along the cause chain. `never_retry` wins. `SkipJob` and `SkipRecord` are never retried.
+- Default never-retry: `RecordValidationError`, `StepOutputError`, `PermanentDestinationError`, `KeyError`, `TypeError`, `ValueError` (so `TemplateError`). Bad data and bugs fail the same way every time.
+- A retried job runs from the start and re-sends what it had written, unless dedup is on. A retried job sees `runtime_params["retry_count"]` and `is_retry`.
+
+```python
+from reflowfy import AbstractPipeline, JobRetryConfig, RuntimeParams
+
+
+class Flaky(AbstractPipeline[RuntimeParams]):
+    name = "flaky"
+    job_retry = JobRetryConfig(max_retries=3, backoff_seconds=10)
+```
+
+## Content deduplication
+
+Set `enable_duplicate_records = False`. Each record about to be sent is hashed (pipeline, record identity, destination identity without credentials, per-job params) and claimed. A record another job already claimed is dropped. A job with nothing new ends `deduplicated`.
+
+- The hash covers the record as sent, after transformations. A step that stamps `processed_at` makes every record new: set `dedup_key = "order_id"` or `staticmethod(lambda record, params: (params.get("tenant"), record["order_id"]))`.
+- A missing key field fails the job. A key that leaves a field out means changes to that field are not resent until the claim expires (24 h by default).
+- Per-job params count: jobs tagged differently with `job(rows, slice="a")` never dedup against each other.
+- An `api_destination` whose body carries the records needs `dedup_identity=`.
+
+## Rate limiting
+
+One token bucket per execution. Order of precedence: the `rate_limit` in the `/run` call, the rate stored on the execution, `define_rate_limit(params)`, the `rate_limit` attribute. Nothing set means unlimited.
+
+## Controlling a run
+
+| Action | Call | Effect |
+| --- | --- | --- |
+| Start | `POST /pipelines/<name>/run` (manager: `POST /run`) | Body is the parameters; optional `mode` (`local` or `distributed`) and `rate_limit`. Returns an execution id. |
+| Pause | `POST /executions/{id}/pause` | Stops sending; jobs in flight finish. |
+| Resume | `POST /executions/{id}/resume` | Starts a new dispatch loop. |
+| Cancel | `POST /executions/{id}/cancel` | Unstarted jobs become `cancelled`; running jobs finish. A finished run answers 409. |
+| Retry failed | `POST /executions/{id}/retry-failed?error_contains=` | Requeues failed jobs and reopens the run. |
+| Force state | `PATCH /executions/{id}/state` | Only `failed` or `cancelled`, from a non-terminal state. |
+| Inspect | `GET /executions/{id}/stats`, `/jobs`, `/errors` | Counts, job rows, errors. |
+
+Job states: `pending`, `dispatched`, `running`, `completed`, `failed`, `deduplicated`, `cancelled`. A job dropped by `SkipJob` is `completed` with 0 records, counted as `skipped`.
+
+## What keeps a run alive (no code needed)
+
+- The dispatch loop keeps up to `MAX_IN_FLIGHT_JOBS` (1000) jobs in flight, has no batch timeout, retries database errors with backoff and warns after 10 minutes without progress.
+- Only one manager drives an execution (a heartbeated lease); another takes over after `DRIVER_LEASE_SECONDS` (60).
+- A run whose manager died while planning is marked `failed`; start a new run.
+- A stalled worker cannot overwrite a job another worker now owns.
+- On SIGTERM a worker finishes its job, commits and leaves the group.
+
+## Lifecycle hooks
+
+`on_execution_complete`, `on_execution_failed`, `on_execution_cancelled` get `(summary, runtime_params)`. At most once per run, in a daemon thread with a 60 s limit; an error is stored in `hook_error` and never changes the run's state.
+
+## Credentials and access
+
+- `secret("ENV_NAME")` for source credentials. Stored rows returned by the API hide credential-named keys and URL passwords.
+- Setting `REFLOWFY_API_TOKEN` on the API and manager makes every route except `/health` and `/metrics` require `Authorization: Bearer <token>`.

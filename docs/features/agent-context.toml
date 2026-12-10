@@ -1,0 +1,45 @@
+feature = "Agent context: the reflowfy skill, AGENTS.md, `reflowfy docs` and `reflowfy skill install`"
+
+[[cover]]
+what = """The skill (SKILL.md + eight references) and AGENTS.md ship inside the package; `install`
+writes them for Claude Code and/or OpenCode (skill folder always refreshed, AGENTS.md/CLAUDE.md
+only when missing unless forced); every Python example in them parses, imports only real
+`reflowfy` names, and the ones marked runnable run; `reflowfy skill install` and
+`reflowfy init --agent` use it"""
+source = [
+    "reflowfy/agent/__init__.py",
+    "reflowfy/cli/commands/skill_cmd.py",
+    "reflowfy/cli/commands/init_cmd.py",
+    "reflowfy/cli/main.py",
+]
+unit = [
+    "tests/unit/test_agent_context.py::TestInstall::test_both_writes_one_skill_and_the_two_instruction_files",
+    "tests/unit/test_agent_context.py::TestInstall::test_opencode_writes_its_own_folder_and_no_claude_files",
+    "tests/unit/test_agent_context.py::TestInstall::test_the_skill_is_refreshed_but_the_project_files_are_kept",
+    "tests/unit/test_agent_context.py::TestInstall::test_force_overwrites_the_project_files",
+    "tests/unit/test_agent_context.py::TestCommands::test_skill_install_writes_and_reports",
+    "tests/unit/test_agent_context.py::TestCommands::test_skill_install_says_what_it_refreshed",
+    "tests/unit/test_agent_context.py::TestCommands::test_skill_install_rejects_a_bad_agent_and_a_missing_folder",
+    "tests/unit/test_agent_context.py::TestCommands::test_init_writes_the_agent_context_by_default",
+    "tests/unit/test_agent_context.py::TestCommands::test_init_agent_none_skips_it_and_a_bad_value_is_refused",
+    "tests/unit/test_agent_context.py::TestContent::test_the_skill_names_itself_and_has_only_portable_frontmatter",
+]
+e2e = ["tests/e2e/cli/test_agent_context.py::test_the_scaffolded_context_is_there_and_its_example_pipeline_runs"]
+e2e_dist = []
+
+[cover.observability]
+logs = ["agent_context_installed"]
+
+[[cover]]
+what = "`reflowfy docs [topic]` prints a reference (or lists the topics) from the installed package, with no network; an unknown topic exits 2"
+source = ["reflowfy/cli/commands/docs_cmd.py"]
+unit = [
+    "tests/unit/test_agent_context.py::TestCommands::test_docs_lists_the_topics",
+    "tests/unit/test_agent_context.py::TestCommands::test_docs_prints_a_topic_verbatim",
+    "tests/unit/test_agent_context.py::TestCommands::test_docs_unknown_topic_exits_2",
+]
+e2e = ["tests/e2e/cli/test_agent_context.py::test_the_scaffolded_context_is_there_and_its_example_pipeline_runs"]
+e2e_dist = []
+
+[cover.observability]
+none = "read-only command that prints packaged text: no job, outcome or decision to log, store or count"

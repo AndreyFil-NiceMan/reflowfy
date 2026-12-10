@@ -5,6 +5,8 @@ description: Build, test and run data pipelines with the Reflowfy framework (sou
 
 # Reflowfy
 
+Written for reflowfy {{version}}.
+
 Reflowfy moves data at scale. A pipeline pulls records from a source, runs transformations, and writes to destinations. Work is cut into jobs that workers run in parallel. You write the pipeline class; the framework does planning, dispatch, retries and state.
 
 This file is a router. Read only the reference you need, with the file tool, when the task calls for it. Every reference path is relative to this folder.
@@ -55,4 +57,4 @@ src/transformations/ reusable @transformation functions
 src/queries/         query templates, read with self.load_query("file.sql")
 ```
 
-If a needed reference is missing in this install, run `reflowfy docs <topic>` to print it.
+If a reference file cannot be opened, run `reflowfy docs <topic>` (topics: pipeline, sources, transformations, destinations, chaining, reliability, testing, operations) to print it.
