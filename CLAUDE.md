@@ -47,7 +47,10 @@ uv run pytest tests/cli -n auto     # the `reflowfy` command as a subprocess in 
 # so CI, nightly and the e2e gate keep using run_e2e_tests.sh. Shares e2e_workspace/,
 # the container names and the lock with it. Shared steps: scripts/e2e_lib.sh.
 ./scripts/e2e_dev.sh up                    # start / bring up to date (idempotent)
-./scripts/e2e_dev.sh test                  # reset + all of tests/e2e/
+./scripts/e2e_dev.sh test                  # reset + all of tests/e2e/ in three phases (~105 s,
+                                           # was 235): parallel by file (-n E2E_XDIST, 6), then the
+                                           # tests that count the mock /webhook, then the two that
+                                           # restart a service (markers in tests/e2e/conftest.py)
 ./scripts/e2e_dev.sh test destinations     # a suite name, or any pytest args
 ./scripts/e2e_dev.sh test dist             # tests/e2e_distributed (not chaos) over Kafka + four workers
                                            # (worker..worker-4, one per reflow.jobs partition), tests

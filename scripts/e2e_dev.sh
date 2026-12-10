@@ -479,7 +479,7 @@ cmd_reload() {
 }
 
 cmd_test() {
-    local args=("$@") paths mode_arg=""
+    local args=("$@") paths mode_arg="" phases=""
     case ${args[0]:-} in
         dist | distributed)
             mode_arg=--distributed
@@ -495,7 +495,11 @@ cmd_test() {
         "" | -*)
             # Options only (or nothing): run all of tests/e2e with them. Without a
             # path pytest would collect the whole of tests/, unit tests included.
+            # In three phases (tests/e2e/conftest.py): in parallel, one group per file
+            # or shared resource; then the tests that count the mock /webhook, which
+            # everything else writes to; then the few that restart a service.
             args=(tests/e2e/ "${args[@]}")
+            phases=1
             ;;
         *)
             if paths=$(suite_paths "${args[0]}") && [ -n "$paths" ]; then
@@ -514,7 +518,14 @@ cmd_test() {
     export_test_env
     [ "$(current_mode)" = distributed ] && export_dist_env
     local code=0
-    pytest "${args[@]}" "${DESELECT[@]}" -v --tb=short -ra || code=$?
+    if [ -n "$phases" ]; then
+        pytest "${args[@]}" "${DESELECT[@]}" -m "not serial and not webhook_reader" \
+            -n "${E2E_XDIST:-6}" --dist loadgroup -v --tb=short -ra || code=$?
+        pytest "${args[@]}" "${DESELECT[@]}" -m webhook_reader -v --tb=short -ra || code=$?
+        pytest "${args[@]}" "${DESELECT[@]}" -m serial -v --tb=short -ra || code=$?
+    else
+        pytest "${args[@]}" "${DESELECT[@]}" -v --tb=short -ra || code=$?
+    fi
     timer_stop
     if [ $code -eq 0 ]; then
         log_success "E2E tests passed (dev stack, $(current_mode) mode)"

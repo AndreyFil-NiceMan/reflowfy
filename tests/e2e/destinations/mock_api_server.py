@@ -133,10 +133,12 @@ async def get_records(limit: int = 100, offset: int = 0):
 
 @app.delete("/reset")
 async def reset_data():
+    """Clear what /webhook received. Not the per-run logs (/items, /gaps): their run keys
+    are unique per test, and a reset by one test would wipe another's while the E2E
+    suite runs in parallel."""
     global received_records, received_batches
     received_records = []
     received_batches = []
-    item_runs.clear()
     return {"status": "reset"}
 
 

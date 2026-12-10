@@ -40,11 +40,69 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "dx: mark test as Developer Experience (DX) related")
     config.addinivalue_line("markers", "slow: mark test as slow-running")
     config.addinivalue_line("markers", "schedule: mark test as pipeline schedule related")
+    config.addinivalue_line(
+        "markers", "serial: restarts a service; run alone, after the parallel tests"
+    )
+    config.addinivalue_line(
+        "markers", "webhook_reader: counts the mock /webhook; runs with no other test"
+    )
 
 
+# Parallel runs (scripts/e2e_dev.sh): each file is an xdist group of its own, so a file's
+# tests never overlap each other. Two kinds of test cannot run beside others:
+# - webhook readers: they reset and count what the mock HTTP server's /webhook received,
+#   and most pipelines of this suite send there, so they run alone, one after another
+#   (marker "webhook_reader"; /items and /gaps are per run and need nothing);
+# - files that read the DLQ as a whole, which the manager's DLQ poller acts on: one
+#   group. (test_schedule.py is the only file that changes schedules: its own group.)
+WEBHOOK_READERS = (
+    "destinations/test_api_destination.py",
+    "sources/test_elastic_composite.py",
+    "sources/test_elastic_hits.py",
+    "sources/test_elastic_source.py",
+    "test_advanced_transformations.py",
+    "test_api_routes.py",
+    "test_async_transform.py",
+    "test_concurrent_pipelines.py",
+    "test_elastic_routed_destinations.py",
+    "test_push_define_jobs.py",
+    "test_rate_limiting.py",
+    "test_record_dedup.py",
+    "test_runtime_params_destination.py",
+    "test_runtime_params_flow.py",
+    "test_skip_job.py",
+    "test_transformations.py",
+    "test_typed_params.py",
+    "test_typed_records.py",
+    "test_worker_content_dedup.py",
+)
+SHARED_GROUPS = {
+    "dlq": (
+        "test_dlq.py",
+        "test_stats_routes.py",
+    ),
+}
+# Tests that restart a service: anything running beside them would fail.
+SERIAL = (
+    "test_reflow_manager.py::TestCrashRecovery::",
+    "test_observability.py::test_the_api_restarts_quickly",
+)
+E2E_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+@pytest.hookimpl(tryfirst=True)  # before xdist reads the groups
 def pytest_collection_modifyitems(config, items):
     """Add e2e marker to all tests in this directory."""
+    group_of = {path: name for name, paths in SHARED_GROUPS.items() for path in paths}
     for item in items:
+        relative = os.path.relpath(str(item.fspath), E2E_DIR)
+        item.add_marker(pytest.mark.xdist_group(group_of.get(relative, relative)))
+        if relative in WEBHOOK_READERS:
+            item.add_marker(pytest.mark.webhook_reader)
+        test_id = relative + "::" + "::".join(item.nodeid.split("::")[1:])
+        if test_id.startswith(SERIAL):
+            item.add_marker(pytest.mark.serial)
+
         if "e2e" in str(item.fspath):
             item.add_marker(pytest.mark.e2e)
 
