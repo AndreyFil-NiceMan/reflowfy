@@ -50,8 +50,8 @@ uv run pytest tests/cli -n auto     # the `reflowfy` command as a subprocess in 
 ./scripts/e2e_dev.sh test                  # reset + all of tests/e2e/
 ./scripts/e2e_dev.sh test destinations     # a suite name, or any pytest args
 ./scripts/e2e_dev.sh test dist             # tests/e2e_distributed (not chaos) over Kafka + four workers
-                                           # (worker..worker-4, one per reflow.jobs partition), -n 4
-                                           # --dist loadgroup (E2E_DIST_XDIST); ~3 min, was 13;
+                                           # (worker..worker-4, one per reflow.jobs partition), tests
+                                           # --dist load at -n 12 (E2E_DIST_XDIST); <2 min, was 13;
                                            # switches the stack to distributed mode (`up --local` back)
 ./scripts/e2e_dev.sh test chaos            # the -m chaos tests (docker restart/kill commands preset)
 ./scripts/e2e_dev.sh reload | reset | status | down [--purge]

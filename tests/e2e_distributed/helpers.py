@@ -152,5 +152,40 @@ def job_states(manager: Manager, execution_id: str) -> Dict[str, int]:
     return counts
 
 
+def wait_until_sent(
+    manager: Manager, execution_id: str, at_least: int, timeout: float = 120.0
+) -> None:
+    """Wait until at least ``at_least`` jobs have left ``pending`` (sent, running or done).
+    Pausing on what was sent, not on what finished: with busy workers, waiting for five to
+    finish can let the manager send the whole run first."""
+    deadline = time.time() + timeout
+    states: Dict[str, int] = {}
+    while time.time() < deadline:
+        states = job_states(manager, execution_id)
+        if sum(n for state, n in states.items() if state != "pending") >= at_least:
+            return
+        time.sleep(0.2)
+    raise AssertionError(f"fewer than {at_least} jobs sent after {timeout}s: {states}")
+
+
+def wait_until_nothing_in_flight(
+    manager: Manager, execution_id: str, timeout: float = 120.0
+) -> Dict[str, int]:
+    """Wait until no job of the execution is ``dispatched`` or ``running``: after a pause or
+    cancel, what was sent has landed. A fixed sleep cannot tell that from a busy worker
+    still reaching a job sent before the pause."""
+    # The drive loop checks the execution's state about once a second, so it may send one
+    # more job in that second; that job is still pending in the database for a moment.
+    time.sleep(2)
+    deadline = time.time() + timeout
+    states: Dict[str, int] = {}
+    while time.time() < deadline:
+        states = job_states(manager, execution_id)
+        if not states.get("dispatched") and not states.get("running"):
+            return states
+        time.sleep(0.5)
+    raise AssertionError(f"jobs still in flight after {timeout}s: {states}")
+
+
 def first(items: Optional[List[Any]]) -> Any:
     return items[0] if items else None

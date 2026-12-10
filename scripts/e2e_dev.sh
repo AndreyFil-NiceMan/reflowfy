@@ -483,10 +483,10 @@ cmd_test() {
     case ${args[0]:-} in
         dist | distributed)
             mode_arg=--distributed
-            # Most of this suite waits (pause windows, rate limits, cron), so tests
-            # overlap well: -n 4 halves it. Per test, not per file; the schedule tests
-            # share one schedule and stay together (xdist_group in test_schedules.py).
-            args=(tests/e2e_distributed -m "not chaos" -n "${E2E_DIST_XDIST:-4}" --dist loadgroup "${args[@]:1}")
+            # Most of this suite waits (rate limits, pauses, polls), not the machine:
+            # 12 processes on 4 cores take it from ~13 min to under 2 (8: ~2, 16: no
+            # better; worksteal measured slower). Every test has its own sink channel.
+            args=(tests/e2e_distributed -m "not chaos" -n "${E2E_DIST_XDIST:-12}" --dist load "${args[@]:1}")
             ;;
         chaos)
             mode_arg=--distributed

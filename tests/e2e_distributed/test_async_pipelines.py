@@ -137,11 +137,11 @@ class TestTheWorkerStaysResponsive:
     def test_a_long_async_step_does_not_get_the_worker_evicted(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        """Each job spends ~25 s in the async step (50 lookups x 1 s, 2 at a time), far past
-        the Kafka session timeout. The step awaits on the worker's own loop, so a stalled loop
+        """Each job spends ~15 s in the async step (50 lookups x 0.6 s, 2 at a time), past
+        the Kafka session timeout (10 s). The step awaits on the worker's own loop, so a stalled loop
         would miss heartbeats, the group would rebalance, and the job would run twice. It must
         run once: one attempt per job and nothing delivered twice."""
-        sink.api_rules(channel, slow_ms=1000)
+        sink.api_rules(channel, slow_ms=600)
         execution = manager.run(PIPELINE, params(total=100, per_job=50, concurrency=2))
 
         stats = manager.wait(execution, timeout=600)

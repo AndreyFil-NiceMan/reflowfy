@@ -12,7 +12,13 @@ from typing import Any, Callable, Dict, List
 
 import pytest
 
-from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
+from tests.e2e_distributed.helpers import (
+    Manager,
+    Sink,
+    assert_exactly_once,
+    wait_until_nothing_in_flight,
+    wait_until_sent,
+)
 
 Params = Callable[..., Dict[str, Any]]
 
@@ -247,20 +253,19 @@ class TestRateLimitAndPause:
     def test_pause_and_resume_an_id_run(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        # 20 ids: enough to pause mid-run; every job left after the resume costs 1 s.
-        execution = manager.run("dist_ids_b1", params(records=ids(20)), rate_limit=60)
-        manager.wait_jobs(execution, at_least=5)
+        execution = manager.run("dist_ids_b1", params(records=ids(40)), rate_limit=120)
+        wait_until_sent(manager, execution, at_least=5)
         assert manager.post(f"/executions/{execution}/pause").status_code == 200
-        time.sleep(6)
+        wait_until_nothing_in_flight(manager, execution)
         settled = sink.report(channel)["records"]
-        time.sleep(6)
+        time.sleep(4)
         assert sink.report(channel)["records"] == settled
-        assert 5 <= settled < 20
+        assert 5 <= settled < 40
 
         assert manager.post(f"/executions/{execution}/resume").status_code == 200
 
         assert manager.wait(execution)["state"] == "completed"
-        assert_exactly_once(sink, channel, ids(20))
+        assert_exactly_once(sink, channel, ids(40))
 
 
 class TestCancel:
@@ -273,9 +278,9 @@ class TestCancel:
         cancel = manager.post(f"/executions/{execution}/cancel")
 
         assert cancel.status_code == 200 and cancel.json()["cancelled_jobs"] > 0, cancel.text
-        time.sleep(8)
+        wait_until_nothing_in_flight(manager, execution)
         settled = sink.report(channel)["records"]
-        time.sleep(6)
+        time.sleep(4)
         assert sink.report(channel)["records"] == settled, "ids were processed after the cancel"
         assert 5 <= settled < 60
         assert manager.stats(execution)["state"] == "cancelled"

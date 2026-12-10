@@ -74,7 +74,7 @@ jobs:
       - name: Distributed E2E (no chaos)
         env:
           E2E_DIST_ES: "1"
-        run: uv run pytest tests/e2e_distributed -m "not chaos" -n 4 --dist loadgroup --timeout=1800 -v
+        run: uv run pytest tests/e2e_distributed -m "not chaos" -n 12 --dist load --timeout=1800 -v
 
       - name: Local E2E suite again, over Kafka and real workers
         # tests/e2e runs over Kafka with e2e-distributed.override.yml in place.

@@ -16,9 +16,6 @@ import pytest
 
 from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
 
-# Both tests pause the one schedule when they end: under xdist they run in one process.
-pytestmark = pytest.mark.xdist_group("schedules")
-
 PIPELINE = "dist_scheduled"
 API_URL = os.getenv("E2E_DIST_API_URL", "")
 # The scheduler polls every PIPELINE_SCHEDULER_POLL_INTERVAL_SECONDS (30 by default; 2 on
@@ -39,14 +36,20 @@ def _parse(ts: str) -> dt.datetime:
 
 
 @pytest.fixture
-def control(manager: Manager) -> Iterator[httpx.Client]:
-    """Where pause/resume are sent: the API if configured, else the manager. The schedule
-    is left paused afterwards (see dist_schedule_pipelines.py)."""
+def routes(manager: Manager) -> Iterator[httpx.Client]:
+    """Where pause/resume are sent: the API if configured, else the manager."""
     client = httpx.Client(base_url=API_URL, timeout=60.0) if API_URL else manager.http
     yield client
-    client.post(f"/schedules/{PIPELINE}/pause", json={"reason": "distributed suite idle"})
     if API_URL:
         client.close()
+
+
+@pytest.fixture
+def control(routes: httpx.Client) -> Iterator[httpx.Client]:
+    """``routes`` for a test that changes the schedule: it is left paused afterwards (see
+    dist_schedule_pipelines.py). Only one test does, so the suite can run in parallel."""
+    yield routes
+    routes.post(f"/schedules/{PIPELINE}/pause", json={"reason": "distributed suite idle"})
 
 
 def _schedule(manager: Manager) -> Dict[str, Any]:
@@ -135,7 +138,7 @@ def test_a_paused_schedule_stops_cron_runs_only(
     assert (stats["state"], stats["jobs_completed"]) == ("completed", 2), stats
 
 
-def test_pausing_an_unknown_schedule_is_404(control: httpx.Client) -> None:
+def test_pausing_an_unknown_schedule_is_404(routes: httpx.Client) -> None:
     for path in (f"/schedules/{PIPELINE}/nope/pause", "/schedules/dist_no_such/resume"):
-        response = control.post(path)
+        response = routes.post(path)
         assert response.status_code == 404, response.text

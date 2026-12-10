@@ -12,7 +12,14 @@ from typing import Any, Callable, Dict
 import httpx
 import pytest
 
-from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once, job_states
+from tests.e2e_distributed.helpers import (
+    Manager,
+    Sink,
+    assert_exactly_once,
+    job_states,
+    wait_until_nothing_in_flight,
+    wait_until_sent,
+)
 
 # The API restart test (TestChaos). Its command is optional like the other chaos commands:
 # unset, the test is skipped by Chaos._run. The budget is the seconds the API may take to
@@ -279,21 +286,20 @@ class TestPauseResume:
     def test_pause_stops_dispatch_and_resume_finishes_exactly_once(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        # 20 jobs: enough to pause mid-run; every job left after the resume costs 1 s.
-        execution = manager.run(PIPELINE, params(total=20, per_job=1), rate_limit=60)  # 1 job/s
-        manager.wait_jobs(execution, at_least=5)
+        execution = manager.run(PIPELINE, params(total=40, per_job=1), rate_limit=120)  # 2 jobs/s
+        wait_until_sent(manager, execution, at_least=5)
 
         assert manager.post(f"/executions/{execution}/pause").status_code == 200
-        time.sleep(6)  # let the jobs already in flight land
+        wait_until_nothing_in_flight(manager, execution)  # what was sent has landed
         settled = sink.report(channel)["records"]
-        time.sleep(8)
+        time.sleep(4)  # a loop still sending would deliver ~8 more
         assert sink.report(channel)["records"] == settled, "jobs were dispatched while paused"
-        assert 5 <= settled < 20
+        assert 5 <= settled < 40
 
         assert manager.post(f"/executions/{execution}/resume").status_code == 200
         stats = manager.wait(execution)
         assert stats["state"] == "completed", stats
-        assert_exactly_once(sink, channel, ids(20))
+        assert_exactly_once(sink, channel, ids(40))
 
     def test_pausing_a_finished_execution_is_refused(
         self, manager: Manager, channel: str, params: Params
@@ -315,9 +321,9 @@ class TestCancelAndStateControl:
         cancel = manager.post(f"/executions/{execution}/cancel")
 
         assert cancel.status_code == 200 and cancel.json()["cancelled_jobs"] > 0, cancel.text
-        time.sleep(8)  # whatever was already running lands; nothing new starts
+        wait_until_nothing_in_flight(manager, execution)  # what was running has landed
         settled = sink.report(channel)["records"]
-        time.sleep(8)
+        time.sleep(4)  # at 1 job/s a loop still sending would deliver ~4 more
         assert sink.report(channel)["records"] == settled, "jobs ran after the cancel"
         assert 5 <= settled < 60
         stats = manager.stats(execution)
@@ -348,7 +354,7 @@ class TestCancelAndStateControl:
 
         assert manager.post(f"/executions/{execution}/cancel").status_code == 200
 
-        time.sleep(6)
+        wait_until_nothing_in_flight(manager, execution)
         settled = sink.report(channel)["records"]
         time.sleep(4)
         assert sink.report(channel)["records"] == settled
@@ -378,14 +384,14 @@ class TestCancelAndStateControl:
     def test_cancel_during_planning_abandons_the_plan(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        """The planner is slow (3 s per job). Cancelled at ~7 s, it stops planning: no job is
-        dispatched, the plan is never declared whole, and nothing is delivered."""
-        execution = manager.run(PIPELINE, params(total=100, per_job=10, plan_delay_s=3.0))
-        time.sleep(7)
+        """The planner is slow (1.5 s per job, 15 s for the plan). Cancelled at ~4 s, it stops
+        planning: no job is dispatched, the plan is never declared whole, nothing is delivered."""
+        execution = manager.run(PIPELINE, params(total=100, per_job=10, plan_delay_s=1.5))
+        time.sleep(4)
 
         assert manager.post(f"/executions/{execution}/cancel").status_code == 200
 
-        time.sleep(15)  # long enough for the planner to notice and a dispatcher to (wrongly) start
+        time.sleep(14)  # past the plan's own end: a planner that went on would have dispatched
         stats = manager.stats(execution)
         assert stats["state"] == "cancelled", stats
         assert stats["jobs_dispatched"] == 0 and stats["jobs_completed"] == 0, stats
@@ -396,11 +402,11 @@ class TestCancelAndStateControl:
     ):
         """Planning cannot be paused half way (its position lives in the manager's memory), so a
         pause during it means: finish planning, dispatch nothing until resumed."""
-        execution = manager.run(PIPELINE, params(total=50, per_job=10, plan_delay_s=3.0))
-        time.sleep(4)
+        execution = manager.run(PIPELINE, params(total=50, per_job=10, plan_delay_s=1.5))
+        time.sleep(2)
         assert manager.post(f"/executions/{execution}/pause").status_code == 200
 
-        deadline = time.time() + 60  # the plan takes ~15 s
+        deadline = time.time() + 60  # the plan takes ~7.5 s
         while (stats := manager.stats(execution))["total_jobs"] < 5 and time.time() < deadline:
             time.sleep(0.5)
         time.sleep(3)  # a dispatch would follow the plan at once
