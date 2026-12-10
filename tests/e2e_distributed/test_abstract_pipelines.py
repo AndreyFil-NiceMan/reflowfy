@@ -4,6 +4,7 @@ Every test names the property it protects. Delivery is checked from outside, on 
 ledger, so "it completed" is never taken as proof that the data arrived.
 """
 
+import os
 import threading
 import time
 from typing import Any, Callable, Dict
@@ -12,6 +13,28 @@ import httpx
 import pytest
 
 from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once, job_states
+
+# The API restart test (TestChaos). Its command is optional like the other chaos commands:
+# unset, the test is skipped by Chaos._run. The budget is the seconds the API may take to
+# serve again once the command returns (a container restart; a new pod needs more).
+API_URL = os.getenv("E2E_DIST_API_URL", "http://localhost:8000")
+RESTART_API_CMD = os.getenv("E2E_DIST_RESTART_API_CMD", "")
+API_RESTART_BUDGET_S = float(os.getenv("E2E_DIST_API_RESTART_BUDGET_S", "5.0"))
+
+
+def restart_api(chaos: Any) -> float:
+    """Restart the API; return the seconds from the command's return until it serves."""
+    chaos._run(RESTART_API_CMD, "RESTART_API")
+    started = time.monotonic()
+    while time.monotonic() - started < 180:
+        try:
+            if httpx.get(f"{API_URL}/health", timeout=1).status_code == 200:
+                return time.monotonic() - started
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.1)
+    raise AssertionError("the API did not come back within 180s")
+
 
 Params = Callable[..., Dict[str, Any]]
 PIPELINE = "dist_abstract"
@@ -530,9 +553,7 @@ class TestChaos:
         lock; joining the shipper there deadlocked until its 5 s timeout, so the API took
         ~6.4 s to serve after every restart. A run sent through the restarted API then goes
         over Kafka to the workers like any other."""
-        from tests.e2e_distributed.conftest import API_RESTART_BUDGET_S, API_URL
-
-        took = chaos.restart_api()
+        took = restart_api(chaos)
         assert took < API_RESTART_BUDGET_S, f"the API took {took:.1f} s to serve again"
 
         listed = httpx.get(f"{API_URL}/pipelines", timeout=30).json()["pipelines"]

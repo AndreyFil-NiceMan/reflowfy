@@ -95,8 +95,9 @@ def test_the_api_restarts_quickly_and_ships_its_startup_logs(check_elasticsearch
     from elasticsearch import Elasticsearch
 
     command = shlex.split(RESTART_API_CMD)
-    if not command or shutil.which(command[0]) is None:
-        pytest.skip(f"cannot restart the API here ({RESTART_API_CMD!r}; set E2E_RESTART_API_CMD)")
+    assert command and shutil.which(
+        command[0]
+    ), f"cannot restart the API with {RESTART_API_CMD!r}: set E2E_RESTART_API_CMD"
     restarted_at = datetime.now(timezone.utc)
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     started = time.monotonic()
