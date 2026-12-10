@@ -302,11 +302,7 @@ class Handler(BaseHTTPRequestHandler):
         if uid in fail_first and calls <= fail_first[uid]:
             self._pending_status = int(rules.get("fail_first_status", 500))
             return None
-        return {
-            "id": int(uid) if uid.lstrip("-").isdigit() else uid,
-            "name": f"user-{uid}",
-            "run": run,
-        }
+        return {"id": int(uid) if uid.lstrip("-").isdigit() else uid, "name": f"user-{uid}", "run": run}
 
     def _user(self, run: str, uid: str) -> None:
         ch = self._api_rules(run)

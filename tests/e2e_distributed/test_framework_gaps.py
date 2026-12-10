@@ -60,17 +60,12 @@ class TestTransformations:
     def test_the_per_record_return_contract_fails_jobs(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        execution = manager.run(
-            "dist_gaps_transform", params(total=10, per_job=5, scenario="contract")
-        )
+        execution = manager.run("dist_gaps_transform", params(total=10, per_job=5, scenario="contract"))
         stats = manager.wait(execution)
 
         assert stats["state"] == "failed", stats
         assert sink.ids(channel) == []
-        assert all(
-            "a record, a list of records, or None" in (j["error_message"] or "")
-            for j in manager.jobs(execution)
-        )
+        assert all("a record, a list of records, or None" in (j["error_message"] or "") for j in manager.jobs(execution))
 
 
 class TestDestinations:
@@ -79,9 +74,7 @@ class TestDestinations:
     ):
         sink.rules(f"{channel}-opt", fail_next=1000)
         try:
-            execution = manager.run(
-                "dist_gaps_dest", params(total=20, per_job=5, scenario="fanout")
-            )
+            execution = manager.run("dist_gaps_dest", params(total=20, per_job=5, scenario="fanout"))
             stats = manager.wait(execution)
         finally:
             sink.reset(f"{channel}-opt")

@@ -36,9 +36,7 @@ SINK = "http://e2e-sink:8080"
 
 class AuthoringParams(RuntimeParams, total=False):
     run: Required[str]
-    sink_url: Annotated[
-        NotRequired[str], Param("Sink base URL as the workers see it", default=SINK)
-    ]
+    sink_url: Annotated[NotRequired[str], Param("Sink base URL as the workers see it", default=SINK)]
     total: Annotated[NotRequired[int], Param("Records", default=20)]
     per_job: Annotated[NotRequired[int], Param("Records per job", default=5)]
     scenario: Annotated[NotRequired[str], Param("steps | route | skip_then_drop", default="steps")]
@@ -55,9 +53,7 @@ def dist_auth_tag(records: Records, runtime_params: AuthoringParams) -> Records:
 
 
 @transformation(per_record=True)
-def dist_auth_each(
-    record: Record, runtime_params: AuthoringParams
-) -> Union[Record, List[Record], None]:
+def dist_auth_each(record: Record, runtime_params: AuthoringParams) -> Union[Record, List[Record], None]:
     if record["id"] % 5 == 0:
         raise SkipRecord("multiple of five")
     if record["id"] % 3 == 0:
