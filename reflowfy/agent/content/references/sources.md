@@ -72,7 +72,7 @@ Subclass `BaseSource` (or `AsyncSource` with `async def fetch_async`). It regist
 
 The config must be JSON-serializable and rebuild an equal source, or planning raises `SourceRoundTripError`. `split()` must not fetch bulk data.
 
-**Record shape.** The framework does not wrap what `fetch` returns. Built-in sources yield `{"data": item}` and the steps, `make_records` and `value_field="data"` assume it, so wrap your items the same way. A credential in the config is `secret("ENV")` plus its key in `secret_fields` (see `recipes`).
+**Record shape.** Records from `define_jobs` / `job(...)` are not wrapped either: wrap them as `{"data": ...}` if your steps read `record["data"]`. The framework does not wrap what `fetch` returns. Built-in sources yield `{"data": item}` and the steps, `make_records` and `value_field="data"` assume it, so wrap your items the same way. A credential in the config is `secret("ENV")` plus its key in `secret_fields` (see `recipes`).
 
 ```python
 # example: runs as-is

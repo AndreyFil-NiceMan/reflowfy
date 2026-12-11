@@ -79,7 +79,7 @@ test_whole_pipeline()
 | Tool | Use |
 | --- | --- |
 | `run_pipeline(name, params=, records=, jobs=, source=, destination=, send=, limit=, allow_network=, source_stubs=)` | Whole pipeline on your records. Returns `PipelineResult`: `ok`, `sent`, per-job `JobResult`, `started_pipelines`. Invalid params raise `ValueError`. On a `PushPipeline`, `records=` is the pushed input. |
-| `apply_transformation(step, records)` | One step through the real runner. Returns `(records, StepResult)`. |
+| `apply_transformation(step, records)` | One step through the real runner. Returns `(records, StepResult)`; `StepResult` is a dict of skip reasons. It has no `allow_network`: a step that calls out needs `run_pipeline(..., allow_network=True)` or `mock_http`. |
 | `make_records`, `record`, `make_params` | Build inputs. `make_records` wraps dicts as `{"data": ...}`. |
 | `assert_ok`, `assert_sent`, `assert_skipped`, `assert_job_dropped`, `assert_valid_records` | Assertions with readable failures. |
 | `CaptureDestination`, `Sent` | What records go to instead of the real destination. |
@@ -98,6 +98,16 @@ def test_enrich(mock_http):  # pytest fixture from the reflowfy plugin
 Routes take `status=` (not `status_code`), `json=`, `text=`, `body=` and `headers=`: `mock_http.post(url, status=500)`. `mock_http.calls` lists what was requested. It cannot simulate a timeout or a dropped connection: test a timeout rule with a step test (`apply_transformation`) whose call raises `TimeoutError` or sleeps past `timeout=`.
 
 `mock_source` is a fixture for stubbing a source's fetch. `allow_network=True` lets calls through.
+
+## Reading a `PipelineResult`
+
+`ok`, `error`, `sent`, `fetched`, `skip_reasons` (a dict of reason to count), `records_skipped`, `jobs_dropped` (reasons of dropped jobs), `steps` (each an `AppliedStep`: `name`, `mode`, `records_in`, `records_out`, `skip_reasons`; `mode` is `sync`, `async`, `per_record`, `skipped` (declined by `should_apply_transformation`), `validate` or `route`), `jobs`, `params`, `started_pipelines`. Assert a declined step with `[s.mode for s in result.steps]`, a dropped job with `assert_job_dropped(result, "why")`.
+
+**A passing test can hide a dead dependency.** With `on_error="skip"` a step whose call failed (`ConnectError`, `TimeoutError`) skips every record and `assert_ok(result)` still passes. Always assert `result.skip_reasons` (or `assert_skipped`) as well as the count of `result.sent`.
+
+## Testing retries and timeouts
+
+`mock_http` routes are static: several registrations for one URL do not make a sequence (fail twice, then succeed). For retries and timeouts run a tiny `ThreadingHTTPServer` inside the test (port 0, a counter, a handler that fails the first N calls), point the pipeline at it (read the base URL from an environment variable or module constant you can patch with `monkeypatch`), and call `run_pipeline(..., allow_network=True)`. Assert the call count and the `step_retry` log events (`caplog`). `SkipRecord(..., extra={...})` logs a `record_skipped` line you can assert the same way.
 
 ## What `run_pipeline` cannot show
 

@@ -124,6 +124,7 @@ Reasons are counted (max 20 distinct per step, 200 characters each), so use shor
 ## Record validation (opt-in)
 
 - `record_type = TypedRecord[Order]` checks records right after fetch (pydantic, strict, validate only: records are never rewritten). Constraints work: `amount: Annotated[float, Field(ge=0)]`, `currency: Literal["EUR", "USD"]`. With `on_invalid_record = "skip"` a bad record is dropped with a reason like `invalid data.amount: greater_than_equal` or `invalid data.currency: literal_error` (field path and pydantic error type, never the value); `skip_reasons` counts them and the CLI prints them as "skipped by SkipRecord" too.
+- **Known defect, work around it:** a record type made by subclassing (`class TaxedOrder(TypedRecord[Order])`) leaves `data` unchecked, so a record without `data.amount` passes `record_type` and `validate_steps`. Write the shape out instead: `class TaxedOrder(TypedDict): data: Order; tax: NotRequired[float]`, and test that a bad record is rejected.
 - `on_invalid_record = "fail"` raises `RecordValidationError`; `"skip"` drops the record with a reason such as `invalid data.amount: missing`.
 - `validate_steps = True` checks each step's output against its return annotation (`-> List[X]`, `-> X | None`, or an `output_type` class attribute). A mismatch always fails the job with `StepOutputError`.
 
