@@ -80,6 +80,8 @@ A `PushPipeline` has its records pushed in: the `/run` body is `{"records": [...
 
 ## Schedules and deferred runs
 
+Cron expressions are evaluated in **UTC** (the scheduler compares against `datetime.now(timezone.utc)`): for 02:00 local time, convert it.
+
 - `schedules = [ScheduledRun(name="morning", cron="0 9 * * *", params={...})]`: unique names, 5-field cron, validated at class definition.
 - Pause or resume: `POST /schedules/{pipeline}/pause` and `/resume`, or `/schedules/{pipeline}/{schedule}/pause`. A restart does not undo a pause. A manual `/run` still works.
 - The DLQ queue is "run this later with these params", not a failure sink: `POST /dlq/schedule`.
