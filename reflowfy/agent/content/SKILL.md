@@ -50,6 +50,9 @@ This file is a router. Read only the reference you need, with the file tool, whe
 - `dedup_key = "field"` indexes the top-level record; for wrapped records use `staticmethod(lambda record, params: record["data"]["id"])`.
 - `kafka_destination` does not read `KAFKA_SASL_*` for you: pass `security_protocol`, `sasl_mechanism`, `sasl_username`, `sasl_password` (from env) when the cluster needs them.
 - The scaffold sets a placeholder `rate_limit`; keep it only if you mean to throttle (unset means unlimited).
+- Scaffolded tests are `xfail(strict=True)`: delete the marker when you implement the pipeline, or the passing test fails the suite. The scaffold has no `.gitignore` (add `__pycache__/`, `.venv/`, `.env`) and `reflowfy build` needs `uv.lock`.
+- Transformation, destination and pipeline names are global and must be unique (they are metric labels): prefix them with the project or feature.
+- Records from `define_jobs`/`job(...)` are not wrapped either; wrap them if your steps read `record["data"]`.
 - Never log record contents or credentials.
 - In your final report, list what you could not verify (Kafka sends, dedup, schedules, real API). Do not claim a requirement is met because the code is written.
 - Do not add per-record `concurrency=` to Kafka destinations (removed). Kafka sends a job as one batch.

@@ -23,6 +23,12 @@
 
 `kafka_destination` does not read `KAFKA_SASL_*` or `KAFKA_SECURITY_PROTOCOL` from the environment (only the framework's own job topic does). A secured cluster needs `security_protocol=`, `sasl_mechanism=`, `sasl_username=`, `sasl_password=` passed in, read with `os.environ` in your destination function.
 
+`body_field` and `params_field` name a top-level key of the record (`"data"` on a wrapped record); a dotted path like `"data.payload"` is not followed and the whole record is sent. Lift the value to the top level in a step first. Templates in `url`, `params` and `headers` do follow dotted paths (`{data.id}`).
+
+`api_destination` sends one `HEAD` to each host before its first request: a stub server needs `do_HEAD`. `auth_type` is `"bearer"`, `"apikey"` or `"basic"`; for credentials read the environment in the function that builds the destination (`os.environ`), a missing variable fails the job. `identity_config()` still contains the body and token: dedup uses `dedup_identity` once you set it, and then the URL drops out of the identity, so name the target inside it (`dedup_identity={"target": "crm", "endpoint": "customers"}`).
+
+An optional `fan_out` member that fails shows up in the job's logs and `stats`, not in `run_pipeline`'s `ok`.
+
 ## Per-record templates
 
 `{field}` and `{data.region}` (dotted paths into nested dicts) are filled from each record, the same way in Kafka `key` and `headers` and in the API `url`, `params` and `headers`. Nothing is evaluated. A missing field raises `TemplateError` (not retried). Every record's templates are built before the first send, so a bad record writes nothing.
@@ -114,6 +120,27 @@ Producers and HTTP clients are pooled per worker, keyed by cluster, credentials 
 ## Own destination
 
 Subclass `BaseDestination`: implement `send(records, metadata)`; optional `health_check()`, `health_key()`, `identity_config()` (what makes two destinations the same for dedup), `close()`. Retries come from `retry_config`. `reflowfy new destination <name>` scaffolds a reusable factory.
+
+```python
+from typing import Any, Dict, List, Optional
+
+from reflowfy import BaseDestination
+
+
+class FileDestination(BaseDestination):
+    def __init__(self, path: str):
+        super().__init__({"path": path})  # JSON-serializable config: it is the dedup identity
+
+    async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
+        with open(self.config["path"], "a") as handle:
+            for record in records:
+                handle.write(f"{record}\n")
+
+    async def health_check(self) -> bool:
+        return True
+```
+
+Raise `DestinationError` for a retryable failure and `PermanentDestinationError` for one that must not be retried.
 
 ## Do not
 

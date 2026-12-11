@@ -4,13 +4,15 @@
 
 | Factory | Key arguments | Notes |
 | --- | --- | --- |
-| `elastic_source` | `url`, `index`, `base_query`, `docs_per_job`, `size`, `scroll`, `auth`, `verify_certs`, `max_slices`, `pit_keep_alive`, `window_mode`, `retry` | `{{ param }}` in the query is filled from runtime params. `docs_per_job=N` plans `ceil(count / N)` jobs. |
-| `sql_source` | `connection_url`, `query`, `id_column`, `time_column`, `batch_size`, `params`, `retry` | `{{ value }}` is a bound parameter. Identifiers need `{{ name \| ident }}`. A list becomes an expanding bind. With `id_column`, jobs are id ranges: `batch_size` is the id-range width (ids, not rows; sparse ids give smaller jobs). |
+| `elastic_source` | `url`, `index`, `base_query` (url, index and base_query are required; `base_query` is the query dict), `sort` (a list such as `[{"ts": "asc"}]`, a real field for `window_mode="range"`), `docs_per_job`, `size`, `scroll`, `auth`, `verify_certs`, `max_slices`, `pit_keep_alive`, `window_mode`, `retry` | `{{ param }}` in the query is filled from runtime params. `docs_per_job=N` plans `ceil(count / N)` jobs. |
+| `sql_source` | `connection_url`, `query`, `id_column`, `batch_size`, `params`, `retry` | `{{ value }}` is a bound parameter. Identifiers need `{{ name \| ident }}`. A list becomes an expanding bind. With `id_column`, jobs are id ranges: `batch_size` is the id-range width (ids, not rows; sparse ids give smaller jobs). |
 | `s3_source` | `bucket`, `prefix`, `file_pattern`, `page_size`, `read_content`, `content_type`, `aws_access_key_id`, `aws_secret_access_key`, `region_name`, `endpoint_url`, `retry` | Needs `boto3` installed. |
-| `id_based_api_source` | `base_url`, `endpoint_template`, `ids`, `batch_size`, `method`, `headers`, `auth_type`, `auth_token`, `response_key`, `body`, `params`, `retry` | `{id}` in the template: one request per id. No `{id}`: one batch request with a body you build. In a `PushPipeline` use `params["pushed_records"]` as the ids. |
+| `id_based_api_source` | `base_url`, `endpoint_template`, `ids`, `batch_size`, `method`, `headers`, `auth_type` (`"bearer"`, `"apikey"` or `"basic"`), `auth_token`, `health_check_enabled`, `response_key`, `body`, `params`, `retry` | `{id}` in the template: one request per id. No `{id}`: one batch request with a body you build. It also sends one request to the base endpoint as a health check (`health_check_enabled=False` turns it off). In a `PushPipeline` use `params["pushed_records"]` as the ids. |
 | `mock_source` | `data`, `batch_size` | In-memory records for tests and demos. |
 
 No built-in source pages a REST API (`page=1..N`): write a custom source, `split()` per page. See `recipes`.
+
+`sql_source(time_column=)` is accepted but not used: time windows are not planned. Split by `id_column`, or own the cut with `define_jobs`.
 
 Every source factory accepts `retry=RetryConfig(...)` to retry a failed fetch inside the job.
 
@@ -107,9 +109,13 @@ assert NumbersSource.from_config({"start": 0, "stop": 3, "per_job": 5}).fetch({}
 
 Reusable sources are plain functions that return a configured source (`reflowfy new source <name>` scaffolds one).
 
+## Without the services
+
+`elastic_source` and `s3_source` need their service to read. Offline you can verify: they construct, the config is JSON, a `secret()` is a reference (see below), and `reflowfy test` fails cleanly with a connection error; pytest raises `UnmockedCallError` naming the first call (`POST /<index>/_count`). `docs_per_job` planning and `window_mode="range"` reads need a real or stub cluster. An S3 stub that answers `ListObjectsV2` with XML makes `s3_source` fully testable. State what you could not run.
+
 ## Secrets
 
-`secret("ENV_NAME")` carries the value of an environment variable but serializes as a reference, so the credential never travels in a job message. Each worker reads it from its own environment. Set the variable on the manager and the workers. A literal credential in a source config logs `literal_secret_serialized`.
+`secret("ENV_NAME")` carries the value of an environment variable but serializes as a reference, so the credential never travels in a job message. Each worker reads it from its own environment. Set the variable on the manager and the workers. To prove it in a test: `from reflowfy.factories import SourceFactory`, `SourceFactory.serialize(source)` gives `{"type": ..., "config": {... {"$secret": "ENV"} ...}}`, assert the value is not in `json.dumps(...)`, change the variable, `SourceFactory.create(type, config)` reads the worker's value, and an unset variable raises `SecretError`. A literal credential in a source config logs `literal_secret_serialized`.
 
 ```python
 from reflowfy import secret, sql_source

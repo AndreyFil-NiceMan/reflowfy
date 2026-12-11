@@ -208,3 +208,30 @@ class CustomerDigest(AbstractPipeline[DigestParams]):
 ```
 
 Notes: pushed records are raw (`record["id"]`, not `record["data"]["id"]`). Trigger it with `-p 'records=[{"id": 1, "email": "a@x"}]'` in `reflowfy test`, or `{"records": [...]}` to `/run`. Test the steps with `apply_transformation` and `mock_http`; the PUTs, the 4xx/5xx retry rules and the chain only happen with Kafka, Postgres and the manager running.
+
+# Production checklist
+
+Run it before calling a pipeline done, and put every item you could not check in your report.
+
+**Correctness**
+- [ ] `name` set; the pipeline shows up in `reflowfy test`; params are a TypedDict; no per-run state on `self`; imports come from `reflowfy`.
+- [ ] Custom source: JSON config, `from_config` round trip, items wrapped as `{"data": item}`, credentials through `secret()` and `secret_fields`.
+- [ ] Steps: `@transformation`, fixed short skip reasons (no record values), `on_error="skip"` only where dropping is right, and a test that asserts `result.skip_reasons`.
+- [ ] `record_type` (plain `TypedDict` shape, not a subclass of `TypedRecord[...]`) when the source data is untrusted.
+
+**Reliability**
+- [ ] Retries chosen on purpose: source/step `RetryConfig`, destination `retry_config`, `job_retry` with `retry_on`/`never_retry`; bad data is never retried; retryable errors are `SourceError`/`DestinationError` or listed in `retry_on` (`httpx.HTTPStatusError` is not a default).
+- [ ] The sink is idempotent (a retry re-sends the whole job) or `enable_duplicate_records=False` with a `dedup_key` that reaches `record["data"][...]` and a `dedup_identity` that names the target for an api body.
+- [ ] A rate limit set on purpose (or deliberately none), the scaffold's placeholder removed.
+- [ ] Optional destinations in `fan_out(..., optional=[...])`; a hook for `on_execution_failed` that alerts, and a note that a hook runs at most once and a failure only shows in `hook_error`.
+- [ ] Kafka: SASL/TLS passed explicitly; topic names in one function (`topic_for`).
+
+**Safety**
+- [ ] No credentials or record values in logs, reasons, params defaults or errors; `-vv` and `--json` print records, so do not paste them from real data.
+- [ ] Schedules: run the pipeline once by hand (or on staging) before enabling the cron; pause with `POST /schedules/{pipeline}/pause`.
+- [ ] API token (`REFLOWFY_API_TOKEN`) set on API and manager; pipeline secrets set on the manager and every worker.
+
+**Proof**
+- [ ] `reflowfy test <name> --no-input` against the real source (or a stub), counts compared with the data you know (`-l` raises the sample cap).
+- [ ] pytest: happy path, one dropped or invalid record, one failing dependency; offline through `run_pipeline`, stubs through `allow_network=True`.
+- [ ] Report: what was verified and what was not (Kafka sends, dedup, schedules, hooks firing, deploy, anything needing Postgres or the manager).
