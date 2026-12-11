@@ -110,6 +110,39 @@ def test_a_call_that_can_never_run_fails_the_job(client: httpx.Client) -> None:
     assert stats["child_pipelines"] == {"counts": {}, "runs": []}
 
 
+def test_a_job_asking_for_more_than_the_record_limit_fails_and_starts_nothing(
+    client: httpx.Client,
+) -> None:
+    """PIPELINE_START_MAX_RECORDS (10 000): 10 001 records in one call fail the job."""
+    parent = _run(client, "e2e_start_too_many")
+    stats = _wait(client, parent)
+
+    assert stats["state"] == "failed"
+    assert stats["jobs_failed"] == 1
+    assert stats["child_pipelines"] == {"counts": {}, "runs": []}
+
+
+def test_a_pipeline_that_starts_itself_stops_at_the_depth_limit(client: httpx.Client) -> None:
+    """PIPELINE_START_MAX_DEPTH (10): each run starts the next until the call is refused."""
+    response = client.post(
+        "/run",
+        json={"pipeline_name": "e2e_start_loop", "runtime_params": {"records": [{"seed": 1}]}},
+    )
+    if response.status_code == 404:
+        pytest.skip("e2e_start_loop not registered")
+    assert response.status_code == 202, response.text
+
+    chain = [_wait(client, response.json()["execution_id"], max_wait=180)]
+    while chain[-1]["state"] == "completed":
+        assert len(chain) <= 12, "the chain did not stop"
+        runs = _children(client, chain[-1]["execution_id"], max_wait=90)
+        chain.append(_wait(client, runs[0]["execution_id"], max_wait=180))
+
+    # Depth 0 .. 9 start the next one; the run at depth 10 asks for an 11th and its job fails.
+    assert [s["state"] for s in chain] == ["completed"] * 10 + ["failed"]
+    assert chain[-1]["child_pipelines"] == {"counts": {}, "runs": []}
+
+
 def test_production_merges_the_calls_of_one_job_into_one_run(client: httpx.Client) -> None:
     """Six per-record calls (inside a step with a timeout) in one job: one child run."""
     parent = _run(client, "e2e_start_per_record")
