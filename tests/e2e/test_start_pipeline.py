@@ -128,8 +128,6 @@ def test_a_pipeline_that_starts_itself_stops_at_the_depth_limit(client: httpx.Cl
         "/run",
         json={"pipeline_name": "e2e_start_loop", "runtime_params": {"records": [{"seed": 1}]}},
     )
-    if response.status_code == 404:
-        pytest.skip("e2e_start_loop not registered")
     assert response.status_code == 202, response.text
 
     chain = [_wait(client, response.json()["execution_id"], max_wait=180)]
