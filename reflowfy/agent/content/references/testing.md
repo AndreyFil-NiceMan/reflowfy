@@ -109,6 +109,8 @@ Routes take `status=` (not `status_code`), `json=`, `text=`, `body=` and `header
 
 `mock_http` routes are static: several registrations for one URL do not make a sequence (fail twice, then succeed). For retries and timeouts run a tiny `ThreadingHTTPServer` inside the test (port 0, a counter, a handler that fails the first N calls), point the pipeline at it (read the base URL from an environment variable or module constant you can patch with `monkeypatch`), and call `run_pipeline(..., allow_network=True)`. Assert the call count and the `step_retry` log events (`caplog`). `SkipRecord(..., extra={...})` logs a `record_skipped` line you can assert the same way.
 
+A missing `secret("ENV")` does not raise out of `run_pipeline`: you get `result.ok == False` and the `SecretError` in `result.error`. `api_destination` health-checks with a `HEAD` before it sends, so a stub server for a real send needs `do_HEAD`. The destination's retry layer cannot be tested through `run_pipeline` (it swaps the destination for a capture): use a stub server and `reflowfy test` without `--dry-run`, or test the retry with a step.
+
 ## What `run_pipeline` cannot show
 
 `run_pipeline` sends to a capture instead of what `define_destination` returned, so `result.sent` never shows a Kafka topic, a routed group or an optional destination failing. Test routing by asking the router: put the choice in a plain function (`topic_for(region)`) and assert on it, and assert `by_region().destination_for_record(record, {}).config["topic"]` for the built destination (see `recipes`). Dedup, schedules, retries and the real send need Postgres, Kafka and the manager (`reflowfy run --build`); report them as unverified unless you ran them.

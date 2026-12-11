@@ -9,6 +9,8 @@
 | Lease recovery | environment variables | A job whose worker disappeared is re-run after its lease expires. Always on. |
 
 - Errors are matched along the cause chain. `never_retry` wins. `SkipJob` and `SkipRecord` are never retried.
+- To make a step retryable raise the right type: `SourceError(source_type, message, original_error)` takes all three arguments (`SourceError("orders_api", "HTTP 503", exc)`), `DestinationError(message)`. Plain `RuntimeError`/`ValueError` are not retried.
+- Wait before retry n is `multiplier * 2**(n-1)` seconds clamped to `[min_wait_seconds, max_wait_seconds]`, so `min_wait_seconds=0.05` alone still waits 1 s (multiplier defaults to 1). In tests set `multiplier=0.05, min_wait_seconds=0.05`.
 - The default `retry_on` does not include `httpx.HTTPStatusError`, which is what `response.raise_for_status()` raises: a step that calls it on a 503 is not retried. Set `retry_on=[httpx.HTTPStatusError, httpx.TransportError]` yourself, or raise a `SourceError` or `DestinationError` from the step.
 - Default never-retry: `RecordValidationError`, `StepOutputError`, `PermanentDestinationError`, `KeyError`, `TypeError`, `ValueError` (so `TemplateError`). Bad data and bugs fail the same way every time.
 - A retried job runs from the start and re-sends what it had written, unless dedup is on. A retried job sees `runtime_params["retry_count"]` and `is_retry`.

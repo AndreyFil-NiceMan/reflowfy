@@ -39,6 +39,7 @@
 
 - `EXECUTION_MODE=local`: everything in the manager process (default compose stack). `distributed`: Kafka plus worker pods. The same pipeline code runs in both.
 - `reflowfy deploy` installs Helm charts for API, manager and worker. Options include registry, project, Kafka (SASL, existing secret), namespace, image pull secret, in-cluster Postgres, workers, tag, topic, group id, log destination, and KEDA autoscaling from Kafka lag (`--keda`, `--keda-min`, `--keda-max`, `--keda-lag-threshold`).
+- `reflowfy deploy --help` lists every flag; read it before writing a runbook. It has `--deploy-postgres/--no-deploy-postgres` (the second uses an external database, configured through `.env`), Kafka and log-destination flags, but **no flag for `REFLOWFY_API_TOKEN` or for your pipelines' own `secret("ENV")` variables**. Those reach the pods through the Helm chart values (`auth.apiToken` or `auth.existingSecret` for the API token) or a Kubernetes secret you create; say in your report that you could not verify how they are injected. The scaffold has no `.gitignore` and `reflowfy build` needs `uv.lock` (`uv lock`): add both before committing.
 - Images: a base image holds the framework; service images install your project from `uv.lock` and run as user 10001 (OpenShift). `reflowfy build` and `run --build` need `pyproject.toml` and `uv.lock`.
 - Workers get 120 s of termination grace to finish the job in hand.
 
