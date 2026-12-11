@@ -207,9 +207,7 @@ class DistributedExecutor:
                 isinstance(e, httpx.HTTPStatusError) and e.response.status_code >= 500
             )
             never_sent = isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
-            accepted = (
-                self._was_accepted(execution_id) if upstream and not never_sent else False
-            )
+            accepted = self._was_accepted(execution_id) if upstream and not never_sent else False
             if accepted:
                 logger.warning(
                     "Execution %s: /run answered %s, but the manager has the execution; "

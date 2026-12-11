@@ -74,9 +74,7 @@ def assert_job_dropped(result: PipelineResult, reason: Optional[str] = None) -> 
     if dropped and (reason is None or reason in dropped):
         return
     what = f"for {reason!r}" if reason is not None else "(SkipJob)"
-    raise AssertionError(
-        f"expected a job dropped {what}; dropped jobs: {dropped or 'none'}"
-    )
+    raise AssertionError(f"expected a job dropped {what}; dropped jobs: {dropped or 'none'}")
 
 
 def assert_valid_records(record_type: Any, records: List[Any]) -> None:

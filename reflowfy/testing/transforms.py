@@ -19,7 +19,9 @@ class _OneStep:
         self.name = str(getattr(step, "name", "") or "test")
         self._step = step
 
-    def define_transformations(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
+    def define_transformations(
+        self, records: List[Any], runtime_params: Dict[str, Any]
+    ) -> List[Any]:
         return [self._step]
 
 

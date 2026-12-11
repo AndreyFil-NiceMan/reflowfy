@@ -14,7 +14,17 @@ what pipeline code uses: ``status``, ``reason``, ``ok``, ``headers``, ``url``,
 """
 
 import json as _json
-from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    cast,
+)
 from urllib.parse import urlencode
 
 import aiohttp
@@ -190,9 +200,7 @@ def _request_url(session: aiohttp.ClientSession, str_or_url: Any, params: Any) -
     return str(url)
 
 
-async def _request(
-    self: aiohttp.ClientSession, method: str, str_or_url: Any, **kwargs: Any
-) -> Any:
+async def _request(self: aiohttp.ClientSession, method: str, str_or_url: Any, **kwargs: Any) -> Any:
     from reflowfy.testing.cassette import RawResponse, current_session
 
     session: Optional["Session"] = current_session()

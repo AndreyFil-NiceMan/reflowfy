@@ -194,9 +194,7 @@ def _run_hook(
 
     timeout = hook_timeout_seconds()
     started = time.time()
-    thread = threading.Thread(
-        target=target, name=f"hook-{summary.execution_id[:8]}", daemon=True
-    )
+    thread = threading.Thread(target=target, name=f"hook-{summary.execution_id[:8]}", daemon=True)
     thread.start()
     thread.join(timeout)
     duration_ms = round((time.time() - started) * 1000)
@@ -560,4 +558,3 @@ def run_pipeline(
         name=f"chained-{execution_id[:8]}",
     ).start()
     return execution_id
-

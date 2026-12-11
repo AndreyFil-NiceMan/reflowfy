@@ -151,9 +151,7 @@ class JobStats:
                 else {}
             ),
             # Only when the job started pipelines, so other jobs' stats keep their shape.
-            **(
-                {"started_pipelines": self.started_pipelines} if self.started_pipelines else {}
-            ),
+            **({"started_pipelines": self.started_pipelines} if self.started_pipelines else {}),
         }
 
 

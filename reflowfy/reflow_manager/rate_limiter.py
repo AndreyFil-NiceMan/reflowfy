@@ -68,9 +68,11 @@ class RateLimiter:
             rate_limit: Rate limit in jobs per minute
         """
         refill_rate = self._tokens_per_second(rate_limit)
-        state = self.db.query(RateLimitState).filter(
-            RateLimitState.pipeline_name == pipeline_name
-        ).first()
+        state = (
+            self.db.query(RateLimitState)
+            .filter(RateLimitState.pipeline_name == pipeline_name)
+            .first()
+        )
 
         if not state:
             # Start with 1 token for strict rate limiting from the beginning
@@ -116,9 +118,12 @@ class RateLimiter:
         self._get_or_create_state(pipeline_name, rate_limit)
 
         # Now get it with a lock for atomic update
-        locked_state = self.db.query(RateLimitState).filter(
-            RateLimitState.pipeline_name == pipeline_name
-        ).with_for_update().first()
+        locked_state = (
+            self.db.query(RateLimitState)
+            .filter(RateLimitState.pipeline_name == pipeline_name)
+            .with_for_update()
+            .first()
+        )
         if locked_state is None:  # created just above; only a concurrent delete gets here
             raise RuntimeError(f"rate limit state for {pipeline_name!r} vanished")
 

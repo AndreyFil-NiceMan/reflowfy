@@ -385,9 +385,9 @@ class JobStore:
             for request in stats.pipeline_starts
         ]
         await db.execute(
-            pg_insert(PipelineStart).values(rows).on_conflict_do_nothing(
-                index_elements=["execution_id"]
-            )
+            pg_insert(PipelineStart)
+            .values(rows)
+            .on_conflict_do_nothing(index_elements=["execution_id"])
         )
 
     async def _previous_retries(self, job_id: str) -> Optional[Tuple[int, List[Dict[str, str]]]]:
