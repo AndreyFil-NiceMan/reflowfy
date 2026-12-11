@@ -15,8 +15,8 @@ This file is a router. Read only the reference you need, with the file tool, whe
 
 1. Scaffold: `reflowfy new pipeline <name>` (add `--push` if records are pushed in). Reusable parts: `reflowfy new source|destination|transformation <name>`.
 2. Write the hooks (see `references/pipeline.md`).
-3. Check it with no Docker and no network: `reflowfy test <name> --no-input --json -p key=value`. Fix what it reports. Do not call a pipeline done before this passes.
-4. Add a test with `reflowfy.testing.run_pipeline` (see `references/testing.md`).
+3. Check it with no Docker: `reflowfy test <name> --no-input --json -p key=value`. It calls the real source, so an unreachable API fails it; `--dry-run` skips only the send. Fix what it reports. Offline, the check is step 4.
+4. Add a test with `reflowfy.testing.run_pipeline` (see `references/testing.md`). It runs with no network.
 5. Run the full stack only if asked: `reflowfy run --build`.
 
 ## Which reference to read
@@ -31,6 +31,7 @@ This file is a router. Read only the reference you need, with the file tool, whe
 | Retries, dedup, rate limits, pause/cancel/retry, lifecycle hooks | `references/reliability.md` |
 | `reflowfy test`, `reflowfy.testing`, fixtures, mocking HTTP | `references/testing.md` |
 | CLI, HTTP API, metrics, logs, deploy, environment variables | `references/operations.md` |
+| A whole request at once: paged API, filter and reshape, route to Kafka by field, optional audit, daily, deduplicated | `references/recipes.md` (start here, then adapt) |
 
 ## Rules that prevent the common mistakes
 
@@ -43,7 +44,12 @@ This file is a router. Read only the reference you need, with the file tool, whe
 - A per-record step returns one dict, a list of dicts, or `None`. Raise `SkipRecord("short fixed reason")` to drop one record, `SkipJob("why")` to drop the whole job. Reasons are counted as metrics: never put record values in them.
 - Sources must be rebuildable from config on a worker. Credentials go through `secret("ENV_NAME")`, never literals.
 - SQL: values in `{{ }}` are bound parameters; identifiers need `{{ name | ident }}`. Never build SQL by string concatenation.
+- A custom source's `fetch` returns what you give it; built-in sources wrap each item as `{"data": item}`. Do the same so steps read `record["data"][...]`.
+- `dedup_key = "field"` indexes the top-level record; for wrapped records use `staticmethod(lambda record, params: record["data"]["id"])`.
+- `kafka_destination` does not read `KAFKA_SASL_*` for you: pass `security_protocol`, `sasl_mechanism`, `sasl_username`, `sasl_password` (from env) when the cluster needs them.
+- The scaffold sets a placeholder `rate_limit`; keep it only if you mean to throttle (unset means unlimited).
 - Never log record contents or credentials.
+- In your final report, list what you could not verify (Kafka sends, dedup, schedules, real API). Do not claim a requirement is met because the code is written.
 - Do not add per-record `concurrency=` to Kafka destinations (removed). Kafka sends a job as one batch.
 - To start another pipeline, use `start_pipeline` or `pipeline_destination` (they start after the job succeeds and survive retries), not an HTTP call to `/run`.
 
@@ -57,4 +63,4 @@ src/transformations/ reusable @transformation functions
 src/queries/         query templates, read with self.load_query("file.sql")
 ```
 
-If a reference file cannot be opened, run `reflowfy docs <topic>` (topics: pipeline, sources, transformations, destinations, chaining, reliability, testing, operations) to print it.
+If a reference file cannot be opened, run `reflowfy docs <topic>` (topics: pipeline, sources, transformations, destinations, chaining, reliability, testing, operations, recipes) to print it.

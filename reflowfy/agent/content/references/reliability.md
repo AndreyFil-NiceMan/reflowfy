@@ -26,6 +26,7 @@ class Flaky(AbstractPipeline[RuntimeParams]):
 Set `enable_duplicate_records = False`. Each record about to be sent is hashed (pipeline, record identity, destination identity without credentials, per-job params) and claimed. A record another job already claimed is dropped. A job with nothing new ends `deduplicated`.
 
 - The hash covers the record as sent, after transformations. A step that stamps `processed_at` makes every record new: set `dedup_key = "order_id"` or `staticmethod(lambda record, params: (params.get("tenant"), record["order_id"]))`.
+- `dedup_key = "order_id"` reads `record["order_id"]` from the top level. Records from a built-in source are `{"data": {...}}`, so use the callable form: `staticmethod(lambda record, params: record["data"]["order_id"])`.
 - A missing key field fails the job. A key that leaves a field out means changes to that field are not resent until the claim expires (24 h by default).
 - Per-job params count: jobs tagged differently with `job(rows, slice="a")` never dedup against each other.
 - An `api_destination` whose body carries the records needs `dedup_identity=`.

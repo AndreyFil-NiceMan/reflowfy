@@ -1,6 +1,6 @@
 # Testing
 
-Two tools, both with no Docker, Kafka, Postgres or network. Both run the pipeline through the same per-job code the worker uses.
+Two tools, both with no Docker, Kafka or Postgres. Both run the pipeline through the same per-job code the worker uses. Only `reflowfy.testing` is offline: `reflowfy test` reads the real source.
 
 ## `reflowfy test <pipeline or file>`
 
@@ -24,6 +24,10 @@ reflowfy test my_pipeline --no-input --json -p region=eu --dry-run
 | `--follow-starts / --no-follow-starts` | Run children started by `start_pipeline` and `pipeline_destination` (default), or only list them. |
 
 A pipeline file path works instead of a name.
+
+**`reflowfy test` calls the real source and any outside call a step makes.** `--dry-run` skips only the send. If the API is unreachable (or does not exist yet) it fails with the connection error, so: prove the logic offline with `run_pipeline(records=...)` in pytest, and point `reflowfy test` at a real or stub endpoint when you want the end-to-end read (let the source take its base URL from an environment variable, `SHOP_API_URL`, so a local stub can stand in). `--save-fixture` records against a reachable source; the fixture file cannot be hand-written. If you could not run it against the real source, say so.
+
+A dict parameter is JSON: `-p 'tax_rates={"eu": 0.2}'`.
 
 ## `reflowfy.testing` in pytest
 
@@ -90,6 +94,10 @@ def test_enrich(mock_http):  # pytest fixture from the reflowfy plugin
 ```
 
 `mock_source` is a fixture for stubbing a source's fetch. `allow_network=True` lets calls through.
+
+## What `run_pipeline` cannot show
+
+`run_pipeline` sends to a capture instead of what `define_destination` returned, so `result.sent` never shows a Kafka topic, a routed group or an optional destination failing. Test routing by asking the router: put the choice in a plain function (`topic_for(region)`) and assert on it, and assert `by_region().destination_for_record(record, {}).config["topic"]` for the built destination (see `recipes`). Dedup, schedules, retries and the real send need Postgres, Kafka and the manager (`reflowfy run --build`); report them as unverified unless you ran them.
 
 ## Fixtures: record once, replay offline
 

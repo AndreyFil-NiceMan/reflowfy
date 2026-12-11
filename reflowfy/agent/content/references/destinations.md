@@ -21,6 +21,8 @@
 | `console_destination` | `pretty_print`, `max_records_display` | Prints records. For development. |
 | `pipeline_destination` | `name`, `params`, `rate_limit` | Records become the pushed input of another `PushPipeline`. |
 
+`kafka_destination` does not read `KAFKA_SASL_*` or `KAFKA_SECURITY_PROTOCOL` from the environment (only the framework's own job topic does). A secured cluster needs `security_protocol=`, `sasl_mechanism=`, `sasl_username=`, `sasl_password=` passed in, read with `os.environ` in your destination function.
+
 ## Per-record templates
 
 `{field}` and `{data.region}` (dotted paths into nested dicts) are filled from each record, the same way in Kafka `key` and `headers` and in the API `url`, `params` and `headers`. Nothing is evaluated. A missing field raises `TemplateError` (not retried). Every record's templates are built before the first send, so a bad record writes nothing.

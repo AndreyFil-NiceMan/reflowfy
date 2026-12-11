@@ -10,6 +10,8 @@
 | `id_based_api_source` | `base_url`, `endpoint_template`, `ids`, `batch_size`, `method`, `headers`, `auth_type`, `auth_token`, `response_key`, `body`, `params`, `retry` | `{id}` in the template: one request per id. No `{id}`: one batch request with a body you build. In a `PushPipeline` use `params["pushed_records"]` as the ids. |
 | `mock_source` | `data`, `batch_size` | In-memory records for tests and demos. |
 
+No built-in source pages a REST API (`page=1..N`): write a custom source, `split()` per page. See `recipes`.
+
 Every source factory accepts `retry=RetryConfig(...)` to retry a failed fetch inside the job.
 
 ## Elasticsearch windows (`docs_per_job` only)
@@ -69,6 +71,8 @@ Subclass `BaseSource` (or `AsyncSource` with `async def fetch_async`). It regist
 | `retry` | Class attribute or `with_retry(RetryConfig)`: retry fetch in the job. |
 
 The config must be JSON-serializable and rebuild an equal source, or planning raises `SourceRoundTripError`. `split()` must not fetch bulk data.
+
+**Record shape.** The framework does not wrap what `fetch` returns. Built-in sources yield `{"data": item}` and the steps, `make_records` and `value_field="data"` assume it, so wrap your items the same way. A credential in the config is `secret("ENV")` plus its key in `secret_fields` (see `recipes`).
 
 ```python
 # example: runs as-is

@@ -179,7 +179,7 @@ class TestCommands:
         with caplog.at_level("INFO"):
             agent.install(tmp_path, "both")
         record = next(r for r in caplog.records if r.getMessage() == "agent_context_installed")
-        assert getattr(record, "files_created") == 11
+        assert getattr(record, "files_created") == 3 + len(agent.TOPICS)
 
     def test_skill_install_rejects_a_bad_agent_and_a_missing_folder(self, tmp_path: Path) -> None:
         bad = runner.invoke(app, ["skill", "install", str(tmp_path), "--agent", "emacs"])

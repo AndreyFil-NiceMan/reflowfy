@@ -83,6 +83,8 @@ Only `define_transformations`, `define_destination` and `should_apply_transforma
 
 - Declare them once as a TypedDict subclassing `RuntimeParams` and pass it as `AbstractPipeline[MyParams]`. Validation, defaults, CLI prompts and the OpenAPI body all follow.
 - Types: `str`, `int`, `float`, `bool`, `list`, `dict`. `Literal[...]` becomes `choices`. `Required[...]` makes a key required. `Annotated[NotRequired[int], Param("help", default=0)]` adds a description and a default.
+- A `default=` is a fixed value, not a callable. For a dynamic default (today's date) leave the key `NotRequired` with no default and compute it in the hook: `runtime_params.get("day") or date.today().isoformat()`.
+- `dict` and `list` parameters are given as JSON on the command line and in `/run`: `-p 'tax_rates={"eu": 0.2}'`.
 - No parameters of your own: `AbstractPipeline[RuntimeParams]`.
 - Keys your code writes into `runtime_params` must be declared in the TypedDict too (TypedDicts are closed).
 - Reserved keys, read with `.get()`: `execution_id`, `batch_id`, `pipeline_name`, `created_at`, `batch_number`, `total_batches`, `retry_count`, `is_retry`, `pushed_records`, `skip_reason`, `skip_extra`.

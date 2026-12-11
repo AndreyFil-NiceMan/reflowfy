@@ -32,6 +32,7 @@ TOPICS: Dict[str, str] = {
     "reliability": "Retries, dedup, rate limits, pause/cancel/retry, lifecycle hooks",
     "testing": "reflowfy test, reflowfy.testing, fixtures, mocking HTTP",
     "operations": "CLI, HTTP API, metrics, logs, deploy, environment variables",
+    "recipes": "A complete worked example: paged API to routed Kafka, daily, deduplicated",
 }
 
 #: Extra topic: the skill's own router file.
