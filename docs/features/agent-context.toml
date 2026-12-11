@@ -25,7 +25,7 @@ unit = [
     "tests/unit/test_agent_context.py::TestContent::test_the_skill_names_itself_and_has_only_portable_frontmatter",
 ]
 e2e = ["tests/e2e/cli/test_agent_context.py::test_the_scaffolded_context_is_there_and_its_example_pipeline_runs"]
-e2e_dist = []
+e2e_dist = ["tests/e2e_distributed/test_agent_recipe.py::test_custom_source_step_router_and_dedup_on_workers"]
 
 [cover.observability]
 logs = ["agent_context_installed"]
@@ -39,7 +39,7 @@ unit = [
     "tests/unit/test_agent_context.py::TestCommands::test_docs_unknown_topic_exits_2",
 ]
 e2e = ["tests/e2e/cli/test_agent_context.py::test_the_scaffolded_context_is_there_and_its_example_pipeline_runs"]
-e2e_dist = []
+e2e_dist = ["tests/e2e_distributed/test_agent_recipe.py::test_custom_source_step_router_and_dedup_on_workers"]
 
 [cover.observability]
 none = "read-only command that prints packaged text: no job, outcome or decision to log, store or count"
