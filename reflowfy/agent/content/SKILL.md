@@ -44,6 +44,8 @@ This file is a router. Read only the reference you need, with the file tool, whe
 - A per-record step returns one dict, a list of dicts, or `None`. Raise `SkipRecord("short fixed reason")` to drop one record, `SkipJob("why")` to drop the whole job. Reasons are counted as metrics: never put record values in them.
 - Sources must be rebuildable from config on a worker. Credentials go through `secret("ENV_NAME")`, never literals.
 - SQL: values in `{{ }}` are bound parameters; identifiers need `{{ name | ident }}`. Never build SQL by string concatenation.
+- **Pushed records are raw**: in a `PushPipeline` (without `define_source`) a step and `result.sent` see the caller's dicts as they were pushed, not `{"data": ...}`. Pulled records from built-in sources are wrapped.
+- `on_error="skip"` turns a bug in your step (a `KeyError` from the wrong record shape) into a silent skip and the job still succeeds. In tests, assert `result.skip_reasons` is what you expect, not just `assert_ok`.
 - A custom source's `fetch` returns what you give it; built-in sources wrap each item as `{"data": item}`. Do the same so steps read `record["data"][...]`.
 - `dedup_key = "field"` indexes the top-level record; for wrapped records use `staticmethod(lambda record, params: record["data"]["id"])`.
 - `kafka_destination` does not read `KAFKA_SASL_*` for you: pass `security_protocol`, `sasl_mechanism`, `sasl_username`, `sasl_password` (from env) when the cluster needs them.

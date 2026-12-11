@@ -23,9 +23,11 @@ reflowfy test my_pipeline --no-input --json -p region=eu --dry-run
 | `--redact`, `--ignore`, `--freeze-step`, `--max-body-kb` | Fixture controls. |
 | `--follow-starts / --no-follow-starts` | Run children started by `start_pipeline` and `pipeline_destination` (default), or only list them. |
 
-A pipeline file path works instead of a name.
+A pipeline file path works instead of a name. It reads only a sample (`-l`, default 100 records), so use `-l 100000` to cover every row of a small source, and compare the counts with the data you know.
 
 **`reflowfy test` calls the real source and any outside call a step makes.** `--dry-run` skips only the send. If the API is unreachable (or does not exist yet) it fails with the connection error, so: prove the logic offline with `run_pipeline(records=...)` in pytest, and point `reflowfy test` at a real or stub endpoint when you want the end-to-end read (let the source take its base URL from an environment variable, `SHOP_API_URL`, so a local stub can stand in). `--save-fixture` records against a reachable source; the fixture file cannot be hand-written. If you could not run it against the real source, say so.
+
+A `PushPipeline` takes its records as JSON: `-p 'records=[{"id": 1}]'`. **Exit code:** `reflowfy test` exits 0 when every record was skipped (an unreachable API inside a skipping step looks like that); read the final line (`N records processed, M skipped`) and the step lines, do not rely on the exit code alone.
 
 A dict parameter is JSON: `-p 'tax_rates={"eu": 0.2}'`.
 
@@ -92,6 +94,8 @@ def test_enrich(mock_http):  # pytest fixture from the reflowfy plugin
     result = run_pipeline("orders", records=[{"customer_id": 7}])
     assert result.sent[0]["tier"] == "gold"
 ```
+
+Routes take `status=` (not `status_code`), `json=`, `text=`, `body=` and `headers=`: `mock_http.post(url, status=500)`. `mock_http.calls` lists what was requested. It cannot simulate a timeout or a dropped connection: test a timeout rule with a step test (`apply_transformation`) whose call raises `TimeoutError` or sleeps past `timeout=`.
 
 `mock_source` is a fixture for stubbing a source's fetch. `allow_network=True` lets calls through.
 

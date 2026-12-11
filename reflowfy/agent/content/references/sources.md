@@ -5,7 +5,7 @@
 | Factory | Key arguments | Notes |
 | --- | --- | --- |
 | `elastic_source` | `url`, `index`, `base_query`, `docs_per_job`, `size`, `scroll`, `auth`, `verify_certs`, `max_slices`, `pit_keep_alive`, `window_mode`, `retry` | `{{ param }}` in the query is filled from runtime params. `docs_per_job=N` plans `ceil(count / N)` jobs. |
-| `sql_source` | `connection_url`, `query`, `id_column`, `time_column`, `batch_size`, `params`, `retry` | `{{ value }}` is a bound parameter. Identifiers need `{{ name \| ident }}`. A list becomes an expanding bind. With `id_column`, jobs are id ranges. |
+| `sql_source` | `connection_url`, `query`, `id_column`, `time_column`, `batch_size`, `params`, `retry` | `{{ value }}` is a bound parameter. Identifiers need `{{ name \| ident }}`. A list becomes an expanding bind. With `id_column`, jobs are id ranges: `batch_size` is the id-range width (ids, not rows; sparse ids give smaller jobs). |
 | `s3_source` | `bucket`, `prefix`, `file_pattern`, `page_size`, `read_content`, `content_type`, `aws_access_key_id`, `aws_secret_access_key`, `region_name`, `endpoint_url`, `retry` | Needs `boto3` installed. |
 | `id_based_api_source` | `base_url`, `endpoint_template`, `ids`, `batch_size`, `method`, `headers`, `auth_type`, `auth_token`, `response_key`, `body`, `params`, `retry` | `{id}` in the template: one request per id. No `{id}`: one batch request with a body you build. In a `PushPipeline` use `params["pushed_records"]` as the ids. |
 | `mock_source` | `data`, `batch_size` | In-memory records for tests and demos. |

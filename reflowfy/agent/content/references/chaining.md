@@ -61,7 +61,11 @@ class Nightly(AbstractPipeline):
 
 - Hooks fire at most once per execution end, on the manager. A hook error or a timeout (60 s) is stored and never changes the execution's state. `reflowfy test` never fires them.
 - `run_pipeline(name, params, parent_execution_id=None, rate_limit=None, execution_id=None, mode=None)` returns the new execution id at once.
-- `summary` (`ExecutionSummary`) has job counts, record counts, retries, duration, `error_message`, up to five failed jobs' errors, `parent_execution_id`.
+- `summary` (`ExecutionSummary`) attributes: `execution_id`, `pipeline_name`, `state`, `jobs_total`, `jobs_completed`, `jobs_failed`, `jobs_deduplicated`, `jobs_cancelled`, `jobs_skipped`, `records_in` (fetched), `records_out` (sent to the destination, after steps and dedup), `records_skipped`, `records_deduplicated`, `retries`, `duration_seconds`, `created_at`, `finished_at`, `error_message`, `first_errors`, `parent_execution_id`. A wrong attribute name fails the hook, which is only recorded in `hook_error`: the chained run silently never starts. Use exactly these names.
+- `on_execution_complete` fires only when the execution ends `completed` (a run with some failed jobs ends `completed` too: check `summary.jobs_failed`). `on_execution_failed` and `on_execution_cancelled` are separate.
+- To start a child after the **whole** run with a total (a count, a digest), use the hook and `run_pipeline(name, params)`. `start_pipeline` runs per job and cannot know the total.
+- A pipeline needs no source when it overrides `define_jobs`: `yield job([{"sent": runtime_params["sent"]}])` makes one job whose record is the param. Do not use `mock_source` in production code.
+- Hooks never fire in `reflowfy test` or `run_pipeline`. Test the hook body with a hand-built `ExecutionSummary(execution_id=..., pipeline_name=..., state="completed", records_out=7)` and a patched `run_pipeline`; say that the real chain is unverified.
 
 ## `PushPipeline`: the pipeline built to be a child
 

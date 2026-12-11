@@ -74,6 +74,39 @@ result = run_pipeline("transforms_ref_scale_pipeline")
 assert [r["data"]["n"] for r in result.sent] == [10, 30]
 ```
 
+## One shared client for a per-record async step
+
+A decorated `async def` builds whatever it needs per record. For an HTTP client shared by all the step's records, subclass `RecordTransformation`: `setup()` and `teardown()` run once around them, and `concurrency`, `timeout` and `on_error` are class attributes.
+
+```python
+import httpx
+
+from reflowfy import RecordTransformation, SkipRecord
+
+
+class RiskScore(RecordTransformation):
+    name = "risk_score"
+    concurrency = 8   # records in flight
+    timeout = 5.0     # seconds per record
+    on_error = "skip"  # a failed or timed-out lookup drops that record
+
+    async def setup(self, runtime_params):
+        self.client = httpx.AsyncClient(base_url="https://risk.example.com")
+
+    async def teardown(self):
+        await self.client.aclose()
+
+    async def apply_record(self, record, runtime_params):
+        response = await self.client.get("/v1/score", params={"customer_id": record["id"]})
+        response.raise_for_status()
+        score = response.json()["score"]
+        if score < 0.5:
+            raise SkipRecord("score below 0.5")
+        return {**record, "score": score}
+```
+
+`on_error="skip"` hides your own bugs too (a `KeyError` from a wrong record shape becomes a skip with reason `KeyError`). Assert `result.skip_reasons` in the test.
+
 ## Controlling flow
 
 | Raise | Effect |
@@ -90,7 +123,7 @@ Reasons are counted (max 20 distinct per step, 200 characters each), so use shor
 
 ## Record validation (opt-in)
 
-- `record_type = TypedRecord[Order]` checks records right after fetch (pydantic, strict, validate only: records are never rewritten).
+- `record_type = TypedRecord[Order]` checks records right after fetch (pydantic, strict, validate only: records are never rewritten). Constraints work: `amount: Annotated[float, Field(ge=0)]`, `currency: Literal["EUR", "USD"]`. With `on_invalid_record = "skip"` a bad record is dropped with a reason like `invalid data.amount: greater_than_equal` or `invalid data.currency: literal_error` (field path and pydantic error type, never the value); `skip_reasons` counts them and the CLI prints them as "skipped by SkipRecord" too.
 - `on_invalid_record = "fail"` raises `RecordValidationError`; `"skip"` drops the record with a reason such as `invalid data.amount: missing`.
 - `validate_steps = True` checks each step's output against its return annotation (`-> List[X]`, `-> X | None`, or an `output_type` class attribute). A mismatch always fails the job with `StepOutputError`.
 

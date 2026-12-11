@@ -136,3 +136,75 @@ assert [s.config["page"] for s in PagedApiSource("u", "t", "d").split({})] == [1
 - **Retries**: source `retry`, per-step `retry`, the destinations' own `retry_config`, and `job_retry` for a whole failed job. Bad data (`KeyError`, `ValueError`, `PermanentDestinationError`, validation errors) is never retried by default.
 - **Optional audit**: `fan_out(..., optional=[audit])`. Pass the same instance to both places.
 - **What the tests cannot see**: the Kafka topics, the audit calls, dedup and the schedule need a broker, Postgres and a manager. Say so in your report instead of claiming them verified.
+
+# Recipe: pushed records, per-record lookup, per-record PUT, then a chained digest
+
+Records are pushed in by the caller, each is enriched by an HTTP lookup, kept or dropped, written one
+request per record, and when the whole run ends a second pipeline gets the total.
+
+```python
+import os
+
+from reflowfy import (
+    ExecutionSummary,
+    Param,
+    PushPipeline,
+    RuntimeParams,
+    SkipRecord,
+    api_destination,
+    job,
+    run_pipeline,
+    AbstractPipeline,
+    console_destination,
+)
+from typing_extensions import Annotated, Required
+
+
+class EnrichParams(RuntimeParams, total=False):
+    pass
+
+
+class EnrichCustomers(PushPipeline[EnrichParams]):
+    name = "enrich_customers"
+    records_per_job = 50  # default 100
+
+    def define_transformations(self, records, runtime_params):
+        return [RiskScore]  # the class from `transformations`: pushed records are raw dicts
+
+    def define_destination(self, records, runtime_params):
+        key = os.environ.get("CRM_API_KEY")
+        if not key:
+            raise RuntimeError("CRM_API_KEY is not set")
+        return api_destination(
+            url="https://crm.example.com/customers/{id}",
+            method="PUT",
+            per_record=True,
+            headers={"X-Api-Key": key},
+        )  # a 4xx is never retried, a 5xx is
+
+    def on_execution_complete(self, summary: ExecutionSummary, runtime_params):
+        run_pipeline("customer_digest", {"sent": summary.records_out})
+
+
+class DigestParams(RuntimeParams, total=False):
+    sent: Annotated[Required[int], Param("customers sent")]
+
+
+class CustomerDigest(AbstractPipeline[DigestParams]):
+    name = "customer_digest"
+
+    def define_jobs(self, runtime_params: DigestParams):  # no source needed
+        yield job([{"sent": runtime_params["sent"]}])
+
+    def define_transformations(self, records, runtime_params):
+        return []
+
+    def define_destination(self, records, runtime_params):
+        return api_destination(
+            url="https://crm.example.com/digests",
+            method="POST",
+            body={"sent": runtime_params["sent"]},  # one request per job, body verbatim
+        )
+```
+
+Notes: pushed records are raw (`record["id"]`, not `record["data"]["id"]`). Trigger it with `-p 'records=[{"id": 1, "email": "a@x"}]'` in `reflowfy test`, or `{"records": [...]}` to `/run`. Test the steps with `apply_transformation` and `mock_http`; the PUTs, the 4xx/5xx retry rules and the chain only happen with Kafka, Postgres and the manager running.
