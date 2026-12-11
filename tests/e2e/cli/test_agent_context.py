@@ -65,3 +65,9 @@ def test_the_scaffolded_context_is_there_and_its_example_pipeline_runs(project):
         env=live_env(),
     )
     assert result.code == 0, str(result)
+    (batch,) = result.json["batches"]
+    assert batch["records_fetched"] == 2
+    assert batch["records_out"] == 1  # min_amount=10 keeps the order of 50, drops the 5
+    assert [(s["name"], s["records_in"], s["records_out"]) for s in batch["steps"]] == [
+        ("e2e_agent_keep_large", 2, 1)
+    ]

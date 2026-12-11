@@ -1,7 +1,7 @@
 feature = "Agent context: the reflowfy skill, AGENTS.md, `reflowfy docs` and `reflowfy skill install`"
 
 [[cover]]
-what = """The skill (SKILL.md + eight references) and AGENTS.md ship inside the package; `install`
+what = """The skill (SKILL.md + nine references) and AGENTS.md ship inside the package; `install`
 writes them for Claude Code and/or OpenCode (skill folder always refreshed, AGENTS.md/CLAUDE.md
 only when missing unless forced); every Python example in them parses, imports only real
 `reflowfy` names, and the ones marked runnable run; `reflowfy skill install` and
