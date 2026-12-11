@@ -89,6 +89,8 @@ Only `define_transformations`, `define_destination` and `should_apply_transforma
 - Keys your code writes into `runtime_params` must be declared in the TypedDict too (TypedDicts are closed).
 - Reserved keys, read with `.get()`: `execution_id`, `batch_id`, `pipeline_name`, `created_at`, `batch_number`, `total_batches`, `retry_count`, `is_retry`, `pushed_records`, `skip_reason`, `skip_extra`.
 - `define_source` and `define_jobs` run before the execution context exists: those keys are absent there.
+- In a `PushPipeline` with `define_source`, read the job's pushed records with `runtime_params.get("pushed_records", [])` (the TypedDict key is optional, so subscripting fails the type check; do not add `# type: ignore`).
+- A schedule with an invalid cron raises `ValueError: ... invalid cron expression` when the class is defined; a `define_rate_limit` that returns `None` falls through to the `rate_limit` attribute.
 
 ## Helpers
 

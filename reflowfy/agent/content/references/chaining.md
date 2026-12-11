@@ -96,7 +96,19 @@ A `PushPipeline` has its records pushed in: the `/run` body is `{"records": [...
 
 ## Testing a chain
 
-`reflowfy test` runs the children at the call (`--follow-starts`, on by default), indented under `start_pipeline -> X`. A child failure fails the command. `--no-follow-starts` only lists them. `reflowfy.testing` results expose `started_pipelines` without running them.
+`reflowfy test` runs the children at the call (`--follow-starts`, on by default), indented under `start_pipeline -> X`. A child failure fails the command. `--no-follow-starts` only lists them. `reflowfy.testing` results expose `started_pipelines` without running them: a list of `StartRequest(pipeline, records, params, rate_limit, origin)`, `origin` being `call` (`start_pipeline`) or `destination` (`pipeline_destination`). To test the next hop, feed it yourself: `run_pipeline("child", records=req.records)` or `params=req.params`. `reflowfy test --json` nests the followed runs under `children`.
+
+A bad `start_pipeline` call fails the job, so through `run_pipeline` you see `result.error` as `TransformationError(... PipelineStartError: ...)`, not a bare `PipelineStartError`. `start_pipeline` outside a job raises `can only be called while a job runs`: test error paths from a pipeline whose step makes the bad call (parametrize it with a param). `records=` inside `params=` on a PushPipeline target reports `requires records=[...]` first.
+
+Hook tests: `reflowfy.run_pipeline` (starts a run on the manager) and `reflowfy.testing.run_pipeline` (the test harness) share a name. Import the testing one as `from reflowfy.testing import run_pipeline as run_pipeline_test`, and patch the hook's name where the pipeline module imported it (`patch.object(my_module, "run_pipeline")`).
+
+## Choosing a mechanism
+
+- A decision per job from its data (flag some records, pass some params): `start_pipeline`. All the records the job sends become the child's input: `pipeline_destination`. Both start after the job succeeds, in the job's own commit, once per job even with retries.
+- Something that needs the totals or state of the whole run (a count, failed jobs, reacting to failure or cancel): the hook and `run_pipeline(name, params)`. Params only, no records, and not transactional with any job: a hook that raises loses the chain and only `hook_error` shows it.
+- A fixed time: a schedule.
+- `start_pipeline` starts one child per job: a 50-job run asks for up to 50 children (calls merge into one run only within a job). For ONE child after everything, use the hook.
+- Where both a per-job mechanism and the hook would work, prefer the per-job one: it cannot be lost.
 
 ## Avoid
 
