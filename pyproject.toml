@@ -113,6 +113,7 @@ version = {attr = "reflowfy.__version__"}
 [tool.setuptools.package-data]
 "reflowfy.helm" = ["**/*"]
 "reflowfy.templates" = ["*", ".env.template"]
+"reflowfy.agent" = ["content/*.md", "content/references/*.md"]
 "reflowfy" = ["py.typed", "../Dockerfile.*", "../docker-compose.yml"]
 
 [tool.black]

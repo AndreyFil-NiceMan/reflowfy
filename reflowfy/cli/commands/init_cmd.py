@@ -9,7 +9,9 @@ from typing import Optional
 
 import typer
 
+from reflowfy.agent import AGENT_CHOICES
 from reflowfy.cli.commands.new_cmd import check_name
+from reflowfy.cli.commands.skill_cmd import report_install
 from reflowfy.cli.project import template_path as project_template
 from reflowfy.cli.utils import console, get_dockerfiles_path, get_package_path
 
@@ -97,6 +99,12 @@ def register(app: typer.Typer) -> None:
         lock: bool = typer.Option(
             True, "--lock/--no-lock", help="Run `uv lock` to create uv.lock (needs uv)"
         ),
+        agent: str = typer.Option(
+            "both",
+            "--agent",
+            help="Write the coding-agent context (AGENTS.md and the reflowfy skill) for: "
+            "claude, opencode or both. 'none' skips it.",
+        ),
     ) -> None:
         """
         Initialize a new Reflowfy project with sources, destinations,
@@ -105,6 +113,14 @@ def register(app: typer.Typer) -> None:
         from rich.panel import Panel
 
         check_name(name, "pipeline")
+        if agent != "none" and agent not in AGENT_CHOICES:
+            console.print(
+                f"❌ --agent must be one of: {', '.join([*AGENT_CHOICES, 'none'])}",
+                style="red",
+                markup=False,
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=2)
         target_dir = Path(path)
         target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -258,6 +274,9 @@ class {class_name}(AbstractPipeline):
         except Exception as e:
             console.print(f"  ⚠️ Could not create .env: {e}", style="yellow")
 
+        if agent != "none":
+            report_install(target_dir, agent, force=False)
+
         console.print(
             Panel(
                 f"""
@@ -281,6 +300,8 @@ Next steps:
   7. uv run pytest           (your pipeline tests; needs: uv add --dev "reflowfy\\[test]")
   8. reflowfy run --build    (run the full stack locally)
   9. reflowfy deploy        (deploy to OpenShift - reads from .env)
+
+Coding agents: AGENTS.md and the reflowfy skill were written (reflowfy docs lists the same text).
 """,
                 style="bold green",
             )

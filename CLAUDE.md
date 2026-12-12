@@ -1046,6 +1046,10 @@ Note `docker compose up` reuses a stale `e2e_workspace-worker` image, so `--buil
 
 **Behind a TLS-intercepting proxy / without ghcr.io or Docker Hub**, `E2E_PYTHON_IMAGE` and `E2E_UV_IMAGE` replace `Dockerfile.base`'s `FROM` images (e.g. a `python:3.11-slim` that trusts the proxy CA); unset, nothing changes. BuildKit prefers a registry's copy of a public tag over a local image of the same name, so give a local replacement its own name (`local/python-ca:3.11-slim`).
 
+### Agent context (skill, AGENTS.md, `reflowfy docs`)
+
+`reflowfy/agent/` ships documentation for coding agents inside the wheel, so an air-gapped agent gets it from `pip install reflowfy`: `content/SKILL.md` (a router with the rules), `content/references/<topic>.md` (nine topics, `agent.TOPICS`) and `content/AGENTS.md`. `{{version}}` is filled when read. `reflowfy docs [topic]` prints them; `reflowfy skill install [path] --agent claude|opencode|both` and `reflowfy init --agent` (default `both`, `none` skips) write `AGENTS.md`, `CLAUDE.md` (`@AGENTS.md`) and the skill folder, `.claude/skills/reflowfy/` (OpenCode v2 reads it too) or `.opencode/skills/reflowfy/` for `opencode`. The skill folder is rewritten on every install; `AGENTS.md`/`CLAUDE.md` only when missing (`--force`). `SKILL.md` frontmatter stays `name` + `description` (the part both tools read). **Changing the framework's public surface means updating these references**: `tests/unit/test_agent_context.py` parses every Python block, checks each `from reflowfy import X` name exists, and runs the blocks that start with `# example: runs as-is`. Map: `docs/features/agent-context.toml`.
+
 ## graphify knowledge graph
 
 A graphify graph exists at `graphify-out/`. Per `AGENTS.md`: for architecture / cross-module "how does X relate to Y" questions, prefer `graphify query "..."`, `graphify path "A" "B"`, or `graphify explain "..."` over grep, and read `graphify-out/GRAPH_REPORT.md` first. After modifying code in a session, run `graphify update .` to keep it current (AST-only, no API cost).

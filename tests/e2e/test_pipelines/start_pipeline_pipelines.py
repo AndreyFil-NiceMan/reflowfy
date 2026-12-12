@@ -9,6 +9,10 @@
 - ``e2e_start_per_record``: an async per-record step (with a timeout) asks for the push
   child once per record, and a per-record destination (with a timeout) routes them.
   Production merges the job's requests into one run; ``reflowfy test`` runs one per call.
+- ``e2e_start_too_many``: one job asks for more records than ``PIPELINE_START_MAX_RECORDS``
+  (10 000); the job fails and nothing is started.
+- ``e2e_start_loop``: a PushPipeline that starts itself, so each run is one level deeper
+  than its parent until ``PIPELINE_START_MAX_DEPTH`` (10) refuses the call.
 """
 
 from typing import Any, Dict, List, cast
@@ -170,3 +174,47 @@ class E2EStartPerRecord(AbstractPipeline[RuntimeParams]):
 
     def define_destination(self, records: Records, runtime_params: RuntimeParams) -> Any:
         return e2e_start_route
+
+
+@transformation("e2e_start_too_many_step")
+def e2e_start_too_many_step(records: Records, runtime_params: Dict[str, Any]) -> Records:
+    start_pipeline("e2e_start_child", records=[{"i": i} for i in range(10_001)])
+    return records
+
+
+class E2EStartTooMany(AbstractPipeline[RuntimeParams]):
+    name = "e2e_start_too_many"
+
+    def define_source(self, runtime_params: RuntimeParams) -> BaseSource:
+        return e2e_mock(count=2, batch_size=2)
+
+    def define_transformations(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> Transformations:
+        return [e2e_start_too_many_step]
+
+    def define_destination(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> BaseDestination:
+        return e2e_console(pretty_print=False, max_records_display=1)
+
+
+@transformation("e2e_start_loop_step")
+def e2e_start_loop_step(records: Records, runtime_params: Dict[str, Any]) -> Records:
+    start_pipeline("e2e_start_loop", records=[{"again": True}])
+    return records
+
+
+class E2EStartLoop(PushPipeline[RuntimeParams]):
+    name = "e2e_start_loop"
+    records_per_job = 10
+
+    def define_transformations(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> Transformations:
+        return [e2e_start_loop_step]
+
+    def define_destination(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> BaseDestination:
+        return e2e_console(pretty_print=False, max_records_display=1)
