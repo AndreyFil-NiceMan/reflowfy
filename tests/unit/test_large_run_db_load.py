@@ -16,6 +16,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.drive_loop as loop_mod
+from reflowfy import AbstractPipeline, PushPipeline, RuntimeParams, console_destination
 from reflowfy.core import secrets as secrets_mod
 from reflowfy.core.secrets import (
     SECRET_MARKER,
@@ -25,10 +26,14 @@ from reflowfy.core.secrets import (
     literal_secret_fields,
 )
 from reflowfy.core.serialization import to_json_safe
+from reflowfy.reflow_manager import lifecycle
 from reflowfy.reflow_manager.drive_loop import _with_total_batches
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
+from reflowfy.reflow_manager.redaction import public_row
+from reflowfy.sources.static import StaticSource
 from reflowfy.store.models import Base, Execution, Job
 
 RECORDS = [{"id": i, "name": f"n{i}"} for i in range(50)]
@@ -336,3 +341,141 @@ def test_plain_values_pass_through_and_subclasses_still_get_their_treatment():
     safe = to_json_safe({"a": [1, "s", None, _Str("x"), (2,)], "b": {"c": complex(1, 2)}})
     assert safe["a"] == [1, "s", None, "x", [2]]
     assert safe["b"]["c"] == "(1+2j)"
+
+
+# ----- a push run's records are not kept on the execution -------------------------------
+
+
+class _Push(PushPipeline[RuntimeParams]):
+    name = "large_run_db_load_push"
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        return console_destination()
+
+
+class _HookedPush(_Push):
+    name = "large_run_db_load_push_hooked"
+    seen: List[Any] = []
+
+    def on_execution_complete(self, summary: Any, params: Any) -> None:
+        _HookedPush.seen.append(params.get("records"))
+
+
+class _Plain(AbstractPipeline[RuntimeParams]):
+    """Not a PushPipeline: a parameter it calls ``records`` is an ordinary parameter."""
+
+    name = "large_run_db_load_plain"
+
+    def define_source(self, runtime_params: Any) -> Any:
+        return StaticSource([])
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        return console_destination()
+
+
+def _create(db: Session, execution_id: str, pipeline: str, **params: Any) -> Execution:
+    return ExecutionManager(db).create_execution(execution_id, pipeline, params)
+
+
+def test_a_push_runs_records_are_stored_as_their_count(db):
+    _create(db, "p1", _Push.name, records=RECORDS, run="x")
+    db.expire_all()
+    row = db.get(Execution, "p1")
+
+    assert row.runtime_params == {"run": "x"}
+    assert row.records_count == len(RECORDS)
+    assert row.pushed_records is None
+
+
+def test_a_pipeline_with_an_end_hook_keeps_them_for_it(db):
+    _create(db, "p2", _HookedPush.name, records=RECORDS)
+    db.expire_all()
+    row = db.get(Execution, "p2")
+
+    assert row.runtime_params == {}
+    assert row.records_count == len(RECORDS)
+    assert row.pushed_records == RECORDS
+
+
+@pytest.mark.parametrize(
+    "pipeline, params",
+    [
+        (_Plain.name, {"records": [1, 2]}),  # not a push pipeline
+        (_Push.name, {"run": "x"}),  # no records list (validation answers that)
+        ("not_registered_anywhere", {"records": [1]}),
+    ],
+)
+def test_other_params_are_stored_as_they_are(db, pipeline, params):
+    _create(db, "p3", pipeline, **params)
+    db.expire_all()
+    row = db.get(Execution, "p3")
+
+    assert row.runtime_params == params
+    assert row.records_count is None
+
+
+def test_the_api_shows_the_count_and_loads_no_records(db, statements):
+    _create(db, "p4", _HookedPush.name, records=RECORDS, run="x")
+    db.expire_all()
+    statements.clear()
+
+    shown = public_row(ExecutionManager(db).get_execution("p4"))
+    stats = ReflowManager(db).get_execution_stats("p4")
+
+    assert shown["runtime_params"] == {"run": "x", "records": {"count": len(RECORDS)}}
+    assert stats["runtime_params"] == shown["runtime_params"]
+    assert not [s for s in statements if "pushed_records" in s]
+
+
+def test_an_old_row_is_shown_as_it_was_stored(db):
+    assert db.get(Execution, "e").public_params() == {"records": RECORDS}
+
+
+@pytest.fixture
+def file_engine(tmp_path):
+    eng = create_engine(f"sqlite:///{tmp_path}/hooks.db", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(eng)
+    yield eng
+    eng.dispose()
+
+
+def test_the_end_hook_still_gets_the_records(file_engine):
+    _HookedPush.seen.clear()
+    with sessionmaker(bind=file_engine)() as s:
+        _create(s, "p5", _HookedPush.name, records=RECORDS)
+        ExecutionManager(s).update_execution_state("p5", "completed")
+
+    assert lifecycle.fire_execution_hooks(file_engine, "p5") is True
+    assert _HookedPush.seen == [RECORDS]
+
+
+class _RateFromRecords(_Push):
+    name = "large_run_db_load_push_rate"
+
+    def define_rate_limit(self, runtime_params: Any) -> Any:
+        return float(len(runtime_params["records"]))  # gone after planning
+
+
+@pytest.mark.parametrize("override, expected", [(None, None), (30.0, 30.0)])
+def test_resuming_a_push_run_uses_the_rate_its_plan_saved(db, monkeypatch, override, expected):
+    _create(db, "p6", _RateFromRecords.name, records=RECORDS)
+    manager = ExecutionManager(db)
+    manager.update_execution_state("p6", "running")
+    db.query(Execution).filter(Execution.execution_id == "p6").update({"plan_complete": True})
+    db.add(Job(job_id="j6", execution_id="p6", job_payload={}, state="pending"))
+    db.commit()
+    runner = PipelineRunner(manager, JobManager(db), object())
+    seen: List[Any] = []
+    monkeypatch.setattr(
+        runner, "_drive_execution", lambda e, p, rate: seen.append(rate) or (0, 0, 0)
+    )
+
+    runner.resume_execution("p6", rate_limit_override=override)
+
+    assert seen == [expected]

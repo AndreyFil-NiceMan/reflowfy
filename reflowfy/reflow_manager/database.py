@@ -109,6 +109,9 @@ def _apply_column_migrations() -> None:
         "ON executions(parent_execution_id)",
         # start_pipeline chains: how many pipelines deep this run is
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS depth INTEGER NOT NULL DEFAULT 0",
+        # A PushPipeline's records: their count, and the list only for an end-of-run hook
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_count INTEGER",
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS pushed_records JSON",
         # Schedules paused through the API (POST /schedules/.../pause); the startup sync
         # leaves these alone, so a pause survives restarts
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL "

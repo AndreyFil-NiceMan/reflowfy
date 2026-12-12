@@ -212,7 +212,7 @@ class ReflowManager:
             "updated_at": execution.updated_at.isoformat() if execution.updated_at else None,
             "completed_at": execution.completed_at.isoformat() if execution.completed_at else None,
             "error_message": execution.error_message,
-            "runtime_params": execution.runtime_params,
+            "runtime_params": execution.public_params(),
             "rate_limit": execution.rate_limit,
             "parent_execution_id": execution.parent_execution_id,
             "depth": execution.depth or 0,
@@ -225,9 +225,7 @@ class ReflowManager:
                     execution.hooks_fired_at.isoformat() if execution.hooks_fired_at else None
                 ),
                 "finished_at": (
-                    execution.hooks_finished_at.isoformat()
-                    if execution.hooks_finished_at
-                    else None
+                    execution.hooks_finished_at.isoformat() if execution.hooks_finished_at else None
                 ),
                 "error": execution.hook_error,
             },

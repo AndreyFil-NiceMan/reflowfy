@@ -1,10 +1,9 @@
 """A large push run through the real manager and Postgres (local mode).
 
-30 000 records pushed in one ``/run``: the execution row holds them all in
-``runtime_params``. The manager must plan and drive the run without reading that row
-back for its state checks (see scripts/bench_large_push.py), every record must arrive
-once, each job must still see the plan's ``total_batches`` (now added when the job is
-sent), and the routes must still return the pushed params.
+30 000 records pushed in one ``/run``. Every record must arrive once and each job must
+still see the plan's ``total_batches`` (added when the job is sent). The execution row
+keeps only the records' count, which the routes show as ``{"count": n}``; a pipeline
+with an end-of-run hook keeps the records too, and its hook gets them all.
 """
 
 import os
@@ -20,6 +19,7 @@ from tests.e2e.polling import POLL_INTERVAL
 REFLOW_MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
 MOCK_URL = os.getenv("E2E_MOCK_HTTP_URL", "http://localhost:8091")
 PIPELINE = "e2e_large_push"
+HOOKED = "e2e_large_push_hooked"
 RECORDS = 30_000
 PER_JOB = 20
 MAX_WAIT = 300
@@ -55,14 +55,14 @@ def _records(n: int) -> List[Dict[str, Any]]:
     return records
 
 
-def _start(manager: httpx.Client, params: Dict[str, Any]) -> str:
-    resp = manager.post("/run", json={"pipeline_name": PIPELINE, "runtime_params": params})
+def _start(manager: httpx.Client, params: Dict[str, Any], pipeline: str = PIPELINE) -> str:
+    resp = manager.post("/run", json={"pipeline_name": pipeline, "runtime_params": params})
     assert resp.status_code == 202, resp.text
     return str(resp.json()["execution_id"])
 
 
-def _requests(run: str) -> List[Dict[str, Any]]:
-    got: List[Dict[str, Any]] = httpx.get(f"{MOCK_URL}/gaps/{run}/large_push", timeout=30).json()[
+def _requests(run: str, name: str = "large_push") -> List[Dict[str, Any]]:
+    got: List[Dict[str, Any]] = httpx.get(f"{MOCK_URL}/gaps/{run}/{name}", timeout=30).json()[
         "requests"
     ]
     return got
@@ -87,8 +87,23 @@ class TestLargePush:
         # message said so (the count is added at send time now).
         assert {b["total_batches"] for b in bodies} == {2}
         assert {b["batch_number"] for b in bodies} == {1, 2}
-        # The pushed params are still there for whoever reads them (loaded on demand).
-        assert len(stats["runtime_params"]["records"]) == RECORDS
+        # The execution keeps the count, not the records (the jobs carry those).
+        assert stats["runtime_params"] == {"run": run, "records": {"count": RECORDS}}
+
+    def test_an_end_hook_still_gets_every_pushed_record(self, manager):
+        run = f"large-hook-{uuid.uuid4().hex[:8]}"
+        execution_id = _start(manager, {"run": run, "records": _records(RECORDS)}, pipeline=HOOKED)
+
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "completed", stats.get("error_message")
+        assert stats["runtime_params"]["records"] == {"count": RECORDS}
+        deadline = time.time() + 30
+        hooked = _requests(run, "large_push_hook")
+        while not hooked and time.time() < deadline:
+            time.sleep(POLL_INTERVAL)
+            hooked = _requests(run, "large_push_hook")
+        assert [r["body"] for r in hooked] == [{"count": RECORDS, "ids": [0, 1, 2]}]
 
     def test_retried_jobs_still_know_the_batch_count(self, manager):
         """The first 3 jobs fail (the mock answers 503, the destination does not retry);

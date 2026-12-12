@@ -102,13 +102,19 @@ class Recovery(DriveLoop):
 
         # The rate the run resolved is persisted on the execution; without it a restart
         # silently fell back to the class rate_limit. Executions from before it was
-        # persisted resolve it again from the pipeline.
-        params: Dict[str, Any] = dict(execution.runtime_params or {})
-        if hasattr(pipeline, "apply_defaults"):
-            params = pipeline.apply_defaults(params)
-        effective_rate_limit = resolve_rate_limit(
-            pipeline, params, override=rate_limit_override, persisted=execution.rate_limit
-        )
+        # persisted resolve it again from the pipeline. A push run stored without its
+        # records (records_count set) was planned by code that persists it, None meaning
+        # unlimited: it is final there, since its params no longer hold the records
+        # define_rate_limit may read.
+        if execution.records_count is not None and rate_limit_override is None:
+            effective_rate_limit = execution.rate_limit
+        else:
+            params: Dict[str, Any] = dict(execution.runtime_params or {})
+            if hasattr(pipeline, "apply_defaults"):
+                params = pipeline.apply_defaults(params)
+            effective_rate_limit = resolve_rate_limit(
+                pipeline, params, override=rate_limit_override, persisted=execution.rate_limit
+            )
 
         # Local mode runs jobs in-process, so whatever was dispatched or running died
         # with the restart. Requeue it now instead of waiting out the leases. In

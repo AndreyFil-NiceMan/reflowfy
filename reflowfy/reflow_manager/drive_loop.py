@@ -60,10 +60,11 @@ DISPATCH_CHUNK_SECONDS = 30.0
 
 DISPATCH_FETCH_LIMIT = 500  # job payloads loaded per drive-loop iteration
 
-# Jobs sent are marked dispatched in groups: this many, or whatever was sent in the last
-# DISPATCH_MARK_SECONDS, in one commit — and always before the send call returns. A job
-# sent but not yet marked is still pending; if the manager dies in between it is sent
-# again, which the worker's claim makes harmless (as for any redelivery).
+# Jobs sent are marked dispatched in groups, in one commit: once this many were sent, at
+# the first send after DISPATCH_MARK_SECONDS, and always before the send call returns. So
+# with slow sends (a low rate limit) a sent job can stay pending until the next send or
+# the end of the call. If the manager dies in between it is sent again, which the
+# worker's claim makes harmless (as for any redelivery).
 DISPATCH_MARK_JOBS = 100
 DISPATCH_MARK_SECONDS = 1.0
 

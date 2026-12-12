@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Dict, Any, List, Mapping, Optional, Tuple
+from typing import Callable, Dict, Any, List, Mapping, Optional, Tuple, cast
 from sqlalchemy import and_, exists, or_
 from sqlalchemy.orm import Session
 from reflowfy.store.models import Execution, Job
@@ -29,6 +29,33 @@ def remove_terminal_listener(listener: TerminalListener) -> None:
     """Undo :func:`add_terminal_listener` (no-op if it was not added)."""
     if listener in _terminal_listeners:
         _terminal_listeners.remove(listener)
+
+
+def split_pushed_records(
+    pipeline_name: str, runtime_params: Dict[str, Any]
+) -> Tuple[Dict[str, Any], Optional[int], Optional[List[Any]]]:
+    """What an execution row stores of a run's params: ``(params, records_count, records)``.
+
+    A PushPipeline's pushed ``records`` are left out of the params: its jobs carry them,
+    and the planner gets them in memory from whoever started the run. Kept (as
+    ``records``) only for a pipeline with an end-of-run hook, whose params include them.
+    Any other pipeline's params are stored as they are.
+    """
+    from reflowfy.core.push_pipeline import RECORDS_PARAM
+    from reflowfy.core.registry import pipeline_registry
+    from reflowfy.reflow_manager.lifecycle import defines_end_hook
+
+    pipeline = pipeline_registry.get(pipeline_name)
+    records: Any = runtime_params.get(RECORDS_PARAM)
+    if (
+        pipeline is None
+        or RECORDS_PARAM not in getattr(pipeline, "execution_only_params", ())
+        or not isinstance(records, list)
+    ):
+        return runtime_params, None, None
+    pushed = cast(List[Any], records)
+    params = {k: v for k, v in runtime_params.items() if k != RECORDS_PARAM}
+    return params, len(pushed), pushed if defines_end_hook(pipeline) else None
 
 
 class ExecutionManager:
@@ -66,11 +93,16 @@ class ExecutionManager:
         Returns:
             Created Execution object
         """
+        params, records_count, pushed_records = split_pushed_records(
+            pipeline_name, runtime_params or {}
+        )
         execution = Execution(
             execution_id=execution_id,
             pipeline_name=pipeline_name,
             state=ExecutionState.PENDING,
-            runtime_params=runtime_params or {},
+            runtime_params=params,
+            records_count=records_count,
+            pushed_records=pushed_records,
             rate_limit=rate_limit,
             plan_complete=False,
             parent_execution_id=parent_execution_id,

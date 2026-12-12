@@ -30,7 +30,7 @@ none = "performance only: the same reads answer the same questions; no new outco
 [[cover]]
 what = """Each job message gets metadata.total_batches when it is sent (counted once per
 execution), instead of a jsonb_set over every saved job after planning (a second write of
-the whole plan); the jobs sent are marked dispatched in groups (100, or once a second, and
+the whole plan); the jobs sent are marked dispatched in groups (100, or at the first send after a second, and
 always before the send call returns) instead of one commit per job"""
 source = [
     "reflowfy/reflow_manager/drive_loop.py",
@@ -55,7 +55,7 @@ e2e_dist = ["tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_a_
 
 # The planner always writes metadata and a plan with jobs has at least one batch; a
 # payload without them only comes from hand-built test payloads.
-e2e_exempt = {"reflowfy/reflow_manager/drive_loop.py:122" = "defensive: a job message without metadata, or a plan with no batches, is sent as it is; the planner never makes one"}
+e2e_exempt = {"reflowfy/reflow_manager/drive_loop.py:123" = "defensive: a job message without metadata, or a plan with no batches, is sent as it is; the planner never makes one"}
 
 [cover.observability]
 none = "performance only: jobs reach the same states with the same values; the removed back-fill's warning (backfill_batches_error) went with it"
@@ -80,3 +80,45 @@ e2e_dist = ["tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_a_
 
 [cover.observability]
 none = "pure CPU optimisation of internal helpers: identical results, no new outcome"
+
+[[cover]]
+what = """A PushPipeline's pushed records are no longer stored in executions.runtime_params:
+the jobs carry them and the planner gets them in memory. The row stores records_count
+(the API shows runtime_params.records as {"count": n}) and keeps the list in the deferred
+pushed_records column only for a pipeline with an end-of-run hook, whose params still get
+it. So /run no longer writes the push a second time (40 MB at 200k records), and /stats,
+/pause, /resume, /cancel and PATCH …/state no longer load, redact and return it (~2 s of
+manager CPU and 20 MB per response). A resumed push run uses the rate its plan saved
+(None = unlimited) instead of asking define_rate_limit again with params that no longer
+hold the records"""
+source = [
+    "reflowfy/store/models.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/lifecycle.py",
+    "reflowfy/reflow_manager/recovery.py",
+    "reflowfy/reflow_manager/manager.py",
+]
+unit = [
+    "tests/unit/test_large_run_db_load.py::test_a_push_runs_records_are_stored_as_their_count",
+    "tests/unit/test_large_run_db_load.py::test_a_pipeline_with_an_end_hook_keeps_them_for_it",
+    "tests/unit/test_large_run_db_load.py::test_other_params_are_stored_as_they_are",
+    "tests/unit/test_large_run_db_load.py::test_the_api_shows_the_count_and_loads_no_records",
+    "tests/unit/test_large_run_db_load.py::test_an_old_row_is_shown_as_it_was_stored",
+    "tests/unit/test_large_run_db_load.py::test_the_end_hook_still_gets_the_records",
+    "tests/unit/test_large_run_db_load.py::test_resuming_a_push_run_uses_the_rate_its_plan_saved",
+    "tests/unit/test_db_hardening.py::test_existing_columns_are_skipped_without_touching_the_table",
+    "tests/unit/test_rate_limit_resolution.py::test_resume_of_an_old_execution_resolves_the_rate_from_the_pipeline",
+    "tests/unit/test_pipeline_runner_drive.py::test_resume_rate_limit_precedence",
+]
+e2e = [
+    "tests/e2e/test_large_push.py::TestLargePush::test_every_record_arrives_once_and_each_job_knows_the_batch_count",
+    "tests/e2e/test_large_push.py::TestLargePush::test_an_end_hook_still_gets_every_pushed_record",
+    "tests/e2e/test_large_push.py::TestLargePush::test_retried_jobs_still_know_the_batch_count",
+    # resumes a run that is not a push run: the rate is resolved as before
+    "tests/e2e/test_execution_lifecycle.py::TestRetryFailed::test_retry_requeues_failed_jobs_and_runs_them_again",
+]
+e2e_dist = ["tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_a_large_push_arrives_once_and_every_job_knows_the_batch_count"]
+
+[cover.observability]
+none = "storage layout: the same outcomes, states and decisions; the API shows the records as their count, which is documented"

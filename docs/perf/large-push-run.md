@@ -24,7 +24,7 @@ busier server reaches it sooner, which fits failures at 200k. On top of that:
 |---|---|
 | `runtime_params` is a deferred column; the state check is a one-column query (`get_state`); counts and totals are single UPDATEs; no double read after a state change | `store/models.py`, `reflow_manager/execution.py`, `drive_loop._execution_state` |
 | `total_batches` is added to each job's message when it is sent (counted once per execution), not written into every saved job | `drive_loop._with_total_batches`, `JobManager.count_batches`; `bulk_set_total_batches` removed |
-| Jobs sent are marked `dispatched` in groups (100, or once a second; always before the send call returns) | `JobManager.mark_jobs_dispatched`, `drive_loop._send_jobs` |
+| Jobs sent are marked `dispatched` in groups (100, or at the first send after a second; always before the send call returns) | `JobManager.mark_jobs_dispatched`, `drive_loop._send_jobs` |
 | Planning CPU: the literal-credential check skips a field with no credential-named key and no `://` below it (same answers, tested against the full comparison); scalar fast path in `encode_secret_refs` / `to_json_safe` | `core/secrets.py`, `core/serialization.py` |
 
 ## How it was measured
@@ -76,8 +76,8 @@ for the whole run.
 ## Why this is at the floor (for this design)
 
 - **Reads of the pushed records: 0.** None of the planner's or the loop's questions (state,
-  counts, totals) needs them; they are read only where they are used: recovery, lifecycle hooks
-  and the stats route.
+  counts, totals) needs them; they are read only where they are used (after step 2 below, only by
+  an end-of-run hook).
 - **Job payloads: written once, read once.** WAL on the plan is now one write of the plan (7.2 MB
   for 200k: the 40 MB compresses), half of before. During dispatch each payload is read exactly
   once, to be sent (20.5 MB = the 2 000 compressed payloads). A payload has to be written to be
@@ -90,11 +90,36 @@ for the whole run.
   It could be made somewhat faster by merging those walks into one pass, but none of it repeats
   and none of it touches Postgres more than once.
 
-What this does **not** change, and a possible next step: `/run` still stores the full pushed list
-in `executions.runtime_params` (one 40 MB write), and `GET /executions/{id}/stats` returns it
-whole, so a client that polls stats every few seconds makes Postgres serve the push again on
-each poll. Returning a record count there instead would remove that, but it changes the API's
-answer, so it is left as a decision.
+## Step 2: the records are no longer stored on the execution
+
+The first step left two costs, both from the full push being kept in `runtime_params`:
+`/run` wrote it once (a second copy: the jobs carry the records too), and every route that
+returns the execution (`/stats`, `/pause`, `/resume`, `/cancel`, `PATCH …/state`) loaded it,
+ran the credential redaction over every record and sent it all back, on the manager's event
+loop.
+
+Now the execution row stores the params without `records`, plus `records_count`; the routes
+show `runtime_params.records` as `{"count": n}`. The planner already received the records in
+memory from whoever started the run. The list is kept, in the deferred `pushed_records` column,
+only for a pipeline that defines an end-of-run hook: its hook still gets `params["records"]`.
+A resumed push run uses the rate its plan saved instead of calling `define_rate_limit` with
+params that no longer hold the records.
+
+Measured at 200k records (`--job-ms 0`; before = the first step; raw lines in
+`large-push-run.step2.results.jsonl`):
+
+| | `/run` write: seconds | `/run` write: WAL MB | one `/stats` answer: seconds | `/stats` size MB |
+|---|---:|---:|---:|---:|
+| before | 0.82 | 4.7 | 3.22 | 40.5 |
+| after | **0.01** | **0** | **0.01** | **< 0.01** |
+| after, pipeline with an end-of-run hook | 0.82 | 4.7 | **0.01** | **< 0.01** |
+
+Planning and dispatch are unchanged (2.4 s each, within noise). A pipeline with a hook pays the
+one write it needs for the hook; nothing else reads that column.
+
+What is left: `GET /executions/{id}/jobs` without `limit` returns every job with its records
+(it pages with `limit`/`offset`), and the job rows themselves hold the records, which a job
+needs to run.
 
 Reproduce: start a Postgres, then
 `uv run python scripts/bench_large_push.py --records 200000 --url postgresql://…/bench`

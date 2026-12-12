@@ -8,14 +8,21 @@ message when it is sent, no longer written into every saved job) is right.
 ``fail_first=N`` makes the mock answer the first N requests with a 503, and the
 destination does not retry, so the first N jobs fail: ``/retry-failed`` then re-runs them
 on a new dispatch loop, which has to read the plan's batch count itself.
+
+``E2ELargePushHooked`` adds an end-of-run hook: its execution keeps the pushed records
+(``executions.pushed_records``) and the hook reports what it got to ``…/large_push_hook``.
+The plain pipeline's execution stores only their count.
 """
 
 import os
+
+import httpx
 from typing import Any, Dict, List
 
 from typing_extensions import NotRequired
 
 from reflowfy import (
+    ExecutionSummary,
     PushPipeline,
     Records,
     RetryConfig,
@@ -61,3 +68,17 @@ class E2ELargePush(PushPipeline[LargePushParams]):
             },
             retry_config=RetryConfig(max_attempts=1),
         )
+
+
+class E2ELargePushHooked(E2ELargePush):
+    name = "e2e_large_push_hooked"
+
+    def on_execution_complete(
+        self, summary: ExecutionSummary, runtime_params: LargePushParams
+    ) -> None:
+        records: List[Dict[str, Any]] = runtime_params.get("records") or []
+        httpx.post(
+            f"{MOCK_BASE}/gaps/{runtime_params.get('run', 'none')}/large_push_hook",
+            json={"count": len(records), "ids": [r.get("id") for r in records[:3]]},
+            timeout=10,
+        ).raise_for_status()

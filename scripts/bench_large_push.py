@@ -6,7 +6,9 @@ PostgreSQL, for a ``PushPipeline`` given N pushed records the way ``POST /run`` 
 simulated by a dispatcher that marks each job completed after ``--job-ms``
 milliseconds, so what is measured is the manager's own database work.
 
-Reported per phase (plan = saving the jobs, drive = the dispatch loop):
+Reported per phase (start = what ``/run`` writes: the execution row; plan = saving the
+jobs; drive = the dispatch loop; stats = one ``GET /executions/{id}/stats`` answer,
+built as the route does — ``stats_response_mb`` is its size):
 - ``seconds``: wall time;
 - ``statements``: SQL statements the manager sent;
 - ``runtime_params_loads``: how many of them read the execution's ``runtime_params``
@@ -62,6 +64,9 @@ def main() -> None:
     ap.add_argument("--job-ms", type=float, default=5.0, help="simulated time per job")
     ap.add_argument("--url", default="postgresql://postgres:postgres@localhost:5432/bench")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument(
+        "--hook", action="store_true", help="the pipeline defines on_execution_complete"
+    )
     args = ap.parse_args()
 
     from reflowfy import PushPipeline, RuntimeParams
@@ -69,7 +74,9 @@ def main() -> None:
     from reflowfy.reflow_manager.dispatcher import BaseDispatcher
     from reflowfy.reflow_manager.execution import ExecutionManager
     from reflowfy.reflow_manager.job_manager import JobManager
+    from reflowfy.reflow_manager.manager import ReflowManager
     from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
+    from reflowfy.reflow_manager.redaction import redact_row
     from reflowfy.store.models import Base, Job
     from reflowfy.store.states import JobState
 
@@ -83,6 +90,13 @@ def main() -> None:
         def define_destination(self, records: Any, runtime_params: Any) -> Any:
             raise NotImplementedError  # never called: the dispatcher fakes the workers
 
+    class BenchPushHooked(BenchPush):
+        name = "bench_large_push_hooked"
+
+        def on_execution_complete(self, summary: Any, params: Any) -> None:
+            pass  # never fired here (no lifecycle listener): it only has to exist
+
+    pipeline_name = BenchPushHooked.name if args.hook else BenchPush.name
     engine = create_engine(args.url, pool_size=10, max_overflow=20)
     side = create_engine(args.url)  # simulated workers + measurements: not counted
     Base.metadata.drop_all(engine)
@@ -147,15 +161,6 @@ def main() -> None:
     pushed_mb = len(json.dumps(runtime_params)) / 1e6
     execution_id = str(uuid.uuid4())
 
-    with Session(side) as api_db:  # /run creates the row on its own session
-        ExecutionManager(api_db).create_execution(
-            execution_id, BenchPush.name, runtime_params=runtime_params
-        )
-    side.dispose()  # its backend exits and reports the INSERT's stats now, not mid-run
-    db = Session(engine)
-    em, jm = ExecutionManager(db), JobManager(db)
-
-    runner = PipelineRunner(em, jm, FakeWorkers())
     phases: Dict[str, Dict[str, float]] = {}
     start: Dict[str, Any] = {}
 
@@ -177,6 +182,15 @@ def main() -> None:
             "mb_wal": round((now["wal"] - before["wal"]) / 1e6, 1),
         }
 
+    begin()
+    with Session(engine) as api_db:  # /run creates the row on its own session
+        ExecutionManager(api_db).create_execution(
+            execution_id, pipeline_name, runtime_params=runtime_params
+        )
+    end("start")
+
+    db = Session(engine)
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeWorkers())
     real_drive = runner._drive_execution  # planning ends where the drive loop begins
 
     def timed_drive(*a: Any, **kw: Any) -> Any:
@@ -189,7 +203,13 @@ def main() -> None:
 
     runner._drive_execution = timed_drive
     begin()
-    runner.run_pipeline_jobs(execution_id, BenchPush.name, runtime_params)
+    runner.run_pipeline_jobs(execution_id, pipeline_name, runtime_params)
+
+    begin()
+    with Session(engine) as route_db:  # the route's own session, as a request has
+        stats = ReflowManager(route_db).get_execution_stats(execution_id)
+        response_mb = len(json.dumps(redact_row(stats or {}), default=str)) / 1e6
+    end("stats")
 
     state = db.execute(
         text("SELECT state, total_jobs, jobs_completed FROM executions WHERE execution_id=:e"),
@@ -199,6 +219,8 @@ def main() -> None:
         "records": args.records,
         "records_per_job": args.records_per_job,
         "pushed_mb": round(pushed_mb, 1),
+        "hook": args.hook,
+        "stats_response_mb": round(response_mb, 2),
         "final_state": state[0],
         "jobs": state[1],
         "jobs_completed": state[2],
