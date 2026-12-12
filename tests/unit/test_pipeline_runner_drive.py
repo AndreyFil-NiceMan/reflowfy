@@ -898,13 +898,13 @@ def test_total_batches_counts_only_batches_that_hold_jobs(db, monkeypatch, jobs,
     )
     db.commit()
     runner = _runner(db)
-    backfilled: List[int] = []
-    monkeypatch.setattr(runner, "_backfill_total_batches", lambda eid, n: backfilled.append(n))
     monkeypatch.setattr(runner, "_drive_execution", lambda eid, name, rate: (0, 0, 0))
 
     runner.run_pipeline_jobs("e", _CountedPlan.name, {"n": jobs})
 
-    assert backfilled == [batches]
+    # Handed to the drive loop, which puts it in each job's message when it is sent.
+    assert runner._total_batches == {"e": batches}
+    assert JobManager(db).count_batches("e") == batches  # what a resumed loop reads
     db.expire_all()
     assert {j.batch_number for j in db.query(Job).all()} == set(range(1, batches + 1))
 

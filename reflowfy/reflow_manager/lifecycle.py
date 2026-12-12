@@ -40,6 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 from sqlalchemy.orm import Session
 
 from reflowfy.core.execution_summary import ExecutionSummary
+from reflowfy.core.push_pipeline import RECORDS_PARAM
 from reflowfy.reflow_manager.execution import (
     ExecutionManager,
     add_terminal_listener,
@@ -170,6 +171,11 @@ def _overridden_hook(pipeline: Any, state: str) -> Optional[Callable[..., Any]]:
     return hook
 
 
+def defines_end_hook(pipeline: Any) -> bool:
+    """Whether the pipeline defines any end-of-run hook of its own."""
+    return any(_overridden_hook(pipeline, state) for state in HOOK_NAMES)
+
+
 def _run_hook(
     hook: Callable[..., Any],
     hook_name: str,
@@ -194,9 +200,7 @@ def _run_hook(
 
     timeout = hook_timeout_seconds()
     started = time.time()
-    thread = threading.Thread(
-        target=target, name=f"hook-{summary.execution_id[:8]}", daemon=True
-    )
+    thread = threading.Thread(target=target, name=f"hook-{summary.execution_id[:8]}", daemon=True)
     thread.start()
     thread.join(timeout)
     duration_ms = round((time.time() - started) * 1000)
@@ -263,6 +267,8 @@ def fire_execution_hooks(bind: Any, execution_id: str) -> bool:
 
         summary = build_summary(db, execution)
         runtime_params = dict(execution.runtime_params or {})
+        if execution.pushed_records is not None:  # kept for this hook (split_pushed_records)
+            runtime_params[RECORDS_PARAM] = execution.pushed_records
         state = execution.state
         db.commit()  # no transaction held open while the hook runs
         params: Dict[str, Any] = runtime_params
@@ -560,4 +566,3 @@ def run_pipeline(
         name=f"chained-{execution_id[:8]}",
     ).start()
     return execution_id
-

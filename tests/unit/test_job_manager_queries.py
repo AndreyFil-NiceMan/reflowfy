@@ -2,11 +2,11 @@
 
 Leases, cancel and requeue are covered by test_dispatch_recovery_fixes.py and
 test_cancel_execution.py; this file covers listing, single-job updates, reading what
-other sessions (workers) wrote, and the Postgres-only total_batches back-fill.
+other sessions (workers) wrote, and marking sent jobs dispatched in groups.
 """
 
 from datetime import datetime, timedelta
-from typing import Any, Dict, List
+from typing import Any, List
 
 import pytest
 from sqlalchemy import create_engine
@@ -140,28 +140,56 @@ def test_create_jobs_with_nothing_to_insert_does_not_touch_the_database():
         def __getattr__(self, name: str) -> Any:
             raise AssertionError(f"db.{name} used")
 
-    JobManager(_NoDb()).create_jobs([])  # type: ignore[arg-type]
+    JobManager(_NoDb()).create_jobs([])
 
 
-def test_bulk_set_total_batches_patches_the_payload_as_jsonb():
-    """Postgres-only SQL (jsonb_set on a json column): checked for the statement it sends."""
+def test_count_batches_is_the_highest_batch_number_of_the_execution(db):
+    assert JobManager(db).count_batches("e") == 0  # no jobs yet
+    for job_id, batch in (("a", 1), ("b", 2), ("c", 3)):
+        db.add(
+            Job(
+                job_id=job_id,
+                execution_id="e",
+                job_payload={},
+                state="pending",
+                batch_number=batch,
+                created_at=T0,
+            )
+        )
+    db.add(
+        Job(
+            job_id="x",
+            execution_id="other",
+            job_payload={},
+            state="pending",
+            batch_number=9,
+            created_at=T0,
+        )
+    )
+    db.commit()
 
-    class _Recorder:
-        def __init__(self) -> None:
-            self.executed: List[Any] = []
-            self.commits = 0
+    assert JobManager(db).count_batches("e") == 3
 
-        def execute(self, statement: Any, params: Dict[str, Any]) -> None:
-            self.executed.append((str(statement), params))
 
-        def commit(self) -> None:
-            self.commits += 1
+def test_mark_jobs_dispatched_marks_every_pending_one_in_one_commit(db, monkeypatch):
+    _job(db, "a")
+    _job(db, "b")
+    _job(db, "c", "running")  # a fast worker claimed it already: left running
+    _job(db, "d")  # not in the list: left pending
+    commits: List[int] = []
+    real_commit = db.commit
+    monkeypatch.setattr(db, "commit", lambda: (commits.append(1), real_commit())[1])
 
-    db = _Recorder()
-    JobManager(db).bulk_set_total_batches("e", 7)  # type: ignore[arg-type]
+    JobManager(db).mark_jobs_dispatched(["a", "b", "c"])
 
-    [(sql, params)] = db.executed
-    assert "jsonb_set(job_payload::jsonb, '{metadata,total_batches}'" in sql
-    assert "WHERE execution_id = :eid" in sql
-    assert params == {"val": "7", "eid": "e"}
-    assert db.commits == 1
+    assert len(commits) == 1
+    db.expire_all()
+    rows = {j.job_id: j for j in db.query(Job).all()}
+    assert {k: rows[k].state for k in "abcd"} == {
+        "a": "dispatched",
+        "b": "dispatched",
+        "c": "running",
+        "d": "pending",
+    }
+    assert all(rows[k].dispatched_at is not None for k in "abc")
+    assert rows["d"].dispatched_at is None

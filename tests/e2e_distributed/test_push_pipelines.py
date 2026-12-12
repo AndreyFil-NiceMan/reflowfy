@@ -60,6 +60,25 @@ class TestPlanning:
         assert stats["state"] == "completed" and stats["total_jobs"] == 100, stats
         assert_exactly_once(sink, channel, ids(10000))
 
+    def test_a_large_push_arrives_once_and_every_job_knows_the_batch_count(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        """30 000 records in one /run: 4 286 jobs over five checkpoint batches. The
+        execution row keeps only the records' count (the jobs carry the records), and no
+        saved job is rewritten to add total_batches — each job's message gets it when
+        sent, over Kafka here."""
+        execution = manager.run("dist_ids_b7", params(records=ids(30000)))
+
+        stats = manager.wait(execution, timeout=600)
+
+        jobs = -(-30000 // 7)
+        assert stats["state"] == "completed" and stats["total_jobs"] == jobs, stats
+        assert_exactly_once(sink, channel, ids(30000))
+        metas = [b["meta"] for b in sink.batches(channel)]
+        assert {m["total_batches"] for m in metas} == {5}
+        assert {m["batch_number"] for m in metas} == {1, 2, 3, 4, 5}
+        assert stats["runtime_params"]["records"] == {"count": 30000}
+
     def test_define_jobs_can_fan_one_id_out_into_many_jobs(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):

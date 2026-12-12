@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Dict, Any, List, Mapping, Optional, Tuple
+from typing import Callable, Dict, Any, List, Mapping, Optional, Tuple, cast
 from sqlalchemy import and_, exists, or_
 from sqlalchemy.orm import Session
 from reflowfy.store.models import Execution, Job
@@ -29,6 +29,33 @@ def remove_terminal_listener(listener: TerminalListener) -> None:
     """Undo :func:`add_terminal_listener` (no-op if it was not added)."""
     if listener in _terminal_listeners:
         _terminal_listeners.remove(listener)
+
+
+def split_pushed_records(
+    pipeline_name: str, runtime_params: Dict[str, Any]
+) -> Tuple[Dict[str, Any], Optional[int], Optional[List[Any]]]:
+    """What an execution row stores of a run's params: ``(params, records_count, records)``.
+
+    A PushPipeline's pushed ``records`` are left out of the params: its jobs carry them,
+    and the planner gets them in memory from whoever started the run. Kept (as
+    ``records``) only for a pipeline with an end-of-run hook, whose params include them.
+    Any other pipeline's params are stored as they are.
+    """
+    from reflowfy.core.push_pipeline import RECORDS_PARAM
+    from reflowfy.core.registry import pipeline_registry
+    from reflowfy.reflow_manager.lifecycle import defines_end_hook
+
+    pipeline = pipeline_registry.get(pipeline_name)
+    records: Any = runtime_params.get(RECORDS_PARAM)
+    if (
+        pipeline is None
+        or RECORDS_PARAM not in getattr(pipeline, "execution_only_params", ())
+        or not isinstance(records, list)
+    ):
+        return runtime_params, None, None
+    pushed = cast(List[Any], records)
+    params = {k: v for k, v in runtime_params.items() if k != RECORDS_PARAM}
+    return params, len(pushed), pushed if defines_end_hook(pipeline) else None
 
 
 class ExecutionManager:
@@ -66,11 +93,16 @@ class ExecutionManager:
         Returns:
             Created Execution object
         """
+        params, records_count, pushed_records = split_pushed_records(
+            pipeline_name, runtime_params or {}
+        )
         execution = Execution(
             execution_id=execution_id,
             pipeline_name=pipeline_name,
             state=ExecutionState.PENDING,
-            runtime_params=runtime_params or {},
+            runtime_params=params,
+            records_count=records_count,
+            pushed_records=pushed_records,
             rate_limit=rate_limit,
             plan_complete=False,
             parent_execution_id=parent_execution_id,
@@ -87,10 +119,10 @@ class ExecutionManager:
         return execution
 
     def set_total_jobs(self, execution_id: str, total: int) -> None:
-        execution = self.get_execution(execution_id)
-        if execution:
-            execution.total_jobs = total
-            self.db.commit()
+        self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
+            {"total_jobs": total}, synchronize_session=False
+        )
+        self.db.commit()
 
     def store_job_counts(
         self, execution_id: str, counts: Mapping[str, int]
@@ -101,14 +133,29 @@ class ExecutionManager:
         failed = counts.get(JobState.FAILED, 0)
         deduplicated = counts.get(JobState.DEDUPLICATED, 0)
         finished = counts.get(JobState.COMPLETED, 0) + deduplicated
-        execution = self.get_execution(execution_id)
-        if execution:
-            execution.jobs_dispatched = dispatched
-            execution.jobs_completed = finished
-            execution.jobs_failed = failed
-            execution.deduplicated_jobs = deduplicated
-            self.db.commit()
+        # One UPDATE, no read: the drive loop calls this every pass.
+        self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
+            {
+                "jobs_dispatched": dispatched,
+                "jobs_completed": finished,
+                "jobs_failed": failed,
+                "deduplicated_jobs": deduplicated,
+            },
+            synchronize_session=False,
+        )
+        self.db.commit()
         return dispatched, finished, failed
+
+    def get_state(self, execution_id: str) -> Optional[str]:
+        """The execution's state, read fresh from the database (None if it does not exist).
+
+        A one-column query: the planner and the drive loop ask about once a second, and
+        loading the row for it is what they used to do.
+        """
+        state: Optional[str] = (
+            self.db.query(Execution.state).filter(Execution.execution_id == execution_id).scalar()
+        )
+        return state
 
     def get_execution(self, execution_id: str, for_update: bool = False) -> Optional[Execution]:
         """
@@ -187,10 +234,10 @@ class ExecutionManager:
         won = query.update(values, synchronize_session=False)
         self.db.commit()
 
+        # The commit expired every loaded object, so this reads the row fresh.
         execution = self.get_execution(execution_id)
         if execution is None:
             return None
-        self.db.refresh(execution)
         if not won:
             logger.info(
                 "Execution is %s; not moving it to %s",
@@ -332,10 +379,7 @@ class ExecutionManager:
         self.db.commit()
         if not reopened:
             return None
-        execution = self.get_execution(execution_id)
-        if execution is not None:
-            self.db.refresh(execution)
-        return execution
+        return self.get_execution(execution_id)  # fresh: the commit expired it
 
     def claim_driver(self, execution_id: str, driver_id: str, lease_seconds: float) -> bool:
         """Take ownership of dispatching this execution. True if this driver owns it.

@@ -417,12 +417,12 @@ def test_marking_a_send_dispatched_leaves_a_retry_scheduled_after_it_pending(db)
     sent_after = _now()
     db.query(Job).update({"state": "pending", "next_attempt_at": sent_after + timedelta(seconds=1)})
     db.commit()
-    manager.mark_job_dispatched("j", sent_after=sent_after)
+    manager.mark_jobs_dispatched(["j"], sent_after=sent_after)
     job = _job(db)
     assert job.state == "pending" and job.next_attempt_at is not None
 
     # A due retry being sent now is marked, and its next_attempt_at cleared.
-    manager.mark_job_dispatched("j", sent_after=sent_after + timedelta(seconds=2))
+    manager.mark_jobs_dispatched(["j"], sent_after=sent_after + timedelta(seconds=2))
     job = _job(db)
     assert job.state == "dispatched" and job.next_attempt_at is None
 

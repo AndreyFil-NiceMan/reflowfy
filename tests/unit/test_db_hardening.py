@@ -99,6 +99,8 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
             "hooks_finished_at",
             "parent_execution_id",
             "depth",
+            "records_count",
+            "pushed_records",
         ],
         "pipeline_schedules": ["pipeline_name", "paused", "paused_at", "paused_reason"],
     }

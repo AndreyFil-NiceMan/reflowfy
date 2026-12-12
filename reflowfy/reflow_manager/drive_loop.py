@@ -60,6 +60,14 @@ DISPATCH_CHUNK_SECONDS = 30.0
 
 DISPATCH_FETCH_LIMIT = 500  # job payloads loaded per drive-loop iteration
 
+# Jobs sent are marked dispatched in groups, in one commit: once this many were sent, at
+# the first send after DISPATCH_MARK_SECONDS, and always before the send call returns. So
+# with slow sends (a low rate limit) a sent job can stay pending until the next send or
+# the end of the call. If the manager dies in between it is sent again, which the
+# worker's claim makes harmless (as for any redelivery).
+DISPATCH_MARK_JOBS = 100
+DISPATCH_MARK_SECONDS = 1.0
+
 STALL_WARN_SECONDS = 600.0  # warn when jobs are in flight but none finished this long
 
 # One dispatch loop per execution, by a lease on the execution row: the owner
@@ -104,6 +112,18 @@ def _run_async(coro: Any) -> Any:
             return pool.submit(asyncio.run, coro).result()
 
 
+def _with_total_batches(payload: Dict[str, Any], total_batches: int) -> Dict[str, Any]:
+    """The job message with its plan's batch count in ``metadata.total_batches``.
+
+    Added at send time: the count is only known once the plan is saved, and writing it
+    into every saved job afterwards rewrote each job's payload (the whole plan) once more.
+    """
+    metadata = payload.get("metadata")
+    if not isinstance(metadata, dict) or not total_batches:
+        return payload
+    return {**payload, "metadata": {**metadata, "total_batches": total_batches}}
+
+
 class DriveLoop:
     """The dispatch loop of an execution, and what it reads and settles."""
 
@@ -124,6 +144,8 @@ class DriveLoop:
         self.execution_manager = execution_manager
         self.job_manager = job_manager
         self.dispatcher = dispatcher
+        # Batches per execution: fixed once its plan is saved, so read once.
+        self._total_batches: Dict[str, int] = {}
 
     @bind_log_context("execution_id", "pipeline_name")
     def _drive_execution(
@@ -373,10 +395,19 @@ class DriveLoop:
         """
         started = time.time()
         # Before every send of this call: a retry a worker schedules after one of them
-        # has a later next_attempt_at, so mark_job_dispatched leaves it pending.
+        # has a later next_attempt_at, so mark_jobs_dispatched leaves it pending.
         sent_after = datetime.now(timezone.utc).replace(tzinfo=None)
         last_check = 0.0
         stop = False
+        unmarked: List[str] = []
+        marked_at = time.time()
+
+        def mark_sent() -> None:
+            nonlocal marked_at
+            marked_at = time.time()
+            if unmarked:
+                self.job_manager.mark_jobs_dispatched(unmarked, sent_after=sent_after)
+                unmarked.clear()
 
         def should_stop(chunk: bool = True) -> bool:
             # chunk=False: a token is already spent, so only a pause or a lost lease
@@ -395,7 +426,12 @@ class DriveLoop:
             return stop
 
         def on_sent(payload: Dict[str, Any]) -> None:
-            self.job_manager.mark_job_dispatched(payload["job_id"], sent_after=sent_after)
+            unmarked.append(payload["job_id"])
+            if (
+                len(unmarked) >= DISPATCH_MARK_JOBS
+                or time.time() - marked_at >= DISPATCH_MARK_SECONDS
+            ):
+                mark_sent()
 
         def on_unsendable(payload: Dict[str, Any], reason: str) -> None:
             self.job_manager.update_job_state(
@@ -403,15 +439,25 @@ class DriveLoop:
             )
             metrics.count_job(payload.get("pipeline_name", "unknown"), metrics.JobOutcome.FAILED)
 
-        sent: int = await self.dispatcher.dispatch_jobs_batch(
-            jobs=[job.job_payload for job in jobs],
-            pipeline_name=rate_limit_key,
-            rate_limit=effective_rate_limit,
-            on_sent=on_sent,
-            should_stop=should_stop,
-            on_unsendable=on_unsendable,
-        )
+        total_batches = self._batches_of(execution_id)
+        try:
+            sent: int = await self.dispatcher.dispatch_jobs_batch(
+                jobs=[_with_total_batches(job.job_payload, total_batches) for job in jobs],
+                pipeline_name=rate_limit_key,
+                rate_limit=effective_rate_limit,
+                on_sent=on_sent,
+                should_stop=should_stop,
+                on_unsendable=on_unsendable,
+            )
+        finally:
+            mark_sent()  # what was sent before a failure too
         return sent
+
+    def _batches_of(self, execution_id: str) -> int:
+        """The execution's checkpoint batch count (cached: dispatch starts after planning)."""
+        if execution_id not in self._total_batches:
+            self._total_batches[execution_id] = self.job_manager.count_batches(execution_id)
+        return self._total_batches[execution_id]
 
     @bind_log_context("execution_id", "pipeline_name")
     def _reclaim_expired_leases(self, execution_id: str, pipeline_name: str) -> None:
@@ -443,9 +489,7 @@ class DriveLoop:
 
     def _execution_state(self, execution_id: str) -> Optional[str]:
         """Fresh execution state (pause/resume land from other sessions)."""
-        self.execution_manager.db.expire_all()
-        execution = self.execution_manager.get_execution(execution_id)
-        return execution.state if execution else None
+        return self.execution_manager.get_state(execution_id)
 
     @bind_log_context("execution_id")
     def _finalize_execution_state(

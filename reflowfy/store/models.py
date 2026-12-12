@@ -51,7 +51,19 @@ class Execution(Base):
     )
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    runtime_params: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    # Deferred: loaded only when read. A PushPipeline's runtime_params hold every pushed
+    # record (40 MB for 200k), and the manager reads the row about once a second to check
+    # its state; loading this with it made Postgres serve (and the manager decode) the
+    # whole push each time. See scripts/bench_large_push.py.
+    runtime_params: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON, nullable=True, deferred=True
+    )
+    # A PushPipeline's pushed ``records`` are not kept in runtime_params: the jobs carry
+    # them. records_count is what the API shows instead ({"count": n}); pushed_records
+    # keeps the list only for a pipeline with an end-of-run hook, which receives it in
+    # its params (execution.split_pushed_records). Deferred like runtime_params.
+    records_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    pushed_records: Mapped[Optional[List[Any]]] = mapped_column(JSON, nullable=True, deferred=True)
     # The rate limit the execution runs at (jobs/min; None = unlimited): the /run override,
     # else the pipeline's define_rate_limit / rate_limit. A resume reuses it.
     rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -81,6 +93,13 @@ class Execution(Base):
         "Job", back_populates="execution", cascade="all, delete-orphan"
     )
 
+    def public_params(self) -> Dict[str, Any]:
+        """The runtime params as the API shows them: pushed records as their count."""
+        params = dict(self.runtime_params or {})
+        if self.records_count is not None:
+            params["records"] = {"count": self.records_count}
+        return params
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary representation."""
         return {
@@ -96,7 +115,7 @@ class Execution(Base):
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
             "error_message": self.error_message,
-            "runtime_params": self.runtime_params,
+            "runtime_params": self.public_params(),
             "rate_limit": self.rate_limit,
             "parent_execution_id": self.parent_execution_id,
             "depth": self.depth or 0,

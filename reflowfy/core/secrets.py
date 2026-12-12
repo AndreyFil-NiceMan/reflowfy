@@ -92,6 +92,10 @@ def secret(env_name: str) -> SecretRef:
     return SecretRef(env_name, value)
 
 
+# Exact types (not subclasses: a SecretRef is a str) that hold nothing to encode or redact.
+_PLAIN_SCALARS = frozenset({str, int, float, bool, type(None)})
+
+
 def encode_secret_refs(value: Any) -> Any:
     """Copy of ``value`` with every :class:`SecretRef` replaced by its wire form.
 
@@ -99,12 +103,16 @@ def encode_secret_refs(value: Any) -> Any:
     """
     if isinstance(value, SecretRef):
         return {SECRET_MARKER: value.env_name}
+    # Plain scalars are taken as they are, without a call each: a job's config can hold
+    # its records (a PushPipeline's), so this runs over every field of every record.
     if isinstance(value, dict):
         mapping = cast(Dict[Any, Any], value)
-        return {k: encode_secret_refs(v) for k, v in mapping.items()}
+        return {
+            k: v if type(v) in _PLAIN_SCALARS else encode_secret_refs(v) for k, v in mapping.items()
+        }
     if isinstance(value, (list, tuple)):
         items = cast(List[Any], value)
-        return [encode_secret_refs(v) for v in items]
+        return [v if type(v) in _PLAIN_SCALARS else encode_secret_refs(v) for v in items]
     return value
 
 
@@ -208,15 +216,63 @@ def redact_config(config: Any, secret_fields: Collection[str] = ()) -> Any:
     return _redact(config, secret_fields)
 
 
+_KEY_SENSITIVITY: Dict[Any, bool] = {}
+_KEY_SENSITIVITY_MAX = 4096
+
+
+def _is_sensitive_key_cached(key: Any) -> bool:
+    """:func:`is_sensitive_key`, remembered: records repeat the same few keys."""
+    known = _KEY_SENSITIVITY.get(key)
+    if known is None:
+        known = is_sensitive_key(key)
+        if len(_KEY_SENSITIVITY) < _KEY_SENSITIVITY_MAX:
+            _KEY_SENSITIVITY[key] = known
+    return known
+
+
+def _redaction_may_change(value: Any) -> bool:
+    """False only when ``_redact(value, ())`` is surely ``encode_secret_refs(value)``.
+
+    Redaction changes a value only below a credential-named key or in a string holding
+    a URL (``mask_url_password`` needs ``://``), so with neither anywhere it is a plain
+    copy. True means "compare to be sure", not "holds a secret".
+    """
+    stack: List[Any] = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if "://" in item:
+                return True
+        elif isinstance(item, dict):
+            mapping = cast(Dict[Any, Any], item)
+            for key, child in mapping.items():
+                if _is_sensitive_key_cached(key):
+                    return True
+                kind: type = type(cast(object, child))
+                if kind is str:
+                    if "://" in child:
+                        return True
+                elif kind not in _PLAIN_SCALARS:
+                    stack.append(child)
+        elif isinstance(item, (list, tuple)):
+            stack.extend(cast(List[Any], item))
+    return False
+
+
 def literal_secret_fields(config: Mapping[str, Any], secret_fields: Collection[str]) -> List[str]:
     """Top-level keys of an *encoded* config that hold a literal credential.
 
     A key counts when redaction would change it: a declared or credential-named field
     with a literal value, or a URL with an inline password. ``secret()`` references
     are already encoded as markers and do not count.
+
+    # ponytail: the comparison redacts and re-encodes the whole field, and planning
+    # calls this for every job — a PushPipeline job's config holds its records, so it
+    # was most of the planner's time. A field nothing in could change skips it.
     """
     return [
         key
         for key, value in config.items()
-        if _redact({key: value}, secret_fields) != {key: encode_secret_refs(value)}
+        if (key in secret_fields or is_sensitive_key(key) or _redaction_may_change(value))
+        and _redact({key: value}, secret_fields) != {key: encode_secret_refs(value)}
     ]
