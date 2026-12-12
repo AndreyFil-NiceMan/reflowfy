@@ -51,7 +51,13 @@ class Execution(Base):
     )
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    runtime_params: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    # Deferred: loaded only when read. A PushPipeline's runtime_params hold every pushed
+    # record (40 MB for 200k), and the manager reads the row about once a second to check
+    # its state; loading this with it made Postgres serve (and the manager decode) the
+    # whole push each time. See scripts/bench_large_push.py.
+    runtime_params: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON, nullable=True, deferred=True
+    )
     # The rate limit the execution runs at (jobs/min; None = unlimited): the /run override,
     # else the pipeline's define_rate_limit / rate_limit. A resume reuses it.
     rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)

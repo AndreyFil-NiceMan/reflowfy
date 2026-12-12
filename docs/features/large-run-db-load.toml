@@ -1,0 +1,82 @@
+feature = "Large runs (a 200k-record push) no longer hammer Postgres from the manager"
+
+[[cover]]
+what = """The planner and the drive loop check the execution's state with a one-column query
+(ExecutionManager.get_state) and write its counts with single UPDATEs; runtime_params (a
+PushPipeline's whole pushed list) is a deferred column, loaded only where it is read. They
+used to load the row about once a second, so Postgres served and the manager decoded the
+whole push each time (37 loads, ~245 MB of TOAST at 200k records)"""
+source = [
+    "reflowfy/store/models.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/drive_loop.py",
+]
+unit = [
+    "tests/unit/test_large_run_db_load.py::test_state_checks_and_count_syncs_never_read_runtime_params",
+    "tests/unit/test_large_run_db_load.py::test_the_counts_land_on_the_row",
+    "tests/unit/test_large_run_db_load.py::test_runtime_params_still_load_when_read",
+    "tests/unit/test_large_run_db_load.py::test_a_reopened_execution_is_read_fresh",
+    "tests/unit/test_large_run_db_load.py::test_the_drive_loops_state_check_is_one_column",
+]
+e2e = [
+    "tests/e2e/test_large_push.py::TestLargePush::test_every_record_arrives_once_and_each_job_knows_the_batch_count",
+    "tests/e2e/test_large_push.py::TestLargePush::test_retried_jobs_still_know_the_batch_count",
+]
+e2e_dist = ["tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_a_large_push_arrives_once_and_every_job_knows_the_batch_count"]
+
+[cover.observability]
+none = "performance only: the same reads answer the same questions; no new outcome, state or decision"
+
+[[cover]]
+what = """Each job message gets metadata.total_batches when it is sent (counted once per
+execution), instead of a jsonb_set over every saved job after planning (a second write of
+the whole plan); the jobs sent are marked dispatched in groups (100, or once a second, and
+always before the send call returns) instead of one commit per job"""
+source = [
+    "reflowfy/reflow_manager/drive_loop.py",
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/pipeline_runner.py",
+]
+unit = [
+    "tests/unit/test_large_run_db_load.py::test_each_message_carries_the_plans_batch_count_and_the_rows_stay_as_saved",
+    "tests/unit/test_large_run_db_load.py::test_sent_jobs_are_marked_in_groups",
+    "tests/unit/test_large_run_db_load.py::test_a_slow_send_is_marked_within_a_second",
+    "tests/unit/test_large_run_db_load.py::test_jobs_sent_before_a_failure_are_still_marked",
+    "tests/unit/test_job_manager_queries.py::test_count_batches_is_the_highest_batch_number_of_the_execution",
+    "tests/unit/test_job_manager_queries.py::test_mark_jobs_dispatched_marks_every_pending_one_in_one_commit",
+    "tests/unit/test_job_retry_worker.py::test_marking_a_send_dispatched_leaves_a_retry_scheduled_after_it_pending",
+    "tests/unit/test_pipeline_runner_drive.py::test_total_batches_counts_only_batches_that_hold_jobs",
+]
+e2e = [
+    "tests/e2e/test_large_push.py::TestLargePush::test_every_record_arrives_once_and_each_job_knows_the_batch_count",
+    "tests/e2e/test_large_push.py::TestLargePush::test_retried_jobs_still_know_the_batch_count",
+]
+e2e_dist = ["tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_a_large_push_arrives_once_and_every_job_knows_the_batch_count"]
+
+# The planner always writes metadata and a plan with jobs has at least one batch; a
+# payload without them only comes from hand-built test payloads.
+e2e_exempt = {"reflowfy/reflow_manager/drive_loop.py:122" = "defensive: a job message without metadata, or a plan with no batches, is sent as it is; the planner never makes one"}
+
+[cover.observability]
+none = "performance only: jobs reach the same states with the same values; the removed back-fill's warning (backfill_batches_error) went with it"
+
+[[cover]]
+what = """Planning CPU: literal_secret_fields skips the redact-and-compare for a field with no
+credential-named key and no '://' string below it (it walked every record of every job,
+2.1 s per 200k records), and encode_secret_refs / to_json_safe pass plain scalars without a
+call each. Same answers, checked against the full comparison"""
+source = ["reflowfy/core/secrets.py", "reflowfy/core/serialization.py"]
+unit = [
+    "tests/unit/test_large_run_db_load.py::test_literal_secret_fields_answers_as_the_full_comparison_did",
+    "tests/unit/test_large_run_db_load.py::test_records_with_nothing_to_redact_are_not_redacted",
+    "tests/unit/test_large_run_db_load.py::test_the_key_cache_stays_bounded",
+    "tests/unit/test_large_run_db_load.py::test_plain_values_pass_through_and_subclasses_still_get_their_treatment",
+]
+e2e = [
+    "tests/e2e/test_large_push.py::TestLargePush::test_every_record_arrives_once_and_each_job_knows_the_batch_count",
+    "tests/e2e/test_large_push.py::TestLargePush::test_retried_jobs_still_know_the_batch_count",
+]
+e2e_dist = ["tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_a_large_push_arrives_once_and_every_job_knows_the_batch_count"]
+
+[cover.observability]
+none = "pure CPU optimisation of internal helpers: identical results, no new outcome"

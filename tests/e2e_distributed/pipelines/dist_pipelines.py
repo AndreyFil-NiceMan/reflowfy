@@ -428,6 +428,9 @@ def _ids_destination(records: Records, params: DistIdParams, key: str = "id") ->
         "records": ids,
         "pushed_records": current,
         "has_records": "records" in params,
+        # The plan's batch count reaches each job in its Kafka message (added at send time).
+        "batch_number": params.get("batch_number"),
+        "total_batches": params.get("total_batches"),
     }
     sink = params.get("sink_url", SINK)
     return api_destination(url=f"{sink}/ingest/{params['run']}", body=body)

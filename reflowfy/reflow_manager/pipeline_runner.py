@@ -398,7 +398,8 @@ class PipelineRunner(Recovery):
         # The plan is whole: from here on a restarted manager may safely dispatch it.
         self.execution_manager.mark_plan_complete(execution_id)
         plan_lease.stop()
-        self._backfill_total_batches(execution_id, total_batches)
+        # Each job's message gets it when sent (drive_loop._with_total_batches).
+        self._total_batches[execution_id] = total_batches
         logger.info(
             "Saved %d jobs to database in %d batches",
             job_count,
@@ -422,15 +423,3 @@ class PipelineRunner(Recovery):
                 "jobs_failed": failed,
             },
         )
-
-    def _backfill_total_batches(self, execution_id: str, total_batches: int) -> None:
-        """Back-fill total_batches into every job's metadata payload (best-effort)."""
-        try:
-            self.job_manager.bulk_set_total_batches(execution_id, total_batches)
-        except Exception:
-            self.job_manager.db.rollback()
-            logger.warning(
-                "Could not back-fill total_batches; continuing",
-                exc_info=True,
-                extra={"event": "backfill_batches_error"},
-            )

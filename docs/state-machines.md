@@ -156,7 +156,7 @@ paused execution keeps its row. A reopened execution re-creates it.
 ```mermaid
 stateDiagram-v2
     [*] --> pending: create_jobs (planning)
-    pending --> dispatched: mark_job_dispatched (after send; CAS on pending and on next_attempt_at)
+    pending --> dispatched: mark_jobs_dispatched (after send, in groups; CAS on pending and on next_attempt_at)
     pending --> running: worker _claim_job (CAS, attempts+1)
     dispatched --> running: worker _claim_job (CAS, attempts+1)
     running --> completed: worker _write_job_row
@@ -177,7 +177,7 @@ stateDiagram-v2
 | Transition | Writer | Guard |
 |---|---|---|
 | → `pending` | `JobManager.create_jobs` | insert |
-| `pending → dispatched` | `JobManager.mark_job_dispatched` (`job_manager.py:101`) | CAS: `state = pending` and `next_attempt_at` before the send began |
+| `pending → dispatched` | `JobManager.mark_jobs_dispatched` (`job_manager.py`), for the jobs sent, in groups of `DISPATCH_MARK_JOBS` or once a second, before the send call returns | CAS: `state = pending` and `next_attempt_at` before the send began |
 | `pending\|dispatched → running` | `WorkerExecutor._claim_job` (`executor.py:777`) | CAS: `state IN UNSTARTED` and backoff passed; **fails open** on a DB error |
 | `running → completed\|failed\|deduplicated` | `WorkerExecutor._write_job_row` | `state = running AND claimed_by = <token>`; a loss is `superseded` |
 | `running → pending` (retry) | `_write_job_row` with `retry_in` | execution `ACTIVE`; not the job's own state |

@@ -87,10 +87,10 @@ class ExecutionManager:
         return execution
 
     def set_total_jobs(self, execution_id: str, total: int) -> None:
-        execution = self.get_execution(execution_id)
-        if execution:
-            execution.total_jobs = total
-            self.db.commit()
+        self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
+            {"total_jobs": total}, synchronize_session=False
+        )
+        self.db.commit()
 
     def store_job_counts(
         self, execution_id: str, counts: Mapping[str, int]
@@ -101,14 +101,29 @@ class ExecutionManager:
         failed = counts.get(JobState.FAILED, 0)
         deduplicated = counts.get(JobState.DEDUPLICATED, 0)
         finished = counts.get(JobState.COMPLETED, 0) + deduplicated
-        execution = self.get_execution(execution_id)
-        if execution:
-            execution.jobs_dispatched = dispatched
-            execution.jobs_completed = finished
-            execution.jobs_failed = failed
-            execution.deduplicated_jobs = deduplicated
-            self.db.commit()
+        # One UPDATE, no read: the drive loop calls this every pass.
+        self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
+            {
+                "jobs_dispatched": dispatched,
+                "jobs_completed": finished,
+                "jobs_failed": failed,
+                "deduplicated_jobs": deduplicated,
+            },
+            synchronize_session=False,
+        )
+        self.db.commit()
         return dispatched, finished, failed
+
+    def get_state(self, execution_id: str) -> Optional[str]:
+        """The execution's state, read fresh from the database (None if it does not exist).
+
+        A one-column query: the planner and the drive loop ask about once a second, and
+        loading the row for it is what they used to do.
+        """
+        state: Optional[str] = (
+            self.db.query(Execution.state).filter(Execution.execution_id == execution_id).scalar()
+        )
+        return state
 
     def get_execution(self, execution_id: str, for_update: bool = False) -> Optional[Execution]:
         """
@@ -187,10 +202,10 @@ class ExecutionManager:
         won = query.update(values, synchronize_session=False)
         self.db.commit()
 
+        # The commit expired every loaded object, so this reads the row fresh.
         execution = self.get_execution(execution_id)
         if execution is None:
             return None
-        self.db.refresh(execution)
         if not won:
             logger.info(
                 "Execution is %s; not moving it to %s",
@@ -332,10 +347,7 @@ class ExecutionManager:
         self.db.commit()
         if not reopened:
             return None
-        execution = self.get_execution(execution_id)
-        if execution is not None:
-            self.db.refresh(execution)
-        return execution
+        return self.get_execution(execution_id)  # fresh: the commit expired it
 
     def claim_driver(self, execution_id: str, driver_id: str, lease_seconds: float) -> bool:
         """Take ownership of dispatching this execution. True if this driver owns it.

@@ -107,24 +107,30 @@ class JobManager:
             query = query.limit(limit)
         return query.all()
 
-    def mark_job_dispatched(self, job_id: str, sent_after: Optional[datetime] = None) -> None:
-        """Record that one job's message was sent, right after the send.
+    def mark_jobs_dispatched(
+        self, job_ids: List[str], sent_after: Optional[datetime] = None
+    ) -> None:
+        """Record that these jobs' messages were sent: two UPDATEs and one commit for all.
 
         Only a pending job becomes dispatched: a fast worker may already have
         claimed it (running) or finished it. dispatched_at is the send time of the
         latest dispatch, which the dispatch lease is measured from.
 
-        ``sent_after``: when the send began. A worker that ran this very message and
-        failed it may already have scheduled a ``job_retry`` retry (pending again, with a
-        ``next_attempt_at`` after that); such a job stays pending — marked dispatched it
-        would wait out the dispatch lease instead of its backoff. A due retry being
-        sent now has its ``next_attempt_at`` cleared.
+        ``sent_after``: when the sends began. A worker that ran one of these very
+        messages and failed it may already have scheduled a ``job_retry`` retry (pending
+        again, with a ``next_attempt_at`` after that); such a job stays pending — marked
+        dispatched it would wait out the dispatch lease instead of its backoff. A due
+        retry being sent now has its ``next_attempt_at`` cleared.
+
+        # ponytail: the drive loop marks the jobs it sent in groups (DISPATCH_MARK_JOBS
+        # or once a second) instead of one commit per job, which was three round trips
+        # per job and most of the manager's statements on a large run.
         """
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        self.db.query(Job).filter(Job.job_id == job_id).update(
+        self.db.query(Job).filter(Job.job_id.in_(job_ids)).update(
             {"dispatched_at": now}, synchronize_session=False
         )
-        pending = self.db.query(Job).filter(Job.job_id == job_id, Job.state == JobState.PENDING)
+        pending = self.db.query(Job).filter(Job.job_id.in_(job_ids), Job.state == JobState.PENDING)
         if sent_after is not None:
             pending = pending.filter(
                 or_(Job.next_attempt_at.is_(None), Job.next_attempt_at < sent_after)
@@ -134,6 +140,15 @@ class JobManager:
             synchronize_session=False,
         )
         self.db.commit()
+
+    def count_batches(self, execution_id: str) -> int:
+        """How many checkpoint batches the execution's plan saved (they are numbered 1..n)."""
+        n: Optional[int] = (
+            self.db.query(func.max(Job.batch_number))
+            .filter(Job.execution_id == execution_id)
+            .scalar()
+        )
+        return n or 0
 
     def cancel_unstarted_jobs(self, execution_id: str) -> int:
         """Mark every job that no worker has started — ``pending`` or ``dispatched`` — as
@@ -325,21 +340,3 @@ class JobManager:
 
         counts["total"] = total
         return counts
-
-    def bulk_set_total_batches(self, execution_id: str, total_batches: int) -> None:
-        """Update total_batches in every job's metadata payload for an execution.
-
-        Casts job_payload to jsonb before calling jsonb_set because SQLAlchemy maps
-        Column(JSON) to PostgreSQL's json type, and jsonb_set only accepts jsonb.
-        """
-        from sqlalchemy import text
-
-        self.db.execute(
-            text(
-                "UPDATE jobs "
-                "SET job_payload = jsonb_set(job_payload::jsonb, '{metadata,total_batches}', CAST(:val AS jsonb)) "
-                "WHERE execution_id = :eid"
-            ),
-            {"val": str(total_batches), "eid": execution_id},
-        )
-        self.db.commit()
