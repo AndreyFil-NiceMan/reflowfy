@@ -18,16 +18,18 @@ built as the route does — ``stats_response_mb`` is its size):
   this is the server-side cost of reading ``runtime_params`` / ``job_payload``;
 - ``mb_wal``: WAL Postgres wrote (everything it had to write durably).
 
-    uv run python scripts/bench_large_push.py --records 200000 \
-        --url postgresql://postgres:postgres@localhost:5432/bench
+    BENCH_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/bench \
+        uv run python scripts/bench_large_push.py --records 200000
 
-Every run drops and re-creates the tables in that database. Needs a superuser-free
+Every run drops and re-creates the tables in that database, so it has its own variable
+(default: the ``bench`` database on localhost), never the services' ``DATABASE_URL``. Needs a superuser-free
 Postgres with track_counts on (the default).
 """
 
 import argparse
 import asyncio
 import json
+import os
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -35,6 +37,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
 
+BENCH_DEFAULT_URL = "postgresql://postgres:postgres@localhost:5432/bench"
 STATEMENTS = [0]
 PARAM_LOADS = [0]  # SELECTs that read executions.runtime_params (the pushed records)
 
@@ -62,7 +65,6 @@ def main() -> None:
     ap.add_argument("--records", type=int, default=200_000)
     ap.add_argument("--records-per-job", type=int, default=100)
     ap.add_argument("--job-ms", type=float, default=5.0, help="simulated time per job")
-    ap.add_argument("--url", default="postgresql://postgres:postgres@localhost:5432/bench")
     ap.add_argument("--json", action="store_true")
     ap.add_argument(
         "--hook", action="store_true", help="the pipeline defines on_execution_complete"
@@ -97,8 +99,9 @@ def main() -> None:
             pass  # never fired here (no lifecycle listener): it only has to exist
 
     pipeline_name = BenchPushHooked.name if args.hook else BenchPush.name
-    engine = create_engine(args.url, pool_size=10, max_overflow=20)
-    side = create_engine(args.url)  # simulated workers + measurements: not counted
+    url = os.getenv("BENCH_DATABASE_URL", BENCH_DEFAULT_URL)
+    engine = create_engine(url, pool_size=10, max_overflow=20)
+    side = create_engine(url)  # simulated workers + measurements: not counted
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     with side.connect() as conn:

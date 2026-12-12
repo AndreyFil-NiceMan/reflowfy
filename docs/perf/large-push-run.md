@@ -122,5 +122,5 @@ What is left: `GET /executions/{id}/jobs` without `limit` returns every job with
 needs to run.
 
 Reproduce: start a Postgres, then
-`uv run python scripts/bench_large_push.py --records 200000 --url postgresql://…/bench`
+`BENCH_DATABASE_URL=postgresql://…/bench uv run python scripts/bench_large_push.py --records 200000`
 (it drops and re-creates the tables in that database).
