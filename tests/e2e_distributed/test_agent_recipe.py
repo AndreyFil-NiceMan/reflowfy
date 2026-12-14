@@ -1,5 +1,5 @@
 """Distributed E2E: a pipeline written the way the docs' recipe teaches (the docs site's
-``recipes`` page, which the agent skill bundles as ``docs/recipes.md``), over Kafka and real
+``recipes`` page, which agents read through the reflowfy-docs MCP tools), over Kafka and real
 workers (``pipelines/dist_agent_recipe_pipelines.py``, ``dist_agent_recipe``).
 """
 
@@ -23,7 +23,7 @@ def _expected(total: int) -> Dict[str, List[int]]:
 def test_custom_source_step_router_and_dedup_on_workers(
     manager: Manager, sink: Sink, channel: str, params: Params
 ):
-    # The pattern the skill's bundled docs/recipes.md teaches: it must run on workers as written.
+    # The pattern the docs' recipes page teaches: it must run on workers as written.
     channels = [f"{channel}-{r}" for r in REGIONS]
     try:
         first = manager.run(PIPELINE, params(pages=4, per_page=10))

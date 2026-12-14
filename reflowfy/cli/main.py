@@ -15,6 +15,7 @@ from reflowfy.cli.commands import (
     deploy,
     docs_cmd,
     init_cmd,
+    mcp_cmd,
     new_cmd,
     run,
     skill_cmd,
@@ -68,6 +69,7 @@ init_cmd.register(app)
 test.register(app)
 new_cmd.register(app)
 docs_cmd.register(app)
+mcp_cmd.register(app)
 skill_cmd.register(app)
 
 

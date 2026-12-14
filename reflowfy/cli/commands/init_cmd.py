@@ -11,7 +11,12 @@ import typer
 
 from reflowfy.agent import AGENT_CHOICES
 from reflowfy.cli.commands.new_cmd import check_name
-from reflowfy.cli.commands.skill_cmd import report_install
+from reflowfy.cli.commands.skill_cmd import (
+    DOCS_HELP,
+    DOCS_URL_HELP,
+    docs_choice,
+    report_install,
+)
 from reflowfy.cli.project import template_path as project_template
 from reflowfy.cli.utils import console, get_dockerfiles_path, get_package_path
 
@@ -105,6 +110,8 @@ def register(app: typer.Typer) -> None:
             help="Write the coding-agent context (AGENTS.md and the reflowfy skill) for: "
             "claude, opencode or both. 'none' skips it.",
         ),
+        docs: Optional[str] = typer.Option(None, "--docs", help=DOCS_HELP),
+        docs_url: Optional[str] = typer.Option(None, "--docs-url", help=DOCS_URL_HELP),
     ) -> None:
         """
         Initialize a new Reflowfy project with sources, destinations,
@@ -121,6 +128,7 @@ def register(app: typer.Typer) -> None:
                 soft_wrap=True,
             )
             raise typer.Exit(code=2)
+        docs_mode, url = docs_choice(docs, docs_url) if agent != "none" else ("none", None)
         target_dir = Path(path)
         target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -275,7 +283,7 @@ class {class_name}(AbstractPipeline):
             console.print(f"  ⚠️ Could not create .env: {e}", style="yellow")
 
         if agent != "none":
-            report_install(target_dir, agent, force=False)
+            report_install(target_dir, agent, False, docs_mode, url)
 
         console.print(
             Panel(
@@ -301,7 +309,8 @@ Next steps:
   8. reflowfy run --build    (run the full stack locally)
   9. reflowfy deploy        (deploy to OpenShift - reads from .env)
 
-Coding agents: AGENTS.md and the reflowfy skill were written (reflowfy docs lists the same text).
+Coding agents: AGENTS.md, the reflowfy skill and the reflowfy-docs MCP server were set up
+(reflowfy docs reads the same pages in a shell).
 """,
                 style="bold green",
             )

@@ -9,45 +9,51 @@ Written for reflowfy {{version}}.
 
 Reflowfy moves data at scale. A pipeline pulls records from a source, runs transformations, and writes to destinations. Work is cut into jobs that workers run in parallel. You write the pipeline class; the framework does planning, dispatch, retries and state.
 
-This file is a router. The `docs/` folder beside it holds the Reflowfy documentation site's pages, as bundled with this release. Read only the page you need, with the file tool, when the task calls for it. Every path is relative to this folder, and pages link to each other with relative paths. Each page names its online address under the title; prefer the bundled copy, which matches the installed version.
+This file is a router. The documentation pages are not copied here: read the one you need when the task calls for it, by its id (the right column below), through the `reflowfy-docs` MCP tools:
+
+- `get_page` with the id (`core-concepts/sources`), its last part when unique (`retries`), or a topic name (`pipeline`, `testing`);
+- `search_docs` with a question, when you do not know the page;
+- `list_pages` for every page by section.
+
+Without those tools, use the shell: `reflowfy docs <id>` prints a page, `reflowfy docs --search "question"` searches, `reflowfy docs` lists them. Pages link to each other by relative `.md` paths: the target's id is that path without `.md`.
 
 ## Workflow for any task
 
 1. Scaffold: `reflowfy new pipeline <name>` (add `--push` if records are pushed in). Reusable parts: `reflowfy new source|destination|transformation <name>`.
-2. Write the hooks (see `docs/core-concepts/pipelines/abstract-pipeline.md`).
+2. Write the hooks (see `core-concepts/pipelines/abstract-pipeline`).
 3. Check it with no Docker: `reflowfy test <name> --no-input --json -p key=value`. It calls the real source, so an unreachable API fails it; `--dry-run` skips only the send. Fix what it reports. Offline, the check is step 4.
-4. Add a test with `reflowfy.testing.run_pipeline` (see `docs/testing/testing-pipelines.md`). It runs with no network.
+4. Add a test with `reflowfy.testing.run_pipeline` (see `testing/testing-pipelines`). It runs with no network.
 5. Run the full stack only if asked: `reflowfy run --build`.
 
 ## Which page to read
 
 | If the task is about | Read |
 | --- | --- |
-| A whole request at once: paged API, filter and reshape, route to Kafka by field, optional audit, daily, deduplicated | `docs/recipes.md` (start here, then adapt) |
-| How a run works: planning, jobs, workers | `docs/core-concepts/pipelines/pipeline-basics.md` |
-| Class attributes and hooks of a pipeline | `docs/core-concepts/pipelines/abstract-pipeline.md` |
-| Records pushed in the `/run` body, `PushPipeline` | `docs/core-concepts/pipelines/push-pipeline.md` |
-| Parameters, typed `runtime_params`, reserved keys | `docs/core-concepts/pipelines/pipeline-parameters.md` |
-| Record types and runtime validation | `docs/core-concepts/pipelines/typed-records.md` |
-| Reading data, splitting work into jobs | `docs/core-concepts/sources.md`, then `docs/sources/<elasticsearch, sql, api, s3>.md` |
-| A source of your own | `docs/sources/custom-sources.md` |
-| Credentials (`secret()`), redaction, the API token | `docs/core-concepts/secrets-and-auth.md` |
-| Steps: batch, options, `should_apply_transformation` | `docs/core-concepts/transformations.md` |
-| Per-record and async steps, concurrency, timeouts, `on_error` | `docs/core-concepts/per-record-and-async.md` |
-| Dropping records or jobs (`SkipRecord`, `SkipJob`) | `docs/core-concepts/skipping.md` |
-| Writing data | `docs/core-concepts/destinations.md`, then `docs/destinations/<kafka, api, console>.md` |
-| A destination per record, several destinations, `fan_out` | `docs/destinations/per-record-destinations.md` |
-| Local vs distributed mode | `docs/core-concepts/execution-modes.md` |
-| Runs, the HTTP API, pause/cancel/retry-failed, rate limits | `docs/operations/executions.md` |
-| Step retries, `job_retry` | `docs/operations/retries.md` |
-| Deduplication, `dedup_key` | `docs/operations/deduplication.md` |
-| Cron schedules, running later | `docs/operations/scheduling.md` |
-| One pipeline starting another, lifecycle hooks | `docs/operations/chaining.md` |
-| Logs, metrics, job stats | `docs/operations/observability.md` |
-| `reflowfy.testing`, fixtures, mocking HTTP | `docs/testing/testing-pipelines.md` |
-| A CLI command | `docs/cli/<init, new, run, build, deploy, check, test, docs>.md` |
-| Project layout, environment variables | `docs/getting-started/project-structure.md`, `docs/getting-started/configuration.md` |
-| Docker Compose, Kubernetes | `docs/deployment/docker-compose.md`, `docs/deployment/kubernetes.md` |
+| A whole request at once: paged API, filter and reshape, route to Kafka by field, optional audit, daily, deduplicated | `recipes` (start here, then adapt) |
+| How a run works: planning, jobs, workers | `core-concepts/pipelines/pipeline-basics` |
+| Class attributes and hooks of a pipeline | `core-concepts/pipelines/abstract-pipeline` |
+| Records pushed in the `/run` body, `PushPipeline` | `core-concepts/pipelines/push-pipeline` |
+| Parameters, typed `runtime_params`, reserved keys | `core-concepts/pipelines/pipeline-parameters` |
+| Record types and runtime validation | `core-concepts/pipelines/typed-records` |
+| Reading data, splitting work into jobs | `core-concepts/sources`, then `sources/<elasticsearch, sql, api, s3>` |
+| A source of your own | `sources/custom-sources` |
+| Credentials (`secret()`), redaction, the API token | `core-concepts/secrets-and-auth` |
+| Steps: batch, options, `should_apply_transformation` | `core-concepts/transformations` |
+| Per-record and async steps, concurrency, timeouts, `on_error` | `core-concepts/per-record-and-async` |
+| Dropping records or jobs (`SkipRecord`, `SkipJob`) | `core-concepts/skipping` |
+| Writing data | `core-concepts/destinations`, then `destinations/<kafka, api, console>` |
+| A destination per record, several destinations, `fan_out` | `destinations/per-record-destinations` |
+| Local vs distributed mode | `core-concepts/execution-modes` |
+| Runs, the HTTP API, pause/cancel/retry-failed, rate limits | `operations/executions` |
+| Step retries, `job_retry` | `operations/retries` |
+| Deduplication, `dedup_key` | `operations/deduplication` |
+| Cron schedules, running later | `operations/scheduling` |
+| One pipeline starting another, lifecycle hooks | `operations/chaining` |
+| Logs, metrics, job stats | `operations/observability` |
+| `reflowfy.testing`, fixtures, mocking HTTP | `testing/testing-pipelines` |
+| A CLI command | `cli/<init, new, run, build, deploy, check, test, docs>` |
+| Project layout, environment variables | `getting-started/project-structure`, `getting-started/configuration` |
+| Docker Compose, Kubernetes | `deployment/docker-compose`, `deployment/kubernetes` |
 
 ## Rules that prevent the common mistakes
 
@@ -84,4 +90,4 @@ src/transformations/ reusable @transformation functions
 src/queries/         query templates, read with self.load_query("file.sql")
 ```
 
-If a page cannot be opened, run `reflowfy docs <page>` to print it (for example `reflowfy docs operations/retries`; `reflowfy docs` lists them all).
+If the MCP tools answer nothing, `reflowfy docs <id>` prints the same page from the installed package (for example `reflowfy docs operations/retries`).

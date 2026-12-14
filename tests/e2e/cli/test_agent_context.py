@@ -1,7 +1,10 @@
 """The agent context in a project made by the real CLI, with the E2E stack up: a project
-scaffolded by `reflowfy init` carries AGENTS.md and the skill (its router and the docs site's
-pages), `reflowfy docs` prints a page, and a pipeline written from the docs' pipeline example
+scaffolded by `reflowfy init` carries AGENTS.md, the skill's router and the reflowfy-docs MCP
+config, `reflowfy docs` prints a page, `reflowfy mcp` answers an agent from the installed
+wheel, and a pipeline written from the docs' pipeline example
 runs with `reflowfy test`."""
+
+import json
 
 from tests.e2e.cli.conftest import live_env
 
@@ -48,13 +51,43 @@ class OrdersPipeline(AbstractPipeline[OrdersParams]):
 
 def test_the_scaffolded_context_is_there_and_its_example_pipeline_runs(project):
     skill = project.path / ".claude/skills/reflowfy"
-    assert (skill / "docs/core-concepts/pipelines/abstract-pipeline.md").is_file()
-    assert not (skill / "references").exists()
+    assert [f.name for f in skill.iterdir()] == ["SKILL.md"]
+    mcp = json.loads((project.path / ".mcp.json").read_text())["mcpServers"]["reflowfy-docs"]
+    assert mcp["args"][-2:] == ["reflowfy", "mcp"]
 
     docs = project.cli("docs", "pipeline", env=live_env())
     assert docs.code == 0, str(docs)
     assert docs.out.startswith("# AbstractPipeline\n\n> Online: https://reflowfy.dev/")
     assert "AbstractPipeline[" in docs.out
+
+    # The server the config names, from the installed wheel: its search index and pages ship.
+    calls = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"},
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "search_docs", "arguments": {"query": "kafka headers", "limit": 1}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "get_page", "arguments": {"id": "pipeline"}},
+        },
+    ]
+    served = project.cli("mcp", input="".join(json.dumps(c) + "\n" for c in calls), env=live_env())
+    assert served.code == 0, str(served)
+    answers = [json.loads(line) for line in served.out.splitlines()]  # stdout is only protocol
+    assert [a["id"] for a in answers] == [1, 2, 3]
+    assert answers[1]["result"]["structuredContent"]["result"][0]["id"] == "destinations/kafka"
+    assert answers[2]["result"]["content"][0]["text"].strip() == docs.out.strip()
 
     project.write_pipeline("e2e_agent_orders", PIPELINE)
     result = project.cli(

@@ -9,6 +9,7 @@ tests, Dockerfiles, a Compose stack, a `.env`, and context for coding agents.
 
 ```bash
 reflowfy init [PATH] [--name NAME] [--lock/--no-lock] [--agent claude|opencode|both|none]
+              [--docs remote|local|none] [--docs-url URL]
 ```
 
 ## Arguments and options
@@ -19,6 +20,8 @@ reflowfy init [PATH] [--name NAME] [--lock/--no-lock] [--agent claude|opencode|b
 | `--name NAME` | `my_pipeline` | Name of the sample pipeline (`src/pipelines/NAME.py`, `tests/test_NAME.py`). Must be a Python identifier and not a keyword. |
 | `--lock` / `--no-lock` | `--lock` | Run `uv lock` to create `uv.lock`. If uv is not installed, or locking fails, init warns and goes on; run `uv lock` yourself later. |
 | `--agent` | `both` | Write the coding-agent context for `claude`, `opencode` or `both`; `none` skips it. See [`reflowfy docs`](./docs.md). |
+| `--docs` | `remote` when the docs server is known, else `local` | How the agents read these pages: `remote` (the docs server's MCP endpoint), `local` (`reflowfy mcp`, offline) or `none`. |
+| `--docs-url` | `$REFLOWFY_DOCS_URL` | The docs server's address, for `--docs remote`. |
 
 ## Examples
 
@@ -61,7 +64,9 @@ my_project/
 ├── .env                        (mode 600, random POSTGRES_PASSWORD)
 ├── AGENTS.md                   (with --agent)
 ├── CLAUDE.md                   (claude or both)
-└── .claude/skills/reflowfy/    (claude or both; .opencode/skills/reflowfy/ for opencode)
+├── .mcp.json                   (claude or both: the reflowfy-docs MCP server)
+├── opencode.json               (opencode or both: the same, for OpenCode)
+└── .claude/skills/reflowfy/    (SKILL.md; claude or both, .opencode/skills/reflowfy/ for opencode)
 ```
 
 Each folder under `src/` gets an `__init__.py`. See [Project Structure](../getting-started/project-structure.md)
@@ -83,7 +88,8 @@ for what each part is for.
 
 `init` is safe to rerun in an existing project: it creates only what is missing and prints
 `Kept existing …` for files you already have. `.env`, `pyproject.toml`, the Dockerfiles,
-`AGENTS.md` and `CLAUDE.md` are never overwritten. The skill folder is refreshed.
+`AGENTS.md` and `CLAUDE.md` are never overwritten. The skill folder is refreshed, and the
+`reflowfy-docs` entry is added to `.mcp.json` / `opencode.json` only where it is missing.
 
 ## Next steps
 
