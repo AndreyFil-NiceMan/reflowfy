@@ -237,6 +237,11 @@ class TestCommands:
         assert "unknown topic 'nope'" in result.output
         assert runner.invoke(app, ["docs", "nope", "--url"]).exit_code == 2
 
+    def test_docs_ambiguous_name_exits_2_and_lists_the_pages(self) -> None:
+        result = runner.invoke(app, ["docs", "api"])
+        assert result.exit_code == 2
+        assert "topic 'api' is ambiguous: sources/api, destinations/api" in result.output
+
     def test_skill_install_writes_and_reports(self, tmp_path: Path) -> None:
         result = runner.invoke(app, ["skill", "install", str(tmp_path), "--agent", "opencode"])
         assert result.exit_code == 0, result.output

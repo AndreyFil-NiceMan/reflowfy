@@ -1,6 +1,6 @@
 {
   "source": "github.com/AndreyFil-NiceMan/reflowfy-docs",
-  "commit": "ca2d6ba3e625996adc890cdcff3330b51ec77b25",
+  "commit": "1db696fdad5b29082ad4ef65b1b6917a2af3e9a2",
   "site": "https://reflowfy.dev",
   "pages": [
     {
@@ -29,7 +29,7 @@
       "title": "Project Structure",
       "section": "Getting Started",
       "url": "https://reflowfy.dev/getting-started/project-structure",
-      "sha256": "bdd33c951140548d8c9b0a9d2c60ed733ccde5d0a0cbf93fa8d28ff350fe6426"
+      "sha256": "7267bbefd171e5b456de5f2d3f910c616ed144b05280f7cdd134b0742d48a7df"
     },
     {
       "id": "getting-started/configuration",
@@ -295,7 +295,7 @@
       "title": "reflowfy docs and the agent skill",
       "section": "CLI Reference",
       "url": "https://reflowfy.dev/cli/docs",
-      "sha256": "241cd7833321f50398800870357c309f1c19fe01391ff052fbebaf1b4f614b73"
+      "sha256": "580e7b589b0ade7db672b2eb28e7245e9966c215fb474fea9b6e5389d9222a89"
     },
     {
       "id": "cli/version",

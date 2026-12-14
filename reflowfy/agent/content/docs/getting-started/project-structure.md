@@ -33,7 +33,7 @@ my_project/
 ├── .env                            # deployment configuration (mode 600)
 ├── AGENTS.md                       # coding-agent context
 ├── CLAUDE.md                       # "@AGENTS.md"
-└── .claude/skills/reflowfy/        # the reflowfy skill (SKILL.md + references/)
+└── .claude/skills/reflowfy/        # the reflowfy skill (SKILL.md + docs/, these pages)
 ```
 
 Running `reflowfy init` again in an existing project only adds what is missing: it never

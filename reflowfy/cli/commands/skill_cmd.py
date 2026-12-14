@@ -29,7 +29,8 @@ def register(app: typer.Typer) -> None:
         """
         Write AGENTS.md and the reflowfy skill into a project.
 
-        The skill folder is refreshed every time (run it again after upgrading reflowfy).
+        The skill folder is refreshed every time (run it again after upgrading reflowfy),
+        and a file in it this version does not ship is removed: keep your own files elsewhere.
         AGENTS.md and CLAUDE.md are yours: they are only written when missing.
         """
         if agent not in AGENT_CHOICES:
