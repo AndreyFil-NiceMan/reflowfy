@@ -143,6 +143,45 @@ def _can_split(bucket: _Bucket, integer: bool) -> bool:
     return bool(bucket.hi - bucket.lo > 1) if integer else bool(bucket.hi > bucket.lo)
 
 
+def _cut_buckets(
+    buckets: List[_Bucket], window_size: int, num_windows: int, order: str, integer: bool
+) -> List[Any]:
+    """Window edges, in sort order, cutting the value axis every ``window_size`` documents.
+
+    A cut is a value ``c``: the documents below it go to one window, the rest onward.
+    Where a window needs only part of a bucket, ``c`` is placed inside it in proportion
+    (as if the bucket's documents were spread evenly), so jobs stay near
+    ``docs_per_job`` even when buckets are coarser than jobs. Any cut gives a partition,
+    so this moves sizes only, never coverage. No cut at or past the last bucket's end
+    (it would leave the last window empty).
+    """
+    cuts: List[float] = []
+    end = buckets[-1].hi
+    running = 0
+    for b in buckets:
+        start, left = b.lo, b.count
+        while left and running + left >= window_size and len(cuts) < num_windows - 1:
+            share = (window_size - running) / left
+            c = start + (b.hi - start) * share
+            if integer:  # values are whole numbers: a cut between two of them
+                c = min(b.hi, max(start + 1, round(c)))
+            if c <= start:  # a decimal width too small to cut inside
+                c = b.hi
+            if c >= end:
+                break
+            cuts.append(c)
+            taken = left if c >= b.hi else round(left * (c - start) / (b.hi - start))
+            start, left, running = c, left - taken, 0
+        running += left
+    # A window is (after, upto] in sort order. Ascending, the edge below c is the last
+    # value under it: c - 1 for integers (exact), c itself for decimals (a document at
+    # exactly c joins the lower window: sizes shift, coverage does not). Descending,
+    # ``gte c`` keeps the values from c up in the window above: exact.
+    if order == "desc":
+        return cuts[::-1]
+    return [c - 1 if integer else c for c in cuts]
+
+
 def _histogram_buckets(
     raw: List[Dict[str, Any]],
     interval: float,
@@ -862,37 +901,27 @@ class ElasticSource(BaseSource):
                 heavy = [b for b in buckets if b.count > window_size and _can_split(b, integer)]
                 if not heavy:
                     break
-                per = max(2, HISTOGRAM_BUCKETS // len(heavy) - 1)
-                sub = _bucket_width(max(b.hi - b.lo for b in heavy), per, integer)
-                ranges = [{"from": b.lo, "to": b.hi} for b in heavy]
-                hist = {"histogram": {"field": field, "interval": sub, "min_doc_count": 1}}
-                refined = aggregate(
-                    {"r": {"range": {"field": field, "ranges": ranges}, "aggs": {"h": hist}}}
-                )["r"]["buckets"]
-                split = {
-                    (b.lo, b.hi): _histogram_buckets(r["h"]["buckets"], sub, b.lo, b.hi, integer)
-                    for b, r in zip(heavy, sorted(refined, key=lambda r: r["from"]))
-                }
+                split: Dict[Tuple[float, float], List[_Bucket]] = {}
+                # A request holds each heavy bucket's range plus at least 2 sub-buckets:
+                # at most HISTOGRAM_BUCKETS // 3 of them per request stays under the cap.
+                step = HISTOGRAM_BUCKETS // 3
+                for chunk in (heavy[i : i + step] for i in range(0, len(heavy), step)):
+                    per = max(2, HISTOGRAM_BUCKETS // len(chunk) - 1)
+                    sub = _bucket_width(max(b.hi - b.lo for b in chunk), per, integer)
+                    ranges = [{"from": b.lo, "to": b.hi} for b in chunk]
+                    hist = {"histogram": {"field": field, "interval": sub, "min_doc_count": 1}}
+                    refined = aggregate(
+                        {"r": {"range": {"field": field, "ranges": ranges}, "aggs": {"h": hist}}}
+                    )["r"]["buckets"]
+                    for b, r in zip(chunk, sorted(refined, key=lambda r: r["from"])):
+                        raw = r["h"]["buckets"]
+                        split[(b.lo, b.hi)] = _histogram_buckets(raw, sub, b.lo, b.hi, integer)
                 buckets = [nb for b in buckets for nb in split.get((b.lo, b.hi), [b])]
         except (ApiError, TransportError) as e:
             planned.reason = f"aggregation refused: {type(e).__name__}"
             return planned
 
-        cuts: List[Any] = []
-        running = 0
-        for b in buckets[:-1]:  # nothing to cut after the last bucket
-            running += b.count
-            if running >= window_size and len(cuts) < num_windows - 1:
-                cuts.append(b.hi)
-                running = 0
-        # A window is (after, upto] in sort order. Ascending, the edge after a bucket is
-        # its last value: hi - 1 for integers (exact), hi for decimals (a document at
-        # exactly hi joins the lower window — sizes shift, coverage does not).
-        # Descending, ``gte hi`` keeps the next bucket's values above the edge: exact.
-        if order == "desc":
-            planned.boundaries = cuts[::-1]
-        else:
-            planned.boundaries = [c - 1 if integer else c for c in cuts]
+        planned.boundaries = _cut_buckets(buckets, window_size, num_windows, order, integer)
         return planned
 
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["ElasticSource"]:

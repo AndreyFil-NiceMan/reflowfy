@@ -38,6 +38,7 @@ class _FakeEs:
         self.fail_open = False
         self.agg_bodies: List[Dict[str, Any]] = []
         self.agg_error: Optional[Exception] = None
+        self.max_buckets: Optional[int] = None  # search.max_buckets: refuse past it
 
     # -- API used by the source
     def count(self, index=None, body=None):
@@ -113,6 +114,13 @@ class _FakeEs:
                         }
                     )
                 out[name] = {"buckets": buckets}
+        made = sum(
+            len(agg.get("buckets", []))
+            + sum(len(b["h"]["buckets"]) for b in agg.get("buckets", []) if "h" in b)
+            for agg in out.values()
+        )
+        if self.max_buckets is not None and made > self.max_buckets:
+            raise _api_error()  # too_many_buckets_exception
         return {"aggregations": out}
 
     @staticmethod
@@ -475,3 +483,57 @@ def test_the_scan_never_takes_an_edge_from_a_document_without_the_field(monkeypa
 
     assert all(s.config["window"].get("upto", 0) is not None for s in subs[:-2])
     assert sorted(r["data"]["id"] for s in subs for r in s.fetch({})) == list(range(8))
+
+
+# -- small jobs: buckets coarser than a job ---------------------------------------------
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+def test_a_job_smaller_than_a_bucket_is_cut_inside_it(monkeypatch, order):
+    """10 buckets of 100 values for jobs of 30: the edges fall inside buckets, in
+    proportion, so every job but the remainder holds exactly 30."""
+    monkeypatch.setattr(elastic, "HISTOGRAM_BUCKETS", 10)
+    es = _FakeEs(list(range(1000)), order)
+
+    sizes = _sizes(es, _source(es, monkeypatch, docs_per_job=30, order=order))
+
+    expected = [30] * 33 + [10]  # cut from the low end: the remainder is the top window
+    assert sizes == (expected if order == "asc" else expected[::-1])
+
+
+def test_decimal_jobs_smaller_than_a_bucket_are_cut_inside_it(monkeypatch):
+    monkeypatch.setattr(elastic, "HISTOGRAM_BUCKETS", 10)
+    es = _FakeEs([i / 7 for i in range(700)], field_type="double")
+
+    sizes = _sizes(es, _source(es, monkeypatch, docs_per_job=25))
+
+    assert sum(sizes) == 700 and len(sizes) == 28
+    assert all(24 <= n <= 26 for n in sizes), sizes  # decimal edges: within one document
+
+
+def test_refining_many_heavy_buckets_stays_under_the_bucket_cap(monkeypatch):
+    """20 dense clusters far apart: 20 heavy buckets. One request for all of them would
+    hold 20 ranges + 2 sub-buckets each = 60 buckets, over a cap of 30, and planning would
+    fall back to the scan. Batched, each request stays under it."""
+    monkeypatch.setattr(elastic, "HISTOGRAM_BUCKETS", 30)
+    values = [k * 10**6 + i for k in range(20) for i in range(50)]
+    es = _FakeEs(values)
+    es.max_buckets = 30
+
+    subs = list(_source(es, monkeypatch, docs_per_job=10).split({}))
+
+    assert es.opened == 0  # no scan: the plan stayed on histogram counts
+    refines = [b["aggs"]["r"]["range"]["ranges"] for b in es.agg_bodies if "r" in b["aggs"]]
+    assert len(refines) >= 2 and all(len(r) <= 10 for r in refines)
+    assert sorted(r["data"]["id"] for s in subs for r in s.fetch({})) == list(range(1000))
+
+
+def test_a_decimal_bucket_too_thin_to_cut_inside_is_cut_at_its_end() -> None:
+    """Between two adjacent floats there is no value to cut at: the bucket's end is used."""
+    from math import nextafter
+
+    thin = elastic._Bucket(1.0, nextafter(1.0, 2.0), 10)
+    rest = elastic._Bucket(2.0, 3.0, 10)
+    cuts = elastic._cut_buckets([thin, rest], 3, 7, "asc", False)
+    assert cuts[0] == thin.hi
+    assert cuts == sorted(cuts) and all(c < rest.hi for c in cuts)

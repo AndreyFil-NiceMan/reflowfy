@@ -105,7 +105,7 @@ class MyPipeline(AbstractPipeline[MyParams]):
 ### Elasticsearch window modes
 
 - `window_mode="snapshot"` (default): all jobs read one point-in-time opened at planning, in exact `docs_per_job` windows. An Elasticsearch restart, or workers stopped longer than `pit_keep_alive` (30 minutes), fails every remaining job.
-- `window_mode="range"`: windows are value ranges of the first `sort` key, and each job opens its own 5-minute PIT. A restart fails only jobs in flight; re-run them with `retry-failed`. Window sizes are approximate and live changes may or may not appear. Use it for long runs. On a numeric or date sort field the windows are cut from histogram counts (a few aggregation requests; 3M docs plan in ~1 s instead of ~1 min); a keyword sort field falls back to the pre-scan. Documents without the sort field get one job of their own (a warning is logged when there are more than 2 × `docs_per_job` of them).
+- `window_mode="range"`: windows are value ranges of the first `sort` key, and each job opens its own 5-minute PIT. A restart fails only jobs in flight; re-run them with `retry-failed`. Window sizes are approximate and live changes may or may not appear. Use it for long runs. On a numeric or date sort field the windows are cut from histogram counts (a few aggregation requests; 3M docs plan in ~1 s instead of ~1 min, also for 30 000 jobs); a keyword sort field falls back to the pre-scan. Documents without the sort field get one job of their own (a warning is logged when there are more than 2 × `docs_per_job` of them).
 
 ### Planning: how a run is cut into jobs
 
