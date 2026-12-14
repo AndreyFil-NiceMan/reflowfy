@@ -33,6 +33,38 @@ Do **not** do it if the deployment is small, for example a few thousand jobs a
 day with only "last 24 h" views. Then Postgres with `JSONB` and a rollup table
 is cheaper than running a second database (see §9).
 
+### Revision 2026-12-14: air-gapped product, no operators
+
+Reflowfy ships into **air-gapped** OpenShift clusters. That rules out
+ClickHouse Cloud, the ClickStack Helm v2 chart (it installs operators and
+cluster-scoped CRDs, and pulls their images), and anything fetched at install
+or run time. The plan therefore becomes:
+
+- **Ship in tiers. Each tier is opt-in, and each image must be mirrored and
+  patched by the customer:**
+
+  | Tier | Images | Gives |
+  |---|---|---|
+  | **T1, the default deliverable** | ClickHouse server | L2 history tables and the L3 `/analytics/*` API, which is what the Reflowfy UI needs |
+  | T2 | + OpenTelemetry Collector | L1: logs, metrics and traces in ClickHouse |
+  | T3 | + HyperDX UI + MongoDB | Ready-made observability UI and alerts (optional, not part of the product) |
+
+- **Plain Kubernetes objects in Reflowfy's own chart.** No operators:
+  - ClickHouse is a single-node `StatefulSet`; Keeper is added only if
+    replication is ever needed.
+  - The collector is a `Deployment`.
+  - Every image is configurable as `registry/repository:tag` and pinned to an
+    exact tag. The same goes for any vendored chart.
+- **No network at runtime.**
+  - `clickhouse-connect` is baked into the Reflowfy base image.
+  - Schema migrations run from the Reflowfy image (`reflowfy analytics init`).
+  - Each component is checked for phone-home (crash reports, usage telemetry,
+    update checks, CDN fonts and scripts in the UI) with egress blocked, in the
+    spike.
+
+See §5.5 for the details. Where earlier sections mention ClickHouse Cloud or
+the ClickStack Helm v2 chart, read them as superseded by this revision.
+
 ---
 
 ## 1. What exists today (research findings)
@@ -514,14 +546,67 @@ REFLOWFY_TRACE_STEPS=true
 
 Helm: an `analytics:` block (`enabled`, `clickhouse.url`, `existingSecret`,
 `retentionDays`, …) on the manager and API only, and `observability.otel.headersSecret`
-for all three services. Reflowfy's chart **does not vendor the ClickStack chart**:
-it is an operator-based, two-step install with cluster-scoped CRDs, which many
-OpenShift tenants cannot install. Document "install ClickStack, or use
-ClickHouse Cloud, then point Reflowfy at it".
+for all three services. Reflowfy's chart **does not use the ClickStack chart**:
+it is an operator-based, two-step install with cluster-scoped CRDs. Instead
+the chart gets its own optional, operator-free components (§5.5).
 
-`docker-compose` gains an opt-in profile `analytics` with the all-in-one
-ClickStack image, so `docker compose --profile analytics up` gives local
-ClickHouse, HyperDX and a collector.
+`docker-compose` gains an opt-in profile `analytics`: ClickHouse (T1), and the
+collector (T2). HyperDX and MongoDB (T3) go behind a second profile,
+`analytics-ui`.
+
+### 5.5 Air-gapped deployment (no operators, no internet)
+
+**Helm values** (all off by default):
+
+```yaml
+analytics:
+  enabled: false
+  clickhouse:
+    deploy: true                 # false = use an existing in-network ClickHouse via url
+    url: ''                      # when deploy: false
+    image: { registry: '', repository: clickhouse/clickhouse-server, tag: '<pinned>' }
+    persistence: { size: 200Gi, storageClass: '' }
+    resources: { requests: { cpu: '2', memory: 8Gi }, limits: { memory: 16Gi } }
+    existingSecret: ''           # writer / reader passwords
+  retentionDays: 90
+telemetry:
+  collector:
+    deploy: false                # T2
+    image: { registry: '', repository: '<otel collector contrib or clickstack collector>', tag: '<pinned>' }
+  hyperdx:
+    deploy: false                # T3; needs mongodb
+    image: { registry: '', repository: '<hyperdx ui>', tag: '<pinned>' }
+  mongodb:
+    deploy: false                # or uri: of an existing in-network MongoDB
+    image: { registry: '', repository: mongo, tag: '<pinned>' }
+```
+
+- **ClickHouse objects:** a `StatefulSet` (1 replica) with a PVC, and a
+  `ConfigMap` holding the `config.d`/`users.d` XML:
+  - a writer user for the sync, and a `readonly=1` reader user for the L3 API;
+  - crash reports and any outbound features off;
+  - listen on HTTP 8123 (and 9000 for native clients);
+  - a `Service`, and a `NetworkPolicy` that allows only manager pods (and the
+    collector at T2) to reach it.
+- **OpenShift `restricted-v2` SCC:** the ClickHouse image normally runs as
+  UID 101. OpenShift assigns a random UID with GID 0. The spike must prove one
+  of these works:
+  - the image runs as-is with group-writable data and log dirs;
+  - an `initContainer` fixes permissions;
+  - Reflowfy publishes a derived image that is `chgrp 0` / `chmod g=u` (the
+    pattern the Reflowfy service images already use with `USER 10001`, GID 0).
+  - Asking customers for `anyuid` is the last resort.
+- **Release bundle:** each Reflowfy release lists exactly which images (with
+  digests) the tiers need, so customers can mirror them. A `reflowfy deploy`
+  check fails early with a one-line error if an enabled tier's image registry
+  is unreachable, consistent with `require_tool`.
+- **Backups:** `BACKUP TABLE … TO Disk('backups', …)` to a PVC or in-network
+  S3-compatible storage (MinIO), documented and scriptable by
+  `reflowfy analytics backup`. The L2 data can also be rebuilt from Postgres
+  only within the purge window, so backups matter for history.
+- **Upgrades:** ClickHouse version is pinned per Reflowfy release and tested
+  together in e2e. Schema migrations are versioned and idempotent and run at
+  manager startup (or by `reflowfy analytics init`), with no network needed.
 
 ---
 
@@ -577,7 +662,8 @@ unchanged.
 
 | Phase | Scope | Exit criterion | Rough size |
 |---|---|---|---|
-| **0. Spike** (throwaway branch) | ClickStack all-in-one in compose; point the existing OTLP traces at it; hand-write the `job_outcomes` DDL; a script loads 1 day of synthetic `JobStats` (12M rows) | Measured bytes/row, query latency of the §5.2 queries at 90-day scale, collector CPU at 139 jobs/s. Licence of ClickStack/HyperDX confirmed. **Go/no-go here.** | 2–3 days |
+| **0. Spike** (throwaway branch) | ClickHouse server (pinned tag) in compose and on an OpenShift test namespace as a plain StatefulSet under `restricted-v2`; hand-write the `job_outcomes` DDL; a script loads 1 day of synthetic `JobStats` (12M rows); run collector + HyperDX with **egress blocked** | Measured bytes/row and §5.2 query latency at 90-day scale; ClickHouse runs under a random UID (or the fix is known); no component needs the internet; licences of ClickHouse, collector, HyperDX, MongoDB confirmed for redistribution. **Go/no-go here.** | 3–4 days |
+| **0b. Packaging** | Chart templates of §5.5 (T1 first), pinned image list per release, compose `analytics` profiles, `reflowfy deploy` checks | Fresh air-gapped-style install (registry mirror only) of T1 works end to end | 1 week |
 | **1. L2 foundation** | `analytics/settings, client, schema, facts`; `AnalyticsSync` + watermark/lease table + `jobs.completed_at` index; purge coupling; `reflowfy analytics init/status/backfill`; observability rows of §6 | E2E: a run's history survives the 24 h purge and matches the Postgres stats exactly | 1.5–2 weeks |
 | **2. L3 Query API** | `queries.py`, `models.py`, manager + API routers, merge with live Postgres rows, auth, limits | OpenAPI published; e2e per endpoint; p95 < 500 ms at the spike's scale | 1–1.5 weeks |
 | **3. L1 traces** | Resource attrs, job attributes, child spans (flag), error status, shutdown flush, `start_pipeline` links, headers secret in Helm/compose | A trace in HyperDX goes from `/run` → manager plan → Kafka → worker steps → send; `trace_id` in `job_outcomes` joins it | 1 week |
@@ -631,8 +717,12 @@ run in parallel with them.
   produce slightly wrong charts, not errors, which is the dangerous kind.
 - **Operator-based install vs OpenShift.** ClickStack Helm v2 needs
   cluster-scoped CRDs and operators. Reflowfy explicitly targets OpenShift
-  tenants, who often cannot install them. Mitigations: ClickHouse Cloud, or a
-  platform team's shared ClickHouse; Reflowfy only needs a URL.
+  tenants, who often cannot install them, and the product is air-gapped.
+  Mitigation (adopted): Reflowfy's own operator-free templates (§5.5), or an
+  existing in-network ClickHouse; Reflowfy only needs a URL.
+- **Air-gap burden.** Every extra image is mirrored, scanned and patched by the
+  customer offline. That is why the default tier is ClickHouse alone and
+  HyperDX + MongoDB are optional.
 - **HyperDX maturity.** It is younger than Kibana or Grafana, and the `JSON`
   attribute schema is still beta. Mitigation: the Reflowfy UI depends on L2/L3
   (our schema), not on HyperDX. HyperDX is replaceable by Grafana's ClickHouse
@@ -664,17 +754,20 @@ run in parallel with them.
 
 ### 9.4 Recommendation in one line
 
-Build **L2 + L3 on ClickHouse** (high value, Postgres cannot do it). Make L1
-**ClickStack-ready through plain OTLP** (low cost, no lock-in). Keep both
-**opt-in**. Gate everything on the phase-0 measurements.
+Build **L2 + L3 on one self-hosted ClickHouse** (high value, Postgres cannot do
+it), shipped by Reflowfy's chart without operators. Make L1 **ClickStack-ready
+through plain OTLP** (low cost, no lock-in), with the collector as an add-on and
+HyperDX optional. Keep everything **opt-in**. Gate everything on the phase-0
+measurements, run with egress blocked.
 
 ---
 
 ## 10. Open questions for you
 
-1. **Deployment target:** self-hosted ClickHouse in your OpenShift (can you
-   install operators and CRDs?), a shared platform ClickHouse, or ClickHouse
-   Cloud?
+1. **Deployment target** (air-gapped): does the Reflowfy chart deploy ClickHouse
+   itself (§5.5), or do some customers already run an in-network ClickHouse to
+   point at? Is HyperDX (T3) wanted at all, or will the Reflowfy UI be the only
+   UI?
 2. **Retention:** how far back should the UI look (30/90/365 days)? This sizes
    disks and TTLs.
 3. **Freshness:** is "within about 10–30 s" enough for history views? Live
