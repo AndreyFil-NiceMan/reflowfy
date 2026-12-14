@@ -67,15 +67,22 @@ Without those tools, use the shell: `reflowfy docs <id>` prints a page, `reflowf
 - Sources must be rebuildable from config on a worker. Credentials go through `secret("ENV_NAME")`, never literals.
 - SQL: values in `{{ }}` are bound parameters; identifiers need `{{ name | ident }}`. Never build SQL by string concatenation.
 - **Pushed records are raw**: in a `PushPipeline` (without `define_source`) a step and `result.sent` see the caller's dicts as they were pushed, not `{"data": ...}`. Pulled records from built-in sources are wrapped.
-- `on_error="skip"` turns a bug in your step (a `KeyError` from the wrong record shape) into a silent skip and the job still succeeds. In tests, assert `result.skip_reasons` is what you expect, not just `assert_ok`.
+- `on_error="skip"` turns a bug in your step (a `KeyError` from the wrong record shape) into a silent skip and the job still succeeds. In tests, assert `result.skip_reasons` is what you expect, not just `assert_ok`. It also hides an outage from `job_retry`: every record is skipped, the job completes, nothing is retried. Skip per-record errors (a 404 for one id); let a dependency outage fail the job.
+- A `RecordTransformation` that keeps a client in `setup()` must be built inside `define_transformations` (`return [MyStep()]`), never kept in a module-level variable: one instance would be shared by concurrent jobs.
+- To drop a job whose records were all skipped, end `define_transformations` with a batch step that raises `SkipJob("...")` on an empty list. An empty fetch runs no step at all.
 - A custom source's `fetch` returns what you give it; built-in sources wrap each item as `{"data": item}`. Do the same so steps read `record["data"][...]`.
-- `dedup_key = "field"` indexes the top-level record; for wrapped records use `staticmethod(lambda record, params: record["data"]["id"])`.
+- `dedup_key = "field"` indexes the top-level record; for wrapped records use `staticmethod(lambda record, params: record["data"]["id"])`. Dedup holds for `CONTENT_DEDUP_RETENTION_HOURS` (default 24), then the record is sent again: for "never twice", also make the destination idempotent (Kafka key, upsert), and say so in your report.
+- Fetched values are JSON types: a `date`, `datetime` or `Decimal` from a source (PostgreSQL `NUMERIC`) arrives as a **string**. Declare them as `str` in a `record_type`, or cast in the SQL (`amount::float8`).
+- `sql_source(batch_size=N)` is an id-range width, not a row count. Templates are filled from the run's params; there is no date parameter type (take a `str`, check it with `date.fromisoformat` in `define_source`).
+- A Kafka `topic` is not templatable: choosing the topic per record is what `@destination(per_record=True)` is for. A value that only varies inside one topic (key, header, URL id) is a `{field}` template on one destination.
 - `kafka_destination` does not read `KAFKA_SASL_*` for you: pass `security_protocol`, `sasl_mechanism`, `sasl_username`, `sasl_password` (from env) when the cluster needs them.
 - The scaffold sets a placeholder `rate_limit`; keep it only if you mean to throttle (unset means unlimited).
 - Scaffolded tests are `xfail(strict=True)`: delete the marker when you implement the pipeline, or the passing test fails the suite. The scaffold has no `.gitignore` (add `__pycache__/`, `.venv/`, `.env`) and `reflowfy build` needs `uv.lock`.
 - Transformation, destination and pipeline names are global and must be unique (they are metric labels): prefix them with the project or feature.
 - Records from `define_jobs`/`job(...)` are not wrapped either; wrap them if your steps read `record["data"]`.
-- Never log record contents or credentials.
+- Never log record contents or credentials. `get_logger(__name__)` is the logger `reflowfy.<module>`: in a `caplog` test filter on `logger.name`, and see `extra=` fields with `LOG_JSON=true` (`reflowfy test` prints plain text).
+- In `reflowfy.testing`, `result.sent` is every record sent; per job, `job.records` are the records and `job.sent` is only a flag.
+- Custom source: `split()` runs on the manager, `fetch()` on workers, so `fetch` must reach its data from any worker (URL, database, a shared volume), and the config must equal the constructor's arguments so `cls(**config)` rebuilds it.
 - In your final report, list what you could not verify (Kafka sends, dedup, schedules, real API). Do not claim a requirement is met because the code is written.
 - Do not add per-record `concurrency=` to Kafka destinations (removed). Kafka sends a job as one batch.
 - To start another pipeline, use `start_pipeline` or `pipeline_destination` (they start after the job succeeds and survive retries), not an HTTP call to `/run`.

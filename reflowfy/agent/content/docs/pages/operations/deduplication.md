@@ -105,7 +105,7 @@ Rules:
 
 ## Retention
 
-Claims are kept for `CONTENT_DEDUP_RETENTION_HOURS` (default `24`), then purged by a sweeper on the manager in chunks of `CONTENT_DEDUP_PURGE_CHUNK_SIZE` rows (default `10000`) per transaction, every `CONTENT_DEDUP_SWEEP_INTERVAL_SECONDS` (default `3600`). After a claim expires the same record is sent again. Plan for about 0.6 to 0.7 GB of PostgreSQL storage per 4 million records sent within the retention window.
+Claims are kept for `CONTENT_DEDUP_RETENTION_HOURS` (default `24`), then purged by a sweeper on the manager in chunks of `CONTENT_DEDUP_PURGE_CHUNK_SIZE` rows (default `10000`) per transaction, every `CONTENT_DEDUP_SWEEP_INTERVAL_SECONDS` (default `3600`). After a claim expires the same record is sent again: deduplication means "not twice within the retention window", not "never". For a longer window raise `CONTENT_DEDUP_RETENTION_HOURS` (set it on the manager, which purges; it is the same for every pipeline). For "never", make the destination idempotent as well (a Kafka key plus a compacted topic, an upsert by id). Plan for about 0.6 to 0.7 GB of PostgreSQL storage per 4 million records sent within the retention window.
 
 ## Observability
 

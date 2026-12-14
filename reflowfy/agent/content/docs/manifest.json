@@ -1,6 +1,6 @@
 {
   "source": "github.com/AndreyFil-NiceMan/reflowfy-docs",
-  "commit": "84ce27ddd103588f444accef9d52b2463d13b3ad",
+  "commit": "6a37dbe0945b3b619e41136d76161fbe2447caee",
   "site": "https://reflowfy.dev",
   "version": "1.1.14",
   "aliases": {
@@ -93,7 +93,7 @@
       "url": "https://reflowfy.dev/core-concepts/pipelines/pipeline-parameters",
       "path": "pages/core-concepts/pipelines/pipeline-parameters.md",
       "description": "A pipeline's parameters are the values a caller gives when starting a run: `env=prod`, `day=2026-12-01`, a list of tenants.",
-      "sha256": "8e369e0633a5c381de98e52eefd5c52423622f927ff554935970712d5085afc5"
+      "sha256": "4d64912e7b802ac8499285f69c73dd2755ebb84cbe9c0c8c8eb2d2ed90cb5659"
     },
     {
       "id": "core-concepts/pipelines/typed-records",
@@ -102,7 +102,7 @@
       "url": "https://reflowfy.dev/core-concepts/pipelines/typed-records",
       "path": "pages/core-concepts/pipelines/typed-records.md",
       "description": "Records are plain dicts.",
-      "sha256": "6dd9a6550e0fdbd1a672f786d67aec41ad0d43e759c8a4c668a01ba9ba898957"
+      "sha256": "d57b2a6f65942492d1e465f6463ed00e3cc2804cbe7cad94b04cdb1f693e4fd5"
     },
     {
       "id": "core-concepts/sources",
@@ -129,7 +129,7 @@
       "url": "https://reflowfy.dev/core-concepts/per-record-and-async",
       "path": "pages/core-concepts/per-record-and-async.md",
       "description": "A batch transformation (see Transformations) is called once per job with all its records.",
-      "sha256": "9c22d5c217fdcd561e8de3e63258ccaa828f73e915667cea6f8685caf9f3867e"
+      "sha256": "cf8ea188d1216b1e6c8d2b0a49a8a675e6a94d6bc4e94322323c4d3c476ae3aa"
     },
     {
       "id": "core-concepts/skipping",
@@ -138,7 +138,7 @@
       "url": "https://reflowfy.dev/core-concepts/skipping",
       "path": "pages/core-concepts/skipping.md",
       "description": "Not every record should be sent, and sometimes a whole job has nothing to do.",
-      "sha256": "dbad5f909bd8e09b65ac4c5b56967a5544afa58aee86e5ad1eb75905cd86a3dc"
+      "sha256": "f05c7f85131b87bb3735f23803271d05b7e4ad23bd09da7ebd95fe94c91ebf21"
     },
     {
       "id": "core-concepts/destinations",
@@ -183,7 +183,7 @@
       "url": "https://reflowfy.dev/sources/sql",
       "path": "pages/sources/sql.md",
       "description": "`sql_source` runs a SQL query against any database SQLAlchemy supports (PostgreSQL, MySQL, SQLite...).",
-      "sha256": "a418636782d2f750844f1f9e0c7b0c3e27d0295372a4c702822d69b9a6f09636"
+      "sha256": "8270fb3c4a498bef0d22735a7eb8eaa871f1522645ba6660b774a282fd7de7b8"
     },
     {
       "id": "sources/api",
@@ -210,7 +210,7 @@
       "url": "https://reflowfy.dev/sources/custom-sources",
       "path": "pages/sources/custom-sources.md",
       "description": "When no built-in source fits (a paginated REST API, a queue, a file format, an internal service), write your own: a subclass of `BaseSource` in your project.",
-      "sha256": "3aafd00fcf71870fece01633d27e77377ce58c8e1c2b6e7c613c817179b59140"
+      "sha256": "4352a209e26dc20f6fbf97d3250298a5a442a181a35d70e023dd7d845f52206d"
     },
     {
       "id": "destinations/kafka",
@@ -246,7 +246,7 @@
       "url": "https://reflowfy.dev/destinations/per-record-destinations",
       "path": "pages/destinations/per-record-destinations.md",
       "description": "`define_destination` runs once per job and normally returns one destination for all of the job's records.",
-      "sha256": "c75ba77e5c6a44d08862cb231c54a37686ce2087a434c2f0bff2c4e9857ed0b1"
+      "sha256": "12783354ae3997d1fca6e26bdcacdcb7df20e7fb7e0ad98123c932d6307c9907"
     },
     {
       "id": "operations/executions",
@@ -273,7 +273,7 @@
       "url": "https://reflowfy.dev/operations/deduplication",
       "path": "pages/operations/deduplication.md",
       "description": "By default every record a job produces is sent to its destination, even if the same record was already sent by an earlier job or an earlier run.",
-      "sha256": "87a6b191f1fe0310ea6c32c2176d83d3ce8ac415e1dd062cf88037b0544dcc9f"
+      "sha256": "1178346130c6decc3e966180806c5832ac9c1f20b60357dcf4ebd00606728af6"
     },
     {
       "id": "operations/scheduling",
@@ -300,7 +300,7 @@
       "url": "https://reflowfy.dev/operations/observability",
       "path": "pages/operations/observability.md",
       "description": "Every Reflowfy service (API, ReflowManager, worker) emits three signals, all configured through environment variables:",
-      "sha256": "cae355fb447c001e63d49260f95e39d34ac9f5b0b1e8576b192e076089b57028"
+      "sha256": "5237c51632749a8e5962fd8e248d1cf3952e31ac65907417df34e62552c2082b"
     },
     {
       "id": "testing/testing-pipelines",
@@ -309,7 +309,7 @@
       "url": "https://reflowfy.dev/testing/testing-pipelines",
       "path": "pages/testing/testing-pipelines.md",
       "description": "`reflowfy.testing` runs a pipeline inside a pytest test, through the same per-job code the worker runs, with nothing real on either end: no Docker, Kafka, PostgreSQL or network.",
-      "sha256": "c40663a214d527bbfb1aaeeaaa73591814f607d67c3adc75d9ee7f6c5ef826bb"
+      "sha256": "47d009a03653474437d2d6feeedc38469bf88e0c2de02f75397eb18d39237e9a"
     },
     {
       "id": "recipes",

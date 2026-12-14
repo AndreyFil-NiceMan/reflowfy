@@ -158,6 +158,8 @@ class RiskScore(RecordTransformation):
 #     return [RiskScore()]
 ```
 
+Build the step **inside** `define_transformations` (`return [RiskScore()]`), as above: that call happens per job, so each job's `setup()` writes to its own instance. A step kept in a module-level variable is one instance shared by every job the process runs at once, and their clients overwrite each other.
+
 `apply_record` follows the same [return contract](#what-a-per-record-step-may-return) as the decorator. For a synchronous per-record class, subclass `SyncRecordTransformation` and implement `apply_record_sync(record, runtime_params)` (it may not set `concurrency` or `timeout`).
 
 For an async **batch** step with state, subclass `AsyncTransformation` and implement `async def apply_async(self, records, runtime_params)`.

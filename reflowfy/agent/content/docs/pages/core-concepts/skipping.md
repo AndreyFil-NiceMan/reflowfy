@@ -73,7 +73,7 @@ async def geocode(record, runtime_params):
     ...
 ```
 
-A record whose call raised, or timed out, is dropped through the same path as `SkipRecord`, with the exception's **type name** as the reason (`TimeoutError`, `HTTPStatusError`, ...). The message is not used, since it can carry record values. This also turns your own bugs into skips (a `KeyError` becomes reason `KeyError`), so check skip reasons in tests. A step returning the wrong type still fails the job. See [Per-record and async transformations](./per-record-and-async.md#on_errorskip).
+A record whose call raised, or timed out, is dropped through the same path as `SkipRecord`, with the exception's **type name** as the reason (`TimeoutError`, `HTTPStatusError`, ...). The message is not used, since it can carry record values. This also turns your own bugs into skips (a `KeyError` becomes reason `KeyError`), so check skip reasons in tests. It also hides outages from [job retries](../operations/retries.md): when a dependency is down every record is skipped, the job completes, and `job_retry` never sees a failure. Use `on_error="skip"` for errors that belong to one record (a 404 for that id); for a dependency that can be down, let the job fail (`"fail"`, the default) and retry it. A step returning the wrong type still fails the job. See [Per-record and async transformations](./per-record-and-async.md#on_errorskip).
 
 ## Dropping a whole job: `SkipJob`
 
@@ -106,6 +106,18 @@ raise SkipJob("tenant disabled", extra={"tenant": runtime_params.get("tenant")})
 ```
 
 The extras are added to the job's `job_dropped` log line only (not stats, not metrics).
+
+**Dropping a job whose records were all skipped.** Steps run even when an earlier one left no records, so a last batch step can decide:
+
+```python
+@transformation("orders_require_records")
+def require_records(records: Records, runtime_params: RuntimeParams) -> Records:
+    if not records:
+        raise SkipJob("every record was skipped")
+    return records
+```
+
+Put it last in `define_transformations`. A job whose fetch returned nothing never reaches it: no step runs on an empty fetch, and the job completes with 0 records and no reason.
 
 Records skipped by earlier steps are still reported when a later step drops the job: the job's stats carry both the record skip reasons and the job's `skip_reason`.
 

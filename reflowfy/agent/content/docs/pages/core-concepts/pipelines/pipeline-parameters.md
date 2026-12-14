@@ -39,6 +39,8 @@ class OrdersPipeline(AbstractPipeline[OrdersParams]):
         return console_destination()
 ```
 
+A required parameter with a description nests the two: `since: Required[Annotated[str, Param("First day, YYYY-MM-DD")]]`. There is no date type: take a `str` and check it where you use it, for example `date.fromisoformat(...)` in `define_source`. Raising there fails the run with your message.
+
 Every hook of `OrdersPipeline` receives an `OrdersParams`, so the type checker catches a misspelt
 key (`runtime_params["min_amout"]`) or a wrong type.
 

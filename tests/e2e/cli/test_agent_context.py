@@ -108,3 +108,13 @@ def test_the_scaffolded_context_is_there_and_its_example_pipeline_runs(project):
     assert [(s["name"], s["records_in"], s["records_out"]) for s in batch["steps"]] == [
         ("e2e_agent_keep_large", 2, 1)
     ]
+
+    # What `reflowfy new pipeline` writes from the wheel is what an agent copies: its imports
+    # come from the top-level package only.
+    for name, extra in (("e2e_agent_new", []), ("e2e_agent_new_push", ["--push"])):
+        made = project.cli("new", "pipeline", name, *extra, env=live_env())
+        assert made.code == 0, str(made)
+        text = (project.path / "src" / "pipelines" / f"{name}.py").read_text()
+        assert "from reflowfy." not in text
+        assert "from reflowfy import BaseDestination" in text
+        assert 'runtime_params["pushed_records"]' not in text

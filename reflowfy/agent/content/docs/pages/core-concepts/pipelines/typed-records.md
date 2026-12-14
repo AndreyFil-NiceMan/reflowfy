@@ -174,6 +174,7 @@ With `on_invalid_record = "skip"`, a negative amount is skipped as
 - **Validate only.** Records are never converted or replaced. What passes is exactly what your
   code sees.
 - **Strict types.** `"3.5"` is not a `float`; an `int` is accepted as a `float`.
+- **Fetched values are JSON types.** Fetched records are made JSON-safe before the check. A `date`, a `datetime` or a `Decimal` from a source arrives as a string, so declare those fields as `str`. See [SQL source](../../sources/sql.md#configuration).
 - **Extra keys are fine.** Keys the type does not declare do not fail the check.
 - **No values in messages.** Errors and skip reasons name a field path and an error type
   (`data.items[].price: float_type`), never a record value, so they are safe to log and count.

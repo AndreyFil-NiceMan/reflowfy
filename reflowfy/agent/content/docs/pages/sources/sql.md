@@ -24,6 +24,10 @@ from reflowfy import sql_source
 
 Each row becomes one record, `{"data": {column: value, ...}}`.
 
+**Column values arrive as JSON types.** A fetched record is made JSON-safe before any step sees it, and a value that is not a JSON type becomes its `str()`. A `date` arrives as `"2026-01-02"`, a `datetime` as `"2026-01-02 03:04:00"` (a space, not `T`), and a PostgreSQL `NUMERIC`/`DECIMAL` as a string such as `"12.50"`. Declare those fields as `str` in a [record type](../core-concepts/pipelines/typed-records.md), since `amount: float` would reject every row. Alternatively, cast in the query (`amount::float8`, `to_char(issued_on, 'YYYY-MM-DD')`) or convert in a step.
+
+`batch_size` counts ids, not rows: for jobs of an exact row count, plan them yourself with `define_jobs`.
+
 `time_column` is accepted but not used: time windows are not planned. Cut by `id_column`, or plan the jobs yourself with `define_jobs` (see [Sources](../core-concepts/sources.md#owning-the-cut-define_jobs)).
 
 ## Example
@@ -59,7 +63,9 @@ Planning reads no rows beyond that. One trailing `;` in the query is dropped so 
 
 ## Query templates: values are bound
 
-Every `{{ expr }}` in the query becomes a **bind parameter**: its value is sent to the database beside the SQL, never pasted into it. That makes the template safe against SQL injection, and it means a value is written **unquoted**:
+Templates are filled from the run's parameters, defaults applied: `{{ day }}` reads `runtime_params["day"]`, so declare it in the params TypedDict. Every `{{ expr }}` in the query becomes a **bind parameter**: its value is sent to the database beside the SQL, never pasted into it. That makes the template safe against SQL injection, and it means a value is written **unquoted**:
+
+Compare typed values in a way your database understands. `d >= {{ day }}::timestamp` below is PostgreSQL. On a database that stores dates as ISO text (SQLite), compare the string directly: `issued_on >= {{ since }}`.
 
 ```python
 from typing import List

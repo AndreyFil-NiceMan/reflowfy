@@ -172,6 +172,20 @@ def define_destination(self, records, runtime_params):
     )
 ```
 
+A template does not cover everything. A Kafka `topic`, a cluster or credentials are not templatable, so choosing **which topic** per record is exactly what a router is for. Records that choose the same topic share one destination, and one producer per cluster:
+
+```python
+TOPICS = {"eu": "invoices.eu", "us": "invoices.us"}
+
+
+@destination(per_record=True)
+def by_region(record, runtime_params):
+    topic = TOPICS.get(record["data"].get("region"))
+    if topic is None:
+        raise SkipRecord("unknown region")
+    return kafka_destination(bootstrap_servers=BROKERS, topic=topic, key="{data.id}")
+```
+
 When a job of 10 or more records builds one destination per record, the worker logs a
 `destination_per_record` warning (once per destination per process) pointing at templates.
 

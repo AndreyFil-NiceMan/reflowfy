@@ -131,7 +131,23 @@ run_pipeline("orders", records=rows, destination="real", allow_network=True)  # 
 | `steps` | One `AppliedStep` per step: `name`, `mode`, `records_in`, `records_out`, `skip_reasons`, `duration`. |
 | `destinations` | What `define_destination` returned, per job. |
 | `started_pipelines` | Child runs the jobs would start (see [Chaining](../operations/chaining.md#testing-a-chain)). |
-| `jobs` | One `JobResult` per job with the same details. |
+| `jobs` | One `JobResult` per job (below). |
+
+A `JobResult` describes one job. Its names differ from the `PipelineResult`'s in one place: `sent` is a **flag**, the job's records are `records`.
+
+| Attribute | Description |
+|-----------|-------------|
+| `index` | The job's position, from 0. |
+| `params` | The runtime params the job's hooks saw. `job_params` holds only the ones the plan attached to this job. |
+| `fetched` | The records the job's source returned (a list, not a count). |
+| `records` | The job's records after its steps. |
+| `sent` | `True` when the records were sent (to the capture, or for real in `reflowfy test`). |
+| `steps`, `destination` | The job's `AppliedStep`s and what `define_destination` returned. |
+| `skip_reason` | The `SkipJob` reason, when the job was dropped. |
+| `error` | The job's exception, or `None`. |
+| `started_pipelines` | The child runs this job would start. |
+
+So records per job are `[len(job.records) for job in result.jobs]`.
 
 Assertions that explain themselves when they fail:
 
@@ -143,6 +159,10 @@ assert_sent(result, expected, ordered=False, ignore=["processed_at"])
 assert_skipped(result, reason="customer not found", count=2)
 assert_job_dropped(result, reason="nothing to do")
 ```
+
+:::tip
+To assert a log line with pytest's `caplog`, use the logger's real name: `get_logger(__name__)` returns the logger `reflowfy.<your module>`, so `caplog.at_level(logging.INFO, logger=module.logger.name)` (or no `logger=` at all), not `logger=__name__`.
+:::
 
 :::tip
 A passing test can hide a dead dependency. With `on_error="skip"`, a step whose call failed skips every record and `assert_ok` still passes. Assert `result.skip_reasons` (or `assert_skipped`) as well as what was sent.

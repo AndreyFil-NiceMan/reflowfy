@@ -81,13 +81,15 @@ Keep class names unique across the project: if two classes share a name, jobs of
 | Member | Required | Runs on | Role |
 |---|---|---|---|
 | `fetch(runtime_params, limit=None)` | yes | worker | Read this job's records |
-| `health_check()` | yes | | Return `True` when the store is reachable |
+| `health_check()` | yes | | Return `True` when the store is reachable. Required by the base class; a run does not call it (a failing `fetch` is what fails the job) |
 | `split(runtime_params)` | no | manager | Yield one narrowed source per job. Default: the source itself, one job |
 | `from_config(config)` (classmethod) | no | worker | Rebuild the source from its config. See below |
 | `secret_fields` (class attribute) | no | | Config keys that hold credentials |
 | `retry` (class attribute) or `.with_retry(...)` | no | worker | Retry a failed fetch. See [Retries](../operations/retries.md) |
 
 `limit` is a cap used by previews and tests; honour it when you can.
+
+`split()` and `fetch()` run in different processes, often on different machines. Whatever `split()` lists, `fetch()` must reach from every worker: a URL or a database, not a local path. A directory of files works only on a volume mounted at the same path on the manager and every worker.
 
 `split()` runs on the manager while the run is planned. It must be cheap and must not read the records: a count, a listing, or arithmetic on known bounds. Each source it yields becomes one job message.
 
