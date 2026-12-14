@@ -1,5 +1,6 @@
 """Elasticsearch source with scroll-based pagination."""
 
+import time
 from copy import deepcopy
 from math import ceil
 from typing import Any, Dict, Iterator, List, Optional, Tuple, cast
@@ -32,6 +33,24 @@ RANGE_JOB_PIT_KEEP_ALIVE = "5m"
 
 WINDOW_SNAPSHOT = "snapshot"
 WINDOW_RANGE = "range"
+
+# Range windows on these field types are cut from histogram counts (a few aggregation
+# requests) instead of a scan of every document's sort key. Their sort values are the
+# numbers the histogram buckets (a date's are epoch millis). date_nanos and
+# unsigned_long are left to the scan: their sort values are not the histogram's keys.
+HISTOGRAM_FIELD_TYPES = frozenset(
+    {"long", "integer", "short", "byte", "date", "double", "float", "half_float", "scaled_float"}
+)
+INTEGER_FIELD_TYPES = frozenset({"long", "integer", "short", "byte", "date"})
+
+# Buckets per histogram request: under Elasticsearch's default search.max_buckets
+# (65 536). A cluster with a lower limit refuses the request and planning falls back
+# to the scan.
+HISTOGRAM_BUCKETS = 50_000
+
+# Rounds of splitting the buckets that alone hold more than a window (skewed data,
+# e.g. most documents in the last day of a year). One request per round.
+HISTOGRAM_REFINE_ROUNDS = 3
 
 logger = get_logger(__name__)
 
@@ -87,6 +106,61 @@ def _range_clause(field: str, order: str, after: Any, upto: Any) -> Dict[str, An
     if upto is not None:
         bounds["lte" if order == "asc" else "gte"] = upto
     return {"range": {field: bounds}}
+
+
+class _Bucket:
+    """Documents with a sort value in ``[lo, hi)``: one histogram bucket, clipped."""
+
+    __slots__ = ("lo", "hi", "count")
+
+    def __init__(self, lo: float, hi: float, count: int):
+        self.lo, self.hi, self.count = lo, hi, count
+
+
+class _PlannedEdges:
+    """What :meth:`ElasticSource._histogram_boundaries` found, and what it cost."""
+
+    def __init__(self) -> None:
+        self.boundaries: Optional[List[Any]] = None
+        self.reason: Optional[str] = None
+        self.requests = 0
+
+
+def _field_types(caps: Dict[str, Any], field: str) -> "frozenset[str]":
+    """The mapped types of ``field`` across the queried indices (``_field_caps``)."""
+    return frozenset(cast(Dict[str, Any], caps.get("fields", {}).get(field, {})))
+
+
+def _bucket_width(span: float, buckets: int, integer: bool) -> float:
+    """Histogram interval that cuts ``span`` into about ``buckets`` buckets."""
+    if integer:
+        return max(1, ceil(span / buckets))
+    return span / buckets if span > 0 else 1.0
+
+
+def _can_split(bucket: _Bucket, integer: bool) -> bool:
+    """A bucket of one integer value cannot be split: its documents share one value."""
+    return bool(bucket.hi - bucket.lo > 1) if integer else bool(bucket.hi > bucket.lo)
+
+
+def _histogram_buckets(
+    raw: List[Dict[str, Any]],
+    interval: float,
+    lo: Optional[float],
+    hi: Optional[float],
+    integer: bool,
+) -> List[_Bucket]:
+    """A histogram's buckets as ``[lo, hi)`` ranges, clipped to the range they split."""
+    out: List[_Bucket] = []
+    for b in raw:
+        key: float = int(b["key"]) if integer else float(b["key"])
+        start, end = key, key + interval
+        if lo is not None:
+            start = max(start, lo)
+        if hi is not None:
+            end = min(end, hi)
+        out.append(_Bucket(start, end, int(b["doc_count"])))
+    return out
 
 
 def _hit_record(hit: Dict[str, Any]) -> Record:
@@ -600,12 +674,14 @@ class ElasticSource(BaseSource):
     ) -> Iterator["ElasticSource"]:
         """Plan ``window_mode="range"`` jobs: value ranges of the first sort key.
 
-        One pre-scan under a short PIT finds the key's value at every
-        ``window_size``-th document; window k is ``(value[k-1], value[k]]``. A range
-        takes every document with a value in it, so documents sharing a boundary value
-        all land in one window (windows are therefore approximately, not exactly,
-        ``docs_per_job`` big) and none is skipped or read twice. The PIT is closed
-        before the first job is yielded.
+        The windows' edges come from histogram counts of the sort field when it is
+        numeric or a date (:meth:`_histogram_boundaries`: a few aggregation requests),
+        else from one pre-scan of every document's sort key under a short PIT
+        (:meth:`_scan_boundaries`: one request per ``size`` documents). Either way a
+        window is ``(edge[k-1], edge[k]]`` and the windows cover the whole axis, so
+        every document lands in exactly one; documents sharing a value at an edge all
+        land in one window, so windows are approximately, not exactly, ``docs_per_job``
+        big.
         """
         field, order = _first_sort_key(resolved["base_query"])
         docs_per_job = int(resolved["docs_per_job"])
@@ -614,6 +690,52 @@ class ElasticSource(BaseSource):
             yield self
             return
         window_size = ceil(count / num_windows)
+        started = time.monotonic()
+        planned = self._histogram_boundaries(
+            client, resolved, field, order, window_size, num_windows
+        )
+        if planned.boundaries is None:
+            boundaries = self._scan_boundaries(client, resolved, window_size, num_windows)
+            method, requests = "scan", planned.requests + ceil(count / int(resolved["size"]))
+        else:
+            boundaries, method, requests = planned.boundaries, "histogram", planned.requests
+        took = round(time.monotonic() - started, 3)
+        logger.info(
+            "Planned %d range windows on %s by %s in %.1fs (%d requests)",
+            len(boundaries) + 1,
+            field,
+            method,
+            took,
+            requests,
+            extra={
+                "event": "range_windows_planned",
+                "method": method,
+                "fallback_reason": planned.reason,
+                "windows": len(boundaries) + 1,
+                "requests": requests,
+                "duration_seconds": took,
+            },
+        )
+        edges: List[Any] = [None, *boundaries, None]
+        for after, upto in zip(edges[:-1], edges[1:]):
+            sub = self._sub_source(resolved)
+            sub.config["window"] = {
+                "mode": WINDOW_RANGE,
+                "field": field,
+                "order": order,
+                "after": after,
+                "upto": upto,
+            }
+            yield sub
+
+    def _scan_boundaries(
+        self, client: Elasticsearch, resolved: Dict[str, Any], window_size: int, num_windows: int
+    ) -> List[Any]:
+        """Window edges from a pre-scan of the sort keys under a short PIT, in sort order.
+
+        The key's value at every ``window_size``-th document; equal neighbours merged.
+        The PIT is closed before returning.
+        """
         pit_id = client.open_point_in_time(
             index=resolved["index"], keep_alive=_pit_keep_alive(resolved)
         )["id"]
@@ -633,17 +755,93 @@ class ElasticSource(BaseSource):
             value = cursor[0]
             if not boundaries or value != boundaries[-1]:
                 boundaries.append(value)
-        edges: List[Any] = [None, *boundaries, None]
-        for after, upto in zip(edges[:-1], edges[1:]):
-            sub = self._sub_source(resolved)
-            sub.config["window"] = {
-                "mode": WINDOW_RANGE,
-                "field": field,
-                "order": order,
-                "after": after,
-                "upto": upto,
-            }
-            yield sub
+        return boundaries
+
+    def _histogram_boundaries(
+        self,
+        client: Elasticsearch,
+        resolved: Dict[str, Any],
+        field: str,
+        order: str,
+        window_size: int,
+        num_windows: int,
+    ) -> "_PlannedEdges":
+        """Window edges from histogram counts of ``field``, in sort order.
+
+        ``boundaries`` is None (with the ``reason``) when the field is not numeric or a
+        date, has no values, or the cluster refuses the aggregation: the caller scans.
+
+        One request finds the field's type, one its min/max, one buckets the range into
+        ``HISTOGRAM_BUCKETS`` equal-width buckets; then up to ``HISTOGRAM_REFINE_ROUNDS``
+        requests split, all at once, every bucket that alone holds more than a window.
+        Walking the buckets in value order, an edge goes after the bucket that brings
+        the running count to ``window_size``. Edges sit on bucket edges, so the windows
+        are exact partitions of the axis whatever the bucket counts.
+        """
+        index = resolved["index"]
+        planned = _PlannedEdges()
+        try:
+            planned.requests += 1
+            types = _field_types(_body(client.field_caps(index=index, fields=field)), field)
+            if not types or not types <= HISTOGRAM_FIELD_TYPES:
+                planned.reason = f"field type {'/'.join(sorted(types)) or 'unknown'}"
+                return planned
+            integer = types <= INTEGER_FIELD_TYPES
+            query: Dict[str, Any] = resolved["base_query"].get("query") or {"match_all": {}}
+
+            def aggregate(aggs: Dict[str, Any]) -> Dict[str, Any]:
+                planned.requests += 1
+                body = {"size": 0, "track_total_hits": False, "query": query, "aggs": aggs}
+                return cast(
+                    Dict[str, Any], _body(client.search(index=index, body=body))["aggregations"]
+                )
+
+            bounds = aggregate({"lo": {"min": {"field": field}}, "hi": {"max": {"field": field}}})
+            lo, hi = bounds["lo"]["value"], bounds["hi"]["value"]
+            if lo is None or hi is None:
+                planned.reason = "no values"
+                return planned
+            interval = _bucket_width(hi - lo + (1 if integer else 0), HISTOGRAM_BUCKETS, integer)
+            top = aggregate(
+                {"h": {"histogram": {"field": field, "interval": interval, "min_doc_count": 1}}}
+            )
+            buckets = _histogram_buckets(top["h"]["buckets"], interval, None, None, integer)
+            for _ in range(HISTOGRAM_REFINE_ROUNDS):
+                heavy = [b for b in buckets if b.count > window_size and _can_split(b, integer)]
+                if not heavy:
+                    break
+                per = max(2, HISTOGRAM_BUCKETS // len(heavy) - 1)
+                sub = _bucket_width(max(b.hi - b.lo for b in heavy), per, integer)
+                ranges = [{"from": b.lo, "to": b.hi} for b in heavy]
+                hist = {"histogram": {"field": field, "interval": sub, "min_doc_count": 1}}
+                refined = aggregate(
+                    {"r": {"range": {"field": field, "ranges": ranges}, "aggs": {"h": hist}}}
+                )["r"]["buckets"]
+                split = {
+                    (b.lo, b.hi): _histogram_buckets(r["h"]["buckets"], sub, b.lo, b.hi, integer)
+                    for b, r in zip(heavy, sorted(refined, key=lambda r: r["from"]))
+                }
+                buckets = [nb for b in buckets for nb in split.get((b.lo, b.hi), [b])]
+        except (ApiError, TransportError) as e:
+            planned.reason = f"aggregation refused: {type(e).__name__}"
+            return planned
+
+        cuts: List[Any] = []
+        running = 0
+        for b in buckets[:-1]:  # nothing to cut after the last bucket
+            running += b.count
+            if running >= window_size and len(cuts) < num_windows - 1:
+                cuts.append(b.hi)
+                running = 0
+        # A window is (after, upto] in sort order. Ascending, the edge after a bucket is
+        # its last value: hi - 1 for integers (exact), hi for decimals (a document at
+        # exactly hi joins the lower window — sizes shift, coverage does not).
+        # Descending, ``gte hi`` keeps the next bucket's values above the edge: exact.
+        if order == "desc":
+            planned.boundaries = cuts[::-1]
+        else:
+            planned.boundaries = [c - 1 if integer else c for c in cuts]
+        return planned
 
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["ElasticSource"]:
         """Open a PIT and yield one narrowed source per job.
@@ -851,7 +1049,10 @@ def elastic_source(
         expire — use it for long runs. Trade-offs: documents indexed or deleted
         while the run is in progress may or may not appear, and documents sharing a
         boundary value stay together, so job sizes are only approximately
-        ``docs_per_job``. Requires ``base_query["sort"]`` to start with a field:
+        ``docs_per_job``. When that field is numeric or a date, planning takes a
+        few aggregation requests (histogram counts), not a scan of every
+        document; other fields (keyword) fall back to the scan. Requires
+        ``base_query["sort"]`` to start with a field:
 
         >>> source = elastic_source(
         ...     url="https://elastic:9200",

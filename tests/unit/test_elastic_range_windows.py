@@ -5,25 +5,39 @@ check the property that matters — every document is read exactly once, includi
 documents that share a window-boundary value — without a cluster.
 """
 
-from typing import Any, Dict, List
+import logging
+from collections import Counter
+from math import floor
+from typing import Any, Dict, List, Optional
 
 import pytest
 
+from elastic_transport import ApiResponseMeta, HttpHeaders, NodeConfig
+from elasticsearch import ApiError
+
 from reflowfy.core.exceptions import SourceError
+from reflowfy.sources import elastic
 from reflowfy.sources.elastic import ElasticSource, _first_sort_key, _range_clause
 
 
 class _FakeEs:
-    """Enough of the client for split() and fetch(): count, PIT, sorted search."""
+    """Enough of the client for split() and fetch(): count, PIT, sorted search, and the
+    field_caps + min/max/histogram/range aggregations range planning asks for.
 
-    def __init__(self, values: List[int], order: str = "asc"):
+    ``field_type`` is what ``field_caps`` reports for ``v`` (None: an unmapped field).
+    """
+
+    def __init__(self, values: List[Any], order: str = "asc", field_type: Optional[str] = "long"):
         # one doc per entry, "id" is the unique tiebreaker (stands in for _shard_doc)
         self.docs = [{"id": i, "v": v} for i, v in enumerate(values)]
         self.order = order
+        self.field_type = field_type
         self.pits: Dict[str, bool] = {}
         self.closed: List[str] = []
         self.opened = 0
         self.fail_open = False
+        self.agg_bodies: List[Dict[str, Any]] = []
+        self.agg_error: Optional[Exception] = None
 
     # -- API used by the source
     def count(self, index=None, body=None):
@@ -41,7 +55,14 @@ class _FakeEs:
         self.closed.append(id)
         self.pits[id] = False
 
-    def search(self, body=None, size=10):
+    def field_caps(self, index=None, fields=None):
+        if self.field_type is None:
+            return {"fields": {}}
+        return {"fields": {fields: {self.field_type: {"type": self.field_type}}}}
+
+    def search(self, body=None, size=10, index=None):
+        if "aggs" in body:
+            return self._aggregate(body)
         assert self.pits[body["pit"]["id"]], "search on a closed PIT"
         docs = [d for d in self.docs if self._matches(body["query"], d)]
         rev = self.order == "desc"
@@ -54,6 +75,44 @@ class _FakeEs:
             for d in docs[:size]
         ]
         return {"hits": {"hits": hits}}
+
+    def _aggregate(self, body):
+        assert body["size"] == 0 and "pit" not in body  # counts only, no PIT
+        self.agg_bodies.append(body)
+        if self.agg_error is not None:
+            raise self.agg_error
+        values = [d["v"] for d in self.docs if self._matches(body["query"], d)]
+        out: Dict[str, Any] = {}
+        for name, spec in body["aggs"].items():
+            if "min" in spec:
+                out[name] = {"value": float(min(values)) if values else None}
+            elif "max" in spec:
+                out[name] = {"value": float(max(values)) if values else None}
+            elif "histogram" in spec:
+                out[name] = {"buckets": self._histogram(values, spec["histogram"])}
+            else:  # range, each with a histogram inside
+                inner = spec["aggs"]["h"]["histogram"]
+                ranges = sorted(spec["range"]["ranges"], key=lambda r: r["from"])
+                buckets = []
+                for r in ranges:
+                    inside = [v for v in values if r["from"] <= v < r["to"]]
+                    buckets.append(
+                        {
+                            **r,
+                            "doc_count": len(inside),
+                            "h": {"buckets": self._histogram(inside, inner)},
+                        }
+                    )
+                out[name] = {"buckets": buckets}
+        return {"aggregations": out}
+
+    @staticmethod
+    def _histogram(values: List[Any], spec: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """ES's histogram: key = floor(v / interval) * interval, empty buckets left out."""
+        assert spec["min_doc_count"] == 1
+        interval = spec["interval"]
+        counts = Counter(floor(v / interval) * interval for v in values)
+        return [{"key": float(k), "doc_count": n} for k, n in sorted(counts.items())]
 
     # -- helpers
     @staticmethod
@@ -122,7 +181,7 @@ def test_windows_are_value_ranges_and_cover_the_whole_axis(monkeypatch):
 
 
 def test_planning_pit_is_closed_and_each_job_closes_its_own(monkeypatch):
-    es = _FakeEs(list(range(1, 31)))
+    es = _FakeEs(list(range(1, 31)), field_type="keyword")  # planned by the scan
     src = _source(es, monkeypatch, docs_per_job=10)
 
     subs = list(src.split({}))
@@ -130,6 +189,14 @@ def test_planning_pit_is_closed_and_each_job_closes_its_own(monkeypatch):
 
     subs[1].fetch({})
     assert es.opened == 2 and es.closed[-1] == "pit2"
+
+
+def test_a_numeric_field_is_planned_from_counts_without_a_pit(monkeypatch):
+    es = _FakeEs(list(range(1, 31)))
+    subs = list(_source(es, monkeypatch, docs_per_job=10).split({}))
+
+    assert es.opened == 0 and len(subs) == 3
+    assert len(es.agg_bodies) == 2  # min/max, then one histogram
 
 
 def test_a_job_survives_the_planning_pit_being_gone(monkeypatch):
@@ -206,3 +273,121 @@ def test_snapshot_mode_is_unchanged_by_default(monkeypatch):
     monkeypatch.setattr(ElasticSource, "_get_client", lambda self: es)
     subs = list(src.split({}))
     assert all("pit_id" in s.config and "mode" not in s.config["window"] for s in subs)
+
+
+# -- planned from histogram counts ---------------------------------------------------
+
+
+def _sizes(es: _FakeEs, src: ElasticSource) -> List[int]:
+    return [len(sub.fetch({})) for sub in src.split({})]
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+def test_integer_windows_are_exactly_docs_per_job(monkeypatch, order):
+    """Integer buckets end on a value (hi - 1), so a window holds exactly its buckets."""
+    es = _FakeEs(list(range(1, 101)), order)
+
+    assert _sizes(es, _source(es, monkeypatch, docs_per_job=10, order=order)) == [10] * 10
+
+
+def test_a_dense_cluster_is_split_again_so_windows_stay_near_docs_per_job(monkeypatch):
+    # 1000 docs within 1000 units, 10 spread up to 10^9: the first histogram's buckets
+    # are 20 001 wide (ceil((10^9 + 1) / 50 000)), so the cluster is one 1000-doc bucket.
+    values = list(range(1000)) + [10**8 * k for k in range(1, 11)]
+    es = _FakeEs(values)
+    src = _source(es, monkeypatch, docs_per_job=50)
+
+    sizes = _sizes(es, src)
+
+    assert sum(sizes) == len(values)
+    assert len(sizes) >= 18 and max(sizes) <= 100  # not one 1000-doc window
+    refine = es.agg_bodies[2]["aggs"]["r"]
+    assert refine["range"]["ranges"] == [{"from": 0, "to": 20001}]
+    assert len(es.agg_bodies) == 3  # min/max, histogram, one refining round
+
+
+def test_refining_stops_after_the_last_round(monkeypatch):
+    """Decimals can always be split; the rounds are capped, and coverage still holds."""
+    values = [1e-9 * k for k in range(200)] + [1e6]
+    es = _FakeEs(values, field_type="double")
+
+    ids = _read_all(_source(es, monkeypatch, docs_per_job=5))
+
+    assert sorted(ids) == list(range(len(values)))
+    assert len(es.agg_bodies) == 2 + elastic.HISTOGRAM_REFINE_ROUNDS
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+def test_decimal_values_with_ties_are_read_exactly_once(monkeypatch, order):
+    values = [round(0.1 * (i % 37), 1) for i in range(300)]
+    es = _FakeEs(values, order, field_type="double")
+
+    ids = _read_all(_source(es, monkeypatch, docs_per_job=20, order=order))
+
+    assert sorted(ids) == list(range(300))
+    assert es.opened == len(es.closed) == len(es.pits)  # only the jobs' PITs
+
+
+def test_one_value_everywhere_is_one_window(monkeypatch):
+    es = _FakeEs([7] * 40)
+    subs = list(_source(es, monkeypatch, docs_per_job=10).split({}))
+    assert [(s.config["window"]["after"], s.config["window"]["upto"]) for s in subs] == [
+        (None, None)
+    ]
+
+
+def test_max_slices_caps_histogram_windows(monkeypatch):
+    es = _FakeEs(list(range(1, 101)))
+    subs = list(_source(es, monkeypatch, docs_per_job=1, max_slices=4).split({}))
+    assert [len(s.fetch({})) for s in subs] == [25, 25, 25, 25]
+
+
+def _api_error() -> ApiError:
+    meta = ApiResponseMeta(
+        status=400,
+        http_version="1.1",
+        headers=HttpHeaders(),
+        duration=0.0,
+        node=NodeConfig("http", "es", 9200),
+    )
+    return ApiError("too_many_buckets_exception", meta=meta, body={})
+
+
+def _no_values(es: _FakeEs) -> None:
+    es._aggregate = lambda body: {"aggregations": {"lo": {"value": None}, "hi": {"value": None}}}
+
+
+@pytest.mark.parametrize(
+    "setup,reason",
+    [
+        (lambda es: setattr(es, "field_type", "keyword"), "field type keyword"),
+        (lambda es: setattr(es, "field_type", None), "field type unknown"),
+        (lambda es: setattr(es, "agg_error", _api_error()), "aggregation refused: ApiError"),
+        (_no_values, "no values"),
+    ],
+    ids=["keyword", "unmapped", "refused", "no-values"],
+)
+def test_falls_back_to_the_scan_and_says_why(monkeypatch, caplog, setup, reason):
+    values = [1] * 5 + [2] * 6 + [3] * 3 + [4] * 7 + [5] * 9
+    es = _FakeEs(values)
+    setup(es)
+    caplog.set_level(logging.INFO, logger=elastic.logger.name)
+
+    ids = _read_all(_source(es, monkeypatch, docs_per_job=6))
+
+    assert sorted(ids) == list(range(len(values)))
+    assert es.closed[0] == "pit1"  # the scan's planning PIT, opened and closed
+    (planned,) = [r for r in caplog.records if getattr(r, "event", "") == "range_windows_planned"]
+    assert planned.method == "scan" and planned.fallback_reason == reason
+
+
+def test_the_plan_is_logged_with_its_method_and_cost(monkeypatch, caplog):
+    es = _FakeEs(list(range(1, 101)))
+    caplog.set_level(logging.INFO, logger=elastic.logger.name)
+
+    list(_source(es, monkeypatch, docs_per_job=10).split({}))
+
+    (planned,) = [r for r in caplog.records if getattr(r, "event", "") == "range_windows_planned"]
+    assert planned.method == "histogram" and planned.fallback_reason is None
+    assert planned.windows == 10 and planned.requests == 3  # field_caps + 2 aggregations
+    assert "Planned 10 range windows on v by histogram" in planned.getMessage()

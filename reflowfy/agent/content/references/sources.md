@@ -19,7 +19,7 @@ Every source factory accepts `retry=RetryConfig(...)` to retry a failed fetch in
 ## Elasticsearch windows (`docs_per_job` only)
 
 - `window_mode="snapshot"` (default): one point-in-time for the whole run; exact window sizes. An Elasticsearch restart fails all remaining jobs.
-- `window_mode="range"`: windows are ranges of the first `sort` key (must be a real field), one short PIT per job. A restart fails only jobs in flight. Use it for long runs.
+- `window_mode="range"`: windows are ranges of the first `sort` key (must be a real field), one short PIT per job. A restart fails only jobs in flight. Use it for long runs. On a numeric or date sort field planning is a few aggregation requests (seconds for millions of docs); a keyword field is planned by scanning every doc's sort key (one request per `size` docs), so sort range windows by a number or a date.
 
 ## How a run is cut into jobs
 

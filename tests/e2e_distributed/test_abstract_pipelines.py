@@ -542,6 +542,23 @@ class TestElasticsearchSource:
         assert_exactly_once(sink, channel, ids(20000))
         assert job_states(manager, execution) == {"completed": stats["total_jobs"]}
 
+    @pytest.mark.parametrize("order", ["asc", "desc"])
+    def test_range_windows_cut_from_counts_hold_exactly_docs_per_job(
+        self, manager: Manager, sink: Sink, channel: str, es_params: Params, order: str
+    ):
+        """seq is a long: the manager cuts the windows from histogram counts (no scan of the
+        20 000 sort keys), and integer windows hold exactly their buckets, so 20 000 docs at
+        500 per job are exactly 40 jobs, in either sort order."""
+        execution = manager.run(
+            "dist_abstract_es",
+            es_params(min_seq=1, max_seq=20000, docs_per_job=500, window_mode="range", order=order),
+        )
+
+        stats = manager.wait(execution, timeout=600)
+
+        assert stats["state"] == "completed" and stats["total_jobs"] == 40, stats
+        assert_exactly_once(sink, channel, ids(20000))
+
 
 @pytest.mark.chaos
 class TestChaos:
