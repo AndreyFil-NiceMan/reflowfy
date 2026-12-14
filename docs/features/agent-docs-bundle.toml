@@ -40,6 +40,7 @@ unit = [
     "tests/unit/test_agent_context.py::TestCommands::test_skill_install_says_what_it_refreshed",
     "tests/unit/test_agent_context.py::TestCommands::test_skill_install_rejects_a_bad_agent_a_missing_folder_and_the_old_docs_option",
     "tests/unit/test_agent_context.py::TestCommands::test_skill_install_reports_a_config_it_could_not_read",
+    "tests/unit/test_agent_context.py::TestCommands::test_skill_install_does_not_claim_a_server_it_did_not_write",
     "tests/unit/test_agent_context.py::TestCommands::test_init_writes_the_agent_context_and_the_docs_server",
     "tests/unit/test_agent_context.py::TestCommands::test_init_without_an_address_still_succeeds_and_says_so",
     "tests/unit/test_agent_context.py::TestCommands::test_init_agent_none_skips_it_and_a_bad_value_is_refused",

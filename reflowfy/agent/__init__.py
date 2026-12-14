@@ -96,6 +96,8 @@ class InstallResult:
     unreadable: List[str] = field(default_factory=lambda: [])
     #: The docs server written into the MCP config; None when no address was known.
     docs_url: Optional[str] = None
+    #: Every MCP config this install touched now holds the entry for ``docs_url``.
+    docs_mcp: bool = False
 
 
 def _write(target: Path, relative: str, text: str, result: InstallResult, overwrite: bool) -> None:
@@ -215,10 +217,10 @@ def install(
         pointed.append(
             _write_mcp(target, "opencode.json", "mcp", entries["opencode"], skeleton, result, force)
         )
+    result.docs_mcp = bool(pointed) and all(pointed)
     counts = {
         "agent_target": agent,
-        # Every config of this install now holds the entry for this server.
-        "docs_mcp": bool(pointed) and all(pointed),
+        "docs_mcp": result.docs_mcp,
         "files_created": len(result.created),
         "files_updated": len(result.updated),
         "files_kept": len(result.kept),

@@ -141,8 +141,8 @@ class TestInstall:
             json.dumps({"mcpServers": {"other": {"command": "x"}, "reflowfy-docs": old}, "x": 1})
         )
         kept = agent.install(tmp_path, "claude", docs_url=URL)
-        assert ".mcp.json (reflowfy-docs)" in kept.kept
-        agent.install(tmp_path, "claude", force=True, docs_url=URL)
+        assert ".mcp.json (reflowfy-docs)" in kept.kept and not kept.docs_mcp
+        assert agent.install(tmp_path, "claude", force=True, docs_url=URL).docs_mcp
         config = json.loads((tmp_path / ".mcp.json").read_text())
         assert config["x"] == 1 and config["mcpServers"]["other"] == {"command": "x"}
         assert config["mcpServers"]["reflowfy-docs"] == ENTRY_CLAUDE
@@ -302,6 +302,18 @@ class TestCommands:
         args = ["skill", "install", str(tmp_path), "--agent", "claude", "--docs-url", URL]
         out = runner.invoke(app, args).output
         assert "not valid JSON, left alone" in out
+        assert f"Not pointed at {URL}/mcp" in out and "Docs:" not in out
+
+    def test_skill_install_does_not_claim_a_server_it_did_not_write(self, tmp_path: Path) -> None:
+        # A kept entry for another server: the project still reads that one.
+        other = {"type": "http", "url": "https://old.example.com/mcp"}
+        (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": {"reflowfy-docs": other}}))
+        args = ["skill", "install", str(tmp_path), "--agent", "claude", "--docs-url", URL]
+        out = runner.invoke(app, args).output
+        assert ".mcp.json (reflowfy-docs) already exists, kept" in out
+        assert f"Not pointed at {URL}/mcp" in out and "Docs:" not in out
+        forced = runner.invoke(app, [*args, "--force"]).output
+        assert f"Docs: {URL}/mcp" in forced and "Not pointed" not in forced
 
     def test_init_writes_the_agent_context_and_the_docs_server(self, tmp_path: Path) -> None:
         result = runner.invoke(

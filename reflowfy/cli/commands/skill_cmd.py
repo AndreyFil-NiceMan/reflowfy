@@ -84,8 +84,16 @@ def report_install(target: Path, agent: str, force: bool, docs_url: Optional[str
             markup=False,
             soft_wrap=True,
         )
-    if result.docs_url:
+    if result.docs_mcp:
         console.print(f"  📚 Docs: {result.docs_url}/mcp", markup=False, soft_wrap=True)
+    elif result.docs_url:
+        console.print(
+            f"  ⚠️ Not pointed at {result.docs_url}/mcp: a config above was kept or left "
+            "alone, so agents may still read another server (--force replaces the entry).",
+            style="yellow",
+            markup=False,
+            soft_wrap=True,
+        )
     else:
         console.print(
             f"  ⚠️ No docs server: agents cannot read the docs. Run `reflowfy skill install "
