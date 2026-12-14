@@ -23,8 +23,8 @@ unit = [
     "tests/unit/test_split_properties.py::test_elastic_range_windows_read_every_doc_once",
 ]
 e2e = [
-    "tests/e2e/sources/test_elastic_range_planning.py::TestElasticRangeWindows::test_range_windows_deliver_every_doc_exactly_once",
-    "tests/e2e/sources/test_elastic_range_planning.py::TestElasticRangeWindows::test_a_skewed_date_index_still_gets_jobs_near_docs_per_job",
+    "tests/e2e/sources/test_elastic_range_planning.py::TestRangeWindowPlanning::test_range_windows_deliver_every_doc_exactly_once",
+    "tests/e2e/sources/test_elastic_range_planning.py::TestRangeWindowPlanning::test_a_skewed_date_index_still_gets_jobs_near_docs_per_job",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_abstract_pipelines.py::TestElasticsearchSource::test_range_windows_cut_from_counts_hold_exactly_docs_per_job",

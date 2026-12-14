@@ -76,7 +76,7 @@ def skewed_index():
         es.close()
 
 
-class TestElasticRangeWindows:
+class TestRangeWindowPlanning:
     """window_mode="range": value-range windows, each job with its own PIT.
 
     Sorting on ``user_id`` (an integer cycling 1-100, 5 docs per value over 500 docs)
