@@ -1,41 +1,17 @@
 """``reflowfy skill install``: write the agent context into a project."""
 
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional
 
 import typer
 
-from reflowfy.agent import AGENT_CHOICES, DOCS_CHOICES, install, library
+from reflowfy.agent import AGENT_CHOICES, ENV_URL, install
 from reflowfy.cli.utils import console
 
-DOCS_HELP = (
-    "How agents read the docs: remote (your docs server's /mcp), local (`reflowfy mcp`, "
-    "offline) or none. Default: remote when the docs server is known, else local."
+DOCS_URL_HELP = (
+    "Address of your reflowfy-docs server; agents read the docs from its /mcp "
+    f"(default: ${ENV_URL})."
 )
-DOCS_URL_HELP = "The docs server's address, for --docs remote (default: $REFLOWFY_DOCS_URL)."
-
-
-def docs_choice(docs: Optional[str], docs_url: Optional[str]) -> Tuple[str, Optional[str]]:
-    """``(mode, url)`` from the options; exits 2 on a bad combination."""
-    url = library.docs_url(docs_url)
-    mode = docs or ("remote" if url else "local")
-    if mode not in DOCS_CHOICES:
-        console.print(
-            f"❌ --docs must be one of: {', '.join(DOCS_CHOICES)}",
-            style="red",
-            markup=False,
-            soft_wrap=True,
-        )
-        raise typer.Exit(code=2)
-    if mode == "remote" and url is None:
-        console.print(
-            f"❌ --docs remote needs the docs server's address: --docs-url or {library.ENV_URL}",
-            style="red",
-            markup=False,
-            soft_wrap=True,
-        )
-        raise typer.Exit(code=2)
-    return mode, url
 
 
 def register(app: typer.Typer) -> None:
@@ -52,7 +28,6 @@ def register(app: typer.Typer) -> None:
             "--agent",
             help="Which tool to write for: claude, opencode or both.",
         ),
-        docs: Optional[str] = typer.Option(None, "--docs", help=DOCS_HELP),
         docs_url: Optional[str] = typer.Option(None, "--docs-url", help=DOCS_URL_HELP),
         force: bool = typer.Option(
             False,
@@ -77,21 +52,18 @@ def register(app: typer.Typer) -> None:
                 soft_wrap=True,
             )
             raise typer.Exit(code=2)
-        mode, url = docs_choice(docs, docs_url)
         target = Path(path)
         if not target.is_dir():
             console.print(
                 f"❌ {target} is not a directory", style="red", markup=False, soft_wrap=True
             )
             raise typer.Exit(code=2)
-        report_install(target, agent, force, mode, url)
+        report_install(target, agent, force, docs_url)
 
 
-def report_install(
-    target: Path, agent: str, force: bool, docs: str = "local", docs_url: Optional[str] = None
-) -> None:
+def report_install(target: Path, agent: str, force: bool, docs_url: Optional[str] = None) -> None:
     """Install the agent context and say what happened."""
-    result = install(target, agent, force, docs=docs, docs_url=docs_url)
+    result = install(target, agent, force, docs_url=docs_url)
     for name in result.created:
         console.print(f"  ✅ Created {name}", style="green", markup=False)
     for name in result.updated:
@@ -112,7 +84,13 @@ def report_install(
             markup=False,
             soft_wrap=True,
         )
-    if docs == "remote":
-        console.print(f"  📚 Docs: {docs_url}/mcp", markup=False, soft_wrap=True)
-    elif docs == "local":
-        console.print("  📚 Docs: reflowfy mcp (offline)", markup=False, soft_wrap=True)
+    if result.docs_url:
+        console.print(f"  📚 Docs: {result.docs_url}/mcp", markup=False, soft_wrap=True)
+    else:
+        console.print(
+            f"  ⚠️ No docs server: agents cannot read the docs. Run `reflowfy skill install "
+            f"--docs-url <your reflowfy-docs address>` (or set {ENV_URL}).",
+            style="yellow",
+            markup=False,
+            soft_wrap=True,
+        )

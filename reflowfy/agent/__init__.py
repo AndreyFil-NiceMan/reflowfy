@@ -1,16 +1,11 @@
 """The context Reflowfy ships for coding agents.
 
-Three things, all inside the package so ``pip install reflowfy`` is enough, network or not:
-
 * a skill, ``SKILL.md``: the workflow, the rules, and which documentation page to read when;
-* ``AGENTS.md`` (and a ``CLAUDE.md`` that imports it): the project's instructions;
-* the documentation itself, read through :mod:`reflowfy.agent.library` (a docs server's bundle
-  that ``reflowfy docs update`` cached, else the copy in the package), printed by
-  ``reflowfy docs`` and served to agents by ``reflowfy mcp``.
+* ``AGENTS.md`` (and a ``CLAUDE.md`` that imports it): the project's instructions.
 
-``install`` writes the first two into a project and points its agents at the docs with an MCP
-config: a docs server's ``/mcp`` (``docs="remote"``), or ``reflowfy mcp`` (``"local"``).
-The pages are not copied into the project: the agent asks for the one it needs.
+The documentation itself is not in the package: agents read it from the reflowfy-docs server
+(the docs site's image) over MCP. ``install`` writes the two files above into a project and
+the server's ``<url>/mcp`` into its MCP config; the agent asks for the page it needs.
 
 Where each tool looks (OpenCode v2 reads the Claude folder too, so one copy serves both):
 
@@ -23,44 +18,31 @@ Where each tool looks (OpenCode v2 reads the Claude folder too, so one copy serv
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+import os
 from typing import Any, Dict, List, Optional, Tuple, cast
 
-from reflowfy.agent import library
-from reflowfy.agent.library import DEFAULT_ALIASES as ALIASES
-from reflowfy.agent.library import Page, UnknownTopic
 from reflowfy.observability.logging import get_logger
 
 __all__ = [
     "AGENT_CHOICES",
-    "ALIASES",
-    "DOCS_CHOICES",
+    "ENV_URL",
     "InstallResult",
     "MCP_SERVER_NAME",
-    "OVERVIEW",
-    "Page",
-    "UnknownTopic",
-    "docs_commit",
+    "resolve_docs_url",
     "install",
     "mcp_entries",
-    "pages",
-    "resolve",
     "skill_dirs",
     "skill_files",
-    "topic_text",
-    "topic_url",
 ]
 
 logger = get_logger(__name__)
 
 CONTENT_DIR = Path(__file__).parent / "content"
 
-#: Extra topic: the skill's own router file.
-OVERVIEW = "overview"
-
 AGENT_CHOICES: Tuple[str, ...] = ("claude", "opencode", "both")
 
-#: How the project's agents reach the docs: a docs server, ``reflowfy mcp``, or not at all.
-DOCS_CHOICES: Tuple[str, ...] = ("remote", "local", "none")
+#: The reflowfy-docs server's base address when ``--docs-url`` is not given.
+ENV_URL = "REFLOWFY_DOCS_URL"
 
 #: The MCP server's name in the project's config. Not ``memory``: Claude Code reserves it.
 MCP_SERVER_NAME = "reflowfy-docs"
@@ -71,28 +53,10 @@ CLAUDE_MD = "@AGENTS.md\n"
 SKILL_NAME = "reflowfy"
 
 
-def pages() -> List[Page]:
-    """Every page of the docs being read, in the site's sidebar order."""
-    return library.current().pages
-
-
-def docs_commit() -> str:
-    """The docs repository commit of the pages being read."""
-    return library.current().commit
-
-
-def _local_docs_commit(docs: str) -> Optional[str]:
-    """For the install log: the commit `reflowfy mcp` would serve, when the agents read it.
-
-    None for remote docs (the server's commit is not known here), none, or an unreadable
-    ``REFLOWFY_DOCS``: the files are written by then, and a log field must not fail them.
-    """
-    if docs != "local":
-        return None
-    try:
-        return docs_commit()
-    except library.BundleError:
-        return None
+def resolve_docs_url(url: Optional[str] = None) -> Optional[str]:
+    """The docs server's address: the argument, else ``REFLOWFY_DOCS_URL``; never ``/mcp``."""
+    chosen = (url or os.environ.get(ENV_URL, "")).strip().rstrip("/")
+    return chosen.removesuffix("/mcp") or None
 
 
 def render(text: str) -> str:
@@ -104,30 +68,6 @@ def render(text: str) -> str:
 
 def _read(relative: str) -> str:
     return render((CONTENT_DIR / relative).read_text(encoding="utf-8"))
-
-
-def resolve(topic: str) -> Page:
-    """The page a topic names: a page id, an old topic name, or a page id's last part.
-
-    Raises :class:`UnknownTopic` (listing the closest ids, or how to list them all).
-    """
-    return library.current().resolve(topic)
-
-
-def topic_text(topic: str) -> str:
-    """The Markdown of one topic (or ``overview``, the skill). Raises :class:`UnknownTopic`."""
-    if topic == OVERVIEW:
-        return _read("SKILL.md")
-    bundle = library.current()
-    return bundle.text(bundle.resolve(topic))
-
-
-def topic_url(topic: str) -> str:
-    """The online address of one topic (the site's home for ``overview``)."""
-    bundle = library.current()
-    if topic == OVERVIEW:
-        return bundle.site
-    return bundle.resolve(topic).url
 
 
 def skill_files() -> Dict[str, str]:
@@ -154,6 +94,8 @@ class InstallResult:
     removed: List[str] = field(default_factory=lambda: [])
     #: Files left alone because they could not be read as JSON, with why.
     unreadable: List[str] = field(default_factory=lambda: [])
+    #: The docs server written into the MCP config; None when no address was known.
+    docs_url: Optional[str] = None
 
 
 def _write(target: Path, relative: str, text: str, result: InstallResult, overwrite: bool) -> None:
@@ -186,27 +128,12 @@ def _remove_stale(target: Path, folder: str, keep: List[str], result: InstallRes
     result.removed.sort()
 
 
-def mcp_entries(target: Path, docs: str, docs_url: Optional[str]) -> Dict[str, Any]:
-    """The ``reflowfy-docs`` server entry for each tool's config: ``{"claude": …, "opencode": …}``.
-
-    ``remote`` points at ``<docs_url>/mcp``; ``local`` runs ``reflowfy mcp``, through
-    ``uv run`` in a uv project (where reflowfy is a dependency, not on the PATH).
-    """
-    if docs == "remote":
-        base = library.docs_url(docs_url)
-        if base is None:
-            raise ValueError(f"docs='remote' needs the docs server's address ({library.ENV_URL})")
-        url = f"{base}/mcp"
-        return {
-            "claude": {"type": "http", "url": url},
-            "opencode": {"type": "remote", "url": url, "enabled": True},
-        }
-    command = ["reflowfy", "mcp"]
-    if (target / "pyproject.toml").is_file():
-        command = ["uv", "run", "--quiet", *command]
+def mcp_entries(url: str) -> Dict[str, Any]:
+    """The ``reflowfy-docs`` server entry for each tool's config: ``{"claude": …, "opencode": …}``."""
+    mcp = f"{url}/mcp"
     return {
-        "claude": {"type": "stdio", "command": command[0], "args": command[1:]},
-        "opencode": {"type": "local", "command": command, "enabled": True},
+        "claude": {"type": "http", "url": mcp},
+        "opencode": {"type": "remote", "url": mcp, "enabled": True},
     }
 
 
@@ -218,8 +145,11 @@ def _write_mcp(
     skeleton: Dict[str, Any],
     result: InstallResult,
     force: bool,
-) -> None:
-    """Add the ``reflowfy-docs`` entry to a JSON config, keeping everything else in it."""
+) -> bool:
+    """Add the ``reflowfy-docs`` entry to a JSON config, keeping everything else in it.
+
+    True when the config now holds this entry (written, or already there): False when it was
+    unreadable, or a different ``reflowfy-docs`` entry was kept (no ``force``)."""
     path = target / relative
     config: Dict[str, Any] = dict(skeleton)
     if path.exists():
@@ -232,21 +162,23 @@ def _write_mcp(
                 raise ValueError(f"'{servers_key}' is not an object")
         except ValueError as exc:
             result.unreadable.append(f"{relative} ({exc})")
-            return
+            return False
     servers: Dict[str, Any] = dict(config.get(servers_key) or {})
+    if servers.get(MCP_SERVER_NAME) == entry:
+        return True  # already this server: nothing to write, nothing kept
     if MCP_SERVER_NAME in servers and not force:
         result.kept.append(f"{relative} ({MCP_SERVER_NAME})")
-        return
+        return False
     servers[MCP_SERVER_NAME] = entry
     config[servers_key] = servers
     _write(target, relative, json.dumps(config, indent=2) + "\n", result, overwrite=True)
+    return True
 
 
 def install(
     target: Path,
     agent: str = "both",
     force: bool = False,
-    docs: str = "local",
     docs_url: Optional[str] = None,
 ) -> InstallResult:
     """Write the agent context into the project at ``target``.
@@ -256,16 +188,15 @@ def install(
     ``AGENTS.md`` and ``CLAUDE.md`` are the project's own: they are written only when
     missing, unless ``force``. ``agent`` is ``claude``, ``opencode`` or ``both``.
 
-    ``docs`` says how the agents read the documentation: ``remote`` (a docs server's
-    ``/mcp``, at ``docs_url``), ``local`` (``reflowfy mcp``) or ``none``. The entry is added to
-    ``.mcp.json`` / ``opencode.json`` beside what is there; an existing ``reflowfy-docs``
-    entry is kept unless ``force``.
+    The agents read the documentation from the reflowfy-docs server at ``docs_url`` (else
+    ``REFLOWFY_DOCS_URL``): its ``/mcp`` is added to ``.mcp.json`` / ``opencode.json`` beside
+    what is there, and an existing ``reflowfy-docs`` entry is kept unless ``force``. With no
+    address no entry is written (``InstallResult.docs_url`` is None): the caller says so.
     """
-    if docs not in DOCS_CHOICES:
-        raise ValueError(f"docs must be one of {', '.join(DOCS_CHOICES)}, got '{docs}'")
     folders = skill_dirs(agent)
-    entries = mcp_entries(target, docs, docs_url) if docs != "none" else {}
-    result = InstallResult()
+    url = resolve_docs_url(docs_url)
+    entries = mcp_entries(url) if url else {}
+    result = InstallResult(docs_url=url)
     _write(target, "AGENTS.md", _read("AGENTS.md"), result, overwrite=force)
     if agent != "opencode":
         _write(target, "CLAUDE.md", CLAUDE_MD, result, overwrite=force)
@@ -274,15 +205,20 @@ def install(
         for name, text in files.items():
             _write(target, f"{folder}/{name}", text, result, overwrite=True)
         _remove_stale(target, folder, list(files), result)
+    pointed: List[bool] = []
     if entries and agent in ("claude", "both"):
-        _write_mcp(target, ".mcp.json", "mcpServers", entries["claude"], {}, result, force)
+        pointed.append(
+            _write_mcp(target, ".mcp.json", "mcpServers", entries["claude"], {}, result, force)
+        )
     if entries and agent in ("opencode", "both"):
         skeleton = {"$schema": "https://opencode.ai/config.json"}
-        _write_mcp(target, "opencode.json", "mcp", entries["opencode"], skeleton, result, force)
+        pointed.append(
+            _write_mcp(target, "opencode.json", "mcp", entries["opencode"], skeleton, result, force)
+        )
     counts = {
         "agent_target": agent,
-        "docs_mode": docs,
-        "docs_commit": _local_docs_commit(docs),
+        # Every config of this install now holds the entry for this server.
+        "docs_mcp": bool(pointed) and all(pointed),
         "files_created": len(result.created),
         "files_updated": len(result.updated),
         "files_kept": len(result.kept),

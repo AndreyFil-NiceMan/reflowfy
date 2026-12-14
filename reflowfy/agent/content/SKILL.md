@@ -15,7 +15,7 @@ This file is a router. The documentation pages are not copied here: read the one
 - `search_docs` with a question, when you do not know the page;
 - `list_pages` for every page by section.
 
-Without those tools, use the shell: `reflowfy docs <id>` prints a page, `reflowfy docs --search "question"` searches, `reflowfy docs` lists them. Pages link to each other by relative `.md` paths: the target's id is that path without `.md`.
+Pages link to each other by relative `.md` paths: the target's id is that path without `.md`. If the `reflowfy-docs` tools are missing, do not guess the API from memory: tell the user to run `reflowfy skill install --docs-url <their reflowfy-docs address>` and restart the agent.
 
 ## Workflow for any task
 
@@ -51,7 +51,7 @@ Without those tools, use the shell: `reflowfy docs <id>` prints a page, `reflowf
 | One pipeline starting another, lifecycle hooks | `operations/chaining` |
 | Logs, metrics, job stats | `operations/observability` |
 | `reflowfy.testing`, fixtures, mocking HTTP | `testing/testing-pipelines` |
-| A CLI command | `cli/<init, new, run, build, deploy, check, test, docs>` |
+| A CLI command | `cli/<init, new, run, build, deploy, check, test>` |
 | Project layout, environment variables | `getting-started/project-structure`, `getting-started/configuration` |
 | Docker Compose, Kubernetes | `deployment/docker-compose`, `deployment/kubernetes` |
 
@@ -96,5 +96,3 @@ src/destinations/    reusable destination factories and per-record routers
 src/transformations/ reusable @transformation functions
 src/queries/         query templates, read with self.load_query("file.sql")
 ```
-
-If the MCP tools answer nothing, `reflowfy docs <id>` prints the same page from the installed package (for example `reflowfy docs operations/retries`).

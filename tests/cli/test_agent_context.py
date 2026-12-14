@@ -1,10 +1,12 @@
-"""The agent context in a real project: ``init``, ``docs``, ``mcp`` and ``skill install`` as
-subprocesses."""
+"""The agent context in a real project: ``init`` and ``skill install`` as subprocesses. The docs
+come from the reflowfy-docs server over MCP; nothing serves them from the package."""
 
 import json
 
+URL = "https://docs.example.com"
 
-def test_init_writes_the_context_for_both_tools(project):
+
+def test_init_writes_the_context_but_no_server_it_does_not_know(project):
     p = project.path
     assert (p / "AGENTS.md").is_file()
     assert (p / "CLAUDE.md").read_text() == "@AGENTS.md\n"
@@ -12,69 +14,30 @@ def test_init_writes_the_context_for_both_tools(project):
     assert (skill / "SKILL.md").read_text().startswith("---\nname: reflowfy\n")
     assert [f.name for f in skill.iterdir()] == ["SKILL.md"]  # the pages come over MCP
     assert not (p / ".opencode").exists()
-    server = json.loads((p / ".mcp.json").read_text())["mcpServers"]["reflowfy-docs"]
-    assert server == {
-        "type": "stdio",
-        "command": "uv",
-        "args": ["run", "--quiet", "reflowfy", "mcp"],
-    }
-    assert json.loads((p / "opencode.json").read_text())["mcp"]["reflowfy-docs"]["type"] == "local"
+    # `init` ran with no --docs-url and no REFLOWFY_DOCS_URL: no MCP entry to a guessed address.
+    assert not (p / ".mcp.json").exists() and not (p / "opencode.json").exists()
 
 
-def test_docs_lists_and_prints_without_a_network(project):
-    listing = project.cli("docs")
-    assert listing.code == 0, str(listing)
-    assert "core-concepts/transformations" in listing.out
-
-    page = project.cli("docs", "chaining")
-    assert page.code == 0, str(page)
-    assert "start_pipeline" in page.out and "pipeline_destination" in page.out
-    assert page.out.startswith("# ")
-
-    url = project.cli("docs", "operations/chaining", "--url")
-    assert url.code == 0 and url.out.strip() == "https://reflowfy.dev/operations/chaining"
-
-    unknown = project.cli("docs", "nope")
-    assert unknown.code == 2
-    assert "unknown topic 'nope'" in unknown.text
-
-    found = project.cli("docs", "--search", "retry a failed job", "--limit", "1")
-    assert found.code == 0, str(found)
-    assert found.out.startswith("operations/retries")
-
-
-def test_mcp_answers_an_agent_over_stdio(project):
-    messages = [
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {"protocolVersion": "2025-06-18"},
-        },
-        {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-        {
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {"name": "search_docs", "arguments": {"query": "kafka headers", "limit": 1}},
-        },
-    ]
-    result = project.cli("mcp", input="".join(json.dumps(m) + "\n" for m in messages))
+def test_skill_install_points_both_tools_at_the_docs_server(project):
+    result = project.cli("skill", "install", "--docs-url", URL)
 
     assert result.code == 0, str(result)
-    answers = [json.loads(line) for line in result.out.splitlines()]  # stdout is only protocol
-    assert [a["id"] for a in answers] == [1, 2, 3]
-    assert answers[0]["result"]["serverInfo"]["name"] == "reflowfy-docs"
-    assert len(answers[1]["result"]["tools"]) == 3
-    assert answers[2]["result"]["structuredContent"]["result"][0]["id"] == "destinations/kafka"
-    assert "reflowfy mcp:" in result.err
+    assert f"Docs: {URL}/mcp" in result.text
+    claude = json.loads((project.path / ".mcp.json").read_text())["mcpServers"]["reflowfy-docs"]
+    assert claude == {"type": "http", "url": f"{URL}/mcp"}
+    opencode = json.loads((project.path / "opencode.json").read_text())["mcp"]["reflowfy-docs"]
+    assert opencode == {"type": "remote", "url": f"{URL}/mcp", "enabled": True}
+
+
+def test_the_local_docs_commands_are_gone(project):
+    for command in ("docs", "mcp"):
+        assert project.cli(command).code == 2
 
 
 def test_skill_install_for_opencode_adds_its_folder_and_keeps_the_instructions(project):
     (project.path / "AGENTS.md").write_text("my rules\n")
 
-    result = project.cli("skill", "install", "--agent", "opencode")
+    result = project.cli("skill", "install", "--agent", "opencode", "--docs-url", URL)
 
     assert result.code == 0, str(result)
     assert (project.path / ".opencode/skills/reflowfy/SKILL.md").is_file()
