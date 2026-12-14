@@ -56,6 +56,8 @@ def report_install(target: Path, agent: str, force: bool) -> None:
         console.print(f"  ✅ Created {name}", style="green", markup=False)
     for name in result.updated:
         console.print(f"  ✅ Updated {name}", style="green", markup=False)
+    for name in result.removed:
+        console.print(f"  🗑️ Removed {name} (no longer shipped)", markup=False, soft_wrap=True)
     for name in result.kept:
         console.print(
             f"  ⚠️ {name} already exists, kept (--force overwrites)",

@@ -1,6 +1,7 @@
 """The agent context in a project made by the real CLI, with the E2E stack up: a project
-scaffolded by `reflowfy init` carries AGENTS.md and the skill, `reflowfy docs` prints the
-references, and a pipeline written from the skill's own first example runs with `reflowfy test`."""
+scaffolded by `reflowfy init` carries AGENTS.md and the skill (its router and the docs site's
+pages), `reflowfy docs` prints a page, and a pipeline written from the docs' pipeline example
+runs with `reflowfy test`."""
 
 from tests.e2e.cli.conftest import live_env
 
@@ -46,11 +47,14 @@ class OrdersPipeline(AbstractPipeline[OrdersParams]):
 
 
 def test_the_scaffolded_context_is_there_and_its_example_pipeline_runs(project):
-    assert (project.path / ".claude/skills/reflowfy/references/pipeline.md").is_file()
+    skill = project.path / ".claude/skills/reflowfy"
+    assert (skill / "docs/core-concepts/pipelines/abstract-pipeline.md").is_file()
+    assert not (skill / "references").exists()
 
     docs = project.cli("docs", "pipeline", env=live_env())
     assert docs.code == 0, str(docs)
-    assert "class OrdersPipeline" in docs.out
+    assert docs.out.startswith("# AbstractPipeline\n\n> Online: https://reflowfy.dev/")
+    assert "AbstractPipeline[" in docs.out
 
     project.write_pipeline("e2e_agent_orders", PIPELINE)
     result = project.cli(

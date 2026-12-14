@@ -2,7 +2,7 @@
 
 This project uses the Reflowfy framework (`pip install reflowfy`). Pipelines live in `src/pipelines/`.
 
-For anything about writing, testing or running a pipeline, load the `reflowfy` skill first. If your tool has no skills, run `reflowfy docs` to list topics and `reflowfy docs <topic>` to read one.
+For anything about writing, testing or running a pipeline, load the `reflowfy` skill first. If your tool has no skills, run `reflowfy docs` to list the documentation pages and `reflowfy docs <page>` to read one.
 
 ## Commands
 

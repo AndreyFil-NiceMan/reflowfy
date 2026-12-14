@@ -9,33 +9,49 @@ Written for reflowfy {{version}}.
 
 Reflowfy moves data at scale. A pipeline pulls records from a source, runs transformations, and writes to destinations. Work is cut into jobs that workers run in parallel. You write the pipeline class; the framework does planning, dispatch, retries and state.
 
-This file is a router. Read only the reference you need, with the file tool, when the task calls for it. Every reference path is relative to this folder.
+This file is a router. The `docs/` folder beside it holds the Reflowfy documentation site's pages, as bundled with this release. Read only the page you need, with the file tool, when the task calls for it. Every path is relative to this folder, and pages link to each other with relative paths. Each page names its online address under the title; prefer the bundled copy, which matches the installed version.
 
 ## Workflow for any task
 
 1. Scaffold: `reflowfy new pipeline <name>` (add `--push` if records are pushed in). Reusable parts: `reflowfy new source|destination|transformation <name>`.
-2. Write the hooks (see `references/pipeline.md`).
+2. Write the hooks (see `docs/core-concepts/pipelines/abstract-pipeline.md`).
 3. Check it with no Docker: `reflowfy test <name> --no-input --json -p key=value`. It calls the real source, so an unreachable API fails it; `--dry-run` skips only the send. Fix what it reports. Offline, the check is step 4.
-4. Add a test with `reflowfy.testing.run_pipeline` (see `references/testing.md`). It runs with no network.
+4. Add a test with `reflowfy.testing.run_pipeline` (see `docs/testing/testing-pipelines.md`). It runs with no network.
 5. Run the full stack only if asked: `reflowfy run --build`.
 
-## Which reference to read
+## Which page to read
 
 | If the task is about | Read |
 | --- | --- |
-| Class attributes, hooks, parameters, typed `runtime_params` | `references/pipeline.md` |
-| Reading data, splitting work into jobs, custom sources, secrets | `references/sources.md` |
-| Steps: batch, per-record, async, options, skipping records or jobs, validation | `references/transformations.md` |
-| Writing data: Kafka, HTTP, fan-out, a destination per record | `references/destinations.md` |
-| One pipeline starting another, schedules, `PushPipeline`, hooks that chain runs | `references/chaining.md` |
-| Retries, dedup, rate limits, pause/cancel/retry, lifecycle hooks | `references/reliability.md` |
-| `reflowfy test`, `reflowfy.testing`, fixtures, mocking HTTP | `references/testing.md` |
-| CLI, HTTP API, metrics, logs, deploy, environment variables | `references/operations.md` |
-| A whole request at once: paged API, filter and reshape, route to Kafka by field, optional audit, daily, deduplicated | `references/recipes.md` (start here, then adapt) |
+| A whole request at once: paged API, filter and reshape, route to Kafka by field, optional audit, daily, deduplicated | `docs/recipes.md` (start here, then adapt) |
+| How a run works: planning, jobs, workers | `docs/core-concepts/pipelines/pipeline-basics.md` |
+| Class attributes and hooks of a pipeline | `docs/core-concepts/pipelines/abstract-pipeline.md` |
+| Records pushed in the `/run` body, `PushPipeline` | `docs/core-concepts/pipelines/push-pipeline.md` |
+| Parameters, typed `runtime_params`, reserved keys | `docs/core-concepts/pipelines/pipeline-parameters.md` |
+| Record types and runtime validation | `docs/core-concepts/pipelines/typed-records.md` |
+| Reading data, splitting work into jobs | `docs/core-concepts/sources.md`, then `docs/sources/<elasticsearch, sql, api, s3>.md` |
+| A source of your own | `docs/sources/custom-sources.md` |
+| Credentials (`secret()`), redaction, the API token | `docs/core-concepts/secrets-and-auth.md` |
+| Steps: batch, options, `should_apply_transformation` | `docs/core-concepts/transformations.md` |
+| Per-record and async steps, concurrency, timeouts, `on_error` | `docs/core-concepts/per-record-and-async.md` |
+| Dropping records or jobs (`SkipRecord`, `SkipJob`) | `docs/core-concepts/skipping.md` |
+| Writing data | `docs/core-concepts/destinations.md`, then `docs/destinations/<kafka, api, console>.md` |
+| A destination per record, several destinations, `fan_out` | `docs/destinations/per-record-destinations.md` |
+| Local vs distributed mode | `docs/core-concepts/execution-modes.md` |
+| Runs, the HTTP API, pause/cancel/retry-failed, rate limits | `docs/operations/executions.md` |
+| Step retries, `job_retry` | `docs/operations/retries.md` |
+| Deduplication, `dedup_key` | `docs/operations/deduplication.md` |
+| Cron schedules, running later | `docs/operations/scheduling.md` |
+| One pipeline starting another, lifecycle hooks | `docs/operations/chaining.md` |
+| Logs, metrics, job stats | `docs/operations/observability.md` |
+| `reflowfy.testing`, fixtures, mocking HTTP | `docs/testing/testing-pipelines.md` |
+| A CLI command | `docs/cli/<init, new, run, build, deploy, check, test, docs>.md` |
+| Project layout, environment variables | `docs/getting-started/project-structure.md`, `docs/getting-started/configuration.md` |
+| Docker Compose, Kubernetes | `docs/deployment/docker-compose.md`, `docs/deployment/kubernetes.md` |
 
 ## Rules that prevent the common mistakes
 
-- A pipeline needs a class attribute `name`. If `__init__` raises, it is silently not registered: if it does not appear in `GET /pipelines` or `reflowfy test`, check construction first.
+- A pipeline needs a class attribute `name`. If `__init__` raises, it is not registered (an error is logged): if it does not appear in `GET /pipelines` or `reflowfy test`, check construction first.
 - Never store per-execution state on `self`. One instance serves many concurrent runs.
 - Import from `reflowfy` (`from reflowfy import AbstractPipeline, transformation, ...`), not from deep modules.
 - Declare parameters as a TypedDict: `class P(RuntimeParams, total=False)` and `AbstractPipeline[P]`. Do not hand-write `define_parameters()` unless the parameters are computed at startup.
@@ -68,4 +84,4 @@ src/transformations/ reusable @transformation functions
 src/queries/         query templates, read with self.load_query("file.sql")
 ```
 
-If a reference file cannot be opened, run `reflowfy docs <topic>` (topics: pipeline, sources, transformations, destinations, chaining, reliability, testing, operations, recipes) to print it.
+If a page cannot be opened, run `reflowfy docs <page>` to print it (for example `reflowfy docs operations/retries`; `reflowfy docs` lists them all).
