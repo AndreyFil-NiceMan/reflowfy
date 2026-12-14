@@ -18,7 +18,8 @@ Endpoints
                                   not "fixed")
     GET  /report/{channel}        counts, duplicates, batch timing
     GET  /ids/{channel}           every received id (repeats kept), in arrival order
-    POST /config/{channel}        injection rules, see ``Rules``
+    POST /config/{channel}        injection rules, see ``Rules`` (``fail_next``, ``fail_status``,
+                                  ``retry_after`` — a Retry-After header on those failures)
     POST /flag/{channel}          {"value": "..."}  — a switch pipelines can poll
     GET  /flag/{channel}
     POST /reset/{channel}         forget a channel (ledger, rules, flag)
@@ -99,9 +100,13 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return raw.decode("utf-8", "replace")
 
-    def _send(self, status: int, payload: Any = None) -> None:
+    def _send(
+        self, status: int, payload: Any = None, headers: Optional[Dict[str, str]] = None
+    ) -> None:
         data = b"" if payload is None else json.dumps(payload).encode()
         self.send_response(status)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -194,7 +199,11 @@ class Handler(BaseHTTPRequestHandler):
             if fail:
                 rules["fail_next"] = fail - 1
         if fail:
-            return self._send(int(rules.get("fail_status", 500)), {"error": "injected failure"})
+            # ``retry_after``: sent as the Retry-After header of an injected failure.
+            extra = {"Retry-After": str(rules["retry_after"])} if rules.get("retry_after") else None
+            return self._send(
+                int(rules.get("fail_status", 500)), {"error": "injected failure"}, extra
+            )
         records = (body or {}).get("records", []) if isinstance(body, dict) else []
         with LOCK:
             for record in records:
@@ -240,7 +249,15 @@ class Handler(BaseHTTPRequestHandler):
                 # be the one in the URL, or the placeholder was filled from another record.
                 body_id = key_of(body)
                 ch.ids.append(body_id if str(body_id) == rid else f"mismatch:{rid}:{body_id}")
-                ch.batches.append({"size": 1, "at": time.time(), "job_index": job, "meta": {}})
+                # The query string and the x-* headers the request carried (per-record
+                # params and headers), for tests of those.
+                meta = {
+                    "query": parse_qs(urlparse(self.path).query),
+                    "headers": {
+                        k.lower(): v for k, v in self.headers.items() if k.lower().startswith("x-")
+                    },
+                }
+                ch.batches.append({"size": 1, "at": time.time(), "job_index": job, "meta": meta})
         finally:
             with LOCK:
                 for key in keys:
