@@ -259,7 +259,7 @@ def test_a_pit_that_cannot_be_closed_does_not_fail_the_job(logs: List[str]) -> N
 def test_a_planning_pit_that_cannot_be_closed_does_not_fail_planning(logs: List[str]) -> None:
     src = _src(RANGE_QUERY, size=10, docs_per_job=1, window_mode="range")
     client = src._client
-    client.count.return_value = {"count": 2}
+    client.count.side_effect = [{"count": 2}, {"count": 0}]  # all docs, docs without v
     client.open_point_in_time.return_value = {"id": "plan-pit"}
     client.search.side_effect = [{"hits": {"hits": [_hit(1), _hit(2)]}}]
     client.close_point_in_time.side_effect = TransportConnectionError("gone")

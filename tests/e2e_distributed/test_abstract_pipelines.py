@@ -587,8 +587,10 @@ class TestElasticsearchSource:
         assert stats["state"] == "completed" and stats["total_jobs"] == 40, stats
         assert_exactly_once(sink, channel, ids(20000))
         plan = self._range_plan(execution)
-        # field_caps, min/max and one histogram: not the 40 search_after pages of a scan
-        assert (plan["method"], plan["requests"], plan["windows"]) == ("histogram", 3, 40), plan
+        # field_caps, min/max, one histogram and the count of docs without seq: not the
+        # 40 search_after pages of a scan
+        assert (plan["method"], plan["requests"], plan["windows"]) == ("histogram", 4, 40), plan
+        assert plan["missing_docs"] == 0, plan
 
 
 @pytest.mark.chaos

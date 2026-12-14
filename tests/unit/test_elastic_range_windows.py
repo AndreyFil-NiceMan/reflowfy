@@ -41,7 +41,9 @@ class _FakeEs:
 
     # -- API used by the source
     def count(self, index=None, body=None):
-        return {"count": len(self.docs)}
+        if body is None:
+            return {"count": len(self.docs)}
+        return {"count": sum(1 for d in self.docs if self._matches(body["query"], d))}
 
     def open_point_in_time(self, index=None, keep_alive=None):
         if self.fail_open:
@@ -66,10 +68,15 @@ class _FakeEs:
         assert self.pits[body["pit"]["id"]], "search on a closed PIT"
         docs = [d for d in self.docs if self._matches(body["query"], d)]
         rev = self.order == "desc"
-        docs.sort(key=lambda d: (d["v"], d["id"]), reverse=rev)
+        # ES sorts documents without the field last, in either order
+        valued = sorted(
+            (d for d in docs if d["v"] is not None), key=lambda d: (d["v"], d["id"]), reverse=rev
+        )
+        docs = valued + sorted((d for d in docs if d["v"] is None), key=lambda d: d["id"])
         after = body.get("search_after")
-        if after is not None:
-            docs = [d for d in docs if self._after(d, after, rev)]
+        if after is not None:  # resume after the doc the cursor names (ids are unique)
+            at = next(i for i, d in enumerate(docs) if d["id"] == after[1])
+            docs = docs[at + 1 :]
         hits = [
             {"_source": {"v": d["v"], "id": d["id"]}, "sort": [d["v"], d["id"]]}
             for d in docs[:size]
@@ -81,7 +88,9 @@ class _FakeEs:
         self.agg_bodies.append(body)
         if self.agg_error is not None:
             raise self.agg_error
-        values = [d["v"] for d in self.docs if self._matches(body["query"], d)]
+        values = [
+            d["v"] for d in self.docs if self._matches(body["query"], d) and d["v"] is not None
+        ]
         out: Dict[str, Any] = {}
         for name, spec in body["aggs"].items():
             if "min" in spec:
@@ -115,18 +124,23 @@ class _FakeEs:
         return [{"key": float(k), "doc_count": n} for k, n in sorted(counts.items())]
 
     # -- helpers
-    @staticmethod
-    def _after(doc, after, rev):
-        key, ref = (doc["v"], doc["id"]), (after[0], after[1])
-        return key < ref if rev else key > ref
-
     def _matches(self, query: Dict[str, Any], doc) -> bool:
         if "match_all" in query:
             return True
+        for clause in query["bool"].get("must_not", []):
+            if "exists" in clause and doc["v"] is not None:
+                return False
         for clause in query["bool"]["filter"]:
+            if "exists" in clause and doc["v"] is None:
+                return False
+            if "bool" in clause or "match_all" in clause:
+                if not self._matches(clause, doc):
+                    return False
             if "range" in clause:
                 bounds = clause["range"]["v"]
                 v = doc["v"]
+                if v is None:  # a range never matches a document without the field
+                    return False
                 if "gt" in bounds and not v > bounds["gt"]:
                     return False
                 if "lt" in bounds and not v < bounds["lt"]:
@@ -389,5 +403,75 @@ def test_the_plan_is_logged_with_its_method_and_cost(monkeypatch, caplog):
 
     (planned,) = [r for r in caplog.records if getattr(r, "event", "") == "range_windows_planned"]
     assert planned.method == "histogram" and planned.fallback_reason is None
-    assert planned.windows == 10 and planned.requests == 3  # field_caps + 2 aggregations
+    assert planned.windows == 10 and planned.missing_docs == 0
+    assert planned.requests == 4  # field_caps, 2 aggregations, the count of docs without v
     assert "Planned 10 range windows on v by histogram" in planned.getMessage()
+
+
+# -- documents without the sort field ------------------------------------------------
+
+
+@pytest.mark.parametrize("field_type", ["long", "keyword"], ids=["histogram", "scan"])
+@pytest.mark.parametrize("order", ["asc", "desc"])
+def test_documents_without_the_sort_field_get_a_job_of_their_own(monkeypatch, order, field_type):
+    values: List[Any] = list(range(1, 41)) + [None] * 7
+    es = _FakeEs(values, order, field_type=field_type)
+    subs = list(_source(es, monkeypatch, docs_per_job=10, order=order).split({}))
+
+    windows = [s.config["window"] for s in subs]
+    assert windows[-1] == {"mode": "range", "field": "v", "order": order, "missing": True}
+    assert len(subs) == 5  # 4 windows sized on the 40 docs with v, then the 7 without
+    assert sorted(r["data"]["id"] for s in subs for r in s.fetch({})) == list(range(47))
+    assert [r["data"]["v"] for r in subs[-1].fetch({})] == [None] * 7
+
+
+def test_no_document_without_the_field_means_no_extra_job(monkeypatch):
+    es = _FakeEs(list(range(1, 41)))
+    subs = list(_source(es, monkeypatch, docs_per_job=10).split({}))
+    assert len(subs) == 4 and not any(s.config["window"].get("missing") for s in subs)
+
+
+def test_few_documents_with_the_field_is_one_unwindowed_job(monkeypatch):
+    """Too few docs with v to cut windows: one job with no range reads them all."""
+    es = _FakeEs([1, 2, 3] + [None] * 30)
+    src = _source(es, monkeypatch, docs_per_job=10)
+    assert list(src.split({})) == [src] and es.opened == 0
+
+
+@pytest.mark.parametrize("missing,warned", [(20, False), (21, True)])
+def test_many_documents_without_the_field_are_logged(monkeypatch, caplog, missing, warned):
+    es = _FakeEs(list(range(1, 41)) + [None] * missing)
+    caplog.set_level(logging.INFO, logger=elastic.logger.name)
+
+    list(_source(es, monkeypatch, docs_per_job=10).split({}))
+
+    (planned,) = [r for r in caplog.records if getattr(r, "event", "") == "range_windows_planned"]
+    assert planned.missing_docs == missing
+    warnings = [r for r in caplog.records if getattr(r, "event", "") == "range_missing_sort_field"]
+    assert bool(warnings) is warned  # past 2 x docs_per_job, one job holds them all
+    if warned:
+        assert warnings[0].getMessage() == (
+            "21 documents have no v: one job reads them all (docs_per_job is 10)"
+        )
+
+
+def test_a_job_planned_before_missing_windows_existed_still_reads_its_range(monkeypatch):
+    """Payloads already in the database carry no "missing" key: still a plain range."""
+    es = _FakeEs(list(range(1, 21)) + [None] * 3)
+    src = _source(es, monkeypatch, docs_per_job=10)
+    old = src._sub_source(src.config)
+    old.config["window"] = {"mode": "range", "field": "v", "order": "asc", "after": None, "upto": 5}
+    assert sorted(r["data"]["v"] for r in old.fetch({})) == [1, 2, 3, 4, 5]
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+def test_the_scan_never_takes_an_edge_from_a_document_without_the_field(monkeypatch, order):
+    """5 keyword values cut into 4 windows of 2: the scan's last cursor would be the 6th
+    document, one without the field (sorted last), whose null edge overlaps windows."""
+    es = _FakeEs([1, 2, 3, 4, 5, None, None, None], order, field_type="keyword")
+    src = _source(es, monkeypatch, docs_per_job=1, order=order, max_slices=4)
+
+    subs = list(src.split({}))
+
+    assert all(s.config["window"].get("upto", 0) is not None for s in subs[:-2])
+    assert sorted(r["data"]["id"] for s in subs for r in s.fetch({})) == list(range(8))

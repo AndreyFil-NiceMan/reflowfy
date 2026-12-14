@@ -163,6 +163,11 @@ def _histogram_buckets(
     return out
 
 
+def _missing_query(user_query: Dict[str, Any], field: str) -> Dict[str, Any]:
+    """The query's documents that have no value for ``field``: no range matches them."""
+    return {"bool": {"filter": [user_query], "must_not": [{"exists": {"field": field}}]}}
+
+
 def _hit_record(hit: Dict[str, Any]) -> Record:
     """One search hit as a record: ``{"data": _source}``, plus ``fields`` if present.
 
@@ -630,9 +635,12 @@ class ElasticSource(BaseSource):
         """
         field, order = window["field"], window["order"]
         base = dict(resolved["base_query"])
-        clause = _range_clause(field, order, window.get("after"), window.get("upto"))
         user_query: Dict[str, Any] = base.get("query") or {"match_all": {}}
-        base["query"] = {"bool": {"filter": [user_query, clause]}}
+        if window.get("missing"):  # the documents with no value for the sort field
+            base["query"] = _missing_query(user_query, field)
+        else:
+            clause = _range_clause(field, order, window.get("after"), window.get("upto"))
+            base["query"] = {"bool": {"filter": [user_query, clause]}}
         base.pop("search_after", None)
         page_size = int(resolved["size"])
         pit_id: Optional[str] = None
@@ -679,26 +687,36 @@ class ElasticSource(BaseSource):
         else from one pre-scan of every document's sort key under a short PIT
         (:meth:`_scan_boundaries`: one request per ``size`` documents). Either way a
         window is ``(edge[k-1], edge[k]]`` and the windows cover the whole axis, so
-        every document lands in exactly one; documents sharing a value at an edge all
-        land in one window, so windows are approximately, not exactly, ``docs_per_job``
-        big.
+        every document with a value lands in exactly one; documents sharing a value at
+        an edge all land in one window, so windows are approximately, not exactly,
+        ``docs_per_job`` big.
+
+        A range matches no document that lacks the field, so those get one more job of
+        their own (``window["missing"]``), and the windows are sized on the rest.
         """
         field, order = _first_sort_key(resolved["base_query"])
         docs_per_job = int(resolved["docs_per_job"])
-        num_windows = min(ceil(count / docs_per_job), int(resolved.get("max_slices", 1024)))
+        max_slices = int(resolved.get("max_slices", 1024))
+        if min(ceil(count / docs_per_job), max_slices) <= 1:
+            yield self  # one job, no range: it reads every document
+            return
+        started = time.monotonic()
+        missing = self._count_missing(client, resolved, field)
+        present = count - missing
+        num_windows = min(ceil(present / docs_per_job), max_slices)
         if num_windows <= 1:
             yield self
             return
-        window_size = ceil(count / num_windows)
-        started = time.monotonic()
+        window_size = ceil(present / num_windows)
         planned = self._histogram_boundaries(
             client, resolved, field, order, window_size, num_windows
         )
         if planned.boundaries is None:
-            boundaries = self._scan_boundaries(client, resolved, window_size, num_windows)
-            method, requests = "scan", planned.requests + ceil(count / int(resolved["size"]))
+            boundaries = self._scan_boundaries(client, resolved, field, window_size, num_windows)
+            method, requests = "scan", planned.requests + ceil(present / int(resolved["size"]))
         else:
             boundaries, method, requests = planned.boundaries, "histogram", planned.requests
+        requests += 1  # the count of documents without the field
         took = round(time.monotonic() - started, 3)
         logger.info(
             "Planned %d range windows on %s by %s in %.1fs (%d requests)",
@@ -712,10 +730,19 @@ class ElasticSource(BaseSource):
                 "method": method,
                 "fallback_reason": planned.reason,
                 "windows": len(boundaries) + 1,
+                "missing_docs": missing,
                 "requests": requests,
                 "duration_seconds": took,
             },
         )
+        if missing > 2 * docs_per_job:
+            logger.warning(
+                "%d documents have no %s: one job reads them all (docs_per_job is %d)",
+                missing,
+                field,
+                docs_per_job,
+                extra={"event": "range_missing_sort_field", "missing_docs": missing},
+            )
         edges: List[Any] = [None, *boundaries, None]
         for after, upto in zip(edges[:-1], edges[1:]):
             sub = self._sub_source(resolved)
@@ -727,15 +754,40 @@ class ElasticSource(BaseSource):
                 "upto": upto,
             }
             yield sub
+        if missing:
+            sub = self._sub_source(resolved)
+            sub.config["window"] = {
+                "mode": WINDOW_RANGE,
+                "field": field,
+                "order": order,
+                "missing": True,
+            }
+            yield sub
+
+    def _count_missing(self, client: Elasticsearch, resolved: Dict[str, Any], field: str) -> int:
+        """How many of the query's documents have no value for ``field``."""
+        user_query: Dict[str, Any] = resolved["base_query"].get("query") or {"match_all": {}}
+        body = {"query": _missing_query(user_query, field)}
+        return int(_body(client.count(index=resolved["index"], body=body)).get("count", 0))
 
     def _scan_boundaries(
-        self, client: Elasticsearch, resolved: Dict[str, Any], window_size: int, num_windows: int
+        self,
+        client: Elasticsearch,
+        resolved: Dict[str, Any],
+        field: str,
+        window_size: int,
+        num_windows: int,
     ) -> List[Any]:
         """Window edges from a pre-scan of the sort keys under a short PIT, in sort order.
 
         The key's value at every ``window_size``-th document; equal neighbours merged.
-        The PIT is closed before returning.
+        Only documents with a value for ``field`` are scanned: the others (sorted last)
+        have no value to cut at, and their own job reads them. The PIT is closed before
+        returning.
         """
+        user_query: Dict[str, Any] = resolved["base_query"].get("query") or {"match_all": {}}
+        with_value = {"bool": {"filter": [user_query, {"exists": {"field": field}}]}}
+        resolved = {**resolved, "base_query": {**resolved["base_query"], "query": with_value}}
         pit_id = client.open_point_in_time(
             index=resolved["index"], keep_alive=_pit_keep_alive(resolved)
         )["id"]
@@ -1051,7 +1103,8 @@ def elastic_source(
         boundary value stay together, so job sizes are only approximately
         ``docs_per_job``. When that field is numeric or a date, planning takes a
         few aggregation requests (histogram counts), not a scan of every
-        document; other fields (keyword) fall back to the scan. Requires
+        document; other fields (keyword) fall back to the scan. Documents
+        without the sort field match no range: one more job reads them. Requires
         ``base_query["sort"]`` to start with a field:
 
         >>> source = elastic_source(

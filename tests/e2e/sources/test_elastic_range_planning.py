@@ -175,17 +175,26 @@ class TestRangeWindowPlanning:
 
     @pytest.mark.parametrize(
         "sort_field,method,reason",
-        [("user_id", "histogram", None), ("event_type", "scan", "field type keyword")],
-        ids=["histogram", "scan"],
+        [
+            ("user_id", "histogram", None),
+            ("event_type", "scan", "field type keyword"),
+            # only purchases have an amount: the others are read by a job of their own
+            ("amount", "histogram", None),
+        ],
+        ids=["histogram", "scan", "missing-values"],
     )
     def test_range_windows_deliver_every_doc_exactly_once(self, client, sort_field, method, reason):
-        execution_id, stats = self._run(client, {"sort_field": sort_field})
+        # ~1 doc in 6 is a purchase with an amount: smaller jobs keep that case windowed
+        per_job = 20 if sort_field == "amount" else 60
+        execution_id, stats = self._run(client, {"sort_field": sort_field, "docs_per_job": per_job})
 
         plan = self._plan_of(execution_id)
         assert (plan["method"], plan.get("fallback_reason")) == (method, reason), plan
-        if method == "histogram":  # field_caps, min/max, one histogram: no refining round
-            assert plan["requests"] == 3, plan
-        assert plan["windows"] == stats["total_jobs"] >= 2, (plan, stats)
+        if method == "histogram":  # field_caps, min/max, one histogram, the missing count
+            assert plan["requests"] == 4, plan
+        assert (plan["missing_docs"] > 0) is (sort_field == "amount"), plan
+        jobs = plan["windows"] + (1 if plan["missing_docs"] else 0)
+        assert jobs == stats["total_jobs"] and plan["windows"] >= 2, (plan, stats)
         self._assert_each_doc_delivered_once("e2e-test-events")
 
     @pytest.mark.parametrize(
@@ -203,8 +212,9 @@ class TestRangeWindowPlanning:
 
         plan = self._plan_of(execution_id)
         assert plan["method"] == "histogram", plan
-        # field_caps, min/max, the histogram, then at least one round splitting the dense
-        # bucket: without it the 240 docs of that second would be one or two jobs.
-        assert plan["requests"] >= 4, plan
+        # field_caps, min/max, the histogram, the missing count, then at least one round
+        # splitting the dense bucket: without it the 240 docs of that second would be one
+        # or two jobs.
+        assert plan["requests"] >= 5, plan
         assert plan["windows"] == stats["total_jobs"] >= 12, (plan, stats)
         self._assert_each_doc_delivered_once(SKEW_INDEX)

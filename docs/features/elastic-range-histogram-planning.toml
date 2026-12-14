@@ -34,3 +34,25 @@ e2e_exempt = { "reflowfy/sources/elastic.py:802-803" = "every matching document 
 
 [cover.observability]
 logs = ["range_windows_planned"]
+
+[[cover]]
+what = """window_mode="range" no longer drops documents that have no value for the first sort key.
+A range filter matches none of them, so once a plan had more than one window they were read by no
+job. Planning now counts them (one count request, must_not exists), sizes the windows on the rest,
+and gives them one job of their own (window["missing"] = True, fetched with the same must_not
+exists filter). A payload planned before this (no "missing" key) still reads its plain range."""
+source = ["reflowfy/sources/elastic.py"]
+unit = [
+    "tests/unit/test_elastic_range_windows.py::test_documents_without_the_sort_field_get_a_job_of_their_own",
+    "tests/unit/test_elastic_range_windows.py::test_no_document_without_the_field_means_no_extra_job",
+    "tests/unit/test_elastic_range_windows.py::test_few_documents_with_the_field_is_one_unwindowed_job",
+    "tests/unit/test_elastic_range_windows.py::test_many_documents_without_the_field_are_logged",
+    "tests/unit/test_elastic_range_windows.py::test_a_job_planned_before_missing_windows_existed_still_reads_its_range",
+    "tests/unit/test_elastic_range_windows.py::test_the_scan_never_takes_an_edge_from_a_document_without_the_field",
+    "tests/unit/test_split_properties.py::test_elastic_range_windows_read_every_doc_once",
+]
+e2e = ["tests/e2e/sources/test_elastic_range_planning.py::TestRangeWindowPlanning::test_range_windows_deliver_every_doc_exactly_once"]
+e2e_dist = ["tests/e2e_distributed/test_abstract_pipelines.py::TestElasticsearchSource::test_range_windows_cut_from_counts_hold_exactly_docs_per_job"]
+
+[cover.observability]
+logs = ["range_missing_sort_field", "missing_docs"]
