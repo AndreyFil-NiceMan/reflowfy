@@ -61,6 +61,7 @@ WEBHOOK_READERS = (
     "sources/test_elastic_composite.py",
     "sources/test_elastic_hits.py",
     "sources/test_elastic_source.py",
+    "sources/test_elastic_range_planning.py",
     "test_advanced_transformations.py",
     "test_api_routes.py",
     "test_async_transform.py",

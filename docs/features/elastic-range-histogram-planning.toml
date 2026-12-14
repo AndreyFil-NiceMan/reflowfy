@@ -1,0 +1,63 @@
+feature = "Elasticsearch range windows planned from histogram counts instead of a scan of every sort key"
+
+[[cover]]
+what = """window_mode="range" planning on a numeric or date first sort key: the window edges come
+from field_caps + min/max + one 50 000-bucket histogram + up to 3 rounds that split every bucket
+holding more than a window, instead of a search_after pre-scan of every document (3M docs:
+~3000 sequential requests, 53 s locally and 10-12 min on a user's cluster, down to 0.2-1.8 s).
+Where a window needs only part of a bucket the edge is placed inside it in proportion, and
+refinement is batched under the bucket cap, so 30 000 jobs plan in 0.2-1.2 s (scan: 54 s) at a
+median of docs_per_job. Any edges partition the axis, so every document is read exactly once. A keyword field, no values or a refused
+aggregation falls back to the pre-scan, unchanged."""
+source = ["reflowfy/sources/elastic.py"]
+unit = [
+    "tests/unit/test_elastic_range_windows.py::test_a_numeric_field_is_planned_from_counts_without_a_pit",
+    "tests/unit/test_elastic_range_windows.py::test_integer_windows_are_exactly_docs_per_job",
+    "tests/unit/test_elastic_range_windows.py::test_a_dense_cluster_is_split_again_so_windows_stay_near_docs_per_job",
+    "tests/unit/test_elastic_range_windows.py::test_refining_stops_after_the_last_round",
+    "tests/unit/test_elastic_range_windows.py::test_a_job_smaller_than_a_bucket_is_cut_inside_it",
+    "tests/unit/test_elastic_range_windows.py::test_decimal_jobs_smaller_than_a_bucket_are_cut_inside_it",
+    "tests/unit/test_elastic_range_windows.py::test_refining_many_heavy_buckets_stays_under_the_bucket_cap",
+    "tests/unit/test_elastic_range_windows.py::test_a_decimal_bucket_too_thin_to_cut_inside_is_cut_at_its_end",
+    "tests/unit/test_elastic_range_windows.py::test_decimal_values_with_ties_are_read_exactly_once",
+    "tests/unit/test_elastic_range_windows.py::test_one_value_everywhere_is_one_window",
+    "tests/unit/test_elastic_range_windows.py::test_max_slices_caps_histogram_windows",
+    "tests/unit/test_elastic_range_windows.py::test_falls_back_to_the_scan_and_says_why",
+    "tests/unit/test_elastic_range_windows.py::test_the_plan_is_logged_with_its_method_and_cost",
+    "tests/unit/test_elastic_range_windows.py::test_planning_pit_is_closed_and_each_job_closes_its_own",
+    "tests/unit/test_split_properties.py::test_elastic_range_windows_read_every_doc_once",
+]
+e2e = [
+    "tests/e2e/sources/test_elastic_range_planning.py::TestRangeWindowPlanning::test_range_windows_deliver_every_doc_exactly_once",
+    "tests/e2e/sources/test_elastic_range_planning.py::TestRangeWindowPlanning::test_a_skewed_date_index_still_gets_jobs_near_docs_per_job",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_abstract_pipelines.py::TestElasticsearchSource::test_range_windows_cut_from_counts_hold_exactly_docs_per_job",
+    "tests/e2e_distributed/test_abstract_pipelines.py::TestElasticsearchSource::test_every_doc_is_delivered_exactly_once",
+]
+e2e_exempt = { "reflowfy/sources/elastic.py:893-894" = "every matching document lacks the sort field: a stock e2e index cannot be both counted and fall back cleanly; unit-tested (no-values)", "reflowfy/sources/elastic.py:920-922" = "the cluster refuses the aggregation (e.g. search.max_buckets set below 50 000), which needs a reconfigured cluster; unit-tested (refused)" }
+
+[cover.observability]
+logs = ["range_windows_planned"]
+
+[[cover]]
+what = """window_mode="range" no longer drops documents that have no value for the first sort key.
+A range filter matches none of them, so once a plan had more than one window they were read by no
+job. Planning now counts them (one count request, must_not exists), sizes the windows on the rest,
+and gives them one job of their own (window["missing"] = True, fetched with the same must_not
+exists filter). A payload planned before this (no "missing" key) still reads its plain range."""
+source = ["reflowfy/sources/elastic.py"]
+unit = [
+    "tests/unit/test_elastic_range_windows.py::test_documents_without_the_sort_field_get_a_job_of_their_own",
+    "tests/unit/test_elastic_range_windows.py::test_no_document_without_the_field_means_no_extra_job",
+    "tests/unit/test_elastic_range_windows.py::test_few_documents_with_the_field_is_one_unwindowed_job",
+    "tests/unit/test_elastic_range_windows.py::test_many_documents_without_the_field_are_logged",
+    "tests/unit/test_elastic_range_windows.py::test_a_job_planned_before_missing_windows_existed_still_reads_its_range",
+    "tests/unit/test_elastic_range_windows.py::test_the_scan_never_takes_an_edge_from_a_document_without_the_field",
+    "tests/unit/test_split_properties.py::test_elastic_range_windows_read_every_doc_once",
+]
+e2e = ["tests/e2e/sources/test_elastic_range_planning.py::TestRangeWindowPlanning::test_range_windows_deliver_every_doc_exactly_once"]
+e2e_dist = ["tests/e2e_distributed/test_abstract_pipelines.py::TestElasticsearchSource::test_range_windows_cut_from_counts_hold_exactly_docs_per_job"]
+
+[cover.observability]
+logs = ["range_missing_sort_field", "missing_docs"]

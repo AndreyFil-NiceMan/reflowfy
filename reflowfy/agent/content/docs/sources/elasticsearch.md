@@ -17,7 +17,7 @@ from reflowfy import elastic_source
 | `url` | `str` | required | Elasticsearch URL |
 | `index` | `str` | required | Index or index pattern |
 | `base_query` | `dict` | required | Query body (`query`, `sort`, `_source`, `aggs`...). Supports `{{ param }}` templates |
-| `size` | `int` | `1000` | Documents per search page (and per pre-scan page when planning) |
+| `size` | `int` | `1000` | Documents per search page (and per pre-scan page when planning needs one) |
 | `scroll` | `str` | `"2m"` | Scroll timeout per page, used when a job scrolls |
 | `auth` | `tuple` | `None` | `(username, password)` for basic auth. Pass the password as `secret("ENV")` |
 | `verify_certs` | `bool` | `True` | Verify TLS certificates |
@@ -62,7 +62,7 @@ class LogsPipeline(AbstractPipeline[RuntimeParams]):
 The manager first counts the matching documents; a query that matches nothing plans no jobs.
 
 - **Without `docs_per_job`** the run is one job: one worker scrolls through every match, `size` documents per page. Fine for small result sets; nothing runs in parallel.
-- **With `docs_per_job=N`** the manager plans `min(ceil(count / N), max_slices)` jobs. It finds the window boundaries with one `search_after` pre-scan of the sort keys (no document bodies), so it scales past `index.max_result_window`. No documents are fetched while planning.
+- **With `docs_per_job=N`** the manager plans `min(ceil(count / N), max_slices)` jobs. In snapshot mode it finds the window boundaries with one `search_after` pre-scan of the sort keys (no document bodies), so it scales past `index.max_result_window`; range mode usually cuts them from counts instead (see [Planning range windows](#planning-range-windows)). No documents are fetched while planning.
 
 `docs_per_job=1` gives one job per document. On large result sets that is a very large number of jobs (each its own message, database row and query), so pick a larger value unless you need per-document isolation.
 
@@ -91,6 +91,17 @@ elastic_source(
 ```
 
 After an Elasticsearch restart in range mode, re-run the failed jobs with `POST /executions/{id}/retry-failed` (see [Executions](../operations/executions.md)). A field whose values are all equal cannot be cut and gives one big job.
+
+### Planning range windows
+
+How long planning takes depends on the type of the first sort field:
+
+- **A number or a date:** the window edges are cut from document counts (a few aggregation requests), so planning takes seconds even for millions of documents. A window that needs only part of a value bucket is cut inside it in proportion, so jobs stay close to `docs_per_job`.
+- **A keyword field** (or when the cluster refuses the aggregation, for example a lower `search.max_buckets`): planning falls back to scanning every document's sort key, one request per `size` documents. That can take a minute on millions of documents, so **sort range windows by a number or a date**.
+
+**Documents without the sort field** match no range. Planning counts them and adds one extra job that reads exactly those. If there are more than twice `docs_per_job` of them, the manager logs the warning `range_missing_sort_field`, since that one job holds them all.
+
+Each plan logs `range_windows_planned` on the manager, with `method` (`histogram` or `scan`), `fallback_reason`, `windows`, `missing_docs`, `requests` and `duration_seconds`.
 
 ### `pit_keep_alive`
 

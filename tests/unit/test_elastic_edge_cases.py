@@ -50,6 +50,8 @@ class _Es(_FakeEs):
     ) -> Dict[str, Any]:
         self.searches += 1
         body = body or {}
+        if "aggs" in body:  # range planning's counts
+            return super().search(body=body, index=index)
         if scroll is not None:  # classic scroll: no PIT
             hits = [
                 {"_source": {"v": d["v"], "id": d["id"]}, "sort": [d["v"], d["id"]]}
