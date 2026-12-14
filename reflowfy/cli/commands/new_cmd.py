@@ -116,7 +116,7 @@ class {class_name}(PushPipeline[{class_name}Params]):
 
     # The pushed records are each job's records: nothing is fetched. To use them
     # as keys instead, implement define_source; the job's share is
-    # runtime_params["pushed_records"]:
+    # runtime_params.get("pushed_records"):
     #
     # def define_source(self, runtime_params: {class_name}Params) -> BaseSource:
     #     from reflowfy import id_based_api_source
