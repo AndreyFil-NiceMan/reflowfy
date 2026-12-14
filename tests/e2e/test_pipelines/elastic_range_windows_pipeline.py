@@ -36,6 +36,7 @@ class RangeWindowsParams(RuntimeParams, total=False):
     index: Annotated[NotRequired[str], Param("Index to read", default=INDEX_NAME)]
     sort_field: Annotated[NotRequired[str], Param("First sort key", default="user_id")]
     docs_per_job: Annotated[NotRequired[int], Param("Target docs per job", default=60)]
+    order: Annotated[NotRequired[str], Param("Sort order: asc | desc", default="asc")]
 
 
 class E2EElasticRangeWindowsPipeline(AbstractPipeline[RangeWindowsParams]):
@@ -47,7 +48,9 @@ class E2EElasticRangeWindowsPipeline(AbstractPipeline[RangeWindowsParams]):
     def define_source(self, runtime_params: RangeWindowsParams):
         query: Dict[str, Any] = {
             "query": {"match_all": {}},
-            "sort": [{runtime_params.get("sort_field", "user_id"): "asc"}],
+            "sort": [
+                {runtime_params.get("sort_field", "user_id"): runtime_params.get("order", "asc")}
+            ],
         }
         return e2e_elastic(
             index=runtime_params.get("index", INDEX_NAME),

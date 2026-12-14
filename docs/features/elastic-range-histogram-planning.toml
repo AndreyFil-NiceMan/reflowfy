@@ -30,6 +30,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_abstract_pipelines.py::TestElasticsearchSource::test_range_windows_cut_from_counts_hold_exactly_docs_per_job",
     "tests/e2e_distributed/test_abstract_pipelines.py::TestElasticsearchSource::test_every_doc_is_delivered_exactly_once",
 ]
+e2e_exempt = { "reflowfy/sources/elastic.py:802-803" = "every matching document lacks the sort field: a stock e2e index cannot be both counted and fall back cleanly; unit-tested (no-values)", "reflowfy/sources/elastic.py:825-827" = "the cluster refuses the aggregation (e.g. search.max_buckets set below 50 000), which needs a reconfigured cluster; unit-tested (refused)" }
 
 [cover.observability]
 logs = ["range_windows_planned"]

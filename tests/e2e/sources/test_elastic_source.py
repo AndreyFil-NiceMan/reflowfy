@@ -361,7 +361,13 @@ def skewed_index(check_elasticsearch):
         es.options(ignore_status=404).indices.delete(index=SKEW_INDEX)
         es.indices.create(
             index=SKEW_INDEX,
-            mappings={"properties": {"@timestamp": {"type": "date"}, "n": {"type": "long"}}},
+            mappings={
+                "properties": {
+                    "@timestamp": {"type": "date"},
+                    "score": {"type": "double"},  # the same skew, as decimal seconds
+                    "n": {"type": "long"},
+                }
+            },
             settings={"number_of_shards": 1, "number_of_replicas": 0},
         )
         t0 = 1_700_000_000_000
@@ -370,7 +376,7 @@ def skewed_index(check_elasticsearch):
         helpers.bulk(
             es,
             (
-                {"_index": SKEW_INDEX, "_source": {"@timestamp": ts, "n": i}}
+                {"_index": SKEW_INDEX, "_source": {"@timestamp": ts, "score": ts / 1000, "n": i}}
                 for i, ts in enumerate(stamps)
             ),
             refresh=True,
@@ -447,10 +453,17 @@ class TestElasticRangeWindows:
         assert stats["total_jobs"] >= 2, "range mode should fan out into several jobs"
         assert self._delivered(expected) == expected, f"expected {expected} records exactly once"
 
-    def test_a_skewed_date_index_still_gets_jobs_near_docs_per_job(self, client, skewed_index):
+    @pytest.mark.parametrize(
+        "sort_field,order",
+        [("@timestamp", "asc"), ("score", "desc")],
+        ids=["date-asc", "double-desc"],
+    )
+    def test_a_skewed_date_index_still_gets_jobs_near_docs_per_job(
+        self, client, skewed_index, sort_field, order
+    ):
         stats = self._run_and_count(
             client,
-            {"index": SKEW_INDEX, "sort_field": "@timestamp", "docs_per_job": 20},
+            {"index": SKEW_INDEX, "sort_field": sort_field, "order": order, "docs_per_job": 20},
         )
 
         assert (
