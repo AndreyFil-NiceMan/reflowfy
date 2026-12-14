@@ -9,6 +9,8 @@ variables (defaults in parentheses):
     E2E_DIST_SINK_INTERNAL_URL  the sink as the *workers* see it            (http://e2e-sink:8080)
     E2E_DIST_ES_INTERNAL_URL    Elasticsearch as the workers see it         (http://es:9200)
     E2E_DIST_ES=1               also run the Elasticsearch tests (index "docs" with seq 1..N)
+    E2E_DIST_LOGS_ES_URL        Elasticsearch holding the manager's shipped logs, reflowfy-logs-*
+                                (http://localhost:9201); read by the range-planning ES test
     E2E_DIST_KILL_WORKER_CMD    shell command that force-kills one worker   (enables @chaos worker tests)
     E2E_DIST_RESTART_MANAGER_CMD  shell command that force-kills the manager (enables @chaos manager tests)
 
@@ -57,7 +59,9 @@ def _deployment_is_reachable() -> None:
         manager = httpx.get(f"{MANAGER_URL}/health", timeout=5)
         sink = httpx.get(f"{SINK_URL}/health", timeout=5)
     except httpx.HTTPError as exc:
-        pytest.skip(f"no distributed deployment reachable ({exc}); see tests/e2e_distributed/README.md")
+        pytest.skip(
+            f"no distributed deployment reachable ({exc}); see tests/e2e_distributed/README.md"
+        )
     if manager.status_code != 200 or sink.status_code != 200:
         pytest.skip(f"manager {manager.status_code} / sink {sink.status_code}: not healthy")
     names = {p["name"] for p in httpx.get(f"{MANAGER_URL}/pipelines", timeout=10).json()}
