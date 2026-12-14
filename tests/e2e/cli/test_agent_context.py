@@ -118,3 +118,9 @@ def test_the_scaffolded_context_is_there_and_its_example_pipeline_runs(project):
         assert "from reflowfy." not in text
         assert "from reflowfy import BaseDestination" in text
         assert 'runtime_params["pushed_records"]' not in text
+
+    # An agent runs `--json` and reads stdout; a failure before the report says why on stderr.
+    missing = project.cli("test", "e2e_agent_orders", "--no-input", "--json", env=live_env())
+    assert missing.code == 2, str(missing)
+    assert missing.out == ""
+    assert "Required parameter 'region' not supplied" in missing.err

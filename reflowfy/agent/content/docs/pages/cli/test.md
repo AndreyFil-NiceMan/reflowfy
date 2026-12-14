@@ -119,7 +119,9 @@ A failing step names itself, the record's position and the line. Logs are plain 
 ## JSON output
 
 With `--json`, stdout holds only the report; everything else (logs, anything the pipeline
-prints, `console_destination` output) goes to stderr.
+prints, `console_destination` output, the command's own progress lines) goes to stderr.
+A run that fails before the report (a required parameter missing with `--no-input`, a pipeline
+that is not found) exits non-zero with stdout empty and the reason on stderr, so read both.
 
 ```json
 {

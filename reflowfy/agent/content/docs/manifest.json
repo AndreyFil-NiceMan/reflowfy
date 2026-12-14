@@ -381,7 +381,7 @@
       "url": "https://reflowfy.dev/cli/test",
       "path": "pages/cli/test.md",
       "description": "Run a pipeline in your terminal, with no Docker, Kafka or database, and see what each step did.",
-      "sha256": "0778a31df795f2ee76b184d913586f85240fb61959722aa3707d01374c923331"
+      "sha256": "9dac78078da39fee711f3200fbd8bdb355f20e67468b0548079758fcef08843b"
     },
     {
       "id": "cli/docs",

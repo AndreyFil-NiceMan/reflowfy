@@ -433,10 +433,12 @@ def register(app: typer.Typer) -> None:
         # --json is a data channel; rich output would corrupt it, and so would log
         # lines on stdout (skips are logged), so those move to stderr.
         # So does anything the pipeline prints (console_destination, a print() in a
-        # step): until the report, stdout is stderr.
+        # step): until the report, stdout is stderr. The console follows sys.stdout, so
+        # its progress and its errors land on stderr too. It used to be muted, and a
+        # failure before the report (a required parameter missing with --no-input, an
+        # unknown pipeline) exited 2 with nothing on either stream.
         report_out = sys.stdout
         if opts.as_json:
-            console.quiet = True
             for handler in logging.getLogger("reflowfy").handlers:
                 if getattr(handler, "stream", None) is sys.stdout:
                     cast("logging.StreamHandler[Any]", handler).setStream(sys.stderr)
@@ -491,7 +493,6 @@ def register(app: typer.Typer) -> None:
         strict = opts.fail_fast or not runs_push_batches(resolved) or len(reports) <= 1
 
         if opts.as_json:
-            console.quiet = False
             payload = {
                 "pipeline": resolved.name,
                 "params": {k: v for k, v in params.items()},
