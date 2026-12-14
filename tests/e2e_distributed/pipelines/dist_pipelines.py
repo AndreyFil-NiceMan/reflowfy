@@ -121,6 +121,7 @@ class EsParams(RuntimeParams, total=False):
     max_seq: Annotated[NotRequired[int], Param("Highest seq", default=10000)]
     docs_per_job: Annotated[NotRequired[int], Param("Docs per job", default=500)]
     window_mode: Annotated[NotRequired[str], Param("snapshot | range", default="snapshot")]
+    order: Annotated[NotRequired[str], Param("Sort order of seq: asc | desc", default="asc")]
 
 
 def _csv_ints(value: Any) -> Set[int]:
@@ -379,7 +380,7 @@ class DistAbstractEs(AbstractPipeline[EsParams]):
                         }
                     }
                 },
-                "sort": [{"seq": "asc"}],
+                "sort": [{"seq": runtime_params.get("order", "asc")}],
             },
             size=500,
             docs_per_job=runtime_params.get("docs_per_job", 500),
