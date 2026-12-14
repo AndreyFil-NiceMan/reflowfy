@@ -26,6 +26,7 @@ def test_creates_the_project(project):
         "docker-compose.yml",
         ".env",
         ".dockerignore",
+        ".gitignore",
     ]:
         assert (p / rel).is_file(), rel
     deps = tomllib.loads((p / "pyproject.toml").read_text())["project"]["dependencies"]

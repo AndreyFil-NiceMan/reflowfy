@@ -72,6 +72,11 @@ class TestContent:
             assert "get_page" in text or "search_docs" in text, name
             assert "skill install --docs-url" in text, name  # what to do without the tools
 
+    def test_the_skill_knows_init_writes_a_gitignore(self) -> None:
+        # init writes one: an agent told otherwise adds or overwrites it.
+        skill = (agent.CONTENT_DIR / "SKILL.md").read_text()
+        assert "has no `.gitignore`" not in skill and "`.gitignore` keeps `.env`" in skill
+
     def test_every_name_imported_from_reflowfy_exists(self) -> None:
         for name, number, code in _python_blocks():
             for node in ast.walk(ast.parse(code)):

@@ -53,6 +53,8 @@ def test_the_scaffolded_context_is_there_and_its_example_pipeline_runs(project):
     assert [f.name for f in skill.iterdir()] == ["SKILL.md"]
     # No docs server was named: no MCP entry. `skill install --docs-url` adds it.
     assert not (project.path / ".mcp.json").exists()
+    # The .env init writes holds the Kafka password: the project's .gitignore keeps it out.
+    assert ".env" in (project.path / ".gitignore").read_text().splitlines()
     added = project.cli(
         "skill", "install", "--docs-url", "https://docs.example.com", env=live_env()
     )

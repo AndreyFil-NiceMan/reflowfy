@@ -77,7 +77,7 @@ Pages link to each other by relative `.md` paths: the target's id is that path w
 - A Kafka `topic` is not templatable: choosing the topic per record is what `@destination(per_record=True)` is for. A value that only varies inside one topic (key, header, URL id) is a `{field}` template on one destination.
 - `kafka_destination` does not read `KAFKA_SASL_*` for you: pass `security_protocol`, `sasl_mechanism`, `sasl_username`, `sasl_password` (from env) when the cluster needs them.
 - The scaffold sets a placeholder `rate_limit`; keep it only if you mean to throttle (unset means unlimited).
-- Scaffolded tests are `xfail(strict=True)`: delete the marker when you implement the pipeline, or the passing test fails the suite. The scaffold has no `.gitignore` (add `__pycache__/`, `.venv/`, `.env`) and `reflowfy build` needs `uv.lock`.
+- Scaffolded tests are `xfail(strict=True)`: delete the marker when you implement the pipeline, or the passing test fails the suite. The scaffold's `.gitignore` keeps `.env` (it holds the Kafka password) out of git; commit `uv.lock`, which `reflowfy build` needs.
 - Transformation, destination and pipeline names are global and must be unique (they are metric labels): prefix them with the project or feature.
 - Records from `define_jobs`/`job(...)` are not wrapped either; wrap them if your steps read `record["data"]`.
 - Never log record contents or credentials. `get_logger(__name__)` is the logger `reflowfy.<module>`: in a `caplog` test filter on `logger.name`, and see `extra=` fields with `LOG_JSON=true` (`reflowfy test` prints plain text).

@@ -43,7 +43,7 @@ def _project_name(target_dir: Path) -> str:
 
 
 def _write_uv_project(target_dir: Path) -> None:
-    """Scaffold pyproject.toml and .dockerignore; existing files are left alone."""
+    """Scaffold pyproject.toml, .dockerignore and .gitignore; existing files are left alone."""
     import reflowfy
 
     templates = get_package_path() / "templates"
@@ -57,11 +57,13 @@ def _write_uv_project(target_dir: Path) -> None:
         )
         console.print("  ✅ Created pyproject.toml", style="green")
 
-    dockerignore = target_dir / ".dockerignore"
-    dockerignore_template = templates / "dockerignore.template"
-    if not dockerignore.exists() and dockerignore_template.exists():
-        dockerignore.write_text(dockerignore_template.read_text())
-        console.print("  ✅ Created .dockerignore", style="green")
+    # .gitignore keeps .env (the Kafka password, registry settings) out of the repository.
+    for name in (".dockerignore", ".gitignore"):
+        ignore = target_dir / name
+        ignore_template = templates / f"{name[1:]}.template"
+        if not ignore.exists() and ignore_template.exists():
+            ignore.write_text(ignore_template.read_text())
+            console.print(f"  ✅ Created {name}", style="green")
 
 
 def _lock(target_dir: Path) -> None:

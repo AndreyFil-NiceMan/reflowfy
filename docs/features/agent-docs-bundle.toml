@@ -10,13 +10,16 @@ config that is not JSON left alone with a warning. With no address no entry is w
 command says how to add one; init still succeeds. The docs bundle in the wheel, its cache,
 `reflowfy docs` and `reflowfy mcp` are removed: the commands exit 2. SKILL.md and AGENTS.md
 send agents to the MCP tools only. The install log's `docs_mcp` is true only when every config
-the install touched now holds this server's entry (not when one was kept or unreadable)"""
+the install touched now holds this server's entry (not when one was kept or unreadable).
+`reflowfy init` also writes a .gitignore (when missing) that keeps .env, which holds the Kafka
+password, out of git, beside the .dockerignore it already wrote"""
 source = ["reflowfy/agent/__init__.py", "reflowfy/cli/commands/skill_cmd.py", "reflowfy/cli/commands/init_cmd.py", "reflowfy/cli/main.py", "reflowfy/agent/content/SKILL.md", "reflowfy/agent/content/AGENTS.md"]
 unit = [
     "tests/unit/test_agent_context.py::TestContent::test_the_package_ships_the_skill_and_the_instructions_only",
     "tests/unit/test_agent_context.py::TestContent::test_the_skill_names_itself_and_has_only_portable_frontmatter",
     "tests/unit/test_agent_context.py::TestContent::test_the_version_placeholder_is_filled_everywhere",
     "tests/unit/test_agent_context.py::TestContent::test_the_docs_are_read_only_through_the_mcp_server",
+    "tests/unit/test_agent_context.py::TestContent::test_the_skill_knows_init_writes_a_gitignore",
     "tests/unit/test_agent_context.py::TestContent::test_every_name_imported_from_reflowfy_exists",
     "tests/unit/test_agent_context.py::TestDocsUrl::test_the_argument_wins_over_the_environment_and_mcp_is_dropped",
     "tests/unit/test_agent_context.py::TestInstall::test_both_writes_the_skill_the_instructions_and_both_mcp_configs",
@@ -28,6 +31,8 @@ unit = [
     "tests/unit/test_agent_context.py::TestInstall::test_claude_writes_the_same_as_both",
     "tests/unit/test_agent_context.py::TestInstall::test_opencode_writes_its_own_folder_and_no_claude_files",
     "tests/unit/test_agent_context.py::TestInstall::test_an_unknown_agent_is_refused",
+    "tests/unit/test_init_env.py::test_init_scaffolds_a_uv_project_and_no_requirements_txt",
+    "tests/unit/test_init_env.py::test_init_keeps_existing_pyproject_and_ignore_files",
     "tests/unit/test_agent_context.py::TestInstall::test_the_skill_is_refreshed_but_the_project_files_are_kept",
     "tests/unit/test_agent_context.py::TestInstall::test_pages_an_older_version_copied_are_removed",
     "tests/unit/test_agent_context.py::TestInstall::test_a_second_run_changes_nothing",

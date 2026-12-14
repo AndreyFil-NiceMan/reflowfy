@@ -1,0 +1,10 @@
+# .env holds the Kafka password and other settings for `reflowfy deploy`: keep it out of git.
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
