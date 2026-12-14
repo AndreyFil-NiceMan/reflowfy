@@ -82,9 +82,7 @@ def _manifest() -> Dict[str, Any]:
 
 def pages() -> List[Page]:
     """Every bundled page, in the site's sidebar order."""
-    return [
-        Page(p["id"], p["title"], p["section"], p["url"]) for p in _manifest()["pages"]
-    ]
+    return [Page(p["id"], p["title"], p["section"], p["url"]) for p in _manifest()["pages"]]
 
 
 def docs_commit() -> str:

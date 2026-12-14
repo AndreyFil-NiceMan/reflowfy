@@ -46,10 +46,7 @@ RUNNABLE_IDS = [f"{topic}-{number}" for topic, number, _ in RUNNABLE_BLOCKS]
 class TestContent:
     def test_the_bundled_pages_are_the_manifest_s_and_unedited(self) -> None:
         manifest = json.loads(agent.MANIFEST.read_text(encoding="utf-8"))
-        on_disk = {
-            p.relative_to(agent.DOCS_DIR).as_posix()
-            for p in agent.DOCS_DIR.rglob("*.md")
-        }
+        on_disk = {p.relative_to(agent.DOCS_DIR).as_posix() for p in agent.DOCS_DIR.rglob("*.md")}
         assert on_disk == {f"{p['id']}.md" for p in manifest["pages"]}
         for page in manifest["pages"]:
             text = (agent.DOCS_DIR / f"{page['id']}.md").read_text(encoding="utf-8")

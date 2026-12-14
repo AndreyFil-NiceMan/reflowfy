@@ -1,0 +1,322 @@
+{
+  "source": "github.com/AndreyFil-NiceMan/reflowfy-docs",
+  "commit": "ca2d6ba3e625996adc890cdcff3330b51ec77b25",
+  "site": "https://reflowfy.dev",
+  "pages": [
+    {
+      "id": "intro",
+      "title": "Introduction",
+      "section": "",
+      "url": "https://reflowfy.dev/intro",
+      "sha256": "ad46e36765008c77f08fc4dfe4ad8b9e2ae49d82aabb07f0ca4adc62d8a7f597"
+    },
+    {
+      "id": "getting-started/installation",
+      "title": "Installation",
+      "section": "Getting Started",
+      "url": "https://reflowfy.dev/getting-started/installation",
+      "sha256": "75cc1690f510c55c326308a66bb7bb63207cf9d86ddbd664b4b9e933fdd36cfe"
+    },
+    {
+      "id": "getting-started/quick-start",
+      "title": "Quick Start",
+      "section": "Getting Started",
+      "url": "https://reflowfy.dev/getting-started/quick-start",
+      "sha256": "7080878e1d8f3bd15d61ee007194bfc3e396e873bce8742f6a03f8b791133c58"
+    },
+    {
+      "id": "getting-started/project-structure",
+      "title": "Project Structure",
+      "section": "Getting Started",
+      "url": "https://reflowfy.dev/getting-started/project-structure",
+      "sha256": "bdd33c951140548d8c9b0a9d2c60ed733ccde5d0a0cbf93fa8d28ff350fe6426"
+    },
+    {
+      "id": "getting-started/configuration",
+      "title": "Configuration",
+      "section": "Getting Started",
+      "url": "https://reflowfy.dev/getting-started/configuration",
+      "sha256": "708d1c96d7dcc9985c9b66c488eb121d7cef7260086d73d336b1b8b74ddfde59"
+    },
+    {
+      "id": "core-concepts/pipelines/pipeline-basics",
+      "title": "Pipeline Basics",
+      "section": "Core Concepts",
+      "url": "https://reflowfy.dev/core-concepts/pipelines/pipeline-basics",
+      "sha256": "a9e4ae05e86f434c62953bc59e4772e8c60570b7cfc7f7c4842d9e4875b3c6f8"
+    },
+    {
+      "id": "core-concepts/pipelines/abstract-pipeline",
+      "title": "AbstractPipeline",
+      "section": "Core Concepts",
+      "url": "https://reflowfy.dev/core-concepts/pipelines/abstract-pipeline",
+      "sha256": "b69e67ab8b719ff0b6b68f13ef30c439760752f05f82f6591192d2c730c590e0"
+    },
+    {
+      "id": "core-concepts/pipelines/push-pipeline",
+      "title": "PushPipeline",
+      "section": "Core Concepts",
+      "url": "https://reflowfy.dev/core-concepts/pipelines/push-pipeline",
+      "sha256": "3261ac6ba94cc0fa93ed2750cd64de8c88a847e44ff1e0a4f24d43288b942337"
+    },
+    {
+      "id": "core-concepts/pipelines/pipeline-parameters",
+      "title": "Pipeline Parameters",
+      "section": "Core Concepts",
+      "url": "https://reflowfy.dev/core-concepts/pipelines/pipeline-parameters",
+      "sha256": "8e369e0633a5c381de98e52eefd5c52423622f927ff554935970712d5085afc5"
+    },
+    {
+      "id": "core-concepts/pipelines/typed-records",
+      "title": "Typed Records",
+      "section": "Core Concepts",
+      "url": "https://reflowfy.dev/core-concepts/pipelines/typed-records",
+      "sha256": "6dd9a6550e0fdbd1a672f786d67aec41ad0d43e759c8a4c668a01ba9ba898957"
+    },
+    {
+      "id": "core-concepts/sources",
+      "title": "Sources",
+      "section": "Core Concepts",
+      "url": "https://reflowfy.dev/core-concepts/sources",
+      "sha256": "6949a11043ba16caaaa1fdde2982a2ee5e052c738f1936684c6bced8176f1be2"
+    },
+    {
+      "id": "core-concepts/transformations",
+      "title": "Transformations",
+      "section": "Core Concepts",
+      "url": "https://reflowfy.dev/core-concepts/transformations",
+      "sha256": "cd6ff3be52cde74d7fafebdef42ea8b20f1c6d624ef05ffe2e64a7cf56c82b1c"
+    },
+    {
+      "id": "core-concepts/per-record-and-async",
+      "title": "Per-record and Async Transformations",
+      "section": "Core Concepts",
+      "url": "https://reflowfy.dev/core-concepts/per-record-and-async",
+      "sha256": "9c22d5c217fdcd561e8de3e63258ccaa828f73e915667cea6f8685caf9f3867e"
+    },
+    {
+      "id": "core-concepts/skipping",
+      "title": "Skipping Records and Jobs",
+      "section": "Core Concepts",
+      "url": "https://reflowfy.dev/core-concepts/skipping",
+      "sha256": "dbad5f909bd8e09b65ac4c5b56967a5544afa58aee86e5ad1eb75905cd86a3dc"
+    },
+    {
+      "id": "core-concepts/destinations",
+      "title": "Destinations",
+      "section": "Core Concepts",
+      "url": "https://reflowfy.dev/core-concepts/destinations",
+      "sha256": "c779588cd99fafb1965a9dd8da53a63d6c6c125c675034e73087ffb7002b3319"
+    },
+    {
+      "id": "core-concepts/execution-modes",
+      "title": "Execution Modes",
+      "section": "Core Concepts",
+      "url": "https://reflowfy.dev/core-concepts/execution-modes",
+      "sha256": "4bc59dbcae78c5fbecb990629b12feed5e17944ec3fb283ee624eff8d4e388c0"
+    },
+    {
+      "id": "core-concepts/secrets-and-auth",
+      "title": "Secrets and API Auth",
+      "section": "Core Concepts",
+      "url": "https://reflowfy.dev/core-concepts/secrets-and-auth",
+      "sha256": "d2469ca10edd48385cb80d1a7cce91d57cd0579ab66ec1bcdde857ad4e57ad8f"
+    },
+    {
+      "id": "sources/elasticsearch",
+      "title": "Elasticsearch Source",
+      "section": "Sources Reference",
+      "url": "https://reflowfy.dev/sources/elasticsearch",
+      "sha256": "b9486e5647085a35db6526961a5f85a9342c1d9a44fa1a7249692ee7d484fb32"
+    },
+    {
+      "id": "sources/sql",
+      "title": "SQL Source",
+      "section": "Sources Reference",
+      "url": "https://reflowfy.dev/sources/sql",
+      "sha256": "a418636782d2f750844f1f9e0c7b0c3e27d0295372a4c702822d69b9a6f09636"
+    },
+    {
+      "id": "sources/api",
+      "title": "HTTP API Source",
+      "section": "Sources Reference",
+      "url": "https://reflowfy.dev/sources/api",
+      "sha256": "9c46f4362fad9991b214d8bb48cdf844855d0554a5bf7c75a0a69ee934923160"
+    },
+    {
+      "id": "sources/s3",
+      "title": "S3 Source",
+      "section": "Sources Reference",
+      "url": "https://reflowfy.dev/sources/s3",
+      "sha256": "bbac4333df32fb93e00666c31f38946a3903d833fe42230c01da00008e2d5b16"
+    },
+    {
+      "id": "sources/custom-sources",
+      "title": "Custom Sources",
+      "section": "Sources Reference",
+      "url": "https://reflowfy.dev/sources/custom-sources",
+      "sha256": "3aafd00fcf71870fece01633d27e77377ce58c8e1c2b6e7c613c817179b59140"
+    },
+    {
+      "id": "destinations/kafka",
+      "title": "Kafka Destination",
+      "section": "Destinations Reference",
+      "url": "https://reflowfy.dev/destinations/kafka",
+      "sha256": "bd12da5e6772bd78e6ce01621d2446b78ff9ce16601d3f60465449c2084c7566"
+    },
+    {
+      "id": "destinations/api",
+      "title": "HTTP API Destination (Webhooks)",
+      "section": "Destinations Reference",
+      "url": "https://reflowfy.dev/destinations/api",
+      "sha256": "c400eb219c9299848b9c8a631d6bb53b3c074e3cd3a31b8f98b1628cfb9441fb"
+    },
+    {
+      "id": "destinations/console",
+      "title": "Console Destination",
+      "section": "Destinations Reference",
+      "url": "https://reflowfy.dev/destinations/console",
+      "sha256": "b70e623695f09531431c830a51834d580bfe2e7868dd20f2804a6be5b3472cae"
+    },
+    {
+      "id": "destinations/per-record-destinations",
+      "title": "Per-record Destinations and Fan-out",
+      "section": "Destinations Reference",
+      "url": "https://reflowfy.dev/destinations/per-record-destinations",
+      "sha256": "c75ba77e5c6a44d08862cb231c54a37686ce2087a434c2f0bff2c4e9857ed0b1"
+    },
+    {
+      "id": "operations/executions",
+      "title": "Executions and Run Control",
+      "section": "Running Pipelines",
+      "url": "https://reflowfy.dev/operations/executions",
+      "sha256": "c7772e2ac0019187f63029702923c7bd3fda6ddd201f16c0843907599f341133"
+    },
+    {
+      "id": "operations/retries",
+      "title": "Retries",
+      "section": "Running Pipelines",
+      "url": "https://reflowfy.dev/operations/retries",
+      "sha256": "e0a57925ecf9e3deb424c4871476e3b049fca4d766c4af64350b6b38b941ed73"
+    },
+    {
+      "id": "operations/deduplication",
+      "title": "Content Deduplication",
+      "section": "Running Pipelines",
+      "url": "https://reflowfy.dev/operations/deduplication",
+      "sha256": "87a6b191f1fe0310ea6c32c2176d83d3ce8ac415e1dd062cf88037b0544dcc9f"
+    },
+    {
+      "id": "operations/scheduling",
+      "title": "Scheduling",
+      "section": "Running Pipelines",
+      "url": "https://reflowfy.dev/operations/scheduling",
+      "sha256": "7121484ff3684dd2e1a8b0127b1c4246c821a1dc1250de9f49a3a010d3f3b01c"
+    },
+    {
+      "id": "operations/chaining",
+      "title": "Chaining Pipelines",
+      "section": "Running Pipelines",
+      "url": "https://reflowfy.dev/operations/chaining",
+      "sha256": "57ce09a54d3c1d8f1df81ee760b2406c297d99bdc9da88d8000712a31c7ef60c"
+    },
+    {
+      "id": "operations/observability",
+      "title": "Observability",
+      "section": "Running Pipelines",
+      "url": "https://reflowfy.dev/operations/observability",
+      "sha256": "cae355fb447c001e63d49260f95e39d34ac9f5b0b1e8576b192e076089b57028"
+    },
+    {
+      "id": "testing/testing-pipelines",
+      "title": "Testing Pipelines",
+      "section": "Testing",
+      "url": "https://reflowfy.dev/testing/testing-pipelines",
+      "sha256": "c40663a214d527bbfb1aaeeaaa73591814f607d67c3adc75d9ee7f6c5ef826bb"
+    },
+    {
+      "id": "recipes",
+      "title": "Recipes",
+      "section": "",
+      "url": "https://reflowfy.dev/recipes",
+      "sha256": "6930ce46a37a1fcb4285bf0798f439d2f315226ae99fb0cb651beb1acccb0544"
+    },
+    {
+      "id": "cli/init",
+      "title": "reflowfy init",
+      "section": "CLI Reference",
+      "url": "https://reflowfy.dev/cli/init",
+      "sha256": "8150c471cecd9450dc02a97d98de8f439a149bd84fd10c28e623a546b3f50f88"
+    },
+    {
+      "id": "cli/new",
+      "title": "reflowfy new",
+      "section": "CLI Reference",
+      "url": "https://reflowfy.dev/cli/new",
+      "sha256": "de2c4f9ce072ac86a9056154fb3ba20a7bc0eac9fb69ef0854afce054c991e5a"
+    },
+    {
+      "id": "cli/run",
+      "title": "reflowfy run",
+      "section": "CLI Reference",
+      "url": "https://reflowfy.dev/cli/run",
+      "sha256": "2d9a9b90b8aec1fb9186d753ee48d9525b3a4bb9f061e4bd820d77890e11872f"
+    },
+    {
+      "id": "cli/build",
+      "title": "reflowfy build",
+      "section": "CLI Reference",
+      "url": "https://reflowfy.dev/cli/build",
+      "sha256": "bbd2d58ead7483d181555ddb44e597a25d00a36c4c0ef30a5ff555d9cc4fae98"
+    },
+    {
+      "id": "cli/deploy",
+      "title": "reflowfy deploy",
+      "section": "CLI Reference",
+      "url": "https://reflowfy.dev/cli/deploy",
+      "sha256": "3446e9319bc81ed20673eaa338e6efb41d1bde36e142431a96c5c56e5e924683"
+    },
+    {
+      "id": "cli/check",
+      "title": "reflowfy check",
+      "section": "CLI Reference",
+      "url": "https://reflowfy.dev/cli/check",
+      "sha256": "075b52db68c8c4794370bcdd76690f0ae560003906958a4ae876e95ba65d062a"
+    },
+    {
+      "id": "cli/test",
+      "title": "reflowfy test",
+      "section": "CLI Reference",
+      "url": "https://reflowfy.dev/cli/test",
+      "sha256": "0778a31df795f2ee76b184d913586f85240fb61959722aa3707d01374c923331"
+    },
+    {
+      "id": "cli/docs",
+      "title": "reflowfy docs and the agent skill",
+      "section": "CLI Reference",
+      "url": "https://reflowfy.dev/cli/docs",
+      "sha256": "241cd7833321f50398800870357c309f1c19fe01391ff052fbebaf1b4f614b73"
+    },
+    {
+      "id": "cli/version",
+      "title": "reflowfy version",
+      "section": "CLI Reference",
+      "url": "https://reflowfy.dev/cli/version",
+      "sha256": "df0873ca6c1e6ff2162efa20c13883565d169092867cc975d955afa8e7a514b9"
+    },
+    {
+      "id": "deployment/docker-compose",
+      "title": "Docker Compose (Local)",
+      "section": "Deployment",
+      "url": "https://reflowfy.dev/deployment/docker-compose",
+      "sha256": "f6a276975d53ce6dd49f7ca381292760d25a94c88f7d8b82f863cb32bb69290a"
+    },
+    {
+      "id": "deployment/kubernetes",
+      "title": "Kubernetes / KEDA",
+      "section": "Deployment",
+      "url": "https://reflowfy.dev/deployment/kubernetes",
+      "sha256": "a5e73317f59796fa4411b4a2645dfd6fbd9cdfdb429a75ccf76e5b07f196879d"
+    }
+  ]
+}
