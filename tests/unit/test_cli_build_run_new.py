@@ -311,6 +311,16 @@ class TestNew:
         assert 'assert result.sent == [{"id": 1, "name": "example"}]' in test_text
         compile(test_text, "test_order_push.py", "exec")
 
+    @pytest.mark.parametrize("extra", [[], ["--push"]])
+    def test_new_pipeline_imports_only_from_the_top_level(self, tmp_path, extra):
+        # An agent copies the scaffold's imports; deep ones taught it the wrong paths.
+        assert cli("new", "pipeline", "flat_imports", *extra).exit_code == 0
+        text = (tmp_path / "src" / "pipelines" / "flat_imports.py").read_text()
+        assert "from reflowfy." not in text
+        assert "from reflowfy import BaseDestination" in text
+        # The reserved keys are optional: the push comment reads one with .get().
+        assert 'runtime_params["pushed_records"]' not in text
+
     def test_pipeline_suffix_is_not_doubled(self, tmp_path):
         assert cli("new", "pipeline", "users_pipeline").exit_code == 0
         text = (tmp_path / "src" / "pipelines" / "users_pipeline.py").read_text()

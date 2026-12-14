@@ -98,8 +98,7 @@ of records_per_job. Auto-registered — no need to call pipeline_registry.regist
 from typing import Any, List, Sequence
 
 from reflowfy import BaseTransformation, PushPipeline, RuntimeParams
-from reflowfy import PipelineError, get_logger
-from reflowfy.destinations.base import BaseDestination
+from reflowfy import BaseDestination, PipelineError, get_logger
 
 logger = get_logger(__name__)
 
@@ -117,13 +116,13 @@ class {class_name}(PushPipeline[{class_name}Params]):
 
     # The pushed records are each job's records: nothing is fetched. To use them
     # as keys instead, implement define_source; the job's share is
-    # runtime_params["pushed_records"]:
+    # runtime_params.get("pushed_records"):
     #
     # def define_source(self, runtime_params: {class_name}Params) -> BaseSource:
     #     from reflowfy import id_based_api_source
     #     return id_based_api_source(base_url="https://api.example.com",
     #                                endpoint_template="/users/{{id}}",
-    #                                ids=runtime_params["pushed_records"])
+    #                                ids=runtime_params.get("pushed_records", []))
 
     def define_transformations(
         self, records: List[Any], runtime_params: {class_name}Params
@@ -185,9 +184,7 @@ Auto-registered — no need to call pipeline_registry.register().
 from typing import Any, List, Sequence
 
 from reflowfy import AbstractPipeline, BaseTransformation, RuntimeParams
-from reflowfy import PipelineError, get_logger
-from reflowfy.destinations.base import BaseDestination
-from reflowfy.sources.base import BaseSource
+from reflowfy import BaseDestination, BaseSource, PipelineError, get_logger
 
 # Uncomment when you declare parameters on {class_name}Params:
 # from typing import Literal

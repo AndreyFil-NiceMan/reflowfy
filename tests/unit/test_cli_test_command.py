@@ -396,6 +396,19 @@ class TestParams:
         assert result.exit_code == 2
         assert "Required parameter 'env' not supplied" in result.output
 
+    def test_with_json_a_failure_before_the_report_is_said_on_stderr(self):
+        # It used to exit 2 with nothing on either stream: --json muted the console.
+        _pipeline("cli_required_json", params_type=CliParams)
+        result = invoke("cli_required_json", "--no-input", "--json")
+        assert result.exit_code == 2
+        assert result.stdout == ""  # stdout is for the report alone
+        assert "Required parameter 'env' not supplied" in result.stderr
+
+        unknown = invoke("cli_no_such_pipeline", "--no-input", "--json")
+        assert unknown.exit_code != 0
+        assert unknown.stdout == ""
+        assert "cli_no_such_pipeline" in unknown.stderr
+
     def test_malformed_param_flag(self):
         _pipeline("cli_malformed", params_type=CliParams)
         result = invoke("cli_malformed", "--no-input", "-p", "env")
