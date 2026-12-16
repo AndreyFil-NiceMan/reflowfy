@@ -205,8 +205,8 @@ class ExecutionManager:
             from_states: Narrow the states it may come from (within
                 ``ExecutionState.FROM[state]``): the planner moves ``pending -> running``
                 only, so a pause that landed first is not taken for a /resume.
-            no_data: Mark the execution as having had nothing to move (``no_data``),
-                in the same write as the state, so the end hooks see it.
+            no_data: Whether the execution had nothing to move (``no_data``), written
+                with any terminal state in the same write, so the end hooks see it.
 
         Returns:
             The updated Execution, or None if it does not exist or the transition was
@@ -223,8 +223,9 @@ class ExecutionManager:
             values["error_message"] = error_message
         if state in self.TERMINAL_STATES:
             values["completed_at"] = now
-        if no_data:
-            values["no_data"] = True
+            # Written on every end, so the flag always describes the latest one (a run
+            # reopened by /retry-failed that then fetches records is no longer no_data).
+            values["no_data"] = no_data
 
         query = self.db.query(Execution).filter(
             Execution.execution_id == execution_id, Execution.state.in_(allowed)
@@ -376,6 +377,8 @@ class ExecutionManager:
                     "hooks_fired_at": None,
                     "hooks_finished_at": None,
                     "hook_error": None,
+                    # Its next end decides again whether it had any data.
+                    "no_data": False,
                     "updated_at": now,
                 },
                 synchronize_session=False,

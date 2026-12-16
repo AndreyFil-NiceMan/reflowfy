@@ -597,18 +597,31 @@ class DriveLoop:
             return True
 
     @bind_log_context("execution_id", "pipeline_name")
-    def _finish_empty_plan(self, execution_id: str, pipeline_name: str) -> None:
+    def _finish_empty_plan(self, execution_id: str, pipeline_name: str) -> bool:
         """The plan has no jobs: complete the execution now, marked ``no_data``.
 
         No dispatch loop is started (no lease, no polling). Compare-and-set like any end:
         a cancel or force-fail that landed first wins, and a paused execution stays
         paused (its ``/resume`` loop finds no jobs and finishes it the same way).
+
+        Returns False when the write hit a database error: the caller then runs the
+        dispatch loop, which retries database errors with backoff and settles a run of
+        no jobs the same way, instead of failing an empty run on a Postgres blip.
         """
-        settled = self.execution_manager.update_execution_state(
-            execution_id, ExecutionState.COMPLETED, unless_jobs_unfinished=True, no_data=True
-        )
+        try:
+            settled = self.execution_manager.update_execution_state(
+                execution_id, ExecutionState.COMPLETED, unless_jobs_unfinished=True, no_data=True
+            )
+        except DBAPIError:
+            logger.warning(
+                "Could not complete the empty execution; the dispatch loop will retry",
+                exc_info=True,
+                extra={"event": "empty_plan_settle_deferred"},
+            )
+            self.execution_manager.db.rollback()
+            return False
         if settled is None:
-            return  # logged by update_execution_state (execution_transition_refused)
+            return True  # logged by update_execution_state (execution_transition_refused)
         # The same end line as every other run, so a query for finished runs finds it.
         logger.info(
             "Execution completed: no jobs",
@@ -622,6 +635,7 @@ class DriveLoop:
             },
         )
         self._report_no_data(pipeline_name, 0)
+        return True
 
     def _report_no_data(self, pipeline_name: str, jobs_total: int) -> None:
         """Log and count an execution that completed with nothing from its source.

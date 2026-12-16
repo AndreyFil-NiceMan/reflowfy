@@ -1000,6 +1000,60 @@ def test_an_empty_plan_of_a_paused_execution_ends_on_resume(db, monkeypatch, cap
     ] == ["no_jobs"]
 
 
+def test_an_empty_plan_whose_end_hits_a_database_error_is_settled_by_the_loop(
+    db, monkeypatch, caplog
+):
+    # A Postgres blip on the one write must not fail an empty run: the dispatch loop,
+    # which retries database errors, finds no jobs and completes it as no_data.
+    _pending_counted_plan(db)
+    runner = _runner(db)
+    real_update = runner.execution_manager.update_execution_state
+    calls = {"n": 0}
+
+    def blip_on_the_empty_end(execution_id: str, state: str, **kwargs: Any) -> Any:
+        if state == "completed" and kwargs.get("no_data") and calls["n"] == 0:
+            calls["n"] += 1
+            raise _db_error()
+        return real_update(execution_id, state, **kwargs)
+
+    monkeypatch.setattr(runner.execution_manager, "update_execution_state", blip_on_the_empty_end)
+    with caplog.at_level(logging.INFO, logger="reflowfy.reflow_manager"):
+        runner.run_pipeline_jobs("e", _CountedPlan.name, {"n": 0})
+
+    execution = _exec(db)
+    assert (execution.state, execution.no_data) == ("completed", True)
+    events = [getattr(r, "event", None) for r in caplog.records]
+    assert "empty_plan_settle_deferred" in events
+    assert "execution_drive_end" in events  # the loop ran and settled it
+    assert [
+        r.__dict__["reason"]
+        for r in caplog.records
+        if getattr(r, "event", None) == "execution_no_data"
+    ] == ["no_jobs"]
+
+
+def test_no_data_describes_the_latest_end_of_a_reopened_run(db):
+    db.add(
+        Execution(
+            execution_id="e", pipeline_name=_CountedPlan.name, state="running", plan_complete=True
+        )
+    )
+    db.commit()
+    manager = ExecutionManager(db)
+    manager.update_execution_state("e", "completed", no_data=True)
+    assert _exec(db).no_data is True
+
+    # /retry-failed reopens it: the flag is cleared until its next end decides again.
+    assert manager.reopen_execution("e") is not None
+    assert (_exec(db).state, _exec(db).no_data) == ("running", False)
+
+    # Every end writes the flag, so a stale True cannot outlive an end with data.
+    db.query(Execution).filter_by(execution_id="e").update({"no_data": True})
+    db.commit()
+    manager.update_execution_state("e", "completed")
+    assert (_exec(db).state, _exec(db).no_data) == ("completed", False)
+
+
 @pytest.mark.parametrize(
     "jobs, expected_state, no_data",
     [

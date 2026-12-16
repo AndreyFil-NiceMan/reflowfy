@@ -18,14 +18,16 @@ unit = [
     "tests/unit/test_pipeline_runner_drive.py::test_an_empty_plan_cancelled_before_it_ends_stays_cancelled",
     "tests/unit/test_pipeline_runner_drive.py::test_an_empty_plan_of_a_paused_execution_ends_on_resume",
     "tests/unit/test_pipeline_runner_drive.py::test_recovery_of_a_complete_empty_plan_completes_it_with_no_data",
+    "tests/unit/test_pipeline_runner_drive.py::test_an_empty_plan_whose_end_hits_a_database_error_is_settled_by_the_loop",
+    "tests/unit/test_pipeline_runner_drive.py::test_no_data_describes_the_latest_end_of_a_reopened_run",
     "tests/unit/test_db_hardening.py::test_a_missing_execution_no_data_column_is_added",
 ]
 e2e = ["tests/e2e/test_no_data.py::test_a_source_that_plans_no_job_completes_with_no_data"]
 e2e_dist = ["tests/e2e_distributed/test_no_data.py::test_a_source_that_plans_no_job_completes_with_no_data_and_dispatches_nothing"]
-e2e_exempt = { "reflowfy/reflow_manager/drive_loop.py:611" = "a cancel or pause landing between saving an empty plan and ending it: a race the e2e stack cannot time, unit-tested" }
+e2e_exempt = { "reflowfy/reflow_manager/drive_loop.py:624" = "a cancel or pause landing between saving an empty plan and ending it: a race the e2e stack cannot time, unit-tested", "reflowfy/reflow_manager/drive_loop.py:615-622" = "the empty plan's one write failing on Postgres: no e2e path breaks it, unit-tested (the loop then settles it)" }
 
 [cover.observability]
-logs = ["execution_no_data"]
+logs = ["execution_no_data", "empty_plan_settle_deferred"]
 metrics = ['reflowfy_executions_no_data_total{reason="no_jobs"}']
 
 [[cover]]
