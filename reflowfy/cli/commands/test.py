@@ -488,6 +488,19 @@ def register(app: typer.Typer) -> None:
         failed = [r for r in reports if not r.tree_ok]
         total_records = sum(len(r.transformed) for r in reports)
         total_skipped = sum(r.skipped for r in reports)
+        # Nothing came from the source: say so, as the manager does (execution_no_data),
+        # rather than reporting "0 records sent" like an ordinary run. A job the pipeline
+        # dropped (SkipJob) is its decision, not an empty source, there as here.
+        no_data = (
+            not failed
+            and sum(r.fetched for r in reports) == 0
+            and not any(r.jobs_dropped for r in reports)
+        )
+        if no_data:
+            logger.info(
+                "Source returned no data: 0 records fetched, nothing to run",
+                extra={"event": "preview_no_data", "jobs_total": sum(r.jobs for r in reports)},
+            )
         # A run of one job has nothing to be partial about, so any failure fails it.
         # Some failed jobs of several are tolerated unless --fail-fast.
         strict = opts.fail_fast or not runs_push_batches(resolved) or len(reports) <= 1
@@ -501,6 +514,7 @@ def register(app: typer.Typer) -> None:
                 "batches": [r.to_dict() for r in reports],
                 "records_out": total_records,
                 "records_skipped": total_skipped,
+                "no_data": no_data,
                 "ok": not failed,
             }
             typer.echo(json.dumps(payload, default=str, indent=2), file=report_out)
@@ -531,6 +545,12 @@ def register(app: typer.Typer) -> None:
             )
             return
 
+        if no_data:
+            console.print(
+                "\n[bold yellow]⚠️  Source returned no data: 0 records fetched, "
+                "nothing was sent[/bold yellow]"
+            )
+            return
         console.print(f"\n[bold green]✅ Test complete: {total_records} {outcome}[/bold green]")
 
 

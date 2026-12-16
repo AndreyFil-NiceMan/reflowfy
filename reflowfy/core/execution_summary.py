@@ -33,6 +33,8 @@ class ExecutionSummary:
         error_message: The execution's own error (why it failed or was cancelled), if any.
         first_errors: Up to five failed jobs' error messages, shortened.
         parent_execution_id: The execution whose hook started this one, if any.
+        no_data: Completed with nothing from the source: no jobs were planned, or every
+            job fetched 0 records.
     """
 
     execution_id: str
@@ -55,6 +57,7 @@ class ExecutionSummary:
     error_message: Optional[str] = None
     first_errors: List[str] = field(default_factory=lambda: [])
     parent_execution_id: Optional[str] = None
+    no_data: bool = False
 
     @property
     def succeeded(self) -> bool:

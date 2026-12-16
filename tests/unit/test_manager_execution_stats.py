@@ -63,6 +63,13 @@ def test_stats_with_no_jobs_yet(db):
     assert stats["completed_at"] is None and stats["created_at"] is not None
 
 
+@pytest.mark.parametrize("no_data", [True, False])
+def test_stats_say_whether_the_run_had_no_data(db, no_data):
+    _execution(db, "completed", no_data=no_data)
+    stats = _manager(db).get_execution_stats("e")
+    assert stats is not None and stats["no_data"] is no_data
+
+
 def test_batch_states_across_several_batches(db):
     _execution(db)
     _jobs(db, 1, completed=3)  # all done

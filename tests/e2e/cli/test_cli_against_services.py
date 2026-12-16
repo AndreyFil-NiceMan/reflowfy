@@ -172,6 +172,60 @@ def test_reads_a_real_source(project, source):
     assert batch["records_fetched"] == 25
 
 
+EMPTY_READS = """
+import os
+from typing import Any, List
+
+from typing_extensions import Annotated, NotRequired
+
+from reflowfy import AbstractPipeline, RuntimeParams, console_destination, elastic_source, sql_source
+from reflowfy.core.runtime_params import Param
+
+
+class EmptyParams(RuntimeParams, total=False):
+    source: Annotated[NotRequired[str], Param(default="elastic")]
+
+
+class EmptyReads(AbstractPipeline[EmptyParams]):
+    name = "cli_empty_reads"
+
+    def define_source(self, runtime_params: EmptyParams) -> Any:
+        if runtime_params.get("source") == "sql":
+            return sql_source(
+                connection_url=os.environ["SQL_CONNECTION_URL"],
+                query="SELECT * FROM test_events WHERE id < 0",
+                id_column="id",
+            )
+        return elastic_source(
+            url=os.environ["ELASTICSEARCH_URL"],
+            index="e2e-test-events",
+            base_query={"query": {"term": {"event_type": "no-such-event-type"}}},
+            docs_per_job=10,
+        )
+
+    def define_transformations(self, records: List[Any], runtime_params: EmptyParams) -> Any:
+        return []
+
+    def define_destination(self, records: List[Any], runtime_params: EmptyParams) -> Any:
+        return console_destination()
+"""
+
+
+@pytest.mark.parametrize("source", ["elastic", "sql"])
+def test_a_real_source_with_no_data_says_so(project, source):
+    project.write_pipeline("cli_empty_reads", EMPTY_READS)
+    result = cli(project, "test", "cli_empty_reads", "--no-input", "-p", f"source={source}")
+    assert result.code == 0, str(result)
+    assert "Source returned no data: 0 records fetched, nothing was sent" in result.out
+    assert "Test complete" not in result.out
+
+    as_json = cli(
+        project, "test", "cli_empty_reads", "--no-input", "--json", "-p", f"source={source}"
+    )
+    assert as_json.code == 0, str(as_json)
+    assert as_json.json["no_data"] is True and as_json.json["ok"] is True
+
+
 FOLLOWS = """
 import asyncio
 import os

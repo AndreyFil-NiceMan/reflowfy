@@ -105,6 +105,14 @@ pipeline_executions_total = Counter(
     ["pipeline", "mode"],
 )
 
+# Executions that completed with nothing to move. reason: no_jobs (the source planned
+# none) or no_records (jobs ran, none fetched a record).
+executions_no_data_total = Counter(
+    "reflowfy_executions_no_data_total",
+    "Executions that completed with no data from their source",
+    ["pipeline", "reason"],
+)
+
 # Observability self-metrics
 logs_dropped_total = Counter(
     "reflowfy_logs_dropped_total",

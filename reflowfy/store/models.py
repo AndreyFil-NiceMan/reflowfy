@@ -74,6 +74,9 @@ class Execution(Base):
     # False while the manager is still planning (saving) the execution's jobs, True once
     # every job is saved.
     plan_complete: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Completed with nothing to move: the source planned no jobs, or every job fetched
+    # 0 records. Set with the terminal state, so an empty run is not an ordinary success.
+    no_data: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Lifecycle hooks: when they were fired (exactly once per terminal state, claimed by
     # setting this), and what went wrong in them. Never changes `state`.
     hooks_fired_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
@@ -117,6 +120,7 @@ class Execution(Base):
             "error_message": self.error_message,
             "runtime_params": self.public_params(),
             "rate_limit": self.rate_limit,
+            "no_data": bool(self.no_data),
             "parent_execution_id": self.parent_execution_id,
             "depth": self.depth or 0,
             "hooks_fired_at": self.hooks_fired_at.isoformat() if self.hooks_fired_at else None,

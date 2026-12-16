@@ -73,3 +73,33 @@ def test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink
     assert_exactly_once(sink, channel, range(1, 41))
     assert_exactly_once(sink, f"{channel}.parent", range(1, 41))
     sink.reset(f"{channel}.parent")
+
+
+def test_reflowfy_test_on_a_source_with_no_data_says_so_and_sends_nothing(
+    project: Any, sink: Sink, channel: str
+) -> None:
+    """`reflowfy test dist_no_data` (an empty plan): the CLI says the source had no data,
+    as the manager does for the same run, and nothing reaches the live sink."""
+    project.write_pipeline(
+        "dist_no_data",
+        (Path(__file__).parent / "pipelines" / "dist_no_data_pipelines.py").read_text(),
+    )
+    env = {"NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost"}
+    args = [
+        "test",
+        "dist_no_data",
+        "--no-input",
+        "-p",
+        f"run={channel}",
+        "-p",
+        f"sink_url={SINK_URL}",
+    ]
+
+    result = project.cli(*args, env=env)
+    assert result.code == 0, str(result)
+    assert "Source returned no data: 0 records fetched, nothing was sent" in result.out
+
+    as_json = project.cli(*args, "--json", env=env)
+    assert as_json.code == 0, str(as_json)
+    assert json.loads(as_json.out)["no_data"] is True
+    assert sink.ids(channel) == []
