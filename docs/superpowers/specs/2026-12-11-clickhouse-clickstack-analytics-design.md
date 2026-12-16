@@ -4,7 +4,8 @@ Status: **proposal, not scheduled**. Research and plan only; no code changed.
 First written 2026-12-11; rewritten 2026-12-16 with every decision taken since
 (air-gapped product, customer-provided ClickHouse, collector in the Reflowfy
 chart, trace design, UI data mapping, data lifecycle), then updated the same
-day with the product owner's answers (D11–D16).
+day with the product owner's answers (D11–D16), then corrected after a
+review against the code (§14).
 
 ---
 
@@ -24,7 +25,7 @@ making Reflowfy heavier to install in **air-gapped** OpenShift clusters.
 | D3 | **The manager syncs finished executions and jobs from Postgres to ClickHouse** (default every 10 s, plus an immediate nudge when an execution ends). No Postgres extension, replication or ClickHouse-side pull. | Works on any Postgres; ClickHouse being down never blocks Postgres or a job; the mapping ships and is tested with Reflowfy. |
 | D4 | **The Reflowfy Helm chart deploys an OpenTelemetry Collector** (optional, stateless, namespace-scoped, no operators) that writes traces and metrics to the customer's ClickHouse (logs stay in Elasticsearch, D14). | One small stateless image; no CRDs; fits restricted OpenShift tenants. |
 | D5 | **`/metrics` stays on every service.** The collector scrapes it; Prometheus users keep working. | No code change, no compatibility break. |
-| D6 | **Traces show each job as source → every transformation → route/dedup → every destination**, with every failed or slow job kept and the rest sampled. | The view users asked for, at bounded volume. |
+| D6 | **Traces show each job as source → every transformation → route/dedup → every destination**, with every failed or slow job kept and the rest sampled. The worker records each job's `trace_id` and whether it was kept in the job's `stats`. | The view users asked for, at bounded volume; history can find a job's trace without guessing. |
 | D7 | **The UI never talks to ClickHouse.** It calls `/analytics/*` on the Reflowfy API (fixed, parameterised queries); live data still comes from the existing Postgres routes. | Credentials stay on the manager; one endpoint in an air-gapped network; schema can change without breaking the UI. |
 | D8 | **Re-running failed jobs stays a Postgres feature.** Failed executions are kept longer in Postgres (`FAILED_EXECUTION_RETENTION_HOURS`, default 7 days); ClickHouse is never the source of a retry. | Job payloads are executable state that can hold credentials; history must not become part of the execution path. |
 | D9 | **HyperDX / full ClickStack is optional and customer-run.** Reflowfy's tables follow the OpenTelemetry/ClickStack schema so HyperDX or Grafana can read them, but neither is required. | Avoids shipping HyperDX + MongoDB into air-gapped sites. |
@@ -182,6 +183,8 @@ analytics:                         # T1 (manager + api only)
   syncIntervalSeconds: 10
   syncBatch: 10000
   maxHoldHours: 72                 # cap on holding the Postgres purge while ClickHouse is down
+  # The chart refuses retentionDays*24 < retention.failedExecutionHours: history
+  # would expire before Postgres lets go of a failed run (fails `helm install`).
 
 retention:                         # Postgres (existing + new)
   executionHours: 24               # EXECUTION_RETENTION_HOURS (unchanged)
@@ -197,13 +200,19 @@ telemetry:                         # T2
     scrapeIntervalSeconds: 30
     retention: { tracesDays: 30, metricsDays: 30 }   # D11: default 30, each configurable
     persistentQueue: false         # true = PVC-backed buffer while ClickHouse is down (makes it stateful)
-    authToken: { existingSecret: '' }   # optional bearer token required from senders
+    authToken:                     # bearer token required from senders (on by default)
+      enabled: true
+      existingSecret: ''           # empty = the chart generates one and keeps it across upgrades
   traces:
     sampleRatio: '0.1'             # REFLOWFY_TRACE_SAMPLE_RATIO
     keepErrors: true               # REFLOWFY_TRACE_KEEP_ERRORS
     slowJobSeconds: ''             # REFLOWFY_TRACE_SLOW_JOB_SECONDS
     steps: true                    # REFLOWFY_TRACE_STEPS
 ```
+
+`analytics.enabled` is the only switch: the chart turns it into
+`ANALYTICS_ENABLED=true` on the manager and api. There is no separate
+`ANALYTICS_BACKEND` variable (ClickHouse is the only backend).
 
 When `telemetry.collector.enabled` is true, the chart points every service's
 `OTEL_EXPORTER_OTLP_ENDPOINT` at the collector Service. With it false,
@@ -218,6 +227,10 @@ already runs.
     discovery;
   - `NetworkPolicy`: only Reflowfy pods may send to it, and it may reach only
     the ClickHouse endpoint.
+  - **OTLP needs a token by default** (`bearertokenauth`, `authToken.enabled:
+    true`). The chart generates the secret when none is given and mounts it
+    on the services as `OTEL_EXPORTER_OTLP_HEADERS`. The NetworkPolicy alone
+    is not enough: not every cluster enforces NetworkPolicies.
   - No CRDs, cluster roles or volumes (unless `persistentQueue`).
 - **Image:** Reflowfy builds and publishes its **own minimal collector** with
   the OpenTelemetry Collector Builder. It contains only:
@@ -408,11 +421,29 @@ spans are no-ops.
   parent job's span (the context is stored on the `pipeline_starts` row).
 
 **Sampling, decided per job in the worker:** the SDK records every job's
-spans (about a dozen, in memory). A small span processor decides when
-`process_job` ends: export if the job **failed**, was **slow** (over
-`slowJobSeconds`), or falls in the random sample (`sampleRatio`); otherwise
-drop. No tail sampling in the collector is needed. That would be hard anyway:
-a job's spans can reach different collector replicas.
+spans (about a dozen, in memory). This is **not** an OpenTelemetry `Sampler`
+(a sampler decides when a span starts, before the outcome is known). It is a
+span processor, `JobSpanBuffer`, placed in front of the usual
+`BatchSpanProcessor`:
+- it holds the finished spans of each job's trace, keyed by trace id, at most
+  `REFLOWFY_TRACE_MAX_BUFFERED_SPANS` (500) per job; above that, further
+  spans are dropped and `process_job` gets a `reflowfy.spans_dropped` count;
+- when `process_job` ends it decides: export if the job **failed**, was
+  **slow** (over `slowJobSeconds`), or falls in the random sample
+  (`sampleRatio`); otherwise discard the buffer;
+- it writes the decision to the job's `JobStats` (`trace_id`, `trace_kept`),
+  which reach the job row and therefore history (§5.5). The `JobStats`
+  write happens after the decision, so the row always has it;
+- spans not belonging to a job (manager, api requests) pass straight through.
+
+No tail sampling in the collector is needed. That would be hard anyway: a
+job's spans can reach different collector replicas.
+
+**The trace id comes from the worker.** Each job is its own trace, with a
+*link* to the planning span, so its trace id is created in the worker when
+`process_job` starts. The manager's payload only carries the planning
+context, never the job's trace id. History therefore reads the job's trace id
+from `stats.trace_id`, not from the payload.
 
 **Shutdown:** the tracer provider is flushed on worker drain and manager
 shutdown.
@@ -490,6 +521,9 @@ the others do. For a job with no trace, step timings and counts are still in
   or `execution_id` (or `trace.id`) over the `reflowfy-logs-*` data view.
   This needs `KIBANA_URL` (optional; no link without it). The links point
   inside the customer's network, so it works air-gapped.
+- **Sampled-out jobs still have a `trace.id` in their logs**, but no trace in
+  ClickHouse. The UI offers "Open trace" only when `job_outcomes.trace_kept`
+  is true; the Kibana link (by `job_id`) is always offered.
 
 ---
 
@@ -511,7 +545,10 @@ the others do. For a job with no trace, step timings and counts are still in
   - executions in a terminal state;
   - jobs in a terminal state (`completed`, `failed`, `deduplicated`,
     `cancelled`);
-  - `pipeline_starts` rows.
+  - `pipeline_starts` rows, by a new `updated_at` column set on every status
+    change (`pending` → `started` | `failed`), so a row synced while
+    `pending` is synced again when the poller starts or fails it (the newer
+    version wins in ClickHouse).
   - Running work is never synced; live screens read Postgres.
 - **When:** every `ANALYTICS_SYNC_INTERVAL_SECONDS` (default **10**), up to
   `ANALYTICS_SYNC_BATCH` (10 000) rows per stream per tick.
@@ -525,16 +562,38 @@ the others do. For a job with no trace, step timings and counts are still in
     `WHERE completed_at > :ts OR (completed_at = :ts AND job_id > :id) ORDER BY completed_at, job_id LIMIT :batch`.
   - It needs a new index `idx_jobs_completed_at (completed_at, job_id)`, added
     with `IF NOT EXISTS` under `lock_timeout` like the other migrations.
-- **Clock skew:** workers stamp `completed_at` with their own clock, so reads
-  use an overlap window (`ANALYTICS_SYNC_OVERLAP_SECONDS`, 120). Keys already
-  sent inside the window are remembered (in memory, and restored from
-  ClickHouse on restart), so each job attempt is inserted once.
-- **Idempotent batches:**
-  - Each insert carries `insert_deduplication_token = sha256(stream,
-    first_key, last_key)`, so a batch retried after a timeout is not
-    inserted twice.
-  - With `deduplicate_blocks_in_dependent_materialized_views=1`, the rollup
-    does not double count either.
+- **One clock:** today the worker stamps `completed_at` with its own clock
+  (`worker/job_store.py`), and cancel and lease expiry use the manager's
+  (`reflow_manager/job_manager.py`). A worker whose clock runs behind would
+  write rows below the watermark, and they would never be synced. Phase 1
+  changes every write of `jobs.completed_at`, `executions.completed_at` and
+  `pipeline_starts.updated_at` to the database's clock
+  (`func.now()` / `statement_timestamp()`). The remaining gap is a row whose
+  transaction commits after a later one; the reads cover it with a short
+  overlap (`ANALYTICS_SYNC_OVERLAP_SECONDS`, default **30**, a commit
+  delay, not a clock skew).
+- **Exactly-once batches** (no in-memory key list):
+  1. The syncer reads the next range and **writes it to
+     `analytics_sync_state.pending_batch`** (stream, from-key, to-key, the
+     sorted keys' hash) before inserting.
+  2. It inserts the rows with
+     `insert_deduplication_token = <stream>:<that hash>`.
+  3. It moves the watermark to the range's end and clears `pending_batch`,
+     in one Postgres transaction.
+  4. After a crash or timeout, a `pending_batch` is resent first, **the same
+     rows with the same token**, so ClickHouse drops the second copy.
+  5. The overlap re-read only adds rows not yet sent: the syncer reads from
+     `watermark − overlap` and skips keys whose `(job_id, completed_at)`
+     already appears in ClickHouse for that window (one small `SELECT` on the
+     primary key).
+- **Insert deduplication must be switched on.** ClickHouse honours
+  `insert_deduplication_token` on `Replicated*` tables by default, but **not
+  on a plain `MergeTree` family table**, which is what a single-node customer
+  has. Every history table is therefore created with
+  `SETTINGS non_replicated_deduplication_window = 1000`, and inserts set
+  `deduplicate_blocks_in_dependent_materialized_views = 1` so the rollup does
+  not double count. `reflowfy analytics status` checks both, and the e2e
+  test inserts one batch twice on a single node and expects one copy.
 - **One syncer:** with several manager replicas, a lease row in
   `analytics_sync_state` (owner + heartbeat) decides who copies. Not an
   advisory lock, for the reason recorded in CLAUDE.md.
@@ -559,6 +618,21 @@ the others do. For a job with no trace, step timings and counts are still in
   in Postgres, so for up to 7 days for a run with failures.
   - Retried jobs are synced as **new attempt rows**, and the execution row is
     replaced by its newer version when it ends again.
+  - **A failure is synced before it can be retried.** `retry-failed` clears
+    the failed job's `stats`, error and `completed_at`
+    (`job_manager.requeue_failed`), so a failure not yet copied would vanish
+    from history. The route therefore answers **409 "history not synced
+    yet, try again in a moment"** while any failed job of the execution is
+    above the sync watermark (normally for under 10 s; for longer only while
+    ClickHouse is down, and then `?force=true` retries anyway and logs
+    `analytics_history_skipped` with the job count). With analytics off
+    nothing changes.
+  - **Automatic retries (`job_retry`) are not separate rows.** A retry
+    scheduled by the worker clears `completed_at` and puts the job back to
+    `pending` (`worker/job_store.py`), so only the job's final outcome is a
+    row. Its earlier errors are kept: `stats.error_history` (last 5, type +
+    200-character message) becomes the `error_history` column and
+    `retry_count` says how many were used.
   - The UI shows "retry possible until <date>", then "history only".
 - **Optional refinement:** after 24 h, delete the *completed* jobs of a failed
   execution and keep only its failed ones. Postgres counts for that run then
@@ -584,6 +658,13 @@ the others do. For a job with no trace, step timings and counts are still in
    "purge only if synced" hold.
 6. ECS `trace.id` / `span.id` on log lines (§4.5).
 7. The trace-link fix (§4.3 planning span), independent of ClickHouse.
+8. `trace_id` and `trace_kept` in `jobs.stats`, written by the worker (§4.3).
+9. Database clock for `jobs.completed_at` and `executions.completed_at`
+   (§5.2), so no row is stamped by a worker's clock.
+10. `pipeline_starts.updated_at`, set on every status change, with an index
+    `(updated_at, execution_id)`.
+11. `analytics_sync_state.pending_batch` (§5.2) and the `retry-failed` sync
+    check (§5.3).
 
 ### 5.5 Tables in `reflowfy`
 
@@ -592,11 +673,12 @@ cluster, each engine becomes its `Replicated…` variant with a `Distributed`
 table in front.
 
 ```sql
-CREATE TABLE reflowfy.job_outcomes (            -- one row per finished job attempt
+CREATE TABLE reflowfy.job_outcomes (            -- one row per time a job reached a final state (see below)
     job_id String, execution_id String,
     pipeline_name LowCardinality(String), pipeline_folder LowCardinality(String),
-    outcome LowCardinality(String),             -- completed|failed|skipped|deduplicated|cancelled
-    state LowCardinality(String),
+    outcome LowCardinality(String),             -- completed|failed|skipped|deduplicated|cancelled (derived, see below)
+    state LowCardinality(String),               -- the Postgres state as stored
+    attempt_no UInt16,                          -- 1 + times this job was requeued by retry-failed
     error_type LowCardinality(String),
     error_message String CODEC(ZSTD(3)),        -- passwords masked
     error_traceback String CODEC(ZSTD(3)),      -- D13: truncated to tracebackMaxChars, passwords masked
@@ -605,11 +687,13 @@ CREATE TABLE reflowfy.job_outcomes (            -- one row per finished job atte
     destinations UInt16, destinations_failed_optional UInt16,
     duration_ms UInt32, destination_write_ms UInt32,
     step_retries Map(LowCardinality(String), UInt16),
+    error_history Array(Tuple(type LowCardinality(String), message String)),   -- job_retry attempts
     skip_reasons Map(LowCardinality(String), UInt32),
     started_pipelines Map(LowCardinality(String), UInt32),
     created_at DateTime64(3,'UTC'), dispatched_at Nullable(DateTime64(3,'UTC')),
     completed_at DateTime64(3,'UTC'),
-    trace_id String,                            -- joins to otel.otel_traces
+    trace_id String,                            -- from stats.trace_id (worker); joins to otel.otel_traces
+    trace_kept Bool,                            -- false = sampled out, no spans exist
     synced_at DateTime64(3,'UTC') DEFAULT now64(3),
     INDEX idx_exec execution_id TYPE bloom_filter GRANULARITY 4,
     INDEX idx_err  error_type   TYPE set(100)     GRANULARITY 4
@@ -617,7 +701,8 @@ CREATE TABLE reflowfy.job_outcomes (            -- one row per finished job atte
 ENGINE = ReplacingMergeTree(synced_at)
 PARTITION BY toYYYYMM(completed_at)
 ORDER BY (pipeline_name, toStartOfHour(completed_at), job_id, completed_at)
-TTL toDateTime(completed_at) + INTERVAL {retention_days} DAY;
+TTL toDateTime(completed_at) + INTERVAL {retention_days} DAY
+SETTINGS non_replicated_deduplication_window = 1000;
 
 CREATE TABLE reflowfy.job_steps (               -- one row per step of a job attempt
     job_id String, execution_id String, pipeline_name LowCardinality(String),
@@ -631,7 +716,8 @@ CREATE TABLE reflowfy.job_steps (               -- one row per step of a job att
 ENGINE = ReplacingMergeTree(synced_at)
 PARTITION BY toYYYYMM(completed_at)
 ORDER BY (pipeline_name, step_name, toStartOfHour(completed_at), job_id, step_index, completed_at)
-TTL toDateTime(completed_at) + INTERVAL {retention_days} DAY;
+TTL toDateTime(completed_at) + INTERVAL {retention_days} DAY
+SETTINGS non_replicated_deduplication_window = 1000;
 
 CREATE TABLE reflowfy.executions (              -- one row per finished execution (newer version wins)
     execution_id String, pipeline_name LowCardinality(String),
@@ -649,18 +735,38 @@ CREATE TABLE reflowfy.executions (              -- one row per finished executio
 ENGINE = ReplacingMergeTree(synced_at)
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (pipeline_name, created_at, execution_id)
-TTL toDateTime(completed_at) + INTERVAL {retention_days} DAY;
+TTL toDateTime(completed_at) + INTERVAL {retention_days} DAY
+SETTINGS non_replicated_deduplication_window = 1000;
 
 CREATE TABLE reflowfy.pipeline_starts (
     parent_execution_id String, child_execution_id String,
     target LowCardinality(String), status LowCardinality(String),
     records UInt32, depth UInt8, error_message String CODEC(ZSTD(3)),
-    created_at DateTime64(3,'UTC'), synced_at DateTime64(3,'UTC') DEFAULT now64(3)
+    created_at DateTime64(3,'UTC'), updated_at DateTime64(3,'UTC'),
+    synced_at DateTime64(3,'UTC') DEFAULT now64(3)
 )
-ENGINE = ReplacingMergeTree(synced_at)
+ENGINE = ReplacingMergeTree(updated_at)         -- the latest status wins
 ORDER BY (parent_execution_id, child_execution_id)
-TTL toDateTime(created_at) + INTERVAL {retention_days} DAY;
+TTL toDateTime(created_at) + INTERVAL {retention_days} DAY
+SETTINGS non_replicated_deduplication_window = 1000;
 ```
+
+**How `outcome` is derived** (`facts.job_outcome_row`, table-tested): Postgres
+has no `skipped` state; a job dropped with `SkipJob` is stored `completed`
+with `stats.skip_reason`. So: `state = completed` and `skip_reason` set →
+`skipped`; otherwise `outcome = state` (`completed`, `failed`,
+`deduplicated`, `cancelled`). A job cancelled before it ran has no `stats`;
+its row has zero counts and an empty `trace_id`.
+
+**Rows are attempts; most questions are about jobs.** A job requeued by
+`/retry-failed` that then succeeds has two rows: `failed` (attempt 1) and
+`completed` (attempt 2). Each query says which it counts:
+- **Job outcomes** (success rate, execution breakdown, "failed jobs"): the
+  latest row per job, `argMax(outcome, completed_at) … GROUP BY job_id`. A
+  job that failed once and then succeeded counts as succeeded.
+- **Failure events** (errors explorer, "how often does X fail"): every row,
+  plus `error_history` for `job_retry` attempts. Labelled "failures", never
+  "failed jobs".
 
 **Rollup:** `reflowfy.pipeline_hourly`, an `AggregatingMergeTree` keyed by
 (pipeline, hour, outcome) holding `countState`, `sumState(records_output)` and
@@ -675,13 +781,17 @@ writes nothing to it.
   attempt once (§5.2).
 - Exact numbers for one execution or pipeline are read from `job_outcomes`
   with `FINAL` (cheap at that scope); the rollup serves wide time ranges.
+- **The rollup counts attempts.** It is used only for volume and failure
+  *event* charts (jobs run, records out, failures per hour, p95 duration).
+  Success rate per pipeline uses `executions` (one row per run, newest
+  version) or the per-job `argMax` above, never the rollup.
 
 ### 5.6 What is written to ClickHouse
 
 | Table | Writer | One row per | Exists in Postgres today? |
 |---|---|---|---|
 | `reflowfy.executions` | sync | finished execution | yes, except `trigger` (new) and record totals (derived) |
-| `reflowfy.job_outcomes` | sync | finished job attempt | yes (columns from `stats`; `trace_id` parsed from the payload's metadata) |
+| `reflowfy.job_outcomes` | sync | job reaching a final state (a `/retry-failed` re-run adds a row; `job_retry` attempts do not) | yes (columns from `stats`, including `trace_id`/`trace_kept`, which the worker adds in phase 1) |
 | `reflowfy.job_steps` | sync | step of a job attempt | **only durations today**; needs the `steps` list (§5.4) |
 | `reflowfy.pipeline_starts` | sync | child-run request | yes |
 | `reflowfy.pipeline_hourly` | ClickHouse (materialized view) | pipeline × hour × outcome | derived |
@@ -713,7 +823,7 @@ Everything leaving Postgres goes through the existing `redact_row` /
 `mask_url_passwords_in_text` (`reflow_manager/redaction.py`), the same path
 every route uses.
 
-### 5.9 Volume (estimates at 500k jobs/h; measured in phase 0)
+### 5.9 Volume (provisional: estimates at 500k jobs/h, to be replaced by phase 0 measurements)
 
 | Table | Rows/day | Note |
 |---|---|---|
@@ -751,10 +861,22 @@ short on disk lower `telemetry.collector.retention.tracesDays` first.
   closes), and sends it as `Authorization: Bearer`. The api forwards to the
   manager like `api/schedule_routes.py`; ClickHouse credentials exist only on
   the manager.
+  - Session storage can be read by any script on the page, so the UI loads
+    **no third-party or inline scripts**, and the api serves it with a strict
+    `Content-Security-Policy` (`default-src 'self'; script-src 'self';
+    object-src 'none'; frame-ancestors 'none'`). A unit test checks the
+    header; a UI change that needs an inline script is refused.
 - **Typed responses** (Pydantic), so the OpenAPI document is the UI's
   contract.
 - **Analytics off** (`analytics.enabled: false`): `/analytics/*` answers 404
   with a setup hint. The existing `/stats/*` routes stay.
+- **Telemetry off (T1 only):** the endpoints that read `otel.*`
+  (`/analytics/jobs/{id}/trace`, `/analytics/system`) answer **200 with
+  `{"available": false, "reason": "telemetry not enabled"}`**, not an
+  error, and the UI hides those panels. `ANALYTICS_TELEMETRY_ENABLED` (set by
+  the chart from `telemetry.collector.enabled`, or by hand for a customer's
+  own collector) says which applies. Sync lag is also on `/analytics/status`
+  (read from `analytics_sync_state`, so it works without telemetry).
 
 ### 6.2 Endpoints
 
@@ -770,9 +892,10 @@ short on disk lower `telemetry.collector.retention.tracesDays` first.
 | `GET /analytics/executions/{id}` | summary, outcome breakdown, duration distribution, slowest jobs | `job_outcomes` |
 | `GET /analytics/executions/{id}/jobs?outcome&error_type&cursor` | job search inside a run, after Postgres purged it | `job_outcomes` |
 | `GET /analytics/executions/{id}/lineage` | tree of child runs with states (bounded by `PIPELINE_START_MAX_DEPTH`) | `pipeline_starts` + `executions` |
-| `GET /analytics/jobs/{job_id}/trace` | the job's span tree (waterfall), or "not kept (sampled out)"; includes the Kibana logs link when `KIBANA_URL` is set | `otel_traces` by `job_outcomes.trace_id` |
+| `GET /analytics/jobs/{job_id}/trace` | the job's span tree (waterfall); "not kept (sampled out)" when `trace_kept` is false, without querying `otel_traces`; `available: false` without telemetry; includes the Kibana logs link when `KIBANA_URL` is set | `otel_traces` by `job_outcomes.trace_id` (**T2**) |
 | `GET /analytics/jobs/{job_id}` | the job's outcome, steps and truncated traceback | `job_outcomes`, `job_steps` |
-| `GET /analytics/system?from&to` | active workers, DLQ depth, logs dropped, CPU/memory per pod, sync lag | `otel_metrics_*` |
+| `GET /analytics/system?from&to` | active workers, DLQ depth, Elasticsearch log lines dropped, CPU/memory per pod; `available: false` without telemetry | `otel_metrics_*` (**T2**) |
+| `GET /analytics/status` | sync lag and watermark per stream, last error type, whether telemetry is enabled | `analytics_sync_state` (Postgres) |
 
 ### 6.3 Module layout and functions
 
@@ -784,9 +907,9 @@ reflowfy/analytics/                       # imports core + store only (layering 
   schema.py     MIGRATIONS: list[Migration(version, sql_single, sql_cluster)]
                 ensure_schema(client, settings) -> int ; render_sql(settings) -> str   # --print-sql
   facts.py      (pure) job_outcome_row(job) / job_step_rows(job) / execution_row(execution, totals)
-                pipeline_start_row(start) / trace_id_of(job_payload)
+                pipeline_start_row(start) / outcome_of(job)   # trace_id/trace_kept read from stats
   queries.py    overview / pipelines / timeseries / errors / steps / skip_reasons / executions
-                execution_detail / execution_jobs / lineage / job_detail / job_trace / system
+                execution_detail / execution_jobs / lineage / job_detail / job_trace / system / status
   links.py      (pure) kibana_logs_url(kibana_url, job_id=…, execution_id=…, trace_id=…) -> str | None
   models.py     Pydantic responses + TimeRange, Interval, Metric enums
 
@@ -797,7 +920,7 @@ reflowfy/reflow_manager/
 
 reflowfy/api/analytics_routes.py     forwards /analytics/* to the manager (token; 404/422 pass-through; 502)
 reflowfy/observability/logging.py    ECSJSONFormatter emits trace.id / span.id
-reflowfy/observability/tracing.py    resource attrs, step-span helper, JobTraceSampler processor, shutdown
+reflowfy/observability/tracing.py    resource attrs, step-span helper, JobSpanBuffer processor, shutdown
 reflowfy/cli/commands/analytics.py   reflowfy analytics init [--print-sql] | status | backfill --since 24h
 deploy/otel-collector/               builder manifest (OCB) + collector config template
 ```
@@ -808,14 +931,14 @@ analytics is first enabled, so the UI is not empty on day one.
 ### 6.4 Environment variables (all optional)
 
 ```bash
-ANALYTICS_BACKEND=none|clickhouse
+ANALYTICS_ENABLED=false                  ANALYTICS_TELEMETRY_ENABLED=false
 CLICKHOUSE_URL=https://ch.internal:8443
 CLICKHOUSE_USER=reflowfy_writer          CLICKHOUSE_PASSWORD=...        # secret()-aware
 CLICKHOUSE_QUERY_USER=reflowfy_reader    CLICKHOUSE_QUERY_PASSWORD=...
 CLICKHOUSE_CLUSTER=                      CLICKHOUSE_CA_CERTS=/etc/reflowfy/ch/ca.crt
 CLICKHOUSE_DATABASE=reflowfy             CLICKHOUSE_TELEMETRY_DATABASE=otel
 ANALYTICS_RETENTION_DAYS=30              ANALYTICS_SYNC_INTERVAL_SECONDS=10
-ANALYTICS_SYNC_BATCH=10000               ANALYTICS_SYNC_OVERLAP_SECONDS=120
+ANALYTICS_SYNC_BATCH=10000               ANALYTICS_SYNC_OVERLAP_SECONDS=30
 ANALYTICS_MAX_HOLD_HOURS=72              ANALYTICS_MAX_RANGE_DAYS=30
 ANALYTICS_TRACEBACK_MAX_CHARS=4000
 FAILED_EXECUTION_RETENTION_HOURS=168
@@ -825,6 +948,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://<release>-otel-collector:4318
 # traces 30 days, metrics 30 days by default.
 REFLOWFY_TRACE_SAMPLE_RATIO=0.1          REFLOWFY_TRACE_KEEP_ERRORS=true
 REFLOWFY_TRACE_SLOW_JOB_SECONDS=         REFLOWFY_TRACE_STEPS=true
+REFLOWFY_TRACE_MAX_BUFFERED_SPANS=500
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <collector token>   # set by the chart
 ```
 
 ---
@@ -840,7 +965,7 @@ REFLOWFY_TRACE_SLOW_JOB_SECONDS=         REFLOWFY_TRACE_STEPS=true
 | Execution detail | live progress if running; outcome breakdown, slowest jobs, child-run tree; **Retry failed jobs** while in Postgres | Postgres + `job_outcomes` + `pipeline_starts` |
 | Job detail | **source → transformations → destinations waterfall**, records per step, retries, error with truncated traceback, "View logs in Kibana" | `otel_traces`, `job_steps`, `job_outcomes`; logs via Kibana link |
 | Errors explorer | error types across pipelines, first/last seen, affected runs, link to a failing job's trace | `job_outcomes` |
-| System health | workers, DLQ depth, logs dropped, CPU/memory per pod, **sync lag** | `otel_metrics_*` |
+| System health | workers, DLQ depth, Elasticsearch log lines dropped, CPU/memory per pod (T2 only); **sync lag** (always) | `otel_metrics_*`, `/analytics/status` |
 
 Example, "slowest steps":
 
@@ -859,9 +984,13 @@ ORDER BY p95_ms DESC
 - Running = Postgres (exact, immediate); finished = ClickHouse, with "synced
   Ns ago".
 - Traces are sampled: Job detail says "trace not kept (sampled out)" when
-  there is none. Counts, step timings and the error still show from
+  `trace_kept` is false, and offers no "Open trace" link. Counts, step timings and the error still show from
   `job_outcomes` / `job_steps`, which are never sampled.
 - Ranges beyond a table's retention are greyed out.
+- Counts are labelled for what they are: "failed jobs" (latest attempt per
+  job) versus "failures" (every attempt), §5.5.
+- Without telemetry (T1 only) the waterfall and system panels are hidden, not
+  shown as errors.
 - Static files are served by the api, with no external assets (air-gapped).
 - Auth is the one API token (D15), entered once per browser session.
 - Logs open in Kibana (D14); without `KIBANA_URL` the link is hidden.
@@ -879,6 +1008,9 @@ ORDER BY p95_ms DESC
 | History dropped after max hold | `analytics_history_dropped` (warning) | `reflowfy_analytics_rows_dropped_total{stream}` |
 | Query API | `analytics_query` (debug: name, duration, rows) | `reflowfy_analytics_query_seconds{query}` |
 | Trace sampling | — | `reflowfy_traces_kept_total{reason}` (error, slow, sampled) |
+| Span buffer overflow | `trace_spans_dropped` (debug, count) | `reflowfy_trace_spans_dropped_total` |
+| Retry refused before sync | `analytics_retry_waiting_for_sync` (info) | — |
+| Retry forced before sync | `analytics_history_skipped` (warning, job count) | `reflowfy_analytics_rows_dropped_total{stream="jobs"}` |
 
 All of these appear on the manager's or worker's existing `/metrics`, so the
 collector picks them up too. There is no new job state: job outcomes are
@@ -900,14 +1032,29 @@ unchanged.
   - **Unit:**
     - `facts.py` is table-driven from real `JobStats.to_dict()` shapes;
     - SQL and parameters per query;
-    - the sync against a fake client: watermark, overlap, dedup token, lease,
-      nudge, purge hold, failed retention, backoff;
+    - the sync against a fake client: watermark, overlap, pending batch
+      resent with the same token after a crash, lease, nudge, purge hold,
+      failed retention, backoff;
+    - `outcome_of`: `SkipJob` → `skipped`, cancelled with no stats;
+    - `retry-failed` answers 409 while a failed job is unsynced, and
+      `?force=true` logs and counts;
+    - `JobSpanBuffer`: keeps failed/slow/sampled, writes `trace_id` and
+      `trace_kept` to stats, caps spans per job;
+    - the CSP header on the UI's files;
+    - Helm: `retentionDays * 24 < failedExecutionHours` fails rendering; the
+      collector token is generated when none is given;
     - spans via an in-memory exporter: batch, per-record, skipped, route,
       fan-out, retries, `SkipJob`, failure; the sampler keeps errors at a 0%
       ratio.
   - **E2E** (`docker-compose.e2e-infra.yml` gains ClickHouse and the
     collector):
     - a run's history survives the 24 h purge and equals the Postgres stats;
+    - **a batch inserted twice on a single-node ClickHouse is stored once**
+      (`non_replicated_deduplication_window`), and the rollup counts it once;
+    - a worker with a skewed clock (faked `completed_at` writer) loses no row;
+    - a failed-then-retried job: two rows, counted once as succeeded in the
+      execution breakdown;
+    - `/analytics/*/trace` and `/analytics/system` with telemetry off;
     - each `/analytics/*` endpoint;
     - a job's spans arrive and `job_outcomes.trace_id` finds them;
     - `/metrics` series arrive;
@@ -933,17 +1080,18 @@ unchanged.
 | Phase | Scope | Exit criterion | Size |
 |---|---|---|---|
 | **0. Spike** (throwaway branch) | ClickHouse (newest LTS) single node + a small replicated cluster; synthetic load of 30 days; minimal collector image built with OCB; collector with egress blocked; licence scan of the built collector + allowlist (§3.5); Grafana trace view checked on our tables | bytes/row and §6.2 query latency measured; cluster DDL works; nothing phones home; minimum ClickHouse LTS fixed; licence scan passes and `THIRD_PARTY_NOTICES` generated. **Go/no-go.** | 3–4 days |
-| **1. Postgres and logging prerequisites** | `steps` in stats, `executions.trigger`, `jobs.completed_at` index, `pipeline_starts` purge, `FAILED_EXECUTION_RETENTION_HOURS`, planning span + trace-link fix, ECS `trace.id` on logs | each change passes its gates on its own; useful even without ClickHouse | ~1 week |
-| **2. History sync (T1)** | `analytics/settings, client, schema, facts`; `AnalyticsSync` with lease, watermark, nudge, purge hold; `reflowfy analytics init/--print-sql/status/backfill`; Helm `clickhouse` + `analytics` values; compose profile | a run's history survives the purge and matches Postgres exactly | 1.5–2 weeks |
+| **1. Postgres and logging prerequisites** | `steps` in stats, `executions.trigger`, `jobs.completed_at` index, `pipeline_starts` purge and `updated_at`, `FAILED_EXECUTION_RETENTION_HOURS`, database clock for `completed_at`, planning span + trace-link fix, ECS `trace.id` on logs | each change passes its gates on its own; useful even without ClickHouse | ~1–1.5 weeks |
+| **2. History sync (T1)** | `analytics/settings, client, schema, facts`; `AnalyticsSync` with lease, watermark, pending batch, nudge, purge hold, `retry-failed` sync check; `reflowfy analytics init/--print-sql/status/backfill`; Helm `clickhouse` + `analytics` values; compose profile | a run's history survives the purge and matches Postgres exactly | 1.5–2 weeks |
 | **3. Query API** | `queries.py`, `models.py`, manager + api routers, live/history merge, limits | OpenAPI published; e2e per endpoint; p95 < 500 ms at spike scale | 1–1.5 weeks |
-| **4. Collector + traces (T2)** | chart collector (Deployment, Service, Role, NetworkPolicy, config), published collector image, scrape annotations, span tree §4.3, `JobTraceSampler`, shutdown flush, probe exclusion | a job's waterfall in `otel_traces` from fetch to every destination; metrics arrive; failed jobs always traced | ~1.5 weeks |
+| **4. Collector + traces (T2)** | chart collector (Deployment, Service, Role, NetworkPolicy, generated OTLP token, config), published collector image, scrape annotations, span tree §4.3, `JobSpanBuffer` (+ `trace_id`/`trace_kept` in stats), shutdown flush, probe exclusion | a job's waterfall in `otel_traces` from fetch to every destination; metrics arrive; failed jobs always traced | ~1.5 weeks |
 | **5. UI** | separate project on `/analytics/*` + existing live routes; token login; Kibana links | — | — |
 | **6. Later, optional** | lower `EXECUTION_RETENTION_HOURS`; Kafka event ingestion for sub-second freshness; `--print-pull-sql` | — | — |
 
 Phase 1 is worth doing whatever is decided about ClickHouse. Phases 2–3
 deliver the UI's backend. Phase 4 can run in parallel with phase 3. With logs
 staying in Elasticsearch (D14), the earlier OTLP-logs phase is dropped:
-phases 1–4 are about 5.5–7 weeks.
+phases 1–4 are about 6–7.5 weeks. These sizes are guesses, revised after
+phase 0.
 
 ---
 
@@ -952,7 +1100,12 @@ phases 1–4 are about 5.5–7 weeks.
 | Risk | Mitigation |
 |---|---|
 | Customer ClickHouse varies (version, cluster or not, permissions, TLS) | Minimum version in e2e; single and cluster DDL; `--print-sql` for DBAs; `status` command checks grants and connectivity |
-| Charts slightly wrong from duplicates (`ReplacingMergeTree` collapses only at merge; materialized views fire on insert) | Exactly-once inserts from the sync (dedup tokens + overlap key memory); `FINAL` for exact per-run numbers; tests asserting counts equal Postgres |
+| Charts slightly wrong from duplicates (`ReplacingMergeTree` collapses only at merge; materialized views fire on insert) | Exactly-once inserts: a pending batch resent with the same token, `non_replicated_deduplication_window` on every table (single node ignores tokens otherwise); `FINAL` for exact per-run numbers; tests asserting counts equal Postgres |
+| Attempts mistaken for jobs | Per-job `argMax` for job outcomes; the rollup only for volume/failure events; UI labels (§5.5, §7) |
+| A failure lost by `retry-failed` before it was synced | The route waits for the sync (409), `force` is logged and counted (§5.3) |
+| Clock skew between pods | Database clock for every watermark column (§5.2) |
+| Unauthenticated OTLP ingest | Token on by default, plus the NetworkPolicy (§3.2) |
+| Token in browser session storage read by an injected script | No third-party or inline scripts; strict CSP (§6.1) |
 | Two copies of the truth | Clear UI rule (running = Postgres, finished = ClickHouse) and "synced Ns ago" |
 | ClickHouse down for long | Purge held up to 72 h, then dropped with a log and metric; telemetry loss is visible in collector metrics |
 | Trace volume | Sampling per job with errors and slow jobs always kept; per-record detail as capped events; HTTP spans off |
@@ -980,7 +1133,7 @@ phases 1–4 are about 5.5–7 weeks.
 ### 12.2 Against
 
 - Customers must run (or already run) ClickHouse.
-- About 5.5–7 weeks of engineering for phases 1–4 including the repository's
+- About 6–7.5 weeks of engineering (unmeasured guess) for phases 1–4 including the repository's
   gates, before UI work.
 - More moving parts in the manager (sync, lease, purge coordination) and a
   new collector in the chart.
@@ -1012,7 +1165,37 @@ phases 1–4 are about 5.5–7 weeks.
 Still to settle in phase 0: the exact minimum LTS version, the licence scan
 of the Go libraries in our collector build (the collector itself is
 Apache-2.0, §3.5), whether Grafana's trace view works on our tables (§4.4),
-and the trace-link bug confirmed by running it.
+the trace-link bug confirmed by running it, and the volume and effort
+figures (§5.9, §10), which are estimates until then.
+
+## 14. Review against the code (2026-12-16)
+
+Corrections made after reading the design against the code. Each is now part
+of the section named.
+
+| # | Problem found | Evidence | Fix (where) |
+|---|---|---|---|
+| R1 | History took a job's `trace_id` from the payload, but each job is its own trace created in the worker | §4.3, `worker/executor.py::execute_job` | Worker writes `trace_id`, `trace_kept` to `stats` (§4.3, §5.4 #8, §5.5) |
+| R2 | `insert_deduplication_token` is ignored on non-replicated tables, so single-node customers would get duplicates | ClickHouse `non_replicated_deduplication_window` defaults to 0 | Setting on every table; e2e on a single node (§5.2, §5.5, §9) |
+| R3 | The batch token was not stable across a restart (rows filtered differently, new token) | §5.2 previous design | `pending_batch` in Postgres, resent with the same token (§5.2) |
+| R4 | `completed_at` is stamped by the worker's or manager's clock; a slow clock loses rows below the watermark | `worker/job_store.py`, `reflow_manager/job_manager.py` | Database clock; overlap only for commit delay (§5.2, §5.4 #9) |
+| R5 | `/retry-failed` erases a failure's stats and error; during a ClickHouse outage it never reaches history | `job_manager.requeue_failed` | 409 until synced, `?force=true` logged and counted (§5.3, §8) |
+| R6 | The rollup and breakdowns counted attempts as jobs | §5.5 previous design | Per-job `argMax`; rollup for volume/failure events only; UI labels (§5.5, §7) |
+| R7 | "One row per attempt" was wrong for `job_retry`, whose attempts never get `completed_at` | `worker/job_store.py` (retry clears `completed_at`) | Stated; `error_history` column (§5.3, §5.5) |
+| R8 | `skipped` is not a Postgres state | `JobStats.stored_state`, `stats.skip_reason` | Derivation rule (§5.5) |
+| R9 | `pipeline_starts` rows change status after creation and had no watermark column | `store/models.py::PipelineStart` | `updated_at` column and stream (§5.2, §5.4 #10) |
+| R10 | Trace and system endpoints need the collector (T2) but did not say so | §6.2 | `available: false` with T1 only; `/analytics/status` for sync lag (§6.1, §6.2) |
+| R11 | `JobTraceSampler` is not a sampler and had no memory cap | OpenTelemetry samplers decide at span start | `JobSpanBuffer` with a per-job cap (§4.3) |
+| R12 | Logs of sampled-out jobs point at traces that do not exist | §4.5 | UI shows "Open trace" only when `trace_kept` (§4.5, §7) |
+| R13 | `ANALYTICS_BACKEND` vs `analytics.enabled` | §6.4 vs §3.1 | One switch, `ANALYTICS_ENABLED` (§3.1, §6.4) |
+| R14 | OTLP ingest open unless a token was set | §3.1 | Token on by default, generated by the chart (§3.1, §3.2) |
+| R15 | API token in session storage exposed to injected scripts | §6.1 | Strict CSP, no inline/third-party scripts (§6.1) |
+| R16 | Volumes and effort presented as facts | §5.9, §10 | Marked provisional, revised after phase 0 |
+| R17 | History could expire before Postgres frees a failed run | `retentionDays` vs `failedExecutionHours` | Chart refuses the combination (§3.1) |
+
+Checked and found correct: cancelled jobs do get `completed_at`
+(`job_manager.cancel_unstarted_jobs` sets it), so the `completed_at`
+watermark covers them.
 
 ## Sources
 
