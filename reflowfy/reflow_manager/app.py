@@ -31,6 +31,7 @@ from reflowfy.core.kafka_settings import KafkaSettings  # noqa: E402
 from reflowfy.reflow_manager.factory import make_manager  # noqa: E402
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner  # noqa: E402
 from reflowfy.reflow_manager.schemas import (  # noqa: E402
+    ChangeRateLimitsRequest,
     UpdateExecutionStateRequest,
     RunPipelineRequest,
 )
@@ -262,7 +263,8 @@ async def cancel_execution(
     Dispatching and planning stop (within about a second, or when a blocking source call
     returns), and every job no worker has started is marked ``cancelled``; messages already
     in Kafka are skipped by the workers. Jobs that are already running finish — they cannot be
-    interrupted — so a little more may still be delivered after this returns.
+    interrupted — so a little more may still be delivered after this returns. Under a record
+    rate limit (``record_rate_limit``) a running job stops at its next wait for tokens.
     """
     if not manager.get_execution(execution_id):
         raise HTTPException(
@@ -280,6 +282,36 @@ async def cancel_execution(
         "cancelled_jobs": cancelled.cancelled_jobs,
         "execution": public_row(cancelled.execution),
     }
+
+
+@app.patch("/executions/{execution_id}/rate-limit")
+async def change_rate_limits(
+    execution_id: str,
+    request: ChangeRateLimitsRequest,
+    manager: ReflowManager = Depends(get_reflow_manager),
+) -> Dict[str, Any]:
+    """Change a running, paused or still-planning execution's rate limits.
+
+    ``rate_limit`` (jobs per minute) and/or ``record_rate_limit`` (records per minute, all
+    workers together); a field left out keeps its rate, 0 or null lifts that limit. It
+    applies within about a second: the dispatch loop follows the new job rate, and every
+    job a worker sends from then on — those already queued in Kafka included — takes from
+    the record bucket at the new rate. A job that started sending with no record limit at
+    all finishes unpaced. Saved on the execution, so a resume keeps it. A finished
+    execution answers 409.
+    """
+    from reflowfy.reflow_manager.rate_limiter import RateChangeRefused
+
+    changes = {field: getattr(request, field) for field in request.model_fields_set}
+    if not changes:
+        raise HTTPException(
+            status_code=422,  # Unprocessable Content
+            detail="Give rate_limit and/or record_rate_limit (per minute; 0 lifts the limit)",
+        )
+    try:
+        return manager.change_rate_limits(execution_id, changes)
+    except RateChangeRefused as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from None
 
 
 @app.post("/executions/{execution_id}/pause")
@@ -483,6 +515,7 @@ async def run_pipeline(
             pipeline_name=request.pipeline_name,
             runtime_params=request.runtime_params or {},
             rate_limit=request.rate_limit,
+            record_rate_limit=request.record_rate_limit,
         )
 
         # Reset cron schedule timer if this pipeline is scheduled,
@@ -498,6 +531,7 @@ async def run_pipeline(
                 "pipeline_name": request.pipeline_name,
                 "mode": request.mode,
                 "rate_limit": request.rate_limit,
+                "record_rate_limit": request.record_rate_limit,
                 "param_count": len(runtime_params),
             },
         )

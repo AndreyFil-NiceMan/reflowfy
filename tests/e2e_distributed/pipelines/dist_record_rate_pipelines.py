@@ -1,0 +1,69 @@
+"""Pipelines for the record rate limit tests (``test_record_rate_limit.py``).
+
+dist_record_rate    ``total`` generated records in jobs of ``per_job``, every record in its own
+                    ``PUT <sink>/record/<run>/<id>`` (``api_destination(per_record=True)``), at
+                    ``record_rate_limit`` = 1200 a minute (20 a second) for every worker
+                    together. The sink stamps when each request arrived.
+
+Copy into a project with ``sync_pipelines.sh`` like the other ``dist_*.py`` files.
+"""
+
+from typing import Any, Iterator
+
+from typing_extensions import Annotated, NotRequired, Required
+
+from reflowfy import (
+    AbstractPipeline,
+    BaseDestination,
+    Param,
+    Records,
+    RuntimeParams,
+    Transformations,
+    chunk,
+    job,
+)
+from reflowfy.destinations.api import api_destination
+from reflowfy.destinations.base import RetryConfig
+
+SINK = "http://e2e-sink:8080"
+
+
+class DistRecordRateParams(RuntimeParams, total=False):
+    run: Required[str]
+    sink_url: Annotated[
+        NotRequired[str], Param("Sink base URL as the workers see it", default=SINK)
+    ]
+    total: Annotated[NotRequired[int], Param("Records to generate", default=240)]
+    per_job: Annotated[NotRequired[int], Param("Records per job", default=20)]
+
+
+class DistRecordRate(AbstractPipeline[DistRecordRateParams]):
+    """Generated records, one request each, 1200 a minute across the worker pool."""
+
+    name = "dist_record_rate"
+    description = "Distributed E2E: generated records -> one request per record, rate-limited"
+    record_rate_limit = 1200  # records per minute, all workers together: 20 a second
+
+    def define_jobs(self, runtime_params: DistRecordRateParams) -> Iterator[Any]:
+        records = [
+            {"id": i, "run": runtime_params["run"]}
+            for i in range(1, runtime_params.get("total", 240) + 1)
+        ]
+        for part in chunk(records, runtime_params.get("per_job", 20)):
+            yield job(part)
+
+    def define_transformations(
+        self, records: Records, runtime_params: DistRecordRateParams
+    ) -> Transformations:
+        return []
+
+    def define_destination(
+        self, records: Records, runtime_params: DistRecordRateParams
+    ) -> BaseDestination:
+        sink = runtime_params.get("sink_url", SINK)
+        return api_destination(
+            url=f"{sink}/record/{runtime_params['run']}/{{id}}",
+            method="PUT",
+            per_record=True,
+            retry_config=RetryConfig(max_attempts=1),
+        )

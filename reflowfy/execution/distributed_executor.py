@@ -104,6 +104,7 @@ class DistributedExecutor:
         execution_id: Optional[str] = None,
         rate_limit_override: Optional[float] = None,
         mode: Optional[str] = None,
+        record_rate_limit_override: Optional[float] = None,
     ) -> ExecutionStatus:
         """
         Execute pipeline in distributed mode via ReflowManager.
@@ -120,6 +121,7 @@ class DistributedExecutor:
             runtime_params: Runtime parameters
             execution_id: Optional execution ID
             rate_limit_override: Optional jobs-per-minute override (e.g., 600)
+            record_rate_limit_override: Optional records-per-minute override
 
         Returns:
             ExecutionStatus (initial - jobs dispatched but processing async)
@@ -156,6 +158,7 @@ class DistributedExecutor:
                 "runtime_params": runtime_params,
                 "execution_id": execution_id,
                 "rate_limit": rate_limit,
+                "record_rate_limit": record_rate_limit_override,
                 "mode": mode or self.mode,
             }
             run_response = client.post(f"{self.reflow_manager_url}/run", json=run_request)
@@ -207,9 +210,7 @@ class DistributedExecutor:
                 isinstance(e, httpx.HTTPStatusError) and e.response.status_code >= 500
             )
             never_sent = isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
-            accepted = (
-                self._was_accepted(execution_id) if upstream and not never_sent else False
-            )
+            accepted = self._was_accepted(execution_id) if upstream and not never_sent else False
             if accepted:
                 logger.warning(
                     "Execution %s: /run answered %s, but the manager has the execution; "

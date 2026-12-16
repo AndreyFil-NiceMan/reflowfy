@@ -26,6 +26,7 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Job
 from reflowfy.reflow_manager.rate_limiter import execution_bucket_key
 from reflowfy.store.leases import JobLeases
+from reflowfy.store.token_bucket import RECORDS_SUFFIX, record_bucket_key
 from reflowfy.store.states import JobState, ExecutionState
 
 logger = logging.getLogger(__name__)
@@ -227,6 +228,9 @@ class DriveLoop:
             return self._sync_counts_from_db(execution_id)
         # Execution-scoped key: concurrent executions of one pipeline don't share a bucket.
         rate_limit_key = execution_bucket_key(pipeline_name, execution_id)
+        effective_rate_limit = self._rate_now(execution_id, effective_rate_limit)
+        self._set_job_bucket(rate_limit_key, effective_rate_limit)
+        self._ensure_record_bucket(execution_id, pipeline_name)
         started = time.time()
         # Loop bookkeeping carried between steps.
         track: Dict[str, float] = {
@@ -278,17 +282,47 @@ class DriveLoop:
                 )
             self._drop_rate_bucket(execution_id, rate_limit_key)
 
-    def _drop_rate_bucket(self, execution_id: str, rate_limit_key: str) -> None:
-        """Delete the execution's token bucket once it has ended (best effort).
+    def _rate_now(self, execution_id: str, planned: Optional[float]) -> Optional[float]:
+        """The job rate to dispatch at: the planned one, until a ``PATCH …/rate-limit``
+        changes it (then the execution's, read again about once a second)."""
+        changed, rate = self.execution_manager.changed_rate_limit(execution_id)
+        return rate if changed else (planned or None)
 
-        A paused execution keeps it: its resumed loop goes on at the same rate.
+    def _set_job_bucket(self, key: str, rate: Optional[float]) -> None:
+        """Start the job bucket at this loop's rate (a resume may bring a new override):
+        the dispatcher only takes from it, and never changes the rate of one that exists."""
+        limiter = getattr(self.dispatcher, "rate_limiter", None)
+        if limiter is not None and rate is not None:
+            limiter.set_bucket_rate(key, rate)
+
+    def _ensure_record_bucket(self, execution_id: str, pipeline_name: str) -> None:
+        """Create the run's record bucket (records/min) before any of its jobs is sent.
+
+        Workers only take from it: one they find missing means the run ended. Made by
+        every loop that starts (the first, a resume, a /retry-failed after the end
+        deleted it), so it is there whenever jobs are dispatched.
+        """
+        limiter = getattr(self.dispatcher, "rate_limiter", None)
+        rate = self.execution_manager.get_record_rate_limit(execution_id)
+        # 0: lifted mid-run. Its bucket is made (at 0, granting anything) all the same: the
+        # jobs planned with a limit read a missing one as the run having ended.
+        if limiter is None or rate is None:
+            return
+        limiter.ensure_bucket(record_bucket_key(pipeline_name, execution_id), rate)
+
+    def _drop_rate_bucket(self, execution_id: str, rate_limit_key: str) -> None:
+        """Delete the execution's token buckets once it has ended (best effort).
+
+        A paused execution keeps them: its resumed loop goes on at the same rate. The
+        record bucket goes too, so a job still sending when the run was cancelled stops.
         """
         limiter = getattr(self.dispatcher, "rate_limiter", None)
         if limiter is None:
             return
         try:
-            if self._execution_state(execution_id) in ExecutionManager.TERMINAL_STATES:
-                limiter.delete_bucket(rate_limit_key)
+            limiter.delete_buckets_if_ended(
+                execution_id, [rate_limit_key, rate_limit_key + RECORDS_SUFFIX]
+            )
         except Exception:
             logger.warning(
                 "Could not delete the rate-limit bucket",
@@ -323,6 +357,8 @@ class DriveLoop:
                 extra={"event": "dispatch_stopped", "state": state},
             )
             return self._sync_counts_from_db(execution_id)
+        # A PATCH …/rate-limit may have changed it since the last pass.
+        effective_rate_limit = self._rate_now(execution_id, effective_rate_limit)
 
         now = time.time()
         if now - track["lease_checked_at"] >= LEASE_CHECK_INTERVAL:
@@ -399,6 +435,7 @@ class DriveLoop:
         sent_after = datetime.now(timezone.utc).replace(tzinfo=None)
         last_check = 0.0
         stop = False
+        rate_changed = False
         unmarked: List[str] = []
         marked_at = time.time()
 
@@ -412,7 +449,7 @@ class DriveLoop:
         def should_stop(chunk: bool = True) -> bool:
             # chunk=False: a token is already spent, so only a pause or a lost lease
             # may stop the send; the chunk running out must not drop the job.
-            nonlocal last_check, stop
+            nonlocal last_check, stop, rate_changed
             now = time.time()
             if chunk and now - started >= DISPATCH_CHUNK_SECONDS:
                 return True
@@ -423,7 +460,11 @@ class DriveLoop:
                     not self.execution_manager.heartbeat_driver(execution_id, driver_id)
                     or self._execution_state(execution_id) != ExecutionState.RUNNING
                 )
-            return stop
+                # A rate changed mid-run ends the chunk: the next pass sends at the new one.
+                rate_changed = (
+                    self._rate_now(execution_id, effective_rate_limit) != effective_rate_limit
+                )
+            return stop or (chunk and rate_changed)
 
         def on_sent(payload: Dict[str, Any]) -> None:
             unmarked.append(payload["job_id"])

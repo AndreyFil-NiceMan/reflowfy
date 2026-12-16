@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from reflowfy.store.models import Execution
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
-from reflowfy.reflow_manager.rate_limiter import RateLimiter
+from reflowfy.reflow_manager.rate_limiter import RateLimiter, change_rate_limits
 from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
@@ -115,6 +115,7 @@ class ReflowManager:
         runtime_params: Optional[Dict[str, Any]] = None,
         rate_limit: Optional[float] = None,
         parent_execution_id: Optional[str] = None,
+        record_rate_limit: Optional[float] = None,
     ) -> Execution:
         return self.execution_manager.create_execution(
             execution_id,
@@ -122,6 +123,7 @@ class ReflowManager:
             runtime_params,
             rate_limit,
             parent_execution_id=parent_execution_id,
+            record_rate_limit=record_rate_limit,
         )
 
     def get_execution(self, execution_id: str) -> Optional[Execution]:
@@ -152,6 +154,12 @@ class ReflowManager:
         return CancelResult(execution=execution, cancelled_jobs=cancelled)
 
     # ===== Pipeline Execution (delegated) =====
+
+    def change_rate_limits(
+        self, execution_id: str, changes: Dict[str, Optional[float]]
+    ) -> Dict[str, Any]:
+        """Change a running execution's rates (see :func:`rate_limiter.change_rate_limits`)."""
+        return change_rate_limits(self.db, execution_id, changes)
 
     def run_pipeline_jobs(
         self,
@@ -214,6 +222,13 @@ class ReflowManager:
             "error_message": execution.error_message,
             "runtime_params": execution.public_params(),
             "rate_limit": execution.rate_limit,
+            "record_rate_limit": execution.record_rate_limit,
+            # When PATCH /executions/{id}/rate-limit last changed a rate (None: never).
+            "rate_limit_changed_at": (
+                execution.rate_limit_changed_at.isoformat()
+                if execution.rate_limit_changed_at
+                else None
+            ),
             # Completed with nothing from the source (no jobs, or 0 records fetched).
             "no_data": bool(execution.no_data),
             "parent_execution_id": execution.parent_execution_id,

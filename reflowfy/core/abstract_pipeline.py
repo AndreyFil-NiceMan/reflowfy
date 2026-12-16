@@ -95,6 +95,7 @@ SYNC_ONLY_HOOKS: Tuple[str, ...] = (
     "define_jobs",
     "define_parameters",
     "define_rate_limit",
+    "define_record_rate_limit",
     "on_execution_complete",
     "on_execution_failed",
     "on_execution_cancelled",
@@ -542,6 +543,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
       is split into jobs (e.g. call an API and chunk the response yourself)
     - Override `define_parameters()` to expose required runtime parameters
     - Override `define_rate_limit()` for dynamic rate limiting
+    - Set `record_rate_limit` (or override `define_record_rate_limit()`) to cap the
+      records sent per minute, across every worker
     - Override `should_apply_transformation()` for runtime condition checks
     - Set `job_retry` (a :class:`JobRetryConfig`) to retry jobs that fail transiently
     - Override `on_execution_complete()` / `on_execution_failed()` /
@@ -555,6 +558,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         name: Unique pipeline identifier (must be set by subclass)
         description: Optional description shown in the Swagger UI
         rate_limit: Optional rate limit in jobs per minute (e.g., 50)
+        record_rate_limit: Optional limit in records sent per minute, all workers together
         config: Additional pipeline-specific configuration
     """
 
@@ -566,6 +570,11 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
 
     # Optional rate limit in jobs per minute (overridable per-request via define_rate_limit)
     rate_limit: Optional[float] = None
+
+    # Optional limit in records sent per minute, every worker of a run together
+    # (overridable per-request via define_record_rate_limit and /run's record_rate_limit).
+    # Applied by the workers as they send: each record costs a token its first time.
+    record_rate_limit: Optional[float] = None
 
     # Additional configuration
     config: Dict[str, Any] = {}
@@ -622,6 +631,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         enable_duplicate_records: Optional[bool] = None,
         dedup_key: Optional[Union[str, Callable[[Any, Any], Any]]] = None,
         job_retry: Optional[JobRetryConfig] = None,
+        record_rate_limit: Optional[float] = None,
     ):
         """
         Initialize the abstract pipeline.
@@ -634,9 +644,12 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             dedup_key: What identifies a record for dedup — a field name or
                 ``fn(record, runtime_params)``; None hashes the whole record
             job_retry: Retry jobs that fail transiently (see :class:`JobRetryConfig`)
+            record_rate_limit: Records sent per minute, every worker together
         """
         if rate_limit is not None:
             self.rate_limit = rate_limit
+        if record_rate_limit is not None:
+            self.record_rate_limit = record_rate_limit
         if config is not None:
             self.config = config
         if enable_duplicate_records is not None:
@@ -877,6 +890,18 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         """
         return self.rate_limit
 
+    def define_record_rate_limit(self, runtime_params: P) -> Optional[float]:
+        """Records sent per minute for this run, every worker together (None: no limit).
+
+        Override to choose it from the parameters; the default is the
+        ``record_rate_limit`` attribute. Synchronous, like :meth:`define_rate_limit`.
+
+        Example:
+            >>> def define_record_rate_limit(self, params):
+            ...     return 120 if params.get("env") == "production" else None
+        """
+        return self.record_rate_limit
+
     # Lifecycle hooks. Called once by the manager when the execution ends — not per job,
     # and never by `reflowfy test` (there is no execution). Each runs in a thread with
     # HOOK_TIMEOUT_SECONDS (60) to finish; an error or a timeout is logged and stored on
@@ -1034,6 +1059,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             "name": self.name,
             "parameters": [p.to_dict() for p in self.get_all_parameters()],
             "rate_limit": self.rate_limit,
+            "record_rate_limit": self.record_rate_limit,
             "config": self.config,
             "transformations": self.get_transformation_names(),
             "enable_duplicate_records": self.enable_duplicate_records,

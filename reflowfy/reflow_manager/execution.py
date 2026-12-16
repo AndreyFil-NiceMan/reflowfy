@@ -73,6 +73,7 @@ class ExecutionManager:
         parent_execution_id: Optional[str] = None,
         commit: bool = True,
         depth: int = 0,
+        record_rate_limit: Optional[float] = None,
     ) -> Execution:
         """
         Create new execution record.
@@ -89,6 +90,7 @@ class ExecutionManager:
             parent_execution_id: The execution whose hook started this one, if any
             commit: Commit now (default) or leave it to the caller
             depth: How many pipelines deep a ``start_pipeline`` chain this run is
+            record_rate_limit: The request's record_rate_limit override (records/min)
 
         Returns:
             Created Execution object
@@ -104,6 +106,7 @@ class ExecutionManager:
             records_count=records_count,
             pushed_records=pushed_records,
             rate_limit=rate_limit,
+            record_rate_limit=record_rate_limit,
             plan_complete=False,
             parent_execution_id=parent_execution_id,
             depth=depth,
@@ -276,11 +279,47 @@ class ExecutionManager:
                 )
 
     def set_rate_limit(self, execution_id: str, rate_limit: Optional[float]) -> None:
-        """Persist the rate limit the execution runs at, so a resume reuses it."""
-        self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
-            {"rate_limit": rate_limit}, synchronize_session=False
-        )
+        """Persist the rate limit the execution runs at, so a resume reuses it.
+
+        Not over a rate changed mid-run (``PATCH …/rate-limit`` landing while it planned).
+        """
+        self._set_planned_rate(execution_id, "rate_limit", rate_limit)
+
+    def set_record_rate_limit(self, execution_id: str, rate: Optional[float]) -> None:
+        """Persist the record rate limit (records/min) the run's workers send at."""
+        self._set_planned_rate(execution_id, "record_rate_limit", rate)
+
+    def _set_planned_rate(self, execution_id: str, column: str, rate: Optional[float]) -> None:
+        # Planning writes a rate unless a PATCH changed that one. A changed rate is never
+        # NULL (a lifted one is saved as 0), so a NULL column after a change is one the
+        # PATCH left out: planning still fills it.
+        current = getattr(Execution, column)
+        self.db.query(Execution).filter(
+            Execution.execution_id == execution_id,
+            or_(Execution.rate_limit_changed_at.is_(None), current.is_(None)),
+        ).update({column: rate}, synchronize_session=False)
         self.db.commit()
+
+    def changed_rate_limit(self, execution_id: str) -> Tuple[bool, Optional[float]]:
+        """Whether the job rate was changed mid-run, and the rate (jobs/min; None: none)."""
+        row = (
+            self.db.query(Execution.rate_limit_changed_at, Execution.rate_limit)
+            .filter(Execution.execution_id == execution_id)
+            .first()
+        )
+        if row is None or row[0] is None:
+            return False, None
+        rate: Optional[float] = row[1]
+        return True, rate or None
+
+    def get_record_rate_limit(self, execution_id: str) -> Optional[float]:
+        """The record rate limit the execution was planned with (None: none)."""
+        rate: Optional[float] = (
+            self.db.query(Execution.record_rate_limit)
+            .filter(Execution.execution_id == execution_id)
+            .scalar()
+        )
+        return rate
 
     def claim_hooks(self, execution_id: str) -> bool:
         """Claim the right to fire this execution's lifecycle hooks. True exactly once.

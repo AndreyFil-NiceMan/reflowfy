@@ -302,6 +302,51 @@ def test_run_accepts_persists_and_schedules_the_dispatch(client, db, background)
     ]
 
 
+def test_run_saves_the_record_rate_limit_override(client, db, background):
+    response = client.post(
+        "/run",
+        json={
+            "pipeline_name": PIPE,
+            "runtime_params": {"env": "prod"},
+            "execution_id": "rr-1",
+            "record_rate_limit": 90,
+        },
+    )
+    assert response.status_code == 202, response.text
+    assert _execution_row(db, "rr-1").record_rate_limit == 90
+    stats = client.get("/executions/rr-1/stats").json()
+    assert stats["record_rate_limit"] == 90
+    bad = client.post(
+        "/run",
+        json={"pipeline_name": PIPE, "runtime_params": {"env": "prod"}, "record_rate_limit": -1},
+    )
+    assert bad.status_code == 422
+
+
+def test_rate_limits_change_mid_run(client, db):
+    _execution(db, "running", rate_limit=60.0)
+
+    response = client.patch("/executions/e/rate-limit", json={"record_rate_limit": 600})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["changed"] == ["record_rate_limit"]  # a field left out keeps its rate
+    assert body["new"] == {"rate_limit": 60.0, "record_rate_limit": 600.0}
+    stats = client.get("/executions/e/stats").json()
+    assert (stats["rate_limit"], stats["record_rate_limit"]) == (60.0, 600.0)
+    assert stats["rate_limit_changed_at"] is not None
+    lifted = client.patch("/executions/e/rate-limit", json={"rate_limit": None}).json()
+    assert lifted["new"]["rate_limit"] is None
+
+
+def test_a_rate_change_needs_a_field_a_known_run_and_one_still_going(client, db):
+    _execution(db, "completed")
+    assert client.patch("/executions/e/rate-limit", json={}).status_code == 422
+    assert client.patch("/executions/e/rate-limit", json={"rate_limit": -1}).status_code == 422
+    assert client.patch("/executions/e/rate-limit", json={"rate_limit": 5}).status_code == 409
+    assert client.patch("/executions/nope/rate-limit", json={"rate_limit": 5}).status_code == 404
+
+
 def test_run_generates_an_execution_id(client, db):
     body = client.post(
         "/run", json={"pipeline_name": PIPE, "runtime_params": {"env": "dev"}}

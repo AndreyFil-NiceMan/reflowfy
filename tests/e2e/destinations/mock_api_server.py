@@ -12,6 +12,7 @@ Usage:
 """
 
 import asyncio
+import time
 import json
 from collections import Counter
 from datetime import datetime, timezone
@@ -188,7 +189,15 @@ async def receive_item(
         body: Any = json.loads(raw) if raw else None
     except ValueError:
         body = raw.decode("utf-8", "replace")
-    state.received.append({"item_id": item_id, "method": request.method, "job": job, "body": body})
+    state.received.append(
+        {
+            "item_id": item_id,
+            "method": request.method,
+            "job": job,
+            "body": body,
+            "at": time.time(),  # when it arrived: record rate tests check the pacing
+        }
+    )
     return {"status": "received", "item_id": item_id}
 
 

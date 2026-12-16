@@ -1,0 +1,438 @@
+"""
+E2E tests for ``record_rate_limit``: records per minute, applied by the worker as it sends.
+
+Runs ``e2e_record_rate_test`` (600 records a minute, 10 a second) and checks when the
+records arrived: on the mock webhook server (each request is timestamped) and on Kafka
+(each message's timestamp). The bucket starts with one token and holds about a second's
+worth, so N records cannot arrive in less than about (N - 1) / 10 seconds after the first.
+
+Prerequisites:
+    - Mock webhook server on localhost:8091 (tests.e2e.destinations.mock_api_server)
+    - Kafka on localhost:9095 (docker-compose.e2e-infra.yml)
+    - ReflowManager on localhost:8002
+
+Run:
+    pytest tests/e2e/test_record_rate_limit.py -v
+"""
+
+import asyncio
+import json
+import os
+import time
+import uuid
+from typing import Any, Dict, List
+
+import httpx
+import pytest
+from aiokafka import AIOKafkaConsumer
+from tests.e2e.polling import POLL_INTERVAL
+
+REFLOW_MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
+API_URL = os.getenv("E2E_API_URL", "http://localhost:8003")
+MOCK_API_URL = os.getenv("MOCK_HTTP_URL", "http://localhost:8091").removesuffix("/webhook")
+KAFKA_BOOTSTRAP_SERVERS = os.getenv("E2E_KAFKA_SERVERS", "127.0.0.1:9095")
+TOPIC = os.getenv("E2E_KAFKA_CONCURRENCY_TOPIC", "e2e-kafka-concurrency")
+PIPELINE_NAME = "e2e_record_rate_test"
+MAX_WAIT = 120
+FINISHED = ("completed", "failed", "cancelled")
+
+
+@pytest.fixture(scope="module")
+def manager():
+    with httpx.Client(base_url=REFLOW_MANAGER_URL, timeout=60.0) as client:
+        yield client
+
+
+@pytest.fixture
+def run_key() -> str:
+    return f"record-rate-{uuid.uuid4().hex[:10]}"
+
+
+def _start(manager: httpx.Client, params: Dict[str, Any], **body: Any) -> str:
+    resp = manager.post(
+        "/run", json={"pipeline_name": PIPELINE_NAME, "runtime_params": params, **body}
+    )
+    assert resp.status_code == 202, f"/run failed {resp.status_code}: {resp.text}"
+    return resp.json()["execution_id"]
+
+
+def _wait(manager: httpx.Client, execution_id: str) -> Dict[str, Any]:
+    deadline = time.time() + MAX_WAIT
+    stats: Dict[str, Any] = {}
+    while time.time() < deadline:
+        stats = manager.get(f"/executions/{execution_id}/stats").json()
+        if stats.get("state") in FINISHED and not stats.get("jobs_running"):
+            break
+        time.sleep(POLL_INTERVAL)
+    stats["execution_id"] = execution_id
+    return stats
+
+
+def _run_and_wait(manager: httpx.Client, params: Dict[str, Any], **body: Any) -> Dict[str, Any]:
+    return _wait(manager, _start(manager, params, **body))
+
+
+def _items(run_key: str) -> List[Dict[str, Any]]:
+    return httpx.get(f"{MOCK_API_URL}/items/{run_key}", timeout=10.0).json()["received"]
+
+
+def _jobs(manager: httpx.Client, execution_id: str) -> List[Dict[str, Any]]:
+    return manager.get(f"/executions/{execution_id}/jobs").json()
+
+
+def _span(times: List[float]) -> float:
+    return max(times) - min(times)
+
+
+def _busiest_second(times: List[float]) -> int:
+    ordered = sorted(times)
+    return max(sum(1 for t in ordered[i:] if t - start < 1.0) for i, start in enumerate(ordered))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def require_mock_server():
+    r = httpx.get(f"{MOCK_API_URL}/health", timeout=5.0)
+    assert r.status_code == 200, f"Mock API server unhealthy: {r.status_code}"
+
+
+class TestPerRequestPacing:
+    def test_records_arrive_at_the_rate_and_the_jobs_say_they_waited(self, manager, run_key):
+        stats = _run_and_wait(manager, {"run": run_key, "count": 30, "batch_size": 10})
+
+        assert stats["state"] == "completed", stats
+        assert stats["record_rate_limit"] == 600
+        received = _items(run_key)
+        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 31))  # once each
+        times = [r["at"] for r in received]
+        # 1 token at the start, then 10 a second: 29 more take at least 2.9 s.
+        assert _span(times) >= 2.5, _span(times)
+        # A second never holds more than what the bucket holds (one second's worth, 10) plus
+        # what accrues in that second (10): the jobs run back to back and spend each lease
+        # as they take it, so nothing waits in the worker's hands. Sending the 30 at once
+        # would break it.
+        assert _busiest_second(times) <= 20, _busiest_second(times)
+        jobs = _jobs(manager, stats["execution_id"])
+        assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 30
+        assert all(j["stats"]["record_rate_limit"] == 600 for j in jobs)
+        assert any(j["stats"]["record_rate_wait_seconds"] > 0 for j in jobs)
+
+    def test_the_run_override_replaces_the_pipeline_rate(self, manager, run_key):
+        stats = _run_and_wait(
+            manager, {"run": run_key, "count": 20, "batch_size": 10}, record_rate_limit=60000
+        )
+
+        assert stats["state"] == "completed", stats
+        assert stats["record_rate_limit"] == 60000
+        times = [r["at"] for r in _items(run_key)]
+        assert len(times) == 20
+        assert _span(times) < 1.9, _span(times)  # at 600/min this takes about 1.9 s
+
+    def test_a_run_with_no_record_limit_is_not_paced(self, manager, run_key):
+        # record_rate_limit=0 on /run: no bucket is made, the worker builds no pacer and
+        # every request goes out unpaced, as for a pipeline with no record limit at all.
+        stats = _run_and_wait(
+            manager, {"run": run_key, "count": 20, "batch_size": 10}, record_rate_limit=0
+        )
+
+        assert stats["state"] == "completed", stats
+        assert not stats.get("record_rate_limit"), stats
+        received = _items(run_key)
+        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 21))
+        assert _span([r["at"] for r in received]) < 1.9  # at 600/min this takes ~1.9 s
+        for job in _jobs(manager, stats["execution_id"]):
+            assert "record_rate_tokens" not in job["stats"], job["stats"]
+            assert "record_rate_limit" not in job["stats"], job["stats"]
+
+    def test_a_pipeline_with_no_record_limit_makes_no_bucket_and_no_pacer(self, manager, run_key):
+        # e2e_large_push declares no record limit: the drive loop makes no record bucket,
+        # each job finds none and sends unpaced, and its stats carry no record_rate_* keys.
+        resp = manager.post(
+            "/run",
+            json={
+                "pipeline_name": "e2e_large_push",
+                "runtime_params": {"run": run_key, "records": [{"id": i} for i in range(40)]},
+            },
+        )
+        assert resp.status_code == 202, resp.text
+        stats = _wait(manager, resp.json()["execution_id"])
+
+        assert stats["state"] == "completed", stats
+        assert not stats.get("record_rate_limit"), stats
+        got = httpx.get(f"{MOCK_API_URL}/gaps/{run_key}/large_push", timeout=30).json()
+        assert sum(r["body"]["count"] for r in got["requests"]) == 40, got
+        jobs = _jobs(manager, stats["execution_id"])
+        assert len(jobs) == 2
+        assert all("record_rate_tokens" not in j["stats"] for j in jobs), jobs
+
+
+class TestThroughTheApi:
+    def test_the_public_run_route_forwards_record_rate_limit(self, manager, run_key):
+        listed = httpx.get(f"{API_URL}/pipelines", timeout=30).json()["pipelines"]
+        (entry,) = [p for p in listed if p["name"] == PIPELINE_NAME]
+        assert entry["record_rate_limit"] == 600
+
+        response = httpx.post(
+            f"{API_URL}/pipelines/{PIPELINE_NAME}/run",
+            params={
+                "mode": "local",
+                "record_rate_limit": 60000,
+                "run": run_key,
+                "count": 10,
+                "batch_size": 10,
+            },
+            timeout=30,
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["record_rate_limit"] == 60000
+        stats = _wait(manager, response.json()["execution_id"])
+        assert stats["state"] == "completed", stats
+        assert stats["record_rate_limit"] == 60000
+        assert len(_items(run_key)) == 10
+
+
+class TestOtherDestinations:
+    def test_a_destination_of_the_users_own_is_paced_per_record(self, manager, run_key):
+        stats = _run_and_wait(
+            manager, {"run": run_key, "count": 20, "batch_size": 20, "dest": "custom"}
+        )
+
+        assert stats["state"] == "completed", stats
+        received = _items(run_key)
+        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 21))
+        # One job: it waits for all 20 tokens (~1.9 s), then sends them together.
+        (job,) = _jobs(manager, stats["execution_id"])
+        assert job["stats"]["record_rate_tokens"] == 20
+        assert job["stats"]["record_rate_sends"] == 1  # the default pacing: one batch
+        assert job["stats"]["record_rate_wait_seconds"] >= 1.5, job["stats"]
+
+    def test_the_console_is_sent_in_paced_slices(self, manager, run_key):
+        stats = _run_and_wait(
+            manager, {"run": run_key, "count": 20, "batch_size": 20, "dest": "console"}
+        )
+
+        assert stats["state"] == "completed", stats
+        (job,) = _jobs(manager, stats["execution_id"])
+        assert job["stats"]["record_rate_tokens"] == 20
+        # Two slices of a second's worth (10 at 600/min): one paced batch would be 1.
+        assert job["stats"]["record_rate_sends"] == 2, job["stats"]
+        assert job["stats"]["record_rate_wait_seconds"] >= 1.5, job["stats"]
+
+    def test_a_jobs_unused_tokens_go_to_the_next_job(self, manager, run_key):
+        # 1000 a second: each job leases up to 100 and sends 5, so the jobs after the first
+        # mostly send from what the one before left on the worker.
+        stats = _run_and_wait(
+            manager,
+            {"run": run_key, "count": 30, "batch_size": 5, "dest": "console"},
+            record_rate_limit=60000,
+        )
+
+        assert stats["state"] == "completed", stats
+        jobs = _jobs(manager, stats["execution_id"])
+        assert len(jobs) == 6
+        assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 30
+        assert sum(j["stats"]["record_rate_carried"] for j in jobs) > 0, jobs
+
+    def test_kafka_messages_arrive_once_each_and_paced(self, manager, run_key):
+        stats = _run_and_wait(
+            manager, {"run": run_key, "count": 30, "batch_size": 30, "dest": "kafka"}
+        )
+
+        assert stats["state"] == "completed", stats
+        messages = asyncio.run(_consume_run(run_key, expected=30))
+        assert sorted(i for i, _ in messages) == list(range(1, 31))
+        # Slices of 10 (a second's worth), each sent when its tokens are there.
+        timestamps = [ts / 1000 for _, ts in messages]
+        assert _span(timestamps) >= 1.5, _span(timestamps)
+        (job,) = _jobs(manager, stats["execution_id"])
+        assert job["stats"]["record_rate_sends"] == 3, job["stats"]
+
+    def test_a_batch_api_destination_is_refused(self, manager, run_key):
+        stats = _run_and_wait(
+            manager, {"run": run_key, "count": 5, "batch_size": 5, "dest": "batch_api"}
+        )
+
+        assert stats["state"] == "failed", stats
+        errors = manager.get(f"/executions/{stats['execution_id']}/errors").json()
+        assert len(errors) == 1
+        assert "per_record=True" in errors[0]["error_message"], errors[0]
+
+
+class TestCancel:
+    def test_cancel_stops_a_job_that_is_waiting_for_tokens(self, manager, run_key):
+        # 60 records in one job at 600/min: about 6 s of sending.
+        execution_id = _start(manager, {"run": run_key, "count": 60, "batch_size": 60})
+        deadline = time.time() + MAX_WAIT
+        while time.time() < deadline and len(_items(run_key)) < 5:
+            time.sleep(POLL_INTERVAL)
+        assert len(_items(run_key)) >= 5
+
+        assert manager.post(f"/executions/{execution_id}/cancel").status_code == 200
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "cancelled", stats
+        (job,) = _jobs(manager, execution_id)
+        assert job["state"] == "cancelled", job
+        assert "execution ended" in (job["error_message"] or "")
+        assert job["stats"]["record_rate_stopped"] is True, job["stats"]
+        sent = len(_items(run_key))
+        assert sent < 60, sent
+        time.sleep(1.5)
+        assert len(_items(run_key)) == sent  # nothing more after it stopped
+
+
+def _wait_for_items(run_key: str, at_least: int) -> None:
+    deadline = time.time() + MAX_WAIT
+    while time.time() < deadline and len(_items(run_key)) < at_least:
+        time.sleep(POLL_INTERVAL)
+    assert len(_items(run_key)) >= at_least
+
+
+def _change(client: httpx.Client, execution_id: str, **rates: Any) -> Dict[str, Any]:
+    response = client.patch(f"/executions/{execution_id}/rate-limit", json=rates)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+class TestChangingTheRateMidRun:
+    def test_raising_the_record_rate_speeds_up_a_job_already_sending(self, manager, run_key):
+        # One job of 60 records at 600/min: about 6 s of sending.
+        execution_id = _start(manager, {"run": run_key, "count": 60, "batch_size": 60})
+        _wait_for_items(run_key, 5)
+
+        changed = _change(manager, execution_id, record_rate_limit=60000)
+        changed_at = time.time()
+        stats = _wait(manager, execution_id)
+
+        assert changed["old"]["record_rate_limit"] == 600
+        assert changed["new"]["record_rate_limit"] == 60000
+        assert stats["state"] == "completed", stats
+        assert stats["record_rate_limit"] == 60000 and stats["rate_limit_changed_at"]
+        received = _items(run_key)
+        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 61))
+        after = [r["at"] for r in received if r["at"] > changed_at + 1.0]
+        # The rest arrive at the new rate: at 600/min they would take over 4 s.
+        assert not after or _span(after) < 2.0, _span(after)
+        assert max(r["at"] for r in received) - changed_at < 4.0
+
+    def test_a_record_limit_set_on_a_run_without_one_paces_the_jobs_after_it(
+        self, manager, run_key
+    ):
+        # Planned with no record limit, jobs queued out one a second (rate_limit 60): the
+        # first may send before the limit arrives, and a worker keeps the rate it read for
+        # up to a second, so the second may too; every job after that is paced by it.
+        execution_id = _start(
+            manager,
+            {"run": run_key, "count": 50, "batch_size": 10},
+            record_rate_limit=0,
+            rate_limit=60,
+        )
+        _change(manager, execution_id, record_rate_limit=300)  # 5 a second
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "completed", stats
+        assert len(_items(run_key)) == 50
+        jobs = _jobs(manager, execution_id)
+        paced = [j for j in jobs if j["stats"].get("record_rate_limit") == 300]
+        assert len(paced) >= 3, jobs
+        assert all(j["stats"]["record_rate_tokens"] == 10 for j in paced)
+        # 10 records from one token at 5 a second take about 1.8 s.
+        assert all(j["stats"]["record_rate_wait_seconds"] >= 1.0 for j in paced), paced
+
+    def test_raising_the_job_rate_dispatches_the_rest_at_once(self, manager, run_key):
+        # 8 jobs at 6 a minute (one every 10 s) would take over a minute.
+        execution_id = _start(
+            manager,
+            {"run": run_key, "count": 40, "batch_size": 5},
+            rate_limit=6,
+            record_rate_limit=60000,
+        )
+        _wait_for_items(run_key, 5)
+
+        changed = _change(manager, execution_id, rate_limit=6000)
+        changed_at = time.time()
+        stats = _wait(manager, execution_id)
+
+        assert changed["changed"] == ["rate_limit"]
+        assert changed["new"]["record_rate_limit"] == 60000  # left out: kept
+        assert stats["state"] == "completed", stats
+        assert stats["rate_limit"] == 6000
+        received = _items(run_key)
+        assert len(received) == 40
+        assert max(r["at"] for r in received) - changed_at < 8.0
+
+    def test_lifting_the_job_rate_through_the_public_api(self, manager, run_key):
+        execution_id = _start(
+            manager,
+            {"run": run_key, "count": 30, "batch_size": 5},
+            rate_limit=6,
+            record_rate_limit=60000,
+        )
+        _wait_for_items(run_key, 5)
+
+        response = httpx.patch(
+            f"{API_URL}/executions/{execution_id}/rate-limit", json={"rate_limit": 0}, timeout=30
+        )
+        changed_at = time.time()
+        assert response.status_code == 200, response.text
+        assert response.json()["new"]["rate_limit"] is None
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "completed", stats
+        assert len(_items(run_key)) == 30
+        assert max(r["at"] for r in _items(run_key)) - changed_at < 8.0
+        ended = httpx.patch(
+            f"{API_URL}/executions/{execution_id}/rate-limit", json={"rate_limit": 5}, timeout=30
+        )
+        assert ended.status_code == 409, ended.text
+        empty = httpx.patch(f"{API_URL}/executions/{execution_id}/rate-limit", json={}, timeout=30)
+        assert empty.status_code == 422, empty.text
+        unknown = httpx.patch(
+            f"{API_URL}/executions/no-such-run/rate-limit", json={"rate_limit": 5}, timeout=30
+        )
+        assert unknown.status_code == 404, unknown.text
+
+    def test_lifting_the_record_rate_lets_a_waiting_job_finish(self, manager, run_key):
+        execution_id = _start(manager, {"run": run_key, "count": 60, "batch_size": 60})
+        _wait_for_items(run_key, 5)
+
+        _change(manager, execution_id, record_rate_limit=0)
+        changed_at = time.time()
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "completed", stats
+        assert stats["record_rate_limit"] == 0
+        received = _items(run_key)
+        assert len(received) == 60
+        assert max(r["at"] for r in received) - changed_at < 4.0
+        (job,) = _jobs(manager, execution_id)
+        assert job["state"] == "completed" and job["stats"]["record_rate_tokens"] == 60
+
+
+async def _consume_run(run: str, expected: int, timeout: float = 60.0) -> List[Any]:
+    """(id, timestamp ms) of every message of ``run`` on the topic."""
+    consumer = AIOKafkaConsumer(
+        TOPIC,
+        bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
+        group_id=f"e2e-record-rate-{uuid.uuid4().hex}",
+        auto_offset_reset="earliest",
+        enable_auto_commit=False,
+        security_protocol=os.getenv("KAFKA_SECURITY_PROTOCOL", "SASL_PLAINTEXT"),
+        sasl_mechanism=os.getenv("KAFKA_SASL_MECHANISM", "PLAIN"),
+        sasl_plain_username=os.getenv("KAFKA_SASL_USERNAME", "admin"),
+        sasl_plain_password=os.getenv("KAFKA_SASL_PASSWORD", "admin-secret"),
+    )
+    await consumer.start()
+    found: List[Any] = []
+    try:
+        deadline = time.time() + timeout
+        while time.time() < deadline and len(found) < expected:
+            batch = await consumer.getmany(timeout_ms=1000, max_records=1000)
+            for messages in batch.values():
+                for msg in messages:
+                    value = json.loads(msg.value.decode("utf-8"))
+                    if isinstance(value, dict) and value.get("run") == run:
+                        found.append((value["id"], msg.timestamp))
+    finally:
+        await consumer.stop()
+    return found

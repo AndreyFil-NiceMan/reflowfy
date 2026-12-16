@@ -232,19 +232,23 @@ def test_a_paused_execution_keeps_its_bucket(db) -> None:
     db.commit()
     limiter = RateLimiter(db)
     limiter.consume_tokens("p:e", 1, 60.0)
-    runner = PipelineRunner(ExecutionManager(db), JobManager(db), SimpleNamespace(rate_limiter=limiter))
+    runner = PipelineRunner(
+        ExecutionManager(db), JobManager(db), SimpleNamespace(rate_limiter=limiter)
+    )
     runner._drop_rate_bucket("e", "p:e")
     assert db.query(RateLimitState).count() == 1
 
 
 def test_bucket_cleanup_errors_are_logged_not_raised(db, caplog) -> None:
     class _Broken:
-        def delete_bucket(self, key: str) -> int:
+        def delete_buckets_if_ended(self, execution_id: str, keys: Any) -> int:
             raise RuntimeError("db down")
 
     db.add(Execution(execution_id="e", pipeline_name="p", state="failed", plan_complete=True))
     db.commit()
-    runner = PipelineRunner(ExecutionManager(db), JobManager(db), SimpleNamespace(rate_limiter=_Broken()))
+    runner = PipelineRunner(
+        ExecutionManager(db), JobManager(db), SimpleNamespace(rate_limiter=_Broken())
+    )
     runner._drop_rate_bucket("e", "p:e")
     assert "Could not delete the rate-limit bucket" in caplog.text
     # A dispatcher without a rate limiter (test doubles) is skipped quietly.

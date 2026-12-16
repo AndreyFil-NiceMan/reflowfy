@@ -22,7 +22,7 @@ T0 = datetime(2026, 10, 20, 12, 0, 0)
 
 
 class _Clock:
-    """Drives both ``datetime.now`` and ``time.time``/``time.sleep`` in rate_limiter."""
+    """Drives both ``utc_now`` and ``time.time``/``time.sleep`` in rate_limiter."""
 
     def __init__(self) -> None:
         self.now = T0
@@ -43,13 +43,7 @@ class _Clock:
 @pytest.fixture
 def clock(monkeypatch) -> _Clock:
     c = _Clock()
-
-    class _FrozenDatetime(datetime):
-        @classmethod
-        def now(cls, tz=None):  # type: ignore[override]
-            return c.now.replace(tzinfo=tz)
-
-    monkeypatch.setattr(rl_mod, "datetime", _FrozenDatetime)
+    monkeypatch.setattr(rl_mod, "utc_now", lambda: c.now)
     monkeypatch.setattr(rl_mod, "time", SimpleNamespace(time=c.time, sleep=c.sleep))
     return c
 
@@ -142,12 +136,15 @@ def test_an_idle_bucket_is_capped_at_its_burst_size(db, clock):
     assert limiter.consume_tokens("p", rate_limit=600) is False
 
 
-def test_a_changed_rate_updates_the_stored_bucket(db, clock):
+def test_a_rate_changes_only_through_set_bucket_rate(db, clock):
     limiter = RateLimiter(db)
     limiter.consume_tokens("p", count=0, rate_limit=120)
 
+    # A send still holding an old rate must not undo a PATCH …/rate-limit.
     limiter.consume_tokens("p", count=0, rate_limit=600)
+    assert (_state(db).refill_rate, _state(db).max_tokens) == (2.0, 2.0)
 
+    limiter.set_bucket_rate("p", 600)
     state = _state(db)
     assert (state.refill_rate, state.max_tokens) == (10.0, 10.0)
     assert state.tokens == 1.0  # tokens on hand are kept
@@ -194,5 +191,7 @@ def test_acquire_token_gives_up_at_max_wait(db, clock):
     assert limiter.acquire_token("p", rate_limit=1) is True  # one job per minute
 
     assert limiter.acquire_token("p", rate_limit=1, max_wait=25.0) is False
-    assert clock.sleeps == [25.0]  # capped by what is left of max_wait, not 60 s
+    # Polled a second at a time (a rate changed mid-run applies at once), and given up
+    # once max_wait is spent, not after the 60 s a token takes.
+    assert clock.sleeps == [1.0] * 25
     assert _state(db).tokens == pytest.approx(0.0)

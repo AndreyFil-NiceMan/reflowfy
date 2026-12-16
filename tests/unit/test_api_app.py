@@ -97,6 +97,7 @@ class TestLifespan:
                     "transformations": [],
                     "runtime_parameters": [],
                     "rate_limit": 50,
+                    "record_rate_limit": None,
                 }
             ]
 

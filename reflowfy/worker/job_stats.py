@@ -76,6 +76,15 @@ class JobStats:
         self.pipeline_starts: List[StartRequest] = []
         self.start_depth = 0
         self.started_pipelines: Dict[str, Dict[str, int]] = {}
+        # The pipeline's record rate limit (records/min; None: none): the tokens this job's
+        # sends took and the seconds they waited for them. Stopped: the execution ended
+        # while it waited, so it stopped sending and ends cancelled.
+        self.record_rate_limit: Optional[float] = None
+        self.record_rate_tokens = 0
+        self.record_rate_sends = 0
+        self.record_rate_carried = 0
+        self.record_rate_wait_seconds = 0.0
+        self.record_rate_stopped = False
 
     @property
     def outcome(self) -> JobOutcome:
@@ -85,6 +94,8 @@ class JobStats:
         ``completed`` but counted ``skipped``, and a delivery skipped because the job
         was cancelled or already claimed stores nothing at all.
         """
+        if self.record_rate_stopped:
+            return JobOutcome.RECORD_RATE_STOPPED
         if self.cancelled:
             return JobOutcome.CANCELLED
         if self.claim_lost:
@@ -104,6 +115,8 @@ class JobStats:
         """The job row's state once this run ends (see :attr:`outcome`)."""
         if self.retry_scheduled:
             return JobState.PENDING
+        if self.record_rate_stopped:
+            return JobState.CANCELLED
         if self.deduplicated:
             return JobState.DEDUPLICATED
         return JobState.COMPLETED if self.success else JobState.FAILED
@@ -150,10 +163,22 @@ class JobStats:
                 if self.retry_scheduled
                 else {}
             ),
-            # Only when the job started pipelines, so other jobs' stats keep their shape.
+            # Only under a record rate limit, so other jobs' stats keep their shape.
             **(
-                {"started_pipelines": self.started_pipelines} if self.started_pipelines else {}
+                {
+                    "record_rate_limit": self.record_rate_limit,
+                    "record_rate_tokens": self.record_rate_tokens,
+                    "record_rate_sends": self.record_rate_sends,
+                    "record_rate_carried": self.record_rate_carried,
+                    "record_rate_wait_seconds": round(self.record_rate_wait_seconds, 3),
+                }
+                if self.record_rate_limit is not None
+                else {}
             ),
+            # The run ended while the job waited for tokens: it stopped mid-send.
+            **({"record_rate_stopped": True} if self.record_rate_stopped else {}),
+            # Only when the job started pipelines, so other jobs' stats keep their shape.
+            **({"started_pipelines": self.started_pipelines} if self.started_pipelines else {}),
         }
 
 
