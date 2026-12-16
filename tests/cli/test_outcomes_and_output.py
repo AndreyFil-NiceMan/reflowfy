@@ -16,6 +16,7 @@ REPORT_KEYS = {
     "records_out",
     "records_skipped",
     "ok",
+    "no_data",
 }
 BATCH_KEYS = {
     "label",
