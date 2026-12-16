@@ -3941,3 +3941,15 @@ kbd {
   position: relative;
   width: 100%;
 }
+
+/* ---------- Fixes after the light-theme token swap ---------- */
+.tab[aria-selected='true']::after { background: var(--blue); }
+.palette li[aria-selected='true'] { background: var(--blue-soft); color: var(--ink); }
+.palette li[aria-selected='true'] .sub { color: var(--ink-2, #3d4552); }
+.palette .group { text-transform: none; letter-spacing: 0; }
+.checkpoints i.done { background: var(--ok); border-color: var(--ok); }
+.checkpoints i.now { background: var(--blue); border-color: var(--blue); }
+.step-n { background: var(--blue-soft); color: var(--blue); font-weight: 600; }
+.nav-count-warn { background: #fdf1df; color: var(--warn); }
+.toast-ok svg { color: var(--ok); }
+.toast-fail svg { color: var(--fail); }

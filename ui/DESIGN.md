@@ -1,109 +1,85 @@
 ---
 name: Reflowfy console
-description: The operator console for Reflowfy, set as a station departure board.
+description: A light, business-grade operations console for Reflowfy pipelines, executions and jobs.
 colors:
-  board: "#0d1b2e"
-  board-raised: "#13253d"
-  board-row: "#102138"
-  board-line: "#24395a"
-  board-ink: "#f3f5f8"
-  board-dim: "#a3b3c9"
-  amber: "#f5b72e"
-  amber-ink: "#3a2700"
-  ground: "#eef1f4"
+  action-blue: "#2450b8"
+  action-blue-deep: "#1d439d"
+  action-blue-wash: "#eaf0fb"
+  ground: "#f5f6f8"
   surface: "#ffffff"
-  surface-2: "#f6f8fa"
-  ink: "#0f1a28"
-  ink-2: "#445266"
-  ink-3: "#5f6c7d"
-  line: "#d6dce4"
-  line-strong: "#b9c2ce"
-  run: "#1f5fd6"
-  run-soft: "#e4ecfb"
-  ok: "#1d7448"
-  ok-soft: "#e1f1e8"
-  fail: "#c8281e"
-  fail-deep: "#8f1710"
-  fail-soft: "#fbe6e4"
-  warn: "#b36b00"
-  warn-ink: "#7f4c00"
-  warn-soft: "#fdf0d8"
-  dedup: "#2a7280"
-  dedup-soft: "#e0f0f2"
-  idle: "#6b7685"
-  idle-soft: "#eceff3"
-  dispatch: "#7d9fd8"
-  run-on-board: "#9cc1ff"
-  ok-on-board: "#7fd6a3"
-  fail-on-board: "#ff8a80"
-  run-bar-on-board: "#5b93f5"
-  ok-bar-on-board: "#3aa86d"
+  surface-sunken: "#f7f8fa"
+  ink: "#161b24"
+  ink-secondary: "#3d4552"
+  ink-muted: "#5b6472"
+  hairline: "#e3e6eb"
+  hairline-strong: "#c9ced6"
+  state-ok: "#1d7a4c"
+  state-ok-wash: "#e6f4ec"
+  state-fail: "#c4302b"
+  state-fail-wash: "#fdecea"
+  state-warn: "#a35c00"
+  state-warn-wash: "#fdf2e1"
+  state-dedup: "#2b7480"
+  state-dedup-wash: "#e3f1f3"
+  state-idle: "#737c89"
+  state-idle-wash: "#eef0f3"
+  state-dispatch: "#8fa9e0"
 typography:
-  clock:
-    fontFamily: "Archivo Variable, Archivo, system-ui, sans-serif"
-    fontSize: "1.75rem"
+  page-title:
+    fontFamily: "IBM Plex Sans, system-ui, sans-serif"
+    fontSize: "1.4375rem"
+    fontWeight: 600
+    lineHeight: 1.1
+    letterSpacing: "-0.01em"
+  stat-value:
+    fontFamily: "IBM Plex Sans, system-ui, sans-serif"
+    fontSize: "1.4375rem"
+    fontWeight: 600
+    lineHeight: 1.2
+    fontFeature: "'tnum' 1"
+  wordmark:
+    fontFamily: "IBM Plex Sans, system-ui, sans-serif"
+    fontSize: "1.1875rem"
     fontWeight: 700
     lineHeight: 1
-    letterSpacing: "0.01em"
-    fontVariation: "'wdth' 75"
-    fontFeature: "'tnum' 1"
-  headline:
-    fontFamily: "Archivo Variable, Archivo, system-ui, sans-serif"
-    fontSize: "1.75rem"
-    fontWeight: 700
-    lineHeight: 1.1
-    letterSpacing: "-0.015em"
-    fontVariation: "'wdth' 88"
-  board-time:
-    fontFamily: "Archivo Variable, Archivo, system-ui, sans-serif"
-    fontSize: "1.1875rem"
-    fontWeight: 700
-    letterSpacing: "0.01em"
-    fontVariation: "'wdth' 75"
-    fontFeature: "'tnum' 1"
-  figure:
-    fontFamily: "Archivo Variable, Archivo, system-ui, sans-serif"
-    fontSize: "1.1875rem"
-    fontWeight: 700
     letterSpacing: "-0.01em"
-    fontVariation: "'wdth' 85"
-    fontFeature: "'tnum' 1"
-  title:
-    fontFamily: "Archivo Variable, Archivo, system-ui, sans-serif"
+  section-title:
+    fontFamily: "IBM Plex Sans, system-ui, sans-serif"
     fontSize: "1rem"
-    fontWeight: 700
-    letterSpacing: "-0.005em"
-  board-dest:
-    fontFamily: "Archivo Variable, Archivo, system-ui, sans-serif"
-    fontSize: "1rem"
-    fontWeight: 650
-    fontVariation: "'wdth' 82"
+    fontWeight: 600
+  panel-title:
+    fontFamily: "IBM Plex Sans, system-ui, sans-serif"
+    fontSize: "0.875rem"
+    fontWeight: 600
+    letterSpacing: "0em"
   body:
-    fontFamily: "Archivo Variable, Archivo, system-ui, sans-serif"
+    fontFamily: "IBM Plex Sans, system-ui, sans-serif"
     fontSize: "0.875rem"
     fontWeight: 400
     lineHeight: 1.45
-    fontVariation: "'wdth' 100"
     fontFeature: "'tnum' 1"
   table:
-    fontFamily: "Archivo Variable, Archivo, system-ui, sans-serif"
+    fontFamily: "IBM Plex Sans, system-ui, sans-serif"
     fontSize: "0.8125rem"
     fontWeight: 400
-    fontFeature: "'tnum' 1"
+    lineHeight: 1.45
   label:
-    fontFamily: "Archivo Variable, Archivo, system-ui, sans-serif"
-    fontSize: "0.6875rem"
-    fontWeight: 600
-    letterSpacing: "0.08em"
+    fontFamily: "IBM Plex Sans, system-ui, sans-serif"
+    fontSize: "0.75rem"
+    fontWeight: 500
+    letterSpacing: "0em"
   mono:
     fontFamily: "JetBrains Mono Variable, ui-monospace, SFMono-Regular, monospace"
     fontSize: "0.75rem"
     fontWeight: 400
     lineHeight: 1.6
     letterSpacing: "-0.01em"
+    fontFeature: "'calt' 0, 'liga' 0"
 rounded:
-  radius: "2px"
-  dot: "50%"
+  bar: "4px"
+  radius: "6px"
+  radius-lg: "10px"
+  pill: "999px"
 spacing:
   s-1: "4px"
   s-2: "8px"
@@ -112,259 +88,317 @@ spacing:
   s-5: "24px"
   s-6: "32px"
   s-7: "48px"
-  rail: "232px"
 components:
-  button:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    typography: "{typography.table}"
-    rounded: "{rounded.radius}"
-    padding: "0 16px"
-    height: "34px"
-  button-hover:
-    backgroundColor: "{colors.surface-2}"
   button-primary:
-    backgroundColor: "{colors.board}"
-    textColor: "{colors.board-ink}"
+    backgroundColor: "{colors.action-blue}"
+    textColor: "{colors.surface}"
     rounded: "{rounded.radius}"
     padding: "0 16px"
     height: "34px"
   button-primary-hover:
-    backgroundColor: "{colors.board-raised}"
-  button-danger:
+    backgroundColor: "{colors.action-blue-deep}"
+  button-secondary:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.ink}"
     rounded: "{rounded.radius}"
     padding: "0 16px"
     height: "34px"
+  button-secondary-hover:
+    backgroundColor: "{colors.surface-sunken}"
+  button-danger:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.radius}"
+    height: "34px"
   button-danger-hover:
     backgroundColor: "{colors.ink}"
     textColor: "{colors.surface}"
-  button-danger-solid:
-    backgroundColor: "{colors.ink}"
-    textColor: "{colors.surface}"
-    rounded: "{rounded.radius}"
-    height: "34px"
   button-sm:
-    padding: "0 12px"
     height: "28px"
+    padding: "0 12px"
+    typography: "{typography.label}"
   input:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.ink}"
-    typography: "{typography.body}"
     rounded: "{rounded.radius}"
     padding: "0 12px"
     height: "36px"
-  board:
-    backgroundColor: "{colors.board}"
-    textColor: "{colors.board-ink}"
-    rounded: "{rounded.radius}"
-  board-row-hover:
-    backgroundColor: "{colors.board-row}"
-  panel:
+  card:
     backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    rounded: "{rounded.radius}"
-  plate-code:
-    backgroundColor: "{colors.board}"
-    textColor: "{colors.amber}"
-    rounded: "{rounded.radius}"
-    size: "44px"
-  mini-plate:
-    backgroundColor: "{colors.board}"
-    textColor: "{colors.amber}"
-    rounded: "{rounded.radius}"
-    width: "34px"
-    height: "22px"
-  boarding:
-    backgroundColor: "{colors.amber}"
-    textColor: "{colors.amber-ink}"
-    rounded: "{rounded.radius}"
-    padding: "0 5px"
-  badge-running:
-    backgroundColor: "{colors.run-soft}"
-    textColor: "{colors.run}"
-    rounded: "{rounded.radius}"
-    padding: "0 8px"
-    height: "22px"
-  badge-failed:
-    backgroundColor: "{colors.fail-soft}"
-    textColor: "{colors.fail}"
-    rounded: "{rounded.radius}"
-    padding: "0 8px"
-    height: "22px"
-  badge-paused:
-    backgroundColor: "{colors.warn-soft}"
-    textColor: "{colors.warn-ink}"
-    rounded: "{rounded.radius}"
-    padding: "0 8px"
-    height: "22px"
-  nav-link:
-    textColor: "{colors.board-dim}"
+    rounded: "{rounded.radius-lg}"
+  panel-head:
+    typography: "{typography.panel-title}"
+    padding: "12px 16px"
+    height: "48px"
+  table-header:
+    backgroundColor: "{colors.surface-sunken}"
+    textColor: "{colors.ink-muted}"
+    typography: "{typography.label}"
+  nav-link-active:
+    backgroundColor: "{colors.action-blue-wash}"
+    textColor: "{colors.action-blue}"
     rounded: "{rounded.radius}"
     padding: "7px 12px"
-  nav-link-active:
-    backgroundColor: "{colors.board-raised}"
-    textColor: "{colors.board-ink}"
-  toast:
-    backgroundColor: "{colors.board}"
-    textColor: "{colors.board-ink}"
+  segmented-active:
+    backgroundColor: "{colors.action-blue}"
+    textColor: "{colors.surface}"
+    height: "28px"
+  badge-running:
+    backgroundColor: "{colors.action-blue-wash}"
+    textColor: "{colors.action-blue}"
     rounded: "{rounded.radius}"
+    height: "22px"
+    padding: "0 8px"
+  badge-completed:
+    backgroundColor: "{colors.state-ok-wash}"
+    textColor: "{colors.state-ok}"
+    rounded: "{rounded.radius}"
+    height: "22px"
+  badge-failed:
+    backgroundColor: "{colors.state-fail-wash}"
+    textColor: "{colors.state-fail}"
+    rounded: "{rounded.radius}"
+    height: "22px"
+  badge-paused:
+    backgroundColor: "{colors.state-warn-wash}"
+    textColor: "{colors.state-warn}"
+    rounded: "{rounded.radius}"
+    height: "22px"
+  badge-deduplicated:
+    backgroundColor: "{colors.state-dedup-wash}"
+    textColor: "{colors.state-dedup}"
+    rounded: "{rounded.radius}"
+    height: "22px"
+  badge-cancelled:
+    backgroundColor: "{colors.state-idle-wash}"
+    textColor: "{colors.ink-secondary}"
+    rounded: "{rounded.radius}"
+    height: "22px"
+  tag:
+    backgroundColor: "{colors.surface-sunken}"
+    textColor: "{colors.ink-secondary}"
+    rounded: "{rounded.radius}"
+    height: "20px"
+    padding: "0 6px"
+  pill:
+    backgroundColor: "{colors.surface-sunken}"
+    textColor: "{colors.ink-secondary}"
+    rounded: "{rounded.pill}"
+    height: "22px"
+    padding: "0 8px"
+  progress-track:
+    backgroundColor: "{colors.state-idle-wash}"
+    rounded: "{rounded.pill}"
+    height: "8px"
+  timeline-bar:
+    rounded: "{rounded.bar}"
+    height: "16px"
+  stat-row:
+    backgroundColor: "{colors.surface}"
+    rounded: "{rounded.radius-lg}"
     padding: "12px 16px"
+  needs-level:
+    backgroundColor: "{colors.surface-sunken}"
+    textColor: "{colors.ink-secondary}"
+    rounded: "{rounded.radius-lg}"
+    padding: "12px 16px"
+  code-block:
+    backgroundColor: "{colors.surface-sunken}"
+    textColor: "{colors.ink}"
+    typography: "{typography.mono}"
+    rounded: "{rounded.radius}"
+    padding: "12px"
+  signin-card:
+    backgroundColor: "{colors.surface}"
+    rounded: "{rounded.radius-lg}"
+    padding: "32px"
+    width: "400px"
 ---
 
 # Design System: Reflowfy console
 
 ## Overview
 
-**Creative North Star: "The Departure Board"**
+**Creative North Star: "The Operations Ledger"**
 
-Reflowfy's work is a timetable. Executions depart, schedules are the next departures, and jobs are passengers moving through states. The console is set in a station departure board's column rhythm rather than a card grid: blue-black boards carry what is happening now, in white and signal-amber type on hairline rules, and a cool platform-white ground holds the work areas where an operator reads detail and acts.
+The console reads like a well-kept ledger of work in motion: white cards on a cool grey ground, hairline rules, sentence-case headings and tabular figures, with colour spent only on state. It is a business tool for engineers, on-call and analysts, so every surface is calm by default and loud only where something needs a person. Structure (a run timeline per pipeline, a board of what runs now, status per service) carries the information; decoration carries none.
 
-The board is the signature object. It appears on Overview ("Now running", "Next departures") and anywhere a list answers "what is moving or due". Everything around it is quieter: white panels with 1px rules, tables with uppercase column labels, and condensed Archivo figures that line up because every number is tabular. Board values that change flip in like a split-flap character, and only the characters that changed.
+The world is light and flat. Cards sit on the ground with a one-pixel hairline and a barely-there shadow; the sidebar is the same white as the cards, separated by a rule, not by a dark slab. Blue is the one action colour and also the colour of running work, so "the thing you can act on" and "the thing that is moving" share a hue. Every other hue is a state and means exactly one thing.
 
-Colour carries meaning, never decoration. One clock red means failure (and the clock's second hand), amber means a departure time, a pipeline's identity plate or a departure that is boarding, and each job state owns one hue. Failure is never colour alone: it is hatched.
+The direction replaced an earlier dark "departure board" world (blue-black boards, amber times, condensed display type, split-flap motion, square station plates). Nothing of that world is part of this system; several CSS custom properties still carry its names and are recorded below as aliases to rename.
 
 **Key Characteristics:**
-- Blue-black board rail and board panels; platform-white work ground.
-- Archivo variable width: condensed (wdth 70 to 88) for board columns, times, plates and figures; normal width (100) for UI text.
-- Tabular figures everywhere, set on `:root`.
-- Square corners at 2px; round only for status dots and markers.
-- Hairline 1px rules instead of shadows on everything that sits in the page.
-- Failure is hatched red; destructive actions are ink and isolated by space.
+- Light shell: white sidebar, white cards (10px corners), grey ground, hairline borders.
+- One typeface family (IBM Plex Sans) for all UI; JetBrains Mono only for machine strings.
+- Colour is state: one hue per state, red only for failure, blue for action and running.
+- Sentence case everywhere: table headers, section labels, nav groups.
+- Tabular figures on by default; numbers line up in every table and stat.
+- Panels that need a data level the deployment lacks collapse to one dashed notice.
 
 ## Colors
 
-Two surfaces, one signal colour, and a fixed hue per job state.
+A cool neutral ground with a single working blue and a fixed set of state hues, each held to one meaning.
 
 ### Primary
-- **Board Blue-Black** (#0d1b2e): the rail, every board, primary buttons, plates, selected segments, the selected palette row, toasts, completed checkpoints and the "ok" bars of the throughput chart. Raised board (#13253d) for hover and the current nav item; board row (#102138) for board row hover; board line (#24395a) for board rules.
-- **Board Ink** (#f3f5f8) and **Board Dim** (#a3b3c9): text on the board; dim for column labels, "via" lines, links and footers.
-
-### Secondary
-- **Signal Amber** (#f5b72e): departure times, the clock's seconds, plate codes, the active nav icon, the in-flight capacity fill on the board, the current checkpoint, the lineage node for "this execution", the boarding tag, selection highlight and links inside toasts. Amber ink (#3a2700) is the only text colour set on amber.
-
-### Tertiary (job states, one meaning each)
-- **Run Blue** (#1f5fd6, soft #e4ecfb): running, focus rings, links, info callouts.
-- **Ok Green** (#1d7448, soft #e1f1e8): completed.
-- **Clock Red** (#c8281e, deep #8f1710, soft #fbe6e4): failed jobs and executions, invalid fields, failure counts, the incident onset line, the failing-run nav count, the clock's second-hand bar.
-- **Warn Ochre** (#b36b00, ink #7f4c00, soft #fdf0d8): paused, warnings.
-- **Dedup Teal** (#2a7280, soft #e0f0f2): deduplicated.
-- **Dispatch Blue** (#7d9fd8): dispatched segments.
-- **Idle Grey** (#6b7685, soft #eceff3): cancelled; idle tracks and neutral counts.
-- **On the board** the same states lighten so they read on blue-black: run #9cc1ff, ok #7fd6a3, fail #ff8a80 for remark text, toast icons and sparklines; run #5b93f5 and ok #3aa86d for flow bars.
+- **Action Blue** (#2450b8): primary buttons, active segmented option, active nav text and icon, links, focus rings, the "now" line, the capacity fill and every running bar, segment and badge. CSS: `--bp`, `--bp-accent`, `--blue`, `--run`, `--amber` (all aliases of this one value).
+- **Action Blue Deep** (#1d439d): primary button hover. CSS: `--bp-raised`.
+- **Action Blue Wash** (#eaf0fb): active nav background, running badge, info callout, focused board row, "due" pill. CSS: `--blue-soft`, `--run-soft`.
 
 ### Neutral
-- **Platform Ground** (#eef1f4): the page behind work areas and the translucent topbar.
-- **Surface** (#ffffff) and **Surface 2** (#f6f8fa): panels, inputs; table headers, code, dialog footers, folder heads.
-- **Ink** (#0f1a28), **Ink 2** (#445266), **Ink 3** (#5f6c7d): text, secondary text, labels and hints.
-- **Line** (#d6dce4) and **Line Strong** (#b9c2ce): hairline rules; control borders.
+- **Ground** (#f5f6f8): page background and sign-in background. CSS: `--ground` (also `--board-raised`).
+- **Surface** (#ffffff): cards, panels, sidebar, inputs, dialogs. CSS: `--surface` (also `--board`, `--bp-ink`, `--amber-ink`).
+- **Surface Sunken** (#f7f8fa): table headers, waterfall header, code blocks, tags, dialog footers, hover rows in the nav, the dashed level notice. CSS: `--surface-2` (also `--board-row`).
+- **Ink** (#161b24): headings, primary cell text, destructive buttons. CSS: `--ink` (also `--board-ink`).
+- **Ink Secondary** (#3d4552): body copy in dialogs and notices, nav links at rest. CSS: `--ink-2`.
+- **Ink Muted** (#5b6472): meta lines, table headers, axis ticks, captions, the "synced" stamp. CSS: `--ink-3` (also `--bp-dim`, `--board-dim`).
+- **Hairline** (#e3e6eb): every card border, row rule and divider. CSS: `--line` (also `--bp-line`; `--board-line` is a near-duplicate at #e6e8ec).
+- **Hairline Strong** (#c9ced6): input and secondary-button borders, pending segments, skipped waterfall bars, the dashed notice border. CSS: `--line-strong`.
+
+### State
+- **Running** = Action Blue (#2450b8) on Action Blue Wash.
+- **Completed / OK** (#1d7a4c on #e6f4ec): completed bars, segments, badges, healthy service light. CSS: `--ok`, `--ok-soft`.
+- **Failed** (#c4302b on #fdecea): failed bars, segments, badges, field errors, failure counts, the alert nav count, down service light. CSS: `--fail`, `--fail-soft`; `--hatch-fail` is its diagonal hatch used in badge dots, the error-type key and the throughput chart's failed bars.
+- **Warning / Paused** (#a35c00 on #fdf2e1): paused bars and badges, degraded service light, the hot capacity fill, trace events. CSS: `--warn`, `--warn-soft`.
+- **Deduplicated** (#2b7480 on #e3f1f3). CSS: `--dedup`, `--dedup-soft`.
+- **Idle / Cancelled** (#737c89 on #eef0f3): cancelled bars and segments; the wash is the empty track of every progress bar and meter. CSS: `--idle`, `--idle-soft`.
+- **Dispatched** (#8fa9e0): sent but not yet claimed, a lighter step of the running blue. CSS: `--dispatch`.
 
 ### Named Rules
-**The One Red Rule.** Clock red (#c8281e) means failure, plus the live clock's second hand, and nothing else. A destructive button is never red.
+**The One Meaning Rule.** Each state hue means one thing on every screen: blue runs, green completed, red failed, amber-brown paused or degraded, teal deduplicated, grey cancelled or idle, light blue dispatched. A hue never doubles as decoration.
 
-**The Hatch Rule.** A failed segment, bar, legend key, error-type swatch or failed badge dot is drawn with the 135deg hatch (#c8281e 0 to 3px, #8f1710 3 to 6px), never a flat red fill, so failure reads without colour vision.
+**The Red Is Failure Rule.** Red appears only where something failed. Destructive actions (cancel, force fail) are ink, not red: outlined ink that fills ink on hover, set apart by a divider and by saying what they stop.
 
-**The Amber Means Departure Rule.** Amber marks departure times, identity plates and the boarding state (plus the board's own focus ring and current-position markers). It is not a warning colour; warnings use ochre #b36b00.
+**The Legacy Alias Rule.** `--bp*`, `--board*` and `--amber*` are names from the replaced world that now hold light values. Read them by role (action, surface, ink, hairline), never by name; new code uses `--blue`, `--surface`, `--ink`, `--line` and the state tokens.
 
 ## Typography
 
-**Display and UI Font:** Archivo Variable (Archivo, system-ui, sans-serif), with its width axis doing the work of a second family: condensed for the board, normal for UI.
-**Mono Font:** JetBrains Mono Variable (ui-monospace, SFMono-Regular, monospace), only for IDs, cron expressions, slices, folder paths, params and code.
+**UI Font:** IBM Plex Sans (400, 500, 600, 700; fallback system-ui, sans-serif). A sober grotesque that reads as a business tool; `--font-cond` is now an alias of it.
+**Mono Font:** JetBrains Mono Variable (fallback ui-monospace, SFMono-Regular, monospace), with ligatures and contextual alternates off so `>=` stays two characters.
 
-Tabular figures (`'tnum' 1`) are on at `:root`; `.num` adds `white-space: nowrap`. The size scale is fixed at 11, 12, 13, 14, 16, 19, 23 and 28px (`--t-*`).
+Tabular figures are on for the whole document (`font-feature-settings: 'tnum' 1` on `:root`).
 
 ### Hierarchy
-- **Clock** (700, 28px, line-height 1, wdth 75, 0.01em): the rail's live clock; seconds in amber.
-- **Headline** (700, 28px, line-height 1.1, wdth 88, -0.015em): page and execution titles.
-- **Board time** (700, 19px, wdth 75, amber): the departure time column. Figures and state-legend values share the 19px, wdth 85 setting; the error count goes to 23px.
-- **Title** (700, 16px): section heads, board titles (wdth 80), plate names; panel heads drop to 14px.
-- **Board destination** (650, 16px, board tables at wdth 82): the pipeline column of a board.
-- **Body** (400, 14px, line-height 1.45, wdth 100): running text; light tables at 13px; meta and hints at 12 to 13px.
-- **Label** (600, 11px, uppercase, 0.07 to 0.08em): column heads, rail section labels, palette groups, pipeline row cell labels.
-- **Mono** (12 to 13px, -0.01em; inline `.mono` is max(0.92em, 12px)): IDs, cron, slices, params, code blocks (line-height 1.6), the records textarea.
+- **Page title** (600, 1.4375rem / 23px, line-height 1.1, -0.01em): one per page; also the sign-in heading.
+- **Stat value** (600, 23px, tabular): the big figure in a stat-row cell.
+- **Wordmark** (700, 19px, -0.01em): "Reflowfy" beside a 10px blue square.
+- **Section title** (600, 16px): section bars between cards.
+- **Panel title** (600, 14px, no tracking): the head of every card and board.
+- **Body** (400, 14px, line-height 1.45): default text and nav links (500).
+- **Table** (400, 13px): table cells, notices, waterfall rows; primary cell 600.
+- **Label** (500, 12px, no tracking, sentence case): table headers, stat keys, meta lines, legends, tags, the synced stamp.
+- **Mono** (12px in code blocks, 11.5px in logs and trace attributes, `max(0.92em, 12px)` inline, -0.01em): execution and job IDs, JSON, SQL slices, log lines, error messages, token input.
 
 ### Named Rules
-**The Mono Is Machine Text Rule.** JetBrains Mono appears only where the text is something a machine would match: an ID, a cron expression, a slice, a folder path, a param, a log or code. Labels, numbers and names stay in Archivo.
+**The Machine Strings Rule.** Mono is for strings a machine wrote or will read back: IDs, code, JSON, log lines, SQL, error messages. Pipeline names, labels, numbers and times are Plex Sans.
 
-**The Width Axis Rule.** Board columns, times, plates, clocks and figures condense (wdth 70 to 88); everything an operator reads as prose stays at wdth 100.
+**The Sentence Case Rule.** Headers, nav groups and labels are sentence case with no letter-spacing. Uppercase tracked micro-labels belong to the replaced world.
 
 ## Layout
 
-A fixed 232px board rail on the left, a sticky 56px topbar (crumbs, search, "Run pipeline"), and a page column padded 32px with 32px between sections, capped at 1600px. Spacing follows a 4px base (4, 8, 12, 16, 24, 32, 48). Overview runs the "Now running" board full width, then a 1.55fr / 1fr split (`grid-2`); `grid-2-even` splits evenly. Panels pad 16px with 12px by 16px heads at a 48px minimum height. Board rows pad 7px by 16px, light table rows 9px by 12px.
+A fixed 232px sidebar (`--rail`) beside a fluid main column; a sticky 56px top bar holds breadcrumbs, the search trigger (280px, Ctrl K) and the primary "Run pipeline" button. The page is a single grid column, max 1600px wide, padded 32px (48px at the bottom) with 32px between blocks.
 
-Breakpoints: at 1180px and below the two-column grids, the run form and the summary collapse to one column, and the state legend wraps to four. At 860px and below the rail becomes an off-canvas drawer opened from a menu button, page padding drops to 16px, and every board collapses to two-line departure rows (time spanning both lines; pipeline and state on the first; the job flow on the second), with header, mode, in-flight and rate columns hidden and no side scroll. Light tables marked `stack-sm` stack the same way.
+Spacing uses a 4px-based scale: 4, 8, 12, 16, 24, 32, 48 (`--s-1` to `--s-7`). Card heads pad 12px 16px; card bodies 16px; table cells 9px 12px; board cells 10px 16px.
 
-### Named Rules
-**The Two-Line Departure Rule.** At 860px and below a board never scrolls sideways: each row becomes time, pipeline, state over the job flow.
+Overview order: page title, service strip, run timeline (the lead), the Now running board, then Throughput beside Next runs (`grid-2`, 1.55fr / 1fr), then Needs attention, then two even cards (`grid-2-even`).
+
+Breakpoints: at 1180px two-column grids collapse to one; at 860px the sidebar becomes an off-canvas drawer behind a menu button, page padding drops to 16px, boards and `.table.stack-sm` tables stack each row into a two-line grid (no sideways scroll), the stat row goes 2 by 2, the timeline legend hides and its label column narrows to 140px.
 
 ## Elevation & Depth
 
-Flat. Everything in the page sits on hairline 1px rules and tonal contrast (board against ground, surface against ground); panels, boards, tables, figures and callouts carry no shadow. Shadows are reserved for what floats above the page.
+Flat with tonal layering: grey ground, white cards, a sunken grey for headers and code. Shadows are structural hints, not lift.
 
 **Shadow Vocabulary**
-- **Overlay** (`0 24px 48px -12px rgba(9, 18, 31, 0.35), 0 2px 6px rgba(9, 18, 31, 0.12)`): dialogs, the drawer, the command palette.
-- **Toast** (`0 12px 24px -8px rgba(9, 18, 31, 0.4)`): toasts.
-- **Backdrop** (`rgba(9, 18, 31, 0.5)`; the mobile rail uses a 0.45 veil): behind modals and the open rail.
-- **Focus halo** (`0 0 0 3px` of run-soft, or fail-soft when invalid): inputs on focus.
+- **Card** (`0 1px 2px rgba(22, 27, 36, 0.05)`, `--shadow-card`): panels, boards, the service strip, stat row, sign-in card, pipeline chain steps.
+- **Dialog** (`0 24px 48px -12px rgba(9, 18, 31, 0.35), 0 2px 6px rgba(9, 18, 31, 0.12)`): modal dialogs, the drawer and the command palette; backdrop `rgba(9, 18, 31, 0.5)`.
+- **Toast** (`0 12px 24px -8px rgba(9, 18, 31, 0.4)`).
+- **Focus halo on inputs** (`0 0 0 3px` Action Blue Wash; Failed Wash when invalid).
 
 ### Named Rules
-**The Rules, Not Shadows Rule.** If it lives in the page it is separated by a 1px rule; only dialogs, the drawer, the palette and toasts cast a shadow.
+**The Hairline First Rule.** A card is defined by its 1px hairline; the card shadow only keeps it from looking printed. Nothing floats above the page except dialogs, drawers, the palette and toasts.
 
 ## Shapes
 
-Square corners at 2px (`--radius`) on buttons, inputs, badges, tags, panels, boards, plates, tabs' counts, toasts and dialogs. Circles are kept for status dots and point markers only: badge dots, service lights, magnitude dots and lineage nodes. The failed badge dot is the exception inside the exception: square and hatched. Bars (job flow, capacity) are flat rectangles; the capacity track is a 1px outlined box with a solid fill, read as a hard limit.
+Gently rounded and consistent. Controls (buttons, inputs, selects, badges, tags, kbd, callouts, code blocks, nav links) use 6px (`--radius`). Containers (panels, boards, service strip, stat row, waterfall, dashed level notices, sign-in card) use 10px (`--radius-lg`). Tracks and counters are full pills (999px): progress bars, capacity meters, horizontal bars, nav counts, the mode pill, the "due" pill. Timeline bars are 4px; waterfall bars 3px; legend keys 2px.
 
-### Named Rules
-**The Two-Pixel Rule.** Every container and control is 2px; only dots and markers round fully.
+Borders are 1px hairlines throughout. The two dashed forms carry meaning: a 1.5px dashed outline is a scheduled run not yet started, and a 1px dashed card is a panel the deployment has not turned on.
 
 ## Components
 
+### App shell
+Quiet and white. The sidebar is `--surface` with a right hairline: wordmark (blue square + "Reflowfy"), an environment box on sunken grey, nav groups labelled in 12px/500 sentence case, nav links 14px/500 Ink Secondary. Hover fills sunken grey; the current page fills Action Blue Wash with blue text, blue icon and 600 weight. Counts are pills (sunken grey, hairline border); an alert count is solid red with white text. The foot shows the local clock (16px/600, seconds muted), the date and the mock-data flag. Focus ring: 2px Action Blue, 2px offset everywhere.
+
 ### Buttons
-Plain, firm, labelled with exactly what they do. 34px tall (28px small), 0 16px padding, 13px 600 text, 1px line-strong border, 2px corners; hover darkens the border to ink 3 and fills surface 2; active nudges down 1px; disabled is 50% opacity.
-- **Primary** is board blue-black with board ink text; hover goes to board raised. One per view, top right ("Run pipeline").
-- **Danger** is ink-outlined (700 weight) and fills ink on hover; **danger solid** is ink with white text, used to confirm in a dialog. Destructive actions sit apart: in the execution header a 32px gap and a 1px rule separate the danger zone; in rows, `danger-sep` adds 16px plus a rule.
-- **Ghost** has no border and fills idle soft on hover; **icon** buttons are square (34 or 28px).
+- **Primary**: Action Blue fill, white 13px/600 text, 34px tall, 6px corners; hover deepens to #1d439d; active nudges down 1px.
+- **Secondary**: white, Hairline Strong border, ink text; hover sunken grey with a muted border.
+- **Danger**: outlined ink, 700 weight; hover fills ink with white text. A solid ink variant confirms in dialogs. Placed after a divider (`.danger-zone`, `.danger-sep`).
+- **Ghost**: no border or fill; hover Idle Wash. Kibana links are small ghost buttons with an external-link icon.
+- **Small** 28px, **icon** square. Disabled at 50% opacity, not-allowed cursor.
 
-### Inputs and selects
-36px (30px small), 1px line-strong border, 2px corners, 14px text. Hover darkens the border; focus turns it run blue with a 3px run-soft halo; invalid turns it clock red with a fail-soft halo and a 12px red message. The records textarea is mono 13px. Field labels are 13px 600 with a quiet "required" marker; hints are 12px ink 3. Segmented controls put the pressed option on board blue-black.
+### Inputs and segmented control
+Inputs and selects are 36px, white, Hairline Strong border, 6px corners; hover darkens the border, focus turns it blue with a 3px blue-wash halo, invalid turns it red with a red-wash halo. Textareas switch to mono 13px. The segmented control is a 6px-rounded hairline group with 28px buttons; the pressed option fills Action Blue with white text. A disabled option (a time range longer than the deployment keeps) stays visible at 55% opacity with a not-allowed cursor and a title that says why.
 
-### The departure board (signature)
-Blue-black panel, 1px near-black border, 2px corners. Head: condensed 16px title, dim subtitle, dim links. Columns: uppercase 11px dim labels; time in amber 19px condensed; pipeline as mini plate plus 16px destination and a dim "via" line; mode as a 1px outlined platform box; job flow; in-flight capacity; remark in the board state colours. Rows hover to board row. A departure within five minutes gets an amber BOARDING tag that blinks slowly (still under reduced motion). Changed values flip in per character over 280ms.
+### Service strip
+One white 10px card split into equal cells by hairlines, one per service: an 8px status light (green ok, amber-brown degraded, red down), the service name in 600 and a muted detail. On phones it wraps into a loose inline list without the detail.
 
-### Job flow and capacity
-The job flow is an 8px (14px large) bar of state segments in fixed order: completed, deduplicated, running, dispatched, pending (empty track), failed (hatched), cancelled. The in-flight capacity is an outlined track with an amber fill on the board and a board-blue fill on light panels, labelled "n / max in flight".
+### Run timeline (signature)
+The Overview's lead card. One row per pipeline (36px, hairline between) on a shared axis of the last six hours plus the next hour: a 200px label column (pipeline name 13px/600 linking to the pipeline, folder muted), hour ticks with vertical hairline gridlines, and a 2px Action Blue "Now" line at 50% opacity with a blue "Now" label. Each execution is a 16px bar with 4px corners coloured by state (completed green, running or planning blue, failed red, paused amber-brown, cancelled grey); a running execution that already has failed jobs ends in a 6px red tip. Scheduled runs are 10px white ticks with a 1.5px dashed muted outline. Bars are buttons: hover and focus draw a 2px white then 2px muted ring, and click opens the execution. Rows with something running sort first. The legend sits in the card head and hides under 860px.
 
-### Identity plate
-A pipeline's fixed station code: a 44px blue-black square with an amber, 800 weight, wdth 70 uppercase code, beside the name and a route line (folder in mono, source → destination, a "push" tag). At row size the mini plate is 34 by 22px.
+### Now running board
+A card titled "Now running" with a table: started time (13px/500), pipeline (14px/600 link, with folder, source → destination and trigger beneath in 12px muted), mode as a sunken-grey pill, jobs as a stacked progress bar with "done / total" and a red "N failed", in-flight capacity meter, jobs per minute with a blue sparkline and rate limit, and the state remark. Rows are clickable; a row highlighted from elsewhere gets Action Blue Wash and the others dim to 45%. A footer explains the columns. Under 860px each row becomes a two-line grid.
 
-### Badges and tags
-22px, 0 8px, 12px 600, 2px corners, soft state background with state text and a 7px dot; running pulses its dot. Pending and dispatched are outlined on surface. Tags are 20px, surface 2 with a 1px line. Param tags render `key=value` in mono.
+### Stacked progress bar
+An 8px pill track (12px for the large variant) on Idle Wash, filled left to right by solid state segments: completed green, deduplicated teal, running blue, dispatched light blue, pending Hairline Strong, failed red, cancelled grey. Widths animate over 500ms. On the execution page a state legend under it doubles as a filter: 8px keys with 2px corners, 12px labels, 19px counts.
 
-### Navigation
-The rail: amber square mark and condensed 800 wordmark, an environment box, nav links (dim 14px 500, 2px corners) that raise on hover, and an active link on board raised with a 1px board-line inset and an amber icon. Counts sit right: board-line neutral, amber for paused schedules, red for failing. The rail foot holds the live clock with its red second-hand bar and the mock-data flag. Tabs are 40px with a 2px board-blue underline when selected; tab counts go fail soft when alerting.
+### Capacity meter
+The in-flight window against `MAX_IN_FLIGHT_JOBS`: an 8px pill track on Idle Wash with a blue fill that turns amber-brown when hot, and a 12px muted label.
 
-### Panels, figures, callouts
-Panels are white with a 1px line and 2px corners. Figures are a ruled strip of label over a 19px condensed value with an optional note (red when bad). Callouts take soft state backgrounds (fail, warn, info) with a darker border and an icon in the state colour.
+### State badge and tags
+Badges are 22px, 6px corners, 12px/600 text with a 7px dot: running blue on blue wash (the dot pulses over 1.6s), completed green, failed red (hatched square dot), paused amber-brown, deduplicated teal, cancelled ink-secondary on idle wash, pending and dispatched outlined white. Tags are 20px, sunken grey with a hairline, 12px/500 Ink Secondary; parameter tags show key in Ink Secondary and value in 600 ink.
 
-### Overlays
-Dialogs (520px) and the right-hand drawer (720px) rise or slide in over 200 to 240ms on the standard ease; the dialog footer sits on surface 2. The command palette's selected row turns board blue-black. Toasts are small boards, bottom right.
+### Panels
+White cards, 1px hairline, 10px corners, card shadow, overflow hidden. The head is 48px minimum, 12px 16px padding, a 14px/600 title, a 12px muted meta line and right-aligned tools; the body pads 16px.
+
+### Stat row
+Four equal cells in one 10px card divided by hairlines (2 by 2 on phones): a 12px muted key, a 23px/600 value and a 12px muted sub-line. Failure figures use `.fail-text` (red, 600).
+
+### Tables
+13px text, 9px 12px cells, hairline row rules. Headers are sticky, sentence case, 12px/500 Ink Muted on sunken grey with no tracking. Clickable rows highlight a pale blue on hover; the primary cell is 600 ink. Numeric columns right-align. `.table.stack-sm` turns each row into a grid of named cells (`s-a` to `s-e`) under 860px.
+
+### Level notices and the synced stamp
+`NeedsLevel` replaces a whole panel the deployment cannot fill: a sunken-grey block with a 1px dashed Hairline Strong border and 10px corners, a database icon, one line of what the panel would show, a muted "Needs analytics (ClickHouse history)" or "Needs telemetry (the collector)", and a link to Settings. `SyncedAgo` is a 12px muted "synced N s ago" with a history icon, shown only when history is on. `RangePicker` is the segmented control with ranges past Postgres retention disabled.
+
+### Job trace waterfall
+A 10px hairline card. Header row on sunken grey in 12px muted; each row is a two-column grid: span name (600, ellipsis) with mono attributes in 11.5px muted, and a track with a 12px blue bar (3px corners) placed by start and width, its duration in 11px muted at the right. Error spans turn bar and name red; skipped spans use Hairline Strong; span events are 12px amber-brown.
+
+### Code blocks
+Mono 12px on sunken grey, hairline border, 6px corners, 12px padding, line-height 1.6, preserved whitespace and horizontal scroll. `.code-log` is 11.5px with a 280px max height; `.code-src` drops the border for a top rule inside a card (420px max); `.code-wrap` wraps long lines.
+
+### Sign-in card
+Centred on the ground: a 400px white card, 10px corners, card shadow, 32px padding, 24px gaps, the wordmark, a 23px/600 heading with a 13px muted line, a mono token input with a show/hide icon button, and a primary button.
+
+### Drawer, dialogs and command palette
+Native `<dialog>` with a Hairline Strong border, 6px corners and the dialog shadow; it rises 8px over 200ms. Dialogs are 520px: head with a 19px title, body in Ink Secondary, footer on sunken grey with right-aligned actions. The drawer is a right-side sheet up to 720px that slides in 32px over 240ms. The palette is a 640px dialog 12vh from the top with a 52px input, grouped results (8px 12px rows, 6px corners) and a hint footer.
+
+### Callouts and needs-attention list
+Callouts are 6px hairline boxes with an icon: fail (red wash), warn (amber wash), info (blue wash). The Needs attention list is one dense card of 13px rows with a state icon, a bold subject (red for a failing run), a one-line muted reason and an action button.
 
 ## Do's and Don'ts
 
 ### Do:
-- **Do** put what is running or due on a board (#0d1b2e) with amber (#f5b72e) departure times in condensed Archivo (wdth 75).
-- **Do** hatch every failure mark with the 135deg #c8281e / #8f1710 pattern.
-- **Do** make destructive buttons ink (#0f1a28) and isolate them with space and a 1px rule.
-- **Do** keep every corner at 2px; round only status dots and markers.
-- **Do** keep tabular figures on for every number.
-- **Do** collapse boards to two-line rows at 860px and below.
-- **Do** honour reduced motion: flips, pulses and the boarding blink become instant or stop.
+- **Do** use Action Blue (#2450b8) for the one primary action per view and for running work, nothing else.
+- **Do** colour bars, segments and badges by state with the fixed set, and keep red (#c4302b) for failure only.
+- **Do** put cards on the ground as white, 10px-cornered panels with a 1px hairline (#e3e6eb) and `--shadow-card`.
+- **Do** write table headers and labels in sentence case, 12px/500, Ink Muted on sunken grey (#f7f8fa).
+- **Do** use JetBrains Mono, ligatures off, only for IDs, code, JSON, log lines, SQL and error messages.
+- **Do** replace a panel the deployment cannot fill with one dashed `NeedsLevel` notice that says what it needs and links to Settings.
+- **Do** show "synced N s ago" next to any figure read from history.
+- **Do** label "Failed jobs" (latest attempt per job) and "Failures" (every attempt) as different counts wherever both appear.
+- **Do** keep numbers tabular and right-aligned in numeric columns.
 
 ### Don't:
-- **Don't** use clock red (#c8281e) for a destructive action, a warning or decoration.
-- **Don't** use amber as a warning colour; warnings are ochre (#b36b00).
-- **Don't** set names, labels or numbers in JetBrains Mono.
-- **Don't** put shadows on anything that sits in the page.
-- **Don't** lay status out as a card grid; it belongs in board columns.
-- **Don't** let a board scroll sideways on a phone.
+- **Don't** use red for destructive buttons; they are outlined ink (#161b24) set apart by a divider.
+- **Don't** reintroduce the replaced departure-board devices: dark boards, amber times, condensed display type, uppercase tracked micro-labels, split-flap motion or station plates.
+- **Don't** set pipeline names, labels or figures in mono.
+- **Don't** reach for a legacy token name (`--bp`, `--board*`, `--amber*`) in new code; use the role names.
+- **Don't** show an unavailable panel as an error or an empty chart; it is one dashed notice.
+- **Don't** add a second accent hue; a new meaning needs a new state, not a decoration.
