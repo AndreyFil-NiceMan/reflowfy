@@ -47,10 +47,10 @@ export function Schedules() {
         </div>
       </div>
 
-      <section className="board" aria-labelledby="h-departures">
+      <section className="board" aria-labelledby="h-next">
         <div className="board-head">
-          <h2 className="board-title" id="h-departures">
-            Departures
+          <h2 className="board-title" id="h-next">
+            Next scheduled runs
           </h2>
           <span className="board-title-sub">times local · {new Date(now).toLocaleTimeString('en-GB')}</span>
         </div>

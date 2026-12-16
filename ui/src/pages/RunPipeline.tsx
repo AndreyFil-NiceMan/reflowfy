@@ -282,7 +282,9 @@ export function RunPipeline() {
                 </>
               )}
             </dl>
-            <pre className="code" aria-label="Request body">{JSON.stringify(body, null, 2)}</pre>
+            <pre className="code code-wrap" aria-label="The same request with curl">
+              {`curl -X POST "$REFLOWFY_URL/pipelines/${p.folder}/${p.name}/run" \\\n  -H "Authorization: Bearer $REFLOWFY_API_TOKEN" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(body, null, 2).replace(/\n/g, '\n     ')}'`}
+            </pre>
             {touched && hasErrors && (
               <div className="callout callout-fail" role="alert">
                 <CircleAlert size={16} />

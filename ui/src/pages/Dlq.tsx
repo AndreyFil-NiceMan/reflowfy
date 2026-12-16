@@ -106,7 +106,7 @@ export function Dlq() {
                         <tr key={j.job_id}>
                           <td>
                             <span className="time-cell num">{dayClock(j.scheduled_for)}</span>
-                            <span className="sub" style={due ? { color: '#7f4c00', fontWeight: 600 } : undefined}>
+                            <span className="sub" style={due ? { color: 'var(--warn)', fontWeight: 600 } : undefined}>
                               {due ? 'Due: starts on the next poll' : `in ${countdown(j.scheduled_for, now)}`}
                             </span>
                           </td>

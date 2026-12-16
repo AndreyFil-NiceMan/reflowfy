@@ -22,8 +22,8 @@ export function ThroughputChart({ data, incident }: { data: ThroughputBucket[]; 
       <svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Jobs finished per 10 minutes over the last 6 hours. Peak ${num(max)}.${incident ? ` ${incident.label} at ${clock(incident.at)}.` : ''}`}>
         <defs>
           <pattern id="hatch-fail" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-            <rect width="5" height="5" fill="#c8281e" />
-            <rect width="2.2" height="5" fill="#8f1710" />
+            <rect width="5" height="5" fill="var(--surface)" />
+            <rect width="2" height="5" fill="var(--fail)" />
           </pattern>
         </defs>
         {ticks.map((t) => (
@@ -71,7 +71,7 @@ export function ThroughputChart({ data, incident }: { data: ThroughputBucket[]; 
       </svg>
       <div className="legend" style={{ marginTop: 8 }}>
         <span>
-          <i style={{ background: 'var(--board)' }} /> Jobs finished
+          <i style={{ background: 'var(--bp)' }} /> Jobs finished
         </span>
         <span>
           <i style={{ background: 'var(--hatch-fail)' }} /> Jobs failed

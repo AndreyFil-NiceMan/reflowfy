@@ -294,7 +294,7 @@ export function ExecutionDetail() {
         title={openJob ? <span>Job <span className="mono">{shortId(openJob.job_id)}</span></span> : ''}
         sub={openJob ? `${e.pipeline_name} · batch ${openJob.batch_number}` : undefined}
       >
-        {openJob && <JobDetail job={openJob} />}
+        {openJob && <JobDetail job={openJob} pipelineName={e.pipeline_name} params={e.runtime_params} />}
       </Drawer>
 
       <Dialog
@@ -700,7 +700,55 @@ function HooksTab({ e }: { e: Execution }) {
   )
 }
 
-export function JobDetail({ job }: { job: Job }) {
+/** The v2 message the manager put on reflow.jobs for this job (no records travel on the wire). */
+function jobMessage(job: Job, pipelineName: string, params: Record<string, unknown>) {
+  return {
+    schema_version: 2,
+    execution_id: job.execution_id,
+    job_id: job.job_id,
+    pipeline_name: pipelineName,
+    source: { type: job.source.type, config: { slice: job.source.slice } },
+    metadata: {
+      runtime_params: params,
+      batch_number: job.batch_number,
+      ...(job.stats.retry_count > 0 ? { retry_count: job.stats.retry_count, is_retry: true } : {}),
+    },
+  }
+}
+
+/** The worker's log events for this job, in order, as the JSON formatter names them. */
+function jobLog(job: Job): string[] {
+  const s = job.stats
+  let t = Date.parse(job.created_at)
+  const at = (ms: number) => {
+    t += ms
+    return new Date(t).toISOString().slice(11, 23)
+  }
+  const out = [`${at(0)} INFO  job_claimed          attempt=${job.attempts} source=${job.source.type}`]
+  out.push(`${at(40)} INFO  records_fetched      count=${s.records_fetched}`)
+  for (const st of s.steps) {
+    out.push(`${at(st.duration_ms)} DEBUG transform_applied    step=${st.name} mode=${st.mode} in=${st.records_in} out=${st.records_out}`)
+    const skipped = Object.values(st.skip_reasons).reduce((a, b) => a + b, 0)
+    if (skipped > 0) out.push(`${at(1)} INFO  records_skipped      step=${st.name} count=${skipped}`)
+  }
+  for (const [step, n] of Object.entries(s.step_retries)) out.push(`${at(5)} INFO  step_retry           step=${step} retries=${n}`)
+  if (s.records_deduplicated > 0) out.push(`${at(8)} INFO  records_deduplicated count=${s.records_deduplicated}`)
+  if (s.skip_reason) out.push(`${at(2)} INFO  job_dropped          skip_reason="${s.skip_reason}"`)
+  if (job.state === 'failed') {
+    out.push(`${at(30)} ERROR job_failed           error_type=${job.error_type}`)
+    if (s.retry_scheduled) out.push(`${at(1)} INFO  job_retry_scheduled  retry_in_seconds=${s.retry_in_seconds}`)
+  } else if (job.state === 'completed' || job.state === 'deduplicated') {
+    out.push(`${at(30)} INFO  job_${job.state}${' '.repeat(Math.max(1, 16 - job.state.length))}sent=${s.records_sent}`)
+  }
+  return out
+}
+
+function jobMetric(job: Job): string {
+  const status = job.stats.skip_reason ? 'skipped' : job.stats.retry_scheduled ? 'retry_scheduled' : job.state
+  return `reflowfy_jobs_processed_total{status="${status}"}`
+}
+
+export function JobDetail({ job, pipelineName, params }: { job: Job; pipelineName?: string; params?: Record<string, unknown> }) {
   const s = job.stats
   const reasons = Object.entries(s.record_skip_reasons)
   return (
@@ -856,6 +904,26 @@ export function JobDetail({ job }: { job: Job }) {
               </div>
             ))}
           </dl>
+        </section>
+      )}
+
+      {pipelineName && (
+        <section className="section">
+          <div className="section-head">
+            <h3 style={{ fontSize: 14 }}>Message on reflow.jobs</h3>
+            <span className="meta">schema v2 · no records on the wire</span>
+          </div>
+          <pre className="code">{JSON.stringify(jobMessage(job, pipelineName, params ?? {}), null, 2)}</pre>
+        </section>
+      )}
+
+      {(job.state === 'completed' || job.state === 'failed' || job.state === 'deduplicated' || job.state === 'running') && (
+        <section className="section">
+          <div className="section-head">
+            <h3 style={{ fontSize: 14 }}>Worker log</h3>
+            <span className="meta mono">{jobMetric(job)}</span>
+          </div>
+          <pre className="code code-log">{jobLog(job).join('\n')}</pre>
         </section>
       )}
 

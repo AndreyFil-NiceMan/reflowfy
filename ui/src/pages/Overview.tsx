@@ -5,10 +5,22 @@ import { errorsFor, overview, useStore } from '../api/store'
 import type { Execution, Schedule } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Capacity, Flap, JobFlow, MiniPlate, Remark, Skeleton, Spark, StateBadge, useLoaded, useNow } from '../components/bits'
+import { RunTimeline } from '../components/RunTimeline'
 import { ThroughputChart } from '../components/ThroughputChart'
 import { ago, clock, countdown, cronText, duration, num, short } from '../lib/format'
 
-export function NowRunningBoard({ rows, title = 'Now running', compact }: { rows: Execution[]; title?: string; compact?: boolean }) {
+export function NowRunningBoard({
+  rows,
+  title = 'Now running',
+  compact,
+  highlight,
+}: {
+  rows: Execution[]
+  title?: string
+  compact?: boolean
+  /** Pipelines to bring forward; the other rows dim. */
+  highlight?: string[] | null
+}) {
   const navigate = useNavigate()
   const pipelines = useStore((s) => s.pipelines)
   return (
@@ -28,13 +40,13 @@ export function NowRunningBoard({ rows, title = 'Now running', compact }: { rows
         </div>
       </div>
       {rows.length === 0 ? (
-        <p className="board-empty">Nothing is running. Scheduled runs appear here when they depart.</p>
+        <p className="board-empty">Nothing is running. Scheduled runs appear here when they start.</p>
       ) : (
         <div className="board-scroll">
           <table>
             <thead>
               <tr>
-                <th scope="col">Departed</th>
+                <th scope="col">Started</th>
                 <th scope="col">Pipeline</th>
                 <th scope="col">Mode</th>
                 <th scope="col">Jobs</th>
@@ -49,7 +61,10 @@ export function NowRunningBoard({ rows, title = 'Now running', compact }: { rows
                 const done = e.jobs.completed + e.jobs.failed + e.jobs.deduplicated
                 const rate = e.rate_history.slice(-3).reduce((a, b) => a + b, 0) / 3
                 return (
-                  <tr key={e.execution_id} className="clickable" onClick={() => navigate(`/executions/${e.execution_id}`)}>
+                  <tr
+                    key={e.execution_id}
+                    className={`clickable${highlight ? (highlight.includes(e.pipeline_name) ? ' is-focus' : ' is-dim') : ''}`}
+                    onClick={() => navigate(`/executions/${e.execution_id}`)}>
                     <td className="c-time">
                       <span className="time num">{clock(e.created_at)}</span>
                     </td>
@@ -69,7 +84,7 @@ export function NowRunningBoard({ rows, title = 'Now running', compact }: { rows
                     </td>
                     <td className="c-mode">
                       <span className="platform" title={e.mode === 'distributed' ? 'Distributed: Kafka and workers' : 'Local: in-process'}>
-                        {e.mode === 'distributed' ? 'D' : 'L'}
+                        {e.mode === 'distributed' ? 'Distributed' : 'Local'}
                       </span>
                     </td>
                     <td className="c-jobs">
@@ -91,7 +106,7 @@ export function NowRunningBoard({ rows, title = 'Now running', compact }: { rows
                     {!compact && (
                       <td className="c-rate">
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <Spark values={e.rate_history} width={72} height={20} color="#9cc1ff" />
+                          <Spark values={e.rate_history} width={72} height={20} color="var(--blue)" />
                           <span className="num">
                             <Flap value={e.state === 'running' ? short(Math.round(rate)) : '0'} />
                           </span>
@@ -111,21 +126,21 @@ export function NowRunningBoard({ rows, title = 'Now running', compact }: { rows
       )}
       <div className="board-foot">
         <span>Updates every 2 s</span>
-        <span>D distributed (Kafka + workers) · L local</span>
+        <span>Distributed: Kafka and workers · Local: in-process</span>
         <span>In flight: dispatched + running, capped at MAX_IN_FLIGHT_JOBS</span>
       </div>
     </section>
   )
 }
 
-export function DeparturesBoard({ schedules, limit = 8 }: { schedules: Schedule[]; limit?: number }) {
+export function NextRunsBoard({ schedules, limit = 8 }: { schedules: Schedule[]; limit?: number }) {
   const now = useNow(1000)
   const rows = [...schedules].sort((a, b) => Number(a.paused) - Number(b.paused) || Date.parse(a.next_run_at) - Date.parse(b.next_run_at)).slice(0, limit)
   return (
     <section className="board" aria-labelledby="board-next">
       <div className="board-head">
         <h2 className="board-title" id="board-next">
-          Next departures
+          Next scheduled runs
         </h2>
         <span className="board-title-sub num">{new Date(now).toLocaleTimeString('en-GB')}</span>
         <div className="right">
@@ -145,9 +160,9 @@ export function DeparturesBoard({ schedules, limit = 8 }: { schedules: Schedule[
           </thead>
           <tbody>
             {rows.map((s) => {
-              const boarding = !s.paused && Date.parse(s.next_run_at) - now < 5 * 60_000
+              const due = !s.paused && Date.parse(s.next_run_at) - now < 5 * 60_000
               return (
-              <tr key={`${s.pipeline_name}/${s.schedule_name}`} className={s.paused ? 'paused-row' : boarding ? 'boarding-row' : undefined}>
+              <tr key={`${s.pipeline_name}/${s.schedule_name}`} className={s.paused ? 'paused-row' : due ? 'due-row' : undefined}>
                 <td className="c-time">
                   <span className="time num" style={s.paused ? { color: 'var(--board-dim)', textDecoration: 'line-through' } : undefined}>
                     {clock(s.next_run_at)}
@@ -173,7 +188,7 @@ export function DeparturesBoard({ schedules, limit = 8 }: { schedules: Schedule[
                     </span>
                   ) : (
                     <span className="countdown num">
-                      {boarding && <span className="boarding">Boarding</span>}
+                      {due && <span className="due">Due</span>}
                       <Flap value={countdown(s.next_run_at, now)} />
                     </span>
                   )}
@@ -205,6 +220,8 @@ export function Overview() {
   const dueDlq = dlq.filter((d) => Date.parse(d.scheduled_for) <= Date.now())
   const pausedSchedules = schedules.filter((s) => s.paused)
   const failingNow = active.filter((e) => e.jobs.failed > 0)
+  const pipelines = useStore((s) => s.pipelines)
+  const now = useNow(1000)
 
   return (
     <>
@@ -224,6 +241,8 @@ export function Overview() {
           </div>
         ))}
       </div>
+
+      <RunTimeline executions={executions} pipelines={pipelines} schedules={schedules} now={now} />
 
       <NowRunningBoard rows={active} />
 
@@ -261,7 +280,7 @@ export function Overview() {
           </dl>
           <div className="panel-body">{loaded ? <ThroughputChart data={ov.throughput} incident={ov.incident} /> : <Skeleton rows={6} />}</div>
         </section>
-        <DeparturesBoard schedules={schedules} />
+        <NextRunsBoard schedules={schedules} />
       </div>
 
       {(failingNow.length > 0 || dueDlq.length > 0 || pausedSchedules.length > 0) && (

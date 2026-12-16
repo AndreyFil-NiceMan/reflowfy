@@ -5,6 +5,7 @@ import { pauseSchedules, resumeSchedules, useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, JobFlow, Magnitude, Plate, StateBadge } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
+import { pipelineFile, pipelineSource } from '../lib/pipelineSource'
 import { ago, clock, countdown, cronText, dayClock, duration, num } from '../lib/format'
 
 export function PipelineDetail() {
@@ -75,6 +76,19 @@ export function PipelineDetail() {
             </span>
           </div>
         </div>
+      </section>
+
+      <section className="panel" aria-labelledby="h-source">
+        <div className="panel-head">
+          <h2 id="h-source">Pipeline class</h2>
+          <span className="meta mono">{pipelineFile(p)}</span>
+          <div className="right">
+            <span className="meta">
+              Preview locally: <code className="mono">reflowfy test {p.name}</code>
+            </span>
+          </div>
+        </div>
+        <pre className="code code-src" aria-label={`Source of ${p.name}`}>{pipelineSource(p)}</pre>
       </section>
 
       <div className="grid-2">
