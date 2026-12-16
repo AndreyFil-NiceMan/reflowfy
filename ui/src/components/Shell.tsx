@@ -1,0 +1,147 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import {
+  CalendarClock,
+  Inbox,
+  LayoutGrid,
+  ListOrdered,
+  Menu,
+  Pause,
+  Play,
+  Search,
+  Settings,
+  Workflow,
+} from 'lucide-react'
+import { useStore } from '../api/store'
+import { CommandPalette } from './overlays'
+import { useNow } from './bits'
+
+function Clock() {
+  const now = useNow(1000)
+  const d = new Date(now)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  const ss = String(d.getSeconds()).padStart(2, '0')
+  return (
+    <div>
+      <div className="clock num" aria-label={`Local time ${hh}:${mm}`}>
+        {hh}:{mm}
+        <span className="clock-sec">:{ss}</span>
+      </div>
+      <div className="clock-bar" aria-hidden="true">
+        <span style={{ width: `${(d.getSeconds() / 59) * 100}%` }} />
+      </div>
+      <div className="clock-date">
+        {d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}
+      </div>
+    </div>
+  )
+}
+
+export function Shell() {
+  const navigate = useNavigate()
+  const [palette, setPalette] = useState(false)
+  const [navOpen, setNavOpen] = useState(false)
+  const location = useLocation()
+  const running = useStore((s) => s.executions.filter((e) => e.state === 'running' || e.state === 'pending').length)
+  const failing = useStore((s) => s.executions.filter((e) => e.state === 'failed' && Date.parse(e.created_at) > Date.now() - 6 * 3600_000).length)
+  const due = useStore((s) => s.dlq.filter((d) => Date.parse(d.scheduled_for) <= Date.now()).length)
+  const paused = useStore((s) => s.schedules.filter((x) => x.paused).length)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPalette((p) => !p)
+      } else if (e.key === '/' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+        e.preventDefault()
+        setPalette(true)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  useEffect(() => setNavOpen(false), [location.pathname])
+
+  const link = (to: string, icon: ReactNode, label: string, count?: ReactNode) => (
+    <NavLink to={to} end={to === '/'} className="nav-link">
+      {icon}
+      {label}
+      {count}
+    </NavLink>
+  )
+
+  return (
+    <div className="shell" data-nav={navOpen ? 'open' : 'closed'}>
+      <aside className="rail" aria-label="Main">
+        <Link to="/" className="rail-brand" aria-label="Reflowfy overview">
+          <span className="wordmark-mark" aria-hidden="true" />
+          <span className="wordmark">Reflowfy</span>
+        </Link>
+        <div className="rail-env">
+          <span>
+            <strong>production-eu</strong> · distributed
+          </span>
+          <span>manager v1.1.14</span>
+        </div>
+        <nav>
+          {link('/', <LayoutGrid size={17} />, 'Overview')}
+          {link(
+            '/executions',
+            <ListOrdered size={17} />,
+            'Executions',
+            running > 0 ? <span className="nav-count" aria-label={`${running} active`}>{running}</span> : undefined,
+          )}
+          {link('/pipelines', <Workflow size={17} />, 'Pipelines')}
+          {link(
+            '/schedules',
+            <CalendarClock size={17} />,
+            'Schedules',
+            paused > 0 ? (
+              <span className="nav-count nav-count-warn" aria-label={`${paused} paused`}>
+                <Pause size={10} aria-hidden="true" /> {paused}
+              </span>
+            ) : undefined,
+          )}
+          {link('/dlq', <Inbox size={17} />, 'DLQ', due > 0 ? <span className="nav-count" aria-label={`${due} due`}>{due}</span> : undefined)}
+          <div className="rail-section">Admin</div>
+          {link('/settings', <Settings size={17} />, 'Settings')}
+        </nav>
+        <div className="rail-foot">
+          <Clock />
+          {failing > 0 && (
+            <Link to="/executions?state=failed" className="board-link" style={{ marginTop: 12 }}>
+              <span className="nav-count alert" style={{ marginLeft: 0 }}>{failing}</span> failed in the last 6 h
+            </Link>
+          )}
+          <p className="mock-flag">
+            <b>Mock data.</b> Every pipeline, number and error here is synthetic.
+          </p>
+        </div>
+      </aside>
+      <div className="main">
+        <header className="topbar">
+          <button className="btn btn-ghost btn-icon menu-btn" aria-label="Open navigation" onClick={() => setNavOpen(true)}>
+            <Menu size={18} />
+          </button>
+          <div id="crumbs-slot" className="crumbs" />
+          <div className="topbar-actions">
+            <button className="search-trigger" onClick={() => setPalette(true)} aria-label="Search (Ctrl K)">
+              <Search size={15} />
+              <span className="label">Search pipelines, runs…</span>
+              <kbd>Ctrl K</kbd>
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => navigate('/pipelines?run=1')}>
+              <Play size={14} /> Run pipeline
+            </button>
+          </div>
+        </header>
+        <main className="page" id="main">
+          <Outlet />
+        </main>
+      </div>
+      <CommandPalette open={palette} onClose={() => setPalette(false)} />
+    </div>
+  )
+}
