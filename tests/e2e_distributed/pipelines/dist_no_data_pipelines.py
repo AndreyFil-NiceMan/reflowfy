@@ -4,29 +4,46 @@ dist_no_data   ``mode="no_jobs"``: plans no job (an empty source), so the manage
                completes the run at once, marked ``no_data``, without dispatching.
                ``mode="no_records"``: plans ``jobs`` jobs whose fetch returns nothing;
                the workers run them and the run completes marked ``no_data``.
-               ``mode="with_data"``: as no_records, but the last job carries one record,
+               ``mode="with_data"``: as no_records, but the last job fetches one record,
                delivered to the sink channel ``run``: an ordinary success.
+               A custom source and not ``job([])``: an empty static slice plans no job.
 
 Copy into a project with ``sync_pipelines.sh`` like the other ``dist_*.py`` files.
 """
 
-from typing import Any, Dict, Iterator, Literal
+from typing import Any, Dict, Iterator, List, Literal, Optional
 
 from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
     AbstractPipeline,
     BaseDestination,
+    BaseSource,
     Param,
     Records,
     RuntimeParams,
     Transformations,
-    job,
 )
-from reflowfy.core.planning import PlannedJob
 from reflowfy.destinations.api import api_destination
 
 SINK = "http://e2e-sink:8080"
+
+
+class DistEmptyPagesSource(BaseSource):
+    """``pages`` jobs; each fetches nothing, but page ``record_on`` fetches one record."""
+
+    def __init__(self, pages: int, record_on: int = -1, page: int = -1):
+        super().__init__({"pages": pages, "record_on": record_on, "page": page})
+
+    def split(self, runtime_params: Dict[str, Any]) -> Iterator["DistEmptyPagesSource"]:
+        for page in range(self.config["pages"]):
+            yield DistEmptyPagesSource(self.config["pages"], self.config["record_on"], page)
+
+    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> List[Any]:
+        return [{"id": 1}] if self.config["page"] == self.config["record_on"] else []
+
+    def health_check(self) -> bool:
+        return True
 
 
 class DistNoDataParams(RuntimeParams, total=False):
@@ -39,22 +56,18 @@ class DistNoDataParams(RuntimeParams, total=False):
     sink_url: Annotated[
         NotRequired[str], Param("Sink base URL as the workers see it", default=SINK)
     ]
-    job_index: NotRequired[int]
 
 
 class DistNoData(AbstractPipeline[DistNoDataParams]):
     name = "dist_no_data"
     description = "Distributed E2E: a source with no data"
 
-    def define_jobs(self, runtime_params: DistNoDataParams) -> Iterator[PlannedJob]:
+    def define_source(self, runtime_params: DistNoDataParams) -> BaseSource:
         mode = runtime_params.get("mode", "no_jobs")
         if mode == "no_jobs":
-            return
+            return DistEmptyPagesSource(0)
         count = runtime_params.get("jobs", 3)
-        for index in range(count):
-            last = index == count - 1
-            records = [{"id": 1}] if mode == "with_data" and last else []
-            yield job(records, job_index=index)
+        return DistEmptyPagesSource(count, record_on=count - 1 if mode == "with_data" else -1)
 
     def define_transformations(
         self, records: Records, runtime_params: DistNoDataParams
@@ -64,9 +77,6 @@ class DistNoData(AbstractPipeline[DistNoDataParams]):
     def define_destination(
         self, records: Records, runtime_params: DistNoDataParams
     ) -> BaseDestination:
-        body: Dict[str, Any] = {
-            "job_index": runtime_params.get("job_index"),
-            "records": [{"id": r["id"]} for r in records],
-        }
+        body: Dict[str, Any] = {"records": [{"id": r["id"]} for r in records]}
         url = f"{runtime_params.get('sink_url', SINK)}/ingest/{runtime_params['run']}"
         return api_destination(url=url, body=body)
