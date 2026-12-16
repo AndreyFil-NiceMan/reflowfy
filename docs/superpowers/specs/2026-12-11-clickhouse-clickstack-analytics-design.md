@@ -1,16 +1,18 @@
-# ClickHouse for Reflowfy: history, analytics API, logs, metrics and traces
+# ClickHouse for Reflowfy: history, analytics API, metrics and traces
 
 Status: **proposal, not scheduled**. Research and plan only; no code changed.
 First written 2026-12-11; rewritten 2026-12-16 with every decision taken since
 (air-gapped product, customer-provided ClickHouse, collector in the Reflowfy
-chart, trace design, UI data mapping, data lifecycle).
+chart, trace design, UI data mapping, data lifecycle), then updated the same
+day with the product owner's answers (D11–D16).
 
 ---
 
 ## 0. Summary and decisions
 
 **Goal.** Give the future Reflowfy UI history and analytics that Postgres
-cannot provide, and put logs, metrics and traces in the same place, without
+cannot provide, and put metrics and traces next to that history (logs stay
+in Elasticsearch, D14), without
 making Reflowfy heavier to install in **air-gapped** OpenShift clusters.
 
 **Decisions**
@@ -20,13 +22,19 @@ making Reflowfy heavier to install in **air-gapped** OpenShift clusters.
 | D1 | **ClickHouse is provided by the customer.** Reflowfy never deploys, backs up or upgrades it. | Air-gapped customers already run and patch their own databases; one less stateful image for Reflowfy to ship. |
 | D2 | **Postgres stays the source of truth and the live state.** ClickHouse holds history and aggregates only. | Claims, leases, dedup and retries need transactions; ClickHouse is append-mostly and eventually consistent. |
 | D3 | **The manager syncs finished executions and jobs from Postgres to ClickHouse** (default every 10 s, plus an immediate nudge when an execution ends). No Postgres extension, replication or ClickHouse-side pull. | Works on any Postgres; ClickHouse being down never blocks Postgres or a job; the mapping ships and is tested with Reflowfy. |
-| D4 | **The Reflowfy Helm chart deploys an OpenTelemetry Collector** (optional, stateless, namespace-scoped, no operators) that writes traces, metrics and, optionally, logs to the customer's ClickHouse. | One small stateless image; no CRDs; fits restricted OpenShift tenants. |
+| D4 | **The Reflowfy Helm chart deploys an OpenTelemetry Collector** (optional, stateless, namespace-scoped, no operators) that writes traces and metrics to the customer's ClickHouse (logs stay in Elasticsearch, D14). | One small stateless image; no CRDs; fits restricted OpenShift tenants. |
 | D5 | **`/metrics` stays on every service.** The collector scrapes it; Prometheus users keep working. | No code change, no compatibility break. |
 | D6 | **Traces show each job as source → every transformation → route/dedup → every destination**, with every failed or slow job kept and the rest sampled. | The view users asked for, at bounded volume. |
 | D7 | **The UI never talks to ClickHouse.** It calls `/analytics/*` on the Reflowfy API (fixed, parameterised queries); live data still comes from the existing Postgres routes. | Credentials stay on the manager; one endpoint in an air-gapped network; schema can change without breaking the UI. |
 | D8 | **Re-running failed jobs stays a Postgres feature.** Failed executions are kept longer in Postgres (`FAILED_EXECUTION_RETENTION_HOURS`, default 7 days); ClickHouse is never the source of a retry. | Job payloads are executable state that can hold credentials; history must not become part of the execution path. |
 | D9 | **HyperDX / full ClickStack is optional and customer-run.** Reflowfy's tables follow the OpenTelemetry/ClickStack schema so HyperDX or Grafana can read them, but neither is required. | Avoids shipping HyperDX + MongoDB into air-gapped sites. |
 | D10 | **Everything is opt-in.** With nothing configured, Reflowfy behaves exactly as today. | Reflowfy is also a pip package; ClickHouse must not become a requirement. |
+| D11 | **Retention in ClickHouse is configurable per table, default 30 days** (history, traces, metrics). | Product owner decision, 2026-12-16. |
+| D12 | **Failed runs stay in Postgres for a configurable time, default 7 days** (`FAILED_EXECUTION_RETENTION_HOURS=168`). No archive/re-run-from-history feature. | 7 days is enough (2026-12-16). |
+| D13 | **History keeps a truncated, password-masked traceback** per failed job. | Product owner decision, 2026-12-16. |
+| D14 | **Logs stay in Elasticsearch only.** No logs in ClickHouse, no OTLP log export. The UI links a job to its logs in Kibana; logs carry `trace.id` so Kibana and the trace view line up. | Product owner decision, 2026-12-16. |
+| D15 | **The UI uses the one existing API token** (`REFLOWFY_API_TOKEN`). No users, roles or per-pipeline filtering. | Product owner decision, 2026-12-16. |
+| D16 | **ClickHouse version: a current stable LTS release.** The exact minimum is fixed in phase 0 as the newest LTS line at that time, and e2e runs against it and the latest stable. | Product owner decision, 2026-12-16. |
 
 **Verdict.** Worth doing if the UI needs history across executions (trends,
 errors, slow steps, runs older than a day). Not worth it for small
@@ -55,7 +63,7 @@ table in Postgres is cheaper (§12.3).
 | **The trigger of an execution is not stored** (`/run`, schedule, DLQ, `start_pipeline`, hook). Only `parent_execution_id` exists. | `store/models.py::Execution` | The UI cannot filter "scheduled runs" vs "manual runs". | New `executions.trigger` column, set where each start path calls `start.stage_execution` / `run_pipeline`. |
 | **`pipeline_starts` is never purged.** The sweeper deletes only `executions` and `jobs`. | `content_dedup_scheduler.py` | The table grows forever. | Purge with the parent execution, after it is synced. |
 | **Job traces are probably not linked to their run.** Planning and dispatch run on a plain `threading.Thread` (`start.py:114`) that does not receive the request's trace context, so the `traceparent` put into each job is most likely empty. The docs say "the manager opens a span per run", but no such span exists in the code. Not yet confirmed by running it. | `reflow_manager/start.py`, `pipeline_runner.build_job_payload`, `docs/observability.md` | Worker spans start as unrelated traces. | A planning span plus links (§4.3). |
-| **Logs carry `otelTraceID`, not ECS `trace.id`**, so Kibana's logs↔traces link does not work. | `observability/tracing.py` (`LoggingInstrumentor`) + `ECSJSONFormatter` | Broken correlation today. | OTLP logs carry trace ids natively (§4.4); emit `trace.id` in ECS too. |
+| **Logs carry `otelTraceID`, not ECS `trace.id`**, so Kibana's logs↔traces link does not work. | `observability/tracing.py` (`LoggingInstrumentor`) + `ECSJSONFormatter` | Broken correlation today. | Emit ECS `trace.id` / `span.id` from the current span (§4.4). |
 
 ### 1.3 Observability today
 
@@ -122,7 +130,8 @@ Metrics emitted today:
 │                                              ▼   │                          │
 │                                            workers                          │
 │                                                                             │
-│  api / manager / workers ── OTLP traces (and logs) ──► otel-collector ──────┼──┐
+│  api / manager / workers ── logs (ECS, trace.id) ──► customer Elasticsearch │
+│  api / manager / workers ── OTLP traces ──────────► otel-collector ──────────┼──┐
 │  /metrics (each pod)      ◄──────── scrape ────────────┘  (Deployment)      │  │
 │  reflow-manager ── history sync (finished rows, every 10 s) ────────────────┼──┤
 │  reflow-manager ── /analytics/* queries (read-only user) ───────────────────┼──┤
@@ -131,7 +140,7 @@ Metrics emitted today:
                                           Customer-provided ClickHouse (single node or cluster)
                                             db `reflowfy`: executions, job_outcomes, job_steps,
                                                            pipeline_starts, pipeline_hourly
-                                            db `otel`:     otel_traces, otel_metrics_*, otel_logs
+                                            db `otel`:     otel_traces, otel_metrics_*   (no logs: D14)
                                           Optional, customer-run: HyperDX / Grafana on the same tables
 ```
 
@@ -148,7 +157,7 @@ Metrics emitted today:
 | Tier | What is turned on | Gives |
 |---|---|---|
 | **T1, history** | `analytics.enabled` + a ClickHouse endpoint | History tables, `/analytics/*`, the UI's history screens |
-| **T2, telemetry** | T1 + `telemetry.collector.enabled` | Traces (source → steps → destinations), metrics, optional logs in ClickHouse; the UI's job waterfall and system health |
+| **T2, telemetry** | T1 + `telemetry.collector.enabled` | Traces (source → steps → destinations) and metrics in ClickHouse; the UI's job waterfall and system health. Logs stay in Elasticsearch (D14). |
 | T3, customer's choice | HyperDX or Grafana, run by the customer | A general observability UI over the `otel.*` tables |
 
 ---
@@ -168,14 +177,15 @@ clickhouse:                        # customer-provided; Reflowfy never deploys i
 
 analytics:                         # T1 (manager + api only)
   enabled: false
-  retentionDays: 90
+  retentionDays: 30                # D11: history tables (executions, job_outcomes, job_steps, pipeline_starts)
+  tracebackMaxChars: 4000          # D13: truncated traceback kept per failed job
   syncIntervalSeconds: 10
   syncBatch: 10000
   maxHoldHours: 72                 # cap on holding the Postgres purge while ClickHouse is down
 
 retention:                         # Postgres (existing + new)
   executionHours: 24               # EXECUTION_RETENTION_HOURS (unchanged)
-  failedExecutionHours: 168        # FAILED_EXECUTION_RETENTION_HOURS (new, D8)
+  failedExecutionHours: 168        # FAILED_EXECUTION_RETENTION_HOURS (new, D8/D12; configurable, default 7 days)
 
 telemetry:                         # T2
   collector:
@@ -183,9 +193,9 @@ telemetry:                         # T2
     image: { registry: '', repository: reflowfy/otel-collector, tag: '<pinned with the release>' }
     replicas: 2
     resources: { requests: { cpu: 200m, memory: 512Mi }, limits: { memory: 1Gi } }
-    signals: { traces: true, metrics: true, logs: false }
+    signals: { traces: true, metrics: true }   # no logs: they stay in Elasticsearch (D14)
     scrapeIntervalSeconds: 30
-    retention: { tracesDays: 7, metricsDays: 30, logsDays: 14 }
+    retention: { tracesDays: 30, metricsDays: 30 }   # D11: default 30, each configurable
     persistentQueue: false         # true = PVC-backed buffer while ClickHouse is down (makes it stateful)
     authToken: { existingSecret: '' }   # optional bearer token required from senders
   traces:
@@ -233,8 +243,11 @@ already runs.
 
 ### 3.3 ClickHouse requirements on the customer side
 
-- **Minimum version:** set in phase 0 and tested in e2e. Pinned per Reflowfy
-  release.
+- **Version (D16):** a current stable **LTS** release. Phase 0 fixes the
+  minimum as the newest LTS line at that time. E2E runs against that LTS and
+  the latest stable, and each Reflowfy release states the tested versions.
+  The design relies on no experimental or beta feature (no `JSON` type, no
+  refreshable views, no `MaterializedPostgreSQL`).
 - **Single node or replicated cluster.** With `clickhouse.cluster` set, DDL is
   `ON CLUSTER` and uses `ReplicatedMergeTree` / `ReplicatedReplacingMergeTree`
   / `ReplicatedAggregatingMergeTree`, with `Distributed` tables for reads and
@@ -285,9 +298,9 @@ the same.
 |---|---|---|
 | Metrics | Everything in §1.3's table plus process/GC metrics, from every api, manager and worker pod, labelled with pod and namespace | up to the scrape interval (30 s) |
 | Traces | The span tree of §4.3 for every kept job, the manager's planning span per execution, and HTTP request spans (probes excluded) | a few seconds |
-| Logs (off by default) | Every log line at `LOG_LEVEL` with `execution_id`, `job_id`, `pipeline_name`, `event`, trace and span ids | a few seconds |
 
 **Not collected:**
+- logs: they stay in Elasticsearch (D14);
 - job/execution history (that is the sync, §5);
 - record contents;
 - Kubernetes pod CPU/memory from the kubelet (needs cluster-wide access; the
@@ -379,20 +392,19 @@ a job's spans can reach different collector replicas.
 **Shutdown:** the tracer provider is flushed on worker drain and manager
 shutdown.
 
-### 4.4 Logs: `otlp` destination (off by default)
+### 4.4 Logs: Elasticsearch only (D14)
 
-- `LOG_DESTINATION` accepts `stdout | elastic | otlp | both` and comma lists
-  (`stdout,otlp`); `both` keeps meaning `stdout,elastic`.
-- New `observability/otel_logs.py`: `build_otlp_log_handler(service_name)` (an
-  OTel `LoggerProvider` with the same resource as tracing, a
-  `BatchLogRecordProcessor` and an `OTLPLogExporter`). The bound
-  `log_context` and `extra` fields become log attributes; trace and span ids
-  are filled automatically.
-- Dropped or failed exports increment `reflowfy_logs_dropped_total`, with a
-  new `destination` label (`elastic` | `otlp`).
-- The Python OTel logs SDK has lived under underscore modules; pin the version
-  and keep it in one module.
-- Elastic stays supported as a log backend.
+- No change to where logs go: `LOG_DESTINATION` (`stdout | elastic | both`)
+  and the existing `ElasticLogHandler` stay as they are. No `otlp` log
+  destination and no `otel_logs` table.
+- **One fix:** `ECSJSONFormatter` emits ECS `trace.id` and `span.id` from the
+  current span (replacing the unused `otelTraceID`). A log line in Kibana then
+  carries the same trace id as the span in ClickHouse.
+- **The UI links to logs** instead of showing them. Job and Execution detail
+  get "View logs in Kibana" links: a Kibana Discover URL filtered by `job_id`
+  or `execution_id` (or `trace.id`) over the `reflowfy-logs-*` data view.
+  This needs `KIBANA_URL` (optional; no link without it). The links point
+  inside the customer's network, so it works air-gapped.
 
 ---
 
@@ -455,8 +467,8 @@ shutdown.
 | Execution ends | Final state + `completed_at`; jobs stay; rate-limit row deleted; hooks fire; syncer nudged | — | Postgres |
 | +1–30 s | unchanged | execution, job outcomes, steps, child runs copied | ClickHouse (finished runs), "synced Ns ago" |
 | +24 h (`EXECUTION_RETENTION_HOURS`), runs without failed jobs | **deleted**, only if synced; otherwise held, up to `ANALYTICS_MAX_HOLD_HOURS` (72), then purged with `analytics_history_dropped` logged and counted | unchanged | ClickHouse |
-| +7 days (`FAILED_EXECUTION_RETENTION_HOURS`), runs with failed jobs | deleted on the same "only if synced" rule | unchanged | ClickHouse |
-| +`retentionDays` (90) | — | dropped by TTL | gone |
+| +7 days (`FAILED_EXECUTION_RETENTION_HOURS`, configurable), runs with failed jobs | deleted on the same "only if synced" rule | unchanged | ClickHouse |
+| +`retentionDays` (default 30, configurable) | — | dropped by TTL | gone |
 
 - **Retry window:** `POST /executions/{id}/retry-failed` works while the run is
   in Postgres, so for up to 7 days for a run with failures.
@@ -466,10 +478,9 @@ shutdown.
 - **Optional refinement:** after 24 h, delete the *completed* jobs of a failed
   execution and keep only its failed ones. Postgres counts for that run then
   look partial, which is fine because finished runs are read from ClickHouse.
-- **Later option, if 7 days is too short:** a Postgres `failed_job_archive`
-  (payloads of failed jobs) and `POST /executions/{id}/rerun-failed` creating a
-  **new** execution linked by `parent_execution_id`. The payloads stay in
-  Postgres, never in ClickHouse (D8).
+- **No re-run from history** (D12): 7 days in Postgres is enough. A longer
+  window is a configuration change (`FAILED_EXECUTION_RETENTION_HOURS`), not a
+  new feature.
 - **`pipeline_starts`** rows are purged with their parent execution (§1.2).
 - **`processed_records`** (dedup claims) keep their own 24 h purge and are
   not synced.
@@ -484,8 +495,10 @@ shutdown.
    `hook` | `cli`), set by each start path.
 3. Index `idx_jobs_completed_at (completed_at, job_id)`.
 4. `pipeline_starts` purge with its parent execution.
-5. `FAILED_EXECUTION_RETENTION_HOURS` and the "purge only if synced" hold.
-6. The trace-link fix (§4.3 planning span), independent of ClickHouse.
+5. `FAILED_EXECUTION_RETENTION_HOURS` (default 168, configurable) and the
+   "purge only if synced" hold.
+6. ECS `trace.id` / `span.id` on log lines (§4.4).
+7. The trace-link fix (§4.3 planning span), independent of ClickHouse.
 
 ### 5.5 Tables in `reflowfy`
 
@@ -501,6 +514,7 @@ CREATE TABLE reflowfy.job_outcomes (            -- one row per finished job atte
     state LowCardinality(String),
     error_type LowCardinality(String),
     error_message String CODEC(ZSTD(3)),        -- passwords masked
+    error_traceback String CODEC(ZSTD(3)),      -- D13: truncated to tracebackMaxChars, passwords masked
     batch_number UInt32, attempts UInt16, retry_count UInt16, depth UInt8,
     records_input UInt32, records_output UInt32, records_skipped UInt32, records_deduplicated UInt32,
     destinations UInt16, destinations_failed_optional UInt16,
@@ -589,7 +603,8 @@ writes nothing to it.
 | `reflowfy.schema_migrations` | `analytics init` | migration | — |
 | `otel.otel_traces` | collector | span | no (telemetry) |
 | `otel.otel_metrics_*` | collector | data point | no (scraped from `/metrics`) |
-| `otel.otel_logs` | collector | log line (only when enabled) | no |
+
+No logs are written to ClickHouse (D14).
 
 ### 5.7 Never written to ClickHouse
 
@@ -599,7 +614,13 @@ writes nothing to it.
 - Credentials of any kind. URL passwords are masked everywhere.
 - Working state: claim tokens, leases, `next_attempt_at`, dedup hashes,
   rate-limit buckets.
-- Full tracebacks. Open question: a truncated one could be added.
+- Log lines (Elasticsearch only, D14).
+- Untruncated tracebacks. The truncated one (D13) is the same text Postgres
+  already stores in `jobs.error_traceback` and the routes already return,
+  passed through the same password masking. **Note:** a traceback can quote an
+  exception message, and that message may hold a value from a record. That
+  exposure is identical to today's Postgres; the masking removes credentials,
+  not data.
 
 ### 5.8 Redaction
 
@@ -616,10 +637,11 @@ every route uses.
 | `executions`, `pipeline_starts` | small | depends on runs, not jobs |
 | `otel_traces` | ~15–25M spans | 10% of jobs plus all failures, ~15 spans per job |
 | `otel_metrics_*` | ~1M points | a few hundred series every 30 s |
-| `otel_logs` | ~50M lines | only if enabled; the largest stream |
 
 History tables compress to tens of bytes per row. Expect **about 0.5–1.5
-GB/day for `reflowfy.*`** at this rate (estimate).
+GB/day for `reflowfy.*`** at this rate (estimate), so roughly 15–45 GB at the
+30-day default. Traces are likely the largest table at 30 days. Customers
+short on disk lower `telemetry.collector.retention.tracesDays` first.
 
 ---
 
@@ -632,15 +654,18 @@ GB/day for `reflowfy.*`** at this rate (estimate).
   (`{pipeline:String}`); columns and intervals come from allowlisted enums.
 - **Bounded:**
   - a time range is always required (default 24 h, maximum
-    `ANALYTICS_MAX_RANGE_DAYS`, 90);
+    `ANALYTICS_MAX_RANGE_DAYS`, which defaults to the history retention);
   - row limits and keyset cursors;
   - a `readonly=1` user with `max_execution_time` 10 s and `max_result_rows`.
 - **Live plus history merge:** lists of executions return Postgres rows for
   running executions and ClickHouse rows for finished ones, deduplicated by
   `execution_id`.
-- **Same auth as every other route** (`REFLOWFY_API_TOKEN`). The api forwards
-  to the manager like `api/schedule_routes.py`; ClickHouse credentials exist
-  only on the manager.
+- **One token (D15):** `REFLOWFY_API_TOKEN`, as on every other route. There
+  are no users, roles or per-pipeline filtering. The UI asks for the token on
+  first load, keeps it in the browser's session storage (cleared when the tab
+  closes), and sends it as `Authorization: Bearer`. The api forwards to the
+  manager like `api/schedule_routes.py`; ClickHouse credentials exist only on
+  the manager.
 - **Typed responses** (Pydantic), so the OpenAPI document is the UI's
   contract.
 - **Analytics off** (`analytics.enabled: false`): `/analytics/*` answers 404
@@ -660,8 +685,8 @@ GB/day for `reflowfy.*`** at this rate (estimate).
 | `GET /analytics/executions/{id}` | summary, outcome breakdown, duration distribution, slowest jobs | `job_outcomes` |
 | `GET /analytics/executions/{id}/jobs?outcome&error_type&cursor` | job search inside a run, after Postgres purged it | `job_outcomes` |
 | `GET /analytics/executions/{id}/lineage` | tree of child runs with states (bounded by `PIPELINE_START_MAX_DEPTH`) | `pipeline_starts` + `executions` |
-| `GET /analytics/jobs/{job_id}/trace` | the job's span tree (waterfall), or "not kept (sampled out)" | `otel_traces` by `job_outcomes.trace_id` |
-| `GET /analytics/jobs/{job_id}/logs` | the job's log lines (if logs are enabled) | `otel_logs` |
+| `GET /analytics/jobs/{job_id}/trace` | the job's span tree (waterfall), or "not kept (sampled out)"; includes the Kibana logs link when `KIBANA_URL` is set | `otel_traces` by `job_outcomes.trace_id` |
+| `GET /analytics/jobs/{job_id}` | the job's outcome, steps and truncated traceback | `job_outcomes`, `job_steps` |
 | `GET /analytics/system?from&to` | active workers, DLQ depth, logs dropped, CPU/memory per pod, sync lag | `otel_metrics_*` |
 
 ### 6.3 Module layout and functions
@@ -676,7 +701,8 @@ reflowfy/analytics/                       # imports core + store only (layering 
   facts.py      (pure) job_outcome_row(job) / job_step_rows(job) / execution_row(execution, totals)
                 pipeline_start_row(start) / trace_id_of(job_payload)
   queries.py    overview / pipelines / timeseries / errors / steps / skip_reasons / executions
-                execution_detail / execution_jobs / lineage / job_trace / job_logs / system
+                execution_detail / execution_jobs / lineage / job_detail / job_trace / system
+  links.py      (pure) kibana_logs_url(kibana_url, job_id=…, execution_id=…, trace_id=…) -> str | None
   models.py     Pydantic responses + TimeRange, Interval, Metric enums
 
 reflowfy/reflow_manager/
@@ -685,7 +711,7 @@ reflowfy/reflow_manager/
   content_dedup_scheduler.py   purge_expired_executions(..., failed_retention_hours, synced_until)
 
 reflowfy/api/analytics_routes.py     forwards /analytics/* to the manager (token; 404/422 pass-through; 502)
-reflowfy/observability/otel_logs.py  build_otlp_log_handler(service_name)
+reflowfy/observability/logging.py    ECSJSONFormatter emits trace.id / span.id
 reflowfy/observability/tracing.py    resource attrs, step-span helper, JobTraceSampler processor, shutdown
 reflowfy/cli/commands/analytics.py   reflowfy analytics init [--print-sql] | status | backfill --since 24h
 deploy/otel-collector/               builder manifest (OCB) + collector config template
@@ -703,12 +729,15 @@ CLICKHOUSE_USER=reflowfy_writer          CLICKHOUSE_PASSWORD=...        # secret
 CLICKHOUSE_QUERY_USER=reflowfy_reader    CLICKHOUSE_QUERY_PASSWORD=...
 CLICKHOUSE_CLUSTER=                      CLICKHOUSE_CA_CERTS=/etc/reflowfy/ch/ca.crt
 CLICKHOUSE_DATABASE=reflowfy             CLICKHOUSE_TELEMETRY_DATABASE=otel
-ANALYTICS_RETENTION_DAYS=90              ANALYTICS_SYNC_INTERVAL_SECONDS=10
+ANALYTICS_RETENTION_DAYS=30              ANALYTICS_SYNC_INTERVAL_SECONDS=10
 ANALYTICS_SYNC_BATCH=10000               ANALYTICS_SYNC_OVERLAP_SECONDS=120
-ANALYTICS_MAX_HOLD_HOURS=72              ANALYTICS_MAX_RANGE_DAYS=90
+ANALYTICS_MAX_HOLD_HOURS=72              ANALYTICS_MAX_RANGE_DAYS=30
+ANALYTICS_TRACEBACK_MAX_CHARS=4000
 FAILED_EXECUTION_RETENTION_HOURS=168
-LOG_DESTINATION=stdout,otlp
+KIBANA_URL=https://kibana.internal       # optional: "View logs in Kibana" links
 OTEL_EXPORTER_OTLP_ENDPOINT=http://<release>-otel-collector:4318
+# Telemetry retention is set on the collector / table TTLs (Helm telemetry.collector.retention):
+# traces 30 days, metrics 30 days by default.
 REFLOWFY_TRACE_SAMPLE_RATIO=0.1          REFLOWFY_TRACE_KEEP_ERRORS=true
 REFLOWFY_TRACE_SLOW_JOB_SECONDS=         REFLOWFY_TRACE_STEPS=true
 ```
@@ -724,7 +753,7 @@ REFLOWFY_TRACE_SLOW_JOB_SECONDS=         REFLOWFY_TRACE_STEPS=true
 | Pipeline detail | trends, top errors, **slowest steps**, skip reasons | `pipeline_hourly`, `job_outcomes`, `job_steps` |
 | Executions history | all runs, filter by pipeline, state, trigger, date | ClickHouse (finished) + Postgres (running) |
 | Execution detail | live progress if running; outcome breakdown, slowest jobs, child-run tree; **Retry failed jobs** while in Postgres | Postgres + `job_outcomes` + `pipeline_starts` |
-| Job detail | **source → transformations → destinations waterfall**, records per step, retries, error, log lines | `otel_traces`, `job_steps`, `otel_logs` |
+| Job detail | **source → transformations → destinations waterfall**, records per step, retries, error with truncated traceback, "View logs in Kibana" | `otel_traces`, `job_steps`, `job_outcomes`; logs via Kibana link |
 | Errors explorer | error types across pipelines, first/last seen, affected runs, link to a failing job's trace | `job_outcomes` |
 | System health | workers, DLQ depth, logs dropped, CPU/memory per pod, **sync lag** | `otel_metrics_*` |
 
@@ -749,6 +778,8 @@ ORDER BY p95_ms DESC
   `job_outcomes` / `job_steps`, which are never sampled.
 - Ranges beyond a table's retention are greyed out.
 - Static files are served by the api, with no external assets (air-gapped).
+- Auth is the one API token (D15), entered once per browser session.
+- Logs open in Kibana (D14); without `KIBANA_URL` the link is hidden.
 
 ---
 
@@ -761,7 +792,6 @@ ORDER BY p95_ms DESC
 | Lag (**the one alert to set**) | — | `reflowfy_analytics_sync_lag_seconds{stream}` |
 | Purge held | `retention_waiting_for_analytics` | — |
 | History dropped after max hold | `analytics_history_dropped` (warning) | `reflowfy_analytics_rows_dropped_total{stream}` |
-| OTLP log loss | — | `reflowfy_logs_dropped_total{destination="otlp"}` |
 | Query API | `analytics_query` (debug: name, duration, rows) | `reflowfy_analytics_query_seconds{query}` |
 | Trace sampling | — | `reflowfy_traces_kept_total{reason}` (error, slow, sampled) |
 
@@ -795,7 +825,11 @@ unchanged.
     - a run's history survives the 24 h purge and equals the Postgres stats;
     - each `/analytics/*` endpoint;
     - a job's spans arrive and `job_outcomes.trace_id` finds them;
-    - `/metrics` series arrive.
+    - `/metrics` series arrive;
+    - a job's log line in the e2e Elasticsearch carries the same `trace.id`
+      as its span in ClickHouse;
+    - TTLs follow the configured retention (default 30 days);
+    - against the pinned LTS and the latest stable ClickHouse.
   - **Distributed:**
     - ClickHouse counts equal the sink ledger (exactly once);
     - a manager restart mid-sync loses and doubles nothing;
@@ -813,17 +847,18 @@ unchanged.
 
 | Phase | Scope | Exit criterion | Size |
 |---|---|---|---|
-| **0. Spike** (throwaway branch) | ClickHouse single node + a small replicated cluster; synthetic load of 90 days; minimal collector image built with OCB; collector (and HyperDX, as a check) with egress blocked; licences | bytes/row and §6.2 query latency measured; cluster DDL works; nothing phones home; licences cleared. **Go/no-go.** | 3–4 days |
-| **1. Postgres prerequisites** | `steps` in stats, `executions.trigger`, `jobs.completed_at` index, `pipeline_starts` purge, `FAILED_EXECUTION_RETENTION_HOURS`, planning span + trace-link fix | each change passes its gates on its own; useful even without ClickHouse | ~1 week |
+| **0. Spike** (throwaway branch) | ClickHouse (newest LTS) single node + a small replicated cluster; synthetic load of 30 days; minimal collector image built with OCB; collector with egress blocked; licences | bytes/row and §6.2 query latency measured; cluster DDL works; nothing phones home; minimum ClickHouse LTS fixed; licences cleared. **Go/no-go.** | 3–4 days |
+| **1. Postgres and logging prerequisites** | `steps` in stats, `executions.trigger`, `jobs.completed_at` index, `pipeline_starts` purge, `FAILED_EXECUTION_RETENTION_HOURS`, planning span + trace-link fix, ECS `trace.id` on logs | each change passes its gates on its own; useful even without ClickHouse | ~1 week |
 | **2. History sync (T1)** | `analytics/settings, client, schema, facts`; `AnalyticsSync` with lease, watermark, nudge, purge hold; `reflowfy analytics init/--print-sql/status/backfill`; Helm `clickhouse` + `analytics` values; compose profile | a run's history survives the purge and matches Postgres exactly | 1.5–2 weeks |
 | **3. Query API** | `queries.py`, `models.py`, manager + api routers, live/history merge, limits | OpenAPI published; e2e per endpoint; p95 < 500 ms at spike scale | 1–1.5 weeks |
 | **4. Collector + traces (T2)** | chart collector (Deployment, Service, Role, NetworkPolicy, config), published collector image, scrape annotations, span tree §4.3, `JobTraceSampler`, shutdown flush, probe exclusion | a job's waterfall in `otel_traces` from fetch to every destination; metrics arrive; failed jobs always traced | ~1.5 weeks |
-| **5. OTLP logs** | `otel_logs.py`, `LOG_DESTINATION` lists, drop accounting, ECS `trace.id` | logs searchable by `job_id` with trace ids | 0.5–1 week |
-| **6. UI** | separate project on `/analytics/*` + existing live routes | — | — |
-| **7. Later, optional** | lower `EXECUTION_RETENTION_HOURS`; `failed_job_archive` + rerun; deprecate Elastic; Kafka event ingestion for sub-second freshness; `--print-pull-sql` | — | — |
+| **5. UI** | separate project on `/analytics/*` + existing live routes; token login; Kibana links | — | — |
+| **6. Later, optional** | lower `EXECUTION_RETENTION_HOURS`; Kafka event ingestion for sub-second freshness; `--print-pull-sql` | — | — |
 
 Phase 1 is worth doing whatever is decided about ClickHouse. Phases 2–3
-deliver the UI's backend. Phase 4 can run in parallel with phase 3.
+deliver the UI's backend. Phase 4 can run in parallel with phase 3. With logs
+staying in Elasticsearch (D14), the earlier OTLP-logs phase is dropped:
+phases 1–4 are about 5.5–7 weeks.
 
 ---
 
@@ -837,7 +872,8 @@ deliver the UI's backend. Phase 4 can run in parallel with phase 3.
 | ClickHouse down for long | Purge held up to 72 h, then dropped with a log and metric; telemetry loss is visible in collector metrics |
 | Trace volume | Sampling per job with errors and slow jobs always kept; per-record detail as capped events; HTTP spans off |
 | Air-gap burden | Only one new image (minimal collector), pinned and listed; ClickHouse stays the customer's |
-| Python OTel logs SDK churn | Pinned; isolated in one module |
+| Logs and traces in two stores (Elasticsearch, ClickHouse) | Shared `trace.id`, `job_id`, `execution_id`; the UI deep-links to Kibana |
+| Tracebacks in history may quote record values from exception messages | Same exposure as Postgres today; truncated and password-masked; covered by ClickHouse retention |
 | Scope creep into a general observability product | HyperDX/Grafana stay customer-run (D9); Reflowfy's UI shows Reflowfy-specific views |
 
 ---
@@ -846,20 +882,20 @@ deliver the UI's backend. Phase 4 can run in parallel with phase 3.
 
 ### 12.1 For
 
-- History becomes possible: 90+ days with TTL per table, while Postgres stays
+- History becomes possible: 30 days by default, longer if configured, with TTL per table, while Postgres stays
   small and fast.
 - Analytical scans leave the hot OLTP database.
 - High-cardinality data (job and execution ids, step names, error types) is
   fine in ClickHouse, unlike in Prometheus labels.
 - Typed per-step data is queryable for the first time.
-- One SQL store correlates outcomes, steps, traces, logs and metrics
-  (`trace_id`, `execution_id`).
+- One SQL store correlates outcomes, steps, traces and metrics
+  (`trace_id`, `execution_id`); logs in Elasticsearch share the same ids.
 - OTLP stays the protocol, so customers can send telemetry elsewhere instead.
 
 ### 12.2 Against
 
 - Customers must run (or already run) ClickHouse.
-- About 6–8 weeks of engineering for phases 1–5 including the repository's
+- About 5.5–7 weeks of engineering for phases 1–4 including the repository's
   gates, before UI work.
 - More moving parts in the manager (sync, lease, purge coordination) and a
   new collector in the chart.
@@ -877,19 +913,20 @@ deliver the UI's backend. Phase 4 can run in parallel with phase 3.
 
 ---
 
-## 13. Open questions
+## 13. Questions resolved (2026-12-16)
 
-1. **Retention:** 30, 90 or 365 days for history? This sizes the customer's
-   disks.
-2. **Failed-run retry window:** is 7 days in Postgres enough, or is the
-   `failed_job_archive` re-run (phase 7) needed?
-3. **Tracebacks in history:** keep a truncated traceback in `job_outcomes`?
-4. **Elastic:** keep it as a supported log backend long-term?
-5. **UI auth:** is one API token enough, or users and roles (affects
-   per-pipeline filtering in `/analytics/*`)?
-6. **Minimum ClickHouse version** customers run today (sets the floor for
-   features such as refreshable views and the `JSON` type, which this design
-   does not rely on).
+| Question | Answer | Recorded as |
+|---|---|---|
+| Retention in ClickHouse | Configurable, default 30 days | D11 |
+| Failed-run retry window | 7 days is enough; configurable | D12 |
+| Tracebacks in history | Yes, truncated and masked | D13 |
+| Logs | Elasticsearch only | D14 |
+| UI auth | One token | D15 |
+| ClickHouse version | A current stable LTS | D16 |
+
+Still to settle in phase 0: the exact minimum LTS version, the licences of
+the collector components we build into our image, and the trace-link bug
+confirmed by running it.
 
 ## Sources
 
