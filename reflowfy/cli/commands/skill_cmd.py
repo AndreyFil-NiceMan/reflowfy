@@ -5,7 +5,7 @@ from typing import Optional
 
 import typer
 
-from reflowfy.agent import AGENT_CHOICES, ENV_URL, install
+from reflowfy.agent import AGENT_CHOICES, ENV_URL, InstallResult, install
 from reflowfy.cli.utils import console
 
 DOCS_URL_HELP = (
@@ -61,8 +61,10 @@ def register(app: typer.Typer) -> None:
         report_install(target, agent, force, docs_url)
 
 
-def report_install(target: Path, agent: str, force: bool, docs_url: Optional[str] = None) -> None:
-    """Install the agent context and say what happened."""
+def report_install(
+    target: Path, agent: str, force: bool, docs_url: Optional[str] = None
+) -> InstallResult:
+    """Install the agent context, say what happened, and return what it did."""
     result = install(target, agent, force, docs_url=docs_url)
     for name in result.created:
         console.print(f"  ✅ Created {name}", style="green", markup=False)
@@ -102,3 +104,4 @@ def report_install(target: Path, agent: str, force: bool, docs_url: Optional[str
             markup=False,
             soft_wrap=True,
         )
+    return result

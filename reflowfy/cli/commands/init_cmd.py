@@ -132,12 +132,16 @@ def register(app: typer.Typer) -> None:
         # Create all 4 component directories
         for folder in ["pipelines", "sources", "destinations", "transformations", "queries"]:
             folder_dir = target_dir / "src" / folder
+            existed = folder_dir.is_dir()
             folder_dir.mkdir(parents=True, exist_ok=True)
             # Create __init__.py for Python package recognition
             init_file = folder_dir / "__init__.py"
             if not init_file.exists():
                 init_file.write_text("")
-            console.print(f"  ✅ Created src/{folder}/", style="green")
+            if existed:
+                console.print(f"  ✔ Exists src/{folder}/")
+            else:
+                console.print(f"  ✅ Created src/{folder}/", style="green")
 
         # Create sample pipeline
         pipelines_dir = target_dir / "src" / "pipelines"
@@ -277,8 +281,22 @@ class {class_name}(AbstractPipeline):
         except Exception as e:
             console.print(f"  ⚠️ Could not create .env: {e}", style="yellow")
 
-        if agent != "none":
-            report_install(target_dir, agent, False, docs_url)
+        # Say what was really written: with --agent none nothing, and without a docs
+        # address no MCP entry (the panel used to claim both regardless).
+        if agent == "none":
+            agents_note = "Coding agents: none set up (reflowfy skill install adds them)."
+        else:
+            installed = report_install(target_dir, agent, False, docs_url)
+            if installed.docs_mcp:
+                agents_note = (
+                    "Coding agents: AGENTS.md and the reflowfy skill were written; they read\n"
+                    f"the docs over MCP from {installed.docs_url}/mcp."
+                )
+            else:
+                agents_note = (
+                    "Coding agents: AGENTS.md and the reflowfy skill were written, but no docs\n"
+                    "server is configured: reflowfy skill install --docs-url <address>."
+                )
 
         console.print(
             Panel(
@@ -304,8 +322,7 @@ Next steps:
   8. reflowfy run --build    (run the full stack locally)
   9. reflowfy deploy        (deploy to OpenShift - reads from .env)
 
-Coding agents: AGENTS.md and the reflowfy skill were written; they read the docs from
-your reflowfy-docs server over MCP (--docs-url / REFLOWFY_DOCS_URL).
+{agents_note}
 """,
                 style="bold green",
             )

@@ -6,7 +6,7 @@ import httpx
 
 from reflowfy.core.http_errors import describe_response, log_response_body
 from reflowfy.core.types import Records, wrap_as_record
-from reflowfy.http_auth import build_auth_headers
+from reflowfy.http_auth import build_auth_headers, check_auth_type
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.base import BaseSource
 from reflowfy.core.exceptions import SourceError
@@ -85,6 +85,7 @@ class IDBasedAPISource(BaseSource):
             params: Extra query-string parameters appended to every request.
             health_check_enabled: Enable/disable source health check.
         """
+        check_auth_type(auth_type)
         config = {
             "base_url": base_url,
             "endpoint_template": endpoint_template,

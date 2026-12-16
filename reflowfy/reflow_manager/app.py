@@ -398,6 +398,28 @@ async def retry_failed_jobs(
     return {"execution_id": execution_id, "requeued": requeued}
 
 
+@app.get("/executions")
+async def list_executions(
+    pipeline: Optional[str] = None,
+    state: Optional[str] = None,
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    manager: ReflowManager = Depends(get_reflow_manager),
+) -> List[Dict[str, Any]]:
+    """Executions, newest first; ``pipeline`` and ``state`` filter, ``limit``/``offset`` page.
+
+    Without it an execution was reachable only by an id kept from its ``/run`` answer.
+    Rows leave out ``runtime_params`` (``/executions/{id}/stats`` has them).
+    """
+    if state is not None and state not in ExecutionState.ALL:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unknown state '{state}': one of {', '.join(sorted(ExecutionState.ALL))}",
+        )
+    rows = manager.execution_manager.list_executions(pipeline, state, limit=limit, offset=offset)
+    return [redact_row(row.summary_dict()) for row in rows]
+
+
 # ===== Jobs =====
 
 
@@ -548,9 +570,13 @@ async def run_pipeline(
         )
 
         # Return immediately with execution details
+        from reflowfy.reflow_manager import factory
+
         accepted: Dict[str, Any] = {
             "execution_id": execution_id,
             "pipeline_name": request.pipeline_name,
+            # The mode the run uses: the request's, else this manager's EXECUTION_MODE.
+            "mode": request.mode or factory.manager_config_from_env()["execution_mode"],
             "state": ExecutionState.PENDING,  # "running" once the background task starts
             "message": "Pipeline execution accepted. Jobs are being dispatched in background.",
             "status_url": f"/executions/{execution_id}/stats",
@@ -820,7 +846,10 @@ def main() -> None:
         port,
         extra={"event": "service_listen"},
     )
-    uvicorn.run(app, host=host, port=port)
+    from reflowfy.observability.access_log import uvicorn_log_config
+
+    # The access log hides credentials passed as query parameters (pipeline params).
+    uvicorn.run(app, host=host, port=port, log_config=uvicorn_log_config())
 
 
 if __name__ == "__main__":

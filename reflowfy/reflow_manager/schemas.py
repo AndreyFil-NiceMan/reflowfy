@@ -2,11 +2,14 @@
 
 from typing import Dict, Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class UpdateExecutionStateRequest(BaseModel):
     """Request to update execution state."""
+
+    # An unknown field is a 422: a misspelt one used to be dropped silently.
+    model_config = ConfigDict(extra="forbid")
 
     state: str
     error_message: Optional[str] = None
@@ -16,6 +19,9 @@ class ChangeRateLimitsRequest(BaseModel):
     """PATCH /executions/{id}/rate-limit: the rates to change. A field left out keeps its
     rate; 0 or null lifts that limit."""
 
+    # A misspelt rate is a 422, not a change that does nothing.
+    model_config = ConfigDict(extra="forbid")
+
     # Jobs per minute the manager dispatches at.
     rate_limit: Optional[float] = Field(None, ge=0)
     # Records per minute the run's workers send at, all together.
@@ -24,6 +30,9 @@ class ChangeRateLimitsRequest(BaseModel):
 
 class RunPipelineRequest(BaseModel):
     """Request to run a pipeline."""
+
+    # An unknown field is a 422: a misspelt one used to be dropped silently.
+    model_config = ConfigDict(extra="forbid")
 
     pipeline_name: str
     runtime_params: Optional[Dict[str, Any]] = None

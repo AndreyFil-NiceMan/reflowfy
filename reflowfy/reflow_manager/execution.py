@@ -176,6 +176,26 @@ class ExecutionManager:
             query = query.with_for_update()
         return query.first()
 
+    def list_executions(
+        self,
+        pipeline_name: Optional[str] = None,
+        state: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> List[Execution]:
+        """Executions, newest first, optionally of one pipeline and/or in one state."""
+        query = self.db.query(Execution)
+        if pipeline_name is not None:
+            query = query.filter(Execution.pipeline_name == pipeline_name)
+        if state is not None:
+            query = query.filter(Execution.state == state)
+        return (
+            query.order_by(Execution.created_at.desc(), Execution.execution_id)
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+
     def update_execution_state(
         self,
         execution_id: str,

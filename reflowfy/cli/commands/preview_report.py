@@ -16,7 +16,8 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     pass
 from reflowfy.cli.utils import console
-from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.exceptions import DestinationError, PipelineError
+from reflowfy.destinations.record import RecordDestinationError
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.execution.transformation_runner import SKIPPED_MODE, AppliedStep
 from reflowfy.core.exceptions import TransformationError
@@ -61,6 +62,8 @@ class BatchReport:
     error: Optional[BaseException] = None
     sent: bool = False
     sent_count: int = 0
+    """Sends: one per job that reached its destination (not a record count)."""
+    records_sent: int = 0
     jobs_dropped: List[str] = field(default_factory=lambda: [])
     """``SkipJob`` reasons, one per job the pipeline dropped."""
     started_pipelines: List[StartRequest] = field(default_factory=lambda: [])
@@ -81,7 +84,7 @@ class BatchReport:
 
     @property
     def skipped(self) -> int:
-        """Records the batch's per-record steps dropped with ``SkipRecord``."""
+        """Records the batch's steps skipped (SkipRecord, a record_type check, a route)."""
         return sum(s.records_skipped for s in self.applied)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -93,6 +96,7 @@ class BatchReport:
             "records_skipped": self.skipped,
             "sent": self.sent,
             "sent_count": self.sent_count,
+            "records_sent": self.records_sent,
             "jobs_dropped": list(self.jobs_dropped),
             "started_pipelines": [
                 {
@@ -116,6 +120,9 @@ class BatchReport:
                 for s in self.applied
             ],
             "ok": self.ok,
+            # ok is this batch alone; tree_ok also counts the pipelines it started,
+            # which is what the command's exit status and top-level "ok" follow.
+            "tree_ok": self.tree_ok,
         }
         if self.children:
             out["children"] = [child.to_dict() for child in self.children]
@@ -169,7 +176,15 @@ def describe_error(exc: BaseException) -> Dict[str, Any]:
 
 
 def root_cause(exc: BaseException) -> BaseException:
-    """The user's actual exception, unwrapping the framework's wrapper."""
+    """The user's actual exception, unwrapping the framework's wrapper.
+
+    A ``DestinationError`` is kept: its message is written to name the record's
+    position and never its values, while the library error under it (httpx's
+    ``HTTPStatusError``) carries the request URL, and a per-record URL is filled
+    from the record.
+    """
+    if isinstance(exc, DestinationError):
+        return exc
     original = getattr(exc, "original_error", None)
     return original if isinstance(original, BaseException) else exc
 
@@ -191,11 +206,16 @@ def user_frames(exc: BaseException) -> List[traceback.FrameSummary]:
 
 
 def summarize(value: Any, verbose: int) -> str:
-    """Repr of a source/destination, truncated unless the user asked for more."""
+    """Repr of a source/destination (as Rich markup), truncated below ``-vv``.
+
+    ``-vv`` is the level that prints records; a source's config can hold every one
+    (``mock_source``), so ``-v`` printing it in full dumped them all.
+    """
     text = repr(value)
-    if verbose >= 1 or len(text) <= REPR_BUDGET:
-        return text
-    return f"{text[:REPR_BUDGET]}… [dim](+{len(text) - REPR_BUDGET} chars, -v for full)[/dim]"
+    if verbose >= 2 or len(text) <= REPR_BUDGET:
+        return escape(text)
+    cut = escape(text[:REPR_BUDGET])
+    return f"{cut}… [dim](+{len(text) - REPR_BUDGET} chars, -vv for full)[/dim]"
 
 
 def render_steps(report: BatchReport, opts: TestOptions, indent: str = "") -> None:
@@ -260,12 +280,20 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
             f"\n{indent}[bold red]❌ Transformation {position}failed:[/bold red] "
             f"[bold]{exc.transformation_name}[/bold]"
         )
+    elif isinstance(exc, RecordDestinationError):
+        # Its message names the destination, the record's position and the type; the
+        # function's own exception follows, as the cause.
+        console.print(f"\n{indent}[bold red]❌ Destination route failed[/bold red]")
+        console.print(f"{indent}   [red]{escape(f'{type(exc).__name__}: {exc}')}[/red]")
+        if cause is not exc:
+            console.print(f"{indent}   [dim]caused by[/dim]")
     elif isinstance(exc, PipelineError):
         console.print(f"\n{indent}[bold red]❌ Pipeline step failed[/bold red]")
     else:
         console.print(f"\n{indent}[bold red]❌ Failed[/bold red]")
 
-    console.print(f"{indent}   [red]{type(cause).__name__}: {cause}[/red]")
+    # escape: a message holding [brackets] (e.g. "return [records]") lost them as markup.
+    console.print(f"{indent}   [red]{escape(f'{type(cause).__name__}: {cause}')}[/red]")
 
     if isinstance(exc, TransformationError):
         if exc.records_in is not None:
@@ -280,7 +308,7 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
             if opts.verbose == 0 and len(rendered) > 600:
                 rendered = rendered[:600] + "\n… (-v for the full record)"
             for line in rendered.splitlines():
-                console.print(f"{indent}     [dim]{line}[/dim]")
+                console.print(f"{indent}     [dim]{escape(line)}[/dim]")
         elif isinstance(cause, KeyError):
             console.print(
                 f"{indent}   [dim]no single record identified — the key may be "
@@ -296,7 +324,7 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
                 f"{indent}     [cyan]{frame.filename}:{frame.lineno}[/cyan] in {frame.name}"
             )
             if frame.line:
-                console.print(f"{indent}       [dim]{frame.line.strip()}[/dim]")
+                console.print(f"{indent}       [dim]{escape(frame.line.strip())}[/dim]")
         if opts.verbose == 0 and len(frames) > len(shown):
             console.print(f"{indent}     [dim](-v for the full traceback)[/dim]")
 
@@ -323,7 +351,7 @@ def render_records(report: BatchReport, opts: TestOptions, indent: str = "") -> 
         rendered = json.dumps(record, default=str, indent=2)[:budget]
         console.print(f"{indent}  [dim]Record {i}:[/dim]")
         for line in rendered.splitlines():
-            console.print(f"{indent}    {line}")
+            console.print(f"{indent}    {escape(line)}")
 
 
 def render_params(params: Dict[str, Any], opts: TestOptions, indent: str = "") -> None:
@@ -357,6 +385,14 @@ def report_batch(report: BatchReport, opts: TestOptions, indent: str = "") -> No
         return
     render_records(report, opts, indent)
     render_starts(report, indent)
+    # The batch sent fine, but a run it started failed (printed above, at the call):
+    # say so here too, or "Successfully sent" was the batch's last word.
+    for child in report.children:
+        if not child.ok:
+            console.print(
+                f"{indent}[red]✗ started pipeline {escape(child.request.pipeline)} "
+                f"failed (depth {child.depth}); see above[/red]"
+            )
 
 
 def render_starts(report: BatchReport, indent: str = "") -> None:

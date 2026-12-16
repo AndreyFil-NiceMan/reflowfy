@@ -29,6 +29,7 @@ from reflowfy.execution.job_runner import (
     run_job_records,
 )
 from reflowfy.execution.transformation_runner import AppliedStep
+from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.observability.context import log_context
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.base import BaseSource
@@ -349,6 +350,10 @@ def execute(
                     ),
                     collect_starts(buffer=starts),
                 ):
+                    # What the manager does to every job at planning: a source a worker
+                    # could not rebuild (SourceRoundTripError) fails here too, and a
+                    # literal credential in its config is warned about.
+                    SourceFactory.serialize(sub, pipeline_name=fork.name)
                     fetched, job.records, job.steps, job.destination = run_job_records(
                         sub, fork, job_params, limit=remaining
                     )

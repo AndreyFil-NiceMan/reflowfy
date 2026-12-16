@@ -49,6 +49,39 @@ def _pipelines_in_file(path: Path) -> List["AbstractPipeline[Any]"]:
     return found
 
 
+def check_project() -> None:
+    """Fail on a project that would not load the same on the services.
+
+    A component file that did not import (a syntax error, a missing import) or one
+    pipeline name claimed by two classes exits 1, whichever pipeline is being
+    tested: the run would be green while the deployed project is broken, or the
+    name would run another file's pipeline. A pipeline whose construction raised is
+    only warned about here: it may need settings this machine lacks.
+    """
+    from reflowfy.core.pipeline_discovery import load_failures
+    from reflowfy.core.registry import pipeline_registry
+
+    broken = load_failures()
+    conflicts = pipeline_registry.conflicts()
+    for path, reason in sorted(broken.items()):
+        console.print(f"[red]❌ {escape(path)} failed to load: {escape(reason)}[/red]")
+    for name, places in sorted(conflicts.items()):
+        console.print(
+            f"[red]❌ Pipeline name '{escape(name)}' is used by {len(places)} classes: "
+            f"{escape(', '.join(places))} — rename one[/red]"
+        )
+    for name, reason in sorted(pipeline_registry.failures().items()):
+        console.print(
+            f"[yellow]⚠️  Pipeline '{escape(name)}' failed to register: {escape(reason)}[/yellow]"
+        )
+    if broken or conflicts:
+        console.print(
+            "[red]Fix the project first: the services would load it the same way "
+            "(`reflowfy validate` lists every problem).[/red]"
+        )
+        raise typer.Exit(1)
+
+
 def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     """Find the pipeline named (or filed at) ``target``.
 
@@ -67,6 +100,7 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
         # The whole project, not just this file: a pipeline it starts (start_pipeline,
         # pipeline_destination) or a shared transformation lives in another file.
         discover_and_load_pipelines()
+        check_project()
         pipelines = _pipelines_in_file(path.resolve())
         if not pipelines:
             # A file outside the project's pipeline folders. Imported on its own, once:
@@ -76,6 +110,7 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
             pipelines = [p for p in pipeline_registry.list_all() if p.name not in before]
     else:
         discover_and_load_pipelines()
+        check_project()
         pipeline = pipeline_registry.get(target)
         if pipeline is not None:
             return pipeline
@@ -140,8 +175,19 @@ def collect_params(
     """Resolve the pipeline's declared parameters from flags, defaults, prompts."""
     from rich.prompt import Confirm, Prompt
 
+    from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
+
     params: Dict[str, Any] = {}
     parameters = pipeline.get_all_parameters()
+
+    if RECORDS_PARAM in supplied and not isinstance(pipeline, PushPipeline):
+        # A pipeline pulls its records from its own source: these were dropped and the
+        # source ran, which looked like the records had been tested.
+        console.print(
+            f"[red]❌ --param records: {escape(pipeline.name)} is not a PushPipeline, so "
+            "it does not take pushed records; it reads them from its own source[/red]"
+        )
+        raise typer.Exit(2)
 
     if not parameters:
         if supplied:
@@ -154,17 +200,23 @@ def collect_params(
             console.print("\n[dim]No parameters needed for this pipeline.[/dim]")
         return params
 
-    # /run passes keys a pipeline does not declare through, so the preview does too;
-    # it says so, since a mistyped name would otherwise silently do nothing.
+    # A pipeline that declares its parameters never reads an undeclared one, so a
+    # key it does not declare is a typo: the run used to go on with a warning and
+    # the default, and exit 0. (A pipeline that declares none still gets them all.)
     declared = {param.name for param in parameters}
-    undeclared = {k: v for k, v in supplied.items() if k not in declared}
+    undeclared = [k for k in supplied if k not in declared]
     if undeclared:
-        console.print(
-            f"[yellow]⚠️  --param {escape(', '.join(undeclared))} not declared by "
-            f"{escape(pipeline.name)} (declared: {escape(', '.join(sorted(declared)))}); "
-            "passing through anyway[/yellow]"
-        )
-        params.update(undeclared)
+        import difflib
+
+        for key in undeclared:
+            close = difflib.get_close_matches(key, declared, n=1)
+            hint = f" — did you mean '{close[0]}'?" if close else ""
+            console.print(
+                f"[red]❌ --param {escape(key)}: not a parameter of "
+                f"{escape(pipeline.name)}{escape(hint)}[/red]"
+            )
+        console.print(f"[dim]Parameters: {escape(', '.join(sorted(declared)))}[/dim]")
+        raise typer.Exit(2)
 
     console.print("\n[bold]📝 Pipeline parameters:[/bold]")
     for param in parameters:
@@ -241,7 +293,9 @@ def collect_params(
             else:
                 default_str = ...
             while True:
-                raw = _choice_by_number(param, Prompt.ask(f"    → {param.name}", default=default_str))
+                raw = _choice_by_number(
+                    param, Prompt.ask(f"    → {param.name}", default=default_str)
+                )
                 value = param.coerce(raw)
                 problem = _type_problem(param, raw, value)
                 if not problem:

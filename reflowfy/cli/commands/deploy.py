@@ -1,10 +1,12 @@
 """Deploy Reflowfy to Kubernetes/OpenShift using Helm."""
 
+import json
 import os
 import subprocess
+import tempfile
 import typer
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import reflowfy
@@ -29,6 +31,38 @@ def _masked(cmd: List[str]) -> List[str]:
             arg = f"{key}=****"
         shown.append(arg)
     return shown
+
+
+def _is_secret_key(key: str) -> bool:
+    return any(m in key.lower() for m in _SECRET_KEY_MARKERS)
+
+
+def split_secrets(cmd: List[str]) -> Tuple[List[str], Dict[str, Any]]:
+    """The helm command without its secret ``--set`` pairs, and those as nested values.
+
+    A ``--set kafka.sasl.password=…`` argument is visible to every user of the machine
+    (``ps``, ``/proc/<pid>/cmdline``) while helm runs; a values file readable only by
+    its owner is not. ``a.b.c=v`` becomes ``{"a": {"b": {"c": "v"}}}``, the value kept
+    a string (as ``--set-string``: a password of digits must not become a number).
+    """
+    public: List[str] = []
+    values: Dict[str, Any] = {}
+    i = 0
+    while i < len(cmd):
+        arg = cmd[i]
+        nxt = cmd[i + 1] if i + 1 < len(cmd) else ""
+        key, sep, value = nxt.partition("=")
+        if arg == "--set" and sep and value and _is_secret_key(key):
+            node = values
+            *parents, leaf = key.split(".")
+            for part in parents:
+                node = node.setdefault(part, {})
+            node[leaf] = value
+            i += 2
+            continue
+        public.append(arg)
+        i += 1
+    return public, values
 
 
 def register(app: typer.Typer) -> None:
@@ -65,7 +99,7 @@ def register(app: typer.Typer) -> None:
             None,
             "--kafka-password",
             envvar="KAFKA_SASL_PASSWORD",
-            help="Kafka SASL password (or set KAFKA_SASL_PASSWORD in .env)",
+            help="Kafka SASL password. Prefer KAFKA_SASL_PASSWORD in .env: a flag stays in shell history",
         ),
         kafka_existing_secret: Optional[str] = typer.Option(
             None,
@@ -402,17 +436,29 @@ def register(app: typer.Typer) -> None:
         if elastic_log_password:
             cmd.extend(["--set", f"observability.elasticLog.password={elastic_log_password}"])
 
+        cmd, secret_values = split_secrets(cmd)
         console.print("\n📋 [bold]Helm Command:[/bold]")
-        console.print(" \\\n  ".join(_masked(cmd)), style="cyan")
+        shown = cmd + (["-f", "<secret values file>"] if secret_values else [])
+        console.print(" \\\n  ".join(_masked(shown)), style="cyan")
 
         require_tool("helm", "deploy the charts")
         console.print("\n🔧 Running Helm upgrade...", style="yellow")
+        secrets_file: Optional[str] = None
         try:
+            if secret_values:
+                # mkstemp creates the file 0600; JSON is YAML, which helm reads.
+                fd, secrets_file = tempfile.mkstemp(prefix="reflowfy-secrets-", suffix=".json")
+                with os.fdopen(fd, "w") as handle:
+                    json.dump(secret_values, handle)
+                cmd = cmd + ["-f", secrets_file]
             subprocess.run(cmd, check=True)
             console.print("✅ Helm upgrade successful", style="green")
         except subprocess.CalledProcessError:
             console.print("❌ Deployment failed", style="red")
             raise typer.Exit(code=1)
+        finally:
+            if secrets_file is not None:
+                os.unlink(secrets_file)
 
         # OpenShift Routes
         console.print("\n🌐 Creating OpenShift Routes...", style="blue")

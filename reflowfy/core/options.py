@@ -7,8 +7,9 @@ there, so a typo or a missing option fails where the step is built
 (``define_transformations`` / ``define_destination``), not mid-job.
 """
 
+import difflib
 import inspect
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, List
 
 
 def option_binder(func: Callable[..., Any], owner: str) -> Callable[[Dict[str, Any]], None]:
@@ -18,11 +19,31 @@ def option_binder(func: Callable[..., Any], owner: str) -> Callable[[Dict[str, A
     positional parameters.
     """
     signature = inspect.signature(func)
+    names = [
+        p.name
+        for p in list(signature.parameters.values())[2:]
+        if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+    ]
 
     def bind(options: Dict[str, Any]) -> None:
         try:
             signature.bind(None, None, **options)
         except TypeError as exc:
-            raise TypeError(f"{owner} ({func.__name__}): {exc}") from None
+            hint = _suggestions(options, names)
+            raise TypeError(f"{owner} ({func.__name__}): {exc}{hint}") from None
 
     return bind
+
+
+def _suggestions(options: Dict[str, Any], names: List[str]) -> str:
+    """``"; did you mean 'factor'?"`` for each option given that is close to a real one."""
+    hints = [
+        f"{given!r} → {close[0]!r}"
+        for given in options
+        if given not in names
+        for close in [difflib.get_close_matches(given, names, n=1)]
+        if close
+    ]
+    if not hints:
+        return f"; it takes {', '.join(names)}" if names else "; it takes no options"
+    return f"; did you mean {', '.join(hints)}?"

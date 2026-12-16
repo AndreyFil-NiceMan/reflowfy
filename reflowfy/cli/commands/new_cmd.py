@@ -256,6 +256,12 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
         return []
 ''')
         console.print(f"✅ Created pipeline: {target}", style="green")
+        console.print(
+            "   Next: implement "
+            + ("define_destination" if push else "define_source and define_destination")
+            + ": they raise 'is not implemented' until you do, so reflowfy test fails.",
+            markup=False,
+        )
 
         test_file = Path("tests") / f"test_{name}.py"
         if not test_file.exists():

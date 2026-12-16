@@ -16,9 +16,14 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+# Component files that raised on import (a SyntaxError, an ImportError, a pipeline
+# module that raised at import time): file -> "Type: message". Kept so the CLI can
+# fail on them; the services only log them.
+_load_failures: Dict[str, str] = {}
 
 
 def _scan_directory(module_name: str, label: str) -> int:
@@ -61,13 +66,16 @@ def _scan_directory(module_name: str, label: str) -> int:
                 suffix = ".".join(rel_parts)
                 full_module = f"{module_name}.{suffix}"
                 display = rel_dir / filename
+                where = str(Path(dirpath) / filename)
                 try:
                     importlib.import_module(full_module)
                     logger.debug(
                         "Loaded %s: %s", label, display, extra={"event": "component_loaded"}
                     )
                     loaded_count += 1
-                except Exception:
+                    _load_failures.pop(where, None)
+                except Exception as exc:
+                    _load_failures[where] = f"{type(exc).__name__}: {exc}"
                     logger.warning(
                         "Failed to load %s %s",
                         label,
@@ -127,13 +135,45 @@ def discover_and_load_pipelines(module_name: Optional[str] = None) -> int:
     # Scan pipelines last (they may import from sources/destinations/transformations)
     total_loaded += _scan_directory(module_name, "pipeline")
 
-    if total_loaded == 0:
+    failed = len(_load_failures)
+    if total_loaded == 0 and failed == 0:
         logger.warning("No component files found", extra={"event": "discovery_empty"})
     else:
         logger.info(
-            "Loaded %d component file(s) total",
+            "Loaded %d component file(s) total%s",
             total_loaded,
-            extra={"event": "discovery_done", "components_loaded": total_loaded},
+            f", {failed} failed to load" if failed else "",
+            extra={
+                "event": "discovery_done",
+                "components_loaded": total_loaded,
+                "components_failed": failed,
+            },
         )
 
     return total_loaded
+
+
+def load_failures() -> Dict[str, str]:
+    """Files the last discovery could not import: path -> ``"Type: message"``."""
+    return dict(_load_failures)
+
+
+def project_problems() -> List[str]:
+    """What is wrong with the discovered project, one line each, for the CLI to show.
+
+    A file that failed to import, a pipeline whose construction raised, and a
+    pipeline name claimed by two classes. Empty when every file loaded and every
+    pipeline registered under a name of its own.
+    """
+    from reflowfy.core.registry import pipeline_registry
+
+    problems = [f"{path}: {reason}" for path, reason in sorted(_load_failures.items())]
+    problems += [
+        f"pipeline '{name}' failed to register: {reason}"
+        for name, reason in sorted(pipeline_registry.failures().items())
+    ]
+    problems += [
+        f"pipeline name '{name}' is used by {len(places)} classes: {', '.join(places)}"
+        for name, places in sorted(pipeline_registry.conflicts().items())
+    ]
+    return problems

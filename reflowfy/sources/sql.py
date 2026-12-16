@@ -76,12 +76,42 @@ def validate_identifier(name: Any, what: str) -> str:
     return name
 
 
+def _line_comment_at(line: str) -> Optional[int]:
+    """Where a ``--`` comment starts on ``line``, outside a quoted string; None if none."""
+    quote: Optional[str] = None
+    for i, char in enumerate(line):
+        if quote is not None:
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif line.startswith("--", i):
+            return i
+    return None
+
+
+def _drop_trailing_comments(sql: str) -> str:
+    """``… ORDER BY id;  -- note`` → ``… ORDER BY id;``: the last lines' ``--`` comments."""
+    while True:
+        stripped = sql.rstrip()
+        head, newline, last = stripped.rpartition("\n")
+        cut = _line_comment_at(last)
+        if cut is None:
+            return stripped
+        sql = head + newline + last[:cut]
+
+
 def strip_trailing_semicolon(sql: str) -> str:
-    """Drop one trailing ``;`` (and surrounding whitespace) so the query can be wrapped."""
-    stripped = sql.rstrip()
+    """Drop one trailing ``;`` (and surrounding whitespace) so the query can be wrapped.
+
+    A ``--`` comment after it goes too: ``ORDER BY id; -- note`` kept the ``;`` inside
+    the wrapper and failed with a syntax error.
+    """
+    stripped = _drop_trailing_comments(sql)
     if stripped.endswith(";"):
-        stripped = stripped[:-1].rstrip()
-    return stripped
+        return stripped[:-1].rstrip()
+    # No `;`: the query keeps its comment, which the wrappers' own line breaks make safe.
+    return sql.rstrip()
 
 
 def _needs_space(sql: str, pos: int) -> bool:
@@ -322,7 +352,8 @@ class SqlSource(BaseSource):
             query: SQL query. A Jinja2 template whose ``{{ }}`` values are bound;
                 identifiers need ``{{ name | ident }}``.
             id_column: Column for ID range splitting
-            time_column: Column for time window splitting (unused)
+            time_column: Not used: kept so existing code still builds. Setting it
+                logs ``sql_time_column_unused`` (it splits nothing; use ``id_column``)
             batch_size: Records per job
             params: Values for hand-written ``:name`` binds in ``query``; a list or
                 tuple value is an expanding bind (``id IN :ids``)
@@ -330,6 +361,14 @@ class SqlSource(BaseSource):
                 rendered SQL and its binds with ``template=False``.
             **engine_kwargs: Additional SQLAlchemy engine parameters
         """
+        if time_column is not None and template:
+            # Only where the user wrote it: planned slices are rebuilt with template=False.
+            logger.warning(
+                "sql_source: time_column=%r is not used and splits nothing; "
+                "use id_column= to split, or a WHERE on the column in the query",
+                time_column,
+                extra={"event": "sql_time_column_unused"},
+            )
         config = {
             "connection_url": connection_url,
             "query": query,

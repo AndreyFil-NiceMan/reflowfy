@@ -18,7 +18,7 @@ from reflowfy.core.record_rate import pay_once
 from reflowfy.core.record_templates import fill, fill_value, has_placeholders
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
-from reflowfy.http_auth import build_auth_headers
+from reflowfy.http_auth import build_auth_headers, check_auth_type
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.record_steps import default_record_concurrency
 from reflowfy.core.health import log_unhealthy
@@ -40,6 +40,17 @@ class _Request(NamedTuple):
     payload: Any
     params: Optional[Dict[str, Any]]
     headers: Optional[Dict[str, str]]
+
+
+def wire_headers(headers: Mapping[str, str]) -> Dict[bytes, bytes]:
+    """Headers as the bytes httpx sends, a value encoded as UTF-8.
+
+    httpx encodes a ``str`` value as ASCII, so ``"café"`` raised ``UnicodeEncodeError``
+    before the request left — failing the health check, and (as an "unexpected error")
+    being retried. HTTP header values are bytes; UTF-8 is what servers expect, and it
+    leaves an ASCII value as it was.
+    """
+    return {name.encode("utf-8"): value.encode("utf-8") for name, value in headers.items()}
 
 
 class ApiDestination(BaseDestination):
@@ -148,6 +159,7 @@ class ApiDestination(BaseDestination):
             raise ValueError("api_destination: params_field= requires per_record=True")
         if params_field is not None and params_field == body_field:
             raise ValueError("api_destination: params_field= and body_field= must differ")
+        check_auth_type(auth_type)
         config = {
             "url": url,
             "method": method.upper(),
@@ -204,7 +216,7 @@ class ApiDestination(BaseDestination):
         # by default, and above that each request opens (and drops) a connection.
         size = max(self._concurrency(), 20)
         return httpx.AsyncClient(
-            headers=self._client_headers(),
+            headers=wire_headers(self._client_headers()),
             timeout=self.config["timeout"],
             limits=httpx.Limits(max_connections=max(size, 100), max_keepalive_connections=size),
         )
@@ -321,6 +333,20 @@ class ApiDestination(BaseDestination):
                     headers=self._record_headers(record, index, total),
                 )
             )
+        if (
+            params_field
+            and records
+            and not any(isinstance(r, dict) and params_field in r for r in records)
+        ):
+            # A params_field is a top-level key: one nested under "data" (mock_source,
+            # TypedRecord) was ignored without a word.
+            logger.warning(
+                "api_destination: params_field %r is on none of the %d records; no "
+                "query params were taken from them (it is a top-level key, not a path)",
+                params_field,
+                total,
+                extra={"event": "api_params_field_unmatched", "records": total},
+            )
         return requests
 
     def _record_headers(self, record: Any, index: int, total: int) -> Optional[Dict[str, str]]:
@@ -417,7 +443,8 @@ class ApiDestination(BaseDestination):
 
         extra: Dict[str, Any] = {"params": params}
         if headers:
-            extra["headers"] = headers  # only this request's own; the client has the rest
+            # Only this request's own; the client has the rest.
+            extra["headers"] = wire_headers(headers)
         try:
             if body is None:
                 response = await client.request(method, url, **extra)
@@ -445,6 +472,11 @@ class ApiDestination(BaseDestination):
                 # The connection may be what broke: the next attempt gets a new client.
                 await self._used_pool.evict(self._connection_key(), client)
             raise DestinationError("api", f"Request failed: {e}", e)
+        except (ValueError, TypeError) as e:
+            # A request httpx cannot build (a header it cannot encode, a bad URL) fails the
+            # same way every time: not retried. The type only — the message can hold record
+            # values.
+            raise PermanentDestinationError("api", f"Invalid request: {type(e).__name__}", e)
         except Exception as e:
             raise DestinationError("api", f"Unexpected error: {e}", e)
 

@@ -13,7 +13,8 @@ from reflowfy import __version__
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from reflowfy.core.api_auth import auth_headers, install_api_auth
 from reflowfy.core.registry import pipeline_registry
-from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
+from reflowfy.core.pipeline_discovery import discover_and_load_pipelines, project_problems
+from reflowfy.core.secrets import mask_url_passwords_in_text
 from reflowfy.observability import (  # noqa: F401  (register families)
     metrics as _metrics,  # pyright: ignore[reportUnusedImport]
 )
@@ -105,7 +106,9 @@ def create_app() -> FastAPI:
                     "record_rate_limit": p.record_rate_limit,
                 }
                 for p in pipelines
-            ]
+            ],
+            # A pipeline that failed to load or register used to just be missing here.
+            "problems": [mask_url_passwords_in_text(line) for line in project_problems()],
         }
 
     @app.get("/executions/{execution_id}/status")
@@ -233,7 +236,10 @@ def main() -> None:
     )
 
     # Start server
-    uvicorn.run(app, host=host, port=port)
+    from reflowfy.observability.access_log import uvicorn_log_config
+
+    # The access log hides credentials passed as query parameters (pipeline params).
+    uvicorn.run(app, host=host, port=port, log_config=uvicorn_log_config())
 
 
 if __name__ == "__main__":

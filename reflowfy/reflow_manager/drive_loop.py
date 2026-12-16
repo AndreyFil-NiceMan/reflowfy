@@ -571,10 +571,22 @@ class DriveLoop:
             # completed from the loop already includes any deduplicated jobs.
             total_finished = completed + failed
 
+        error_message: Optional[str] = None
         if total_finished == expected_total:
             final_state = ExecutionState.COMPLETED if failed == 0 else ExecutionState.FAILED
+            if failed:
+                # Says why on the execution itself: it used to end `failed` with no
+                # message, the cause only in /executions/{id}/errors.
+                error_message = (
+                    f"{failed} of {expected_total} jobs failed; "
+                    f"see /executions/{execution_id}/errors"
+                )
         else:
             final_state = ExecutionState.FAILED
+            error_message = (
+                f"Only {total_finished} of {expected_total} jobs finished; "
+                f"see /executions/{execution_id}/stats"
+            )
             logger.warning(
                 "Only %d of %d jobs finished",
                 total_finished,
@@ -597,7 +609,11 @@ class DriveLoop:
         # since the caller saw `running`, or jobs /retry-failed requeued since it counted
         # them, win over this. It used to overwrite them.
         settled = self.execution_manager.update_execution_state(
-            execution_id, final_state, unless_jobs_unfinished=True, no_data=no_data
+            execution_id,
+            final_state,
+            error_message=error_message,
+            unless_jobs_unfinished=True,
+            no_data=no_data,
         )
         if settled is None:
             # Logged by update_execution_state (execution_transition_refused).

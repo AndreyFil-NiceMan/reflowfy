@@ -19,7 +19,7 @@ import sys
 import threading
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, TypeGuard, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, TypeGuard, cast
 
 import typer
 from rich.markup import escape
@@ -108,6 +108,7 @@ def _send_job(
     run_coroutine_sync(_send())
     report.sent = True
     report.sent_count += 1
+    report.records_sent += len(records)
     console.print(f"{indent}[green]✓ Sent {len(records)} records[/green]")
 
 
@@ -189,6 +190,8 @@ def run_batch(
     return report
 
 
+# Whether this command has said how a followed start is timed (a set: no `global`).
+_follow_noted: Set[bool] = set()
 #: The batch running in this context, and its indent: a pipeline started at a call
 #: reports under it.
 _batch: ContextVar[Optional[Tuple[BatchReport, str]]] = ContextVar(
@@ -221,6 +224,14 @@ def follow_start(request: StartRequest, depth: int, opts: TestOptions) -> None:
         parent = _batch.get()
         indent = (parent[1] if parent is not None else "") + "    "
         child = ChildRun(request=request, depth=depth)
+        if depth == 1 and not _follow_noted:
+            # Said once per command, and only to a run that starts a pipeline.
+            _follow_noted.add(True)
+            console.print(
+                f"\n{indent}[dim]Pipelines it starts run at the call; their time does not "
+                "count toward a per-record timeout (--no-follow-starts to only list "
+                "them).[/dim]"
+            )
         how = "pipeline_destination" if request.origin == ORIGIN_DESTINATION else "start_pipeline"
         what = f"{request.record_count} records" if request.records is not None else "no records"
         console.print(
@@ -327,10 +338,14 @@ def register(app: typer.Typer) -> None:
         ctx: typer.Context,
         pipeline: str = typer.Argument(
             ...,
-            help="Pipeline name (e.g. my_pipeline) or file path (pipelines/my_pipeline.py)",
+            help="Pipeline name (e.g. my_pipeline) or file path (src/pipelines/my_pipeline.py)",
         ),
         limit: int = typer.Option(
-            100, "--limit", "-l", help="Maximum number of records to process"
+            100,
+            "--limit",
+            "-l",
+            min=1,
+            help="Maximum number of records to process (1 or more)",
         ),
         dry_run: bool = typer.Option(
             False, "--dry-run", help="Print records instead of sending to destination"
@@ -429,6 +444,13 @@ def register(app: typer.Typer) -> None:
         if opts.verbose >= 1:
             os.environ["LOG_LEVEL"] = "DEBUG"
         setup_logging(service_name="cli")
+        if opts.verbose == 0:
+            # Discovery's progress lines are for the services' startup logs; a file that
+            # fails to load is a warning, still shown (and fails the command).
+            discovery_log = logging.getLogger("reflowfy.core.pipeline_discovery")
+            previous_level = discovery_log.level
+            discovery_log.setLevel(logging.WARNING)
+            ctx.call_on_close(lambda: discovery_log.setLevel(previous_level))
 
         # --json is a data channel; rich output would corrupt it, and so would log
         # lines on stdout (skips are logged), so those move to stderr.
@@ -526,7 +548,18 @@ def register(app: typer.Typer) -> None:
         sent = any(r.sent for r in reports)
         outcome = "records sent successfully" if sent else "records processed"
         if total_skipped:
-            outcome += f", {total_skipped} skipped by SkipRecord"
+            # Name the steps that skipped: a record_type check or a destination's route
+            # skips too, so "by SkipRecord" was wrong for them.
+            by_step: Dict[str, int] = {}
+            for report in reports:
+                for step in report.applied:
+                    if step.records_skipped:
+                        by_step[step.name] = by_step.get(step.name, 0) + step.records_skipped
+            outcome += (
+                f", {total_skipped} skipped ("
+                + ", ".join(f"{name}: {n}" for name, n in by_step.items())
+                + ")"
+            )
 
         if failed:
             console.print(
@@ -581,7 +614,7 @@ def record_fixture_file(
             max_body_kb=max_body_kb,
         )
     except (FixtureError, ValueError) as exc:
-        console.print(f"[red]❌ {exc}[/red]")
+        console.print(f"[red]❌ {escape(str(exc))}[/red]")
         raise typer.Exit(1)
     recorded.save(path)
 
@@ -628,7 +661,7 @@ def replay_fixture_file(pipeline: "AbstractPipeline[Any]", path: Path, update: b
         else:
             changes = diff_fixture(replay(loaded), loaded)
     except (FixtureError, UnmockedCallError) as exc:
-        console.print(f"[red]❌ {exc}[/red]")
+        console.print(f"[red]❌ {escape(str(exc))}[/red]")
         raise typer.Exit(1)
 
     if update:
@@ -661,10 +694,7 @@ def run_pipeline_test(
     With ``opts.follow_starts`` a pipeline it starts runs at the call, nested here.
     """
     if opts.follow_starts and not following():
-        console.print(
-            "[dim]Pipelines it starts run at the call; their time does not count "
-            "toward a per-record timeout (--no-follow-starts to only list them).[/dim]"
-        )
+        _follow_noted.clear()
         with follow_starts(lambda request, at: follow_start(request, at, opts)):
             return run_pipeline_test(pipeline, params, opts, depth, indent)
     if runs_push_batches(pipeline):

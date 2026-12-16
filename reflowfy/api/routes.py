@@ -38,13 +38,17 @@ def _run_body(
     pipeline: Any,
     client: Any,
     runtime_params_dict: Dict[str, Any],
-    mode: str,
+    mode: Optional[str],
     rate_limit: float | None,
     record_rate_limit: float | None = None,
 ) -> PipelineRunResponse:
-    """Forward one run to the manager and answer with what it said."""
+    """Forward one run to the manager and answer with what it said.
+
+    ``mode`` None leaves it to the manager's ``EXECUTION_MODE``: a run on the local
+    stack (no workers) used to default to `distributed` and fail on Kafka.
+    """
     pipeline_name = pipeline.name
-    mode_label = "local" if mode == "local" else "distributed"
+    mode_label = mode if mode in ("local", "distributed") else None
 
     logger.info(
         "Running pipeline %s (mode=%s, rate_limit=%s, %d params)",
@@ -95,7 +99,7 @@ def _run_body(
     return PipelineRunResponse(
         execution_id=status.execution_id,
         pipeline_name=pipeline_name,
-        mode=mode_label,
+        mode=status.metadata.get("mode") or mode_label or "distributed",
         rate_limit=rate_limit,
         record_rate_limit=record_rate_limit,
         status=status.to_dict(),
@@ -190,8 +194,14 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
     mode_param = Parameter(
         "mode",
         Parameter.KEYWORD_ONLY,
-        default=Query("distributed", description="Execution mode: 'local' or 'distributed'"),
-        annotation=Literal["local", "distributed"],
+        default=Query(
+            None,
+            description=(
+                "Execution mode: 'local' or 'distributed'. Unset: the manager's "
+                "EXECUTION_MODE (the local Docker stack runs `local`, with no workers)."
+            ),
+        ),
+        annotation=Optional[Literal["local", "distributed"]],
     )
     rate_limit_param = Parameter(
         "rate_limit",
@@ -243,7 +253,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
     ]
 
     async def run_pipeline(
-        mode: str = "distributed",
+        mode: Optional[str] = None,
         rate_limit: Optional[float] = None,
         record_rate_limit: Optional[float] = None,
         body: Any = None,

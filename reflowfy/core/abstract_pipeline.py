@@ -61,7 +61,7 @@ from reflowfy.core.async_utils import call_hook_sync
 from reflowfy.core.exceptions import pipeline_step
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.job_retry import JobRetryConfig
-from reflowfy.core.planning import ResolvedPlan
+from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.core.query_loader import QueryLoaderMixin
 from reflowfy.core.runtime_params import P, Param, RuntimeParams
 from reflowfy.core.registry import pipeline_registry
@@ -208,8 +208,9 @@ def parse_object_list(value: str) -> Optional[List[Any]]:
     or a bracketed list, so it is a plain list (:func:`split_plain_list`).
 
     Raises:
-        ValueError: it starts with ``{`` but is not objects. Splitting it at its
-            commas would hand the pipeline fragments of the objects as records.
+        ValueError: it starts with ``{`` but is not objects, or with ``[`` but is
+            not a list (no closing ``]``, or a broken object inside). Splitting it
+            at its commas would hand the pipeline fragments of it as records.
     """
     import ast
     import json
@@ -229,6 +230,10 @@ def parse_object_list(value: str) -> Optional[List[Any]]:
         pass
     if text.startswith("{"):
         raise ValueError("not a JSON object or list of objects")
+    if not text.endswith("]") or "{" in text:
+        # `[1,2` or `[{"id": 1}, {"id": 2]`: broken JSON, not a plain list. Split at
+        # its commas it became `["[1", "2"]` and the run went on with those strings.
+        raise ValueError("not valid JSON (an unclosed bracket or a broken object?)")
     return None
 
 
@@ -764,7 +769,19 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             ...     for tenant in params["tenants"]:
             ...         yield job(rows_for(tenant), tenant=tenant)
         """
-        return self.define_source(runtime_params)
+        source = self.define_source(runtime_params)
+        if isinstance(source, list):
+            # Read as a plan, each element one job: a list of record dicts used to fail
+            # with an error naming define_jobs, which the author never wrote.
+            for item in source:
+                if not (isinstance(item, (list, PlannedJob)) or hasattr(item, "split")):
+                    raise TypeError(
+                        f"{type(self).__name__}.define_source returned a list holding "
+                        f"{type(item).__name__}; return a source. For records you already "
+                        "have, return mock_source(data=records), or override define_jobs "
+                        "and return chunk(records, size=N)."
+                    )
+        return source
 
     @abstractmethod
     def define_destination(
