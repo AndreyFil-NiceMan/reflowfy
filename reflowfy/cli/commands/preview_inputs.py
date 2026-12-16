@@ -241,7 +241,9 @@ def collect_params(
             else:
                 default_str = ...
             while True:
-                raw = _choice_by_number(param, Prompt.ask(f"    → {param.name}", default=default_str))
+                raw = _choice_by_number(
+                    param, Prompt.ask(f"    → {param.name}", default=default_str)
+                )
                 value = param.coerce(raw)
                 problem = _type_problem(param, raw, value)
                 if not problem:

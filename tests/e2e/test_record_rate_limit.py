@@ -106,8 +106,11 @@ class TestPerRequestPacing:
         times = [r["at"] for r in received]
         # 1 token at the start, then 10 a second: 29 more take at least 2.9 s.
         assert _span(times) >= 2.5, _span(times)
-        # A second never holds more than the rate, plus the bucket and one lease.
-        assert _busiest_second(times) <= 30, _busiest_second(times)
+        # A second never holds more than what the bucket holds (one second's worth, 10) plus
+        # what accrues in that second (10): the jobs run back to back and spend each lease
+        # as they take it, so nothing waits in the worker's hands. Sending the 30 at once
+        # would break it.
+        assert _busiest_second(times) <= 20, _busiest_second(times)
         jobs = _jobs(manager, stats["execution_id"])
         assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 30
         assert all(j["stats"]["record_rate_limit"] == 600 for j in jobs)
@@ -163,6 +166,7 @@ class TestOtherDestinations:
         # One job: it waits for all 20 tokens (~1.9 s), then sends them together.
         (job,) = _jobs(manager, stats["execution_id"])
         assert job["stats"]["record_rate_tokens"] == 20
+        assert job["stats"]["record_rate_sends"] == 1  # the default pacing: one batch
         assert job["stats"]["record_rate_wait_seconds"] >= 1.5, job["stats"]
 
     def test_the_console_is_sent_in_paced_slices(self, manager, run_key):
@@ -173,7 +177,24 @@ class TestOtherDestinations:
         assert stats["state"] == "completed", stats
         (job,) = _jobs(manager, stats["execution_id"])
         assert job["stats"]["record_rate_tokens"] == 20
+        # Two slices of a second's worth (10 at 600/min): one paced batch would be 1.
+        assert job["stats"]["record_rate_sends"] == 2, job["stats"]
         assert job["stats"]["record_rate_wait_seconds"] >= 1.5, job["stats"]
+
+    def test_a_jobs_unused_tokens_go_to_the_next_job(self, manager, run_key):
+        # 1000 a second: each job leases up to 100 and sends 5, so the jobs after the first
+        # mostly send from what the one before left on the worker.
+        stats = _run_and_wait(
+            manager,
+            {"run": run_key, "count": 30, "batch_size": 5, "dest": "console"},
+            record_rate_limit=60000,
+        )
+
+        assert stats["state"] == "completed", stats
+        jobs = _jobs(manager, stats["execution_id"])
+        assert len(jobs) == 6
+        assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 30
+        assert sum(j["stats"]["record_rate_carried"] for j in jobs) > 0, jobs
 
     def test_kafka_messages_arrive_once_each_and_paced(self, manager, run_key):
         stats = _run_and_wait(
@@ -186,6 +207,8 @@ class TestOtherDestinations:
         # Slices of 10 (a second's worth), each sent when its tokens are there.
         timestamps = [ts / 1000 for _, ts in messages]
         assert _span(timestamps) >= 1.5, _span(timestamps)
+        (job,) = _jobs(manager, stats["execution_id"])
+        assert job["stats"]["record_rate_sends"] == 3, job["stats"]
 
     def test_a_batch_api_destination_is_refused(self, manager, run_key):
         stats = _run_and_wait(
@@ -214,6 +237,7 @@ class TestCancel:
         (job,) = _jobs(manager, execution_id)
         assert job["state"] == "cancelled", job
         assert "execution ended" in (job["error_message"] or "")
+        assert job["stats"]["record_rate_stopped"] is True, job["stats"]
         sent = len(_items(run_key))
         assert sent < 60, sent
         time.sleep(1.5)

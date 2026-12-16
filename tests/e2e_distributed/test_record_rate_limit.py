@@ -41,6 +41,10 @@ class TestOneRateForThePool:
         assert _busiest_second(times) <= RATE_PER_SECOND * 2 + 6 * RATE_PER_SECOND
         jobs = manager.jobs(execution)
         assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 240
+        # One paced send per request: the per-record api_destination pays as it goes.
+        assert all(
+            j["stats"]["record_rate_sends"] == j["stats"]["record_rate_tokens"] for j in jobs
+        ), jobs
         assert sum(j["stats"]["record_rate_wait_seconds"] for j in jobs) > 0
 
     def test_the_run_override_lifts_the_rate(
@@ -54,6 +58,23 @@ class TestOneRateForThePool:
         assert stats["record_rate_limit"] is None
         assert_exactly_once(sink, channel, range(1, 121))
         assert all("record_rate_limit" not in j["stats"] for j in manager.jobs(execution))
+
+
+class TestTokensLeftByAJob:
+    def test_a_workers_next_job_sends_from_what_the_last_one_left(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        # 1000 a second: each worker leases up to 100 and a job sends 5, so a worker's next
+        # job of the run mostly sends from what the one before left it.
+        execution = manager.run(PIPELINE, params(total=120, per_job=5), record_rate_limit=60000)
+
+        stats = manager.wait(execution)
+
+        assert stats["state"] == "completed", stats
+        assert_exactly_once(sink, channel, range(1, 121))
+        jobs = manager.jobs(execution)
+        assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 120
+        assert sum(j["stats"]["record_rate_carried"] for j in jobs) > 0, jobs
 
 
 class TestChangingTheRateMidRun:

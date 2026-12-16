@@ -58,12 +58,13 @@ none = "planning's existing plan_split log carries record_rate_limit; the rate i
 [[cover]]
 what = """The worker paces its sends from the shared bucket. A job whose metadata has a record rate
 runs its send inside record_rate_scope(JobPacer): the pacer takes about one second of tokens at
-a time (at most 100, never more than the job will send) from the bucket row (SELECT … FOR UPDATE,
+a time (at most 100) from the bucket row (SELECT … FOR UPDATE,
 partial grants), sleeps for what is missing (at most 5 s per sleep, asking again), waits out
 database errors (1 s doubling to 30 s) and never sends unpaid. Only the first attempt of a
 request costs a token (first_attempts/pay_once). When the bucket row is gone (the execution was
 cancelled or failed) the job stops sending and ends cancelled, its dedup claims released and its
-pipeline starts dropped (record_rate_stopped in its stats). A job longer than 80 % of
+pipeline starts dropped (record_rate_stopped in its stats, and the status record_rate_stopped on
+reflowfy_jobs_processed_total, apart from a job cancelled before it ran). A job longer than 80 % of
 max.poll.interval.ms at that rate is warned about, counting one token per record per destination
 it goes to (a fan_out takes one for each)."""
 source = [
@@ -101,11 +102,11 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_record_rate_limit.py::TestOneRateForThePool::test_the_workers_share_the_rate_and_deliver_every_record_once",
 ]
-e2e_exempt = { "reflowfy/execution/record_rate.py:160-169" = "the database-error backoff needs Postgres to fail mid-job; unit-tested (test_a_database_error_is_waited_out_never_skipped)", "reflowfy/worker/executor.py:267-279" = "the job-too-long warning needs a job longer than 80% of the 1 h poll interval; unit-tested with the interval set to 0", "reflowfy/worker/executor.py:559-559" = "releasing dedup claims of a job stopped mid-send needs a dedup run cancelled while it waits; unit-tested (test_a_stopped_job_releases_its_dedup_claims_and_starts_nothing)" }
+e2e_exempt = { "reflowfy/execution/record_rate.py:270-279" = "the database-error backoff needs Postgres to fail mid-job; unit-tested (test_a_database_error_is_waited_out_never_skipped)", "reflowfy/worker/executor.py:284-296" = "the job-too-long warning needs a job longer than 80% of the 1 h poll interval; unit-tested with the interval set to 0", "reflowfy/worker/executor.py:579-579" = "releasing dedup claims of a job stopped mid-send needs a dedup run cancelled while it waits; unit-tested (test_a_stopped_job_releases_its_dedup_claims_and_starts_nothing)" }
 
 [cover.observability]
 logs = ["record_rate_paced", "record_rate_stopped", "record_rate_job_too_long", "record_rate_db_error", "record_rate_wait"]
-metrics = ["reflowfy_record_rate_wait_seconds_total", 'reflowfy_jobs_processed_total{status="cancelled"}']
+metrics = ["reflowfy_record_rate_wait_seconds_total", 'reflowfy_jobs_processed_total{status="record_rate_stopped"}']
 stats = ["record_rate_tokens", "record_rate_wait_seconds", "record_rate_limit", "record_rate_stopped"]
 
 [[cover]]
@@ -227,8 +228,54 @@ e2e_dist = [
     "tests/e2e_distributed/test_record_rate_limit.py::TestChangingTheRateMidRun::test_raising_the_rate_mid_run_reaches_every_worker",
     "tests/e2e_distributed/test_record_rate_limit.py::TestChangingTheRateMidRun::test_a_limit_put_on_a_run_without_one_paces_the_queued_jobs",
 ]
-e2e_exempt = { "reflowfy/worker/executor.py:251-258" = "a worker that cannot read the bucket needs Postgres to fail between the claim and the send; unit-tested (test_a_failed_lookup_sends_at_the_planned_rate)", "reflowfy/api/execution_routes.py:50-57" = "the manager unreachable from the API needs the manager down mid-test; unit-tested (test_a_manager_that_fails_or_cannot_be_reached_is_a_502)", "reflowfy/api/execution_routes.py:62-72" = "a manager answering 5xx needs it broken mid-test; unit-tested (test_a_manager_that_fails_or_cannot_be_reached_is_a_502)" }
+e2e_exempt = { "reflowfy/worker/executor.py:264-271" = "a worker that cannot read the bucket needs Postgres to fail between the claim and the send; unit-tested (test_a_failed_lookup_sends_at_the_planned_rate)", "reflowfy/api/execution_routes.py:50-57" = "the manager unreachable from the API needs the manager down mid-test; unit-tested (test_a_manager_that_fails_or_cannot_be_reached_is_a_502)", "reflowfy/api/execution_routes.py:62-72" = "a manager answering 5xx needs it broken mid-test; unit-tested (test_a_manager_that_fails_or_cannot_be_reached_is_a_502)" }
 
 [cover.observability]
 logs = ["rate_limit_changed", "record_rate_lookup_failed", "execution_manager_unreachable"]
 stats = ["rate_limit_changed_at"]
+
+[[cover]]
+what = """A worker keeps a run's unused record tokens for the run's next job. JobPacer takes a full
+lease and, when the job is done sending (finish, from the worker's report), leaves what it did not
+use in the worker's HeldTokens, which the next job of that run spends first. Kept tokens last at
+most HOLD_SECONDS (1 s from when they left the bucket) and are then given back to the bucket
+(token_bucket.give_back: added, capped at the bucket's capacity; nothing for a missing or lifted
+bucket); WorkerExecutor.close gives back what is left. Tokens granted while the limit is lifted
+(rate 0) are not kept: uncounted, given back they would burst a limit put back meanwhile. So no token is lost when a job sends fewer
+records than it expected, and short jobs of one run mostly skip the database. Each job's stats
+count its paced sends (record_rate_sends: 1 for a batch, one per slice or request) and the
+tokens it got from an earlier job's leftovers (record_rate_carried)."""
+source = [
+    "reflowfy/execution/record_rate.py",
+    "reflowfy/store/token_bucket.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/observability/metrics.py",
+]
+unit = [
+    "tests/unit/test_record_rate_limit.py::test_held_tokens_go_to_the_runs_next_job_and_back_when_unused",
+    "tests/unit/test_record_rate_limit.py::test_closing_gives_back_what_is_held_and_waits_for_what_is_on_its_way",
+    "tests/unit/test_record_rate_limit.py::test_a_failed_give_back_is_logged_and_the_tokens_dropped",
+    "tests/unit/test_record_rate_limit.py::test_a_pacer_with_held_tokens_leases_in_full_and_keeps_the_rest",
+    "tests/unit/test_record_rate_limit.py::test_a_pacer_without_held_tokens_keeps_nothing",
+    "tests/unit/test_record_rate_limit.py::test_a_pacer_with_enough_in_hand_leaves_the_workers_tokens_alone",
+    "tests/unit/test_record_rate_limit.py::test_tokens_granted_while_the_limit_is_lifted_are_not_kept",
+    "tests/unit/test_record_rate_limit.py::test_give_back_fills_the_bucket_up_to_what_it_holds",
+    "tests/unit/test_record_rate_limit.py::test_a_workers_jobs_of_one_run_share_a_lease_and_give_back_the_rest",
+    "tests/unit/test_record_rate_limit.py::test_closing_a_worker_that_never_paced_reads_nothing",
+]
+e2e = [
+    "tests/e2e/test_record_rate_limit.py::TestPerRequestPacing::test_records_arrive_at_the_rate_and_the_jobs_say_they_waited",
+    "tests/e2e/test_record_rate_limit.py::TestOtherDestinations::test_a_destination_of_the_users_own_is_paced_per_record",
+    "tests/e2e/test_record_rate_limit.py::TestOtherDestinations::test_the_console_is_sent_in_paced_slices",
+    "tests/e2e/test_record_rate_limit.py::TestOtherDestinations::test_kafka_messages_arrive_once_each_and_paced",
+    "tests/e2e/test_record_rate_limit.py::TestOtherDestinations::test_a_jobs_unused_tokens_go_to_the_next_job",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_record_rate_limit.py::TestTokensLeftByAJob::test_a_workers_next_job_sends_from_what_the_last_one_left",
+]
+e2e_exempt = { "reflowfy/execution/record_rate.py:156-157" = "a keep() while the run still has tokens kept: a job spends the kept ones before it leases, so it finishes with nothing kept unless another job of the run kept some meanwhile, which needs two jobs of one run at once in one executor (a worker runs one at a time); unit-tested (test_held_tokens_go_to_the_runs_next_job_and_back_when_unused)", "reflowfy/execution/record_rate.py:163-166" = "tokens left unused past the hold depend on timing between jobs; unit-tested (test_held_tokens_go_to_the_runs_next_job_and_back_when_unused)", "reflowfy/execution/record_rate.py:171-177" = "a failed give-back needs Postgres to fail as a worker stops; unit-tested (test_a_failed_give_back_is_logged_and_the_tokens_dropped)" }
+
+[cover.observability]
+logs = ["record_rate_give_back_failed"]
+stats = ["record_rate_sends", "record_rate_carried"]

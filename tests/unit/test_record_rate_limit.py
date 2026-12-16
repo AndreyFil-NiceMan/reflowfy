@@ -37,10 +37,11 @@ from reflowfy.destinations.fan_out import fan_out
 from reflowfy.destinations.kafka import KafkaDestination
 from reflowfy.destinations.pipeline import PipelineDestination
 from reflowfy.execution import record_rate as record_rate_mod
-from reflowfy.execution import record_rate as record_rate_mod
 from reflowfy.execution.record_rate import (
+    HeldTokens,
     JobPacer,
     cached_rate_of,
+    database_give_back,
     database_rate_of,
     database_take,
     max_poll_seconds,
@@ -701,8 +702,10 @@ async def test_a_job_whose_execution_ended_stops_and_ends_cancelled(
     caplog.set_level(logging.INFO)
     destination = _Sent()
     _register(monkeypatch, destination)  # no bucket: /cancel deleted it
+    # Counted apart from a job cancelled before it ran: this one stopped part way.
+    stopped = metrics.jobs_processed_total.labels(pipeline=PIPE, status="record_rate_stopped")
     cancelled = metrics.jobs_processed_total.labels(pipeline=PIPE, status="cancelled")
-    before = cancelled._value.get()
+    before, cancelled_before = stopped._value.get(), cancelled._value.get()
 
     assert await _run(db_file, _payload(600.0)) is True
 
@@ -710,7 +713,8 @@ async def test_a_job_whose_execution_ended_stops_and_ends_cancelled(
     job = _job(worker_db)
     assert job.state == "cancelled"
     assert "execution ended" in (job.error_message or "")
-    assert cancelled._value.get() == before + 1
+    assert stopped._value.get() == before + 1
+    assert cancelled._value.get() == cancelled_before
     assert any(getattr(r, "event", None) == "record_rate_stopped" for r in caplog.records)
 
 
@@ -1143,3 +1147,181 @@ async def test_a_worker_reads_a_runs_rate_once_for_jobs_a_second_apart(monkeypat
     finally:
         await executor.close()
     assert asked == [record_bucket_key(PIPE, "e")]
+
+
+# ----- a worker keeps a run's unused tokens for its next job ------------------------------------
+
+
+class _GivenBack:
+    """A fake :data:`GiveBack`: records what came back (an exception in ``fail``: raised)."""
+
+    def __init__(self, fail: Optional[BaseException] = None) -> None:
+        self.fail = fail
+        self.returned: List[Tuple[str, int]] = []
+
+    async def __call__(self, key: str, n: int) -> None:
+        if self.fail is not None:
+            raise self.fail
+        self.returned.append((key, n))
+
+
+def _now() -> float:
+    return asyncio.get_running_loop().time()
+
+
+async def test_held_tokens_go_to_the_runs_next_job_and_back_when_unused() -> None:
+    given = _GivenBack()
+    held = HeldTokens(given, hold_seconds=0.05)
+    assert held.take("k", 5) == (0, 0.0)  # nothing kept for this run yet
+    since = _now()
+    held.keep("k", 7, since)
+    held.keep("k", 2, since + 1)  # more of the same run: added, the older time stays
+    assert held.take("other", 3) == (0, 0.0)
+    assert held.take("k", 4) == (4, since)
+    assert held.take("k", 10) == (5, since)  # the rest; nothing left to expire
+    held.keep("k", 3, _now())
+    await asyncio.sleep(0.1)  # unused past the hold: given back to the bucket
+    assert given.returned == [("k", 3)]
+    assert held.take("k", 1) == (0, 0.0)
+    await held.close()
+    assert given.returned == [("k", 3)]
+
+
+async def test_closing_gives_back_what_is_held_and_waits_for_what_is_on_its_way() -> None:
+    given = _GivenBack()
+    held = HeldTokens(given, hold_seconds=60.0)
+    held.keep("a", 4, _now())
+    held.keep("b", 2, _now() - 61.0)  # already past its hold: expires at once
+    await asyncio.sleep(0)  # the expiry starts its give-back
+    await held.close()
+    assert sorted(given.returned) == [("a", 4), ("b", 2)]
+
+
+async def test_a_failed_give_back_is_logged_and_the_tokens_dropped(caplog) -> None:
+    held = HeldTokens(_GivenBack(fail=RuntimeError("db down")))
+    held.keep("k", 3, _now())
+    await held.close()
+    (failed,) = [
+        r for r in caplog.records if getattr(r, "event", None) == "record_rate_give_back_failed"
+    ]
+    assert getattr(failed, "tokens") == 3
+
+
+async def test_a_pacer_with_held_tokens_leases_in_full_and_keeps_the_rest() -> None:
+    held = HeldTokens(_GivenBack(), hold_seconds=60.0)
+    bucket = _Bucket()
+    first = JobPacer("k", 600.0, bucket, 3, held=held, sleep=_Sleeps())
+    await first.acquire(3)
+    assert bucket.asked == [10]  # a full lease, not just the job's 3
+    first.finish()
+    second = JobPacer("k", 600.0, bucket, 9, held=held, sleep=_Sleeps())
+    await second.acquire(5)
+    await second.acquire(4)
+    # 7 kept from the first job, then a lease for the 2 still missing.
+    assert bucket.asked == [10, 10]
+    assert (second.tokens, second.sends, second.carried) == (9, 2, 7)
+    second.finish()
+    second.finish()  # nothing left in hand: nothing more kept
+    assert held.take("k", 100)[0] == 8
+    await held.close()
+
+
+async def test_tokens_granted_while_the_limit_is_lifted_are_not_kept() -> None:
+    held = HeldTokens(_GivenBack(), hold_seconds=60.0)
+    bucket = _Bucket((100, 0.0))  # the limit was lifted: anything asked is granted
+    pacer = JobPacer("k", 600.0, bucket, 3, held=held, sleep=_Sleeps())
+    await pacer.acquire(3)
+    pacer.finish()
+    assert held.take("k", 1000) == (0, 0.0)  # uncounted tokens: nothing to give back
+    await held.close()
+
+
+async def test_a_pacer_with_enough_in_hand_leaves_the_workers_tokens_alone() -> None:
+    held = HeldTokens(_GivenBack(), hold_seconds=60.0)
+    held.keep("k", 5, _now())
+    bucket = _Bucket()
+    pacer = JobPacer("k", 600.0, bucket, 20, held=held, sleep=_Sleeps())
+    await pacer.acquire(8)  # 5 kept, then a lease of 10: 7 left in hand
+    await pacer.acquire(3)  # from what it holds: the worker's tokens are not touched
+    assert bucket.asked == [10]
+    assert held.take("k", 100) == (0, 0.0)
+    pacer.finish()
+    assert held.take("k", 100)[0] == 4
+    await held.close()
+
+
+async def test_a_pacer_without_held_tokens_keeps_nothing() -> None:
+    pacer, _ = _pacer(_Bucket(), expected=3)
+    await pacer.acquire(1)
+    pacer.finish()
+    assert (pacer.tokens, pacer.sends) == (1, 1)
+
+
+async def test_give_back_fills_the_bucket_up_to_what_it_holds(db, db_file) -> None:
+    RateLimiter(db).ensure_bucket("k", 600.0)  # capacity 10, starts with 1
+    RateLimiter(db).ensure_bucket("lifted", 600.0)
+    RateLimiter(db).set_bucket_rate("lifted", 0.0)
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+    give_back = database_give_back(async_sessionmaker(engine, expire_on_commit=False))
+    try:
+        await give_back("k", 4)
+        await give_back("lifted", 4)  # unlimited: nothing to count
+        await give_back("missing", 4)  # the run ended: nothing to do
+        db.expire_all()
+        tokens = {r.pipeline_name: r.tokens for r in db.query(RateLimitState)}
+        assert tokens["k"] == 5.0
+        await give_back("k", 40)
+        db.expire_all()
+        assert db.query(RateLimitState).filter_by(pipeline_name="k").one().tokens == 10.0
+        assert (
+            db.query(RateLimitState).filter_by(pipeline_name="lifted").one().tokens
+            == tokens["lifted"]
+        )
+    finally:
+        await engine.dispose()
+
+
+async def test_a_workers_jobs_of_one_run_share_a_lease_and_give_back_the_rest(
+    worker_db, db_file, monkeypatch
+) -> None:
+    key = record_bucket_key(PIPE, "e")
+    RateLimiter(worker_db).ensure_bucket(key, 6000.0)  # 100/s: leases 100
+    worker_db.query(RateLimitState).update({"tokens": 100.0})
+    worker_db.add(
+        Job(job_id="j2", execution_id="e", job_payload={}, batch_number=1, state="dispatched")
+    )
+    worker_db.commit()
+    _register(monkeypatch, _Sent())
+    takes: List[int] = []
+    real_take = executor_mod.database_take
+
+    def counting_take(factory: Any) -> Any:
+        take = real_take(factory)
+
+        async def counted(k: str, want: int) -> Any:
+            takes.append(want)
+            return await take(k, want)
+
+        return counted
+
+    monkeypatch.setattr(executor_mod, "database_take", counting_take)
+    executor = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_file}")
+    try:
+        assert await executor.execute_job(_payload(6000.0)) is True
+        assert await executor.execute_job({**_payload(6000.0), "job_id": "j2"}) is True
+    finally:
+        await executor.close()  # gives back the 94 the two jobs did not use
+
+    assert takes == [100]  # the second job sent from what the first left
+    worker_db.expire_all()
+    stats = [j.stats for j in worker_db.query(Job).order_by(Job.job_id)]
+    assert [
+        (s["record_rate_tokens"], s["record_rate_sends"], s["record_rate_carried"]) for s in stats
+    ] == [(3, 1, 0), (3, 1, 3)]
+    assert worker_db.query(RateLimitState).one().tokens == pytest.approx(94.0, abs=1.0)
+
+
+async def test_closing_a_worker_that_never_paced_reads_nothing() -> None:
+    executor = WorkerExecutor(database_url="sqlite+aiosqlite:///:memory:")
+    await executor.close()
+    assert "_held_tokens" not in executor.__dict__

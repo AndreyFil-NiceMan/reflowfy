@@ -12,6 +12,13 @@ changes it in place and the jobs already sending follow it within about a second
 of 0 means the limit was lifted mid-run; the pacer then takes ``LEASE_MAX`` at a time, so
 putting a limit back applies again within a hundred records.
 
+What a job leaves unused stays with the worker (:class:`HeldTokens`) for the run's next
+job, for at most :data:`HOLD_SECONDS`, and then goes back to the bucket. So a job takes
+a full lease even when it sends a few records, and the jobs after it on that worker
+send without a database round trip; and no token is lost when a job sends fewer records
+than it expected (a send that failed part way, a group skipped). What a worker holds
+stays within one lease per run, so the bound above is unchanged.
+
 A missing bucket means the execution was cancelled or failed while the job ran:
 :class:`~reflowfy.core.record_rate.RecordRateStopped`, and the job stops sending. A
 database error is waited out (with backoff): the limit is never exceeded.
@@ -20,7 +27,7 @@ database error is waited out (with backoff): the limit is never exceeded.
 import asyncio
 import os
 import time
-from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, Optional, Set, Tuple
 
 from reflowfy.core.record_rate import RecordRateStopped
 from reflowfy.observability.logging import get_logger
@@ -33,12 +40,15 @@ logger = get_logger("worker.record_rate")
 Take = Callable[[str, int], Awaitable[Optional[Tuple[int, float]]]]
 # The bucket's rate in tokens/s (0 = no limit now), or None if there is no bucket.
 RateOf = Callable[[str], Awaitable[Optional[float]]]
+# Puts n unused tokens back in a bucket (nothing if it is gone or unlimited).
+GiveBack = Callable[[str, int], Awaitable[None]]
 
 LEASE_MAX = 100  # tokens taken per request, at most (about a second's worth below 6000/min)
 MAX_SLEEP_SECONDS = 5.0  # between two asks while waiting (so an ended run is noticed)
 DB_BACKOFF_MAX_SECONDS = 30.0
 RATE_CACHE_SECONDS = 1.0  # how long a worker reuses a run's rate before reading it again
 RATE_CACHE_PRUNE_SIZE = 256  # runs remembered before expired entries are dropped
+HOLD_SECONDS = 1.0  # how long a worker keeps a run's unused tokens for its next job
 
 
 def database_take(session_factory: Callable[[], Any]) -> Take:
@@ -59,6 +69,16 @@ def database_rate_of(session_factory: Callable[[], Any]) -> RateOf:
             return await token_bucket.rate_of(session, key)
 
     return rate_of
+
+
+def database_give_back(session_factory: Callable[[], Any]) -> GiveBack:
+    """A :data:`GiveBack` that uses a session from ``session_factory`` per call."""
+
+    async def give_back(key: str, n: int) -> None:
+        async with session_factory() as session:
+            await token_bucket.give_back(session, key, n)
+
+    return give_back
 
 
 def cached_rate_of(
@@ -92,6 +112,80 @@ def cached_rate_of(
     return cached
 
 
+class _Held:
+    """One run's unused tokens on this worker: how many, since when, and their expiry."""
+
+    def __init__(self, count: int, since: float, expiry: asyncio.TimerHandle) -> None:
+        self.count = count
+        self.since = since
+        self.expiry = expiry
+
+
+class HeldTokens:
+    """A worker's unused record tokens, per run, kept for that run's next job.
+
+    Tokens are kept for :data:`HOLD_SECONDS` from the time they were taken from the
+    bucket (so they are spent within about the second they were leased for, as a job's
+    own lease is), then given back. ``close`` gives back what is left; the worker calls
+    it when it stops. A failed give-back is logged and the tokens are dropped: the run
+    sends a little under its rate, never over it.
+    """
+
+    def __init__(self, give_back: GiveBack, hold_seconds: float = HOLD_SECONDS) -> None:
+        self._give_back = give_back
+        self._hold_seconds = hold_seconds
+        self._held: Dict[str, _Held] = {}
+        self._returning: Set["asyncio.Task[None]"] = set()
+
+    def take(self, key: str, n: int) -> Tuple[int, float]:
+        """Up to ``n`` of the run's tokens, and when they were taken from the bucket."""
+        held = self._held.get(key)
+        if held is None:
+            return 0, 0.0
+        got = min(n, held.count)
+        held.count -= got
+        if held.count == 0:
+            held.expiry.cancel()
+            del self._held[key]
+        return got, held.since
+
+    def keep(self, key: str, n: int, since: float) -> None:
+        """Keep ``n`` tokens taken from the bucket at ``since`` (loop time) for the run."""
+        held = self._held.get(key)
+        if held is not None:
+            held.count += n
+            return  # older ones are there: they set the expiry
+        loop = asyncio.get_running_loop()
+        delay = max(0.0, since + self._hold_seconds - loop.time())
+        self._held[key] = _Held(n, since, loop.call_later(delay, self._expire, key))
+
+    def _expire(self, key: str) -> None:
+        held = self._held.pop(key)
+        task = asyncio.get_running_loop().create_task(self._return(key, held.count))
+        self._returning.add(task)
+        task.add_done_callback(self._returning.discard)
+
+    async def _return(self, key: str, n: int) -> None:
+        try:
+            await self._give_back(key, n)
+        except Exception:
+            logger.warning(
+                "Could not give %d unused record-rate tokens back (database error)",
+                n,
+                exc_info=True,
+                extra={"event": "record_rate_give_back_failed", "tokens": n},
+            )
+
+    async def close(self) -> None:
+        """Give back every token still held, and wait for the ones on their way back."""
+        for key, held in list(self._held.items()):
+            held.expiry.cancel()
+            del self._held[key]
+            await self._return(key, held.count)
+        if self._returning:
+            await asyncio.gather(*self._returning)
+
+
 def max_poll_seconds() -> float:
     """How long a worker may spend on one Kafka message before the broker evicts it."""
     return int(os.getenv("KAFKA_MAX_POLL_INTERVAL_MS", "3600000")) / 1000
@@ -100,9 +194,10 @@ def max_poll_seconds() -> float:
 class JobPacer:
     """Record tokens for one job, from its execution's shared bucket.
 
-    ``expected`` is how many records the job is about to send: the pacer never takes
-    more than that ahead, so tokens a job leaves unused stay small (a 1-record job does
-    not lease 100).
+    ``expected`` is how many records the job is about to send. With ``held`` (the
+    worker's :class:`HeldTokens`) the pacer spends the run's kept tokens first, takes a
+    full lease from the bucket, and :meth:`finish` keeps what is left for the next job.
+    Without it, it never takes more than the job still expects to send.
     """
 
     def __init__(
@@ -112,6 +207,7 @@ class JobPacer:
         take: Take,
         expected: int,
         *,
+        held: Optional[HeldTokens] = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.key = key
@@ -121,11 +217,17 @@ class JobPacer:
         self._take = take
         self._expected = expected
         self._sleep = sleep
+        self._carry = held
         self._held = 0
+        self._held_since = 0.0  # loop time the oldest token in hand left the bucket
         self._lock = asyncio.Lock()
-        # What the job used: tokens handed out, and seconds slept waiting for them.
+        # What the job used: tokens handed out, seconds slept waiting for them, the paced
+        # sends (one per batch, slice or request: how the destination was paced), and the
+        # tokens it got from what an earlier job of the run left on this worker.
         self.tokens = 0
         self.wait_seconds = 0.0
+        self.sends = 0
+        self.carried = 0
 
     def _follow(self, rate_per_second: float) -> None:
         """Take on the bucket's rate (it may change mid-run); 0 means no limit now."""
@@ -150,11 +252,19 @@ class JobPacer:
             return
         async with self._lock:
             backoff = 0.0
+            if self._carry is not None and self._held < n:
+                carried, since = self._carry.take(self.key, n - self._held)
+                self.carried += carried
+                self._hold(carried, since)
             while self._held < n:
                 missing = n - self._held
-                # Ahead of this send, only what the job will still ask for.
-                ahead = max(0, self._expected - self.tokens - n)
-                want = max(missing, min(self._lease, missing + ahead))
+                if self._carry is not None:
+                    want = max(missing, self._lease)  # the rest is kept for the next job
+                else:
+                    # Ahead of this send, only what the job will still ask for.
+                    ahead = max(0, self._expected - self.tokens - n)
+                    want = max(missing, min(self._lease, missing + ahead))
+                taken_at = asyncio.get_running_loop().time()
                 try:
                     got = await self._take(self.key, want)
                 except Exception:
@@ -175,7 +285,7 @@ class JobPacer:
                     )
                 granted, rate = got
                 self._follow(rate)
-                self._held += granted
+                self._hold(granted, taken_at)
                 if self._held < n and rate > 0:
                     wait = min(MAX_SLEEP_SECONDS, (n - self._held) / self.rate_per_second)
                     logger.debug(
@@ -187,6 +297,23 @@ class JobPacer:
                     await self._wait(wait)
             self._held -= n
             self.tokens += n
+            self.sends += 1
+
+    def _hold(self, n: int, since: float) -> None:
+        if n <= 0:
+            return
+        self._held_since = since if self._held == 0 else min(self._held_since, since)
+        self._held += n
+
+    def finish(self) -> None:
+        """The job is done sending: keep its unused tokens for the run's next job.
+
+        Not while the limit is lifted (rate 0): those tokens were granted without being
+        counted, and given back they would add a burst to a limit put back meanwhile.
+        """
+        if self._carry is not None and self._held > 0 and self.rate_per_second > 0:
+            self._carry.keep(self.key, self._held, self._held_since)
+        self._held = 0
 
     async def _wait(self, seconds: float) -> None:
         self.wait_seconds += seconds

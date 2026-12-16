@@ -13,7 +13,7 @@ import math
 from datetime import datetime, timezone
 from typing import Optional, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from reflowfy.store.models import RateLimitState
@@ -85,3 +85,21 @@ async def take(session: AsyncSession, key: str, want: int) -> Optional[Tuple[int
     row.last_update = now
     await session.commit()
     return granted, rate
+
+
+async def give_back(session: AsyncSession, key: str, n: int) -> None:
+    """Put ``n`` unused tokens back in the bucket ``key``, up to what it can hold.
+
+    Nothing happens when the bucket is gone (its run ended) or unlimited (rate 0).
+    """
+    tokens = RateLimitState.tokens + n
+    await session.execute(
+        update(RateLimitState)
+        .where(RateLimitState.pipeline_name == key, RateLimitState.refill_rate > 0)
+        .values(
+            tokens=case(
+                (tokens > RateLimitState.max_tokens, RateLimitState.max_tokens), else_=tokens
+            )
+        )
+    )
+    await session.commit()

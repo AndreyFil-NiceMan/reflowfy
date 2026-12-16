@@ -19,9 +19,11 @@ class JobOutcome(str, Enum):
     # It ran, but lost the job before saving its outcome: its lease expired and another
     # delivery claimed it, or the job was cancelled or failed by the lease sweep.
     SUPERSEDED = "superseded"
-    # Its execution was cancelled before it ran, or (record rate limit) while it waited
-    # for tokens: it stopped sending.
+    # Its execution was cancelled before it ran.
     CANCELLED = "cancelled"
+    # It was sending under a record rate limit when its execution ended (cancelled or
+    # failed): it stopped part way, and its row is cancelled.
+    RECORD_RATE_STOPPED = "record_rate_stopped"
     RETRY_SCHEDULED = "retry_scheduled"  # failed; job_retry runs it again later
     LEASE_EXPIRED = "lease_expired"  # its worker vanished too often (manager side)
     INVALID = "invalid"  # a Kafka message that is not a job

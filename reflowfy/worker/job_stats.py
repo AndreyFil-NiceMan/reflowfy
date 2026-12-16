@@ -81,6 +81,8 @@ class JobStats:
         # while it waited, so it stopped sending and ends cancelled.
         self.record_rate_limit: Optional[float] = None
         self.record_rate_tokens = 0
+        self.record_rate_sends = 0
+        self.record_rate_carried = 0
         self.record_rate_wait_seconds = 0.0
         self.record_rate_stopped = False
 
@@ -92,7 +94,9 @@ class JobStats:
         ``completed`` but counted ``skipped``, and a delivery skipped because the job
         was cancelled or already claimed stores nothing at all.
         """
-        if self.cancelled or self.record_rate_stopped:
+        if self.record_rate_stopped:
+            return JobOutcome.RECORD_RATE_STOPPED
+        if self.cancelled:
             return JobOutcome.CANCELLED
         if self.claim_lost:
             return JobOutcome.SUPERSEDED
@@ -164,6 +168,8 @@ class JobStats:
                 {
                     "record_rate_limit": self.record_rate_limit,
                     "record_rate_tokens": self.record_rate_tokens,
+                    "record_rate_sends": self.record_rate_sends,
+                    "record_rate_carried": self.record_rate_carried,
                     "record_rate_wait_seconds": round(self.record_rate_wait_seconds, 3),
                 }
                 if self.record_rate_limit is not None

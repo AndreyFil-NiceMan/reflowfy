@@ -33,7 +33,7 @@
 
 - Logging: `get_logger(__name__)`. Inside a job, execution, job and pipeline names are already bound. Never log record contents or credentials. `LOG_DESTINATION=elastic` ships logs to Elasticsearch.
 - Job stats (JSON on the job row): records in, out, skipped (with reasons), deduplicated; `skip_reason`; step timings; `step_retries`; `retry_count`; `destinations`; `started_pipelines`.
-- Metrics at `/metrics`: `reflowfy_jobs_processed_total{status}` (`completed`, `skipped`, `deduplicated`, `redelivered`, `superseded`, `cancelled`, `retry_scheduled`, `lease_expired`), `reflowfy_jobs_failed_total{error_type}`, `reflowfy_records_processed_total`, `reflowfy_records_skipped_total`, `reflowfy_records_deduplicated_total`, `reflowfy_step_retries_total`, `reflowfy_pipeline_starts_total`.
+- Metrics at `/metrics`: `reflowfy_jobs_processed_total{status}` (`completed`, `skipped`, `deduplicated`, `redelivered`, `superseded`, `cancelled`, `record_rate_stopped`, `retry_scheduled`, `lease_expired`), `reflowfy_jobs_failed_total{error_type}`, `reflowfy_records_processed_total`, `reflowfy_records_skipped_total`, `reflowfy_records_deduplicated_total`, `reflowfy_step_retries_total`, `reflowfy_pipeline_starts_total`.
 - Labels are low-cardinality only: never a message, an id or a record value.
 
 ## Modes and deployment

@@ -65,3 +65,28 @@ A worker reuses a run's rate, or "no bucket", for up to a second
 the delay the manager's dispatch loop already has. Jobs already sending follow the rate
 each `take` returns, which is not cached, and a `take` still finds a deleted bucket at once.
 A failed read is not kept.
+
+## Carrying unused tokens to the run's next job
+
+A limited job used to take its tokens from the bucket itself, every job: a lock and update
+of the bucket row, two statements and a commit. Now what a job leaves unused stays with
+the worker (`HeldTokens`) for the run's next job, for at most a second, then goes back to the
+bucket; a job takes a full lease (a second's worth, at most 100). With 10-record jobs a
+worker takes from the bucket about once per 10 jobs.
+
+Measured later in the session, on a slower machine than the tables above (so the columns
+are not comparable to them), every tree in the same session: median of 6 runs (two rounds of
+3), 2,000 jobs. "Carry-over" is the commit that added this section.
+
+| | Before | Read per job | Cached | Carry-over |
+|---|---|---|---|---|
+| 1 worker, jobs/s | 214 | 185 | 215 | 211 |
+| 8 workers, jobs/s | 320 (277–330) | 259 | 321 (310–328) | 304 (289–333) |
+| 1 worker, limited, jobs/s | — | 145 | 166 | 205 (+23%) |
+| 8 workers, limited, jobs/s | — | 179 | 190 | 244 (+28%) |
+| Statements per job, limited | — | 6 | 5.0 | 3.2 |
+| Median job, 8 workers, limited | — | 42.6 ms | 42.3 ms | 31.6 ms |
+
+Unlimited runs do not go through the pacer, so carry-over changes nothing there; the 8-worker
+spread overlaps. A limited job now costs the same statements as an unlimited one plus 0.2
+for the take, about 3% fewer jobs/s on one worker.

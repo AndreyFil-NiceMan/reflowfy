@@ -299,3 +299,24 @@ job for every pipeline).
 - Cost: measured in `docs/perf/worker-rate-lookup.md`. Read per job, the lookup (a session:
   pool ping, BEGIN, SELECT, ROLLBACK, ~0.7 ms on localhost) cost every pipeline 15–20% of a
   short job's throughput; the one-second cache per run per worker removes it.
+
+## 10. Review follow-ups and carry-over between jobs (added 2026-12-16)
+
+- **Unused tokens.** A job's lease used to be sized to what the job still expected to send,
+  and anything a job left unused (a send that failed part way, a group skipped) was lost. Now
+  the worker keeps a run's unused tokens (`HeldTokens`, one per `WorkerExecutor`) for that
+  run's next job, for at most `HOLD_SECONDS` (1 s from when they left the bucket), then gives
+  them back (`token_bucket.give_back`: added to the row's tokens, capped at its capacity;
+  nothing for a missing or lifted bucket). `WorkerExecutor.close` gives back what is left. With
+  the carry-over a job takes a full lease, so a worker running short jobs of one run takes from
+  the bucket about once per lease instead of once per job: a limited job went from 5 statements
+  to 3.2 (`docs/perf/worker-rate-lookup.md`). What a worker holds per run stays within one
+  lease, so the bound in §3.3 is unchanged. A failed give-back logs
+  `record_rate_give_back_failed` and drops the tokens: the run sends a little under its rate.
+- **A job stopped mid-send** is counted as `reflowfy_jobs_processed_total{status=
+  "record_rate_stopped"}`, apart from `cancelled` (a job cancelled before it ran). Its row is
+  still `cancelled`.
+- **`record_rate_sends`** in the job's stats: its paced sends (1 for a batch, one per slice,
+  one per request), so a test and an operator can tell how the destination was paced, and
+  `record_rate_carried`: the tokens a job got from what an earlier job of the run left on the
+  worker.

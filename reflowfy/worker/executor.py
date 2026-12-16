@@ -30,9 +30,11 @@ from reflowfy.core.exceptions import DestinationError
 from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import (
+    HeldTokens,
     JobPacer,
     RateOf,
     cached_rate_of,
+    database_give_back,
     database_rate_of,
     database_take,
     max_poll_seconds,
@@ -226,6 +228,17 @@ class WorkerExecutor(JobStore):
         """Each run's record rate, read at most once a second by this worker."""
         return cached_rate_of(database_rate_of(self._async_session))
 
+    @cached_property
+    def _held_tokens(self) -> HeldTokens:
+        """Record tokens this worker's jobs left unused, kept for each run's next job."""
+        return HeldTokens(database_give_back(self._async_session))
+
+    async def close(self) -> None:
+        """Give back the record tokens still held, then close the database connections."""
+        if "_held_tokens" in self.__dict__:
+            await self._held_tokens.close()
+        await super().close()
+
     async def _pacer_for(
         self,
         stats: JobStats,
@@ -260,7 +273,11 @@ class WorkerExecutor(JobStore):
             return None
         stats.record_rate_limit = rate * 60.0 if rate is not None else planned
         pacer = JobPacer(
-            key, stats.record_rate_limit or 0.0, database_take(self._async_session), tokens
+            key,
+            stats.record_rate_limit or 0.0,
+            database_take(self._async_session),
+            tokens,
+            held=self._held_tokens,
         )
         expected, limit = pacer.expected_seconds(), max_poll_seconds()
         if expected > 0.8 * limit:
@@ -282,7 +299,10 @@ class WorkerExecutor(JobStore):
     @staticmethod
     def _report_pacing(stats: JobStats, pacer: JobPacer) -> None:
         """Keep what the record rate limit cost the job; log it when the job waited."""
+        pacer.finish()  # what it did not use goes to the run's next job on this worker
         stats.record_rate_tokens = pacer.tokens
+        stats.record_rate_sends = pacer.sends
+        stats.record_rate_carried = pacer.carried
         stats.record_rate_wait_seconds = pacer.wait_seconds
         if pacer.wait_seconds > 0:
             logger.info(

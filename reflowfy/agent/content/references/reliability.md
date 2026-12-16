@@ -44,9 +44,9 @@ One token bucket per execution. Order of precedence: the `rate_limit` in the `/r
 - Change either rate while the run goes on: `PATCH /executions/{id}/rate-limit` with `rate_limit` and/or `record_rate_limit` (a field left out keeps its rate; `0` or `null` lifts it). It applies within about a second to every job and record sent from then on, jobs already queued for workers included; a job that started sending with no record limit at all finishes unpaced. Lifting the record limit also lets a batch `api_destination` send again. It is saved on the run, so a resume keeps it. A finished run answers 409.
 - Kafka and the console send in paced slices; a per-record `api_destination` pays per request; a destination of your own takes its job's records' worth, then sends; `pipeline_destination` takes none.
 - A batch `api_destination` (one request per job) fails the job under a record limit: use `per_record=True`.
-- Cancelling the run stops a job waiting for tokens; it ends `cancelled`.
+- Cancelling the run stops a job waiting for tokens; it ends `cancelled` and counts as `reflowfy_jobs_processed_total{status="record_rate_stopped"}`.
 - Keep jobs short enough to send within the worker's `KAFKA_MAX_POLL_INTERVAL_MS` at that rate (the worker warns `record_rate_job_too_long`).
-- A job's `stats` show `record_rate_tokens` and `record_rate_wait_seconds`; `reflowfy_record_rate_wait_seconds_total{pipeline}` counts the wait.
+- A job's `stats` show `record_rate_tokens`, `record_rate_sends` (paced sends: 1 for a batch, one per slice or request), `record_rate_carried` (tokens from an earlier job's leftovers on the worker) and `record_rate_wait_seconds`; `reflowfy_record_rate_wait_seconds_total{pipeline}` counts the wait.
 
 ## Controlling a run
 
