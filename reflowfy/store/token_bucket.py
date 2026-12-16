@@ -18,10 +18,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from reflowfy.store.models import RateLimitState
 
+# The record bucket's key is its job bucket's (``<pipeline>:<execution_id>``) plus this.
+RECORDS_SUFFIX = ":records"
+
 
 def record_bucket_key(pipeline_name: str, execution_id: str) -> str:
     """The record bucket of one execution (records per minute), beside its job bucket."""
-    return f"{pipeline_name}:{execution_id}:records"
+    return f"{pipeline_name}:{execution_id}{RECORDS_SUFFIX}"
 
 
 def refill(

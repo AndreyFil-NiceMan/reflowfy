@@ -26,7 +26,7 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Job
 from reflowfy.reflow_manager.rate_limiter import execution_bucket_key
 from reflowfy.store.leases import JobLeases
-from reflowfy.store.token_bucket import record_bucket_key
+from reflowfy.store.token_bucket import RECORDS_SUFFIX, record_bucket_key
 from reflowfy.store.states import JobState, ExecutionState
 
 logger = logging.getLogger(__name__)
@@ -319,7 +319,7 @@ class DriveLoop:
             return
         try:
             limiter.delete_buckets_if_ended(
-                execution_id, [rate_limit_key, f"{rate_limit_key}:records"]  # record_bucket_key's
+                execution_id, [rate_limit_key, rate_limit_key + RECORDS_SUFFIX]
             )
         except Exception:
             logger.warning(

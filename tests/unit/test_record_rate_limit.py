@@ -817,12 +817,22 @@ def test_a_fan_out_job_takes_a_token_per_record_and_destination() -> None:
     asyncio.run(route())
     assert _tokens_for(out, records) == 4
     assert _tokens_for(a, records) == 2
+    # A destination paced "none" (a pipeline_destination) takes none, alone or in a fan_out.
+    child = _Collect("none", tag="c")
+    assert _tokens_for(child, records) == 0
+    with_child = fan_out(a, child)
+
+    async def route_with_child() -> None:
+        await with_child.route(records, {})
+
+    asyncio.run(route_with_child())
+    assert _tokens_for(with_child, records) == 2
 
 
 # ----- changing a running execution's rates -------------------------------------------------------
 
 
-def _execution(db: Session, state: str = "running", **columns: Any) -> None:
+def _run_row(db: Session, state: str = "running", **columns: Any) -> None:
     db.add(
         Execution(execution_id="x", pipeline_name="p", state=state, plan_complete=True, **columns)
     )
@@ -836,7 +846,7 @@ def _rate_rows(db: Session) -> Dict[str, float]:
 
 def test_changing_both_rates_saves_them_and_moves_the_buckets(db, caplog) -> None:
     caplog.set_level(logging.INFO)
-    _execution(db, rate_limit=60.0)
+    _run_row(db, rate_limit=60.0)
     RateLimiter(db).set_bucket_rate("p:x", 60.0)
 
     result = change_rate_limits(db, "x", {"rate_limit": 120.0, "record_rate_limit": 600.0})
@@ -854,7 +864,7 @@ def test_changing_both_rates_saves_them_and_moves_the_buckets(db, caplog) -> Non
 
 
 def test_lifting_a_limit_keeps_the_record_bucket_at_zero_and_drops_the_job_bucket(db) -> None:
-    _execution(db, rate_limit=60.0, record_rate_limit=600.0)
+    _run_row(db, rate_limit=60.0, record_rate_limit=600.0)
     RateLimiter(db).set_bucket_rate("p:x", 60.0)
     RateLimiter(db).set_bucket_rate("p:x:records", 600.0)
 
@@ -869,7 +879,7 @@ def test_lifting_a_limit_keeps_the_record_bucket_at_zero_and_drops_the_job_bucke
 
 
 def test_lifting_a_record_limit_there_never_was_writes_no_bucket(db) -> None:
-    _execution(db)
+    _run_row(db)
     change_rate_limits(db, "x", {"record_rate_limit": 0})
     assert _rate_rows(db) == {}
 
@@ -891,7 +901,7 @@ def test_a_rate_change_keeps_the_tokens_accrued_capped_at_the_new_burst(db) -> N
     "state, status_code", [("completed", 409), ("failed", 409), ("cancelled", 409)]
 )
 def test_an_ended_execution_cannot_change(db, state: str, status_code: int) -> None:
-    _execution(db, state=state)
+    _run_row(db, state=state)
     with pytest.raises(RateChangeRefused) as refused:
         change_rate_limits(db, "x", {"rate_limit": 10})
     assert refused.value.status_code == status_code
@@ -901,7 +911,7 @@ def test_an_ended_execution_cannot_change(db, state: str, status_code: int) -> N
 
 
 def test_the_drive_loop_follows_a_changed_rate(db) -> None:
-    _execution(db, rate_limit=60.0)
+    _run_row(db, rate_limit=60.0)
     runner = PipelineRunner(ExecutionManager(db), JobManager(db), SimpleNamespace())
     assert runner._rate_now("x", 60.0) == 60.0  # not changed: the planned rate
     assert runner._rate_now("x", 0.0) is None
@@ -913,7 +923,7 @@ def test_the_drive_loop_follows_a_changed_rate(db) -> None:
 
 
 def test_planning_does_not_overwrite_a_rate_changed_meanwhile(db) -> None:
-    _execution(db, state="pending")
+    _run_row(db, state="pending")
     change_rate_limits(db, "x", {"rate_limit": 30.0, "record_rate_limit": 90.0})
     manager = ExecutionManager(db)
     manager.set_rate_limit("x", 600.0)

@@ -77,10 +77,14 @@ def _record_rate_of(metadata: Any) -> Optional[float]:
 
 
 def _tokens_for(destination: Any, records: List[Any]) -> int:
-    """Record-rate tokens a send takes: one per record per destination it goes to."""
+    """Record-rate tokens a send takes: one per record per destination it goes to (a
+    ``pipeline_destination``, paced ``none``, takes none)."""
     if isinstance(destination, RecordDestination):
-        return sum(len(destination.destinations_for(record)) for record in records)
-    return len(records)
+        return sum(
+            sum(1 for d in destination.destinations_for(record) if d.record_pacing != "none")
+            for record in records
+        )
+    return 0 if destination.record_pacing == "none" else len(records)
 
 
 class WorkerExecutor(JobStore):
