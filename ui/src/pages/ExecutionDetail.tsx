@@ -18,6 +18,8 @@ import type { Execution, Job, JobState } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Capacity, CopyText, Empty, Flap, JobFlow, Skeleton, StateBadge, stateLabel, useLoaded } from '../components/bits'
 import { Dialog, Drawer, useToast } from '../components/overlays'
+import { jobTrace, kibanaLogsUrl, type Span } from '../api/analytics'
+import { KibanaLink, NeedsLevel, SyncedAgo, useLevel } from '../components/levels'
 import { ago, duration, fullTime, num, short, shortId } from '../lib/format'
 
 type Tab = 'jobs' | 'errors' | 'lineage' | 'params' | 'hooks'
@@ -117,6 +119,7 @@ export function ExecutionDetail() {
               </Link>
             )}
           </span>
+          {terminal && <SyncedAgo />}
         </div>
         <div className="exec-actions">
           {e.state === 'running' || e.state === 'pending' ? (
@@ -134,6 +137,7 @@ export function ExecutionDetail() {
               <RotateCcw size={14} /> Retry failed jobs
             </button>
           )}
+          <KibanaLink href={kibanaLogsUrl({ execution_id: e.execution_id })} />
           {!terminal && (
             <div className="danger-zone">
               <button className="btn btn-danger" onClick={() => setDialog('cancel')}>
@@ -748,6 +752,68 @@ function jobMetric(job: Job): string {
   return `reflowfy_jobs_processed_total{status="${status}"}`
 }
 
+/** GET /analytics/jobs/{id}/trace: the waterfall, only when the worker kept the trace. */
+function TraceSection({ job, pipelineName }: { job: Job; pipelineName?: string }) {
+  const p = useStore((s) => s.pipelines.find((x) => x.name === pipelineName))
+  const { telemetry } = useLevel()
+  const trace = jobTrace(job, p)
+  const done = job.state === 'completed' || job.state === 'failed' || job.state === 'deduplicated'
+  return (
+    <section className="section">
+      <div className="section-head">
+        <h3 style={{ fontSize: 14 }}>Trace</h3>
+        {telemetry && done && <span className="meta mono">{trace.trace_id.slice(0, 16)}…</span>}
+        <div className="right">
+          <KibanaLink href={kibanaLogsUrl({ job_id: job.job_id })} />
+        </div>
+      </div>
+      {!telemetry ? (
+        <NeedsLevel need="telemetry">The source → steps → destinations waterfall comes from the job’s trace.</NeedsLevel>
+      ) : !done ? (
+        <p className="dim" style={{ fontSize: 13 }}>The trace is written when the job finishes.</p>
+      ) : !trace.kept ? (
+        <p className="dim" style={{ fontSize: 13 }}>
+          Trace not kept (sampled out). Every failed or slow job is traced, and about 1 in 10 of the others. Step timings above are never
+          sampled; the logs still carry this job’s trace id.
+        </p>
+      ) : (
+        <Waterfall spans={trace.spans} reason={trace.reason} />
+      )}
+    </section>
+  )
+}
+
+function Waterfall({ spans, reason }: { spans: Span[]; reason: string | null }) {
+  const total = Math.max(1, ...spans.map((s) => s.start_ms + s.duration_ms))
+  return (
+    <div className="waterfall" role="table" aria-label="Spans of this job">
+      <div className="wf-head" role="row">
+        <span role="columnheader">Span</span>
+        <span role="columnheader">
+          0 → {duration(total)} · kept because {reason}
+        </span>
+      </div>
+      {spans.map((s) => (
+        <div key={s.id} className={`wf-row wf-${s.status}`} role="row">
+          <div className="wf-name" role="cell" style={{ paddingLeft: s.depth * 14 }}>
+            <span className="wf-label">{s.name}</span>
+            <span className="wf-attrs mono">{s.attrs}</span>
+            {s.events.map((ev) => (
+              <span key={ev} className="wf-event">
+                {ev}
+              </span>
+            ))}
+          </div>
+          <div className="wf-track" role="cell">
+            <span className="wf-bar" style={{ left: `${(s.start_ms / total) * 100}%`, width: `${Math.max(0.8, (s.duration_ms / total) * 100)}%` }} />
+            <span className="wf-dur num">{duration(s.duration_ms)}</span>
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function JobDetail({ job, pipelineName, params }: { job: Job; pipelineName?: string; params?: Record<string, unknown> }) {
   const s = job.stats
   const reasons = Object.entries(s.record_skip_reasons)
@@ -906,6 +972,8 @@ export function JobDetail({ job, pipelineName, params }: { job: Job; pipelineNam
           </dl>
         </section>
       )}
+
+      <TraceSection job={job} pipelineName={pipelineName} />
 
       {pipelineName && (
         <section className="section">

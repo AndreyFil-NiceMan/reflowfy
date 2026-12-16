@@ -16,6 +16,9 @@ import { RunPipeline } from './pages/RunPipeline'
 import { Schedules } from './pages/Schedules'
 import { Dlq } from './pages/Dlq'
 import { Settings } from './pages/Settings'
+import { Errors } from './pages/Errors'
+import { System } from './pages/System'
+import { SignIn } from './pages/SignIn'
 
 function NotFound() {
   return (
@@ -29,6 +32,7 @@ function NotFound() {
 }
 
 const router = createHashRouter([
+  { path: '/sign-in', element: <SignIn /> },
   {
     element: <Shell />,
     children: [
@@ -40,6 +44,8 @@ const router = createHashRouter([
       { path: '/pipelines/:name/run', element: <RunPipeline /> },
       { path: '/schedules', element: <Schedules /> },
       { path: '/dlq', element: <Dlq /> },
+      { path: '/errors', element: <Errors /> },
+      { path: '/system', element: <System /> },
       { path: '/settings', element: <Settings /> },
       { path: '*', element: <NotFound /> },
     ],

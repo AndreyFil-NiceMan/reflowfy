@@ -1,7 +1,8 @@
 # Reflowfy UI (mock)
 
-An operations console for Reflowfy: what is running now, what departs next, and what
-failed. This is a **mock**. Every pipeline, number and error comes from
+An operations console for Reflowfy: what is running now, what runs next, what failed,
+and (with ClickHouse) the history behind it. The plan for the real thing, combining the
+UI ground work with the ClickHouse analytics design, is in [`PLAN.md`](PLAN.md). This is a **mock**. Every pipeline, number and error comes from
 `src/api/mockData.ts`, and a 2-second ticker in `src/api/store.ts` advances running
 executions. Nothing talks to a manager yet.
 
@@ -17,15 +18,18 @@ npm run lint       # oxlint
 
 | Route | What it is for |
 | --- | --- |
-| `#/` Overview | Service line, **Now running** board, throughput with incident onset and 24 h totals, **Next departures**, needs-attention list, failures by error type, recently finished |
+| `#/` Overview | Service strip, **run timeline** (6 h + next hour), **Now running**, throughput with 24 h totals, **Next scheduled runs**, needs attention, failures by error type, recently finished |
 | `#/executions` | Every run: state filter with counts, search, pipeline, trigger and time range filters, sortable columns, paging |
-| `#/executions/:id` | Job flow, checkpoints, in-flight capacity, rate limit, job_retry; tabs for jobs, errors (grouped, retry by error text), child pipelines (lineage), params, lifecycle hooks; job drawer; pause, resume, retry failed, cancel, force fail |
+| `#/executions/:id` | Kibana link, "synced Ns ago" once finished; job flow, checkpoints, in-flight capacity, rate limit, job_retry; tabs for jobs, errors (grouped, retry by error text), child pipelines (lineage), params, lifecycle hooks; job drawer (trace waterfall when kept, v2 job message, worker log, Kibana link); pause, resume, retry failed, cancel, force fail |
 | `#/pipelines` | The registry by folder, each with its station plate, last run and schedule |
-| `#/pipelines/:name` | What a job does (source → transformations → destination), parameters, settings, schedules with pause and resume, recent runs |
+| `#/pipelines/:name` | What a job does, **history** (slowest steps, jobs per day, top errors), the pipeline class, parameters, settings, schedules with pause and resume, recent runs |
 | `#/pipelines/:name/run` | Typed parameter form, pushed records for a PushPipeline, mode, rate-limit override, "run later" into the DLQ, the request it would send |
-| `#/schedules` | Departures board with countdowns; pause and resume per schedule or per pipeline, with a reason |
+| `#/schedules` | Next scheduled runs with countdowns; pause and resume per schedule or per pipeline, with a reason |
 | `#/dlq` | Runs queued for later, and the archive; run now, cancel, queue a run |
-| `#/settings` | Manager URL and token, display, about |
+| `#/errors` | Error types across pipelines: failed jobs vs failures, trend, first/last seen, a failing job to open (`/analytics/…/errors`) |
+| `#/system` | Service health, history sync lag per stream, pods' CPU/memory/restarts (`/analytics/status`, `/analytics/system`) |
+| `#/sign-in` | The one API token, kept in session storage |
+| `#/settings` | Session, the deployment's **data level** (mock switch: live only / history / telemetry), display, about |
 
 <kbd>Ctrl</kbd>/<kbd>⌘</kbd> <kbd>K</kbd> or <kbd>/</kbd> opens the command palette.
 
@@ -48,9 +52,17 @@ Some screens need data the services do not serve yet (marked `PLANNED` in
 `src/api/types.ts`): a paged `GET /executions`, per-execution rate history, and job
 detail with step stats.
 
+## Data levels
+
+Every screen works with ClickHouse off (D10 of the ClickHouse design). Settings → Data
+switches the mock between **live only** (Postgres: ~24 h, no traces), **history**
+(30 days, errors explorer, slowest steps) and **telemetry** (trace waterfalls, pods).
+Panels a level does not have are replaced by one line saying what turns them on.
+Mock answers for `/analytics/*` live in `src/api/analytics.ts`.
+
 ## Design
 
-The "departure board" direction: blue-black boards, amber departure times, clock red
-only for failure (always hatched), 2px corners, Archivo with JetBrains Mono for IDs.
-`PRODUCT.md` is the product brief, `DESIGN.md` the design system, and
-`.impeccable/` holds the direction contract and review captures.
+A calm product console: light sidebar, IBM Plex Sans with JetBrains Mono for machine
+strings, rounded white cards, sentence-case tables, solid stacked progress bars, one
+blue for actions and running work, red only for failure. `PRODUCT.md` is the product
+brief; `DESIGN.md` still describes an earlier direction and is due a rewrite.

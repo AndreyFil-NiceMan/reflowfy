@@ -6,6 +6,8 @@ import { Crumbs } from '../components/Crumbs'
 import { Empty, JobFlow, Magnitude, Plate, StateBadge } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
 import { pipelineFile, pipelineSource } from '../lib/pipelineSource'
+import { dailyRuns, errorsExplorer, slowestSteps, type RangeKey } from '../api/analytics'
+import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
 import { ago, clock, countdown, cronText, dayClock, duration, num } from '../lib/format'
 
 export function PipelineDetail() {
@@ -77,6 +79,8 @@ export function PipelineDetail() {
           </div>
         </div>
       </section>
+
+      <PipelineHistory name={p.name} />
 
       <section className="panel" aria-labelledby="h-source">
         <div className="panel-head">
@@ -315,6 +319,134 @@ export function PipelineDetail() {
           <input id="pause-reason" className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. CRM maintenance until 14:00, INC-2291" />
         </div>
       </Dialog>
+    </>
+  )
+}
+
+/** GET /analytics/pipelines/{name}/timeseries, /steps and /errors: ClickHouse history. */
+function PipelineHistory({ name }: { name: string }) {
+  const p = useStore((s) => s.pipelines.find((x) => x.name === name))!
+  const executions = useStore((s) => s.executions)
+  const { history } = useLevel()
+  const [range, setRange] = useState<RangeKey>('7d')
+  if (!history) {
+    return (
+      <section className="panel" aria-labelledby="h-hist">
+        <div className="panel-head">
+          <h2 id="h-hist">History</h2>
+        </div>
+        <NeedsLevel need="history">Trends, the slowest steps and this pipeline’s top errors over 30 days.</NeedsLevel>
+      </section>
+    )
+  }
+  const days = dailyRuns(p, range)
+  const steps = slowestSteps(p, range)
+  const errors = errorsExplorer(executions, range).filter((r) => r.pipelines.includes(name)).slice(0, 4)
+  const maxJobs = Math.max(...days.map((d) => d.jobs))
+  const totalJobs = days.reduce((a, d) => a + d.jobs, 0)
+  const totalFailed = days.reduce((a, d) => a + d.failed, 0)
+  const maxP95 = Math.max(...steps.map((s) => s.p95_ms))
+  return (
+    <>
+      <div className="section-bar">
+        <h2>History</h2>
+        <SyncedAgo />
+        <div className="right">
+          <RangePicker value={range} onChange={setRange} />
+        </div>
+      </div>
+      <div className="grid-2">
+        <section className="panel" aria-labelledby="h-steps">
+          <div className="panel-head">
+            <h2 id="h-steps">Slowest steps</h2>
+            <span className="meta">p95 per job, from reflowfy.job_steps (never sampled)</span>
+          </div>
+          <table className="table stack-sm">
+            <thead>
+              <tr>
+                <th scope="col">Step</th>
+                <th scope="col">p95</th>
+                <th scope="col" className="r">
+                  p50
+                </th>
+                <th scope="col" className="r">
+                  p99
+                </th>
+                <th scope="col" className="r">
+                  Skipped
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {steps.map((s) => (
+                <tr key={s.step}>
+                  <td className="s-a">
+                    <strong>{s.step}</strong>
+                    <span className="sub">{s.mode === 'per_record' ? 'per record' : s.mode} · {num(s.runs)} jobs</span>
+                  </td>
+                  <td className="s-b" style={{ minWidth: 140 }}>
+                    <div className="hbar">
+                      <span style={{ width: `${(s.p95_ms / maxP95) * 100}%` }} />
+                    </div>
+                    <span className="num" style={{ fontSize: 12 }}>
+                      {duration(s.p95_ms)}
+                    </span>
+                  </td>
+                  <td className="r num s-d">{duration(s.p50_ms)}</td>
+                  <td className="r num s-d">{duration(s.p99_ms)}</td>
+                  <td className="r num s-c">{s.skipped ? num(s.skipped) : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+        <div style={{ display: 'grid', gap: 24 }}>
+          <section className="panel" aria-labelledby="h-trend">
+            <div className="panel-head">
+              <h2 id="h-trend">Jobs per {range === '24h' ? 'hour' : 'day'}</h2>
+              <span className="meta num">
+                {num(totalJobs)} jobs · {num(totalFailed)} failed
+              </span>
+            </div>
+            <div className="panel-body">
+              <div className="minibars" role="img" aria-label={`Jobs per ${range === '24h' ? 'hour' : 'day'}, failed in red`}>
+                {days.map((d) => (
+                  <span key={d.at} title={`${new Date(d.at).toLocaleString('en-GB')}: ${d.jobs} jobs, ${d.failed} failed`}>
+                    <i className="ok" style={{ height: `${((d.jobs - d.failed) / maxJobs) * 100}%` }} />
+                    <i className="bad" style={{ height: `${(d.failed / maxJobs) * 100}%` }} />
+                  </span>
+                ))}
+              </div>
+            </div>
+          </section>
+          <section className="panel" aria-labelledby="h-perr">
+            <div className="panel-head">
+              <h2 id="h-perr">Top errors</h2>
+              <div className="right">
+                <Link to="/errors" className="btn btn-sm btn-ghost">
+                  All errors <ArrowRight size={13} />
+                </Link>
+              </div>
+            </div>
+            {errors.length === 0 ? (
+              <p className="empty">No failed job in this range.</p>
+            ) : (
+              <ul className="err-list">
+                {errors.map((r) => (
+                  <li key={r.error_type}>
+                    <span className="error-type">
+                      <i aria-hidden="true" />
+                      {r.error_type}
+                    </span>
+                    <span className="num">{num(r.failed_jobs)} jobs</span>
+                    <span className="sub mono">{r.message}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      </div>
     </>
   )
 }

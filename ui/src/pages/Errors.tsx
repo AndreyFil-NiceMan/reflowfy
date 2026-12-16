@@ -1,0 +1,133 @@
+import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { ArrowRight } from 'lucide-react'
+import { errorsExplorer, type RangeKey } from '../api/analytics'
+import { useStore } from '../api/store'
+import { Crumbs } from '../components/Crumbs'
+import { Empty, Skeleton, Spark, useLoaded } from '../components/bits'
+import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
+import { ago, num } from '../lib/format'
+
+/** Error types across every pipeline: GET /analytics/pipelines/{name}/errors, merged. */
+export function Errors() {
+  const executions = useStore((s) => s.executions)
+  const pipelines = useStore((s) => s.pipelines)
+  const { history } = useLevel()
+  const [range, setRange] = useState<RangeKey>('24h')
+  const [pipeline, setPipeline] = useState('')
+  const effective: RangeKey = history ? range : '24h'
+  const loaded = useLoaded(`${effective}${pipeline}`, 300)
+  const rows = useMemo(
+    () => errorsExplorer(executions, effective).filter((r) => !pipeline || r.pipelines.includes(pipeline)),
+    [executions, effective, pipeline],
+  )
+  const totalJobs = rows.reduce((a, r) => a + r.failed_jobs, 0)
+
+  return (
+    <>
+      <Crumbs title="Errors" items={[{ label: 'Errors' }]} />
+      <div className="page-head">
+        <div>
+          <h1>Errors</h1>
+          <p>Every error type across pipelines: how often, since when, and a failing job to open.</p>
+        </div>
+        <div className="actions page-tools">
+          <SyncedAgo />
+          <select className="select select-sm" aria-label="Pipeline" value={pipeline} onChange={(e) => setPipeline(e.target.value)}>
+            <option value="">All pipelines</option>
+            {pipelines.map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <RangePicker value={effective} onChange={setRange} />
+        </div>
+      </div>
+
+      {!history && <NeedsLevel need="history">Showing the last 24 hours, which is what Postgres still holds.</NeedsLevel>}
+
+      <section className="panel" aria-labelledby="h-errors">
+        <div className="panel-head">
+          <h2 id="h-errors">Error types</h2>
+          <span className="meta num">
+            {rows.length} types · {num(totalJobs)} failed jobs
+          </span>
+          <div className="right">
+            <span className="meta">Failed jobs = latest attempt per job · failures = every attempt</span>
+          </div>
+        </div>
+        {!loaded ? (
+          <div className="panel-body">
+            <Skeleton rows={6} />
+          </div>
+        ) : rows.length === 0 ? (
+          <Empty title="No errors in this range">Widen the range or pick another pipeline.</Empty>
+        ) : (
+          <div className="table-wrap">
+            <table className="table stack-sm">
+              <thead>
+                <tr>
+                  <th scope="col">Error</th>
+                  <th scope="col" className="r">
+                    Failed jobs
+                  </th>
+                  <th scope="col" className="r">
+                    Failures
+                  </th>
+                  <th scope="col">Per {effective === '24h' ? 'hour' : 'day'}</th>
+                  <th scope="col">Pipelines</th>
+                  <th scope="col">Seen</th>
+                  <th scope="col" />
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.error_type}>
+                    <td className="s-a">
+                      <span className="error-type">
+                        <i aria-hidden="true" />
+                        {r.error_type}
+                      </span>
+                      {!r.retried && (
+                        <span className="tag" style={{ marginLeft: 8 }}>
+                          never retried
+                        </span>
+                      )}
+                      <span className="sub mono">{r.message}</span>
+                    </td>
+                    <td className="r num s-b" style={{ fontWeight: 600 }}>
+                      {num(r.failed_jobs)}
+                    </td>
+                    <td className="r num s-d">{num(r.failures)}</td>
+                    <td className="s-e">
+                      <Spark values={r.series} width={96} height={22} color="var(--fail)" />
+                    </td>
+                    <td className="s-e">
+                      {r.pipelines.map((p) => (
+                        <Link key={p} to={`/pipelines/${p}`} className="tag" style={{ marginRight: 4, textDecoration: 'none' }}>
+                          {p}
+                        </Link>
+                      ))}
+                    </td>
+                    <td className="s-c num">
+                      <span>last {ago(r.last_seen)}</span>
+                      <span className="sub">first {ago(r.first_seen)} · {num(r.affected_runs)} runs</span>
+                    </td>
+                    <td className="r">
+                      {r.sample && (
+                        <Link className="btn btn-sm" to={`/executions/${r.sample.execution_id}?tab=errors&job=${r.sample.job_id}`}>
+                          Open a failing job <ArrowRight size={13} />
+                        </Link>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </>
+  )
+}

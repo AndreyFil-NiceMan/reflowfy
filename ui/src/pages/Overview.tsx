@@ -6,6 +6,7 @@ import type { Execution, Schedule } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Capacity, Flap, JobFlow, MiniPlate, Remark, Skeleton, Spark, StateBadge, useLoaded, useNow } from '../components/bits'
 import { RunTimeline } from '../components/RunTimeline'
+import { SyncedAgo } from '../components/levels'
 import { ThroughputChart } from '../components/ThroughputChart'
 import { ago, clock, countdown, cronText, duration, num, short } from '../lib/format'
 
@@ -397,6 +398,7 @@ export function Overview() {
         <section className="panel" aria-labelledby="h-recent">
           <div className="panel-head">
             <h2 id="h-recent">Recently finished</h2>
+            <SyncedAgo />
             <div className="right">
               <Link to="/executions" className="btn btn-sm btn-ghost">
                 All executions <ArrowRight size={13} />

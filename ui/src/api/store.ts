@@ -32,8 +32,14 @@ interface State {
   schedules: Schedule[]
   dlq: DlqJob[]
   archive: ArchivedDlqJob[]
+  /** What the deployment has on: Postgres only, + ClickHouse history, + collector telemetry. */
+  level: DataLevel
+  /** Last history sync (ClickHouse), for "synced Ns ago". */
+  synced_at: number
   version: number
 }
+
+export type DataLevel = 'live' | 'history' | 'telemetry'
 
 let state: State = {
   executions: EXECUTIONS,
@@ -41,6 +47,8 @@ let state: State = {
   schedules: SCHEDULES,
   dlq: DLQ,
   archive: ARCHIVE,
+  level: 'telemetry',
+  synced_at: Date.now(),
   version: 0,
 }
 
@@ -412,6 +420,18 @@ export function startTicker() {
   const r = rng(7)
   ticker = window.setInterval(() => {
     if (document.hidden) return
-    commit({ executions: state.executions.map((e) => advance(e, r)) })
+    const synced = Date.now() - state.synced_at >= 10_000 ? { synced_at: Date.now() } : {}
+    commit({ executions: state.executions.map((e) => advance(e, r)), ...synced })
   }, 2000)
+}
+
+// ---- Deployment level (GET /analytics/status) ------------------------------------------------
+
+export function setLevel(level: DataLevel) {
+  commit({ level })
+}
+
+/** The history sync runs every 10 s on the manager; the mock stamps it on the same beat. */
+export function markSynced() {
+  commit({ synced_at: Date.now() })
 }

@@ -3,17 +3,20 @@ import { Link } from 'react-router-dom'
 import { CircleCheck, Eye, EyeOff } from 'lucide-react'
 import { Crumbs } from '../components/Crumbs'
 import { useToast } from '../components/overlays'
+import { setLevel, useStore } from '../api/store'
+import { KIBANA_URL } from '../api/analytics'
+import { LEVEL_LABEL } from '../components/levels'
 
 export function Settings() {
   const toast = useToast()
-  const [url, setUrl] = useState('https://reflowfy-api.prod-eu.internal')
+  const level = useStore((s) => s.level)
   const [token, setToken] = useState('')
   const [show, setShow] = useState(false)
   const [tested, setTested] = useState<null | 'ok' | 'fail' | 'busy'>(null)
   const [refresh, setRefresh] = useState('2')
   const [tz, setTz] = useState('local')
 
-  const urlErr = url && !/^https?:\/\/[^\s/]+/.test(url) ? 'Enter the API’s base URL, starting with https://' : ''
+  const urlErr = ''
 
   return (
     <>
@@ -21,27 +24,29 @@ export function Settings() {
       <div className="page-head">
         <div>
           <h1>Settings</h1>
-          <p>How this console reaches the Reflowfy API. Stored in this browser only.</p>
+          <p>Your session, what this deployment has turned on, and display preferences.</p>
         </div>
       </div>
 
       <div className="settings">
         <nav className="settings-nav" aria-label="Settings sections">
-          <a href="#connection">Connection</a>
+          <a href="#connection">Session</a>
+          <a href="#data">Data</a>
           <a href="#display">Display</a>
           <a href="#about">About</a>
         </nav>
         <div style={{ display: 'grid', gap: 24 }}>
           <section className="panel" id="connection" aria-labelledby="h-conn">
             <div className="panel-head">
-              <h2 id="h-conn">Connection</h2>
+              <h2 id="h-conn">Session</h2>
             </div>
             <div className="form-section">
-              <div className="field">
-                <label htmlFor="api-url">API base URL</label>
-                <input id="api-url" className="input" value={url} aria-invalid={Boolean(urlErr)} onChange={(e) => setUrl(e.target.value)} />
-                {urlErr ? <span className="err">{urlErr}</span> : <span className="hint">The public API service. It forwards management calls to the manager.</span>}
-              </div>
+              <dl className="kv">
+                <dt>API</dt>
+                <dd>
+                  This page is served by the api, so it talks to it on the same address. No URL to set.
+                </dd>
+              </dl>
               <div className="field">
                 <label htmlFor="api-token">
                   API token <span className="req">REFLOWFY_API_TOKEN · leave empty if auth is off</span>
@@ -82,6 +87,62 @@ export function Settings() {
                   Save
                 </button>
               </div>
+            </div>
+          </section>
+
+          <section className="panel" id="data" aria-labelledby="h-data">
+            <div className="panel-head">
+              <h2 id="h-data">Data</h2>
+              <span className="meta">from GET /analytics/status</span>
+            </div>
+            <div className="form-section">
+              <div className="field">
+                <span className="label">What this deployment has on</span>
+                <div className="segmented" role="group" aria-label="Data level">
+                  {(['live', 'history', 'telemetry'] as const).map((l) => (
+                    <button key={l} type="button" aria-pressed={level === l} onClick={() => setLevel(l)}>
+                      {LEVEL_LABEL[l]}
+                    </button>
+                  ))}
+                </div>
+                <span className="hint">
+                  Mock only: switch to see each screen as a deployment without ClickHouse, with history, or with telemetry too.
+                </span>
+              </div>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th scope="col">Level</th>
+                    <th scope="col">Turned on with</th>
+                    <th scope="col">Adds</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Live only</td>
+                    <td className="mono">nothing extra</td>
+                    <td>What runs now and the last ~24 h, every action</td>
+                  </tr>
+                  <tr>
+                    <td>History</td>
+                    <td className="mono">analytics.enabled + clickhouse.url</td>
+                    <td>30 days of runs, the errors explorer, slowest steps, trends</td>
+                  </tr>
+                  <tr>
+                    <td>Telemetry</td>
+                    <td className="mono">telemetry.collector.enabled</td>
+                    <td>Job trace waterfalls, pods, workers, log lines dropped</td>
+                  </tr>
+                </tbody>
+              </table>
+              <dl className="kv">
+                <dt>Logs</dt>
+                <dd>
+                  Kibana at <span className="mono">{KIBANA_URL}</span> (KIBANA_URL). Without it the “View logs” links are hidden.
+                </dd>
+                <dt>Retention</dt>
+                <dd>History 30 days · failed runs stay retryable in Postgres for 7 days</dd>
+              </dl>
             </div>
           </section>
 

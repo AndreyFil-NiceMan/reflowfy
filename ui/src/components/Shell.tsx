@@ -1,7 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
+  Activity,
   CalendarClock,
+  CircleAlert,
+  LogOut,
   Inbox,
   LayoutGrid,
   ListOrdered,
@@ -94,6 +97,7 @@ export function Shell() {
             running > 0 ? <span className="nav-count" aria-label={`${running} active`}>{running}</span> : undefined,
           )}
           {link('/pipelines', <Workflow size={17} />, 'Pipelines')}
+          {link('/errors', <CircleAlert size={17} />, 'Errors')}
           {link(
             '/schedules',
             <CalendarClock size={17} />,
@@ -106,7 +110,11 @@ export function Shell() {
           )}
           {link('/dlq', <Inbox size={17} />, 'DLQ', due > 0 ? <span className="nav-count" aria-label={`${due} due`}>{due}</span> : undefined)}
           <div className="rail-section">Admin</div>
+          {link('/system', <Activity size={17} />, 'System')}
           {link('/settings', <Settings size={17} />, 'Settings')}
+          <Link to="/sign-in" className="nav-link" onClick={() => sessionStorage.removeItem('reflowfy.token')}>
+            <LogOut size={17} /> Sign out
+          </Link>
         </nav>
         <div className="rail-foot">
           <Clock />

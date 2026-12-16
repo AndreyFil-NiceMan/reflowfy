@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search, X } from 'lucide
 import { useStore } from '../api/store'
 import type { Execution, ExecutionState } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
+import { useLevel } from '../components/levels'
 import { CopyText, Empty, JobFlow, Magnitude, MiniPlate, Skeleton, StateBadge, useLoaded } from '../components/bits'
 import { clock, dayWord, duration, num, shortId } from '../lib/format'
 
@@ -15,7 +16,7 @@ const STATE_FILTERS: { value: StateFilter; label: string }[] = [
   { value: 'completed', label: 'Completed' },
   { value: 'cancelled', label: 'Cancelled' },
 ]
-const RANGES: Record<string, number> = { '6h': 6, '24h': 24, '7d': 24 * 7, all: Infinity }
+const RANGES: Record<string, number> = { '6h': 6, '24h': 24, '7d': 24 * 7, '30d': 24 * 30, all: Infinity }
 const PAGE = 15
 
 const isActive = (e: Execution) => e.state === 'running' || e.state === 'paused' || e.state === 'pending'
@@ -28,6 +29,7 @@ function took(e: Execution, now: number) {
 export function Executions() {
   const executions = useStore((s) => s.executions)
   const pipelines = useStore((s) => s.pipelines)
+  const { history } = useLevel()
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const [sort, setSort] = useState<{ key: 'started' | 'took' | 'jobs'; dir: 1 | -1 }>({ key: 'started', dir: -1 })
@@ -133,8 +135,13 @@ export function Executions() {
           <select className="select select-sm" aria-label="Time range" value={range} onChange={(e) => set('range', e.target.value === 'all' ? '' : e.target.value)}>
             <option value="6h">Last 6 hours</option>
             <option value="24h">Last 24 hours</option>
-            <option value="7d">Last 7 days</option>
-            <option value="all">Any time</option>
+            <option value="7d" disabled={!history}>
+              Last 7 days{history ? '' : ' (needs history)'}
+            </option>
+            <option value="30d" disabled={!history}>
+              Last 30 days{history ? '' : ' (needs history)'}
+            </option>
+            <option value="all">{history ? 'Any time (30 days kept)' : 'Any time (about a day kept)'}</option>
           </select>
           {filtered && (
             <button className="btn btn-sm btn-ghost" onClick={() => setParams({}, { replace: true })}>
