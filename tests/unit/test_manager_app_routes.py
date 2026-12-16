@@ -696,3 +696,168 @@ def test_execution_stats_route_errors(client, monkeypatch):
     monkeypatch.setattr(ReflowManager, "get_execution_stats", broken)
     response = client.get("/executions/e/stats")
     assert response.status_code == 500 and "db gone" in response.json()["detail"]
+
+
+# ----- request bodies refuse unknown fields ------------------------------------------
+
+
+@pytest.mark.parametrize("typo", [{"rate_limt": 10}, {"runtime_parmas": {"env": "dev"}}])
+def test_run_with_a_misspelt_field_is_422_and_creates_nothing(client, db, background, typo):
+    # A misspelt field used to be dropped: the run went ahead without it (no rate limit).
+    response = client.post(
+        "/run", json={"pipeline_name": PIPE, "runtime_params": {"env": "dev"}, **typo}
+    )
+
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert error["type"] == "extra_forbidden" and error["loc"] == ["body", next(iter(typo))]
+    assert db.query(Execution).count() == 0
+    assert background["dispatch"] == []
+
+
+def test_a_state_override_with_a_misspelt_field_is_422_and_changes_nothing(client, db):
+    _execution(db, "running")
+
+    response = client.patch(
+        "/executions/e/state", json={"state": "failed", "eror_message": "stuck"}
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["type"] == "extra_forbidden"
+    assert _execution_row(db).state == "running"
+
+
+def test_a_rate_change_with_a_misspelt_field_is_422_and_changes_nothing(client, db):
+    _execution(db, "running", rate_limit=60.0)
+
+    response = client.patch(
+        "/executions/e/rate-limit", json={"rate_limit": 30, "record_rate_limt": 600}
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["loc"] == ["body", "record_rate_limt"]
+    execution = _execution_row(db)
+    assert (execution.rate_limit, execution.record_rate_limit) == (60.0, None)
+
+
+# ----- the run's mode in the /run answer ----------------------------------------------
+
+
+def test_run_answers_with_the_managers_mode_when_the_request_names_none(
+    client, background, monkeypatch
+):
+    body = {"pipeline_name": PIPE, "runtime_params": {"env": "dev"}}
+    assert client.post("/run", json=body).json()["mode"] == "local"  # EXECUTION_MODE
+    assert background["dispatch"][-1]["mode"] is None  # the dispatch uses the manager's
+
+    monkeypatch.setenv("EXECUTION_MODE", "distributed")
+    assert client.post("/run", json=body).json()["mode"] == "distributed"
+
+    monkeypatch.delenv("EXECUTION_MODE")
+    assert client.post("/run", json=body).json()["mode"] == "distributed"  # the default
+
+
+def test_run_answers_with_the_requests_mode_when_it_names_one(client, background):
+    body = {"pipeline_name": PIPE, "runtime_params": {"env": "dev"}, "mode": "distributed"}
+    response = client.post("/run", json=body)
+    assert response.status_code == 202
+    assert response.json()["mode"] == "distributed"  # EXECUTION_MODE is local
+    assert background["dispatch"][-1]["mode"] == "distributed"
+
+
+# ----- GET /executions --------------------------------------------------------------
+
+
+@pytest.fixture
+def listed(db: Session) -> Session:
+    start = datetime(2026, 1, 1)
+    rows = [
+        ("e1", PIPE, "completed"),
+        ("e2", "other_pipeline", "failed"),
+        ("e3", PIPE, "failed"),
+        ("e4", PIPE, "running"),
+    ]
+    for minute, (eid, pipeline, state) in enumerate(rows):
+        db.add(
+            Execution(
+                execution_id=eid,
+                pipeline_name=pipeline,
+                state=state,
+                plan_complete=True,
+                created_at=start + timedelta(minutes=minute),
+                runtime_params={"db_password": "pw1", "env": "dev"},
+                error_message=(
+                    "could not connect to postgresql://app:hunter2@db/x"
+                    if state == "failed"
+                    else None
+                ),
+            )
+        )
+    db.commit()
+    return db
+
+
+def _ids(client: TestClient, **params: Any) -> List[str]:
+    response = client.get("/executions", params=params)
+    assert response.status_code == 200, response.text
+    return [row["execution_id"] for row in response.json()]
+
+
+def test_executions_are_listed_newest_first(client, listed):
+    assert _ids(client) == ["e4", "e3", "e2", "e1"]
+
+
+def test_executions_filter_by_pipeline_and_state(client, listed):
+    assert _ids(client, pipeline=PIPE) == ["e4", "e3", "e1"]
+    assert _ids(client, state="failed") == ["e3", "e2"]
+    assert _ids(client, pipeline=PIPE, state="failed") == ["e3"]
+    assert _ids(client, pipeline="nope") == []
+    assert _ids(client, state="paused") == []
+
+
+def test_executions_are_paged(client, listed):
+    assert _ids(client, limit=2) == ["e4", "e3"]
+    assert _ids(client, limit=2, offset=2) == ["e2", "e1"]
+    assert _ids(client, offset=3) == ["e1"]
+    assert _ids(client, offset=9) == []
+
+
+def test_executions_with_the_same_created_at_page_in_a_stable_order(client, db):
+    same = datetime(2026, 1, 1)
+    for eid in ("b", "c", "a"):
+        db.add(Execution(execution_id=eid, pipeline_name=PIPE, state="completed", created_at=same))
+    db.commit()
+    assert [_ids(client, limit=1, offset=n) for n in range(3)] == [["a"], ["b"], ["c"]]
+
+
+@pytest.mark.parametrize(
+    "params", [{"limit": 0}, {"limit": 501}, {"offset": -1}, {"state": "done"}]
+)
+def test_executions_out_of_range_or_unknown_state_is_422(client, listed, params):
+    response = client.get("/executions", params=params)
+    assert response.status_code == 422, response.text
+    if "state" in params:
+        detail = response.json()["detail"]
+        assert detail.startswith("Unknown state 'done'") and "completed" in detail
+
+
+def test_listed_executions_leave_out_params_and_hide_url_passwords(client, listed):
+    rows = {row["execution_id"]: row for row in client.get("/executions").json()}
+
+    assert all("runtime_params" not in row for row in rows.values())
+    assert rows["e3"]["error_message"] == "could not connect to postgresql://app:***@db/x"
+    assert rows["e1"]["error_message"] is None
+    assert (rows["e1"]["pipeline_name"], rows["e1"]["state"]) == (PIPE, "completed")
+    assert rows["e1"]["created_at"] == "2026-01-01T00:00:00"
+    assert "hunter2" not in str(rows) and "pw1" not in str(rows)
+    # The execution's own route still has its params (redacted).
+    stats = client.get("/executions/e1/stats").json()
+    assert stats["runtime_params"]["env"] == "dev"
+
+
+def test_an_executions_to_dict_still_has_its_params(listed):
+    execution = listed.query(Execution).filter(Execution.execution_id == "e1").one()
+    summary = execution.summary_dict()
+    full = execution.to_dict()
+    assert "runtime_params" not in summary
+    assert full == {**summary, "runtime_params": {"db_password": "pw1", "env": "dev"}}

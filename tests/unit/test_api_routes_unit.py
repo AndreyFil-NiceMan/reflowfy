@@ -121,8 +121,12 @@ class TestRunRouteSchema:
         assert limit["description"] == "Max rows"
 
         mode = params["mode"]
-        assert mode["schema"]["enum"] == ["local", "distributed"]
-        assert mode["schema"]["default"] == "distributed"
+        assert mode.get("required", False) is False
+        # No default: unset leaves the mode to the manager's EXECUTION_MODE (it used to
+        # default to "distributed", which failed on the local stack with no workers).
+        assert "default" not in mode["schema"]
+        assert {"enum": ["local", "distributed"], "type": "string"} in mode["schema"]["anyOf"]
+        assert "EXECUTION_MODE" in mode["description"]
         assert "Pipeline default: 60" in params["rate_limit"]["description"]
 
     def test_list_and_dict_params_go_in_the_body(self, make_pipeline):
@@ -195,7 +199,7 @@ class TestRunRouteRequests:
             "options": None,
         }
 
-    def test_default_mode_is_distributed_and_rate_limit_is_forwarded(self, make_pipeline):
+    def test_no_mode_leaves_it_to_the_manager_and_rate_limit_is_forwarded(self, make_pipeline):
         manager = _executor()
         pipeline = make_pipeline("routes_run_dist", ScalarParams)
         client = TestClient(_app(pipeline, manager))
@@ -203,12 +207,44 @@ class TestRunRouteRequests:
         resp = client.post("/pipelines/routes_run_dist/run?rate_limit=120&verbose=true")
 
         assert resp.status_code == 200, resp.text
+        # The manager did not say (an executor that reports no mode): the old default.
         assert resp.json()["mode"] == "distributed"
         assert resp.json()["rate_limit"] == 120
         kwargs = manager.execute.call_args.kwargs
-        assert kwargs["mode"] == "distributed"
+        assert kwargs["mode"] is None
         assert kwargs["rate_limit_override"] == 120
         assert kwargs["runtime_params"] == {"env": "dev", "verbose": True}
+
+    @pytest.mark.parametrize(
+        "query, manager_mode, answered",
+        [
+            ("", "local", "local"),  # no mode: the manager's EXECUTION_MODE
+            ("", "distributed", "distributed"),
+            ("?mode=local", "local", "local"),
+            ("?mode=distributed", "distributed", "distributed"),
+        ],
+    )
+    def test_the_answer_names_the_mode_the_manager_runs(
+        self, make_pipeline, query, manager_mode, answered
+    ):
+        manager = _executor()
+
+        def execute(pipeline, runtime_params, **kwargs):  # type: ignore[no-untyped-def]
+            status = ExecutionStatus(
+                execution_id="exec-1", pipeline_name=pipeline.name, state=ExecutionState.RUNNING
+            )
+            status.metadata["mode"] = manager_mode
+            return status
+
+        manager.execute.side_effect = execute
+        pipeline = make_pipeline("routes_run_mode", ScalarParams)
+
+        resp = TestClient(_app(pipeline, manager)).post(f"/pipelines/routes_run_mode/run{query}")
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["mode"] == answered
+        expected_sent = query.partition("=")[2] or None
+        assert manager.execute.call_args.kwargs["mode"] == expected_sent
 
     def test_record_rate_limit_is_forwarded_and_documented(self, make_pipeline):
         manager = _executor()
@@ -319,6 +355,23 @@ class TestForwardingToManager:
             "tags": ["x"],
             "options": {"k": 1},
         }
+
+    def test_a_run_without_mode_sends_none_and_answers_with_the_managers_mode(self, make_pipeline):
+        seen: List[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"jobs_dispatched": 2, "mode": "local"})
+
+        pipeline = make_pipeline("routes_forward_no_mode", ScalarParams)
+        resp = TestClient(_app(pipeline, _distributed(handler))).post(
+            "/pipelines/routes_forward_no_mode/run"
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert json.loads(seen[0].content)["mode"] is None  # the manager decides
+        assert resp.json()["mode"] == "local"
+        assert resp.json()["status"]["metadata"]["mode"] == "local"
 
     def test_manager_error_response_fails_the_run(self, make_pipeline):
         def handler(request: httpx.Request) -> httpx.Response:

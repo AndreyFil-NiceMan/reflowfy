@@ -167,6 +167,19 @@ def test_schedule_rejects_an_invalid_request(client, db, payload):
     assert db.query(DLQJob).count() == 0
 
 
+def test_schedule_with_a_misspelt_field_is_422_and_stores_nothing(client, db):
+    # `scheduled_at` is not a field (the delay is `delay_minutes`): it used to be dropped
+    # and the job ran at the default delay.
+    response = client.post(
+        "/dlq/schedule",
+        json={"pipeline_name": "p", "job_payload": {}, "scheduled_at": "2030-01-01T00:00:00"},
+    )
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert (error["type"], error["loc"]) == ("extra_forbidden", ["body", "scheduled_at"])
+    assert db.query(DLQJob).count() == 0
+
+
 def test_schedule_rejects_an_unknown_pipeline(client):
     response = client.post(
         "/dlq/schedule",

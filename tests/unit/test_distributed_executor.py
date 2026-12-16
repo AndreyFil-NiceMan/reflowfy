@@ -74,7 +74,26 @@ class TestExecute:
         uuid.UUID(status.execution_id)  # a valid uuid
         assert json.loads(requests[0].content)["execution_id"] == status.execution_id
         assert json.loads(requests[0].content)["rate_limit"] is None
+        # No mode named, none by default: the manager's EXECUTION_MODE decides.
+        assert json.loads(requests[0].content)["mode"] is None
+
+    def test_the_mode_the_manager_answers_is_kept_on_the_status(self):
+        ex, requests = _executor(
+            lambda r: httpx.Response(200, json={"jobs_dispatched": 1, "mode": "local"})
+        )
+
+        status = ex.execute(PIPELINE, {})
+
+        assert status.metadata["mode"] == "local"
+        assert json.loads(requests[0].content)["mode"] is None
+
+    def test_a_named_mode_is_sent_and_an_answer_without_one_adds_none(self):
+        ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 1}))
+
+        status = ex.execute(PIPELINE, {}, mode="distributed")
+
         assert json.loads(requests[0].content)["mode"] == "distributed"
+        assert "mode" not in status.metadata
 
     def test_missing_jobs_dispatched_counts_as_zero(self):
         ex, _ = _executor(lambda r: httpx.Response(200, json={}))
@@ -217,7 +236,7 @@ class TestDefaults:
         assert (ex.reflow_manager_url, ex.timeout, ex.mode) == (
             "http://localhost:8001",
             30.0,
-            "distributed",
+            None,  # the manager's EXECUTION_MODE; it used to force "distributed"
         )
 
 

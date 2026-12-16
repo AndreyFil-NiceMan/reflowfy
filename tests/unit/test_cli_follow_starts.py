@@ -25,6 +25,7 @@ from reflowfy.cli.commands.preview_report import (
     TestOptions,
     render_start_notes,
     render_starts,
+    report_batch,
 )
 from reflowfy.cli.commands.test import (
     _child_params,
@@ -469,6 +470,64 @@ def test_a_failing_child_fails_the_command() -> None:
 
     assert result.exit_code == 1, result.output
     assert "child broke" in result.output
+    # Said again under the batch that asked, which itself sent fine.
+    out = " ".join(result.output.split())
+    assert f"✗ started pipeline {_FailingChild.name} failed (depth 1); see above" in out
+
+
+def test_a_failing_child_in_json_is_tree_ok_false() -> None:
+    result = _invoke(_AsksFailing.name, "--json")
+
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.stdout)
+    [batch] = payload["batches"]
+    assert batch["ok"] is True  # the batch that asked
+    assert batch["tree_ok"] is False  # and a run it started
+    assert payload["ok"] is False
+
+
+def _note_count(output: str) -> int:
+    return " ".join(output.split()).count("Pipelines it starts run at the call;")
+
+
+def test_the_follow_note_is_said_once_and_only_when_a_start_is_followed() -> None:
+    for _ in range(2):  # once per command, not once per process
+        many = _invoke(_PerRecord.name)  # 8 runs followed at depth 1
+        assert many.exit_code == 0, many.output
+        assert _note_count(many.output) == 1
+
+    starts_nothing = _invoke(_PlainChild.name, "-p", "region=eu")
+    assert starts_nothing.exit_code == 0, starts_nothing.output
+    assert _note_count(starts_nothing.output) == 0
+
+    listed = _invoke(_Parent.name, "--no-follow-starts")
+    assert listed.exit_code == 0, listed.output
+    assert _note_count(listed.output) == 0
+
+
+def test_the_follow_note_is_not_repeated_at_depth_2(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PIPELINE_START_MAX_DEPTH", "3")
+
+    result = _invoke(_Loop.name, "-p", "records=1")
+
+    out = " ".join(result.output.split())
+    assert f"↳ start_pipeline → {_Loop.name} (depth 2, 1 records)" in out
+    assert _note_count(result.output) == 1
+
+
+def test_report_batch_names_a_started_pipeline_that_failed() -> None:
+    failed = ChildRun(
+        request=StartRequest(_FailingChild.name, records=[1]),
+        depth=2,
+        reports=[BatchReport(error=RuntimeError("child broke"))],
+    )
+    fine = ChildRun(request=StartRequest(_Child.name, records=[1]), depth=1)
+    report = BatchReport(fetched=1, transformed=[{"id": 1}], children=[fine, failed])
+    with console.capture() as captured:
+        report_batch(report, TestOptions())
+    out = " ".join(captured.get().split())
+    assert f"✗ started pipeline {_FailingChild.name} failed (depth 2); see above" in out
+    assert f"started pipeline {_Child.name}" not in out
 
 
 def test_the_json_report_nests_the_children() -> None:

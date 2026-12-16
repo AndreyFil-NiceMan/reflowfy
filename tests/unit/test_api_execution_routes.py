@@ -88,3 +88,95 @@ def test_a_manager_that_fails_or_cannot_be_reached_is_a_502(client, monkeypatch,
 def test_the_api_app_serves_the_route():
     paths = {getattr(route, "path", "") for route in api_app.create_app().routes}
     assert "/executions/{execution_id}/rate-limit" in paths
+
+
+def test_a_misspelt_rate_is_refused_before_the_manager(client, monkeypatch, sent):
+    # It used to be dropped: the manager got {} (or only the other rate) and changed nothing.
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json={}))
+    response = client.patch(
+        "/executions/e/rate-limit", json={"rate_limit": 5, "record_rate_limt": 60}
+    )
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert (error["type"], error["loc"]) == ("extra_forbidden", ["body", "record_rate_limt"])
+    assert sent == []
+
+
+# ----- GET /executions ----------------------------------------------------------------
+
+
+def test_the_list_is_forwarded_with_its_filters_and_paging(client, monkeypatch, sent):
+    rows: Any = [{"execution_id": "e2", "state": "failed"}, {"execution_id": "e1"}]
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=rows))
+
+    response = client.get(
+        "/executions", params={"pipeline": "orders", "state": "failed", "limit": 5, "offset": 10}
+    )
+
+    assert (response.status_code, response.json()) == (200, rows)
+    (request,) = sent
+    assert (request.method, request.url.path) == ("GET", "/executions")
+    assert dict(request.url.params) == {
+        "limit": "5",
+        "offset": "10",
+        "pipeline": "orders",
+        "state": "failed",
+    }
+    assert request.headers["authorization"] == "Bearer tok"
+
+
+def test_the_list_without_filters_sends_only_the_paging(client, monkeypatch, sent):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
+    assert client.get("/executions").json() == []
+    assert dict(sent[0].url.params) == {"limit": "50", "offset": "0"}
+
+
+@pytest.mark.parametrize("params", [{"limit": 0}, {"limit": 501}, {"offset": -1}])
+def test_list_paging_out_of_range_is_refused_before_the_manager(client, monkeypatch, sent, params):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
+    assert client.get("/executions", params=params).status_code == 422
+    assert sent == []
+
+
+def test_the_managers_422_on_the_list_is_passed_on(client, monkeypatch, sent):
+    detail = {"detail": "Unknown state 'done': one of cancelled, completed"}
+    _manager(monkeypatch, sent, lambda request: httpx.Response(422, json=detail))
+    response = client.get("/executions", params={"state": "done"})
+    assert (response.status_code, response.json()) == (422, detail)
+
+
+@pytest.mark.parametrize("status_code", [401, 404, 500, 503])
+def test_any_other_answer_to_the_list_is_a_502(client, monkeypatch, sent, caplog, status_code):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(status_code, json={}))
+
+    response = client.get("/executions")
+
+    assert (response.status_code, response.json()) == (502, {"error": "Executions are unavailable"})
+    (record,) = [
+        r for r in caplog.records if getattr(r, "event", None) == "execution_manager_unreachable"
+    ]
+    assert (getattr(record, "route"), getattr(record, "status_code")) == (
+        "/executions",
+        status_code,
+    )
+
+
+def test_an_unreachable_manager_for_the_list_is_a_502(client, monkeypatch, sent, caplog):
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    _manager(monkeypatch, sent, unreachable)
+
+    response = client.get("/executions")
+
+    assert (response.status_code, response.json()) == (502, {"error": "Executions are unavailable"})
+    (record,) = [
+        r for r in caplog.records if getattr(r, "event", None) == "execution_manager_unreachable"
+    ]
+    assert getattr(record, "route") == "/executions"
+    assert "ConnectError" in record.getMessage()
+
+
+def test_the_api_app_serves_the_list():
+    paths = {getattr(route, "path", "") for route in api_app.create_app().routes}
+    assert "/executions" in paths

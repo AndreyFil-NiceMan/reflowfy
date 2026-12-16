@@ -784,6 +784,54 @@ def test_finalize_fails_an_execution_with_jobs_missing(db, caplog):
 
 
 @pytest.mark.parametrize(
+    "jobs, expected_message",
+    [
+        ({"completed": 3}, None),
+        ({"completed": 2, "deduplicated": 1}, None),
+        ({"completed": 2, "failed": 1}, "1 of 3 jobs failed; see /executions/e/errors"),
+        ({"failed": 3}, "3 of 3 jobs failed; see /executions/e/errors"),
+        ({"completed": 2}, "Only 2 of 3 jobs finished; see /executions/e/stats"),
+        ({"cancelled": 3}, "Only 0 of 3 jobs finished; see /executions/e/stats"),
+    ],
+)
+def test_a_failed_run_says_why_on_the_execution(db, jobs, expected_message):
+    """It used to end `failed` with no message: the cause was only in /errors."""
+    _execution(db)
+    for state, n in jobs.items():
+        _add_jobs(db, n, state=state)
+
+    _runner(db)._finalize_execution_state("e", 3, (0, 0, 0))
+
+    execution = _exec(db)
+    assert execution.state == ("completed" if expected_message is None else "failed")
+    assert execution.error_message == expected_message
+
+
+@pytest.mark.parametrize(
+    "fallback, expected_message",
+    [
+        ((5, 5, 0), None),
+        ((5, 4, 1), "1 of 5 jobs failed; see /executions/e/errors"),
+        ((5, 3, 0), "Only 3 of 5 jobs finished; see /executions/e/stats"),
+    ],
+)
+def test_the_reason_comes_from_the_in_memory_counts_when_the_sync_fails(
+    db, monkeypatch, fallback, expected_message
+):
+    _execution(db)
+    runner = _runner(db)
+
+    def broken_sync(_execution_id):
+        raise _db_error()
+
+    monkeypatch.setattr(runner, "_sync_counts_from_db", broken_sync)
+
+    runner._finalize_execution_state("e", 5, fallback)
+
+    assert _exec(db).error_message == expected_message
+
+
+@pytest.mark.parametrize(
     "fallback, expected_state",
     [((5, 5, 0), "completed"), ((5, 4, 1), "failed"), ((5, 3, 0), "failed")],
 )

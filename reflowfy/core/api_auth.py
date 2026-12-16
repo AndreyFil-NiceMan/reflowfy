@@ -130,6 +130,9 @@ def _declare_bearer_scheme(app: Any) -> None:
             "description": f"Required when {API_TOKEN_ENV} is set on the service.",
         }
         schema["security"] = [{"bearerAuth": []}]
+        for path in OPEN_PATHS:  # served without a token: say so per operation
+            for operation in schema.get("paths", {}).get(path, {}).values():
+                operation["security"] = []
         app.openapi_schema = schema
         return schema
 

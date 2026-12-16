@@ -60,13 +60,19 @@ def test_main_serves_the_app_on_the_configured_address(monkeypatch: pytest.Monke
     import uvicorn
 
     served: List[Any] = []
-    monkeypatch.setattr(uvicorn, "run", lambda app, host, port: served.append((app, host, port)))
+    monkeypatch.setattr(
+        uvicorn,
+        "run",
+        lambda app, host, port, log_config: served.append((app, host, port, log_config)),
+    )
     monkeypatch.setenv("HOST", "127.0.0.1")
     monkeypatch.setenv("PORT", "9101")
 
     app_module.main()
 
-    assert served == [(app_module.app, "127.0.0.1", 9101)]
+    ((app, host, port, log_config),) = served
+    assert (app, host, port) == (app_module.app, "127.0.0.1", 9101)
+    assert log_config["handlers"]["access"]["filters"] == ["redact_query"]
 
 
 def test_a_mode_override_selects_the_dispatcher(
