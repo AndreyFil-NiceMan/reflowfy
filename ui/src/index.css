@@ -3047,3 +3047,43 @@ p {
     border: 0;
   }
 }
+
+@media (max-width: 860px) {
+  /* One continuous band for a paused departure, not a patch per cell. */
+  .board tbody tr.paused-row {
+    background: rgba(245, 183, 46, 0.05);
+  }
+
+  .board tbody tr.paused-row td {
+    background: none;
+  }
+
+  /* Now running: the name is the row's identity, so it takes line 1 whole. */
+  .board tbody tr.clickable {
+    grid-template-columns: 64px minmax(0, 1fr);
+    grid-template-areas:
+      'time pipe'
+      'time state'
+      'time jobs';
+  }
+
+  .board tbody tr.clickable td.c-state {
+    text-align: left;
+  }
+
+  .board tbody tr.clickable .flow-cell {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 860px) {
+  .board tbody tr.clickable .via,
+  .board tbody tr.clickable .flow-cell .f {
+    display: none;
+  }
+
+  .board tbody tr.clickable {
+    padding-top: var(--s-2);
+    padding-bottom: var(--s-2);
+  }
+}
