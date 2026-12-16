@@ -1150,7 +1150,7 @@ async def test_a_worker_reads_a_runs_rate_once_for_jobs_a_second_apart(monkeypat
     executor = WorkerExecutor(database_url="sqlite+aiosqlite:///:memory:")
     try:
         for _ in range(3):
-            assert await executor._pacer_for(JobStats(), PIPE, "e", {}, 3) is None
+            assert await executor._pacer_for(JobStats(), PIPE, "e", {}, lambda: 3) is None
         assert executor._record_rates is executor._record_rates
     finally:
         await executor.close()
@@ -1166,10 +1166,13 @@ class _GivenBack:
     def __init__(self, fail: Optional[BaseException] = None) -> None:
         self.fail = fail
         self.returned: List[Tuple[str, int]] = []
+        self.slow: Dict[str, asyncio.Event] = {}  # a key here waits for its event
 
     async def __call__(self, key: str, n: int) -> None:
         if self.fail is not None:
             raise self.fail
+        if key in self.slow:
+            await self.slow[key].wait()
         self.returned.append((key, n))
 
 
@@ -1197,12 +1200,19 @@ async def test_held_tokens_go_to_the_runs_next_job_and_back_when_unused() -> Non
 
 async def test_closing_gives_back_what_is_held_and_waits_for_what_is_on_its_way() -> None:
     given = _GivenBack()
+    given.slow["b"] = asyncio.Event()
     held = HeldTokens(given, hold_seconds=60.0)
     held.keep("a", 4, _now())
     held.keep("b", 2, _now() - 61.0)  # already past its hold: expires at once
-    await asyncio.sleep(0)  # the expiry starts its give-back
-    await held.close()
-    assert sorted(given.returned) == [("a", 4), ("b", 2)]
+    await asyncio.sleep(0)  # the expiry starts its give-back, which waits
+    await asyncio.sleep(0)
+    closing = asyncio.ensure_future(held.close())
+    await asyncio.sleep(0)
+    assert given.returned == [("a", 4)]  # close waits for b, still on its way
+    assert not closing.done()
+    given.slow["b"].set()
+    await closing
+    assert given.returned == [("a", 4), ("b", 2)]
 
 
 async def test_a_failed_give_back_is_logged_and_the_tokens_dropped(caplog) -> None:

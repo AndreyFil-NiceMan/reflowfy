@@ -71,7 +71,9 @@ class _TinyIdPipeline(PushPipeline):
 def _plan(ids, pipeline_name=_TinyIdPipeline.name, **params):
     """Run Phase 1 of the planner; return the rows it would insert."""
     runner = PipelineRunner(
-        execution_manager=MagicMock(), job_manager=MagicMock(), dispatcher=MagicMock()
+        execution_manager=MagicMock(**{"get_record_rate_limit.return_value": None}),
+        job_manager=MagicMock(),
+        dispatcher=MagicMock(),
     )
     assert pipeline_registry.get(pipeline_name) is not None, "pipeline failed to auto-register"
 

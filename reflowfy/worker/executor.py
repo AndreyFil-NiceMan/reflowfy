@@ -9,7 +9,7 @@ import asyncio
 import time
 import traceback
 from functools import cached_property
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Callable, Dict, List, Optional, cast
 
 
 from reflowfy.core.async_utils import call_hook
@@ -245,7 +245,7 @@ class WorkerExecutor(JobStore):
         pipeline_name: str,
         execution_id: str,
         metadata: Any,
-        tokens: int,
+        tokens: Callable[[], int],
     ) -> Optional[JobPacer]:
         """The job's record-rate pacer; None when its run has no record rate limit.
 
@@ -255,7 +255,8 @@ class WorkerExecutor(JobStore):
         A limit the job was planned with but no bucket means the run ended: the pacer's
         first take stops the job. A bucket at rate 0 (the limit lifted mid-run) means no
         limit: no pacer, so a destination that cannot be paced (a batch api_destination)
-        sends again. ``tokens`` is what the send will take.
+        sends again. ``tokens()`` is what the send will take, counted only for a limited
+        job (it asks every record's destinations).
         """
         key = record_bucket_key(pipeline_name, execution_id)
         planned = _record_rate_of(metadata)
@@ -272,11 +273,12 @@ class WorkerExecutor(JobStore):
         if (rate is None and planned is None) or rate == 0:
             return None
         stats.record_rate_limit = rate * 60.0 if rate is not None else planned
+        wanted = tokens()
         pacer = JobPacer(
             key,
             stats.record_rate_limit or 0.0,
             database_take(self._async_session),
-            tokens,
+            wanted,
             held=self._held_tokens,
         )
         expected, limit = pacer.expected_seconds(), max_poll_seconds()
@@ -284,7 +286,7 @@ class WorkerExecutor(JobStore):
             logger.warning(
                 "Sending %d records (per destination) at %g/min takes about %.0fs, close to "
                 "the worker's %.0fs per message (KAFKA_MAX_POLL_INTERVAL_MS): plan smaller jobs",
-                tokens,
+                wanted,
                 stats.record_rate_limit,
                 expected,
                 limit,
@@ -527,7 +529,7 @@ class WorkerExecutor(JobStore):
                 pipeline_name,
                 execution_id,
                 job_payload.get("metadata"),
-                _tokens_for(destination, transformed_records),
+                lambda: _tokens_for(destination, transformed_records),
             )
             dest_start = time.time()
             try:
