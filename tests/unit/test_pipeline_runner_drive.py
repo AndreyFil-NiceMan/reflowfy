@@ -886,7 +886,7 @@ class _CountedPlan(AbstractPipeline[RuntimeParams]):
         raise AssertionError("not reached")
 
 
-@pytest.mark.parametrize("jobs, batches", [(4, 2), (5, 3), (1, 1), (0, 0)])
+@pytest.mark.parametrize("jobs, batches", [(4, 2), (5, 3), (1, 1)])
 def test_total_batches_counts_only_batches_that_hold_jobs(db, monkeypatch, jobs, batches):
     # 4 jobs in batches of 2 are 2 batches: the flush at exactly 2 must not count a
     # third, empty one (it did, so every job of such a run saw total_batches one high).
@@ -907,6 +907,208 @@ def test_total_batches_counts_only_batches_that_hold_jobs(db, monkeypatch, jobs,
     assert JobManager(db).count_batches("e") == batches  # what a resumed loop reads
     db.expire_all()
     assert {j.batch_number for j in db.query(Job).all()} == set(range(1, batches + 1))
+
+
+# ----- a source with no data -------------------------------------------------------
+
+
+def _no_data_count(reason: str) -> float:
+    return metrics.executions_no_data_total.labels(
+        pipeline=_CountedPlan.name, reason=reason
+    )._value.get()
+
+
+def _pending_counted_plan(db: Session, state: str = "pending") -> None:
+    db.add(
+        Execution(
+            execution_id="e", pipeline_name=_CountedPlan.name, state=state, plan_complete=False
+        )
+    )
+    db.commit()
+
+
+def _no_loop(*_args: Any) -> Any:
+    raise AssertionError("an empty plan must not start a dispatch loop")
+
+
+def test_an_empty_plan_completes_with_no_data_without_a_dispatch_loop(db, monkeypatch, caplog):
+    _pending_counted_plan(db)
+    runner = _runner(db)
+    monkeypatch.setattr(runner, "_drive_execution", _no_loop)
+    before = _no_data_count("no_jobs")
+
+    with caplog.at_level(logging.INFO, logger="reflowfy.reflow_manager"):
+        runner.run_pipeline_jobs("e", _CountedPlan.name, {"n": 0})
+
+    execution = _exec(db)
+    assert (execution.state, execution.no_data) == ("completed", True)
+    assert execution.plan_complete is True and execution.total_jobs == 0
+    assert execution.completed_at is not None
+    assert execution.driver_id is None  # the planning lease was released
+    assert runner._total_batches == {}
+    assert execution.to_dict()["no_data"] is True
+    [rec] = [r for r in caplog.records if getattr(r, "event", None) == "execution_no_data"]
+    assert "Source returned no data: 0 jobs planned, nothing dispatched" in rec.getMessage()
+    assert rec.__dict__["reason"] == "no_jobs"
+    [planned] = [r for r in caplog.records if getattr(r, "event", None) == "plan_complete"]
+    assert (planned.__dict__["jobs_total"], planned.__dict__["batches"]) == (0, 0)
+    [finished] = [r for r in caplog.records if getattr(r, "event", None) == "execution_finished"]
+    assert (finished.__dict__["state"], finished.__dict__["no_data"]) == ("completed", True)
+    assert not [r for r in caplog.records if getattr(r, "event", None) == "execution_drive_end"]
+    assert _no_data_count("no_jobs") == before + 1
+
+
+def test_an_empty_plan_cancelled_before_it_ends_stays_cancelled(db, monkeypatch):
+    _pending_counted_plan(db)
+    runner = _runner(db)
+    monkeypatch.setattr(runner, "_drive_execution", _no_loop)
+    real_mark = runner.execution_manager.mark_plan_complete
+
+    def cancel_meanwhile(execution_id: str) -> None:
+        real_mark(execution_id)
+        runner.execution_manager.update_execution_state(execution_id, "cancelled")
+
+    monkeypatch.setattr(runner.execution_manager, "mark_plan_complete", cancel_meanwhile)
+    before = _no_data_count("no_jobs")
+
+    runner.run_pipeline_jobs("e", _CountedPlan.name, {"n": 0})
+
+    execution = _exec(db)
+    assert (execution.state, execution.no_data) == ("cancelled", False)
+    assert _no_data_count("no_jobs") == before
+
+
+def test_an_empty_plan_of_a_paused_execution_ends_on_resume(db, monkeypatch, caplog):
+    _pending_counted_plan(db, state="paused")
+    runner = _runner(db)
+    monkeypatch.setattr(runner, "_drive_execution", _no_loop)
+
+    runner.run_pipeline_jobs("e", _CountedPlan.name, {"n": 0})
+    assert (_exec(db).state, _exec(db).no_data) == ("paused", False)
+
+    # POST /resume: running again, and its loop finds nothing to send.
+    runner.execution_manager.update_execution_state("e", "running")
+    with caplog.at_level(logging.INFO, logger="reflowfy.reflow_manager"):
+        assert _runner(db)._drive_execution("e", _CountedPlan.name, None) == (0, 0, 0)
+
+    execution = _exec(db)
+    assert (execution.state, execution.no_data) == ("completed", True)
+    assert [
+        r.__dict__["reason"]
+        for r in caplog.records
+        if getattr(r, "event", None) == "execution_no_data"
+    ] == ["no_jobs"]
+
+
+@pytest.mark.parametrize(
+    "jobs, expected_state, no_data",
+    [
+        # Every job ran and fetched nothing: completed, but with no data.
+        (
+            [("completed", {"records_input": 0}), ("completed", {"records_input": 0})],
+            "completed",
+            True,
+        ),
+        # One job fetched records: an ordinary success.
+        (
+            [("completed", {"records_input": 0}), ("completed", {"records_input": 4})],
+            "completed",
+            False,
+        ),
+        # A job without stats (or without the count) is not taken for an empty one.
+        ([("completed", {"records_input": 0}), ("completed", None)], "completed", False),
+        ([("completed", {"records_input": 0}), ("completed", {"other": 1})], "completed", False),
+        # A job the pipeline dropped (SkipJob) is its decision, not an empty source.
+        (
+            [
+                ("completed", {"records_input": 0}),
+                ("completed", {"records_input": 0, "skip_reason": "x"}),
+            ],
+            "completed",
+            False,
+        ),
+        ([("completed", {"records_input": 0, "skip_reason": None})], "completed", True),
+        # A failed run is failed, whatever it fetched.
+        ([("completed", {"records_input": 0}), ("failed", {"records_input": 0})], "failed", False),
+    ],
+)
+def test_finalize_marks_a_run_that_fetched_no_record(db, caplog, jobs, expected_state, no_data):
+    db.add(
+        Execution(
+            execution_id="e", pipeline_name=_CountedPlan.name, state="running", plan_complete=True
+        )
+    )
+    db.commit()
+    for state, stats in jobs:
+        _add_jobs(db, 1, state=state, stats=stats)
+    before = _no_data_count("no_records")
+
+    with caplog.at_level(logging.INFO, logger="reflowfy.reflow_manager"):
+        _runner(db)._finalize_execution_state("e", len(jobs), (0, 0, 0))
+
+    execution = _exec(db)
+    assert (execution.state, execution.no_data) == (expected_state, no_data)
+    events = [r for r in caplog.records if getattr(r, "event", None) == "execution_no_records"]
+    [finished] = [r for r in caplog.records if getattr(r, "event", None) == "execution_finished"]
+    assert finished.__dict__["no_data"] is no_data
+    if no_data:
+        [rec] = events
+        assert rec.__dict__["pipeline_name"] == _CountedPlan.name
+        assert rec.getMessage().startswith(
+            f"Source returned no data: {len(jobs)} job(s) ran and fetched 0 records"
+        )
+        assert _no_data_count("no_records") == before + 1
+    else:
+        assert events == []
+        assert _no_data_count("no_records") == before
+
+
+def test_a_failed_no_data_check_still_settles_the_run_as_an_ordinary_success(
+    db, monkeypatch, caplog
+):
+    db.add(
+        Execution(
+            execution_id="e", pipeline_name=_CountedPlan.name, state="running", plan_complete=True
+        )
+    )
+    db.commit()
+    _add_jobs(db, 1, state="completed", stats={"records_input": 0})
+    runner = _runner(db)
+
+    def broken(_execution_id: str) -> bool:
+        raise RuntimeError("no JSON path here")
+
+    monkeypatch.setattr(runner.job_manager, "any_records_fetched", broken)
+    with caplog.at_level(logging.WARNING, logger="reflowfy.reflow_manager"):
+        assert runner._finalize_execution_state("e", 1, (0, 0, 0)) == (1, 1, 0)
+
+    execution = _exec(db)
+    assert (execution.state, execution.no_data) == ("completed", False)
+    assert [r for r in caplog.records if getattr(r, "event", None) == "no_data_check_error"]
+
+
+def test_recovery_of_a_complete_empty_plan_completes_it_with_no_data(db, caplog):
+    # A manager that died between saving an empty plan and settling it.
+    db.add(
+        Execution(
+            execution_id="e", pipeline_name=_CountedPlan.name, state="running", plan_complete=True
+        )
+    )
+    db.commit()
+    before = _no_data_count("no_jobs")
+
+    with caplog.at_level(logging.INFO, logger="reflowfy.reflow_manager"):
+        _runner(db).resume_execution("e")
+
+    execution = _exec(db)
+    assert (execution.state, execution.no_data) == ("completed", True)
+    reasons = [
+        r.__dict__["reason"]
+        for r in caplog.records
+        if getattr(r, "event", None) == "execution_no_data"
+    ]
+    assert reasons == ["no_jobs"]
+    assert _no_data_count("no_jobs") == before + 1
 
 
 # ----- _PlanLease -----------------------------------------------------------------

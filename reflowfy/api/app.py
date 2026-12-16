@@ -147,6 +147,8 @@ def create_app() -> FastAPI:
             "retry_count": stats.get("jobs_retry_scheduled", 0),
             "success_rate": completed / total if total else 0.0,
             "error_message": stats.get("error_message"),
+            # Completed with nothing from the source (no jobs, or 0 records fetched).
+            "no_data": bool(stats.get("no_data", False)),
             "metadata": cast(Dict[str, Any], {}),
         }
 

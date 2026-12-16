@@ -1,0 +1,93 @@
+feature = "An execution whose source has no data stops and says so (no_data)"
+
+[[cover]]
+what = """A plan with no jobs (an empty source) completes the execution right after planning,
+marked no_data, without a dispatch loop; a cancel that lands first wins, a paused run is
+finished by its /resume loop; recovery of a saved empty plan finishes it the same way.
+The no_data column is added to existing databases by a migration."""
+source = [
+    "reflowfy/reflow_manager/pipeline_runner.py",
+    "reflowfy/reflow_manager/drive_loop.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/store/models.py",
+    "reflowfy/observability/metrics.py",
+]
+unit = [
+    "tests/unit/test_pipeline_runner_drive.py::test_an_empty_plan_completes_with_no_data_without_a_dispatch_loop",
+    "tests/unit/test_pipeline_runner_drive.py::test_an_empty_plan_cancelled_before_it_ends_stays_cancelled",
+    "tests/unit/test_pipeline_runner_drive.py::test_an_empty_plan_of_a_paused_execution_ends_on_resume",
+    "tests/unit/test_pipeline_runner_drive.py::test_recovery_of_a_complete_empty_plan_completes_it_with_no_data",
+    "tests/unit/test_db_hardening.py::test_a_missing_execution_no_data_column_is_added",
+]
+e2e = ["tests/e2e/test_no_data.py::test_a_source_that_plans_no_job_completes_with_no_data"]
+e2e_dist = ["tests/e2e_distributed/test_no_data.py::test_a_source_that_plans_no_job_completes_with_no_data_and_dispatches_nothing"]
+e2e_exempt = { "reflowfy/reflow_manager/drive_loop.py:611" = "a cancel or pause landing between saving an empty plan and ending it: a race the e2e stack cannot time, unit-tested" }
+
+[cover.observability]
+logs = ["execution_no_data"]
+metrics = ['reflowfy_executions_no_data_total{reason="no_jobs"}']
+
+[[cover]]
+what = """Jobs that all ran and fetched 0 records (not dropped by SkipJob) complete the
+execution marked no_data, logged and counted as no_records; one record anywhere, or a
+failed run, is not no_data"""
+source = [
+    "reflowfy/reflow_manager/drive_loop.py",
+    "reflowfy/reflow_manager/job_manager.py",
+]
+unit = [
+    "tests/unit/test_pipeline_runner_drive.py::test_finalize_marks_a_run_that_fetched_no_record",
+    "tests/unit/test_pipeline_runner_drive.py::test_a_failed_no_data_check_still_settles_the_run_as_an_ordinary_success",
+]
+e2e = [
+    "tests/e2e/test_no_data.py::test_jobs_that_fetch_no_record_complete_with_no_data",
+    "tests/e2e/test_no_data.py::test_a_run_where_one_job_fetched_a_record_is_not_marked_no_data",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_no_data.py::test_jobs_that_fetch_no_record_on_the_workers_complete_with_no_data",
+    "tests/e2e_distributed/test_no_data.py::test_a_run_where_one_worker_job_fetched_a_record_is_not_marked_no_data",
+]
+e2e_exempt = { "reflowfy/reflow_manager/drive_loop.py:590-597" = "the no-data query failing on a live Postgres: no e2e path breaks it, unit-tested with a raising query" }
+
+[cover.observability]
+logs = ["execution_no_records", "no_data_check_error"]
+metrics = ['reflowfy_executions_no_data_total{reason="no_records"}']
+
+[[cover]]
+what = """no_data is shown where an execution is read: the manager's /executions/{id}/stats,
+the public API's /executions/{id}/status, the execution's to_dict, and the ExecutionSummary
+the end hooks get"""
+source = [
+    "reflowfy/api/app.py",
+    "reflowfy/reflow_manager/manager.py",
+    "reflowfy/reflow_manager/lifecycle.py",
+    "reflowfy/core/execution_summary.py",
+    "reflowfy/store/models.py",
+]
+unit = [
+    "tests/unit/test_manager_execution_stats.py::test_stats_say_whether_the_run_had_no_data",
+    "tests/unit/test_lifecycle_hooks.py::test_the_summary_says_whether_the_run_had_no_data",
+    "tests/unit/test_api_app.py::TestBuiltinEndpoints::test_execution_status_says_when_the_run_had_no_data",
+]
+e2e = ["tests/e2e/test_no_data.py::test_a_source_that_plans_no_job_completes_with_no_data"]
+e2e_dist = ["tests/e2e_distributed/test_no_data.py::test_jobs_that_fetch_no_record_on_the_workers_complete_with_no_data"]
+
+[cover.observability]
+none = "surfaces the flag the entries above store and log; no new outcome of its own"
+
+[[cover]]
+what = """`reflowfy test` on a source with no data says so (instead of "Test complete: 0
+records"), logs preview_no_data and reports no_data in --json"""
+source = ["reflowfy/cli/commands/test.py"]
+unit = [
+    "tests/unit/test_cli_test_command.py::TestRun::test_a_source_with_no_data_says_so_and_sends_nothing",
+    "tests/unit/test_cli_test_command.py::TestRun::test_no_data_in_json",
+    "tests/unit/test_cli_test_command.py::TestRun::test_a_job_dropped_at_fetch_is_not_no_data",
+    "tests/unit/test_cli_test_command.py::TestRun::test_json_report_shape",
+]
+e2e = ["tests/e2e/cli/test_cli_against_services.py::test_a_real_source_with_no_data_says_so"]
+e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_on_a_source_with_no_data_says_so_and_sends_nothing"]
+
+[cover.observability]
+logs = ["preview_no_data"]

@@ -154,6 +154,19 @@ def test_a_missing_schedule_paused_column_is_added(monkeypatch):
     ]
 
 
+def test_a_missing_execution_no_data_column_is_added(monkeypatch):
+    """An upgrade adds `no_data` (NOT NULL, default false: every earlier run had data)."""
+    engine = _FakeEngine()
+    _patch(monkeypatch, engine, missing="no_data")
+
+    database._apply_column_migrations()
+
+    adds = [s for s in engine.statements if "ADD COLUMN" in s]
+    assert adds == [
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS no_data BOOLEAN NOT NULL DEFAULT FALSE"
+    ]
+
+
 def test_adding_hooks_finished_at_backfills_it_in_the_same_transaction(monkeypatch):
     """Rows from before the column must not look like hooks cut short (F3 sweep)."""
     engine = _FakeEngine()

@@ -181,6 +181,7 @@ class ExecutionManager:
         notify: bool = True,
         unless_jobs_unfinished: bool = False,
         from_states: Optional[Tuple[str, ...]] = None,
+        no_data: bool = False,
     ) -> Optional[Execution]:
         """Move an execution to ``state`` if it may get there from where it is now.
 
@@ -204,6 +205,8 @@ class ExecutionManager:
             from_states: Narrow the states it may come from (within
                 ``ExecutionState.FROM[state]``): the planner moves ``pending -> running``
                 only, so a pause that landed first is not taken for a /resume.
+            no_data: Mark the execution as having had nothing to move (``no_data``),
+                in the same write as the state, so the end hooks see it.
 
         Returns:
             The updated Execution, or None if it does not exist or the transition was
@@ -220,6 +223,8 @@ class ExecutionManager:
             values["error_message"] = error_message
         if state in self.TERMINAL_STATES:
             values["completed_at"] = now
+        if no_data:
+            values["no_data"] = True
 
         query = self.db.query(Execution).filter(
             Execution.execution_id == execution_id, Execution.state.in_(allowed)

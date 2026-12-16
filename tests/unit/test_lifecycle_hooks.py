@@ -28,6 +28,7 @@ def _propagate_logs(monkeypatch):
     listens on the root logger."""
     monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
 
+
 PIPE = "lifecycle_hooks_pipeline"
 
 
@@ -152,7 +153,9 @@ def test_the_summary_counts_jobs_and_records(db) -> None:
     )
     _job(db, "b", "completed", processed_records=0, stats={"records_input": 0, "skip_reason": "x"})
     _job(db, "c", "deduplicated", stats={"records_input": 5, "records_deduplicated": 5})
-    _job(db, "d", "failed", processed_records=3, error_message="E" * 400, stats={"records_input": 3})
+    _job(
+        db, "d", "failed", processed_records=3, error_message="E" * 400, stats={"records_input": 3}
+    )
     _job(db, "f", "failed", error_message="boom", stats="not a dict")
     _job(db, "g", "cancelled")
 
@@ -168,6 +171,16 @@ def test_the_summary_counts_jobs_and_records(db) -> None:
     assert len(summary.first_errors) == 2
     assert {len(e) for e in summary.first_errors} == {300, 4}
     assert summary.to_dict()["first_errors"] == summary.first_errors
+
+
+@pytest.mark.parametrize("no_data", [True, False])
+def test_the_summary_says_whether_the_run_had_no_data(db, no_data) -> None:
+    _execution(db, "completed", completed_at=_now(), no_data=no_data)
+
+    summary = lifecycle.build_summary(db, _row(db))
+
+    assert summary.no_data is no_data and summary.succeeded
+    assert summary.to_dict()["no_data"] is no_data
 
 
 # ----- firing ----------------------------------------------------------------------------
@@ -292,8 +305,11 @@ def test_installed_listener_fires_on_terminal_transitions_and_drops_the_bucket(d
     lifecycle.install()
     lifecycle.install()  # idempotent
     _execution(db, "running")
-    db.add(RateLimitState(pipeline_name=f"{PIPE}:e", tokens=1, max_tokens=1, refill_rate=1,
-                          last_update=_now()))
+    db.add(
+        RateLimitState(
+            pipeline_name=f"{PIPE}:e", tokens=1, max_tokens=1, refill_rate=1, last_update=_now()
+        )
+    )
     db.commit()
 
     ExecutionManager(db).update_execution_state("e", "completed")
@@ -419,7 +435,11 @@ def test_run_pipeline_outside_a_hook_uses_the_manager_database(engine, monkeypat
     monkeypatch.setattr(lifecycle, "_drive_child", lambda *args: driven.append(args))
 
     eid = lifecycle.run_pipeline(
-        PIPE, {"x": 1}, parent_execution_id="p", rate_limit=5, execution_id="c1",
+        PIPE,
+        {"x": 1},
+        parent_execution_id="p",
+        rate_limit=5,
+        execution_id="c1",
     )
 
     assert eid == "c1"
@@ -441,8 +461,12 @@ def test_drive_child_runs_the_plan_and_fails_the_execution_on_error(db, engine, 
     monkeypatch.setattr(factory, "make_manager", lambda db, mode=None: _Manager())
     lifecycle._drive_child(engine, "e", PIPE, {"a": 1}, 7.0, "local")
     assert seen == [
-        {"execution_id": "e", "pipeline_name": PIPE, "runtime_params": {"a": 1},
-         "rate_limit_override": 7.0}
+        {
+            "execution_id": "e",
+            "pipeline_name": PIPE,
+            "runtime_params": {"a": 1},
+            "rate_limit_override": 7.0,
+        }
     ]
 
     class _Broken:
@@ -463,9 +487,9 @@ def test_drive_child_survives_a_failure_to_mark_failed(engine, monkeypatch, capl
 
     monkeypatch.setattr(factory, "make_manager", broken_manager)
     monkeypatch.setattr(
-        ExecutionManager, "update_execution_state", lambda *a, **k: (_ for _ in ()).throw(
-            RuntimeError("db down")
-        )
+        ExecutionManager,
+        "update_execution_state",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down")),
     )
     lifecycle._drive_child(engine, "e", PIPE, {}, None, None)
     assert "Failed to mark execution as failed" in caplog.text
@@ -499,9 +523,7 @@ def test_execution_stats_report_the_hooks(db) -> None:
     assert as_dict["hook_error"]
 
 
-async def test_startup_installs_the_hooks(
-    monkeypatch, caplog
-) -> None:
+async def test_startup_installs_the_hooks(monkeypatch, caplog) -> None:
     from reflowfy.reflow_manager.execution import _terminal_listeners
 
     # The removed MAX_JOBS_PER_MINUTE setting is not read, and not warned about.
@@ -517,9 +539,9 @@ async def test_startup_installs_the_hooks(
 
     monkeypatch.setattr(app_module, "_recover_interrupted_executions", no_recovery)
     monkeypatch.setattr(app_module, "init_dlq_scheduler", lambda f: None)
-    monkeypatch.setattr(app_module, "init_pipeline_scheduler", lambda f: (_ for _ in ()).throw(
-        RuntimeError("skip")
-    ))
+    monkeypatch.setattr(
+        app_module, "init_pipeline_scheduler", lambda f: (_ for _ in ()).throw(RuntimeError("skip"))
+    )
     monkeypatch.setattr(app_module, "init_content_dedup_scheduler", lambda: None)
     monkeypatch.setattr(app_module, "init_start_poller", lambda f: None)
 
@@ -555,9 +577,7 @@ def test_the_sweep_fires_hooks_a_dead_manager_never_claimed(db, engine, caplog) 
 
     assert lifecycle.sweep_lost_hooks(engine) == (1, 0)
 
-    assert [(kind, summary.execution_id) for kind, summary, _ in CALLS.calls] == [
-        ("complete", "e")
-    ]
+    assert [(kind, summary.execution_id) for kind, summary, _ in CALLS.calls] == [("complete", "e")]
     assert _row(db).hooks_finished_at is not None
     assert _row(db, "fresh").hooks_fired_at is None
     assert _row(db, "old").hooks_fired_at is None  # outside the window
@@ -571,7 +591,11 @@ def test_the_sweep_reports_a_hook_cut_short_and_does_not_rerun_it(db, engine, ca
     _execution(db, "completed", completed_at=long_ago, hooks_fired_at=long_ago)
     _execution(db, "completed", eid="running_hook", completed_at=_now(), hooks_fired_at=_now())
     _execution(
-        db, "failed", eid="done", completed_at=long_ago, hooks_fired_at=long_ago,
+        db,
+        "failed",
+        eid="done",
+        completed_at=long_ago,
+        hooks_fired_at=long_ago,
         hooks_finished_at=long_ago,
     )
 

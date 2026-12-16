@@ -214,6 +214,8 @@ class ReflowManager:
             "error_message": execution.error_message,
             "runtime_params": execution.public_params(),
             "rate_limit": execution.rate_limit,
+            # Completed with nothing from the source (no jobs, or 0 records fetched).
+            "no_data": bool(execution.no_data),
             "parent_execution_id": execution.parent_execution_id,
             "depth": execution.depth or 0,
             # Runs its jobs asked for (start_pipeline / pipeline_destination).
