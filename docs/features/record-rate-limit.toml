@@ -101,7 +101,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_record_rate_limit.py::TestOneRateForThePool::test_the_workers_share_the_rate_and_deliver_every_record_once",
 ]
-e2e_exempt = { "reflowfy/execution/record_rate.py:126-135" = "the database-error backoff needs Postgres to fail mid-job; unit-tested (test_a_database_error_is_waited_out_never_skipped)", "reflowfy/worker/executor.py:258-270" = "the job-too-long warning needs a job longer than 80% of the 1 h poll interval; unit-tested with the interval set to 0", "reflowfy/worker/executor.py:550-550" = "releasing dedup claims of a job stopped mid-send needs a dedup run cancelled while it waits; unit-tested (test_a_stopped_job_releases_its_dedup_claims_and_starts_nothing)" }
+e2e_exempt = { "reflowfy/execution/record_rate.py:160-169" = "the database-error backoff needs Postgres to fail mid-job; unit-tested (test_a_database_error_is_waited_out_never_skipped)", "reflowfy/worker/executor.py:267-279" = "the job-too-long warning needs a job longer than 80% of the 1 h poll interval; unit-tested with the interval set to 0", "reflowfy/worker/executor.py:559-559" = "releasing dedup claims of a job stopped mid-send needs a dedup run cancelled while it waits; unit-tested (test_a_stopped_job_releases_its_dedup_claims_and_starts_nothing)" }
 
 [cover.observability]
 logs = ["record_rate_paced", "record_rate_stopped", "record_rate_job_too_long", "record_rate_db_error", "record_rate_wait"]
@@ -198,6 +198,13 @@ unit = [
     "tests/unit/test_record_rate_limit.py::test_a_limit_set_after_planning_paces_jobs_already_queued",
     "tests/unit/test_record_rate_limit.py::test_a_lifted_limit_sends_unpaced_even_where_a_limit_is_refused",
     "tests/unit/test_record_rate_limit.py::test_a_failed_lookup_sends_at_the_planned_rate",
+    "tests/unit/test_record_rate_limit.py::test_a_failed_lookup_with_no_planned_limit_sends_unpaced",
+    "tests/unit/test_record_rate_limit.py::test_planning_still_fills_the_record_rate_a_change_left_out",
+    "tests/unit/test_record_rate_limit.py::test_planning_still_fills_the_job_rate_a_change_left_out",
+    "tests/unit/test_record_rate_limit.py::test_a_rate_is_read_at_most_once_a_second_per_run",
+    "tests/unit/test_record_rate_limit.py::test_a_failed_read_is_not_kept",
+    "tests/unit/test_record_rate_limit.py::test_expired_runs_are_dropped_once_many_are_remembered",
+    "tests/unit/test_record_rate_limit.py::test_a_worker_reads_a_runs_rate_once_for_jobs_a_second_apart",
     "tests/unit/test_record_rate_limit.py::test_the_end_of_a_run_deletes_the_record_bucket_unless_it_was_reopened",
     "tests/unit/test_rate_limiter_state.py::test_a_rate_changes_only_through_set_bucket_rate",
     "tests/unit/test_rate_limit_resolution.py::test_bucket_cleanup_errors_are_logged_not_raised",
@@ -220,7 +227,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_record_rate_limit.py::TestChangingTheRateMidRun::test_raising_the_rate_mid_run_reaches_every_worker",
     "tests/e2e_distributed/test_record_rate_limit.py::TestChangingTheRateMidRun::test_a_limit_put_on_a_run_without_one_paces_the_queued_jobs",
 ]
-e2e_exempt = { "reflowfy/worker/executor.py:242-249" = "a worker that cannot read the bucket needs Postgres to fail between the claim and the send; unit-tested (test_a_failed_lookup_sends_at_the_planned_rate)", "reflowfy/api/execution_routes.py:50-57" = "the manager unreachable from the API needs the manager down mid-test; unit-tested (test_a_manager_that_fails_or_cannot_be_reached_is_a_502)", "reflowfy/api/execution_routes.py:62-72" = "a manager answering 5xx needs it broken mid-test; unit-tested (test_a_manager_that_fails_or_cannot_be_reached_is_a_502)" }
+e2e_exempt = { "reflowfy/worker/executor.py:251-258" = "a worker that cannot read the bucket needs Postgres to fail between the claim and the send; unit-tested (test_a_failed_lookup_sends_at_the_planned_rate)", "reflowfy/api/execution_routes.py:50-57" = "the manager unreachable from the API needs the manager down mid-test; unit-tested (test_a_manager_that_fails_or_cannot_be_reached_is_a_502)", "reflowfy/api/execution_routes.py:62-72" = "a manager answering 5xx needs it broken mid-test; unit-tested (test_a_manager_that_fails_or_cannot_be_reached_is_a_502)" }
 
 [cover.observability]
 logs = ["rate_limit_changed", "record_rate_lookup_failed", "execution_manager_unreachable"]

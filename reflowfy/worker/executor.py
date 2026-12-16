@@ -8,6 +8,7 @@ deduplicates and sends, then records the outcome. The row writes and dedup claim
 import asyncio
 import time
 import traceback
+from functools import cached_property
 from typing import Any, Dict, List, Optional, cast
 
 
@@ -30,6 +31,8 @@ from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import (
     JobPacer,
+    RateOf,
+    cached_rate_of,
     database_rate_of,
     database_take,
     max_poll_seconds,
@@ -218,6 +221,11 @@ class WorkerExecutor(JobStore):
         finally:
             self.record_job_metrics(pipeline_name, stats)
 
+    @cached_property
+    def _record_rates(self) -> RateOf:
+        """Each run's record rate, read at most once a second by this worker."""
+        return cached_rate_of(database_rate_of(self._async_session))
+
     async def _pacer_for(
         self,
         stats: JobStats,
@@ -228,7 +236,8 @@ class WorkerExecutor(JobStore):
     ) -> Optional[JobPacer]:
         """The job's record-rate pacer; None when its run has no record rate limit.
 
-        The run's record bucket decides, read for every job: a limit set (or changed) with
+        The run's record bucket decides, read before every job (at most once a second per
+        run, :func:`cached_rate_of`): a limit set (or changed) with
         ``PATCH /executions/{id}/rate-limit`` after the job was planned applies to it too.
         A limit the job was planned with but no bucket means the run ended: the pacer's
         first take stops the job. A bucket at rate 0 (the limit lifted mid-run) means no
@@ -238,7 +247,7 @@ class WorkerExecutor(JobStore):
         key = record_bucket_key(pipeline_name, execution_id)
         planned = _record_rate_of(metadata)
         try:
-            rate = await database_rate_of(self._async_session)(key)
+            rate = await self._record_rates(key)
         except Exception:
             # Fails open like the claim: no job waits on a lookup of a limit it may not have.
             logger.warning(

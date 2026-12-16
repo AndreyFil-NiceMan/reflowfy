@@ -289,13 +289,13 @@ job for every pipeline).
   calls no longer reset an existing bucket's rate, and wait at most a second between tries.
 - Record rate: the bucket's rate is updated in place; a lifted limit keeps its bucket at rate
   0 (grants anything) because running jobs read a missing bucket as "the run ended". The
-  worker reads the bucket for every job before it sends (so jobs planned without a limit are
-  paced once one is set), and the pacer follows the rate each take returns. A job that
-  started sending with no bucket at all finishes unpaced.
+  worker reads the bucket before every job it sends, at most once a second per run
+  (`cached_rate_of`), so jobs planned without a limit are paced once one is set, within about
+  a second; the pacer follows the rate each take returns. A job that started sending with no
+  bucket at all finishes unpaced.
 - Observability: `rate_limit_changed` (field, old, new) on the manager, `rate_limit_changed_at`
   in stats, `record_rate_lookup_failed` when a worker could not read the bucket (it then sends
   at the planned rate). No metric: a rate is state.
-- Cost: the per-job read is one primary-key SELECT on `rate_limit_state` before the send, for
-  every job of every pipeline (a pipeline that never had a record limit included). That is
-  what lets a limit set mid-run reach jobs already queued. It is not measured on high
-  job-count runs; `scripts/bench_large_push.py` counts statements if it ever matters.
+- Cost: measured in `docs/perf/worker-rate-lookup.md`. Read per job, the lookup (a session:
+  pool ping, BEGIN, SELECT, ROLLBACK, ~0.7 ms on localhost) cost every pipeline 15–20% of a
+  short job's throughput; the one-second cache per run per worker removes it.

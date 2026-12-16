@@ -19,7 +19,8 @@ database error is waited out (with backoff): the limit is never exceeded.
 
 import asyncio
 import os
-from typing import Any, Awaitable, Callable, Optional, Tuple
+import time
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from reflowfy.core.record_rate import RecordRateStopped
 from reflowfy.observability.logging import get_logger
@@ -36,6 +37,8 @@ RateOf = Callable[[str], Awaitable[Optional[float]]]
 LEASE_MAX = 100  # tokens taken per request, at most (about a second's worth below 6000/min)
 MAX_SLEEP_SECONDS = 5.0  # between two asks while waiting (so an ended run is noticed)
 DB_BACKOFF_MAX_SECONDS = 30.0
+RATE_CACHE_SECONDS = 1.0  # how long a worker reuses a run's rate before reading it again
+RATE_CACHE_PRUNE_SIZE = 256  # runs remembered before expired entries are dropped
 
 
 def database_take(session_factory: Callable[[], Any]) -> Take:
@@ -56,6 +59,37 @@ def database_rate_of(session_factory: Callable[[], Any]) -> RateOf:
             return await token_bucket.rate_of(session, key)
 
     return rate_of
+
+
+def cached_rate_of(
+    rate_of: RateOf,
+    seconds: float = RATE_CACHE_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> RateOf:
+    """``rate_of`` read at most once per ``seconds`` per bucket; "no bucket" is kept too.
+
+    The worker asks before every job, and a session per ask cost about 0.7 ms (pool
+    ping, BEGIN, SELECT, ROLLBACK): a fifth of a short job's time on every pipeline,
+    including the ones that never have a record limit. A rate changed mid-run now
+    reaches new jobs within ``seconds``, the delay the manager's dispatch loop already
+    has. Jobs already sending follow the rate each take returns, uncached, and a take
+    still finds a deleted bucket at once. A failed read is not kept.
+    """
+    cache: Dict[str, Tuple[float, Optional[float]]] = {}
+
+    async def cached(key: str) -> Optional[float]:
+        now = clock()
+        hit = cache.get(key)
+        if hit is not None and now - hit[0] < seconds:
+            return hit[1]
+        rate = await rate_of(key)
+        if len(cache) >= RATE_CACHE_PRUNE_SIZE:
+            for stale in [k for k, (at, _) in cache.items() if now - at >= seconds]:
+                del cache[stale]
+        cache[key] = (now, rate)
+        return rate
+
+    return cached
 
 
 def max_poll_seconds() -> float:

@@ -37,8 +37,10 @@ from reflowfy.destinations.fan_out import fan_out
 from reflowfy.destinations.kafka import KafkaDestination
 from reflowfy.destinations.pipeline import PipelineDestination
 from reflowfy.execution import record_rate as record_rate_mod
+from reflowfy.execution import record_rate as record_rate_mod
 from reflowfy.execution.record_rate import (
     JobPacer,
+    cached_rate_of,
     database_rate_of,
     database_take,
     max_poll_seconds,
@@ -1065,3 +1067,79 @@ def test_a_changed_job_rate_ends_the_send_chunk(db, monkeypatch) -> None:
     jobs = JobManager(db).get_pending_jobs("x", limit=5)
     asyncio.run(runner._send_jobs("x", "p:x", 6.0, "me", jobs))
     assert answers == [False, False, True]
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _counting_rate_of(answers: Dict[str, Optional[float]], asked: List[str]) -> Any:
+    async def rate_of(key: str) -> Optional[float]:
+        asked.append(key)
+        if key == "broken":
+            raise RuntimeError("db down")
+        return answers.get(key)
+
+    return rate_of
+
+
+async def test_a_rate_is_read_at_most_once_a_second_per_run() -> None:
+    asked: List[str] = []
+    answers: Dict[str, Optional[float]] = {"a": 10.0}
+    clock = _Clock()
+    rate_of = cached_rate_of(_counting_rate_of(answers, asked), seconds=1.0, clock=clock)
+
+    assert await rate_of("a") == 10.0
+    answers["a"] = 0.0  # changed meanwhile: not seen until the second is up
+    clock.now += 0.9
+    assert await rate_of("a") == 10.0
+    assert await rate_of("none") is None  # "no bucket" is kept as well
+    assert await rate_of("none") is None
+    clock.now += 0.2
+    assert await rate_of("a") == 0.0
+    assert asked == ["a", "none", "a"]
+
+
+async def test_a_failed_read_is_not_kept() -> None:
+    asked: List[str] = []
+    rate_of = cached_rate_of(_counting_rate_of({}, asked), clock=_Clock())
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            await rate_of("broken")
+    assert asked == ["broken", "broken"]
+
+
+async def test_expired_runs_are_dropped_once_many_are_remembered(monkeypatch) -> None:
+    monkeypatch.setattr(record_rate_mod, "RATE_CACHE_PRUNE_SIZE", 3)
+    asked: List[str] = []
+    clock = _Clock()
+    rate_of = cached_rate_of(_counting_rate_of({}, asked), seconds=1.0, clock=clock)
+    for key in ("a", "b", "c"):
+        await rate_of(key)
+    clock.now += 0.5
+    await rate_of("d")  # three remembered, none expired: nothing dropped
+    clock.now += 0.6  # a, b, c expired; d not
+    await rate_of("e")  # four remembered: the expired three go
+    asked.clear()
+    await rate_of("d")
+    await rate_of("a")
+    assert asked == ["a"]
+
+
+async def test_a_worker_reads_a_runs_rate_once_for_jobs_a_second_apart(monkeypatch) -> None:
+    asked: List[str] = []
+    monkeypatch.setattr(
+        executor_mod, "database_rate_of", lambda factory: _counting_rate_of({}, asked)
+    )
+    executor = WorkerExecutor(database_url="sqlite+aiosqlite:///:memory:")
+    try:
+        for _ in range(3):
+            assert await executor._pacer_for(JobStats(), PIPE, "e", {}, 3) is None
+        assert executor._record_rates is executor._record_rates
+    finally:
+        await executor.close()
+    assert asked == [record_bucket_key(PIPE, "e")]

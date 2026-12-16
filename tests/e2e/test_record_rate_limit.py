@@ -258,10 +258,11 @@ class TestChangingTheRateMidRun:
         self, manager, run_key
     ):
         # Planned with no record limit, jobs queued out one a second (rate_limit 60): the
-        # first may send before the limit arrives, every later one is paced by it.
+        # first may send before the limit arrives, and a worker keeps the rate it read for
+        # up to a second, so the second may too; every job after that is paced by it.
         execution_id = _start(
             manager,
-            {"run": run_key, "count": 30, "batch_size": 10},
+            {"run": run_key, "count": 50, "batch_size": 10},
             record_rate_limit=0,
             rate_limit=60,
         )
@@ -269,10 +270,10 @@ class TestChangingTheRateMidRun:
         stats = _wait(manager, execution_id)
 
         assert stats["state"] == "completed", stats
-        assert len(_items(run_key)) == 30
+        assert len(_items(run_key)) == 50
         jobs = _jobs(manager, execution_id)
         paced = [j for j in jobs if j["stats"].get("record_rate_limit") == 300]
-        assert len(paced) >= 2, jobs
+        assert len(paced) >= 3, jobs
         assert all(j["stats"]["record_rate_tokens"] == 10 for j in paced)
         # 10 records from one token at 5 a second take about 1.8 s.
         assert all(j["stats"]["record_rate_wait_seconds"] >= 1.0 for j in paced), paced

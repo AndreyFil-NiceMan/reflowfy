@@ -99,8 +99,9 @@ class TestChangingTheRateMidRun:
         assert stats["state"] == "completed", stats
         assert_exactly_once(sink, channel, range(1, 241))
         jobs = manager.jobs(execution)
-        # The first job may send before the limit arrives (dispatch starts with /run);
-        # every later one, planned without a limit, read the run's bucket and paid for it.
+        # Jobs that start before the limit arrives (dispatch starts with /run), or within
+        # the second a worker keeps the rate it read, send unpaced: at 2 jobs a second, a
+        # few. Every later one, planned without a limit, read the run's bucket and paid.
         paced = [j for j in jobs if j["stats"].get("record_rate_limit") == 1200]
-        assert len(paced) >= len(jobs) - 1, jobs
+        assert len(paced) >= len(jobs) - 4, jobs
         assert all(j["stats"]["record_rate_tokens"] == 20 for j in paced), paced
