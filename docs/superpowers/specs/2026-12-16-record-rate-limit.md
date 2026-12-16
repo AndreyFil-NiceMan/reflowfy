@@ -124,14 +124,18 @@ Each destination declares how it is paced. This is one internal class attribute,
 |---|---|---|
 | `"slices"` | `KafkaDestination`, `ConsoleDestination` | `send_with_retry` sends the records in slices of `lease` records: `acquire(len(slice))`, then `send(slice)`. **Each slice has its own retry**, so a failure in slice 3 does not re-send slices 1–2. With no limiter it is one slice, exactly as today. |
 | `"per_request"` | `ApiDestination` with `per_record=True` | `_send_per_record`'s `send_one` does `await limiter.acquire(1)` before each request, inside the existing `budget` semaphore. Concurrency and rate then compose: at most `concurrency` requests in flight, and at most `rate` requests per minute. |
-| `"batch"` (default) | `ApiDestination` batch mode, user subclasses | `acquire(len(records))` once, then one `send(records)`. A batch request body is built from the whole job, so it cannot be split. It waits `len/rate`, then sends. This is documented. |
+| `"batch"` (default) | user subclasses | `acquire(len(records))` once, then one `send(records)`. It waits `len/rate`, then sends. Documented. |
+| `"refuse"` | `ApiDestination` batch mode | **Refused** (decided 2026-12-16): with a record rate limit the job fails before sending, `ValueError` (never retried): "a record rate limit needs api_destination(per_record=True); a batch request is one job: use rate_limit (jobs/min)". |
 | `"none"` | `PipelineDestination` | Takes no tokens. The records start a child run, which has its own limits. |
 
 - **Record destinations and `fan_out`** need nothing extra: every group is a `BaseDestination`
   whose `send_with_retry` paces itself, all against the same limiter. One record sent to two topics
   costs two tokens, because it is two writes downstream.
-- **Retries cost tokens again**, inside the retried call. It is real traffic to the downstream
-  system, which is what the limit protects.
+- **Only the first attempt costs tokens** (decided 2026-12-16). Within one job attempt, the
+  destination remembers which records already paid (by `id(record)`, kept for the send), and a
+  step retry (`send_with_retry`, a per-slice retry, a re-sent request) takes no new tokens. A new
+  attempt of the whole job (`job_retry`, a lease re-run) pays again: it is a new delivery and may
+  not have sent anything the first time.
 - **Records dropped by dedup or transformations cost nothing.** Tokens are taken at send, after
   both.
 - **The job stays alive while it waits.** The job heartbeat (`_heartbeat_job`) already runs for
@@ -163,8 +167,8 @@ The bar: a job slowed by the limit must not look like a slow destination.
 - **Job stats:** `JobStats.record_rate_wait_seconds` and `record_rate_tokens`, present only when
   the job had a record limit. They land in `jobs.stats`. `/executions/{id}/stats` adds
   `record_rate_limit` and the summed `record_rate_wait_seconds`.
-- **Metric:** none new. Waiting is not an outcome, `step_retries_total` set the bar for new
-  counters, and the time is queryable from the stats. See open question 1.
+- **Metric** (decided 2026-12-16): `reflowfy_record_rate_wait_seconds_total{pipeline}`, the
+  seconds sends waited for tokens, so a dashboard tells "throttled" from "slow destination".
 - The execution's `to_dict` shows `record_rate_limit`, so `GET /executions/...` shows what the run
   used.
 
@@ -251,16 +255,12 @@ The bar: a job slowed by the limit must not look like a slow destination.
 If Docker or a distributed stack isn't available in this container, I'll say so at that gate
 rather than skip it.
 
-## 8. Open questions
+## 8. Decisions and open questions
 
-1. **A metric?** A counter `reflowfy_record_rate_wait_seconds_total{pipeline}` would let a
-   dashboard show "throttled vs slow". The plan says no (the stats cover it); say yes if you want
-   it on Grafana.
-2. **Retries cost tokens.** The plan says yes, because it protects the downstream system. The
-   alternative is to count only first attempts, so the rate equals unique records/min.
-3. **Fallback when the bucket is gone** paces at the full rate *per worker*. That can exceed the
-   total by the number of workers for the jobs still running at the very end of an execution. The
-   alternative is to stop sending and fail the job, which seems worse.
-4. **The batch `api_destination`** waits the whole `len/rate` and then sends one request. Is that
-   acceptable, or should a record limit on a batch API destination be refused at
-   `define_destination` time?
+- **Decided:** add the metric; only the first attempt costs tokens; refuse a batch
+  `api_destination` under a record limit.
+- **Open, the bucket gone mid-job:** `/cancel` cancels only unstarted jobs, then
+  `notify_terminal` → `lifecycle.run_terminal_work` deletes the buckets while jobs already
+  `running` keep sending (same for `PATCH …/state` → failed). Options: (a) the job stops sending
+  and ends `cancelled`; (b) the record bucket outlives the run until its last running job ends.
+  The "pace locally" fallback is rejected.
