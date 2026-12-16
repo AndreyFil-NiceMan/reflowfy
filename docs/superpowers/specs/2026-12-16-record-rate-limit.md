@@ -295,3 +295,7 @@ job for every pipeline).
 - Observability: `rate_limit_changed` (field, old, new) on the manager, `rate_limit_changed_at`
   in stats, `record_rate_lookup_failed` when a worker could not read the bucket (it then sends
   at the planned rate). No metric: a rate is state.
+- Cost: the per-job read is one primary-key SELECT on `rate_limit_state` before the send, for
+  every job of every pipeline (a pipeline that never had a record limit included). That is
+  what lets a limit set mid-run reach jobs already queued. It is not measured on high
+  job-count runs; `scripts/bench_large_push.py` counts statements if it ever matters.

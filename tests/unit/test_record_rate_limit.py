@@ -798,16 +798,34 @@ async def test_a_lifted_limit_sends_unpaced_even_where_a_limit_is_refused(
     assert "record_rate_limit" not in job.stats
 
 
+def _broken_rate_of(session_factory: Any) -> Any:
+    async def rate_of(key: str) -> Optional[float]:
+        raise RuntimeError("db down")
+
+    return rate_of
+
+
 async def test_a_failed_lookup_sends_at_the_planned_rate(
     worker_db, db_file, monkeypatch, caplog
 ) -> None:
-    def broken(session_factory: Any) -> Any:
-        async def rate_of(key: str) -> Optional[float]:
-            raise RuntimeError("db down")
+    RateLimiter(worker_db).set_bucket_rate(record_bucket_key(PIPE, "e"), 600.0)
+    monkeypatch.setattr(executor_mod, "database_rate_of", _broken_rate_of)
+    destination = _Sent()
+    _register(monkeypatch, destination)
 
-        return rate_of
+    assert await _run(db_file, _payload(600.0)) is True
 
-    monkeypatch.setattr(executor_mod, "database_rate_of", broken)
+    assert destination.sent == [{"id": 0}, {"id": 1}, {"id": 2}]
+    stats = _job(worker_db).stats
+    assert stats["record_rate_limit"] == 600.0
+    assert stats["record_rate_tokens"] == 3
+    assert any(getattr(r, "event", None) == "record_rate_lookup_failed" for r in caplog.records)
+
+
+async def test_a_failed_lookup_with_no_planned_limit_sends_unpaced(
+    worker_db, db_file, monkeypatch, caplog
+) -> None:
+    monkeypatch.setattr(executor_mod, "database_rate_of", _broken_rate_of)
     destination = _Sent()
     _register(monkeypatch, destination)
 
@@ -870,6 +888,7 @@ def test_changing_both_rates_saves_them_and_moves_the_buckets(db, caplog) -> Non
     row = db.query(Execution).one()
     assert (row.rate_limit, row.record_rate_limit) == (120.0, 600.0)
     assert row.rate_limit_changed_at is not None
+    assert row.to_dict()["rate_limit_changed_at"] == row.rate_limit_changed_at.isoformat()
     events = [r for r in caplog.records if getattr(r, "event", None) == "rate_limit_changed"]
     assert [getattr(r, "rate_field") for r in events] == ["rate_limit", "record_rate_limit"]
     assert getattr(events[0], "old_rate") == 60.0 and getattr(events[0], "new_rate") == 120.0

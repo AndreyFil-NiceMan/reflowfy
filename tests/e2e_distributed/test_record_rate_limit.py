@@ -86,7 +86,7 @@ class TestChangingTheRateMidRun:
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
         # No record limit, but a job rate of 120 a minute queues the jobs out over 6 s;
-        # the record limit set right away reaches the jobs planned and queued without it.
+        # the record limit set right after /run reaches the jobs planned and queued without it.
         execution = manager.run(
             PIPELINE, params(total=240, per_job=20), record_rate_limit=0, rate_limit=120
         )
@@ -99,6 +99,8 @@ class TestChangingTheRateMidRun:
         assert stats["state"] == "completed", stats
         assert_exactly_once(sink, channel, range(1, 241))
         jobs = manager.jobs(execution)
-        # Every job, planned without a limit, read the run's bucket and took its tokens.
-        assert all(j["stats"]["record_rate_limit"] == 1200 for j in jobs), jobs
-        assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 240
+        # The first job may send before the limit arrives (dispatch starts with /run);
+        # every later one, planned without a limit, read the run's bucket and paid for it.
+        paced = [j for j in jobs if j["stats"].get("record_rate_limit") == 1200]
+        assert len(paced) >= len(jobs) - 1, jobs
+        assert all(j["stats"]["record_rate_tokens"] == 20 for j in paced), paced
