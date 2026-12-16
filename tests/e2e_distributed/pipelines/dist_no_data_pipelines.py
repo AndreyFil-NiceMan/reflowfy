@@ -7,18 +7,22 @@ dist_no_data   ``mode="no_jobs"``: plans no job (an empty source), so the manage
                ``mode="with_data"``: as no_records, but the last job fetches one record,
                delivered to the sink channel ``run``: an ordinary success.
                A custom source and not ``job([])``: an empty static slice plans no job.
+               ``on_execution_complete`` posts its ``ExecutionSummary`` to the sink
+               channel ``<run>-hook``, so a test reads ``summary.no_data`` as a hook gets it.
 
 Copy into a project with ``sync_pipelines.sh`` like the other ``dist_*.py`` files.
 """
 
 from typing import Any, Dict, Iterator, List, Literal, Optional
 
+import httpx
 from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
     AbstractPipeline,
     BaseDestination,
     BaseSource,
+    ExecutionSummary,
     Param,
     Records,
     RuntimeParams,
@@ -80,3 +84,10 @@ class DistNoData(AbstractPipeline[DistNoDataParams]):
         body: Dict[str, Any] = {"records": [{"id": r["id"]} for r in records]}
         url = f"{runtime_params.get('sink_url', SINK)}/ingest/{runtime_params['run']}"
         return api_destination(url=url, body=body)
+
+    def on_execution_complete(
+        self, summary: ExecutionSummary, runtime_params: DistNoDataParams
+    ) -> None:
+        url = f"{runtime_params.get('sink_url', SINK)}/ingest/{runtime_params['run']}-hook"
+        body = {"records": [{"id": "complete"}], "summary": summary.to_dict()}
+        httpx.post(url, json=body, timeout=10).raise_for_status()

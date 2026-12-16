@@ -7,25 +7,30 @@ returns nothing (as a custom source that plans its jobs without asking whether t
 hold data): they run, and the execution completes marked ``no_data`` too.
 ``mode="with_data"``: the last of the two jobs fetches a record, so the run is an
 ordinary success (``no_data`` false).
-Writes to the console: nothing is sent unless a job fetched a record.
+Writes to the console: nothing is sent unless a job fetched a record. With ``run`` set,
+``on_execution_complete`` posts its ``ExecutionSummary`` to the mock server
+(``/gaps/<run>/hook_complete``), so a test reads ``summary.no_data`` as a hook gets it.
 
 A custom source and not ``job([])``: an empty static slice plans no job at all.
 """
 
 from typing import Any, Dict, Iterator, List, Literal, Optional
 
+import httpx
 from typing_extensions import Annotated, NotRequired
 
 from reflowfy import (
     AbstractPipeline,
     BaseDestination,
     BaseSource,
+    ExecutionSummary,
     Param,
     Records,
     RuntimeParams,
     Transformations,
 )
 from tests.e2e.test_pipelines.destinations import e2e_console
+from tests.e2e.test_pipelines.framework_gaps_pipelines import gap_url
 
 
 class E2EEmptyPagesSource(BaseSource):
@@ -50,6 +55,7 @@ class NoDataParams(RuntimeParams, total=False):
         NotRequired[Literal["no_jobs", "no_records", "with_data"]],
         Param("What is empty", default="no_jobs"),
     ]
+    run: NotRequired[str]
 
 
 class E2ENoDataPipeline(AbstractPipeline[NoDataParams]):
@@ -68,3 +74,11 @@ class E2ENoDataPipeline(AbstractPipeline[NoDataParams]):
 
     def define_destination(self, records: Records, runtime_params: NoDataParams) -> BaseDestination:
         return e2e_console()
+
+    def on_execution_complete(
+        self, summary: ExecutionSummary, runtime_params: NoDataParams
+    ) -> None:
+        run = runtime_params.get("run")
+        if run:
+            url = gap_url(run, "hook_complete")
+            httpx.post(url, json=summary.to_dict(), timeout=10).raise_for_status()

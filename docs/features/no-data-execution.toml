@@ -58,8 +58,9 @@ metrics = ['reflowfy_executions_no_data_total{reason="no_records"}']
 
 [[cover]]
 what = """no_data is shown where an execution is read: the manager's /executions/{id}/stats,
-the public API's /executions/{id}/status, the execution's to_dict, and the ExecutionSummary
-the end hooks get"""
+the public API's /executions/{id}/status and the ExecutionSummary the end hooks get (e2e and
+distributed tests read the summary their pipeline's on_execution_complete posts). The
+execution's to_dict (returned by /pause and /resume) carries it too: unit-tested."""
 source = [
     "reflowfy/api/app.py",
     "reflowfy/reflow_manager/manager.py",
@@ -72,8 +73,14 @@ unit = [
     "tests/unit/test_lifecycle_hooks.py::test_the_summary_says_whether_the_run_had_no_data",
     "tests/unit/test_api_app.py::TestBuiltinEndpoints::test_execution_status_says_when_the_run_had_no_data",
 ]
-e2e = ["tests/e2e/test_no_data.py::test_a_source_that_plans_no_job_completes_with_no_data"]
-e2e_dist = ["tests/e2e_distributed/test_no_data.py::test_jobs_that_fetch_no_record_on_the_workers_complete_with_no_data"]
+e2e = [
+    "tests/e2e/test_no_data.py::test_a_source_that_plans_no_job_completes_with_no_data",
+    "tests/e2e/test_no_data.py::test_a_run_where_one_job_fetched_a_record_is_not_marked_no_data",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_no_data.py::test_jobs_that_fetch_no_record_on_the_workers_complete_with_no_data",
+    "tests/e2e_distributed/test_no_data.py::test_a_run_where_one_worker_job_fetched_a_record_is_not_marked_no_data",
+]
 
 [cover.observability]
 none = "surfaces the flag the entries above store and log; no new outcome of its own"

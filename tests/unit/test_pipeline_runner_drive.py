@@ -1081,6 +1081,8 @@ def test_no_data_describes_the_latest_end_of_a_reopened_run(db):
             "completed",
             False,
         ),
+        # SkipJob() with no reason stores "" (str of the exception): still a drop.
+        ([("completed", {"records_input": 0, "skip_reason": ""})], "completed", False),
         ([("completed", {"records_input": 0, "skip_reason": None})], "completed", True),
         # A failed run is failed, whatever it fetched.
         ([("completed", {"records_input": 0}), ("failed", {"records_input": 0})], "failed", False),
