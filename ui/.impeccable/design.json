@@ -1,0 +1,841 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-16T14:48:20+00:00",
+  "title": "Design System: Reflowfy console",
+  "seededFrom": "seed:adffe238ecf18889",
+  "extensions": {
+    "colorMeta": {
+      "board": {
+        "role": "primary",
+        "displayName": "Board Blue-Black",
+        "canonical": "#0d1b2e",
+        "tonalRamp": [
+          "#080b10",
+          "#1f262f",
+          "#384352",
+          "#536277",
+          "#748499",
+          "#9aa6b8",
+          "#c1cad7",
+          "#eaeff6"
+        ]
+      },
+      "board-raised": {
+        "role": "primary",
+        "displayName": "Board Raised",
+        "canonical": "#13253d",
+        "tonalRamp": [
+          "#070b11",
+          "#1d2631",
+          "#364355",
+          "#50637b",
+          "#71849e",
+          "#97a6bb",
+          "#bfcad9",
+          "#e9eff8"
+        ]
+      },
+      "board-row": {
+        "role": "primary",
+        "displayName": "Board Row",
+        "canonical": "#102138",
+        "tonalRamp": [
+          "#080b11",
+          "#1e2631",
+          "#364354",
+          "#51627b",
+          "#71849d",
+          "#98a6bb",
+          "#bfcad9",
+          "#e9eff8"
+        ]
+      },
+      "board-line": {
+        "role": "primary",
+        "displayName": "Board Line",
+        "canonical": "#24395a",
+        "tonalRamp": [
+          "#070b13",
+          "#1c2534",
+          "#34435a",
+          "#4d6282",
+          "#6e83a5",
+          "#95a6c1",
+          "#bdcade",
+          "#e8effb"
+        ]
+      },
+      "board-ink": {
+        "role": "primary",
+        "displayName": "Board Ink",
+        "canonical": "#f3f5f8",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#242526",
+          "#414244",
+          "#606164",
+          "#818285",
+          "#a4a5a7",
+          "#c8c9ca",
+          "#eeeeef"
+        ]
+      },
+      "board-dim": {
+        "role": "primary",
+        "displayName": "Board Dim",
+        "canonical": "#a3b3c9",
+        "tonalRamp": [
+          "#090b0f",
+          "#20262e",
+          "#39434f",
+          "#556274",
+          "#768496",
+          "#9ba6b5",
+          "#c2cad5",
+          "#eaeff5"
+        ]
+      },
+      "amber": {
+        "role": "secondary",
+        "displayName": "Signal Amber",
+        "canonical": "#f5b72e",
+        "tonalRamp": [
+          "#140900",
+          "#372000",
+          "#5e3a00",
+          "#885600",
+          "#ac7700",
+          "#c79e50",
+          "#e2c591",
+          "#fdeccf"
+        ]
+      },
+      "amber-ink": {
+        "role": "secondary",
+        "displayName": "Amber Ink",
+        "canonical": "#3a2700",
+        "tonalRamp": [
+          "#0f0a04",
+          "#2c2415",
+          "#4d4028",
+          "#715e3e",
+          "#937f5e",
+          "#b3a388",
+          "#d3c8b5",
+          "#f4eee3"
+        ]
+      },
+      "ground": {
+        "role": "neutral",
+        "displayName": "Platform Ground",
+        "canonical": "#eef1f4",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#242526",
+          "#404244",
+          "#5f6164",
+          "#808385",
+          "#a3a5a7",
+          "#c8c9cb",
+          "#eeeeef"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Surface",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "surface-2": {
+        "role": "neutral",
+        "displayName": "Surface 2",
+        "canonical": "#f6f8fa",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242526",
+          "#414243",
+          "#606163",
+          "#818284",
+          "#a4a5a6",
+          "#c8c9ca",
+          "#eeeeef"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#0f1a28",
+        "tonalRamp": [
+          "#090b0f",
+          "#20262d",
+          "#3a434e",
+          "#566272",
+          "#778494",
+          "#9ca6b3",
+          "#c3cad3",
+          "#ebeff4"
+        ]
+      },
+      "ink-2": {
+        "role": "neutral",
+        "displayName": "Ink 2",
+        "canonical": "#445266",
+        "tonalRamp": [
+          "#080b10",
+          "#20252e",
+          "#394350",
+          "#556275",
+          "#768397",
+          "#9ba6b6",
+          "#c2cad5",
+          "#eaeff6"
+        ]
+      },
+      "ink-3": {
+        "role": "neutral",
+        "displayName": "Ink 3",
+        "canonical": "#5f6c7d",
+        "tonalRamp": [
+          "#090b0f",
+          "#20262c",
+          "#3a434d",
+          "#576271",
+          "#778393",
+          "#9ca6b3",
+          "#c3cad3",
+          "#ebeff4"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Line",
+        "canonical": "#d6dce4",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#232528",
+          "#3f4247",
+          "#5d6268",
+          "#7e8389",
+          "#a1a5ab",
+          "#c6c9cd",
+          "#edeff1"
+        ]
+      },
+      "line-strong": {
+        "role": "neutral",
+        "displayName": "Line Strong",
+        "canonical": "#b9c2ce",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#22252a",
+          "#3d4249",
+          "#5b626b",
+          "#7c838d",
+          "#a0a6ae",
+          "#c5c9cf",
+          "#eceff2"
+        ]
+      },
+      "run": {
+        "role": "tertiary",
+        "displayName": "Run Blue",
+        "canonical": "#1f5fd6",
+        "tonalRamp": [
+          "#010921",
+          "#082151",
+          "#143c88",
+          "#2259c2",
+          "#437de9",
+          "#75a4f9",
+          "#a7caff",
+          "#dbf0ff"
+        ]
+      },
+      "run-soft": {
+        "role": "tertiary",
+        "displayName": "Run Soft",
+        "canonical": "#e4ecfb",
+        "tonalRamp": [
+          "#0a0b0e",
+          "#22252a",
+          "#3e424a",
+          "#5b616d",
+          "#7c838f",
+          "#a0a5af",
+          "#c5c9d0",
+          "#eceef3"
+        ]
+      },
+      "ok": {
+        "role": "tertiary",
+        "displayName": "Ok Green",
+        "canonical": "#1d7448",
+        "tonalRamp": [
+          "#020f06",
+          "#0b2c1a",
+          "#194d31",
+          "#29714a",
+          "#4d946a",
+          "#7fb392",
+          "#afd4bb",
+          "#e0f5e6"
+        ]
+      },
+      "ok-soft": {
+        "role": "tertiary",
+        "displayName": "Ok Soft",
+        "canonical": "#e1f1e8",
+        "tonalRamp": [
+          "#090c0a",
+          "#212723",
+          "#3c4440",
+          "#58655e",
+          "#79867f",
+          "#9ea8a2",
+          "#c4cbc7",
+          "#ebf0ed"
+        ]
+      },
+      "fail": {
+        "role": "tertiary",
+        "displayName": "Clock Red",
+        "canonical": "#c8281e",
+        "tonalRamp": [
+          "#1d0201",
+          "#490906",
+          "#7a1610",
+          "#af241b",
+          "#d74d3f",
+          "#ee8273",
+          "#ffb2a6",
+          "#ffe2da"
+        ]
+      },
+      "fail-deep": {
+        "role": "tertiary",
+        "displayName": "Clock Red Deep",
+        "canonical": "#8f1710",
+        "tonalRamp": [
+          "#1a0403",
+          "#42130e",
+          "#70261e",
+          "#a13a2f",
+          "#c85d4f",
+          "#e08b7e",
+          "#f6b7ad",
+          "#ffe5de"
+        ]
+      },
+      "fail-soft": {
+        "role": "tertiary",
+        "displayName": "Fail Soft",
+        "canonical": "#fbe6e4",
+        "tonalRamp": [
+          "#0e0a0a",
+          "#2a2322",
+          "#4a3f3e",
+          "#6d5d5b",
+          "#8f7e7c",
+          "#afa1a0",
+          "#d0c6c5",
+          "#f3edec"
+        ]
+      },
+      "warn": {
+        "role": "tertiary",
+        "displayName": "Warn Ochre",
+        "canonical": "#b36b00",
+        "tonalRamp": [
+          "#150700",
+          "#391d00",
+          "#623600",
+          "#8e5000",
+          "#b27227",
+          "#cd9966",
+          "#e7c19e",
+          "#ffead6"
+        ]
+      },
+      "warn-ink": {
+        "role": "tertiary",
+        "displayName": "Warn Ink",
+        "canonical": "#7f4c00",
+        "tonalRamp": [
+          "#130901",
+          "#352007",
+          "#5b3a12",
+          "#84561f",
+          "#a77742",
+          "#c49d75",
+          "#e0c4a8",
+          "#fcebdb"
+        ]
+      },
+      "warn-soft": {
+        "role": "tertiary",
+        "displayName": "Warn Soft",
+        "canonical": "#fdf0d8",
+        "tonalRamp": [
+          "#0d0b07",
+          "#29241c",
+          "#484134",
+          "#6a604d",
+          "#8b816e",
+          "#aca495",
+          "#cec8bd",
+          "#f1eee8"
+        ]
+      },
+      "dedup": {
+        "role": "tertiary",
+        "displayName": "Dedup Teal",
+        "canonical": "#2a7280",
+        "tonalRamp": [
+          "#020d10",
+          "#0d2a2f",
+          "#1d4952",
+          "#2d6b77",
+          "#508d9a",
+          "#81aeb8",
+          "#b0d0d7",
+          "#e0f2f6"
+        ]
+      },
+      "dedup-soft": {
+        "role": "tertiary",
+        "displayName": "Dedup Soft",
+        "canonical": "#e0f0f2",
+        "tonalRamp": [
+          "#090c0c",
+          "#212627",
+          "#3b4445",
+          "#586465",
+          "#788587",
+          "#9da7a9",
+          "#c3cbcc",
+          "#ebeff0"
+        ]
+      },
+      "idle": {
+        "role": "tertiary",
+        "displayName": "Idle Grey",
+        "canonical": "#6b7685",
+        "tonalRamp": [
+          "#090b0e",
+          "#21252b",
+          "#3c434c",
+          "#59626f",
+          "#798391",
+          "#9ea6b1",
+          "#c4cad2",
+          "#ebeff3"
+        ]
+      },
+      "idle-soft": {
+        "role": "tertiary",
+        "displayName": "Idle Soft",
+        "canonical": "#eceff3",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#242526",
+          "#404244",
+          "#5f6164",
+          "#808286",
+          "#a3a5a8",
+          "#c8c9cb",
+          "#eeeeef"
+        ]
+      },
+      "dispatch": {
+        "role": "tertiary",
+        "displayName": "Dispatch Blue",
+        "canonical": "#7d9fd8",
+        "tonalRamp": [
+          "#060b16",
+          "#18253b",
+          "#2e4264",
+          "#456190",
+          "#6683b4",
+          "#8ea6ce",
+          "#b9cae7",
+          "#e5efff"
+        ]
+      },
+      "run-on-board": {
+        "role": "tertiary",
+        "displayName": "Run on Board",
+        "canonical": "#9cc1ff",
+        "tonalRamp": [
+          "#050b16",
+          "#18253c",
+          "#2d4265",
+          "#446193",
+          "#6483b7",
+          "#8da6d0",
+          "#b8cae8",
+          "#e5efff"
+        ]
+      },
+      "ok-on-board": {
+        "role": "tertiary",
+        "displayName": "Ok on Board",
+        "canonical": "#7fd6a3",
+        "tonalRamp": [
+          "#020f06",
+          "#082d1a",
+          "#154e31",
+          "#23724a",
+          "#49946a",
+          "#7cb492",
+          "#add4bb",
+          "#dff5e6"
+        ]
+      },
+      "fail-on-board": {
+        "role": "tertiary",
+        "displayName": "Fail on Board",
+        "canonical": "#ff8a80",
+        "tonalRamp": [
+          "#190404",
+          "#411512",
+          "#6d2925",
+          "#9d3e38",
+          "#c36058",
+          "#dc8c84",
+          "#f3b9b2",
+          "#ffe5e1"
+        ]
+      },
+      "run-bar-on-board": {
+        "role": "tertiary",
+        "displayName": "Run Bar on Board",
+        "canonical": "#5b93f5",
+        "tonalRamp": [
+          "#030a1d",
+          "#0e2349",
+          "#1e3f7b",
+          "#2f5eb0",
+          "#4f80d6",
+          "#7ea5e9",
+          "#adcafb",
+          "#def0ff"
+        ]
+      },
+      "ok-bar-on-board": {
+        "role": "tertiary",
+        "displayName": "Ok Bar on Board",
+        "canonical": "#3aa86d",
+        "tonalRamp": [
+          "#000f05",
+          "#002e17",
+          "#00502c",
+          "#007443",
+          "#389763",
+          "#74b78d",
+          "#a8d6b8",
+          "#dcf6e4"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "clock": {
+        "displayName": "Clock",
+        "purpose": "The rail live clock; seconds in amber."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Page and execution titles."
+      },
+      "board-time": {
+        "displayName": "Board time",
+        "purpose": "Departure time column on boards, in amber."
+      },
+      "figure": {
+        "displayName": "Figure",
+        "purpose": "Figure strip and state-legend values."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Section heads, board titles, plate names."
+      },
+      "board-dest": {
+        "displayName": "Board destination",
+        "purpose": "Pipeline column on a board."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Running UI text."
+      },
+      "table": {
+        "displayName": "Table",
+        "purpose": "Light data tables and buttons."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Uppercase column heads, rail sections, palette groups."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "IDs, cron, slices, folder paths, params and code only."
+      }
+    },
+    "shadows": [
+      {
+        "name": "overlay",
+        "value": "0 24px 48px -12px rgba(9, 18, 31, 0.35), 0 2px 6px rgba(9, 18, 31, 0.12)",
+        "purpose": "Dialogs, drawer, command palette."
+      },
+      {
+        "name": "toast",
+        "value": "0 12px 24px -8px rgba(9, 18, 31, 0.4)",
+        "purpose": "Toasts."
+      },
+      {
+        "name": "backdrop",
+        "value": "rgba(9, 18, 31, 0.5)",
+        "purpose": "Modal backdrop (0.45 veil behind the mobile rail)."
+      },
+      {
+        "name": "focus-halo",
+        "value": "0 0 0 3px var(--run-soft)",
+        "purpose": "Input focus; fail-soft when invalid."
+      },
+      {
+        "name": "focus-ring",
+        "value": "outline: 2px solid var(--run); outline-offset: 2px",
+        "purpose": "Keyboard focus; amber on the board and rail."
+      }
+    ],
+    "patterns": [
+      {
+        "name": "hatch-fail",
+        "value": "repeating-linear-gradient(135deg, #c8281e 0 3px, #8f1710 3px 6px)",
+        "purpose": "Every failure mark: flow segments, chart bars (SVG pattern), legend keys, error-type swatch, failed badge dot."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Standard ease for all transitions."
+      },
+      {
+        "name": "hover",
+        "value": "150ms",
+        "purpose": "Background, border and colour changes (120ms on table rows)."
+      },
+      {
+        "name": "flap",
+        "value": "280ms rotateX(-88deg to 0), perspective 200px",
+        "purpose": "Split-flap flip of changed board characters."
+      },
+      {
+        "name": "bar",
+        "value": "500ms width",
+        "purpose": "Job flow and capacity fills."
+      },
+      {
+        "name": "rise",
+        "value": "200ms translateY(8px) + fade",
+        "purpose": "Dialogs (220ms toasts)."
+      },
+      {
+        "name": "slide",
+        "value": "240ms translateX(32px) + fade",
+        "purpose": "Drawer."
+      },
+      {
+        "name": "rail",
+        "value": "220ms transform",
+        "purpose": "Mobile rail drawer."
+      },
+      {
+        "name": "pulse",
+        "value": "1.6s opacity 0.35",
+        "purpose": "Running badge dot."
+      },
+      {
+        "name": "boarding-blink",
+        "value": "1.6s steps(2) opacity 0.55",
+        "purpose": "Boarding tag."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "all animation and transition to 1ms; boarding blink off",
+        "purpose": "prefers-reduced-motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "collapse",
+        "value": "1180px"
+      },
+      {
+        "name": "phone",
+        "value": "860px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Board blue-black; one per view, top right (\"Run pipeline\").",
+      "html": "<button class=\"ds-btn ds-btn-primary\">Run pipeline</button>",
+      "css": ":host{--board:#0d1b2e;--board-raised:#13253d;--board-row:#102138;--board-line:#24395a;--board-ink:#f3f5f8;--board-dim:#a3b3c9;--amber:#f5b72e;--amber-ink:#3a2700;--surface:#fff;--surface-2:#f6f8fa;--ink:#0f1a28;--ink-2:#445266;--ink-3:#5f6c7d;--line:#d6dce4;--line-strong:#b9c2ce;--run:#1f5fd6;--run-soft:#e4ecfb;--fail:#c8281e;--fail-soft:#fbe6e4;--radius:2px;--ease:cubic-bezier(0.16,1,0.3,1);--font:'Archivo Variable','Archivo',system-ui,sans-serif;--mono:'JetBrains Mono Variable',ui-monospace,monospace;font-family:var(--font);font-feature-settings:'tnum' 1;} .ds-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 16px;border:1px solid var(--line-strong);border-radius:var(--radius);background:var(--surface);color:var(--ink);font:600 13px var(--font);cursor:pointer;transition:background-color 150ms var(--ease),border-color 150ms var(--ease),color 150ms var(--ease);} .ds-btn:hover{background:var(--surface-2);border-color:var(--ink-3);} .ds-btn:active{transform:translateY(1px);} .ds-btn:focus-visible{outline:2px solid var(--run);outline-offset:2px;} .ds-btn-primary{background:var(--board);border-color:var(--board);color:var(--board-ink);} .ds-btn-primary:hover{background:var(--board-raised);border-color:var(--board-raised);}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Default outlined action that sits next to the state it changes.",
+      "html": "<button class=\"ds-btn\">Pause</button>",
+      "css": ":host{--board:#0d1b2e;--board-raised:#13253d;--board-row:#102138;--board-line:#24395a;--board-ink:#f3f5f8;--board-dim:#a3b3c9;--amber:#f5b72e;--amber-ink:#3a2700;--surface:#fff;--surface-2:#f6f8fa;--ink:#0f1a28;--ink-2:#445266;--ink-3:#5f6c7d;--line:#d6dce4;--line-strong:#b9c2ce;--run:#1f5fd6;--run-soft:#e4ecfb;--fail:#c8281e;--fail-soft:#fbe6e4;--radius:2px;--ease:cubic-bezier(0.16,1,0.3,1);--font:'Archivo Variable','Archivo',system-ui,sans-serif;--mono:'JetBrains Mono Variable',ui-monospace,monospace;font-family:var(--font);font-feature-settings:'tnum' 1;} .ds-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 16px;border:1px solid var(--line-strong);border-radius:var(--radius);background:var(--surface);color:var(--ink);font:600 13px var(--font);cursor:pointer;transition:background-color 150ms var(--ease),border-color 150ms var(--ease),color 150ms var(--ease);} .ds-btn:hover{background:var(--surface-2);border-color:var(--ink-3);} .ds-btn:active{transform:translateY(1px);} .ds-btn:focus-visible{outline:2px solid var(--run);outline-offset:2px;} "
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Destructive action in ink, isolated by a gap and a 1px rule; never red.",
+      "html": "<div class=\"ds-row\"><button class=\"ds-btn\">Pause</button><span class=\"ds-danger-zone\"><button class=\"ds-btn ds-btn-danger\">Cancel execution</button><button class=\"ds-btn ds-btn-danger-solid\">Cancel now</button></span></div>",
+      "css": ":host{--board:#0d1b2e;--board-raised:#13253d;--board-row:#102138;--board-line:#24395a;--board-ink:#f3f5f8;--board-dim:#a3b3c9;--amber:#f5b72e;--amber-ink:#3a2700;--surface:#fff;--surface-2:#f6f8fa;--ink:#0f1a28;--ink-2:#445266;--ink-3:#5f6c7d;--line:#d6dce4;--line-strong:#b9c2ce;--run:#1f5fd6;--run-soft:#e4ecfb;--fail:#c8281e;--fail-soft:#fbe6e4;--radius:2px;--ease:cubic-bezier(0.16,1,0.3,1);--font:'Archivo Variable','Archivo',system-ui,sans-serif;--mono:'JetBrains Mono Variable',ui-monospace,monospace;font-family:var(--font);font-feature-settings:'tnum' 1;} .ds-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 16px;border:1px solid var(--line-strong);border-radius:var(--radius);background:var(--surface);color:var(--ink);font:600 13px var(--font);cursor:pointer;transition:background-color 150ms var(--ease),border-color 150ms var(--ease),color 150ms var(--ease);} .ds-btn:hover{background:var(--surface-2);border-color:var(--ink-3);} .ds-btn:active{transform:translateY(1px);} .ds-btn:focus-visible{outline:2px solid var(--run);outline-offset:2px;} .ds-row{display:flex;align-items:center;gap:8px;} .ds-danger-zone{display:flex;gap:8px;margin-left:32px;padding-left:32px;border-left:1px solid var(--line);} .ds-btn-danger{color:var(--ink);border-color:var(--ink);font-weight:700;} .ds-btn-danger:hover{background:var(--ink);color:var(--surface);} .ds-btn-danger-solid{background:var(--ink);border-color:var(--ink);color:#fff;font-weight:700;} .ds-btn-danger-solid:hover{background:#000;border-color:#000;}"
+    },
+    {
+      "name": "Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "36px field; run-blue focus halo, clock-red halo when invalid.",
+      "html": "<label class=\"ds-field\"><span class=\"ds-label\">batch_size <span class=\"ds-req\">required</span></span><input class=\"ds-input\" placeholder=\"500\"><span class=\"ds-hint\">Records per job.</span></label>",
+      "css": ":host{--board:#0d1b2e;--board-raised:#13253d;--board-row:#102138;--board-line:#24395a;--board-ink:#f3f5f8;--board-dim:#a3b3c9;--amber:#f5b72e;--amber-ink:#3a2700;--surface:#fff;--surface-2:#f6f8fa;--ink:#0f1a28;--ink-2:#445266;--ink-3:#5f6c7d;--line:#d6dce4;--line-strong:#b9c2ce;--run:#1f5fd6;--run-soft:#e4ecfb;--fail:#c8281e;--fail-soft:#fbe6e4;--radius:2px;--ease:cubic-bezier(0.16,1,0.3,1);--font:'Archivo Variable','Archivo',system-ui,sans-serif;--mono:'JetBrains Mono Variable',ui-monospace,monospace;font-family:var(--font);font-feature-settings:'tnum' 1;} .ds-field{display:grid;gap:6px;width:280px;} .ds-label{font:600 13px var(--font);color:var(--ink);display:flex;gap:8px;align-items:baseline;} .ds-req{font-weight:500;font-size:12px;color:var(--ink-3);} .ds-hint{font-size:12px;color:var(--ink-3);} .ds-input{height:36px;padding:0 12px;background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--radius);font:14px var(--font);color:var(--ink);transition:border-color 150ms var(--ease),box-shadow 150ms var(--ease);} .ds-input:hover{border-color:var(--ink-3);} .ds-input:focus,.ds-input:focus-visible{outline:none;border-color:var(--run);box-shadow:0 0 0 3px var(--run-soft);} .ds-input[aria-invalid='true']{border-color:var(--fail);box-shadow:0 0 0 3px var(--fail-soft);}"
+    },
+    {
+      "name": "Departure Board",
+      "kind": "custom",
+      "refersTo": "board",
+      "description": "Signature: what is running or due, in board columns with amber times.",
+      "html": "<div class=\"ds-board\"><div class=\"ds-board-head\"><span class=\"ds-board-title\">Now running</span></div><table><thead><tr><th>Time</th><th>Pipeline</th><th>Jobs</th><th>Remark</th></tr></thead><tbody><tr><td class=\"ds-time\">14:02</td><td><span class=\"ds-mini\">ORD</span> <span class=\"ds-dest\">orders_sync</span><span class=\"ds-via\">via elastic → kafka</span></td><td><div class=\"ds-flow\"><span style=\"width:58%;background:#3aa86d\"></span><span style=\"width:12%;background:#5b93f5\"></span><span style=\"width:6%;background:repeating-linear-gradient(135deg,#c8281e 0 3px,#8f1710 3px 6px)\"></span></div></td><td class=\"ds-remark-fail\">Running · 41 failed</td></tr><tr><td class=\"ds-time\">14:10</td><td><span class=\"ds-mini\">INV</span> <span class=\"ds-dest\">invoices_push</span><span class=\"ds-via\">via push → api</span></td><td><div class=\"ds-flow\"><span style=\"width:100%;background:#3aa86d\"></span></div></td><td class=\"ds-remark-ok\">Completed</td></tr></tbody></table></div>",
+      "css": ":host{--board:#0d1b2e;--board-raised:#13253d;--board-row:#102138;--board-line:#24395a;--board-ink:#f3f5f8;--board-dim:#a3b3c9;--amber:#f5b72e;--amber-ink:#3a2700;--surface:#fff;--surface-2:#f6f8fa;--ink:#0f1a28;--ink-2:#445266;--ink-3:#5f6c7d;--line:#d6dce4;--line-strong:#b9c2ce;--run:#1f5fd6;--run-soft:#e4ecfb;--fail:#c8281e;--fail-soft:#fbe6e4;--radius:2px;--ease:cubic-bezier(0.16,1,0.3,1);--font:'Archivo Variable','Archivo',system-ui,sans-serif;--mono:'JetBrains Mono Variable',ui-monospace,monospace;font-family:var(--font);font-feature-settings:'tnum' 1;} .ds-board{background:var(--board);color:var(--board-ink);border:1px solid #060e19;border-radius:var(--radius);overflow:hidden;width:620px;} .ds-board-head{padding:12px 16px;border-bottom:1px solid var(--board-line);} .ds-board-title{font-size:16px;font-weight:700;font-variation-settings:'wdth' 80;} table{width:100%;border-collapse:collapse;font-variation-settings:'wdth' 82;} th{text-align:left;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:var(--board-dim);padding:8px 16px;border-bottom:1px solid var(--board-line);} td{padding:7px 16px;border-bottom:1px solid var(--board-line);font-size:14px;vertical-align:middle;} tbody tr:last-child td{border-bottom:0;} tbody tr:hover{background:var(--board-row);} .ds-time{font-size:19px;font-weight:700;color:var(--amber);font-variation-settings:'wdth' 75;} .ds-dest{font-size:16px;font-weight:650;} .ds-via{display:block;font-size:12px;color:var(--board-dim);margin-top:2px;} .ds-mini{display:inline-grid;place-items:center;width:34px;height:22px;background:var(--board-raised);color:var(--amber);border:1px solid var(--board-line);border-radius:var(--radius);font-size:11px;font-weight:800;letter-spacing:.04em;font-variation-settings:'wdth' 70;vertical-align:middle;} .ds-flow{display:flex;height:8px;width:140px;background:var(--board-line);border-radius:1px;overflow:hidden;} .ds-remark-fail{color:#ff8a80;font-weight:650;} .ds-remark-ok{color:#7fd6a3;font-weight:650;}"
+    },
+    {
+      "name": "Identity Plate",
+      "kind": "custom",
+      "refersTo": "plate-code",
+      "description": "A pipeline's fixed station code with name and route.",
+      "html": "<div class=\"ds-plate\"><div class=\"ds-code\">ORD</div><div><span class=\"ds-name\">orders_sync</span><div class=\"ds-route\"><span class=\"ds-mono\">sales/</span><span>·</span><span>elastic</span><span aria-label=\"to\">→</span><span>kafka</span></div></div></div>",
+      "css": ":host{--board:#0d1b2e;--board-raised:#13253d;--board-row:#102138;--board-line:#24395a;--board-ink:#f3f5f8;--board-dim:#a3b3c9;--amber:#f5b72e;--amber-ink:#3a2700;--surface:#fff;--surface-2:#f6f8fa;--ink:#0f1a28;--ink-2:#445266;--ink-3:#5f6c7d;--line:#d6dce4;--line-strong:#b9c2ce;--run:#1f5fd6;--run-soft:#e4ecfb;--fail:#c8281e;--fail-soft:#fbe6e4;--radius:2px;--ease:cubic-bezier(0.16,1,0.3,1);--font:'Archivo Variable','Archivo',system-ui,sans-serif;--mono:'JetBrains Mono Variable',ui-monospace,monospace;font-family:var(--font);font-feature-settings:'tnum' 1;} .ds-plate{display:grid;grid-template-columns:auto 1fr;gap:0 16px;align-items:center;} .ds-code{display:grid;place-items:center;width:44px;height:44px;background:var(--board);color:var(--amber);font-weight:800;font-variation-settings:'wdth' 70;font-size:16px;letter-spacing:.02em;border-radius:var(--radius);} .ds-name{font-size:16px;font-weight:700;color:var(--ink);} .ds-route{display:flex;gap:6px;font-size:12px;color:var(--ink-3);margin-top:2px;} .ds-mono{font-family:var(--mono);}"
+    },
+    {
+      "name": "State Badges",
+      "kind": "chip",
+      "refersTo": "badge-running",
+      "description": "One hue per state; failed carries a square hatched dot.",
+      "html": "<div class=\"ds-row\"><span class=\"ds-badge ds-running\"><i></i>Running</span><span class=\"ds-badge ds-completed\"><i></i>Completed</span><span class=\"ds-badge ds-failed\"><i></i>Failed</span><span class=\"ds-badge ds-paused\"><i></i>Paused</span><span class=\"ds-badge ds-pending\"><i></i>Pending</span></div>",
+      "css": ":host{--board:#0d1b2e;--board-raised:#13253d;--board-row:#102138;--board-line:#24395a;--board-ink:#f3f5f8;--board-dim:#a3b3c9;--amber:#f5b72e;--amber-ink:#3a2700;--surface:#fff;--surface-2:#f6f8fa;--ink:#0f1a28;--ink-2:#445266;--ink-3:#5f6c7d;--line:#d6dce4;--line-strong:#b9c2ce;--run:#1f5fd6;--run-soft:#e4ecfb;--fail:#c8281e;--fail-soft:#fbe6e4;--radius:2px;--ease:cubic-bezier(0.16,1,0.3,1);--font:'Archivo Variable','Archivo',system-ui,sans-serif;--mono:'JetBrains Mono Variable',ui-monospace,monospace;font-family:var(--font);font-feature-settings:'tnum' 1;} .ds-row{display:flex;gap:8px;} .ds-badge{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:var(--radius);font-size:12px;font-weight:600;border:1px solid transparent;} .ds-badge i{width:7px;height:7px;border-radius:50%;background:currentColor;} .ds-running{color:#1f5fd6;background:#e4ecfb;} .ds-running i{animation:p 1.6s ease-in-out infinite;} @keyframes p{50%{opacity:.35}} .ds-completed{color:#1d7448;background:#e1f1e8;} .ds-failed{color:#c8281e;background:#fbe6e4;} .ds-failed i{border-radius:0;background:repeating-linear-gradient(135deg,#c8281e 0 3px,#8f1710 3px 6px);} .ds-paused{color:#7f4c00;background:#fdf0d8;} .ds-pending{color:var(--ink-2);background:var(--surface);border-color:var(--line-strong);} @media (prefers-reduced-motion:reduce){.ds-running i{animation:none}}"
+    },
+    {
+      "name": "Capacity Bar",
+      "kind": "custom",
+      "refersTo": "board",
+      "description": "The in-flight window as a hard limit: outlined track, amber fill on the board.",
+      "html": "<div class=\"ds-wrap\"><div class=\"ds-track\"><div class=\"ds-fill\" style=\"width:72%\"></div></div><span class=\"ds-cap\">720 / 1,000 in flight</span></div>",
+      "css": ":host{--board:#0d1b2e;--board-raised:#13253d;--board-row:#102138;--board-line:#24395a;--board-ink:#f3f5f8;--board-dim:#a3b3c9;--amber:#f5b72e;--amber-ink:#3a2700;--surface:#fff;--surface-2:#f6f8fa;--ink:#0f1a28;--ink-2:#445266;--ink-3:#5f6c7d;--line:#d6dce4;--line-strong:#b9c2ce;--run:#1f5fd6;--run-soft:#e4ecfb;--fail:#c8281e;--fail-soft:#fbe6e4;--radius:2px;--ease:cubic-bezier(0.16,1,0.3,1);--font:'Archivo Variable','Archivo',system-ui,sans-serif;--mono:'JetBrains Mono Variable',ui-monospace,monospace;font-family:var(--font);font-feature-settings:'tnum' 1;} .ds-wrap{display:grid;gap:4px;width:160px;background:var(--board);padding:12px;} .ds-track{position:relative;height:8px;border:1px solid var(--board-dim);} .ds-fill{position:absolute;inset:0 auto 0 0;background:var(--amber);} .ds-cap{font-size:12px;color:var(--board-dim);}"
+    },
+    {
+      "name": "Rail Navigation",
+      "kind": "nav",
+      "refersTo": "nav-link-active",
+      "description": "Board rail with amber icon on the current link and state-coloured counts.",
+      "html": "<nav class=\"ds-rail\"><a class=\"ds-link\" aria-current=\"page\" href=\"#\"><svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><path d=\"M3 12h4l3-8 4 16 3-8h4\"/></svg>Overview</a><a class=\"ds-link\" href=\"#\"><svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><path d=\"M4 6h16M4 12h16M4 18h16\"/></svg>Executions<span class=\"ds-count\">3</span></a><a class=\"ds-link\" href=\"#\"><svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 7v5l3 3\"/></svg>Schedules<span class=\"ds-count ds-warn\">1</span></a></nav>",
+      "css": ":host{--board:#0d1b2e;--board-raised:#13253d;--board-row:#102138;--board-line:#24395a;--board-ink:#f3f5f8;--board-dim:#a3b3c9;--amber:#f5b72e;--amber-ink:#3a2700;--surface:#fff;--surface-2:#f6f8fa;--ink:#0f1a28;--ink-2:#445266;--ink-3:#5f6c7d;--line:#d6dce4;--line-strong:#b9c2ce;--run:#1f5fd6;--run-soft:#e4ecfb;--fail:#c8281e;--fail-soft:#fbe6e4;--radius:2px;--ease:cubic-bezier(0.16,1,0.3,1);--font:'Archivo Variable','Archivo',system-ui,sans-serif;--mono:'JetBrains Mono Variable',ui-monospace,monospace;font-family:var(--font);font-feature-settings:'tnum' 1;} .ds-rail{display:grid;gap:1px;width:232px;padding:8px 12px;background:var(--board);} .ds-link{display:flex;align-items:center;gap:12px;padding:7px 12px;border-radius:var(--radius);color:var(--board-dim);text-decoration:none;font-weight:500;font-size:14px;transition:background-color 150ms var(--ease),color 150ms var(--ease);} .ds-link:hover{background:var(--board-raised);color:var(--board-ink);} .ds-link:focus-visible{outline:2px solid var(--amber);outline-offset:2px;} .ds-link[aria-current='page']{background:var(--board-raised);color:var(--board-ink);box-shadow:inset 0 0 0 1px var(--board-line);} .ds-link[aria-current='page'] svg{color:var(--amber);} .ds-count{margin-left:auto;min-width:22px;padding:0 6px;text-align:center;font-size:12px;font-weight:600;color:var(--board-ink);background:var(--board-line);border-radius:var(--radius);} .ds-warn{background:var(--amber);color:var(--amber-ink);}"
+    },
+    {
+      "name": "Boarding Tag",
+      "kind": "chip",
+      "refersTo": "boarding",
+      "description": "A departure inside five minutes; amber, slow blink, still under reduced motion.",
+      "html": "<span class=\"ds-board-cell\"><span class=\"ds-boarding\">Boarding</span><span class=\"ds-t\">in 3 min</span></span>",
+      "css": ":host{--board:#0d1b2e;--board-raised:#13253d;--board-row:#102138;--board-line:#24395a;--board-ink:#f3f5f8;--board-dim:#a3b3c9;--amber:#f5b72e;--amber-ink:#3a2700;--surface:#fff;--surface-2:#f6f8fa;--ink:#0f1a28;--ink-2:#445266;--ink-3:#5f6c7d;--line:#d6dce4;--line-strong:#b9c2ce;--run:#1f5fd6;--run-soft:#e4ecfb;--fail:#c8281e;--fail-soft:#fbe6e4;--radius:2px;--ease:cubic-bezier(0.16,1,0.3,1);--font:'Archivo Variable','Archivo',system-ui,sans-serif;--mono:'JetBrains Mono Variable',ui-monospace,monospace;font-family:var(--font);font-feature-settings:'tnum' 1;} .ds-board-cell{display:inline-flex;align-items:center;background:var(--board);color:var(--board-ink);padding:8px 12px;} .ds-boarding{margin-right:8px;padding:0 5px;background:var(--amber);color:var(--amber-ink);font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;border-radius:var(--radius);animation:b 1.6s steps(2,jump-none) infinite;} @keyframes b{50%{opacity:.55}} .ds-t{font-size:13px;} @media (prefers-reduced-motion:reduce){.ds-boarding{animation:none}}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Departure Board",
+    "overview": "Reflowfy's work is a timetable. Executions depart, schedules are the next departures, and jobs are passengers moving through states. The console is set in a station departure board's column rhythm rather than a card grid: blue-black boards carry what is happening now, in white and signal-amber type on hairline rules, and a cool platform-white ground holds the work areas where an operator reads detail and acts.\n\nThe board is the signature object. It appears on Overview (\"Now running\", \"Next departures\") and anywhere a list answers \"what is moving or due\". Everything around it is quieter: white panels with 1px rules, tables with uppercase column labels, and condensed Archivo figures that line up because every number is tabular. Board values that change flip in like a split-flap character, and only the characters that changed.\n\nColour carries meaning, never decoration. One clock red means failure (and the clock's second hand), amber means a departure time, a pipeline's identity plate or a departure that is boarding, and each job state owns one hue. Failure is never colour alone: it is hatched.",
+    "keyCharacteristics": [
+      "Blue-black board rail and board panels; platform-white work ground.",
+      "Archivo variable width: condensed (wdth 70 to 88) for board columns, times, plates and figures; normal width (100) for UI text.",
+      "Tabular figures everywhere, set on `:root`.",
+      "Square corners at 2px; round only for status dots and markers.",
+      "Hairline 1px rules instead of shadows on everything that sits in the page.",
+      "Failure is hatched red; destructive actions are ink and isolated by space."
+    ],
+    "rules": [
+      {
+        "name": "The One Red Rule",
+        "body": "Clock red (#c8281e) means failure, plus the live clock's second hand, and nothing else. A destructive button is never red.",
+        "section": "colors"
+      },
+      {
+        "name": "The Hatch Rule",
+        "body": "A failed segment, bar, legend key, error-type swatch or failed badge dot is drawn with the 135deg hatch (#c8281e 0 to 3px, #8f1710 3 to 6px), never a flat red fill, so failure reads without colour vision.",
+        "section": "colors"
+      },
+      {
+        "name": "The Amber Means Departure Rule",
+        "body": "Amber marks departure times, identity plates and the boarding state (plus the board's own focus ring and current-position markers). It is not a warning colour; warnings use ochre #b36b00.",
+        "section": "colors"
+      },
+      {
+        "name": "The Mono Is Machine Text Rule",
+        "body": "JetBrains Mono appears only where the text is something a machine would match: an ID, a cron expression, a slice, a folder path, a param, a log or code. Labels, numbers and names stay in Archivo.",
+        "section": "typography"
+      },
+      {
+        "name": "The Width Axis Rule",
+        "body": "Board columns, times, plates, clocks and figures condense (wdth 70 to 88); everything an operator reads as prose stays at wdth 100.",
+        "section": "typography"
+      },
+      {
+        "name": "The Two-Line Departure Rule",
+        "body": "At 860px and below a board never scrolls sideways: each row becomes time, pipeline, state over the job flow.",
+        "section": "layout"
+      },
+      {
+        "name": "The Rules, Not Shadows Rule",
+        "body": "If it lives in the page it is separated by a 1px rule; only dialogs, the drawer, the palette and toasts cast a shadow.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Two-Pixel Rule",
+        "body": "Every container and control is 2px; only dots and markers round fully.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "Do put what is running or due on a board (#0d1b2e) with amber (#f5b72e) departure times in condensed Archivo (wdth 75).",
+      "Do hatch every failure mark with the 135deg #c8281e / #8f1710 pattern.",
+      "Do make destructive buttons ink (#0f1a28) and isolate them with space and a 1px rule.",
+      "Do keep every corner at 2px; round only status dots and markers.",
+      "Do keep tabular figures on for every number.",
+      "Do collapse boards to two-line rows at 860px and below.",
+      "Do honour reduced motion: flips, pulses and the boarding blink become instant or stop."
+    ],
+    "donts": [
+      "Don't use clock red (#c8281e) for a destructive action, a warning or decoration.",
+      "Don't use amber as a warning colour; warnings are ochre (#b36b00).",
+      "Don't set names, labels or numbers in JetBrains Mono.",
+      "Don't put shadows on anything that sits in the page.",
+      "Don't lay status out as a card grid; it belongs in board columns.",
+      "Don't let a board scroll sideways on a phone."
+    ]
+  }
+}
