@@ -284,9 +284,13 @@ class ExecutionManager:
         self._set_planned_rate(execution_id, "record_rate_limit", rate)
 
     def _set_planned_rate(self, execution_id: str, column: str, rate: Optional[float]) -> None:
+        # Planning writes a rate unless a PATCH changed that one. A changed rate is never
+        # NULL (a lifted one is saved as 0), so a NULL column after a change is one the
+        # PATCH left out: planning still fills it.
+        current = getattr(Execution, column)
         self.db.query(Execution).filter(
             Execution.execution_id == execution_id,
-            Execution.rate_limit_changed_at.is_(None),
+            or_(Execution.rate_limit_changed_at.is_(None), current.is_(None)),
         ).update({column: rate}, synchronize_session=False)
         self.db.commit()
 

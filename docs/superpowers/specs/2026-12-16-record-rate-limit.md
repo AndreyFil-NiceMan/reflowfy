@@ -281,8 +281,8 @@ job for every pipeline).
   it. 404 unknown, 409 finished, 422 no field or a negative rate. Allowed while pending,
   running or paused.
 - Saved on the execution with `rate_limit_changed_at`; a lifted rate is saved as 0, so a
-  resume does not fall back to the pipeline's rate. Planning no longer writes the rates once
-  that timestamp is set.
+  resume does not fall back to the pipeline's rate. Planning no longer writes a rate the change
+  set (per column: a field the PATCH left out, still NULL, is filled by planning as usual).
 - Job rate: the drive loop reads the column every pass and about once a second inside a send
   chunk (a change ends the chunk). The bucket's rate changes only through
   `RateLimiter.set_bucket_rate` (the change, or the loop at start); the dispatcher's token

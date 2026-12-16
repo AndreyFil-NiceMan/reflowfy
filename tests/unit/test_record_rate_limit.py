@@ -964,6 +964,35 @@ def test_planning_does_not_overwrite_a_rate_changed_meanwhile(db) -> None:
     assert (row.rate_limit, row.record_rate_limit) == (30.0, 90.0)
 
 
+def test_planning_still_fills_the_record_rate_a_change_left_out(db) -> None:
+    # Only the job rate changed while planning: the pipeline's record rate is still saved,
+    # so the loop makes its bucket (else every job, planned with it, finds none and stops).
+    _run_row(db, state="pending")
+    change_rate_limits(db, "x", {"rate_limit": 30.0})
+    manager = ExecutionManager(db)
+    manager.set_rate_limit("x", 600.0)
+    manager.set_record_rate_limit("x", 60.0)
+    db.expire_all()
+    row = db.query(Execution).one()
+    assert (row.rate_limit, row.record_rate_limit) == (30.0, 60.0)
+    assert manager.get_record_rate_limit("x") == 60.0
+
+
+def test_planning_still_fills_the_job_rate_a_change_left_out(db) -> None:
+    # Only the record rate changed while planning: the pipeline's job rate is still saved,
+    # and the loop, which follows the column once a rate changed, dispatches at it.
+    _run_row(db, state="pending")
+    change_rate_limits(db, "x", {"record_rate_limit": 90.0})
+    manager = ExecutionManager(db)
+    manager.set_rate_limit("x", 120.0)
+    manager.set_record_rate_limit("x", 6000.0)
+    db.expire_all()
+    row = db.query(Execution).one()
+    assert (row.rate_limit, row.record_rate_limit) == (120.0, 90.0)
+    runner = PipelineRunner(manager, JobManager(db), SimpleNamespace())
+    assert runner._rate_now("x", None) == 120.0
+
+
 def test_the_loop_starts_its_job_bucket_at_its_rate(db) -> None:
     limiter = RateLimiter(db)
     limiter.consume_tokens("p:x", 0, 60.0)  # a bucket from before, at 60/min
