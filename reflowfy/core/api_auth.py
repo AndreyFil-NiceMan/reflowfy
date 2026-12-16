@@ -18,6 +18,9 @@ API_TOKEN_ENV = "REFLOWFY_API_TOKEN"
 
 #: Paths served without a token: liveness/readiness probes and the metrics scrape.
 OPEN_PATHS = frozenset({"/health", "/metrics"})
+#: The web UI's static files (``api/ui.py``), open too: they hold no data, and the UI asks
+#: for the token before it calls anything else.
+UI_PREFIX = "/ui"
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -49,6 +52,10 @@ def _presented_token(scope: Scope) -> Optional[str]:
     return None
 
 
+def _is_open(path: str) -> bool:
+    return path in OPEN_PATHS or path == UI_PREFIX or path.startswith(f"{UI_PREFIX}/")
+
+
 class BearerTokenMiddleware:
     """ASGI middleware enforcing :data:`API_TOKEN_ENV` (read on every request)."""
 
@@ -62,7 +69,7 @@ class BearerTokenMiddleware:
             token is None
             or scope.get("type") != "http"
             or scope.get("method") == "OPTIONS"  # CORS preflight carries no credentials
-            or scope.get("path") in OPEN_PATHS
+            or _is_open(str(scope.get("path")))
         ):
             await self.app(scope, receive, send)
             return

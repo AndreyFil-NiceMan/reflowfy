@@ -651,3 +651,80 @@ def test_execution_stats_route_errors(client, monkeypatch):
     monkeypatch.setattr(ReflowManager, "get_execution_stats", broken)
     response = client.get("/executions/e/stats")
     assert response.status_code == 500 and "db gone" in response.json()["detail"]
+
+
+# ===== GET /executions =====
+
+
+def _at(minutes_ago: int) -> datetime:
+    return _now() - timedelta(minutes=minutes_ago)
+
+
+def test_executions_are_listed_newest_first_and_redacted(client, db):
+    _execution(db, "completed", "old", created_at=_at(30))
+    _execution(
+        db,
+        "running",
+        "new",
+        created_at=_at(1),
+        runtime_params={"password": "hunter2", "env": "dev"},
+    )
+
+    answer = client.get("/executions").json()
+
+    assert [e["execution_id"] for e in answer["executions"]] == ["new", "old"]
+    assert answer["next_before"] is None
+    assert "hunter2" not in str(answer)
+
+
+def test_executions_are_filtered_by_state_pipeline_and_time(client, db):
+    _execution(db, "completed", "a", created_at=_at(50))
+    _execution(db, "failed", "b", created_at=_at(20))
+    _execution(db, "running", "c", created_at=_at(10))
+    db.add(Execution(execution_id="d", pipeline_name="other", state="failed", created_at=_at(5)))
+    db.commit()
+
+    def ids(query: str) -> list:
+        return [e["execution_id"] for e in client.get(f"/executions?{query}").json()["executions"]]
+
+    assert ids("state=failed") == ["d", "b"]
+    assert ids("state=failed,%20running") == ["d", "c", "b"]
+    assert ids(f"pipeline={PIPE}&state=failed") == ["b"]
+    since = _at(30).isoformat()
+    until = _at(8).isoformat()
+    assert ids(f"since={since}&until={until}") == ["c", "b"]
+    # A time with an offset is the same instant in UTC.
+    aware = (_at(30).replace(tzinfo=timezone.utc)).astimezone(timezone(timedelta(hours=3)))
+    assert ids(f"pipeline={PIPE}&since={aware.isoformat().replace('+', '%2B')}") == ["c", "b"]
+
+
+def test_executions_page_by_the_last_one_seen(client, db):
+    created = _at(5)
+    for eid in ("p1", "p2", "p3"):  # same created_at: the id breaks the tie
+        _execution(db, "completed", eid, created_at=created)
+    _execution(db, "completed", "p0", created_at=_at(60))
+
+    first = client.get("/executions?limit=2").json()
+    second = client.get(f"/executions?limit=2&before={first['next_before']}").json()
+
+    assert [e["execution_id"] for e in first["executions"]] == ["p3", "p2"]
+    assert first["next_before"] == "p2"
+    assert [e["execution_id"] for e in second["executions"]] == ["p1", "p0"]
+    assert second["next_before"] is None
+
+
+@pytest.mark.parametrize(
+    "query, fragment",
+    [("state=done", "Unknown state 'done'"), ("before=nope", "before names no execution")],
+)
+def test_executions_with_an_unknown_state_or_cursor_are_422(client, query, fragment):
+    response = client.get(f"/executions?{query}")
+
+    assert response.status_code == 422
+    assert fragment in response.json()["detail"]
+
+
+def test_an_empty_state_filter_lists_everything(client, db):
+    _execution(db, "completed", "x", created_at=_at(1))
+
+    assert len(client.get("/executions?state=").json()["executions"]) == 1

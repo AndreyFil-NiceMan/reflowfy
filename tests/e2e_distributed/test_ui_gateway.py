@@ -1,0 +1,82 @@
+"""The public API as the web UI uses it, over a run that went through Kafka to the workers.
+
+The UI reads executions, jobs and stats from the API only, which forwards to the manager
+(api/manager_proxy.py). Through ``E2E_DIST_API_URL`` when set; otherwise the same routes on
+the manager, so the checks still hold against a deployment without a reachable API.
+"""
+
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, Iterator
+
+import httpx
+import pytest
+
+from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
+
+Params = Callable[..., Dict[str, Any]]
+PIPELINE = "dist_abstract"
+API_URL = os.getenv("E2E_DIST_API_URL", "")
+
+
+@pytest.fixture
+def ui(manager: Manager) -> Iterator[httpx.Client]:
+    client = httpx.Client(base_url=API_URL, timeout=60.0) if API_URL else manager.http
+    yield client
+    if API_URL:
+        client.close()
+
+
+def test_a_distributed_run_is_listed_and_read_back_through_the_api(
+    manager: Manager, sink: Sink, channel: str, params: Params, ui: httpx.Client
+):
+    started = datetime.now(timezone.utc) - timedelta(seconds=60)  # clock skew
+    execution = manager.run(PIPELINE, params(total=200, per_job=50))
+    stats = manager.wait(execution)
+    assert stats["state"] == "completed", stats
+    assert_exactly_once(sink, channel, range(1, 201))
+
+    # Only runs started since this one: parallel tests run dist_abstract too.
+    listed = ui.get(
+        "/executions",
+        params={"pipeline": PIPELINE, "since": started.isoformat(), "limit": 500},
+    ).json()
+    row = next(e for e in listed["executions"] if e["execution_id"] == execution)
+    assert (row["state"], row["jobs_completed"]) == ("completed", 4)
+
+    assert ui.get(f"/executions/{execution}/stats").json()["jobs_completed"] == 4
+    jobs = ui.get(f"/executions/{execution}/jobs", params={"limit": 10}).json()
+    assert [j["state"] for j in jobs] == ["completed"] * 4
+    # Each job's stats were written by a worker, and reach the UI as they are.
+    assert sum(j["stats"]["records_output"] for j in jobs) == 200
+
+
+def test_a_finished_run_cannot_be_cancelled_through_the_api(
+    manager: Manager, params: Params, ui: httpx.Client
+):
+    execution = manager.run(PIPELINE, params(total=20, per_job=10))
+    assert manager.wait(execution)["state"] == "completed"
+
+    assert ui.post(f"/executions/{execution}/cancel").status_code == 409
+
+
+def test_the_pipeline_metadata_carries_its_description(manager: Manager, ui: httpx.Client):
+    pipeline = manager.http.get(f"/pipelines/{PIPELINE}").json()
+
+    assert pipeline["description"] == "Distributed E2E: generated records -> sink"
+    if API_URL:  # the API's list adds where to run it and what kind it is
+        listed = {p["name"]: p for p in ui.get("/pipelines").json()["pipelines"]}
+        assert listed[PIPELINE]["description"] == pipeline["description"]
+        assert listed[PIPELINE]["kind"] == "pull"
+
+
+def test_the_api_tells_the_ui_its_version_and_whether_a_token_is_needed(manager: Manager):
+    assert API_URL, "set E2E_DIST_API_URL: /config is served by the API only"
+    with httpx.Client(base_url=API_URL, timeout=30.0) as api:
+        config = api.get("/config").json()
+        health = manager.http.get("/health").json()
+
+    # The API and the manager the UI talks to through it run the same release.
+    assert config["version"] == health["version"]
+    assert isinstance(config["auth"], bool)
+    assert config["kibana_url"] is None or config["kibana_url"].startswith("http")

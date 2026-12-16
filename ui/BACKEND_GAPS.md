@@ -1,5 +1,15 @@
 # What reflowfy needs for the UI
 
+> **Update 2026-12-16: P0 is done** (`docs/features/ui-gateway.toml`).
+> - The api forwards the manager's routes (`reflowfy/api/manager_proxy.py`, an allow-list).
+> - The manager has `GET /executions`.
+> - `GET /pipelines` redacts `config` and adds `description` and `kind`.
+> - `GET /config` exists.
+> - The api serves a built UI from `REFLOWFY_UI_DIR` at `/ui`, with a strict CSP.
+> - `/auth/check` was not added: the sign-in page reads `GET /config`, which needs the token.
+>
+> P1 and later below are still open.
+
 This audit compares every screen in the mock UI with what the services expose today. It
 checks routes, fields and stored data. It was written on 2026-12-16 against this branch's
 `reflowfy/`.

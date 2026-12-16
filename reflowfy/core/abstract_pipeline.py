@@ -65,6 +65,7 @@ from reflowfy.core.planning import ResolvedPlan
 from reflowfy.core.query_loader import QueryLoaderMixin
 from reflowfy.core.runtime_params import P, Param, RuntimeParams
 from reflowfy.core.registry import pipeline_registry
+from reflowfy.core.secrets import redact_config
 
 if TYPE_CHECKING:
     from reflowfy.destinations.base import Destinations
@@ -1029,12 +1030,18 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         return bool(self.schedules)
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialize pipeline metadata for API responses."""
+        """Serialize pipeline metadata for API responses.
+
+        ``config`` and each schedule's ``params`` are redacted: they can hold credentials, and
+        this is what ``GET /pipelines`` hands out. ``description`` is the class attribute
+        Swagger shows, None when unset.
+        """
         return {
             "name": self.name,
+            "description": self.description or None,
             "parameters": [p.to_dict() for p in self.get_all_parameters()],
             "rate_limit": self.rate_limit,
-            "config": self.config,
+            "config": redact_config(self.config),
             "transformations": self.get_transformation_names(),
             "enable_duplicate_records": self.enable_duplicate_records,
             "job_retry": self.job_retry.to_dict() if self.job_retry is not None else None,
@@ -1044,7 +1051,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                 else "<callable>"
             ),
             "schedules": [
-                {"name": r.name, "cron": r.cron, "params": r.params} for r in self.schedules
+                {"name": r.name, "cron": r.cron, "params": redact_config(r.params)}
+                for r in self.schedules
             ],
             "is_scheduled": self.is_scheduled,
         }

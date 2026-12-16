@@ -9,6 +9,7 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 from fastapi import FastAPI, HTTPException, Depends, Query, status, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from dotenv import load_dotenv
@@ -185,6 +186,75 @@ async def list_pipelines() -> List[Dict[str, Any]]:
 
 
 # ===== Execution Management =====
+
+#: Most executions one page of ``GET /executions`` returns.
+EXECUTION_PAGE_MAX = 500
+
+
+@app.get("/executions")
+async def list_executions(
+    state: Optional[str] = Query(None, description="One state, or several comma-separated"),
+    pipeline: Optional[str] = None,
+    since: Optional[datetime] = Query(None, description="Created at or after (UTC)"),
+    until: Optional[datetime] = Query(None, description="Created before (UTC)"),
+    limit: int = Query(50, ge=1, le=EXECUTION_PAGE_MAX),
+    before: Optional[str] = Query(None, description="next_before of the previous page"),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Executions, newest first, a page at a time.
+
+    ``before`` is the ``next_before`` the previous page returned (an execution id): pages are
+    keyed on ``(created_at, execution_id)``, so a run started while you page does not shift
+    them. ``next_before`` is None on the last page.
+    """
+    from reflowfy.store.models import Execution
+
+    query = db.query(Execution)
+    if state:
+        states = [s.strip() for s in state.split(",") if s.strip()]
+        unknown = sorted(set(states) - set(ExecutionState.ALL))
+        if unknown:
+            raise HTTPException(
+                status_code=422,  # Unprocessable Content
+                detail=f"Unknown state {unknown[0]!r}; one of {', '.join(ExecutionState.ALL)}",
+            )
+        query = query.filter(Execution.state.in_(states))
+    if pipeline:
+        query = query.filter(Execution.pipeline_name == pipeline)
+    if since:
+        query = query.filter(Execution.created_at >= _naive_utc(since))
+    if until:
+        query = query.filter(Execution.created_at < _naive_utc(until))
+    if before:
+        cursor = db.query(Execution.created_at).filter(Execution.execution_id == before).scalar()
+        if cursor is None:
+            raise HTTPException(
+                status_code=422,  # Unprocessable Content
+                detail="before names no execution",
+            )
+        query = query.filter(
+            or_(
+                Execution.created_at < cursor,
+                and_(Execution.created_at == cursor, Execution.execution_id < before),
+            )
+        )
+    rows = (
+        query.order_by(Execution.created_at.desc(), Execution.execution_id.desc())
+        .limit(limit + 1)
+        .all()
+    )
+    page = rows[:limit]
+    return {
+        "executions": [public_row(row) for row in page],
+        "next_before": page[-1].execution_id if len(rows) > limit else None,
+    }
+
+
+def _naive_utc(moment: datetime) -> datetime:
+    """``created_at`` is stored as naive UTC; a query value with an offset is converted."""
+    if moment.tzinfo is None:
+        return moment
+    return moment.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 @app.patch("/executions/{execution_id}/state")

@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from reflowfy import __version__
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from reflowfy.core.api_auth import auth_headers, install_api_auth
+from reflowfy.core.api_auth import api_token, auth_headers, install_api_auth
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
 from reflowfy.observability import (  # noqa: F401  (register families)
@@ -20,7 +20,10 @@ from reflowfy.observability import (  # noqa: F401  (register families)
 from reflowfy.observability.logging import setup_logging
 from reflowfy.observability.tracing import init_tracing, instrument_fastapi
 from reflowfy.api.routes import create_pipeline_routes, pipeline_folder, pipeline_route_base
+from reflowfy.api.manager_proxy import router as manager_router
 from reflowfy.api.schedule_routes import router as schedule_router
+from reflowfy.api.ui import mount_ui
+from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.execution.distributed_executor import DistributedExecutor
 
 # Named explicitly: the Dockerfiles start this with `python -m`, where __name__ is "__main__" and a
@@ -80,28 +83,41 @@ def create_app() -> FastAPI:
 
     # Read schedules and pause/resume cron runs (forwarded to the manager)
     app.include_router(schedule_router)
+    # Executions, stats and the DLQ, forwarded to the manager: the UI talks to the API only
+    app.include_router(manager_router)
+    # The web UI's built files at /ui, when REFLOWFY_UI_DIR names them
+    mount_ui(app)
 
     # Health check endpoint
     @app.get("/health")
     async def health_check() -> Dict[str, Any]:
         return {"status": "healthy", "service": "reflowfy-api", "version": __version__}
 
-    # List all pipelines
+    # List all pipelines: where to run each, and what it is (``to_dict``, credentials redacted)
     @app.get("/pipelines")
     async def list_pipelines() -> Dict[str, Any]:
         pipelines = pipeline_registry.list_all()
         return {
             "pipelines": [
                 {
-                    "name": p.name,
+                    **p.to_dict(),
+                    "kind": "push" if isinstance(p, PushPipeline) else "pull",
                     "folder": pipeline_folder(p),
                     "run_path": f"{pipeline_route_base(p)}/run",
-                    "transformations": p.get_transformation_names(),
                     "runtime_parameters": p.get_runtime_parameters(),
-                    "rate_limit": p.rate_limit,
                 }
                 for p in pipelines
             ]
+        }
+
+    @app.get("/config")
+    async def ui_config() -> Dict[str, Any]:
+        """What a client of this API needs to know about it. Behind the token, so the UI's
+        sign-in checks a token by reading it."""
+        return {
+            "version": __version__,
+            "auth": api_token() is not None,
+            "kibana_url": os.getenv("KIBANA_URL") or None,
         }
 
     @app.get("/executions/{execution_id}/status")

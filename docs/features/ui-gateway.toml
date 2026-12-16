@@ -1,0 +1,89 @@
+feature = "The public API as the web UI's only backend: forwarded manager routes, GET /executions, /config, the UI's files"
+
+[[cover]]
+what = """GET /executions on the manager: newest first, filtered by state (one or several),
+pipeline and created_at range, paged by the last execution seen (keyset on created_at and
+execution_id), rows through public_row; an unknown state or cursor is a 422; an index for the
+keyset order, with and without the pipeline filter (a query plan, not tested)"""
+source = ["reflowfy/reflow_manager/app.py", "reflowfy/reflow_manager/database.py"]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_executions_are_listed_newest_first_and_redacted",
+    "tests/unit/test_manager_app_routes.py::test_executions_are_filtered_by_state_pipeline_and_time",
+    "tests/unit/test_manager_app_routes.py::test_executions_page_by_the_last_one_seen",
+    "tests/unit/test_manager_app_routes.py::test_executions_with_an_unknown_state_or_cursor_are_422",
+    "tests/unit/test_manager_app_routes.py::test_an_empty_state_filter_lists_everything",
+]
+e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_a_run_is_read_back_through_the_api",
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_the_managers_answers_to_mistakes_are_passed_on",
+]
+e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_is_listed_and_read_back_through_the_api"]
+
+[cover.observability]
+none = "a read-only listing route: no new outcome, state or decision to observe"
+
+[[cover]]
+what = """The public API forwards an allow-list of manager routes (executions: list, stats, jobs,
+errors, cancel/pause/resume/retry-failed, state; /stats/*; the DLQ and its archive) with the
+API token, method, query and body as sent; 400/404/409/422 passed on, any other error or no
+answer a 502 logged with the route template only"""
+source = ["reflowfy/api/manager_proxy.py", "reflowfy/api/app.py"]
+unit = [
+    "tests/unit/test_api_manager_proxy.py::test_every_forwarded_route_exists_on_the_manager",
+    "tests/unit/test_api_manager_proxy.py::test_a_read_is_forwarded_with_its_query_and_the_token",
+    "tests/unit/test_api_manager_proxy.py::test_a_write_is_forwarded_with_its_body",
+    "tests/unit/test_api_manager_proxy.py::test_a_path_value_is_percent_encoded",
+    "tests/unit/test_api_manager_proxy.py::test_the_callers_mistakes_are_passed_on",
+    "tests/unit/test_api_manager_proxy.py::test_a_manager_error_is_a_502_and_the_log_names_only_the_route",
+    "tests/unit/test_api_manager_proxy.py::test_an_unreachable_manager_is_a_502",
+    "tests/unit/test_api_manager_proxy.py::test_a_route_not_listed_is_not_forwarded",
+    "tests/unit/test_api_manager_proxy.py::test_the_api_app_serves_the_forwarded_routes",
+]
+e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_a_run_is_read_back_through_the_api",
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_the_managers_answers_to_mistakes_are_passed_on",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_is_listed_and_read_back_through_the_api",
+    "tests/e2e_distributed/test_ui_gateway.py::test_a_finished_run_cannot_be_cancelled_through_the_api",
+]
+e2e_exempt = { "reflowfy/api/manager_proxy.py:64-73" = "the 502 answer: the e2e stack keeps the manager up and never answers 5xx, unit-tested with a refused connection and a 500", "reflowfy/api/manager_proxy.py:94-95" = "manager unreachable: the e2e stack keeps the manager up, unit-tested with a refused connection", "reflowfy/api/manager_proxy.py:97-97" = "manager 5xx: no e2e route makes the manager fail, unit-tested with a 500" }
+
+[cover.observability]
+logs = ["manager_proxy_failed"]
+
+[[cover]]
+what = """The API serves the web UI's built files at /ui when REFLOWFY_UI_DIR names one, with a
+strict Content-Security-Policy and without the token (the data routes still need it);
+GET /config (version, whether a token is required, KIBANA_URL) behind the token, which the
+UI's sign-in reads to check a token"""
+source = ["reflowfy/api/ui.py", "reflowfy/core/api_auth.py", "reflowfy/api/app.py"]
+unit = [
+    "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_the_files_are_served_with_a_strict_policy_and_no_token",
+    "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_a_path_that_only_starts_like_the_ui_still_needs_the_token",
+    "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_unset_there_is_no_ui",
+    "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_a_folder_without_a_built_ui_is_logged_and_not_served",
+    "tests/unit/test_api_ui_gateway.py::TestConfig::test_config_says_the_version_auth_and_kibana",
+    "tests/unit/test_api_ui_gateway.py::TestConfig::test_without_a_token_or_kibana",
+]
+e2e = ["tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list"]
+e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_the_api_tells_the_ui_its_version_and_whether_a_token_is_needed"]
+e2e_exempt = { "reflowfy/api/ui.py:39-41" = "serving files: the e2e image holds no built UI (REFLOWFY_UI_DIR unset), unit-tested with a built folder", "reflowfy/api/ui.py:49-58" = "REFLOWFY_UI_DIR set: the e2e image holds no built UI, unit-tested with and without index.html", "reflowfy/core/api_auth.py:56-56" = "only asked when a token is set; the e2e stack runs without REFLOWFY_API_TOKEN, unit-tested with one", "reflowfy/core/api_auth.py:72-72" = "only reached when a token is set; the e2e stack runs without REFLOWFY_API_TOKEN, unit-tested with one" }
+
+[cover.observability]
+logs = ["ui_served", "ui_not_served"]
+
+[[cover]]
+what = """Pipeline metadata (AbstractPipeline.to_dict, GET /pipelines on both services) redacts
+config and schedule params, which could hand out credentials, and carries the pipeline's
+description attribute (the one Swagger shows); the API's list adds kind (pull or push)"""
+source = ["reflowfy/core/abstract_pipeline.py", "reflowfy/api/app.py"]
+unit = [
+    "tests/unit/test_api_ui_gateway.py::TestPipelines::test_the_list_says_what_each_pipeline_is_and_hides_credentials",
+    "tests/unit/test_api_app.py::TestLifespan::test_startup_discovers_pipelines_then_wires_their_routes",
+]
+e2e = ["tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list"]
+e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_the_pipeline_metadata_carries_its_description"]
+
+[cover.observability]
+none = "metadata shape and redaction of a read-only route: no new outcome or decision"

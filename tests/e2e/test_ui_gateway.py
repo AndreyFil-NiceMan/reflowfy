@@ -1,0 +1,97 @@
+"""The public API as the web UI uses it: everything through the API, nothing from the
+manager directly (api/manager_proxy.py, GET /config, GET /pipelines, GET /executions)."""
+
+import os
+from datetime import datetime, timedelta, timezone
+import uuid
+from typing import Iterator
+
+import httpx
+import pytest
+
+from reflowfy import __version__
+
+API_URL = os.getenv("E2E_API_URL", "http://localhost:8003")
+PIPELINE = "e2e_ui_gateway"
+
+
+@pytest.fixture
+def api() -> Iterator[httpx.Client]:
+    with httpx.Client(base_url=API_URL, timeout=60.0) as client:
+        yield client
+
+
+def _run(reflow_client: httpx.Client, wait_for_pipeline_completion) -> str:
+    execution_id = f"ui-gw-{uuid.uuid4().hex[:10]}"
+    response = reflow_client.post(
+        "/run",
+        json={"pipeline_name": PIPELINE, "runtime_params": {}, "execution_id": execution_id},
+    )
+    assert response.status_code == 202, response.text
+    assert wait_for_pipeline_completion(execution_id)["state"] == "completed"
+    return execution_id
+
+
+class TestUiGateway:
+    def test_config_and_the_pipeline_list(self, api):
+        config = api.get("/config").json()
+        assert config["version"] == __version__
+
+        listed = {p["name"]: p for p in api.get("/pipelines").json()["pipelines"]}
+        pipeline = listed[PIPELINE]
+        assert pipeline["kind"] == "pull"
+        assert pipeline["description"] == "Two small jobs to a console, read back through the API"
+        assert pipeline["run_path"] == f"/pipelines/{PIPELINE}/run"
+
+    def test_a_run_is_read_back_through_the_api(
+        self, api, reflow_client, wait_for_pipeline_completion
+    ):
+        older = _run(reflow_client, wait_for_pipeline_completion)
+        newer = _run(reflow_client, wait_for_pipeline_completion)
+
+        page = api.get("/executions", params={"pipeline": PIPELINE, "limit": 1}).json()
+        assert [e["execution_id"] for e in page["executions"]] == [newer]
+        rest = api.get(
+            "/executions", params={"pipeline": PIPELINE, "before": page["next_before"]}
+        ).json()
+        assert older in [e["execution_id"] for e in rest["executions"]]
+        completed = api.get(
+            "/executions", params={"pipeline": PIPELINE, "state": "completed,failed"}
+        ).json()
+        assert {older, newer} <= {e["execution_id"] for e in completed["executions"]}
+
+        # A range with an offset (as the UI sends it) and without one (naive UTC, as the
+        # manager stores it): both runs are inside it.
+        now = datetime.now(timezone.utc)
+        in_range = api.get(
+            "/executions",
+            params={
+                "pipeline": PIPELINE,
+                "since": (now - timedelta(minutes=10)).isoformat(),
+                "until": (now + timedelta(minutes=1)).replace(tzinfo=None).isoformat(),
+            },
+        ).json()
+        assert {older, newer} <= {e["execution_id"] for e in in_range["executions"]}
+
+        stats = api.get(f"/executions/{newer}/stats").json()
+        assert (stats["state"], stats["jobs_completed"]) == ("completed", 2)
+        jobs = api.get(f"/executions/{newer}/jobs").json()
+        assert sorted(j["state"] for j in jobs) == ["completed", "completed"]
+        assert api.get(f"/executions/{newer}/errors").json() == []
+        assert PIPELINE in {
+            p["pipeline_name"] for p in api.get("/stats/pipelines").json()["pipelines"]
+        }
+
+    def test_the_managers_answers_to_mistakes_are_passed_on(
+        self, api, reflow_client, wait_for_pipeline_completion
+    ):
+        finished = _run(reflow_client, wait_for_pipeline_completion)
+
+        assert api.post(f"/executions/{finished}/cancel").status_code == 409
+        # A body goes through as sent: 'completed' is the system's to set, a 422 says so.
+        refused = api.patch(f"/executions/{finished}/state", json={"state": "completed"})
+        assert refused.status_code == 422 and "completed" in refused.text
+        assert api.get("/executions/no-such-execution/stats").status_code == 404
+        assert api.get("/executions", params={"state": "done"}).status_code == 422
+        assert api.get("/executions", params={"before": "no-such-execution"}).status_code == 422
+        assert api.get("/dlq/jobs", params={"limit": 5}).status_code == 200

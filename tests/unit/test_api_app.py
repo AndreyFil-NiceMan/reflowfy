@@ -66,6 +66,17 @@ def no_logging_setup(monkeypatch) -> None:
     monkeypatch.setattr(api_app, "setup_logging", lambda service_name="api": None)
 
 
+_LISTED_KEYS = (
+    "name",
+    "kind",
+    "folder",
+    "run_path",
+    "transformations",
+    "runtime_parameters",
+    "rate_limit",
+)
+
+
 class TestLifespan:
     def test_startup_discovers_pipelines_then_wires_their_routes(
         self, monkeypatch, isolated_registry, executors, no_logging_setup
@@ -88,17 +99,16 @@ class TestLifespan:
             assert "/pipelines/app_discovered/run" in paths
             assert "/pipelines/app_discovered/status" not in paths
 
-            listed = client.get("/pipelines").json()["pipelines"]
-            assert listed == [
-                {
-                    "name": "app_discovered",
-                    "folder": "",
-                    "run_path": "/pipelines/app_discovered/run",
-                    "transformations": [],
-                    "runtime_parameters": [],
-                    "rate_limit": 50,
-                }
-            ]
+            (listed,) = client.get("/pipelines").json()["pipelines"]
+            assert {k: listed[k] for k in _LISTED_KEYS} == {
+                "name": "app_discovered",
+                "kind": "pull",
+                "folder": "",
+                "run_path": "/pipelines/app_discovered/run",
+                "transformations": [],
+                "runtime_parameters": [],
+                "rate_limit": 50,
+            }
 
         # One client for every route; each run names its own mode.
         assert executors == [{"reflow_manager_url": "http://mgr:9001"}]

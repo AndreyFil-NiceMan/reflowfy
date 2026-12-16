@@ -121,6 +121,11 @@ def _apply_column_migrations() -> None:
         # Retention sweeper filters on completed_at; partial index skips unfinished rows
         "CREATE INDEX IF NOT EXISTS idx_executions_completed_at "
         "ON executions(completed_at) WHERE completed_at IS NOT NULL",
+        # GET /executions pages newest first, all executions or one pipeline's
+        "CREATE INDEX IF NOT EXISTS idx_executions_created_at "
+        "ON executions(created_at DESC, execution_id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_executions_pipeline_created_at "
+        "ON executions(pipeline_name, created_at DESC, execution_id DESC)",
         # Bulk retention deletes leave dead tuples; vacuum at 2% instead of the 20% default
         "ALTER TABLE jobs SET (autovacuum_vacuum_scale_factor = 0.02, "
         "autovacuum_analyze_scale_factor = 0.02)",
