@@ -777,13 +777,25 @@ async def test_a_limit_set_after_planning_paces_jobs_already_queued(
     assert "record_rate_stopped" not in stats
 
 
-async def test_a_lifted_limit_sends_without_waiting(worker_db, db_file, monkeypatch) -> None:
+class _OneRequest(_Sent):
+    """A destination that sends a job in one request (as a batch api_destination does)."""
+
+    record_pacing = "refuse"
+
+
+async def test_a_lifted_limit_sends_unpaced_even_where_a_limit_is_refused(
+    worker_db, db_file, monkeypatch
+) -> None:
+    # Planned at 600/min, lifted mid-run (bucket at 0): no pacer at all, so a destination
+    # that refuses a record limit sends again instead of failing every later job.
     RateLimiter(worker_db).set_bucket_rate(record_bucket_key(PIPE, "e"), 0.0)
-    _register(monkeypatch, _Sent())
+    destination = _OneRequest()
+    _register(monkeypatch, destination)
     assert await _run(db_file, _payload(600.0)) is True
-    stats = _job(worker_db).stats
-    assert (stats["record_rate_limit"], stats["record_rate_wait_seconds"]) == (0.0, 0.0)
-    assert stats["record_rate_tokens"] == 3
+    assert destination.sent == [{"id": 0}, {"id": 1}, {"id": 2}]
+    job = _job(worker_db)
+    assert job.state == "completed"
+    assert "record_rate_limit" not in job.stats
 
 
 async def test_a_failed_lookup_sends_at_the_planned_rate(
@@ -974,3 +986,34 @@ def test_waiting_for_a_job_token_asks_again_at_least_every_second(db, monkeypatc
     # raises the rate is followed at once.
     assert limiter.acquire_token("k", 6.0, max_wait=300) is True
     assert slept == [1.0, 1.0]
+
+
+def test_a_changed_job_rate_ends_the_send_chunk(db, monkeypatch) -> None:
+    from reflowfy.reflow_manager import drive_loop as loop_mod
+
+    db.add(
+        Execution(
+            execution_id="x", pipeline_name="p", state="running", plan_complete=True, rate_limit=6
+        )
+    )
+    db.add(Job(job_id="j1", execution_id="x", job_payload={"job_id": "j1"}, batch_number=1))
+    db.commit()
+    now = [1000.0]
+    monkeypatch.setattr(loop_mod.time, "time", lambda: now[0])
+    answers: List[bool] = []
+
+    class _Dispatcher:
+        async def dispatch_jobs_batch(self, jobs: Any, pipeline_name: str, **kw: Any) -> int:
+            should_stop = kw["should_stop"]
+            answers.append(should_stop())  # nothing changed: go on
+            change_rate_limits(db, "x", {"rate_limit": 600})
+            now[0] += 1.5  # the next look at the execution
+            answers.append(should_stop(chunk=False))  # a token already spent: still sent
+            answers.append(should_stop())  # the next job waits for the next pass
+            return 0
+
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), _Dispatcher())
+    assert runner.execution_manager.claim_driver("x", "me", lease_seconds=120)
+    jobs = JobManager(db).get_pending_jobs("x", limit=5)
+    asyncio.run(runner._send_jobs("x", "p:x", 6.0, "me", jobs))
+    assert answers == [False, False, True]

@@ -231,7 +231,9 @@ class WorkerExecutor(JobStore):
         The run's record bucket decides, read for every job: a limit set (or changed) with
         ``PATCH /executions/{id}/rate-limit`` after the job was planned applies to it too.
         A limit the job was planned with but no bucket means the run ended: the pacer's
-        first take stops the job. ``tokens`` is what the send will take.
+        first take stops the job. A bucket at rate 0 (the limit lifted mid-run) means no
+        limit: no pacer, so a destination that cannot be paced (a batch api_destination)
+        sends again. ``tokens`` is what the send will take.
         """
         key = record_bucket_key(pipeline_name, execution_id)
         planned = _record_rate_of(metadata)
@@ -245,7 +247,7 @@ class WorkerExecutor(JobStore):
                 extra={"event": "record_rate_lookup_failed"},
             )
             rate = None
-        if rate is None and planned is None:
+        if (rate is None and planned is None) or rate == 0:
             return None
         stats.record_rate_limit = rate * 60.0 if rate is not None else planned
         pacer = JobPacer(

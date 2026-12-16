@@ -254,21 +254,28 @@ class TestChangingTheRateMidRun:
         assert not after or _span(after) < 2.0, _span(after)
         assert max(r["at"] for r in received) - changed_at < 4.0
 
-    def test_a_record_limit_set_on_a_run_without_one_paces_every_job(self, manager, run_key):
-        # Planned with no record limit; the limit arrives before its jobs send.
+    def test_a_record_limit_set_on_a_run_without_one_paces_the_jobs_after_it(
+        self, manager, run_key
+    ):
+        # Planned with no record limit, jobs queued out one a second (rate_limit 60): the
+        # first may send before the limit arrives, every later one is paced by it.
         execution_id = _start(
-            manager, {"run": run_key, "count": 30, "batch_size": 10}, record_rate_limit=0
+            manager,
+            {"run": run_key, "count": 30, "batch_size": 10},
+            record_rate_limit=0,
+            rate_limit=60,
         )
         _change(manager, execution_id, record_rate_limit=300)  # 5 a second
         stats = _wait(manager, execution_id)
 
         assert stats["state"] == "completed", stats
-        times = [r["at"] for r in _items(run_key)]
-        assert len(times) == 30
-        assert _span(times) >= 4.5, _span(times)  # 1 token, then 5 a second: 29 take 5.8 s
+        assert len(_items(run_key)) == 30
         jobs = _jobs(manager, execution_id)
-        assert all(j["stats"]["record_rate_limit"] == 300 for j in jobs), jobs
-        assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 30
+        paced = [j for j in jobs if j["stats"].get("record_rate_limit") == 300]
+        assert len(paced) >= 2, jobs
+        assert all(j["stats"]["record_rate_tokens"] == 10 for j in paced)
+        # 10 records from one token at 5 a second take about 1.8 s.
+        assert all(j["stats"]["record_rate_wait_seconds"] >= 1.0 for j in paced), paced
 
     def test_raising_the_job_rate_dispatches_the_rest_at_once(self, manager, run_key):
         # 8 jobs at 6 a minute (one every 10 s) would take over a minute.
