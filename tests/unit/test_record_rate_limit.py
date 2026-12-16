@@ -1050,7 +1050,15 @@ def test_a_changed_job_rate_ends_the_send_chunk(db, monkeypatch) -> None:
             execution_id="x", pipeline_name="p", state="running", plan_complete=True, rate_limit=6
         )
     )
-    db.add(Job(job_id="j1", execution_id="x", job_payload={"job_id": "j1"}, batch_number=1))
+    db.add(
+        Job(
+            job_id="j1",
+            execution_id="x",
+            job_payload={"job_id": "j1"},
+            batch_number=1,
+            state="pending",
+        )
+    )
     db.commit()
     now = [1000.0]
     monkeypatch.setattr(loop_mod.time, "time", lambda: now[0])
@@ -1210,6 +1218,7 @@ async def test_a_failed_give_back_is_logged_and_the_tokens_dropped(caplog) -> No
 async def test_a_pacer_with_held_tokens_leases_in_full_and_keeps_the_rest() -> None:
     held = HeldTokens(_GivenBack(), hold_seconds=60.0)
     bucket = _Bucket()
+    bucket.rate = 10.0  # 600/min
     first = JobPacer("k", 600.0, bucket, 3, held=held, sleep=_Sleeps())
     await first.acquire(3)
     assert bucket.asked == [10]  # a full lease, not just the job's 3
@@ -1240,6 +1249,7 @@ async def test_a_pacer_with_enough_in_hand_leaves_the_workers_tokens_alone() -> 
     held = HeldTokens(_GivenBack(), hold_seconds=60.0)
     held.keep("k", 5, _now())
     bucket = _Bucket()
+    bucket.rate = 10.0  # 600/min
     pacer = JobPacer("k", 600.0, bucket, 20, held=held, sleep=_Sleeps())
     await pacer.acquire(8)  # 5 kept, then a lease of 10: 7 left in hand
     await pacer.acquire(3)  # from what it holds: the worker's tokens are not touched
