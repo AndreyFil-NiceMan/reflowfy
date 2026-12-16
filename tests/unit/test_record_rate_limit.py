@@ -945,3 +945,32 @@ def test_the_loop_starts_its_job_bucket_at_its_rate(db) -> None:
     # The dispatcher never changes an existing bucket's rate (a PATCH would be undone).
     limiter.consume_tokens("p:x", 0, 60.0)
     assert _rate_rows(db) == {"p:x": 10.0}
+
+
+def test_a_lifted_record_limit_still_gets_its_bucket_when_the_loop_starts_again(db) -> None:
+    # Planned at 600/min (every job carries it), lifted mid-run (saved as 0), ended (buckets
+    # deleted), then /retry-failed: the new loop must make the bucket, at 0, or every retried
+    # job reads the missing bucket as the run having ended.
+    _run_row(db, record_rate_limit=600.0)
+    change_rate_limits(db, "x", {"record_rate_limit": 0})
+    db.query(RateLimitState).delete()
+    db.commit()
+    runner = PipelineRunner(
+        ExecutionManager(db), JobManager(db), SimpleNamespace(rate_limiter=RateLimiter(db))
+    )
+    runner._ensure_record_bucket("x", "p")
+    assert _rate_rows(db) == {"p:x:records": 0.0}
+
+
+def test_waiting_for_a_job_token_asks_again_at_least_every_second(db, monkeypatch) -> None:
+    from reflowfy.reflow_manager import rate_limiter as rate_limiter_mod
+
+    limiter = RateLimiter(db)
+    answers = iter([False, False, True])
+    monkeypatch.setattr(limiter, "consume_tokens", lambda *a, **k: next(answers))
+    slept: List[float] = []
+    monkeypatch.setattr(rate_limiter_mod.time, "sleep", slept.append)
+    # 6 a minute is one token per 10 s: it still asks every second, so a PATCH that
+    # raises the rate is followed at once.
+    assert limiter.acquire_token("k", 6.0, max_wait=300) is True
+    assert slept == [1.0, 1.0]

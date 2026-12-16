@@ -539,7 +539,7 @@ class WorkerExecutor(JobStore):
                 "Execution ended while the job waited for its record rate limit; "
                 "stopped after %d records",
                 stats.record_rate_tokens,
-                extra={"event": "record_rate_stopped", "records_sent": stats.record_rate_tokens},
+                extra={"event": "record_rate_stopped", "tokens_taken": stats.record_rate_tokens},
             )
             stats.record_rate_stopped = True
             stats.error = str(e)

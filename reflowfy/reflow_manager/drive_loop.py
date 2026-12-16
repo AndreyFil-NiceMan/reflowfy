@@ -304,7 +304,9 @@ class DriveLoop:
         """
         limiter = getattr(self.dispatcher, "rate_limiter", None)
         rate = self.execution_manager.get_record_rate_limit(execution_id)
-        if limiter is None or not rate:  # none, or lifted mid-run (its bucket stays at 0)
+        # 0: lifted mid-run. Its bucket is made (at 0, granting anything) all the same: the
+        # jobs planned with a limit read a missing one as the run having ended.
+        if limiter is None or rate is None:
             return
         limiter.ensure_bucket(record_bucket_key(pipeline_name, execution_id), rate)
 

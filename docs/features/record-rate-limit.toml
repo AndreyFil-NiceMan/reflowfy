@@ -39,6 +39,7 @@ unit = [
     "tests/unit/test_record_rate_limit.py::test_the_end_of_a_run_deletes_the_record_bucket_unless_it_was_reopened",
     "tests/unit/test_distributed_executor.py::TestExecute::test_the_record_rate_limit_override_is_forwarded",
     "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_record_rate_limit_is_forwarded_and_documented",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteSchema::test_reserved_parameter_names_are_rejected",
     "tests/unit/test_manager_app_routes.py::test_run_saves_the_record_rate_limit_override",
 ]
 e2e = [
@@ -188,6 +189,8 @@ unit = [
     "tests/unit/test_record_rate_limit.py::test_the_drive_loop_follows_a_changed_rate",
     "tests/unit/test_record_rate_limit.py::test_planning_does_not_overwrite_a_rate_changed_meanwhile",
     "tests/unit/test_record_rate_limit.py::test_the_loop_starts_its_job_bucket_at_its_rate",
+    "tests/unit/test_record_rate_limit.py::test_a_lifted_record_limit_still_gets_its_bucket_when_the_loop_starts_again",
+    "tests/unit/test_record_rate_limit.py::test_waiting_for_a_job_token_asks_again_at_least_every_second",
     "tests/unit/test_record_rate_limit.py::test_a_pacer_follows_a_rate_changed_mid_run",
     "tests/unit/test_record_rate_limit.py::test_take_grants_what_it_holds_and_says_when_the_bucket_is_gone",
     "tests/unit/test_record_rate_limit.py::test_a_limit_set_after_planning_paces_jobs_already_queued",
