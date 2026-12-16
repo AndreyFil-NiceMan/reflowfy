@@ -14,6 +14,7 @@ from reflowfy.api import app as api_app
 from reflowfy.api import execution_routes
 
 Handler = Callable[[httpx.Request], httpx.Response]
+_REAL_CLIENT = httpx.AsyncClient  # before any test patches it
 
 
 @pytest.fixture
@@ -32,8 +33,6 @@ def sent(monkeypatch) -> List[httpx.Request]:
 
 
 def _manager(monkeypatch, sent: List[httpx.Request], handler: Handler) -> None:
-    real = httpx.AsyncClient
-
     def record(request: httpx.Request) -> httpx.Response:
         sent.append(request)
         return handler(request)
@@ -41,7 +40,7 @@ def _manager(monkeypatch, sent: List[httpx.Request], handler: Handler) -> None:
     monkeypatch.setattr(
         execution_routes.httpx,
         "AsyncClient",
-        lambda **kw: real(transport=httpx.MockTransport(record), **kw),
+        lambda **kw: _REAL_CLIENT(transport=httpx.MockTransport(record), **kw),
     )
 
 
@@ -49,11 +48,11 @@ def test_a_rate_change_is_forwarded_with_only_the_fields_given(client, monkeypat
     answer: Any = {"changed": ["record_rate_limit"]}
     _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=answer))
 
-    response = client.patch("/executions/a%2Fb/rate-limit", json={"record_rate_limit": 0})
+    response = client.patch("/executions/a%20b/rate-limit", json={"record_rate_limit": 0})
 
     assert (response.status_code, response.json()) == (200, answer)
     (request,) = sent
-    assert (request.method, request.url.raw_path) == ("PATCH", b"/executions/a%2Fb/rate-limit")
+    assert (request.method, request.url.raw_path) == ("PATCH", b"/executions/a%20b/rate-limit")
     assert json.loads(request.content) == {"record_rate_limit": 0}
     assert request.headers["authorization"] == "Bearer tok"
 

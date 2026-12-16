@@ -22,7 +22,7 @@ T0 = datetime(2026, 10, 20, 12, 0, 0)
 
 
 class _Clock:
-    """Drives both ``datetime.now`` and ``time.time``/``time.sleep`` in rate_limiter."""
+    """Drives both ``utc_now`` and ``time.time``/``time.sleep`` in rate_limiter."""
 
     def __init__(self) -> None:
         self.now = T0
@@ -43,13 +43,7 @@ class _Clock:
 @pytest.fixture
 def clock(monkeypatch) -> _Clock:
     c = _Clock()
-
-    class _FrozenDatetime(datetime):
-        @classmethod
-        def now(cls, tz=None):  # type: ignore[override]
-            return c.now.replace(tzinfo=tz)
-
-    monkeypatch.setattr(rl_mod, "datetime", _FrozenDatetime)
+    monkeypatch.setattr(rl_mod, "utc_now", lambda: c.now)
     monkeypatch.setattr(rl_mod, "time", SimpleNamespace(time=c.time, sleep=c.sleep))
     return c
 
@@ -197,5 +191,7 @@ def test_acquire_token_gives_up_at_max_wait(db, clock):
     assert limiter.acquire_token("p", rate_limit=1) is True  # one job per minute
 
     assert limiter.acquire_token("p", rate_limit=1, max_wait=25.0) is False
-    assert clock.sleeps == [25.0]  # capped by what is left of max_wait, not 60 s
+    # Polled a second at a time (a rate changed mid-run applies at once), and given up
+    # once max_wait is spent, not after the 60 s a token takes.
+    assert clock.sleeps == [1.0] * 25
     assert _state(db).tokens == pytest.approx(0.0)
