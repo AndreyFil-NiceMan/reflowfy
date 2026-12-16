@@ -412,14 +412,18 @@ class PipelineRunner(Recovery):
         # The plan is whole: from here on a restarted manager may safely dispatch it.
         self.execution_manager.mark_plan_complete(execution_id)
         plan_lease.stop()
-        # Each job's message gets it when sent (drive_loop._with_total_batches).
-        self._total_batches[execution_id] = total_batches
         logger.info(
             "Saved %d jobs to database in %d batches",
             job_count,
             total_batches,
             extra={"event": "plan_complete", "jobs_total": job_count, "batches": total_batches},
         )
+        if job_count == 0 and self._finish_empty_plan(execution_id, pipeline_name):
+            # Nothing to move: ended here instead of driving a loop over no jobs. (If
+            # that write failed, the loop below settles it, retrying database errors.)
+            return
+        # Each job's message gets it when sent (drive_loop._with_total_batches).
+        self._total_batches[execution_id] = total_batches
 
         # Phase 2: keep the in-flight window full until every job has finished
         dispatched, completed, failed = self._drive_execution(

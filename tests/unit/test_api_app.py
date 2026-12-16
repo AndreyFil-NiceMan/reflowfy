@@ -207,6 +207,18 @@ class TestBuiltinEndpoints:
         assert body["state"] == "completed"
         assert (body["completed_jobs"], body["failed_jobs"]) == (3, 1)
         assert body["success_rate"] == 0.75
+        assert body["no_data"] is False
+
+    def test_execution_status_says_when_the_run_had_no_data(self, client, monkeypatch):
+        def manager(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={"execution_id": "e", "state": "completed", "total_jobs": 0, "no_data": True},
+            )
+
+        self._manager(monkeypatch, manager)
+        body = client.get("/executions/e/status").json()
+        assert (body["state"], body["total_jobs"], body["no_data"]) == ("completed", 0, True)
 
     def test_execution_status_when_the_manager_is_down_is_502(self, client, monkeypatch):
         def down(request: httpx.Request) -> httpx.Response:

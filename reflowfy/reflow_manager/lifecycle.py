@@ -154,6 +154,7 @@ def build_summary(db: Session, execution: Execution) -> ExecutionSummary:
         error_message=execution.error_message,
         first_errors=first_errors,
         parent_execution_id=execution.parent_execution_id,
+        no_data=bool(execution.no_data),
     )
 
 

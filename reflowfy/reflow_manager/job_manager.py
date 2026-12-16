@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session
-from sqlalchemy import func, insert, or_
+from sqlalchemy import exists, func, insert, or_
 from reflowfy.store.models import Job
 from reflowfy.store.states import JobState
 
@@ -149,6 +149,25 @@ class JobManager:
             .scalar()
         )
         return n or 0
+
+    def any_records_fetched(self, execution_id: str) -> bool:
+        """True if a job of the execution fetched at least one record.
+
+        Read from each job's ``stats.records_input``. A job with no stats (or none of
+        that key) counts as having fetched records: only a job that says it fetched 0
+        makes an execution empty. So does a job the pipeline dropped (``SkipJob``, whose
+        ``skip_reason`` is stored): its 0 is the pipeline's decision, not an empty source.
+        """
+        fetched = func.coalesce(Job.stats["records_input"].as_integer(), 1)
+        query = exists().where(
+            Job.execution_id == execution_id,
+            or_(
+                Job.stats.is_(None),
+                fetched > 0,
+                Job.stats["skip_reason"].as_string().isnot(None),
+            ),
+        )
+        return bool(self.db.query(query).scalar())
 
     def cancel_unstarted_jobs(self, execution_id: str) -> int:
         """Mark every job that no worker has started — ``pending`` or ``dispatched`` — as

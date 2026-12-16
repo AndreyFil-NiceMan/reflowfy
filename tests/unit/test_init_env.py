@@ -51,7 +51,6 @@ import reflowfy  # noqa: E402
 from reflowfy.cli import utils  # noqa: E402
 from reflowfy.cli.commands import init_cmd  # noqa: E402
 
-
 # Captured at import, before conftest's autouse fixture replaces it.
 _REAL_FIND_UV = init_cmd._find_uv
 
@@ -84,6 +83,10 @@ def test_init_scaffolds_a_uv_project_and_no_requirements_txt(tmp_path: Path) -> 
         assert parsed["project"]["dependencies"] == [f"reflowfy>={reflowfy.__version__}"]
     ignored = (project / ".dockerignore").read_text().splitlines()
     assert ".env" in ignored and ".venv/" in ignored
+    # The .env init writes holds the Kafka password: git must not pick it up.
+    git_ignored = (project / ".gitignore").read_text().splitlines()
+    assert ".env" in git_ignored and ".venv/" in git_ignored and "__pycache__/" in git_ignored
+    assert "!.env.example" in git_ignored  # an example of the settings stays committable
     assert "uv not found" in result.output
 
 
@@ -99,12 +102,12 @@ def test_dockerfiles_install_only_from_uv_lock_as_non_root(tmp_path: Path, docke
     assert "USER 10001" in text
 
 
-def test_init_keeps_existing_pyproject_and_dockerignore(tmp_path: Path) -> None:
-    (tmp_path / "pyproject.toml").write_text("# mine\n")
-    (tmp_path / ".dockerignore").write_text("# mine\n")
+def test_init_keeps_existing_pyproject_and_ignore_files(tmp_path: Path) -> None:
+    for name in ("pyproject.toml", ".dockerignore", ".gitignore"):
+        (tmp_path / name).write_text("# mine\n")
     assert CliRunner().invoke(app, ["init", str(tmp_path)]).exit_code == 0
-    assert (tmp_path / "pyproject.toml").read_text() == "# mine\n"
-    assert (tmp_path / ".dockerignore").read_text() == "# mine\n"
+    for name in ("pyproject.toml", ".dockerignore", ".gitignore"):
+        assert (tmp_path / name).read_text() == "# mine\n", name
 
 
 def _fake_uv(monkeypatch: pytest.MonkeyPatch, returncode: int, stderr: str = "") -> List[Any]:

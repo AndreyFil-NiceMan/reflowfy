@@ -27,6 +27,7 @@ from reflowfy.cli.commands import test as test_cmd
 from reflowfy.cli.commands import preview_report as report_mod
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
+from reflowfy.sources.base import BaseSource
 from reflowfy.sources.mock import MockSource
 from reflowfy.transformations.base import BaseTransformation
 
@@ -68,6 +69,19 @@ def _destination() -> AsyncMock:
     destination = AsyncMock()
     destination.health_check.return_value = True
     return destination
+
+
+class SkipAtFetch(BaseSource):
+    """A source that drops its job (SkipJob from fetch): 0 records, but not an empty source."""
+
+    def __init__(self) -> None:
+        super().__init__({})
+
+    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> Any:
+        raise SkipJob("not today")
+
+    def health_check(self) -> bool:
+        return True
 
 
 class DropJob(BaseTransformation):
@@ -143,13 +157,18 @@ def _pipeline(
     source_error: Optional[BaseException] = None,
     batch_size: int = 10,
     declined: Tuple[str, ...] = (),
+    data: Optional[List[Dict[str, Any]]] = None,
+    source: Optional[BaseSource] = None,
 ) -> AbstractPipeline[Any]:
     dest = destination if destination is not None else _destination()
 
     def define_source(self, runtime_params):  # type: ignore[no-untyped-def]
         if source_error is not None:
             raise source_error
-        return MockSource(data=[dict(r) for r in RECORDS], batch_size=batch_size)
+        if source is not None:
+            return source
+        rows = RECORDS if data is None else data
+        return MockSource(data=[dict(r) for r in rows], batch_size=batch_size)
 
     def define_transformations(self, records, runtime_params):  # type: ignore[no-untyped-def]
         return list(transforms or [])
@@ -396,6 +415,19 @@ class TestParams:
         assert result.exit_code == 2
         assert "Required parameter 'env' not supplied" in result.output
 
+    def test_with_json_a_failure_before_the_report_is_said_on_stderr(self):
+        # It used to exit 2 with nothing on either stream: --json muted the console.
+        _pipeline("cli_required_json", params_type=CliParams)
+        result = invoke("cli_required_json", "--no-input", "--json")
+        assert result.exit_code == 2
+        assert result.stdout == ""  # stdout is for the report alone
+        assert "Required parameter 'env' not supplied" in result.stderr
+
+        unknown = invoke("cli_no_such_pipeline", "--no-input", "--json")
+        assert unknown.exit_code != 0
+        assert unknown.stdout == ""
+        assert "cli_no_such_pipeline" in unknown.stderr
+
     def test_malformed_param_flag(self):
         _pipeline("cli_malformed", params_type=CliParams)
         result = invoke("cli_malformed", "--no-input", "-p", "env")
@@ -489,6 +521,7 @@ class TestRun:
             "batches",
             "records_out",
             "records_skipped",
+            "no_data",
             "ok",
         }
         assert payload["pipeline"] == "cli_json"
@@ -496,12 +529,42 @@ class TestRun:
         assert payload["dry_run"] is True
         assert payload["ok"] is True
         assert payload["records_out"] == 2
+        assert payload["no_data"] is False
         [batch] = payload["batches"]
         assert batch["records_fetched"] == 2
         assert batch["sent"] is False
         assert [s["name"] for s in batch["steps"]] == ["upper_names"]
         assert batch["steps"][0]["records_in"] == 2
         assert "error" not in batch
+
+    def test_a_source_with_no_data_says_so_and_sends_nothing(self, skip_logs):
+        dest = _destination()
+        _pipeline("cli_no_data", destination=dest, data=[])
+        result = invoke("cli_no_data", "--no-input")
+        assert result.exit_code == 0, result.output
+        assert "Source returned no data: 0 records fetched, nothing was sent" in result.output
+        assert "Test complete" not in result.output
+        dest.send_with_retry.assert_not_called()
+        [rec] = [r for r in skip_logs if getattr(r, "event", None) == "preview_no_data"]
+        assert rec.getMessage() == "Source returned no data: 0 records fetched, nothing to run"
+
+    def test_a_job_dropped_at_fetch_is_not_no_data(self, skip_logs):
+        _pipeline("cli_skip_at_fetch", source=SkipAtFetch())
+        result = invoke("cli_skip_at_fetch", "--no-input", "--dry-run", "--json")
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["no_data"] is False
+        assert payload["batches"][0]["records_fetched"] == 0
+        assert not [r for r in skip_logs if getattr(r, "event", None) == "preview_no_data"]
+
+    def test_no_data_in_json(self):
+        _pipeline("cli_no_data_json", data=[])
+        result = invoke("cli_no_data_json", "--no-input", "--dry-run", "--json")
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["no_data"] is True
+        assert payload["ok"] is True
+        assert payload["records_out"] == 0
 
     def test_skip_record_reported(self):
         dest = _destination()

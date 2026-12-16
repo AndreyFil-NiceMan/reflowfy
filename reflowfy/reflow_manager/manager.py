@@ -229,6 +229,8 @@ class ReflowManager:
                 if execution.rate_limit_changed_at
                 else None
             ),
+            # Completed with nothing from the source (no jobs, or 0 records fetched).
+            "no_data": bool(execution.no_data),
             "parent_execution_id": execution.parent_execution_id,
             "depth": execution.depth or 0,
             # Runs its jobs asked for (start_pipeline / pipeline_destination).

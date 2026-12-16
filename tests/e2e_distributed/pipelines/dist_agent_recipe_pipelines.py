@@ -1,4 +1,4 @@
-"""Distributed E2E pipeline shaped like the agent skill's ``recipes`` example.
+"""Distributed E2E pipeline shaped like the docs' ``recipes`` page (which agents read from the reflowfy-docs MCP server).
 
 A custom source (one job per page, a ``secret()`` token that must exist on the workers), a
 per-record step that drops a record with a reason, a per-record router and ``dedup_key`` on

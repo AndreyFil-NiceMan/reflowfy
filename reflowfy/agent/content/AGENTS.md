@@ -2,7 +2,7 @@
 
 This project uses the Reflowfy framework (`pip install reflowfy`). Pipelines live in `src/pipelines/`.
 
-For anything about writing, testing or running a pipeline, load the `reflowfy` skill first. If your tool has no skills, run `reflowfy docs` to list topics and `reflowfy docs <topic>` to read one.
+For anything about writing, testing or running a pipeline, load the `reflowfy` skill first. The documentation is served by the `reflowfy-docs` MCP server (`search_docs`, `get_page`, `list_pages`); read the page before using a feature. If those tools are missing, ask the user to run `reflowfy skill install --docs-url <their reflowfy-docs address>`.
 
 ## Commands
 

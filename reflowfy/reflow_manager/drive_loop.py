@@ -586,11 +586,18 @@ class DriveLoop:
                 },
             )
 
+        # A run that completes having fetched nothing says so (no_data), instead of
+        # looking like any other success. No jobs at all only gets here on a resume or a
+        # recovery: a fresh plan with none never starts the loop (_finish_empty_plan).
+        no_data = final_state == ExecutionState.COMPLETED and (
+            expected_total == 0 or not self._any_records_fetched(execution_id)
+        )
+
         # Compare-and-set, and only while no job is unfinished: a /cancel or a force-fail
         # since the caller saw `running`, or jobs /retry-failed requeued since it counted
         # them, win over this. It used to overwrite them.
         settled = self.execution_manager.update_execution_state(
-            execution_id, final_state, unless_jobs_unfinished=True
+            execution_id, final_state, unless_jobs_unfinished=True, no_data=no_data
         )
         if settled is None:
             # Logged by update_execution_state (execution_transition_refused).
@@ -609,9 +616,99 @@ class DriveLoop:
                 "jobs_total": expected_total,
                 "jobs_completed": completed,
                 "jobs_failed": failed,
+                "no_data": no_data,
             },
         )
+        if no_data:
+            self._report_no_data(settled.pipeline_name, expected_total)
         return dispatched, completed, failed
+
+    def _any_records_fetched(self, execution_id: str) -> bool:
+        """``JobManager.any_records_fetched``, but an error there must not stop the
+        execution from settling: it then counts as having fetched (not ``no_data``)."""
+        try:
+            return self.job_manager.any_records_fetched(execution_id)
+        except Exception:
+            logger.warning(
+                "Could not tell whether any job fetched records; not marking it no_data",
+                exc_info=True,
+                extra={"event": "no_data_check_error"},
+            )
+            self.job_manager.db.rollback()
+            return True
+
+    @bind_log_context("execution_id", "pipeline_name")
+    def _finish_empty_plan(self, execution_id: str, pipeline_name: str) -> bool:
+        """The plan has no jobs: complete the execution now, marked ``no_data``.
+
+        No dispatch loop is started (no lease, no polling). Compare-and-set like any end:
+        a cancel or force-fail that landed first wins, and a paused execution stays
+        paused (its ``/resume`` loop finds no jobs and finishes it the same way).
+
+        Returns False when the write hit a database error: the caller then runs the
+        dispatch loop, which retries database errors with backoff and settles a run of
+        no jobs the same way, instead of failing an empty run on a Postgres blip.
+        """
+        try:
+            settled = self.execution_manager.update_execution_state(
+                execution_id, ExecutionState.COMPLETED, unless_jobs_unfinished=True, no_data=True
+            )
+        except DBAPIError:
+            logger.warning(
+                "Could not complete the empty execution; the dispatch loop will retry",
+                exc_info=True,
+                extra={"event": "empty_plan_settle_deferred"},
+            )
+            self.execution_manager.db.rollback()
+            return False
+        if settled is None:
+            return True  # logged by update_execution_state (execution_transition_refused)
+        # The same end line as every other run, so a query for finished runs finds it.
+        logger.info(
+            "Execution completed: no jobs",
+            extra={
+                "event": "execution_finished",
+                "state": ExecutionState.COMPLETED,
+                "jobs_total": 0,
+                "jobs_completed": 0,
+                "jobs_failed": 0,
+                "no_data": True,
+            },
+        )
+        self._report_no_data(pipeline_name, 0)
+        return True
+
+    def _report_no_data(self, pipeline_name: str, jobs_total: int) -> None:
+        """Log and count an execution that completed with nothing from its source.
+
+        ``pipeline_name`` is passed in ``extra`` because the finalize path binds only
+        the execution id (a bound value is replaced, not an error)."""
+        if jobs_total == 0:
+            reason = "no_jobs"
+            logger.info(
+                "Source returned no data: 0 jobs planned, nothing dispatched; "
+                "execution completed with no data",
+                extra={
+                    "event": "execution_no_data",
+                    "pipeline_name": pipeline_name,
+                    "reason": reason,
+                    "jobs_total": 0,
+                },
+            )
+        else:
+            reason = "no_records"
+            logger.info(
+                "Source returned no data: %d job(s) ran and fetched 0 records; "
+                "execution completed with no data",
+                jobs_total,
+                extra={
+                    "event": "execution_no_records",
+                    "pipeline_name": pipeline_name,
+                    "reason": reason,
+                    "jobs_total": jobs_total,
+                },
+            )
+        metrics.executions_no_data_total.labels(pipeline=pipeline_name, reason=reason).inc()
 
     def _set_total_jobs(self, execution_id: str, total: int) -> None:
         self.execution_manager.set_total_jobs(execution_id, total)
