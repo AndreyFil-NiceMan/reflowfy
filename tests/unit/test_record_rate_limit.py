@@ -282,6 +282,12 @@ def test_the_end_of_a_run_deletes_the_record_bucket_unless_it_was_reopened(db) -
     assert _buckets(db) == {f"{PIPE}:e:records": 1.0}
 
 
+def test_the_end_of_a_run_no_longer_stored_leaves_the_buckets_alone(db) -> None:
+    RateLimiter(db).ensure_bucket(record_bucket_key(PIPE, "gone"), 60.0)
+    lifecycle._drop_rate_bucket(db.get_bind(), "gone")  # no such execution
+    assert _buckets(db) == {f"{PIPE}:gone:records": 1.0}
+
+
 # ----- store.token_bucket ------------------------------------------------------------------------
 
 

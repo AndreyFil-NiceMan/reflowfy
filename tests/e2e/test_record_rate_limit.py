@@ -127,6 +127,43 @@ class TestPerRequestPacing:
         assert len(times) == 20
         assert _span(times) < 1.9, _span(times)  # at 600/min this takes about 1.9 s
 
+    def test_a_run_with_no_record_limit_is_not_paced(self, manager, run_key):
+        # record_rate_limit=0 on /run: no bucket is made, the worker builds no pacer and
+        # every request goes out unpaced, as for a pipeline with no record limit at all.
+        stats = _run_and_wait(
+            manager, {"run": run_key, "count": 20, "batch_size": 10}, record_rate_limit=0
+        )
+
+        assert stats["state"] == "completed", stats
+        assert not stats.get("record_rate_limit"), stats
+        received = _items(run_key)
+        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 21))
+        assert _span([r["at"] for r in received]) < 1.9  # at 600/min this takes ~1.9 s
+        for job in _jobs(manager, stats["execution_id"]):
+            assert "record_rate_tokens" not in job["stats"], job["stats"]
+            assert "record_rate_limit" not in job["stats"], job["stats"]
+
+    def test_a_pipeline_with_no_record_limit_makes_no_bucket_and_no_pacer(self, manager, run_key):
+        # e2e_large_push declares no record limit: the drive loop makes no record bucket,
+        # each job finds none and sends unpaced, and its stats carry no record_rate_* keys.
+        resp = manager.post(
+            "/run",
+            json={
+                "pipeline_name": "e2e_large_push",
+                "runtime_params": {"run": run_key, "records": [{"id": i} for i in range(40)]},
+            },
+        )
+        assert resp.status_code == 202, resp.text
+        stats = _wait(manager, resp.json()["execution_id"])
+
+        assert stats["state"] == "completed", stats
+        assert not stats.get("record_rate_limit"), stats
+        got = httpx.get(f"{MOCK_API_URL}/gaps/{run_key}/large_push", timeout=30).json()
+        assert sum(r["body"]["count"] for r in got["requests"]) == 40, got
+        jobs = _jobs(manager, stats["execution_id"])
+        assert len(jobs) == 2
+        assert all("record_rate_tokens" not in j["stats"] for j in jobs), jobs
+
 
 class TestThroughTheApi:
     def test_the_public_run_route_forwards_record_rate_limit(self, manager, run_key):
