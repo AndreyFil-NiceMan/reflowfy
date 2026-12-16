@@ -115,6 +115,7 @@ class ReflowManager:
         runtime_params: Optional[Dict[str, Any]] = None,
         rate_limit: Optional[float] = None,
         parent_execution_id: Optional[str] = None,
+        record_rate_limit: Optional[float] = None,
     ) -> Execution:
         return self.execution_manager.create_execution(
             execution_id,
@@ -122,6 +123,7 @@ class ReflowManager:
             runtime_params,
             rate_limit,
             parent_execution_id=parent_execution_id,
+            record_rate_limit=record_rate_limit,
         )
 
     def get_execution(self, execution_id: str) -> Optional[Execution]:
@@ -214,6 +216,7 @@ class ReflowManager:
             "error_message": execution.error_message,
             "runtime_params": execution.public_params(),
             "rate_limit": execution.rate_limit,
+            "record_rate_limit": execution.record_rate_limit,
             "parent_execution_id": execution.parent_execution_id,
             "depth": execution.depth or 0,
             # Runs its jobs asked for (start_pipeline / pipeline_destination).

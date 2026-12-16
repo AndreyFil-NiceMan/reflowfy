@@ -57,8 +57,14 @@ class TestExecute:
             "runtime_params": {"env": "prod"},
             "execution_id": "exec-1",
             "rate_limit": 600.0,
+            "record_rate_limit": None,
             "mode": "local",
         }
+
+    def test_the_record_rate_limit_override_is_forwarded(self):
+        ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 1}))
+        ex.execute(PIPELINE, {}, record_rate_limit_override=120.0)
+        assert json.loads(requests[0].content)["record_rate_limit"] == 120.0
 
     def test_execution_id_is_generated_when_omitted(self):
         ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 0}))
@@ -220,4 +226,11 @@ def test_status_payload_shape_is_stable() -> None:
     ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 1}))
     ex.execute(PIPELINE, {"a": 1}, execution_id="x")
     body: Dict[str, Any] = json.loads(requests[0].content)
-    assert set(body) == {"pipeline_name", "runtime_params", "execution_id", "rate_limit", "mode"}
+    assert set(body) == {
+        "pipeline_name",
+        "runtime_params",
+        "execution_id",
+        "rate_limit",
+        "record_rate_limit",
+        "mode",
+    }

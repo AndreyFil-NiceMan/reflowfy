@@ -73,6 +73,7 @@ class ExecutionManager:
         parent_execution_id: Optional[str] = None,
         commit: bool = True,
         depth: int = 0,
+        record_rate_limit: Optional[float] = None,
     ) -> Execution:
         """
         Create new execution record.
@@ -89,6 +90,7 @@ class ExecutionManager:
             parent_execution_id: The execution whose hook started this one, if any
             commit: Commit now (default) or leave it to the caller
             depth: How many pipelines deep a ``start_pipeline`` chain this run is
+            record_rate_limit: The request's record_rate_limit override (records/min)
 
         Returns:
             Created Execution object
@@ -104,6 +106,7 @@ class ExecutionManager:
             records_count=records_count,
             pushed_records=pushed_records,
             rate_limit=rate_limit,
+            record_rate_limit=record_rate_limit,
             plan_complete=False,
             parent_execution_id=parent_execution_id,
             depth=depth,
@@ -275,6 +278,22 @@ class ExecutionManager:
             {"rate_limit": rate_limit}, synchronize_session=False
         )
         self.db.commit()
+
+    def set_record_rate_limit(self, execution_id: str, rate: Optional[float]) -> None:
+        """Persist the record rate limit (records/min) the run's workers send at."""
+        self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
+            {"record_rate_limit": rate}, synchronize_session=False
+        )
+        self.db.commit()
+
+    def get_record_rate_limit(self, execution_id: str) -> Optional[float]:
+        """The record rate limit the execution was planned with (None: none)."""
+        rate: Optional[float] = (
+            self.db.query(Execution.record_rate_limit)
+            .filter(Execution.execution_id == execution_id)
+            .scalar()
+        )
+        return rate
 
     def claim_hooks(self, execution_id: str) -> bool:
         """Claim the right to fire this execution's lifecycle hooks. True exactly once.

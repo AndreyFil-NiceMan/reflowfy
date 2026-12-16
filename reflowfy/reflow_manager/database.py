@@ -85,6 +85,8 @@ def _apply_column_migrations() -> None:
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS deduplicated_jobs INTEGER DEFAULT 0",
         # Persist the /run rate_limit override so resume_execution can reuse it
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS rate_limit DOUBLE PRECISION",
+        # Records per minute (record_rate_limit): the /run override or what planning resolved
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS record_rate_limit DOUBLE PRECISION",
         # Worker claims per job; bounds re-dispatch of jobs whose worker was lost
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0",
         # Dispatch-loop ownership lease (one loop per execution, takeover when stale)

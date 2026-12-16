@@ -1,0 +1,63 @@
+"""The token bucket rows of ``rate_limit_state``: refill math, and taking tokens from a worker.
+
+The manager's :class:`~reflowfy.reflow_manager.rate_limiter.RateLimiter` (jobs per minute)
+and the worker's record limiter (records per minute,
+:mod:`reflowfy.execution.record_rate`) share one formula, :func:`refill`. Workers only
+ever take from a bucket: the manager creates it before the first job is dispatched and
+deletes it when the execution ends, so a missing row means the execution is over.
+"""
+
+import math
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from reflowfy.store.models import RateLimitState
+
+
+def record_bucket_key(pipeline_name: str, execution_id: str) -> str:
+    """The record bucket of one execution (records per minute), beside its job bucket."""
+    return f"{pipeline_name}:{execution_id}:records"
+
+
+def refill(
+    tokens: float, last_update: datetime, now: datetime, rate_per_second: float, capacity: float
+) -> float:
+    """The tokens a bucket holds at ``now``: what it had, plus what accrued, capped."""
+    elapsed = max(0.0, (now - last_update).total_seconds())
+    return min(tokens + elapsed * rate_per_second, capacity)
+
+
+def utc_now() -> datetime:
+    """The naive-UTC timestamp ``rate_limit_state.last_update`` is stored in."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+async def take(session: AsyncSession, key: str, want: int) -> Optional[int]:
+    """Take up to ``want`` whole tokens from the bucket ``key``; how many it gave (maybe 0).
+
+    Partial grants on purpose: a caller that needs more than the bucket can hold (a
+    job of 1 000 records at 60 a minute) collects them as they accrue. The row is
+    locked (``FOR UPDATE``) for the read-modify-write, so workers never take the same
+    token. None: there is no such bucket (its execution ended).
+    """
+    row = (
+        await session.execute(
+            select(RateLimitState).where(RateLimitState.pipeline_name == key).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        await session.rollback()
+        return None
+    now = utc_now()
+    available = refill(row.tokens, row.last_update, now, row.refill_rate, row.max_tokens)
+    granted = min(want, math.floor(available))
+    if granted <= 0:
+        await session.rollback()  # nothing taken: the refill is recomputed next time
+        return 0
+    row.tokens = available - granted
+    row.last_update = now
+    await session.commit()
+    return granted

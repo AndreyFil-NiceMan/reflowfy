@@ -55,6 +55,7 @@ assert [r["data"]["id"] for r in result.sent] == [2]
 | `name` | required | Unique id. Used in URLs, metrics, chaining. |
 | `description` | empty | Shown in Swagger. |
 | `rate_limit` | none (unlimited) | Jobs per minute. |
+| `record_rate_limit` | none (unlimited) | Records per minute, shared by every worker of a run. |
 | `config` | `{}` | Free-form configuration. |
 | `enable_duplicate_records` | `True` | `False` turns on per-record dedup (see reliability). |
 | `dedup_key` | none | Field name, or `staticmethod(lambda record, params: ...)`. Needs `enable_duplicate_records = False`. |
@@ -74,6 +75,7 @@ assert [r["data"]["id"] for r in result.sent] == [2]
 | `define_destination(records, params)` | yes | worker | One destination, a list, `fan_out(...)`, a per-record router, or a `PushPipeline` class. May be `async def`. |
 | `define_parameters()` | no | manager | Derived from the params TypedDict. Override only for parameters computed at startup. |
 | `define_rate_limit(params)` | no | manager | Per-run rate. The `/run` value wins over it. |
+| `define_record_rate_limit(params)` | no | manager | Per-run records per minute. The `/run` `record_rate_limit` wins over it. |
 | `should_apply_transformation(step, params, records)` | no | worker | Return `False` to decline a step for this job. May be `async def`. |
 | `on_execution_complete / _failed / _cancelled(summary, params)` | no | manager | Fire once when the run ends. |
 

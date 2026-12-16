@@ -21,6 +21,7 @@ class PipelineRunResponse(BaseModel):
     pipeline_name: str
     mode: str
     rate_limit: float | None = None
+    record_rate_limit: float | None = None
     status: Dict[str, Any]
 
 
@@ -39,6 +40,7 @@ def _run_body(
     runtime_params_dict: Dict[str, Any],
     mode: str,
     rate_limit: float | None,
+    record_rate_limit: float | None = None,
 ) -> PipelineRunResponse:
     """Forward one run to the manager and answer with what it said."""
     pipeline_name = pipeline.name
@@ -55,6 +57,7 @@ def _run_body(
             "pipeline_name": pipeline_name,
             "mode": mode_label,
             "rate_limit": rate_limit,
+            "record_rate_limit": record_rate_limit,
             "param_count": len(runtime_params_dict),
         },
     )
@@ -64,6 +67,7 @@ def _run_body(
             pipeline=pipeline,
             runtime_params=runtime_params_dict,
             rate_limit_override=rate_limit,
+            record_rate_limit_override=record_rate_limit,
             mode=mode_label,
         )
     except Exception as e:
@@ -93,6 +97,7 @@ def _run_body(
         pipeline_name=pipeline_name,
         mode=mode_label,
         rate_limit=rate_limit,
+        record_rate_limit=record_rate_limit,
         status=status.to_dict(),
     )
 
@@ -167,18 +172,18 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
     Register the POST /pipelines/{name}/run route for a pipeline.
 
     Parameters are split by type: list/dict params go in the JSON request body,
-    scalar params are exposed as typed query parameters. `mode` and `rate_limit`
-    are always query parameters.
+    scalar params are exposed as typed query parameters. `mode`, `rate_limit` and
+    `record_rate_limit` are always query parameters.
     """
     pipeline_name = pipeline.name
     body_params = [p for p in params if _is_body_param(p)]
     query_params = [p for p in params if not _is_body_param(p)]
 
-    reserved = {"mode", "rate_limit", "body"} & {p.name for p in params}
+    reserved = {"mode", "rate_limit", "record_rate_limit", "body"} & {p.name for p in params}
     if reserved:
         raise ValueError(
             f"Pipeline '{pipeline_name}' declares parameter(s) {sorted(reserved)} that collide "
-            "with the run route's reserved names (mode, rate_limit, body); "
+            "with the run route's reserved names (mode, rate_limit, record_rate_limit, body); "
             "rename them."
         )
 
@@ -194,7 +199,13 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
         default=Query(None, description=_rate_limit_description(pipeline)),
         annotation=float,
     )
-    sig_params = [mode_param, rate_limit_param]
+    record_rate_limit_param = Parameter(
+        "record_rate_limit",
+        Parameter.KEYWORD_ONLY,
+        default=Query(None, ge=0, description=_record_rate_limit_description(pipeline)),
+        annotation=float,
+    )
+    sig_params = [mode_param, rate_limit_param, record_rate_limit_param]
 
     if body_params:
         fields: Dict[str, Any] = {}
@@ -234,6 +245,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
     async def run_pipeline(
         mode: str = "distributed",
         rate_limit: Optional[float] = None,
+        record_rate_limit: Optional[float] = None,
         body: Any = None,
         **kwargs: Any,
     ) -> PipelineRunResponse:
@@ -247,6 +259,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
             runtime_params_dict=runtime_params,
             mode=mode,
             rate_limit=rate_limit,
+            record_rate_limit=record_rate_limit,
         )
 
     setattr(run_pipeline, "__signature__", Signature(parameters=sig_params))
@@ -281,6 +294,13 @@ def _rate_limit_description(pipeline: Any) -> str:
     text = "Override rate limit (jobs per minute)."
     if pipeline.rate_limit:
         text += f" Pipeline default: {pipeline.rate_limit:g}; leave empty to use it."
+    return text
+
+
+def _record_rate_limit_description(pipeline: Any) -> str:
+    text = "Override the record rate limit (records sent per minute, all workers together)."
+    if pipeline.record_rate_limit:
+        text += f" Pipeline default: {pipeline.record_rate_limit:g}; leave empty to use it."
     return text
 
 

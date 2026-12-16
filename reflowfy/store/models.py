@@ -67,6 +67,9 @@ class Execution(Base):
     # The rate limit the execution runs at (jobs/min; None = unlimited): the /run override,
     # else the pipeline's define_rate_limit / rate_limit. A resume reuses it.
     rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # Records per minute its workers send at, all together (None = no record limit): the
+    # /run override, saved at creation, else what planning resolved. A resume reuses it.
+    record_rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     # Which dispatch loop owns this execution, and when it last proved it is alive.
     # A loop takes over only once the heartbeat is stale (see PipelineRunner).
     driver_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -117,6 +120,7 @@ class Execution(Base):
             "error_message": self.error_message,
             "runtime_params": self.public_params(),
             "rate_limit": self.rate_limit,
+            "record_rate_limit": self.record_rate_limit,
             "parent_execution_id": self.parent_execution_id,
             "depth": self.depth or 0,
             "hooks_fired_at": self.hooks_fired_at.isoformat() if self.hooks_fired_at else None,

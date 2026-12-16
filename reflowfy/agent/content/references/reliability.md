@@ -38,11 +38,20 @@ Set `enable_duplicate_records = False`. Each record about to be sent is hashed (
 
 One token bucket per execution. Order of precedence: the `rate_limit` in the `/run` call, the rate stored on the execution, `define_rate_limit(params)`, the `rate_limit` attribute. Nothing set means unlimited.
 
+`rate_limit` counts jobs, paced by the manager. `record_rate_limit` counts records: every worker of the run takes from one shared bucket right before it sends, so six workers together keep the rate. Same precedence (`/run` `record_rate_limit`, `define_record_rate_limit(params)`, the attribute; `0` means none). Both may be set.
+
+- Only a record's first send costs a token; a retry is free.
+- Kafka and the console send in paced slices; a per-record `api_destination` pays per request; a destination of your own takes its job's records' worth, then sends; `pipeline_destination` takes none.
+- A batch `api_destination` (one request per job) fails the job under a record limit: use `per_record=True`.
+- Cancelling the run stops a job waiting for tokens; it ends `cancelled`.
+- Keep jobs short enough to send within the worker's `KAFKA_MAX_POLL_INTERVAL_MS` at that rate (the worker warns `record_rate_job_too_long`).
+- A job's `stats` show `record_rate_tokens` and `record_rate_wait_seconds`; `reflowfy_record_rate_wait_seconds_total{pipeline}` counts the wait.
+
 ## Controlling a run
 
 | Action | Call | Effect |
 | --- | --- | --- |
-| Start | `POST /pipelines/<name>/run` (manager: `POST /run`) | Body is the parameters; optional `mode` (`local` or `distributed`) and `rate_limit`. Returns an execution id. |
+| Start | `POST /pipelines/<name>/run` (manager: `POST /run`) | Body is the parameters; optional `mode` (`local` or `distributed`), `rate_limit` and `record_rate_limit`. Returns an execution id. |
 | Pause | `POST /executions/{id}/pause` | Stops sending; jobs in flight finish. |
 | Resume | `POST /executions/{id}/resume` | Starts a new dispatch loop. |
 | Cancel | `POST /executions/{id}/cancel` | Unstarted jobs become `cancelled`; running jobs finish. A finished run answers 409. |

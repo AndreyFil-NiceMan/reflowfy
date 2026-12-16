@@ -107,7 +107,7 @@ class TestRunRouteSchema:
         op = _app(pipeline).openapi()["paths"]["/pipelines/routes_schema_typed/run"]["post"]
         params = {p["name"]: p for p in op["parameters"]}
 
-        assert set(params) == {"mode", "rate_limit", "env", "limit"}
+        assert set(params) == {"mode", "rate_limit", "record_rate_limit", "env", "limit"}
         assert all(p["in"] == "query" for p in params.values())
 
         env = params["env"]
@@ -146,7 +146,7 @@ class TestRunRouteSchema:
         assert env["schema"]["default"] == "dev"
         assert env["schema"]["enum"] == ["dev", "prod"]
 
-    @pytest.mark.parametrize("reserved", ["mode", "rate_limit", "body"])
+    @pytest.mark.parametrize("reserved", ["mode", "rate_limit", "record_rate_limit", "body"])
     def test_reserved_parameter_names_are_rejected(self, reserved):
         pipeline = MagicMock()
         pipeline.name = "routes_reserved"
@@ -209,6 +209,22 @@ class TestRunRouteRequests:
         assert kwargs["mode"] == "distributed"
         assert kwargs["rate_limit_override"] == 120
         assert kwargs["runtime_params"] == {"env": "dev", "verbose": True}
+
+    def test_record_rate_limit_is_forwarded_and_documented(self, make_pipeline):
+        manager = _executor()
+        pipeline = make_pipeline("routes_run_records", ScalarParams, record_rate_limit=90)
+        app = _app(pipeline, manager)
+        op = app.openapi()["paths"]["/pipelines/routes_run_records/run"]["post"]
+        param = next(p for p in op["parameters"] if p["name"] == "record_rate_limit")
+        assert "Pipeline default: 90" in param["description"]
+
+        resp = TestClient(app).post("/pipelines/routes_run_records/run?record_rate_limit=30")
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["record_rate_limit"] == 30
+        assert manager.execute.call_args.kwargs["record_rate_limit_override"] == 30
+        bad = TestClient(app).post("/pipelines/routes_run_records/run?record_rate_limit=-1")
+        assert bad.status_code == 422
 
     @pytest.mark.parametrize(
         "query, body",

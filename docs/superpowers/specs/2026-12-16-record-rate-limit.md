@@ -166,7 +166,8 @@ The bar: a job slowed by the limit must not look like a slow destination.
   - `record_rate_job_too_long` (warning, see §3.4).
 - **Job stats:** `JobStats.record_rate_wait_seconds` and `record_rate_tokens`, present only when
   the job had a record limit. They land in `jobs.stats`. `/executions/{id}/stats` adds
-  `record_rate_limit` and the summed `record_rate_wait_seconds`.
+  `record_rate_limit` (the summed wait was dropped: it would read every job's stats on each
+  call; the metric gives the total).
 - **Metric** (decided 2026-12-16): `reflowfy_record_rate_wait_seconds_total{pipeline}`, the
   seconds sends waited for tokens, so a dashboard tells "throttled" from "slow destination".
 - The execution's `to_dict` shows `record_rate_limit`, so `GET /executions/...` shows what the run

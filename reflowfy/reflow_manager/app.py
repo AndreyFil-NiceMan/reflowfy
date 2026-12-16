@@ -262,7 +262,8 @@ async def cancel_execution(
     Dispatching and planning stop (within about a second, or when a blocking source call
     returns), and every job no worker has started is marked ``cancelled``; messages already
     in Kafka are skipped by the workers. Jobs that are already running finish — they cannot be
-    interrupted — so a little more may still be delivered after this returns.
+    interrupted — so a little more may still be delivered after this returns. Under a record
+    rate limit (``record_rate_limit``) a running job stops at its next wait for tokens.
     """
     if not manager.get_execution(execution_id):
         raise HTTPException(
@@ -483,6 +484,7 @@ async def run_pipeline(
             pipeline_name=request.pipeline_name,
             runtime_params=request.runtime_params or {},
             rate_limit=request.rate_limit,
+            record_rate_limit=request.record_rate_limit,
         )
 
         # Reset cron schedule timer if this pipeline is scheduled,
@@ -498,6 +500,7 @@ async def run_pipeline(
                 "pipeline_name": request.pipeline_name,
                 "mode": request.mode,
                 "rate_limit": request.rate_limit,
+                "record_rate_limit": request.record_rate_limit,
                 "param_count": len(runtime_params),
             },
         )

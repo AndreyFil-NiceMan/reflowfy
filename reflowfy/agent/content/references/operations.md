@@ -20,7 +20,7 @@
 
 | Route | Purpose |
 | --- | --- |
-| `POST /pipelines/[folder/]<name>/run` | Typed run route per pipeline. Optional `mode` and `rate_limit`. A pipeline in `pipelines/team_a/` is served under a `team_a` tag. |
+| `POST /pipelines/[folder/]<name>/run` | Typed run route per pipeline. Optional `mode`, `rate_limit` and `record_rate_limit`. A pipeline in `pipelines/team_a/` is served under a `team_a` tag. |
 | `GET /pipelines`, `/pipelines/{name}` | Pipelines with parameters, folder, run path, schedules. |
 | `GET /executions/{id}/status` | Public status. |
 | Manager: `POST /run`, `GET /executions/{id}/stats`, `/jobs`, `/errors`, `POST .../pause`, `/resume`, `/cancel`, `/retry-failed` | Run and run control. |

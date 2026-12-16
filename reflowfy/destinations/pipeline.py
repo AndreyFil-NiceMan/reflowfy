@@ -28,6 +28,9 @@ from reflowfy.destinations.base import BaseDestination, RetryConfig
 class PipelineDestination(BaseDestination):
     """Hands the records it is sent to a run of a PushPipeline (see the module doc)."""
 
+    # Nothing leaves the system: the child run has its own limits.
+    record_pacing = "none"
+
     def __init__(
         self,
         pipeline: str,

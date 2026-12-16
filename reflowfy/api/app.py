@@ -99,6 +99,7 @@ def create_app() -> FastAPI:
                     "transformations": p.get_transformation_names(),
                     "runtime_parameters": p.get_runtime_parameters(),
                     "rate_limit": p.rate_limit,
+                    "record_rate_limit": p.record_rate_limit,
                 }
                 for p in pipelines
             ]

@@ -26,6 +26,7 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Job
 from reflowfy.reflow_manager.rate_limiter import execution_bucket_key
 from reflowfy.store.leases import JobLeases
+from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.store.states import JobState, ExecutionState
 
 logger = logging.getLogger(__name__)
@@ -227,6 +228,7 @@ class DriveLoop:
             return self._sync_counts_from_db(execution_id)
         # Execution-scoped key: concurrent executions of one pipeline don't share a bucket.
         rate_limit_key = execution_bucket_key(pipeline_name, execution_id)
+        self._ensure_record_bucket(execution_id, pipeline_name)
         started = time.time()
         # Loop bookkeeping carried between steps.
         track: Dict[str, float] = {
@@ -278,10 +280,24 @@ class DriveLoop:
                 )
             self._drop_rate_bucket(execution_id, rate_limit_key)
 
-    def _drop_rate_bucket(self, execution_id: str, rate_limit_key: str) -> None:
-        """Delete the execution's token bucket once it has ended (best effort).
+    def _ensure_record_bucket(self, execution_id: str, pipeline_name: str) -> None:
+        """Create the run's record bucket (records/min) before any of its jobs is sent.
 
-        A paused execution keeps it: its resumed loop goes on at the same rate.
+        Workers only take from it: one they find missing means the run ended. Made by
+        every loop that starts (the first, a resume, a /retry-failed after the end
+        deleted it), so it is there whenever jobs are dispatched.
+        """
+        limiter = getattr(self.dispatcher, "rate_limiter", None)
+        rate = self.execution_manager.get_record_rate_limit(execution_id)
+        if limiter is None or rate is None:
+            return
+        limiter.ensure_bucket(record_bucket_key(pipeline_name, execution_id), rate)
+
+    def _drop_rate_bucket(self, execution_id: str, rate_limit_key: str) -> None:
+        """Delete the execution's token buckets once it has ended (best effort).
+
+        A paused execution keeps them: its resumed loop goes on at the same rate. The
+        record bucket goes too, so a job still sending when the run was cancelled stops.
         """
         limiter = getattr(self.dispatcher, "rate_limiter", None)
         if limiter is None:
@@ -289,6 +305,7 @@ class DriveLoop:
         try:
             if self._execution_state(execution_id) in ExecutionManager.TERMINAL_STATES:
                 limiter.delete_bucket(rate_limit_key)
+                limiter.delete_bucket(f"{rate_limit_key}:records")  # record_bucket_key's
         except Exception:
             logger.warning(
                 "Could not delete the rate-limit bucket",

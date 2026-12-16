@@ -91,6 +91,7 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
             "execution_id",
             "deduplicated_jobs",
             "rate_limit",
+            "record_rate_limit",
             "driver_id",
             "driver_heartbeat_at",
             "plan_complete",

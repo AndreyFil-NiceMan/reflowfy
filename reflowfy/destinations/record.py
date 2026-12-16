@@ -65,6 +65,7 @@ from typing import (
 
 from typing_extensions import Concatenate
 
+from reflowfy.core.record_rate import RecordRateNotSupported, RecordRateStopped
 from reflowfy.core.async_utils import for_each_concurrently, wait_for
 from reflowfy.core.options import option_binder
 from reflowfy.core.exceptions import PipelineError, SkipJob, SkipRecord
@@ -420,6 +421,8 @@ class RecordDestination(BaseDestination):
                     await destination.send_with_retry(batch, metadata)
                 else:
                     await destination.send(batch, metadata)
+            except (RecordRateStopped, RecordRateNotSupported):
+                raise  # about the run's record rate limit, not this destination
             except Exception as exc:
                 if self._group_required[index]:
                     raise

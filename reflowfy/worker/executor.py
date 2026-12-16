@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, cast
 from reflowfy.core.async_utils import call_hook
 from reflowfy.core.exceptions import pipeline_step
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
+from reflowfy.core.record_rate import RecordRateStopped, record_rate_scope
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.retry import count_retries
 from reflowfy.core.start_buffer import (
@@ -27,6 +28,7 @@ from reflowfy.core.start_buffer import (
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
+from reflowfy.execution.record_rate import JobPacer, database_take, max_poll_seconds
 from reflowfy.execution.job_runner import (
     log_job_dropped,
     run_job_records_async,
@@ -37,6 +39,7 @@ from reflowfy.observability.context import log_context
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import extract_and_attach
 from reflowfy.store.states import JobState
+from reflowfy.store.token_bucket import record_bucket_key
 
 from reflowfy.worker.job_stats import JobStats, report_steps
 from reflowfy.worker.job_store import JobStore
@@ -56,6 +59,16 @@ def _depth_of(metadata: Any) -> int:
         return 0
     depth: Any = cast(Dict[str, Any], metadata).get("pipeline_depth")
     return depth if isinstance(depth, int) and depth > 0 else 0
+
+
+def _record_rate_of(metadata: Any) -> Optional[float]:
+    """The pipeline's record rate limit the job carries (records/min; None: none)."""
+    if not isinstance(metadata, dict):
+        return None
+    rate: Any = cast(Dict[str, Any], metadata).get("record_rate_limit")
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate <= 0:
+        return None
+    return float(rate)
 
 
 class WorkerExecutor(JobStore):
@@ -89,6 +102,10 @@ class WorkerExecutor(JobStore):
         if stats.success and stats.records_deduplicated:
             metrics.records_deduplicated_total.labels(pipeline=pipeline).inc(
                 stats.records_deduplicated
+            )
+        if stats.record_rate_wait_seconds:
+            metrics.record_rate_wait_seconds_total.labels(pipeline=pipeline).inc(
+                stats.record_rate_wait_seconds
             )
         for step, retries in stats.step_retries.items():
             metrics.step_retries_total.labels(pipeline=pipeline, step=step).inc(retries)
@@ -178,12 +195,59 @@ class WorkerExecutor(JobStore):
                     # Step retries made during the job land on its stats as they happen;
                     # pipelines the job asks to start are collected, saved with its outcome.
                     stats.start_depth = _depth_of(metadata)
+                    stats.record_rate_limit = _record_rate_of(metadata)
                     with count_retries(stats.step_retries), collect_starts(stats.start_depth):
                         return await self._execute_job_inner(
                             job_payload, stats, execution_id, job_id, pipeline_name
                         )
         finally:
             self.record_job_metrics(pipeline_name, stats)
+
+    def _pacer_for(
+        self, stats: JobStats, pipeline_name: str, execution_id: str, records: int
+    ) -> Optional[JobPacer]:
+        """The job's record-rate pacer (None: its pipeline has no record rate limit)."""
+        if stats.record_rate_limit is None:
+            return None
+        pacer = JobPacer(
+            record_bucket_key(pipeline_name, execution_id),
+            stats.record_rate_limit,
+            database_take(self._async_session),
+            records,
+        )
+        expected, limit = pacer.expected_seconds(), max_poll_seconds()
+        if expected > 0.8 * limit:
+            logger.warning(
+                "Sending %d records at %g/min takes about %.0fs, close to the worker's "
+                "%.0fs per message (KAFKA_MAX_POLL_INTERVAL_MS): plan smaller jobs",
+                records,
+                stats.record_rate_limit,
+                expected,
+                limit,
+                extra={
+                    "event": "record_rate_job_too_long",
+                    "expected_seconds": round(expected),
+                    "max_poll_seconds": round(limit),
+                },
+            )
+        return pacer
+
+    @staticmethod
+    def _report_pacing(stats: JobStats, pacer: JobPacer) -> None:
+        """Keep what the record rate limit cost the job; log it when the job waited."""
+        stats.record_rate_tokens = pacer.tokens
+        stats.record_rate_wait_seconds = pacer.wait_seconds
+        if pacer.wait_seconds > 0:
+            logger.info(
+                "Job paced by its record rate limit: %d records, waited %.2fs",
+                pacer.tokens,
+                pacer.wait_seconds,
+                extra={
+                    "event": "record_rate_paced",
+                    "record_rate_tokens": pacer.tokens,
+                    "wait_seconds": round(pacer.wait_seconds, 3),
+                },
+            )
 
     async def _set_retry_params(
         self, job_id: str, stats: "JobStats", runtime_params: Dict[str, Any]
@@ -391,8 +455,14 @@ class WorkerExecutor(JobStore):
                 len(transformed_records),
                 extra={"event": "destination_send"},
             )
+            pacer = self._pacer_for(stats, pipeline_name, execution_id, len(transformed_records))
             dest_start = time.time()
-            await destination.send_with_retry(transformed_records, runtime_params)
+            try:
+                with record_rate_scope(pacer):
+                    await destination.send_with_retry(transformed_records, runtime_params)
+            finally:
+                if pacer is not None:
+                    self._report_pacing(stats, pacer)
             stats.destination_write_time = time.time() - dest_start
             if isinstance(destination, RecordDestination):
                 # Logged by the destination as each failed; kept on the job here.
@@ -418,6 +488,24 @@ class WorkerExecutor(JobStore):
             if await self._update_job_in_db(execution_id, job_id, stats):
                 self._report_starts(pipeline_name, stats)
 
+            return True
+
+        except RecordRateStopped as e:
+            # /cancel (or a force-fail) ended the execution while this job waited for
+            # record-rate tokens: its bucket is gone and nothing more may be sent.
+            logger.info(
+                "Execution ended while the job waited for its record rate limit; "
+                "stopped after %d records",
+                stats.record_rate_tokens,
+                extra={"event": "record_rate_stopped", "records_sent": stats.record_rate_tokens},
+            )
+            stats.record_rate_stopped = True
+            stats.error = str(e)
+            stats.end_time = time.time()
+            if claimed_record_hashes:
+                await self._release_claims(claimed_record_hashes, job_id)
+            self._drop_starts(pipeline_name, "its execution ended")
+            await self._update_job_in_db(execution_id, job_id, stats)
             return True
 
         except Exception as e:

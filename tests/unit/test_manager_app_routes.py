@@ -302,6 +302,27 @@ def test_run_accepts_persists_and_schedules_the_dispatch(client, db, background)
     ]
 
 
+def test_run_saves_the_record_rate_limit_override(client, db, background):
+    response = client.post(
+        "/run",
+        json={
+            "pipeline_name": PIPE,
+            "runtime_params": {"env": "prod"},
+            "execution_id": "rr-1",
+            "record_rate_limit": 90,
+        },
+    )
+    assert response.status_code == 202, response.text
+    assert _execution_row(db, "rr-1").record_rate_limit == 90
+    stats = client.get("/executions/rr-1/stats").json()
+    assert stats["record_rate_limit"] == 90
+    bad = client.post(
+        "/run",
+        json={"pipeline_name": PIPE, "runtime_params": {"env": "prod"}, "record_rate_limit": -1},
+    )
+    assert bad.status_code == 422
+
+
 def test_run_generates_an_execution_id(client, db):
     body = client.post(
         "/run", json={"pipeline_name": PIPE, "runtime_params": {"env": "dev"}}

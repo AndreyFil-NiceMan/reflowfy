@@ -50,6 +50,7 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.store.models import Execution, Job
 from reflowfy.reflow_manager.rate_limiter import RateLimiter, execution_bucket_key
+from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.store.states import ExecutionState, JobState
 from reflowfy.reflow_manager.start import check_runnable, drive_execution
 
@@ -284,10 +285,12 @@ def _drop_rate_bucket(bind: Any, execution_id: str) -> None:
     """Delete the ended execution's token bucket (the drive loop does too; either wins)."""
     with Session(bind=bind) as db:
         execution = ExecutionManager(db).get_execution(execution_id)
-        if execution is not None:
-            RateLimiter(db).delete_bucket(
-                execution_bucket_key(execution.pipeline_name, execution_id)
-            )
+        # Still ended: a /retry-failed that reopened it meanwhile has a new loop using them.
+        if execution is not None and execution.state in ExecutionManager.TERMINAL_STATES:
+            limiter = RateLimiter(db)
+            limiter.delete_bucket(execution_bucket_key(execution.pipeline_name, execution_id))
+            # A job still sending under the record rate limit finds it gone and stops.
+            limiter.delete_bucket(record_bucket_key(execution.pipeline_name, execution_id))
 
 
 def run_terminal_work(bind: Any, execution_id: str) -> None:
