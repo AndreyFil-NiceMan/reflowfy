@@ -169,6 +169,8 @@ class JobStats:
                 if self.record_rate_limit is not None
                 else {}
             ),
+            # The run ended while the job waited for tokens: it stopped mid-send.
+            **({"record_rate_stopped": True} if self.record_rate_stopped else {}),
             # Only when the job started pipelines, so other jobs' stats keep their shape.
             **({"started_pipelines": self.started_pipelines} if self.started_pipelines else {}),
         }

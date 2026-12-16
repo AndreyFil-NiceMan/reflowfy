@@ -40,7 +40,8 @@ One token bucket per execution. Order of precedence: the `rate_limit` in the `/r
 
 `rate_limit` counts jobs, paced by the manager. `record_rate_limit` counts records: every worker of the run takes from one shared bucket right before it sends, so six workers together keep the rate. Same precedence (`/run` `record_rate_limit`, `define_record_rate_limit(params)`, the attribute; `0` means none). Both may be set.
 
-- Only a record's first send costs a token; a retry is free.
+- A record's step retries inside one send are free: only its first attempt costs a token. A job run again (`job_retry`, a lease re-run, `/retry-failed`) pays again.
+- Change either rate while the run goes on: `PATCH /executions/{id}/rate-limit` with `rate_limit` and/or `record_rate_limit` (a field left out keeps its rate; `0` or `null` lifts it). It applies within about a second to every job and record sent from then on, jobs already queued for workers included; a job that started sending with no record limit at all finishes unpaced. It is saved on the run, so a resume keeps it. A finished run answers 409.
 - Kafka and the console send in paced slices; a per-record `api_destination` pays per request; a destination of your own takes its job's records' worth, then sends; `pipeline_destination` takes none.
 - A batch `api_destination` (one request per job) fails the job under a record limit: use `per_record=True`.
 - Cancelling the run stops a job waiting for tokens; it ends `cancelled`.
@@ -52,6 +53,7 @@ One token bucket per execution. Order of precedence: the `rate_limit` in the `/r
 | Action | Call | Effect |
 | --- | --- | --- |
 | Start | `POST /pipelines/<name>/run` (manager: `POST /run`) | Body is the parameters; optional `mode` (`local` or `distributed`), `rate_limit` and `record_rate_limit`. Returns an execution id. |
+| Change rates | `PATCH /executions/{id}/rate-limit` | `rate_limit` and/or `record_rate_limit`, within about a second (see Rate limiting). |
 | Pause | `POST /executions/{id}/pause` | Stops sending; jobs in flight finish. |
 | Resume | `POST /executions/{id}/resume` | Starts a new dispatch loop. |
 | Cancel | `POST /executions/{id}/cancel` | Unstarted jobs become `cancelled`; running jobs finish. A finished run answers 409. |

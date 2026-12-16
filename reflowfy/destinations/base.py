@@ -194,12 +194,15 @@ class BaseDestination(ABC):
             with first_attempts():
                 await self._send_retrying(records, metadata)
             return
-        size = pacer.slice_size if self.record_pacing == "slices" else len(records)
         # Each slice has its own retries, so a failed slice does not re-send the earlier ones.
-        for start in range(0, len(records), size):
+        # Its size is read per slice: the rate (and so the lease) may change mid-run.
+        start = 0
+        while start < len(records):
+            size = pacer.slice_size if self.record_pacing == "slices" else len(records)
             part = records[start : start + size]
             await pacer.acquire(len(part))
             await self._send_retrying(part, metadata)
+            start += len(part)
 
     async def _send_retrying(self, records: List[Any], metadata: Optional[Dict[str, Any]]) -> None:
         await retry_async(

@@ -142,12 +142,15 @@ def test_an_idle_bucket_is_capped_at_its_burst_size(db, clock):
     assert limiter.consume_tokens("p", rate_limit=600) is False
 
 
-def test_a_changed_rate_updates_the_stored_bucket(db, clock):
+def test_a_rate_changes_only_through_set_bucket_rate(db, clock):
     limiter = RateLimiter(db)
     limiter.consume_tokens("p", count=0, rate_limit=120)
 
+    # A send still holding an old rate must not undo a PATCH …/rate-limit.
     limiter.consume_tokens("p", count=0, rate_limit=600)
+    assert (_state(db).refill_rate, _state(db).max_tokens) == (2.0, 2.0)
 
+    limiter.set_bucket_rate("p", 600)
     state = _state(db)
     assert (state.refill_rate, state.max_tokens) == (10.0, 10.0)
     assert state.tokens == 1.0  # tokens on hand are kept

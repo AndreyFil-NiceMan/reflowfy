@@ -9,7 +9,7 @@ import asyncio
 import logging
 from datetime import timedelta
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 from sqlalchemy import create_engine
@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.exceptions import DestinationError, PipelineError
+from reflowfy.core.pipeline_starts import start_pipeline
 from reflowfy.core.record_rate import (
     RecordRateNotSupported,
     RecordRateStopped,
@@ -36,18 +37,37 @@ from reflowfy.destinations.fan_out import fan_out
 from reflowfy.destinations.kafka import KafkaDestination
 from reflowfy.destinations.pipeline import PipelineDestination
 from reflowfy.execution import record_rate as record_rate_mod
-from reflowfy.execution.record_rate import JobPacer, database_take, max_poll_seconds
+from reflowfy.execution.record_rate import (
+    JobPacer,
+    database_rate_of,
+    database_take,
+    max_poll_seconds,
+)
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager import lifecycle
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
-from reflowfy.reflow_manager.rate_limiter import RateLimiter, resolve_record_rate_limit
+from reflowfy.reflow_manager.rate_limiter import (
+    RateChangeRefused,
+    RateLimiter,
+    change_rate_limits,
+    resolve_record_rate_limit,
+)
 from reflowfy.sources.static import StaticSource
 from reflowfy.store import token_bucket
-from reflowfy.store.models import Base, Execution, Job, RateLimitState
+from reflowfy.store.models import (
+    Base,
+    Execution,
+    Job,
+    PipelineStart,
+    ProcessedRecord,
+    RateLimitState,
+)
 from reflowfy.store.token_bucket import record_bucket_key
-from reflowfy.worker.executor import WorkerExecutor, _record_rate_of
+from reflowfy.transformations.base import BaseTransformation
+from reflowfy.worker import executor as executor_mod
+from reflowfy.worker.executor import WorkerExecutor, _record_rate_of, _tokens_for
 from reflowfy.worker.job_stats import JobStats
 
 PIPE = "record_rate_unit_pipeline"
@@ -276,9 +296,14 @@ async def test_take_grants_what_it_holds_and_says_when_the_bucket_is_gone(db, db
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
     take = database_take(async_sessionmaker(engine, expire_on_commit=False))
     try:
-        assert await take("k", 5) == 1  # a partial grant
-        assert await take("k", 5) == 0  # empty until a token accrues
+        assert await take("k", 5) == (1, 1.0)  # a partial grant, and the bucket's rate
+        assert await take("k", 5) == (0, 1.0)  # empty until a token accrues
         assert await take("missing", 1) is None
+        RateLimiter(db).set_bucket_rate("k", 0.0)  # the limit lifted mid-run
+        assert await take("k", 500) == (500, 0.0)  # grants anything, counts nothing
+        rate_of = database_rate_of(async_sessionmaker(engine, expire_on_commit=False))
+        assert await rate_of("k") == 0.0
+        assert await rate_of("missing") is None
     finally:
         await engine.dispose()
 
@@ -287,18 +312,27 @@ async def test_take_grants_what_it_holds_and_says_when_the_bucket_is_gone(db, db
 
 
 class _Bucket:
-    """A fake shared bucket: grants from ``grants`` in turn (None: gone; an exception: raised)."""
+    """A fake shared bucket: grants from ``grants`` in turn (None: gone; an exception: raised;
+    a ``(n, rate_per_second)`` pair: the rate changed). ``rate`` is tokens/s (the pacer's)."""
 
     def __init__(self, *grants: Any) -> None:
         self.grants: List[Any] = list(grants)
         self.asked: List[int] = []
+        self.rate: Optional[float] = None
 
-    async def __call__(self, key: str, want: int) -> Optional[int]:
+    async def __call__(self, key: str, want: int) -> Optional[Tuple[int, float]]:
         self.asked.append(want)
         grant = self.grants.pop(0) if self.grants else want
         if isinstance(grant, BaseException):
             raise grant
-        return grant if grant is None else min(grant, want)
+        if grant is None:
+            return None
+        if isinstance(grant, tuple):
+            n, self.rate = grant
+        else:
+            n = grant
+        assert self.rate is not None
+        return min(n, want), self.rate
 
 
 class _Sleeps:
@@ -311,6 +345,8 @@ class _Sleeps:
 
 def _pacer(bucket: _Bucket, rate: float = 600.0, expected: int = 100) -> "tuple[JobPacer, _Sleeps]":
     sleeps = _Sleeps()
+    if bucket.rate is None:
+        bucket.rate = rate / 60.0
     return JobPacer("k", rate, bucket, expected, sleep=sleeps), sleeps
 
 
@@ -368,6 +404,37 @@ async def test_concurrent_sends_of_a_job_share_its_tokens() -> None:
     pacer, _ = _pacer(bucket, rate=600.0, expected=20)
     await asyncio.gather(*(pacer.acquire(1) for _ in range(20)))
     assert pacer.tokens == 20 and sum(bucket.asked) == 20
+
+
+async def test_a_pacer_follows_a_rate_changed_mid_run() -> None:
+    # 600/min, then raised to 60/s, then lifted (0), then put back at 6/s.
+    bucket = _Bucket(10, (0, 60.0), 60, (200, 0.0), (0, 6.0), 6)
+    pacer, sleeps = _pacer(bucket, expected=1000)
+    await pacer.acquire(10)
+    assert pacer.slice_size == 10
+    await pacer.acquire(60)  # the empty grant says 60/s: waits 1s for 60, not 6s
+    assert sleeps.slept == [1.0] and pacer.slice_size == 60
+    await pacer.acquire(100)  # lifted: granted at once, leases LEASE_MAX
+    assert pacer.slice_size == record_rate_mod.LEASE_MAX and pacer.expected_seconds() == 0.0
+    assert sleeps.slept == [1.0]
+    await pacer.acquire(6)  # put back at 6/s: the empty grant says so, 1s for 6
+    assert sleeps.slept == [1.0, 1.0] and pacer.slice_size == 6
+    assert bucket.asked[-2:] == [100, 6]  # asked a lifted lease's worth, then 6
+    assert pacer.tokens == 176
+
+
+async def test_slices_follow_the_pacers_size_as_it_changes() -> None:
+    class _Growing(_Recorder):
+        async def acquire(self, n: int) -> None:
+            await super().acquire(n)
+            self.slice_size = 3  # the rate went up after the first slice
+
+    destination = _Collect("slices")
+    pacer = _Growing()
+    with record_rate_scope(pacer):
+        await destination.send_with_retry(list(range(7)))
+    assert pacer.acquired == [2, 3, 2]
+    assert destination.calls == [[0, 1], [2, 3, 4], [5, 6]]
 
 
 def test_expected_seconds_and_the_poll_interval(monkeypatch) -> None:
@@ -540,13 +607,16 @@ def worker_db(db) -> Session:
     return db
 
 
-def _register(monkeypatch, destination: BaseDestination) -> None:
+def _register(monkeypatch, destination: Any, steps: Optional[List[Any]] = None) -> None:
     pipe = SimpleNamespace(
         name=PIPE,
-        define_transformations=lambda records, params: [],
+        define_transformations=lambda records, params: list(steps or []),
         define_destination=lambda records, params: destination,
     )
-    monkeypatch.setattr(pipeline_registry, "get", lambda name: pipe)
+    real_get = pipeline_registry.get
+    monkeypatch.setattr(
+        pipeline_registry, "get", lambda name: pipe if name == PIPE else real_get(name)
+    )
 
 
 def _payload(rate: Optional[float], records: int = 3) -> Dict[str, Any]:
@@ -653,3 +723,215 @@ async def test_a_job_too_long_for_the_poll_interval_is_warned_about(
         r for r in caplog.records if getattr(r, "event", None) == "record_rate_job_too_long"
     ]
     assert warning.levelno == logging.WARNING
+
+
+class _AsksForAChild(BaseTransformation):
+    """Asks for a run of another pipeline, then passes the records on."""
+
+    name = "record_rate_asks_for_a_child"
+
+    def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
+        start_pipeline(_RecordRatePipeline.name, params={})
+        return records
+
+
+def _claims(db: Session) -> int:
+    db.expire_all()
+    return db.query(ProcessedRecord).count()
+
+
+async def test_a_stopped_job_releases_its_dedup_claims_and_starts_nothing(
+    worker_db, db_file, monkeypatch, caplog
+) -> None:
+    caplog.set_level(logging.INFO)
+    _register(monkeypatch, _Sent(), steps=[_AsksForAChild()])  # no bucket: the run ended
+    dropped = metrics.pipeline_starts_total.labels(
+        pipeline=PIPE, target=_RecordRatePipeline.name, status="dropped"
+    )
+    before = dropped._value.get()
+
+    assert await _run(db_file, {**_payload(600.0), "dedup_check": True}) is True
+
+    job = _job(worker_db)
+    assert job.state == "cancelled"
+    assert job.stats["record_rate_stopped"] is True
+    assert _claims(worker_db) == 0  # claimed before the send, released when it stopped
+    assert dropped._value.get() == before + 1
+    assert worker_db.query(PipelineStart).count() == 0
+    (log,) = [r for r in caplog.records if getattr(r, "event", None) == "pipeline_starts_dropped"]
+    assert getattr(log, "reason") == "its execution ended"
+
+
+async def test_a_limit_set_after_planning_paces_jobs_already_queued(
+    worker_db, db_file, monkeypatch
+) -> None:
+    # Planned with no record limit; PATCH …/rate-limit then made the run's bucket.
+    RateLimiter(worker_db).set_bucket_rate(record_bucket_key(PIPE, "e"), 6000.0)
+    destination = _Sent()
+    _register(monkeypatch, destination)
+
+    assert await _run(db_file, _payload(None)) is True
+
+    stats = _job(worker_db).stats
+    assert stats["record_rate_limit"] == 6000.0 and stats["record_rate_tokens"] == 3
+    assert "record_rate_stopped" not in stats
+
+
+async def test_a_lifted_limit_sends_without_waiting(worker_db, db_file, monkeypatch) -> None:
+    RateLimiter(worker_db).set_bucket_rate(record_bucket_key(PIPE, "e"), 0.0)
+    _register(monkeypatch, _Sent())
+    assert await _run(db_file, _payload(600.0)) is True
+    stats = _job(worker_db).stats
+    assert (stats["record_rate_limit"], stats["record_rate_wait_seconds"]) == (0.0, 0.0)
+    assert stats["record_rate_tokens"] == 3
+
+
+async def test_a_failed_lookup_sends_at_the_planned_rate(
+    worker_db, db_file, monkeypatch, caplog
+) -> None:
+    def broken(session_factory: Any) -> Any:
+        async def rate_of(key: str) -> Optional[float]:
+            raise RuntimeError("db down")
+
+        return rate_of
+
+    monkeypatch.setattr(executor_mod, "database_rate_of", broken)
+    destination = _Sent()
+    _register(monkeypatch, destination)
+
+    assert await _run(db_file, _payload(None)) is True  # no planned limit: unpaced
+
+    assert destination.sent == [{"id": 0}, {"id": 1}, {"id": 2}]
+    assert "record_rate_limit" not in _job(worker_db).stats
+    assert any(getattr(r, "event", None) == "record_rate_lookup_failed" for r in caplog.records)
+
+
+def test_a_fan_out_job_takes_a_token_per_record_and_destination() -> None:
+    a, b = _Collect(tag="a"), _Collect(tag="b")
+    out = fan_out(a, b)
+    records: List[Any] = [{"id": 1}, {"id": 2}]
+
+    async def route() -> None:
+        await out.route(records, {})
+
+    asyncio.run(route())
+    assert _tokens_for(out, records) == 4
+    assert _tokens_for(a, records) == 2
+
+
+# ----- changing a running execution's rates -------------------------------------------------------
+
+
+def _execution(db: Session, state: str = "running", **columns: Any) -> None:
+    db.add(
+        Execution(execution_id="x", pipeline_name="p", state=state, plan_complete=True, **columns)
+    )
+    db.commit()
+
+
+def _rate_rows(db: Session) -> Dict[str, float]:
+    db.expire_all()
+    return {row.pipeline_name: row.refill_rate for row in db.query(RateLimitState).all()}
+
+
+def test_changing_both_rates_saves_them_and_moves_the_buckets(db, caplog) -> None:
+    caplog.set_level(logging.INFO)
+    _execution(db, rate_limit=60.0)
+    RateLimiter(db).set_bucket_rate("p:x", 60.0)
+
+    result = change_rate_limits(db, "x", {"rate_limit": 120.0, "record_rate_limit": 600.0})
+
+    assert result["old"] == {"rate_limit": 60.0, "record_rate_limit": None}
+    assert result["new"] == {"rate_limit": 120.0, "record_rate_limit": 600.0}
+    assert result["changed"] == ["rate_limit", "record_rate_limit"]
+    assert _rate_rows(db) == {"p:x": 2.0, "p:x:records": 10.0}
+    row = db.query(Execution).one()
+    assert (row.rate_limit, row.record_rate_limit) == (120.0, 600.0)
+    assert row.rate_limit_changed_at is not None
+    events = [r for r in caplog.records if getattr(r, "event", None) == "rate_limit_changed"]
+    assert [getattr(r, "rate_field") for r in events] == ["rate_limit", "record_rate_limit"]
+    assert getattr(events[0], "old_rate") == 60.0 and getattr(events[0], "new_rate") == 120.0
+
+
+def test_lifting_a_limit_keeps_the_record_bucket_at_zero_and_drops_the_job_bucket(db) -> None:
+    _execution(db, rate_limit=60.0, record_rate_limit=600.0)
+    RateLimiter(db).set_bucket_rate("p:x", 60.0)
+    RateLimiter(db).set_bucket_rate("p:x:records", 600.0)
+
+    result = change_rate_limits(db, "x", {"rate_limit": 0, "record_rate_limit": None})
+
+    assert result["new"] == {"rate_limit": None, "record_rate_limit": None}
+    # Running jobs read a missing record bucket as the run having ended: it stays, at 0.
+    assert _rate_rows(db) == {"p:x:records": 0.0}
+    row = db.query(Execution).one()
+    # Saved as 0, not None: a resume must not fall back to the pipeline's rate.
+    assert (row.rate_limit, row.record_rate_limit) == (0.0, 0.0)
+
+
+def test_lifting_a_record_limit_there_never_was_writes_no_bucket(db) -> None:
+    _execution(db)
+    change_rate_limits(db, "x", {"record_rate_limit": 0})
+    assert _rate_rows(db) == {}
+
+
+def test_a_rate_change_keeps_the_tokens_accrued_capped_at_the_new_burst(db) -> None:
+    limiter = RateLimiter(db)
+    limiter.set_bucket_rate("k", 600.0)  # 10/s, holds 1
+    db.query(RateLimitState).update(
+        {"tokens": 10.0, "last_update": token_bucket.utc_now() + timedelta(seconds=60)}
+    )
+    db.commit()
+    limiter.set_bucket_rate("k", 120.0)  # 2/s: a burst of 2
+    db.expire_all()
+    state = db.query(RateLimitState).one()
+    assert (state.refill_rate, state.max_tokens, state.tokens) == (2.0, 2.0, 2.0)
+
+
+@pytest.mark.parametrize(
+    "state, status_code", [("completed", 409), ("failed", 409), ("cancelled", 409)]
+)
+def test_an_ended_execution_cannot_change(db, state: str, status_code: int) -> None:
+    _execution(db, state=state)
+    with pytest.raises(RateChangeRefused) as refused:
+        change_rate_limits(db, "x", {"rate_limit": 10})
+    assert refused.value.status_code == status_code
+    with pytest.raises(RateChangeRefused) as missing:
+        change_rate_limits(db, "nope", {"rate_limit": 10})
+    assert missing.value.status_code == 404
+
+
+def test_the_drive_loop_follows_a_changed_rate(db) -> None:
+    _execution(db, rate_limit=60.0)
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), SimpleNamespace())
+    assert runner._rate_now("x", 60.0) == 60.0  # not changed: the planned rate
+    assert runner._rate_now("x", 0.0) is None
+    change_rate_limits(db, "x", {"rate_limit": 600.0})
+    assert runner._rate_now("x", 60.0) == 600.0
+    change_rate_limits(db, "x", {"rate_limit": 0})
+    assert runner._rate_now("x", 60.0) is None
+    assert runner._rate_now("missing", 30.0) == 30.0
+
+
+def test_planning_does_not_overwrite_a_rate_changed_meanwhile(db) -> None:
+    _execution(db, state="pending")
+    change_rate_limits(db, "x", {"rate_limit": 30.0, "record_rate_limit": 90.0})
+    manager = ExecutionManager(db)
+    manager.set_rate_limit("x", 600.0)
+    manager.set_record_rate_limit("x", 6000.0)
+    db.expire_all()
+    row = db.query(Execution).one()
+    assert (row.rate_limit, row.record_rate_limit) == (30.0, 90.0)
+
+
+def test_the_loop_starts_its_job_bucket_at_its_rate(db) -> None:
+    limiter = RateLimiter(db)
+    limiter.consume_tokens("p:x", 0, 60.0)  # a bucket from before, at 60/min
+    runner = PipelineRunner(
+        ExecutionManager(db), JobManager(db), SimpleNamespace(rate_limiter=limiter)
+    )
+    runner._set_job_bucket("p:x", 600.0)  # a resume with a new override
+    runner._set_job_bucket("p:y", None)  # unlimited: no bucket
+    assert _rate_rows(db) == {"p:x": 10.0}
+    # The dispatcher never changes an existing bucket's rate (a PATCH would be undone).
+    limiter.consume_tokens("p:x", 0, 60.0)
+    assert _rate_rows(db) == {"p:x": 10.0}

@@ -12,6 +12,16 @@ class UpdateExecutionStateRequest(BaseModel):
     error_message: Optional[str] = None
 
 
+class ChangeRateLimitsRequest(BaseModel):
+    """PATCH /executions/{id}/rate-limit: the rates to change. A field left out keeps its
+    rate; 0 or null lifts that limit."""
+
+    # Jobs per minute the manager dispatches at.
+    rate_limit: Optional[float] = Field(None, ge=0)
+    # Records per minute the run's workers send at, all together.
+    record_rate_limit: Optional[float] = Field(None, ge=0)
+
+
 class RunPipelineRequest(BaseModel):
     """Request to run a pipeline."""
 

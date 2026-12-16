@@ -7,6 +7,11 @@ keeps the rest for the job's next send, so a busy worker locks the row about onc
 second, not once per record. Over any window T the records sent stay under
 ``rate·T + capacity + workers × lease``.
 
+The rate is the bucket's, read back on every take: ``PATCH /executions/{id}/rate-limit``
+changes it in place and the jobs already sending follow it within about a second. A rate
+of 0 means the limit was lifted mid-run; the pacer then takes ``LEASE_MAX`` at a time, so
+putting a limit back applies again within a hundred records.
+
 A missing bucket means the execution was cancelled or failed while the job ran:
 :class:`~reflowfy.core.record_rate.RecordRateStopped`, and the job stops sending. A
 database error is waited out (with backoff): the limit is never exceeded.
@@ -14,7 +19,7 @@ database error is waited out (with backoff): the limit is never exceeded.
 
 import asyncio
 import os
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional, Tuple
 
 from reflowfy.core.record_rate import RecordRateStopped
 from reflowfy.observability.logging import get_logger
@@ -22,8 +27,11 @@ from reflowfy.store import token_bucket
 
 logger = get_logger("worker.record_rate")
 
-# Takes up to n tokens from a bucket; how many it gave, or None if the bucket is gone.
-Take = Callable[[str, int], Awaitable[Optional[int]]]
+# Takes up to n tokens from a bucket: how many it gave and the bucket's rate (tokens/s,
+# 0 = no limit now), or None if the bucket is gone.
+Take = Callable[[str, int], Awaitable[Optional[Tuple[int, float]]]]
+# The bucket's rate in tokens/s (0 = no limit now), or None if there is no bucket.
+RateOf = Callable[[str], Awaitable[Optional[float]]]
 
 LEASE_MAX = 100  # tokens taken per request, at most (about a second's worth below 6000/min)
 MAX_SLEEP_SECONDS = 5.0  # between two asks while waiting (so an ended run is noticed)
@@ -33,11 +41,21 @@ DB_BACKOFF_MAX_SECONDS = 30.0
 def database_take(session_factory: Callable[[], Any]) -> Take:
     """A :data:`Take` that uses a session from ``session_factory`` per call."""
 
-    async def take(key: str, want: int) -> Optional[int]:
+    async def take(key: str, want: int) -> Optional[Tuple[int, float]]:
         async with session_factory() as session:
             return await token_bucket.take(session, key, want)
 
     return take
+
+
+def database_rate_of(session_factory: Callable[[], Any]) -> RateOf:
+    """A :data:`RateOf` that uses a session from ``session_factory`` per call."""
+
+    async def rate_of(key: str) -> Optional[float]:
+        async with session_factory() as session:
+            return await token_bucket.rate_of(session, key)
+
+    return rate_of
 
 
 def max_poll_seconds() -> float:
@@ -63,8 +81,9 @@ class JobPacer:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.key = key
-        self.rate_per_second = rate_per_minute / 60.0
-        self._lease = max(1, min(LEASE_MAX, int(self.rate_per_second)))
+        self.rate_per_second = 0.0
+        self._lease = LEASE_MAX
+        self._follow(rate_per_minute / 60.0)
         self._take = take
         self._expected = expected
         self._sleep = sleep
@@ -74,13 +93,21 @@ class JobPacer:
         self.tokens = 0
         self.wait_seconds = 0.0
 
+    def _follow(self, rate_per_second: float) -> None:
+        """Take on the bucket's rate (it may change mid-run); 0 means no limit now."""
+        self.rate_per_second = rate_per_second
+        limited = rate_per_second > 0
+        self._lease = max(1, min(LEASE_MAX, int(rate_per_second))) if limited else LEASE_MAX
+
     @property
     def slice_size(self) -> int:
         """Records a sliceable destination sends per :meth:`acquire` (about a second's worth)."""
         return self._lease
 
     def expected_seconds(self) -> float:
-        """How long sending the expected records takes at this rate."""
+        """How long sending the expected records takes at this rate (0: no limit now)."""
+        if self.rate_per_second <= 0:
+            return 0.0
         return self._expected / self.rate_per_second
 
     async def acquire(self, n: int) -> None:
@@ -112,8 +139,10 @@ class JobPacer:
                         "The execution ended while this job waited for its record rate limit; "
                         "the rest of its records were not sent"
                     )
-                self._held += got
-                if self._held < n:
+                granted, rate = got
+                self._follow(rate)
+                self._held += granted
+                if self._held < n and rate > 0:
                     wait = min(MAX_SLEEP_SECONDS, (n - self._held) / self.rate_per_second)
                     logger.debug(
                         "Waiting %.2fs for %d record-rate tokens",

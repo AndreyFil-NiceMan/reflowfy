@@ -28,7 +28,12 @@ from reflowfy.core.start_buffer import (
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
-from reflowfy.execution.record_rate import JobPacer, database_take, max_poll_seconds
+from reflowfy.execution.record_rate import (
+    JobPacer,
+    database_rate_of,
+    database_take,
+    max_poll_seconds,
+)
 from reflowfy.execution.job_runner import (
     log_job_dropped,
     run_job_records_async,
@@ -69,6 +74,13 @@ def _record_rate_of(metadata: Any) -> Optional[float]:
     if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate <= 0:
         return None
     return float(rate)
+
+
+def _tokens_for(destination: Any, records: List[Any]) -> int:
+    """Record-rate tokens a send takes: one per record per destination it goes to."""
+    if isinstance(destination, RecordDestination):
+        return sum(len(destination.destinations_for(record)) for record in records)
+    return len(records)
 
 
 class WorkerExecutor(JobStore):
@@ -195,7 +207,6 @@ class WorkerExecutor(JobStore):
                     # Step retries made during the job land on its stats as they happen;
                     # pipelines the job asks to start are collected, saved with its outcome.
                     stats.start_depth = _depth_of(metadata)
-                    stats.record_rate_limit = _record_rate_of(metadata)
                     with count_retries(stats.step_retries), collect_starts(stats.start_depth):
                         return await self._execute_job_inner(
                             job_payload, stats, execution_id, job_id, pipeline_name
@@ -203,24 +214,45 @@ class WorkerExecutor(JobStore):
         finally:
             self.record_job_metrics(pipeline_name, stats)
 
-    def _pacer_for(
-        self, stats: JobStats, pipeline_name: str, execution_id: str, records: int
+    async def _pacer_for(
+        self,
+        stats: JobStats,
+        pipeline_name: str,
+        execution_id: str,
+        metadata: Any,
+        tokens: int,
     ) -> Optional[JobPacer]:
-        """The job's record-rate pacer (None: its pipeline has no record rate limit)."""
-        if stats.record_rate_limit is None:
+        """The job's record-rate pacer; None when its run has no record rate limit.
+
+        The run's record bucket decides, read for every job: a limit set (or changed) with
+        ``PATCH /executions/{id}/rate-limit`` after the job was planned applies to it too.
+        A limit the job was planned with but no bucket means the run ended: the pacer's
+        first take stops the job. ``tokens`` is what the send will take.
+        """
+        key = record_bucket_key(pipeline_name, execution_id)
+        planned = _record_rate_of(metadata)
+        try:
+            rate = await database_rate_of(self._async_session)(key)
+        except Exception:
+            # Fails open like the claim: no job waits on a lookup of a limit it may not have.
+            logger.warning(
+                "Could not read the run's record rate limit; sending at the planned rate",
+                exc_info=True,
+                extra={"event": "record_rate_lookup_failed"},
+            )
+            rate = None
+        if rate is None and planned is None:
             return None
+        stats.record_rate_limit = rate * 60.0 if rate is not None else planned
         pacer = JobPacer(
-            record_bucket_key(pipeline_name, execution_id),
-            stats.record_rate_limit,
-            database_take(self._async_session),
-            records,
+            key, stats.record_rate_limit or 0.0, database_take(self._async_session), tokens
         )
         expected, limit = pacer.expected_seconds(), max_poll_seconds()
         if expected > 0.8 * limit:
             logger.warning(
-                "Sending %d records at %g/min takes about %.0fs, close to the worker's "
-                "%.0fs per message (KAFKA_MAX_POLL_INTERVAL_MS): plan smaller jobs",
-                records,
+                "Sending %d records (per destination) at %g/min takes about %.0fs, close to "
+                "the worker's %.0fs per message (KAFKA_MAX_POLL_INTERVAL_MS): plan smaller jobs",
+                tokens,
                 stats.record_rate_limit,
                 expected,
                 limit,
@@ -455,7 +487,13 @@ class WorkerExecutor(JobStore):
                 len(transformed_records),
                 extra={"event": "destination_send"},
             )
-            pacer = self._pacer_for(stats, pipeline_name, execution_id, len(transformed_records))
+            pacer = await self._pacer_for(
+                stats,
+                pipeline_name,
+                execution_id,
+                job_payload.get("metadata"),
+                _tokens_for(destination, transformed_records),
+            )
             dest_start = time.time()
             try:
                 with record_rate_scope(pacer):

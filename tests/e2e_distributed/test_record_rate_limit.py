@@ -7,6 +7,7 @@ With six workers that is ``20·T + 20 + 120``, so 240 records cannot all arrive 
 five seconds; six workers each at their own 20 a second would deliver them in two.
 """
 
+import time
 from typing import Any, Callable, Dict, List
 
 from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
@@ -53,3 +54,51 @@ class TestOneRateForThePool:
         assert stats["record_rate_limit"] is None
         assert_exactly_once(sink, channel, range(1, 121))
         assert all("record_rate_limit" not in j["stats"] for j in manager.jobs(execution))
+
+
+class TestChangingTheRateMidRun:
+    def test_raising_the_rate_mid_run_reaches_every_worker(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        # 240 records at 20 a second: 10 s or more. Raised to 200 a second once 40 arrived.
+        execution = manager.run(PIPELINE, params(total=240, per_job=20))
+        deadline = time.time() + 120
+        while time.time() < deadline and len(sink.ids(channel)) < 40:
+            time.sleep(0.2)
+
+        response = manager.http.patch(
+            f"/executions/{execution}/rate-limit", json={"record_rate_limit": 12000}
+        )
+        assert response.status_code == 200, response.text
+        changed_at = time.time()
+        stats = manager.wait(execution)
+
+        assert stats["state"] == "completed", stats
+        assert stats["record_rate_limit"] == 12000 and stats["rate_limit_changed_at"]
+        assert_exactly_once(sink, channel, range(1, 241))
+        times = [b["at"] for b in sink.batches(channel)]
+        # Under 200 records were left: at 20 a second that is 10 s, at 200 about 1 s.
+        assert max(times) - changed_at < 5.0, max(times) - changed_at
+        jobs = manager.jobs(execution)
+        assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 240
+
+    def test_a_limit_put_on_a_run_without_one_paces_the_queued_jobs(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        # No record limit, but a job rate of 120 a minute queues the jobs out over 6 s;
+        # the record limit set right away reaches the jobs planned and queued without it.
+        execution = manager.run(
+            PIPELINE, params(total=240, per_job=20), record_rate_limit=0, rate_limit=120
+        )
+        response = manager.http.patch(
+            f"/executions/{execution}/rate-limit", json={"record_rate_limit": 1200}
+        )
+        assert response.status_code == 200, response.text
+        stats = manager.wait(execution)
+
+        assert stats["state"] == "completed", stats
+        assert_exactly_once(sink, channel, range(1, 241))
+        jobs = manager.jobs(execution)
+        # Every job, planned without a limit, read the run's bucket and took its tokens.
+        assert all(j["stats"]["record_rate_limit"] == 1200 for j in jobs), jobs
+        assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 240

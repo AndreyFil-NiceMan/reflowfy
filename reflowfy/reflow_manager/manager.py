@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from reflowfy.store.models import Execution
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
-from reflowfy.reflow_manager.rate_limiter import RateLimiter
+from reflowfy.reflow_manager.rate_limiter import RateLimiter, change_rate_limits
 from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
@@ -155,6 +155,12 @@ class ReflowManager:
 
     # ===== Pipeline Execution (delegated) =====
 
+    def change_rate_limits(
+        self, execution_id: str, changes: Dict[str, Optional[float]]
+    ) -> Dict[str, Any]:
+        """Change a running execution's rates (see :func:`rate_limiter.change_rate_limits`)."""
+        return change_rate_limits(self.db, execution_id, changes)
+
     def run_pipeline_jobs(
         self,
         execution_id: str,
@@ -217,6 +223,12 @@ class ReflowManager:
             "runtime_params": execution.public_params(),
             "rate_limit": execution.rate_limit,
             "record_rate_limit": execution.record_rate_limit,
+            # When PATCH /executions/{id}/rate-limit last changed a rate (None: never).
+            "rate_limit_changed_at": (
+                execution.rate_limit_changed_at.isoformat()
+                if execution.rate_limit_changed_at
+                else None
+            ),
             "parent_execution_id": execution.parent_execution_id,
             "depth": execution.depth or 0,
             # Runs its jobs asked for (start_pipeline / pipeline_destination).

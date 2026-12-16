@@ -285,12 +285,16 @@ def _drop_rate_bucket(bind: Any, execution_id: str) -> None:
     """Delete the ended execution's token bucket (the drive loop does too; either wins)."""
     with Session(bind=bind) as db:
         execution = ExecutionManager(db).get_execution(execution_id)
-        # Still ended: a /retry-failed that reopened it meanwhile has a new loop using them.
-        if execution is not None and execution.state in ExecutionManager.TERMINAL_STATES:
-            limiter = RateLimiter(db)
-            limiter.delete_bucket(execution_bucket_key(execution.pipeline_name, execution_id))
-            # A job still sending under the record rate limit finds it gone and stops.
-            limiter.delete_bucket(record_bucket_key(execution.pipeline_name, execution_id))
+        if execution is None:
+            return
+        name = execution.pipeline_name
+        # Only while it is still ended, checked in the delete itself: a /retry-failed that
+        # reopened it has a new loop using them. A job still sending under the record rate
+        # limit finds its bucket gone and stops.
+        RateLimiter(db).delete_buckets_if_ended(
+            execution_id,
+            [execution_bucket_key(name, execution_id), record_bucket_key(name, execution_id)],
+        )
 
 
 def run_terminal_work(bind: Any, execution_id: str) -> None:

@@ -220,6 +220,126 @@ class TestCancel:
         assert len(_items(run_key)) == sent  # nothing more after it stopped
 
 
+def _wait_for_items(run_key: str, at_least: int) -> None:
+    deadline = time.time() + MAX_WAIT
+    while time.time() < deadline and len(_items(run_key)) < at_least:
+        time.sleep(POLL_INTERVAL)
+    assert len(_items(run_key)) >= at_least
+
+
+def _change(client: httpx.Client, execution_id: str, **rates: Any) -> Dict[str, Any]:
+    response = client.patch(f"/executions/{execution_id}/rate-limit", json=rates)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+class TestChangingTheRateMidRun:
+    def test_raising_the_record_rate_speeds_up_a_job_already_sending(self, manager, run_key):
+        # One job of 60 records at 600/min: about 6 s of sending.
+        execution_id = _start(manager, {"run": run_key, "count": 60, "batch_size": 60})
+        _wait_for_items(run_key, 5)
+
+        changed = _change(manager, execution_id, record_rate_limit=60000)
+        changed_at = time.time()
+        stats = _wait(manager, execution_id)
+
+        assert changed["old"]["record_rate_limit"] == 600
+        assert changed["new"]["record_rate_limit"] == 60000
+        assert stats["state"] == "completed", stats
+        assert stats["record_rate_limit"] == 60000 and stats["rate_limit_changed_at"]
+        received = _items(run_key)
+        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 61))
+        after = [r["at"] for r in received if r["at"] > changed_at + 1.0]
+        # The rest arrive at the new rate: at 600/min they would take over 4 s.
+        assert not after or _span(after) < 2.0, _span(after)
+        assert max(r["at"] for r in received) - changed_at < 4.0
+
+    def test_a_record_limit_set_on_a_run_without_one_paces_every_job(self, manager, run_key):
+        # Planned with no record limit; the limit arrives before its jobs send.
+        execution_id = _start(
+            manager, {"run": run_key, "count": 30, "batch_size": 10}, record_rate_limit=0
+        )
+        _change(manager, execution_id, record_rate_limit=300)  # 5 a second
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "completed", stats
+        times = [r["at"] for r in _items(run_key)]
+        assert len(times) == 30
+        assert _span(times) >= 4.5, _span(times)  # 1 token, then 5 a second: 29 take 5.8 s
+        jobs = _jobs(manager, execution_id)
+        assert all(j["stats"]["record_rate_limit"] == 300 for j in jobs), jobs
+        assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 30
+
+    def test_raising_the_job_rate_dispatches_the_rest_at_once(self, manager, run_key):
+        # 8 jobs at 6 a minute (one every 10 s) would take over a minute.
+        execution_id = _start(
+            manager,
+            {"run": run_key, "count": 40, "batch_size": 5},
+            rate_limit=6,
+            record_rate_limit=60000,
+        )
+        _wait_for_items(run_key, 5)
+
+        changed = _change(manager, execution_id, rate_limit=6000)
+        changed_at = time.time()
+        stats = _wait(manager, execution_id)
+
+        assert changed["changed"] == ["rate_limit"]
+        assert changed["new"]["record_rate_limit"] == 60000  # left out: kept
+        assert stats["state"] == "completed", stats
+        assert stats["rate_limit"] == 6000
+        received = _items(run_key)
+        assert len(received) == 40
+        assert max(r["at"] for r in received) - changed_at < 8.0
+
+    def test_lifting_the_job_rate_through_the_public_api(self, manager, run_key):
+        execution_id = _start(
+            manager,
+            {"run": run_key, "count": 30, "batch_size": 5},
+            rate_limit=6,
+            record_rate_limit=60000,
+        )
+        _wait_for_items(run_key, 5)
+
+        response = httpx.patch(
+            f"{API_URL}/executions/{execution_id}/rate-limit", json={"rate_limit": 0}, timeout=30
+        )
+        changed_at = time.time()
+        assert response.status_code == 200, response.text
+        assert response.json()["new"]["rate_limit"] is None
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "completed", stats
+        assert len(_items(run_key)) == 30
+        assert max(r["at"] for r in _items(run_key)) - changed_at < 8.0
+        ended = httpx.patch(
+            f"{API_URL}/executions/{execution_id}/rate-limit", json={"rate_limit": 5}, timeout=30
+        )
+        assert ended.status_code == 409, ended.text
+        empty = httpx.patch(f"{API_URL}/executions/{execution_id}/rate-limit", json={}, timeout=30)
+        assert empty.status_code == 422, empty.text
+        unknown = httpx.patch(
+            f"{API_URL}/executions/no-such-run/rate-limit", json={"rate_limit": 5}, timeout=30
+        )
+        assert unknown.status_code == 404, unknown.text
+
+    def test_lifting_the_record_rate_lets_a_waiting_job_finish(self, manager, run_key):
+        execution_id = _start(manager, {"run": run_key, "count": 60, "batch_size": 60})
+        _wait_for_items(run_key, 5)
+
+        _change(manager, execution_id, record_rate_limit=0)
+        changed_at = time.time()
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "completed", stats
+        assert stats["record_rate_limit"] == 0
+        received = _items(run_key)
+        assert len(received) == 60
+        assert max(r["at"] for r in received) - changed_at < 4.0
+        (job,) = _jobs(manager, execution_id)
+        assert job["state"] == "completed" and job["stats"]["record_rate_tokens"] == 60
+
+
 async def _consume_run(run: str, expected: int, timeout: float = 60.0) -> List[Any]:
     """(id, timestamp ms) of every message of ``run`` on the topic."""
     consumer = AIOKafkaConsumer(

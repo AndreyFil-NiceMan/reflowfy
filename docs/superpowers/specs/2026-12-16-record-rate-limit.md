@@ -260,8 +260,38 @@ rather than skip it.
 
 - **Decided:** add the metric; only the first attempt costs tokens; refuse a batch
   `api_destination` under a record limit.
-- **Open, the bucket gone mid-job:** `/cancel` cancels only unstarted jobs, then
+- **Decided (2026-12-16), the bucket gone mid-job:** (a), the job stops sending and ends
+  `cancelled`.
+- **Was open, the bucket gone mid-job:** `/cancel` cancels only unstarted jobs, then
   `notify_terminal` → `lifecycle.run_terminal_work` deletes the buckets while jobs already
   `running` keep sending (same for `PATCH …/state` → failed). Options: (a) the job stops sending
   and ends `cancelled`; (b) the record bucket outlives the run until its last running job ends.
   The "pace locally" fallback is rejected.
+
+
+## 9. Changing either rate mid-run (added 2026-12-16)
+
+Asked for after the plan above: change `rate_limit` and `record_rate_limit` while a run goes
+on, applying to **every job and record sent after the change**, jobs already queued in Kafka
+included (decided over "only jobs dispatched after the change", accepting one extra read per
+job for every pipeline).
+
+- `PATCH /executions/{id}/rate-limit` on the manager and the public API, body
+  `{"rate_limit": x, "record_rate_limit": y}`. A field left out keeps its rate, 0 or null lifts
+  it. 404 unknown, 409 finished, 422 no field or a negative rate. Allowed while pending,
+  running or paused.
+- Saved on the execution with `rate_limit_changed_at`; a lifted rate is saved as 0, so a
+  resume does not fall back to the pipeline's rate. Planning no longer writes the rates once
+  that timestamp is set.
+- Job rate: the drive loop reads the column every pass and about once a second inside a send
+  chunk (a change ends the chunk). The bucket's rate changes only through
+  `RateLimiter.set_bucket_rate` (the change, or the loop at start); the dispatcher's token
+  calls no longer reset an existing bucket's rate, and wait at most a second between tries.
+- Record rate: the bucket's rate is updated in place; a lifted limit keeps its bucket at rate
+  0 (grants anything) because running jobs read a missing bucket as "the run ended". The
+  worker reads the bucket for every job before it sends (so jobs planned without a limit are
+  paced once one is set), and the pacer follows the rate each take returns. A job that
+  started sending with no bucket at all finishes unpaced.
+- Observability: `rate_limit_changed` (field, old, new) on the manager, `rate_limit_changed_at`
+  in stats, `record_rate_lookup_failed` when a worker could not read the bucket (it then sends
+  at the planned rate). No metric: a rate is state.

@@ -273,18 +273,34 @@ class ExecutionManager:
                 )
 
     def set_rate_limit(self, execution_id: str, rate_limit: Optional[float]) -> None:
-        """Persist the rate limit the execution runs at, so a resume reuses it."""
-        self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
-            {"rate_limit": rate_limit}, synchronize_session=False
-        )
-        self.db.commit()
+        """Persist the rate limit the execution runs at, so a resume reuses it.
+
+        Not over a rate changed mid-run (``PATCH …/rate-limit`` landing while it planned).
+        """
+        self._set_planned_rate(execution_id, "rate_limit", rate_limit)
 
     def set_record_rate_limit(self, execution_id: str, rate: Optional[float]) -> None:
         """Persist the record rate limit (records/min) the run's workers send at."""
-        self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
-            {"record_rate_limit": rate}, synchronize_session=False
-        )
+        self._set_planned_rate(execution_id, "record_rate_limit", rate)
+
+    def _set_planned_rate(self, execution_id: str, column: str, rate: Optional[float]) -> None:
+        self.db.query(Execution).filter(
+            Execution.execution_id == execution_id,
+            Execution.rate_limit_changed_at.is_(None),
+        ).update({column: rate}, synchronize_session=False)
         self.db.commit()
+
+    def changed_rate_limit(self, execution_id: str) -> Tuple[bool, Optional[float]]:
+        """Whether the job rate was changed mid-run, and the rate (jobs/min; None: none)."""
+        row = (
+            self.db.query(Execution.rate_limit_changed_at, Execution.rate_limit)
+            .filter(Execution.execution_id == execution_id)
+            .first()
+        )
+        if row is None or row[0] is None:
+            return False, None
+        rate: Optional[float] = row[1]
+        return True, rate or None
 
     def get_record_rate_limit(self, execution_id: str) -> Optional[float]:
         """The record rate limit the execution was planned with (None: none)."""

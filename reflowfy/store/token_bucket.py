@@ -4,12 +4,14 @@ The manager's :class:`~reflowfy.reflow_manager.rate_limiter.RateLimiter` (jobs p
 and the worker's record limiter (records per minute,
 :mod:`reflowfy.execution.record_rate`) share one formula, :func:`refill`. Workers only
 ever take from a bucket: the manager creates it before the first job is dispatched and
-deletes it when the execution ends, so a missing row means the execution is over.
+deletes it when the execution ends, so a missing row means the execution is over. A row
+whose ``refill_rate`` is 0 is a run whose record limit was lifted mid-run
+(``PATCH /executions/{id}/rate-limit``): it grants whatever is asked.
 """
 
 import math
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,8 +37,23 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-async def take(session: AsyncSession, key: str, want: int) -> Optional[int]:
-    """Take up to ``want`` whole tokens from the bucket ``key``; how many it gave (maybe 0).
+async def rate_of(session: AsyncSession, key: str) -> Optional[float]:
+    """The bucket's rate in tokens per second (0: no limit just now); None: no bucket."""
+    rate = (
+        await session.execute(
+            select(RateLimitState.refill_rate).where(RateLimitState.pipeline_name == key)
+        )
+    ).scalar_one_or_none()
+    await session.rollback()
+    return None if rate is None else float(rate)
+
+
+async def take(session: AsyncSession, key: str, want: int) -> Optional[Tuple[int, float]]:
+    """Take up to ``want`` whole tokens from the bucket ``key``.
+
+    Returns how many it gave (maybe 0) and the bucket's rate in tokens per second as it
+    is now, so a caller follows a rate changed mid-run. A rate of 0 means no limit: all
+    of ``want`` is granted.
 
     Partial grants on purpose: a caller that needs more than the bucket can hold (a
     job of 1 000 records at 60 a minute) collects them as they accrue. The row is
@@ -51,13 +68,17 @@ async def take(session: AsyncSession, key: str, want: int) -> Optional[int]:
     if row is None:
         await session.rollback()
         return None
+    rate = float(row.refill_rate)
+    if rate <= 0:
+        await session.rollback()  # the limit was lifted: nothing to count
+        return want, 0.0
     now = utc_now()
     available = refill(row.tokens, row.last_update, now, row.refill_rate, row.max_tokens)
     granted = min(want, math.floor(available))
     if granted <= 0:
         await session.rollback()  # nothing taken: the refill is recomputed next time
-        return 0
+        return 0, rate
     row.tokens = available - granted
     row.last_update = now
     await session.commit()
-    return granted
+    return granted, rate
