@@ -63,7 +63,7 @@ table in Postgres is cheaper (§12.3).
 | **The trigger of an execution is not stored** (`/run`, schedule, DLQ, `start_pipeline`, hook). Only `parent_execution_id` exists. | `store/models.py::Execution` | The UI cannot filter "scheduled runs" vs "manual runs". | New `executions.trigger` column, set where each start path calls `start.stage_execution` / `run_pipeline`. |
 | **`pipeline_starts` is never purged.** The sweeper deletes only `executions` and `jobs`. | `content_dedup_scheduler.py` | The table grows forever. | Purge with the parent execution, after it is synced. |
 | **Job traces are probably not linked to their run.** Planning and dispatch run on a plain `threading.Thread` (`start.py:114`) that does not receive the request's trace context, so the `traceparent` put into each job is most likely empty. The docs say "the manager opens a span per run", but no such span exists in the code. Not yet confirmed by running it. | `reflow_manager/start.py`, `pipeline_runner.build_job_payload`, `docs/observability.md` | Worker spans start as unrelated traces. | A planning span plus links (§4.3). |
-| **Logs carry `otelTraceID`, not ECS `trace.id`**, so Kibana's logs↔traces link does not work. | `observability/tracing.py` (`LoggingInstrumentor`) + `ECSJSONFormatter` | Broken correlation today. | Emit ECS `trace.id` / `span.id` from the current span (§4.4). |
+| **Logs carry `otelTraceID`, not ECS `trace.id`**, so Kibana's logs↔traces link does not work. | `observability/tracing.py` (`LoggingInstrumentor`) + `ECSJSONFormatter` | Broken correlation today. | Emit ECS `trace.id` / `span.id` from the current span (§4.5). |
 
 ### 1.3 Observability today
 
@@ -281,7 +281,32 @@ already runs.
 - `reflowfy deploy` fails early with a one-line error when an enabled tier's
   endpoint or image registry is unreachable (like `require_tool`).
 
-### 3.5 Local development
+### 3.5 Licences of what Reflowfy ships for this feature
+
+| Component | Licence | Shipped by | What we must do |
+|---|---|---|---|
+| OpenTelemetry Collector (core + contrib components, incl. the ClickHouse exporter) | Apache-2.0 | Reflowfy (our own build) | Ship licence + `NOTICE`, keep copyright notices, state that the image is our build |
+| OpenTelemetry Collector Builder (build tool only) | Apache-2.0 | not shipped | — |
+| Go libraries compiled into the collector (e.g. `clickhouse-go`, Apache-2.0) | mostly Apache-2.0 / MIT / BSD (**not yet verified for our exact build**) | Reflowfy (inside the binary) | Scanned per build; listed in the third-party notices |
+| `clickhouse-connect` (Python client) | Apache-2.0 | Reflowfy (base image, `reflowfy[clickhouse]` extra) | Listed in the third-party notices |
+| ClickHouse server | Apache-2.0 | **customer** | — |
+| Grafana ClickHouse data source plugin | Apache-2.0 | customer (optional) | — |
+| HyperDX / ClickStack UI | not verified | customer (optional) | — (check only if a customer adopts it) |
+
+Apache-2.0 allows redistribution inside a commercial, air-gapped product, with
+no fee and no obligation to publish Reflowfy's own code.
+
+**Compliance step in the build (phase 0 sets it up, phase 4 enforces it):**
+1. Scan the built collector binary (e.g. `go-licenses`) and the Python
+   dependencies of the base image.
+2. **Fail the build** if a licence outside an allowlist appears (allowlist:
+   Apache-2.0, MIT, BSD-2/3-Clause, ISC, MPL-2.0 as file-level only). Anything
+   else needs an explicit decision recorded in the repo.
+3. Generate `THIRD_PARTY_NOTICES` (licence texts and `NOTICE` contents) and
+   ship it in the collector image (`/licenses/`) and in the release bundle,
+   next to the image list with digests.
+
+### 3.6 Local development
 
 `docker-compose` gains a profile `analytics`: a ClickHouse server container
 (standing in for the customer's) and the collector, so
@@ -392,7 +417,67 @@ a job's spans can reach different collector replicas.
 **Shutdown:** the tracer provider is flushed on worker drain and manager
 shutdown.
 
-### 4.4 Logs: Elasticsearch only (D14)
+### 4.4 Viewing traces
+
+All spans land in one table, `otel.otel_traces`: one row per span, with
+`TraceId`, `SpanId`, `ParentSpanId`, `SpanName`, `Timestamp`, `Duration`
+(nanoseconds), `StatusCode`, `SpanAttributes` (map) and `Events.*` (retries,
+per-record failures).
+
+| Way | Available | Gives |
+|---|---|---|
+| **Reflowfy UI, Job detail** (planned) | after phases 3–5 | The source → transformations → destinations waterfall, opened from a job, an execution or the errors explorer |
+| **Grafana + ClickHouse data source plugin** (Apache-2.0, maintained by ClickHouse) | now, if the customer runs Grafana | Trace waterfall and attribute search. Air-gapped: installed from a plugin archive. Check its trace view on our table layout in phase 0. |
+| **SQL** (`clickhouse-client`, or ClickHouse's built-in web page `https://<clickhouse>:8443/play`) | always, no extra software | Raw rows; enough for debugging and for testing phases 0–4 |
+| **HyperDX** | only if the customer runs it | A general trace and search UI over the same tables |
+
+**Useful queries until the UI exists.**
+
+A job's whole trace, in order:
+
+```sql
+SELECT SpanName, Timestamp, Duration / 1e6 AS ms, StatusCode,
+       SpanAttributes['reflowfy.records_in']  AS rin,
+       SpanAttributes['reflowfy.records_out'] AS rout
+FROM otel.otel_traces
+WHERE TraceId = (
+    SELECT trace_id FROM reflowfy.job_outcomes WHERE job_id = {job_id:String} LIMIT 1)
+ORDER BY Timestamp;
+```
+
+Failed jobs of a pipeline in the last hour, with the step that failed:
+
+```sql
+SELECT TraceId, SpanName, SpanAttributes['exception.type'] AS error, Timestamp
+FROM otel.otel_traces
+WHERE StatusCode = 'Error'
+  AND SpanAttributes['reflowfy.pipeline'] = {pipeline:String}
+  AND Timestamp > now() - INTERVAL 1 HOUR
+ORDER BY Timestamp DESC;
+```
+
+Slowest transformation steps today:
+
+```sql
+SELECT SpanName, quantile(0.95)(Duration) / 1e6 AS p95_ms, count() AS spans
+FROM otel.otel_traces
+WHERE SpanName LIKE 'transform %' AND Timestamp > today()
+GROUP BY SpanName ORDER BY p95_ms DESC;
+```
+
+**Sampling reminder:** every failed or slow job has a trace, and about 10% of
+the others do. For a job with no trace, step timings and counts are still in
+`reflowfy.job_steps`, which is never sampled.
+
+**Who can see them:**
+- **Through the Reflowfy UI:** anyone holding the API token (D15).
+- **Directly in ClickHouse, Grafana or HyperDX:** whoever the customer's DBA
+  grants `SELECT` on `otel.*`.
+- Spans hold names, counts, durations, error types and destination
+  topics/hosts, never record contents (§4.3), so they are safe to show to
+  operators.
+
+### 4.5 Logs: Elasticsearch only (D14)
 
 - No change to where logs go: `LOG_DESTINATION` (`stdout | elastic | both`)
   and the existing `ElasticLogHandler` stay as they are. No `otlp` log
@@ -497,7 +582,7 @@ shutdown.
 4. `pipeline_starts` purge with its parent execution.
 5. `FAILED_EXECUTION_RETENTION_HOURS` (default 168, configurable) and the
    "purge only if synced" hold.
-6. ECS `trace.id` / `span.id` on log lines (§4.4).
+6. ECS `trace.id` / `span.id` on log lines (§4.5).
 7. The trace-link fix (§4.3 planning span), independent of ClickHouse.
 
 ### 5.5 Tables in `reflowfy`
@@ -847,7 +932,7 @@ unchanged.
 
 | Phase | Scope | Exit criterion | Size |
 |---|---|---|---|
-| **0. Spike** (throwaway branch) | ClickHouse (newest LTS) single node + a small replicated cluster; synthetic load of 30 days; minimal collector image built with OCB; collector with egress blocked; licences | bytes/row and §6.2 query latency measured; cluster DDL works; nothing phones home; minimum ClickHouse LTS fixed; licences cleared. **Go/no-go.** | 3–4 days |
+| **0. Spike** (throwaway branch) | ClickHouse (newest LTS) single node + a small replicated cluster; synthetic load of 30 days; minimal collector image built with OCB; collector with egress blocked; licence scan of the built collector + allowlist (§3.5); Grafana trace view checked on our tables | bytes/row and §6.2 query latency measured; cluster DDL works; nothing phones home; minimum ClickHouse LTS fixed; licence scan passes and `THIRD_PARTY_NOTICES` generated. **Go/no-go.** | 3–4 days |
 | **1. Postgres and logging prerequisites** | `steps` in stats, `executions.trigger`, `jobs.completed_at` index, `pipeline_starts` purge, `FAILED_EXECUTION_RETENTION_HOURS`, planning span + trace-link fix, ECS `trace.id` on logs | each change passes its gates on its own; useful even without ClickHouse | ~1 week |
 | **2. History sync (T1)** | `analytics/settings, client, schema, facts`; `AnalyticsSync` with lease, watermark, nudge, purge hold; `reflowfy analytics init/--print-sql/status/backfill`; Helm `clickhouse` + `analytics` values; compose profile | a run's history survives the purge and matches Postgres exactly | 1.5–2 weeks |
 | **3. Query API** | `queries.py`, `models.py`, manager + api routers, live/history merge, limits | OpenAPI published; e2e per endpoint; p95 < 500 ms at spike scale | 1–1.5 weeks |
@@ -924,9 +1009,10 @@ phases 1–4 are about 5.5–7 weeks.
 | UI auth | One token | D15 |
 | ClickHouse version | A current stable LTS | D16 |
 
-Still to settle in phase 0: the exact minimum LTS version, the licences of
-the collector components we build into our image, and the trace-link bug
-confirmed by running it.
+Still to settle in phase 0: the exact minimum LTS version, the licence scan
+of the Go libraries in our collector build (the collector itself is
+Apache-2.0, §3.5), whether Grafana's trace view works on our tables (§4.4),
+and the trace-link bug confirmed by running it.
 
 ## Sources
 
