@@ -171,3 +171,40 @@ def test_find_culprit_respects_scan_limit():
     # The offending record is past the limit, so we decline rather than scan on.
     records = [{"k": 1}] * 50 + [{}]
     assert find_culprit_record(KeyError("k"), records, scan_limit=10) == (None, None)
+
+
+class ForgetsToReturn(BaseTransformation):
+    name = "diag_forgets_to_return"
+
+    def apply(self, records, runtime_params):
+        for record in records:
+            record["seen"] = True
+
+
+class ReturnsADict(BaseTransformation):
+    name = "diag_returns_a_dict"
+
+    def apply(self, records, runtime_params):
+        return {"records": records}
+
+
+@pytest.mark.parametrize(
+    "step, said",
+    [
+        (
+            ForgetsToReturn(),
+            "returned NoneType; a batch transformation returns a list of records "
+            "(did it forget `return records`?)",
+        ),
+        (ReturnsADict(), "returned dict; a batch transformation returns a list of records"),
+    ],
+)
+def test_a_batch_step_that_returns_no_list_is_named(step, said):
+    # It failed later with "object of type 'NoneType' has no len()", naming no step.
+    with pytest.raises(TransformationError) as info:
+        apply_transformations_iteratively(FakePipeline([KeepEvens(), step]), [{"id": 2}], {})
+
+    assert info.value.transformation_name == step.name
+    assert str(info.value).endswith(said)
+    assert info.value.step_index == 1 and info.value.records_in == 1
+    assert isinstance(info.value.original_error, TypeError)  # never retried
