@@ -56,6 +56,8 @@ from typing import (
 )
 
 import typing_extensions
+from datetime import datetime
+
 from croniter import croniter
 
 from reflowfy.core.async_utils import call_hook_sync
@@ -136,6 +138,15 @@ def _validate_schedules(schedules: List["ScheduledRun"], pipeline_name: str) -> 
                 + (f"; this one has {len(fields)} fields" if not five_fields else "")
                 + ")"
             )
+        try:
+            croniter(run.cron, datetime(2000, 1, 1)).get_next(datetime)
+        except ValueError:
+            # "0 0 31 2 *" (February 31st) is valid syntax but never comes: it passed
+            # here and failed the manager's whole scheduler at startup.
+            raise ValueError(
+                f"Pipeline '{pipeline_name}' schedule '{run.name}' cron '{run.cron}' "
+                "never fires: no date matches it (a day the month does not have?)"
+            ) from None
 
 
 class PipelineMeta(ABCMeta):

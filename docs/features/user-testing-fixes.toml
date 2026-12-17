@@ -685,6 +685,7 @@ unit = [
     "tests/unit/test_typed_runtime_params.py::TestDeclarationsNoValueCanSatisfy::test_a_default_outside_its_choices_is_refused",
     "tests/unit/test_typed_runtime_params.py::TestDeclarationsNoValueCanSatisfy::test_the_pipeline_fails_to_construct_so_validate_reports_it",
     "tests/unit/test_abstract_pipeline_schedule.py::test_a_cron_without_five_fields_is_refused",
+    "tests/unit/test_abstract_pipeline_schedule.py::test_a_cron_that_never_fires_is_refused",
     "tests/unit/test_abstract_pipeline_schedule.py::test_a_cron_alias_is_accepted",
     "tests/unit/test_cli_gaps.py::TestRenderFailure::test_a_skip_record_in_a_batch_step_shows_what_to_do_instead",
 ]

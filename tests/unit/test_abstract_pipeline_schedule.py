@@ -112,6 +112,25 @@ def test_a_cron_without_five_fields_is_refused(cron, fields):
                 return []
 
 
+def test_a_cron_that_never_fires_is_refused():
+    # February 31st is valid syntax; it passed here and failed the manager's scheduler
+    # at startup (CroniterBadDateError), so no schedule of the project was synced.
+    with pytest.raises(ValueError, match="cron '0 0 31 2 \\*' never fires"):
+
+        class _NeverPipeline(AbstractPipeline):
+            name = "never_cron_pipeline_unit"
+            schedules = [ScheduledRun(name="default", cron="0 0 31 2 *")]
+
+            def define_source(self, runtime_params):
+                return MagicMock()
+
+            def define_destination(self, records, runtime_params):
+                return MagicMock()
+
+            def define_transformations(self, records, runtime_params):
+                return []
+
+
 def test_a_cron_alias_is_accepted():
     class _AliasPipeline(AbstractPipeline):
         name = "alias_cron_pipeline_unit"
