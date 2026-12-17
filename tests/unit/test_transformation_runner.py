@@ -133,8 +133,9 @@ def test_a_changed_step_that_already_ran_fails_the_job():
     pipeline = FakePipeline(define)
     with pytest.raises(
         TransformationError, match="changed step 1 from 'append_marker' to 'marker2'"
-    ):
+    ) as exc:
         apply_transformations_iteratively(pipeline, [], {})
+    assert exc.value.transformation_name == "append_marker"
 
 
 def test_a_list_that_shrinks_below_the_steps_run_fails_the_job():
@@ -144,8 +145,11 @@ def test_a_list_that_shrinks_below_the_steps_run_fails_the_job():
         calls["n"] += 1
         return [AppendMarker(), Marker2()] if calls["n"] <= 2 else [AppendMarker()]
 
-    with pytest.raises(TransformationError, match="returned 1 step\\(s\\) after 2 had run"):
+    with pytest.raises(TransformationError, match="returned 1 step\\(s\\) after 2 had run") as exc:
         apply_transformations_iteratively(FakePipeline(define), [], {})
+    # Named after the step that went missing; the pipeline is in the message.
+    assert exc.value.transformation_name == "marker2"
+    assert "define_transformations of pipeline 'fake_pipeline'" in str(exc.value)
 
 
 def test_appending_after_the_steps_run_is_fine():

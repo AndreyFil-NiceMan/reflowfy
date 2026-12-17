@@ -270,11 +270,14 @@ def _check_append_only(pipeline: Any, current: List[Any], applied: List[AppliedS
     replaced an earlier step used to shift every later one silently: a step ran twice
     or never, depending on where the change was.
     """
+    # The error names the step that went missing or changed, not the pipeline: a
+    # reader took the pipeline's name for a transformation's.
+    owner = f"define_transformations of pipeline {getattr(pipeline, 'name', '<unknown>')!r}"
     if len(current) < len(applied):
         raise TransformationError(
-            transformation_name=getattr(pipeline, "name", "<unknown>"),
+            transformation_name=applied[len(current)].name,
             message=(
-                f"define_transformations returned {len(current)} step(s) after "
+                f"{owner} returned {len(current)} step(s) after "
                 f"{len(applied)} had run; the list may only grow (append steps, don't "
                 "remove them)"
             ),
@@ -283,9 +286,9 @@ def _check_append_only(pipeline: Any, current: List[Any], applied: List[AppliedS
         now = step_name(current[index])
         if now != step.name:
             raise TransformationError(
-                transformation_name=getattr(pipeline, "name", "<unknown>"),
+                transformation_name=step.name,
                 message=(
-                    f"define_transformations changed step {index + 1} from {step.name!r} to "
+                    f"{owner} changed step {index + 1} from {step.name!r} to "
                     f"{now!r} after it had run; the list may only grow (append steps, "
                     "don't replace or reorder them)"
                 ),
