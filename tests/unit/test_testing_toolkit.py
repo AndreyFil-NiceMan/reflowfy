@@ -152,6 +152,19 @@ class TestRunPipeline:
         with pytest.raises(ValueError, match="region"):
             run_pipeline("tk_orders", params={"region": "mars"}, records=[])
 
+    def test_an_undeclared_param_raises_naming_the_close_one(self):
+        # `regoin` was dropped and the test ran on the default region.
+        with pytest.raises(
+            ValueError, match=r"not declared by tk_orders: 'regoin' \(did you mean 'region'\?\)"
+        ):
+            run_pipeline("tk_orders", params={"regoin": "us"}, records=[])
+
+    def test_reserved_and_internal_keys_are_not_undeclared(self):
+        result = run_pipeline(
+            "tk_orders", params={"region": "us", "execution_id": "e", "_x": 1}, records=[]
+        )
+        assert result.error is None
+
     def test_unknown_pipeline_name(self, monkeypatch):
         monkeypatch.setattr(
             "reflowfy.core.pipeline_discovery.discover_and_load_pipelines", lambda *a, **k: 0
