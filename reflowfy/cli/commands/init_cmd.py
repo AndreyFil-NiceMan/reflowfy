@@ -11,7 +11,7 @@ import typer
 
 from reflowfy.agent import AGENT_CHOICES
 from reflowfy.cli.commands.new_cmd import check_name
-from reflowfy.cli.commands.skill_cmd import DOCS_URL_HELP, report_install
+from reflowfy.cli.commands.skill_cmd import DOCS_URL_HELP, report_install, shown_mcp_url
 from reflowfy.cli.project import template_path as project_template
 from reflowfy.cli.utils import console, get_dockerfiles_path, get_package_path
 
@@ -290,7 +290,7 @@ class {class_name}(AbstractPipeline):
             if installed.docs_mcp:
                 agents_note = (
                     "Coding agents: AGENTS.md and the reflowfy skill were written; they read\n"
-                    f"the docs over MCP from {installed.docs_url}/mcp."
+                    f"the docs over MCP from {shown_mcp_url(installed.docs_url)}."
                 )
             else:
                 agents_note = (

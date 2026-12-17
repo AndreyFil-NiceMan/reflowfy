@@ -96,6 +96,38 @@ class TestDocsUrl:
         assert agent.resolve_docs_url(None) == "https://env.example"
         assert agent.resolve_docs_url("https://a.example") == "https://a.example"
 
+    def test_a_query_stays_after_the_mcp_path(self) -> None:
+        # "…/mcp?x=1" became "…/mcp?x=1/mcp".
+        base = agent.resolve_docs_url("https://a.example/docs/mcp?x=1")
+        assert base == "https://a.example/docs?x=1"
+        assert agent.mcp_url(base) == "https://a.example/docs/mcp?x=1"
+        assert agent.mcp_entries(base)["claude"]["url"] == "https://a.example/docs/mcp?x=1"
+        assert agent.resolve_docs_url("   ") is None
+
+    def test_the_cli_masks_a_credential_in_the_address_and_warns(self, tmp_path: Path) -> None:
+        from typer.testing import CliRunner
+
+        from reflowfy.cli.main import app
+
+        result = CliRunner().invoke(
+            app,
+            [
+                "skill",
+                "install",
+                str(tmp_path),
+                "--agent",
+                "claude",
+                "--docs-url",
+                "http://user:pw123@docs.example/mcp?token=QTOKEN",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "pw123" not in result.output and "QTOKEN" not in result.output
+        assert "carries a credential" in result.output
+        assert "http://user:***@docs.example/mcp?token=***" in result.output
+        written = (tmp_path / ".mcp.json").read_text()
+        assert "http://user:pw123@docs.example/mcp?token=QTOKEN" in written
+
 
 class TestInstall:
     def test_both_writes_the_skill_the_instructions_and_both_mcp_configs(

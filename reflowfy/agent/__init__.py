@@ -19,6 +19,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 import os
+from urllib.parse import urlsplit, urlunsplit
 from typing import Any, Dict, List, Optional, Tuple, cast
 
 from reflowfy.observability.logging import get_logger
@@ -28,6 +29,7 @@ __all__ = [
     "ENV_URL",
     "InstallResult",
     "MCP_SERVER_NAME",
+    "mcp_url",
     "resolve_docs_url",
     "install",
     "mcp_entries",
@@ -55,8 +57,19 @@ SKILL_NAME = "reflowfy"
 
 def resolve_docs_url(url: Optional[str] = None) -> Optional[str]:
     """The docs server's address: the argument, else ``REFLOWFY_DOCS_URL``; never ``/mcp``."""
-    chosen = (url or os.environ.get(ENV_URL, "")).strip().rstrip("/")
-    return chosen.removesuffix("/mcp") or None
+    chosen = (url or os.environ.get(ENV_URL, "")).strip()
+    if not chosen:
+        return None
+    # On the path only: "…/mcp?x=1" kept its query and became "…/mcp?x=1/mcp".
+    parts = urlsplit(chosen)
+    path = parts.path.rstrip("/").removesuffix("/mcp").rstrip("/")
+    return urlunsplit(parts._replace(path=path)) or None
+
+
+def mcp_url(url: str) -> str:
+    """The MCP endpoint of the docs server at ``url``: ``/mcp`` on its path, query kept."""
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(path=parts.path.rstrip("/") + "/mcp"))
 
 
 def render(text: str) -> str:
@@ -132,7 +145,7 @@ def _remove_stale(target: Path, folder: str, keep: List[str], result: InstallRes
 
 def mcp_entries(url: str) -> Dict[str, Any]:
     """The ``reflowfy-docs`` server entry for each tool's config: ``{"claude": …, "opencode": …}``."""
-    mcp = f"{url}/mcp"
+    mcp = mcp_url(url)
     return {
         "claude": {"type": "http", "url": mcp},
         "opencode": {"type": "remote", "url": mcp, "enabled": True},
