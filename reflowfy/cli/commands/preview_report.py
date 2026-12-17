@@ -16,7 +16,7 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     pass
 from reflowfy.cli.utils import console
-from reflowfy.core.exceptions import DestinationError, PipelineError
+from reflowfy.core.exceptions import DestinationError, PipelineError, SkipRecord
 from reflowfy.destinations.record import RecordDestinationError
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.execution.transformation_runner import SKIPPED_MODE, AppliedStep
@@ -299,6 +299,9 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
     console.print(f"{indent}   [red]{escape(f'{type(cause).__name__}: {cause}')}[/red]")
 
     if isinstance(exc, TransformationError):
+        if isinstance(cause, SkipRecord):
+            # The cause is the user's own text; the framework's message says what to do.
+            console.print(f"{indent}   [yellow]{escape(str(exc))}[/yellow]")
         if exc.records_in is not None:
             console.print(f"{indent}   [dim]received {exc.records_in} records[/dim]")
 

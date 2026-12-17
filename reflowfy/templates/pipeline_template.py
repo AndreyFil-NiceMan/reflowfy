@@ -154,7 +154,7 @@ class SimpleTestPipeline(AbstractPipeline[SimpleTestParams]):
     ) -> BaseDestination:
         """Return console destination."""
         # Raise PipelineError from any define_* hook to fail the job deliberately —
-        # see transformations/example_transformation.py. The message, type and
+        # see src/transformations/example_transform.py. The message, type and
         # traceback land on the job record, and the error names the failing step.
         logger.debug("Resolving destination for %d records", len(records))
         return console_destination(

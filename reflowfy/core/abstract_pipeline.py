@@ -443,6 +443,10 @@ _REQUIREDNESS_MARKERS = frozenset(
 )
 
 
+# What a parameter can be: a JSON value of one of these kinds.
+_PARAM_TYPES = frozenset({str, int, float, bool, list, dict})
+
+
 def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
     """Derive the runtime parameter declarations from a params TypedDict.
 
@@ -512,22 +516,41 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
             # isinstance() and the `param_type in (list, dict)` body/query split
             # both need a bare runtime type, so list[int] must collapse to list.
             param_type = get_origin(hint) or hint
-            # A real union has no single runtime type. On 3.14 `Union` is itself a class, so
-            # the isinstance(type) check below would let it through as the "type".
+            # A real union has no single runtime type: it is taken as a str (a CLI or
+            # query value). On 3.14 `Union` is itself a class.
             if param_type in _UNION_ORIGINS:
                 param_type = str
+            # date, tuple, set, Any...: no JSON or CLI value would ever
+            # pass the check, so the pipeline could never run. Say so where it is declared.
+            if param_type not in _PARAM_TYPES:
+                raise TypeError(
+                    f"{params_type.__name__}.{key} is annotated {_hint_name(hint)}: a "
+                    "parameter's type must be str, int, float, bool, list or dict (or a "
+                    "Literal of values, for choices). Take a str and parse it in the pipeline."
+                )
 
-        params.append(
-            PipelineParameter(
-                name=key,
-                description=marker.description,
-                required=key in required,
-                param_type=param_type if isinstance(param_type, type) else str,
-                default=marker.default,
-                choices=choices,
-            )
+        param = PipelineParameter(
+            name=key,
+            description=marker.description,
+            required=key in required,
+            param_type=param_type,
+            default=marker.default,
+            choices=choices,
         )
+        # The manager checks the defaults it applies, so a wrong one refused every run
+        # that did not override it, while `reflowfy test` ran with it.
+        problem = None if marker.default is None else param.validate(marker.default)
+        if problem:
+            raise ValueError(f"{params_type.__name__}.{key} has a default that fails: {problem}")
+        params.append(param)
     return params
+
+
+def _hint_name(hint: Any) -> str:
+    """``date``, ``Tuple[int, int]``, ``Any``: how the annotation reads in source."""
+    if isinstance(hint, type) and get_origin(hint) is None:
+        return hint.__name__
+    return str(hint).replace("typing.", "")
 
 
 class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
@@ -696,6 +719,12 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                 f"Pipeline name '{self.name}' must contain only alphanumeric "
                 "characters, underscores, or hyphens"
             )
+
+        # A parameter no value can satisfy, or a default its own type refuses, is a
+        # declaration error: raised here, the pipeline is reported as failing to
+        # construct (`reflowfy validate`, GET /pipelines problems) instead of every run.
+        if self._params_type is not None:
+            params_from_typeddict(self._params_type)
 
         # Validate schedules (belt-and-suspenders: covers a subclass that sets
         # `schedules` dynamically rather than in the class namespace).
