@@ -509,7 +509,9 @@ def test_a_fixture_that_does_not_parse_fails_the_projects_pytest(project: Projec
     result = _project_pytest(project, "-v", "tests/fixtures")
 
     assert result.code == 1, str(result)
-    assert "test_fixture[dist_r32a_broken] FAILED" in result.out, str(result)
+    assert (
+        "FAILED tests/fixtures/dist_r32a_broken.json::test_fixture[dist_r32a_broken]" in result.out
+    ), str(result)
     assert "is not valid JSON" in result.out, str(result)
 
 

@@ -49,7 +49,7 @@ def _gaps(run: str, name: str) -> Any:
 
 @transformation("cli_r32f_drop_tail")
 def cli_r32f_drop_tail(records: List[Dict[str, Any]], runtime_params: R32fParams) -> List[Any]:
-    return [{k: v for k, v in r.items() if k != "tail"} for r in records]
+    return [{k: v for k, v in r["data"].items() if k != "tail"} for r in records]
 
 
 class R32fLongSource(AbstractPipeline[R32fParams]):
@@ -70,9 +70,9 @@ class R32fLongSource(AbstractPipeline[R32fParams]):
 
 @transformation("cli_r32f_skip_odd", per_record=True)
 def cli_r32f_skip_odd(record: Dict[str, Any], runtime_params: R32fParams) -> Dict[str, Any]:
-    if record["id"] % 2:
+    if record["data"]["id"] % 2:
         raise SkipRecord("odd id")
-    return record
+    return record["data"]  # mock_source wraps each record in "data"
 
 
 @transformation("cli_r32f_keep_all")

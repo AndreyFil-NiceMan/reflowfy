@@ -167,7 +167,7 @@ class DistR32fUnhealthyDedup(AbstractPipeline[DistR32fParams]):
 
 @transformation("dist_r32f_drop_tail")
 def dist_r32f_drop_tail(records: List[Dict[str, Any]], runtime_params: DistR32fParams) -> List[Any]:
-    return [{k: v for k, v in r.items() if k != "tail"} for r in records]
+    return [{k: v for k, v in r["data"].items() if k != "tail"} for r in records]
 
 
 class DistR32fLongSource(AbstractPipeline[DistR32fParams]):
@@ -185,9 +185,9 @@ class DistR32fLongSource(AbstractPipeline[DistR32fParams]):
 
 @transformation("dist_r32f_skip_odd", per_record=True)
 def dist_r32f_skip_odd(record: Dict[str, Any], runtime_params: DistR32fParams) -> Dict[str, Any]:
-    if record["id"] % 2:
+    if record["data"]["id"] % 2:
         raise SkipRecord("odd id")
-    return record
+    return record["data"]  # mock_source wraps each record in "data"
 
 
 @transformation("dist_r32f_keep_all")
