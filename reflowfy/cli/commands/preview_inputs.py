@@ -1,5 +1,6 @@
 """``reflowfy test`` inputs: finding the pipeline and collecting its parameters."""
 
+import sys
 import importlib.util
 import json
 from pathlib import Path
@@ -219,6 +220,7 @@ def collect_params(
         raise typer.Exit(2)
 
     console.print("\n[bold]📝 Pipeline parameters:[/bold]")
+    told_not_a_terminal = False
     for param in parameters:
         # 1. Given on the command line.
         if param.name in supplied:
@@ -256,6 +258,16 @@ def collect_params(
         if no_input:
             _use_default(param, params, "--no-input is set")
             continue
+
+        # stdin is a pipe (a script, an agent's shell, CI): the prompt reads from it, and a
+        # pipe left open made the run wait with no sign of why. Say so once.
+        if not told_not_a_terminal and not stdin_is_terminal():
+            console.print(
+                "  [yellow]Reading answers from stdin, which is not a terminal: "
+                "the run waits until it gets a line or end of input "
+                "(pass --no-input, or -p key=value, to not be asked)[/yellow]"
+            )
+            told_not_a_terminal = True
 
         # 3. Prompt. End of input (stdin is a file or /dev/null) used to abort the
         # run with exit 1 at the first prompt, defaults or not: it is taken as
@@ -319,6 +331,14 @@ def collect_params(
             continue
 
     return params
+
+
+def stdin_is_terminal() -> bool:
+    """True when stdin is a terminal (a person is there to answer a prompt)."""
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
 
 
 def _use_default(param: Any, params: Dict[str, Any], why: str) -> None:

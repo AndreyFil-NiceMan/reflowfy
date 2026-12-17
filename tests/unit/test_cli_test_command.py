@@ -492,6 +492,28 @@ class TestParams:
         assert params["flag"] is True
         assert "tags" not in params  # Enter on an optional parameter leaves it unset
 
+    def test_prompting_from_a_pipe_says_so_once(self):
+        # An agent's or a script's shell keeps stdin open: the run waited at a prompt
+        # with no sign of why.
+        _pipeline("cli_pipe_hint", params_type=CliParams)
+        result = invoke("cli_pipe_hint", "--dry-run", input="staging\n\n\ny\n")
+        assert result.exit_code == 0, result.output
+        assert result.output.count("which is not a terminal") == 1
+        assert "--no-input" in result.output
+
+    def test_a_missing_or_closed_stdin_is_not_a_terminal(self, monkeypatch):
+        import io
+        import sys as sys_mod
+
+        from reflowfy.cli.commands.preview_inputs import stdin_is_terminal
+
+        monkeypatch.setattr(sys_mod, "stdin", None)
+        assert stdin_is_terminal() is False
+        closed = io.StringIO()
+        closed.close()
+        monkeypatch.setattr(sys_mod, "stdin", closed)
+        assert stdin_is_terminal() is False
+
     def test_no_more_input_uses_defaults_as_no_input_does(self):
         # stdin at its end (a script, </dev/null) aborted at the first prompt, exit 1.
         _pipeline("cli_eof_defaults", params_type=CliParams)
