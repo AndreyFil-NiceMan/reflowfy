@@ -1614,3 +1614,21 @@ e2e_dist = [
 
 [cover.observability]
 logs = ["dedup_optional_released"]
+
+[[cover]]
+what = """A RecordTransformation or RecordDestination subclass whose concurrency is not an
+integer >= 1 (as a class attribute, or set on the instance) is refused: 0 started no
+worker, so every record was dropped and the job completed; on a destination it made a
+request budget no request could acquire."""
+source = ["reflowfy/transformations/base.py", "reflowfy/destinations/record.py"]
+unit = [
+    "tests/unit/test_async_transformations.py::test_a_subclass_with_a_bad_concurrency_is_refused_when_defined",
+    "tests/unit/test_async_transformations.py::test_a_bad_concurrency_set_on_the_instance_fails_the_step",
+    "tests/unit/test_record_destination.py::TestDecorator::test_a_subclass_with_a_bad_concurrency_is_refused_when_defined",
+    "tests/unit/test_record_destination.py::TestDecorator::test_a_bad_concurrency_set_on_the_instance_fails_when_built",
+]
+e2e = ["tests/e2e/test_round10_fixes.py::test_a_step_with_no_concurrency_fails_the_job_instead_of_dropping_records"]
+e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_a_step_with_no_concurrency_fails_the_job"]
+
+[cover.observability]
+none = "a ValueError at class definition or a failed job (error_type ValueError) naming the class's concurrency"

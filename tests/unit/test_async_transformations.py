@@ -508,6 +508,25 @@ def test_a_bad_concurrency_setting_is_rejected(
         default_record_concurrency()
 
 
+@pytest.mark.parametrize("concurrency", [0, -1, True, 2.5])
+def test_a_subclass_with_a_bad_concurrency_is_refused_when_defined(concurrency: Any):
+    # 0 started no worker: every record was dropped and the job completed.
+    with pytest.raises(ValueError, match="concurrency must be an integer >= 1"):
+        type("NoWorkers", (_Keep,), {"concurrency": concurrency})
+
+
+async def test_a_bad_concurrency_set_on_the_instance_fails_the_step():
+    step = _Keep()
+    step.concurrency = 0
+    with pytest.raises(ValueError, match="_Keep.concurrency: concurrency must be"):
+        await step.apply_records([{"id": 1}, {"id": 2}], {})
+
+
+class _Keep(RecordTransformation):
+    async def apply_record(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
+        return record
+
+
 # --------------------------------------------------------------------------------
 # The caller's event loop stays free
 # --------------------------------------------------------------------------------

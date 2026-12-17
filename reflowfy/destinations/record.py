@@ -69,7 +69,7 @@ from reflowfy.core.record_rate import RecordRateNotSupported, RecordRateStopped
 from reflowfy.core.async_utils import for_each_concurrently, wait_for
 from reflowfy.core.options import option_binder
 from reflowfy.core.exceptions import PipelineError, SkipJob, SkipRecord
-from reflowfy.destinations.base import BaseDestination, ConnectionPool
+from reflowfy.destinations.base import BaseDestination, ConnectionPool, check_concurrency
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.record_steps import (
@@ -157,6 +157,11 @@ class RecordDestination(BaseDestination):
     limit. A timeout is an error like any other: it fails the job, or with
     ``on_error="skip"`` skips the record with the reason ``TimeoutError``."""
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if isinstance(cls.concurrency, (int, float)):
+            check_concurrency(f"{cls.__name__}.concurrency", cls.concurrency)
+
     def __init__(self, **options: Any):
         # The routed destinations are what records are written to; this one's config
         # only names it.
@@ -197,7 +202,11 @@ class RecordDestination(BaseDestination):
     def effective_concurrency(self) -> int:
         """The cap this destination runs with."""
 
-        return self.concurrency if self.concurrency is not None else default_record_concurrency()
+        if self.concurrency is None:
+            return default_record_concurrency()
+        # A subclass's class attribute is never seen by the decorator's check, and 0
+        # made the job's request budget a semaphore no request could ever acquire.
+        return check_concurrency(f"{type(self).__name__}.concurrency", self.concurrency)
 
     # ------------------------------------------------------------------ routing
 

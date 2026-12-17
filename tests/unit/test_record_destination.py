@@ -147,6 +147,21 @@ class TestDecorator:
         with pytest.raises(ValueError, match="concurrency must be an integer >= 1"):
             destination("x", per_record=True, concurrency=concurrency)
 
+    @pytest.mark.parametrize("concurrency", [0, -1, True, 1.5])
+    def test_a_subclass_with_a_bad_concurrency_is_refused_when_defined(self, concurrency):
+        # 0 made the job's request budget a semaphore no request could acquire.
+        with pytest.raises(ValueError, match="concurrency must be an integer >= 1"):
+            type("NoBudget", (RecordDestination,), {"concurrency": concurrency})
+
+    def test_a_bad_concurrency_set_on_the_instance_fails_when_built(self):
+        class Routed(RecordDestination):
+            def __init__(self) -> None:
+                self.concurrency = 0
+                super().__init__()
+
+        with pytest.raises(ValueError, match="Routed.concurrency: concurrency must be"):
+            Routed()
+
     def test_docstring_and_module_follow_the_function(self):
         @destination("rd_doc", per_record=True)
         def documented(record: Any, params: Any) -> Sink:
