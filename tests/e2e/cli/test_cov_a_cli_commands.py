@@ -308,7 +308,8 @@ def test_deploy_builds_the_helm_command(project, tmp_path):
     work.mkdir()
     no_helm = project.cli(*args, cwd=work, env={"PATH": "/usr/bin:/bin"})
     assert no_helm.code == 1 and "'helm' was not found" in flat(no_helm), str(no_helm)
-    shown = flat(no_helm)
+    # One argument per line, with `\` continuations.
+    shown = " ".join(flat(no_helm).replace("\\", " ").split())
     # The secrets go to helm in a values file; the command shown names the file.
     assert "-f <secret values file>" in shown, shown
     for secret in ("kafka-pw-cov-a", "pg-pw-cov-a", "es-pw-cov-a"):
@@ -427,7 +428,8 @@ def test_pipeline_by_file(project):
     rel = str(path.relative_to(project.path))
 
     several = project.cli("test", rel, "--no-input", "--dry-run")
-    assert several.code == 1 and "2 pipelines in that file" in flat(several), str(several)
+    # Not naming one with --no-input is a usage error.
+    assert several.code == 2 and "2 pipelines in that file" in flat(several), str(several)
     picked = project.cli("test", rel, "--dry-run", input="2\n")
     assert picked.code == 0 and "cov_a_no_params" in flat(picked), str(picked)
     wrong = project.cli("test", rel, "--dry-run", input="7\n")
