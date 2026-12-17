@@ -98,8 +98,18 @@ def manager(check_reflow_manager: None) -> Iterator[httpx.Client]:
 
 @pytest.fixture(scope="module")
 def api() -> Iterator[httpx.Client]:
+    # run_e2e_tests.sh waits for the manager, not the API: the first test of this file
+    # may find it still starting (the connection is accepted, then dropped).
     with httpx.Client(base_url=API_URL, timeout=60.0) as http:
-        assert http.get("/health").status_code == 200, f"the API at {API_URL} is not healthy"
+        deadline = time.time() + 60
+        while True:
+            try:
+                if http.get("/health").status_code == 200:
+                    break
+            except httpx.TransportError:
+                pass
+            assert time.time() < deadline, f"the API at {API_URL} did not become healthy"
+            time.sleep(1)
         yield http
 
 
