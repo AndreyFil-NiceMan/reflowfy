@@ -146,7 +146,9 @@ def test_a_saved_fixture_holds_no_credential_and_still_replays(project: Project)
         assert canary not in stored, canary
     assert "R8-TOKEN-CANARY" not in saved.text, str(saved)
     fixture = json.loads(stored)
-    assert fixture["params"]["api_token"] == "***", fixture["params"]
+    # Masked as --redact masks a field (the fixture's own marker); the destinations'
+    # credentials below as the services mask them.
+    assert fixture["params"]["api_token"] == "<redacted>", fixture["params"]
     (destination,) = fixture["expected"]["destinations"]
     config = destination["config"]
     assert config["url"].endswith("/gaps/cli-r8-fixture/r8fx?apikey=***"), config
