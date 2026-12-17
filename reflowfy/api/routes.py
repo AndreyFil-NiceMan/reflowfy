@@ -2,7 +2,7 @@
 
 import logging
 import os
-from typing import Any, Dict, List, Literal, Optional, cast
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, cast
 from inspect import Parameter, Signature
 
 import pydantic
@@ -161,8 +161,51 @@ def _param_annotation(p: Any) -> Any:
     Swagger UI renders them as a dropdown.
     """
     if p.choices:
-        return Literal[tuple(p.choices)]
+        literal_form: Any = Literal  # built from the choices at run time, not a type to mypy
+        return literal_form[tuple(p.choices)]
     return p.param_type
+
+
+def _query_parameter(p: Any) -> Parameter:
+    """The run route's query parameter for a scalar (or choices) PipelineParameter."""
+    description = p.description or f"Runtime parameter: {p.name}"
+    default = Parameter.empty if p.required else p.default
+    annotation = _param_annotation(p)
+    if p.choices and not all(isinstance(c, str) for c in p.choices):
+        # A query string is text, and pydantic matches a Literal by value: "1" is not 1,
+        # so every int or bool choice the Swagger dropdown offered was refused. FastAPI
+        # applies a validator only with the Query inside the Annotated.
+        annotated: Any = Annotated
+        validator = pydantic.BeforeValidator(_choice_from_text(p.choices))
+        return Parameter(
+            p.name,
+            Parameter.KEYWORD_ONLY,
+            default=default,
+            annotation=annotated[annotation, validator, Query(description=description)],
+        )
+    query = Query(... if p.required else p.default, description=description)
+    return Parameter(p.name, Parameter.KEYWORD_ONLY, default=query, annotation=annotation)
+
+
+_TRUE_TEXT = ("true", "1", "yes", "on")
+_FALSE_TEXT = ("false", "0", "no", "off")
+
+
+def _choice_from_text(choices: List[Any]) -> Callable[[Any], Any]:
+    """The choice a query-string value names (``"1"`` → ``1``, ``"true"`` → ``True``)."""
+
+    def pick(value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        for choice in choices:
+            if isinstance(choice, bool):
+                if value.lower() in (_TRUE_TEXT if choice else _FALSE_TEXT):
+                    return choice
+            elif str(choice) == value:
+                return choice
+        return value  # pydantic refuses it, listing the choices
+
+    return pick
 
 
 # list/dict parameters are accepted in the JSON request body; scalar parameters
@@ -253,18 +296,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
             ),
         )
 
-    sig_params += [
-        Parameter(
-            p.name,
-            Parameter.KEYWORD_ONLY,
-            default=Query(
-                p.default if not p.required else ...,
-                description=p.description or f"Runtime parameter: {p.name}",
-            ),
-            annotation=_param_annotation(p),
-        )
-        for p in query_params
-    ]
+    sig_params += [_query_parameter(p) for p in query_params]
 
     sig_params.insert(0, Parameter("request", Parameter.KEYWORD_ONLY, annotation=Request))
     known_query = {"mode", "rate_limit", "record_rate_limit"} | {p.name for p in query_params}

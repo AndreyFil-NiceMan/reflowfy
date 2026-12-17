@@ -321,6 +321,13 @@ class PipelineParameter:
                 return f"Missing required parameter: {self.name}"
             return None
 
+        # A listed choice is valid whatever the declared type (a mixed Literal["a", 1]
+        # is typed str). Same type too: 1 == True, but True is not the choice 1.
+        if self.choices and any(
+            type(choice) is type(value) and choice == value for choice in self.choices
+        ):
+            return None
+
         # Type validation
         if not self._check_type(value):
             return f"Parameter '{self.name}' must be {self.type_name}, got {type(value).__name__}"
@@ -362,6 +369,13 @@ class PipelineParameter:
         """
         if value is None:
             return self.default
+
+        if self.choices and isinstance(value, str) and value not in self.choices:
+            # Text naming a non-str choice: a mixed Literal["a", 1] is typed str, so
+            # "1" stayed "1" and was refused although 1 is a choice.
+            for choice in self.choices:
+                if not isinstance(choice, (str, bool)) and str(choice) == value:
+                    return choice
 
         # Already correct type
         if self._check_type(value):

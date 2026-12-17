@@ -88,3 +88,30 @@ def test_a_bracketed_plain_list_is_not_taken_for_objects():
 
 def test_quotes_around_plain_values_are_dropped():
     assert list_param().coerce("'a', \"b\"") == ["a", "b"]
+
+
+# A mixed Literal["a", 1] is typed str: "1" stayed "1" and was refused although 1 is a
+# choice, on the CLI and (through the manager) on the API.
+
+
+def mixed_param() -> PipelineParameter:
+    return PipelineParameter(name="mixed", param_type=str, choices=["a", 1])
+
+
+def test_text_naming_a_non_str_choice_becomes_that_choice():
+    param = mixed_param()
+    assert param.coerce("1") == 1 and param.validate(1) is None
+    assert param.coerce("a") == "a" and param.validate("a") is None
+
+
+def test_a_value_not_listed_is_still_refused():
+    param = mixed_param()
+    assert param.coerce("2") == "2"
+    assert param.validate("2") == "Invalid value for mixed: '2'. Must be one of: ['a', 1]"
+
+
+def test_a_choice_of_another_type_that_compares_equal_is_not_the_choice():
+    # 1 == True, but True is not the choice 1.
+    param = PipelineParameter(name="shard", param_type=int, choices=[1, 2])
+    assert param.validate(True) == "Parameter 'shard' must be integer, got bool"
+    assert param.validate(2) is None

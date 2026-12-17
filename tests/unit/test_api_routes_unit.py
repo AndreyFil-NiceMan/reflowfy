@@ -30,6 +30,12 @@ class ScalarParams(RuntimeParams, total=False):
     verbose: NotRequired[bool]
 
 
+class ChoiceKindParams(RuntimeParams, total=False):
+    shard: Required[Literal[1, 2]]
+    flag: Annotated[NotRequired[Literal[True, False]], Param(default=False)]
+    mixed: NotRequired[Literal["a", 1]]
+
+
 class OptionalBodyParams(RuntimeParams, total=False):
     tags: NotRequired[List[str]]
 
@@ -94,6 +100,51 @@ def _app(pipeline: Any, client: Any = None) -> FastAPI:
     app = FastAPI()
     create_pipeline_routes(app, pipeline, client or _executor())
     return app
+
+
+class TestNonStringChoices:
+    """A query string is text: "1" did not match Literal[1, 2], so every int or bool
+    choice Swagger offered answered 422."""
+
+    def _run(self, make_pipeline: Any, query: str) -> Any:
+        client = _executor()
+        pipeline = make_pipeline("routes_choice_kinds", ChoiceKindParams)
+        response = TestClient(_app(pipeline, client)).post(
+            f"/pipelines/routes_choice_kinds/run?{query}"
+        )
+        return response, client
+
+    @pytest.mark.parametrize(
+        "query, expected",
+        [
+            ("shard=1&flag=true", {"shard": 1, "flag": True}),
+            ("shard=2&flag=no", {"shard": 2, "flag": False}),
+            ("shard=2&mixed=1", {"shard": 2, "mixed": 1}),
+            ("shard=2&mixed=a", {"shard": 2, "mixed": "a"}),
+        ],
+    )
+    def test_a_listed_value_is_taken_as_its_choice(
+        self, make_pipeline: Any, query: str, expected: Dict[str, Any]
+    ) -> None:
+        response, client = self._run(make_pipeline, query)
+        assert response.status_code == 200, response.text
+        sent = client.execute.call_args.kwargs["runtime_params"]
+        assert {k: sent[k] for k in expected} == expected
+        assert type(sent["shard"]) is int  # not the text "1"
+
+    @pytest.mark.parametrize("query", ["shard=3", "shard=1&flag=maybe", "flag=true"])
+    def test_a_value_not_listed_or_missing_is_a_422(self, make_pipeline: Any, query: str) -> None:
+        response, client = self._run(make_pipeline, query)
+        assert response.status_code == 422
+        client.execute.assert_not_called()
+
+    def test_swagger_still_offers_the_choices(self, make_pipeline: Any) -> None:
+        pipeline = make_pipeline("routes_choice_kinds", ChoiceKindParams)
+        op = _app(pipeline).openapi()["paths"]["/pipelines/routes_choice_kinds/run"]["post"]
+        params = {p["name"]: p for p in op["parameters"]}
+        assert params["shard"]["schema"]["enum"] == [1, 2] and params["shard"]["required"]
+        assert params["flag"]["schema"]["enum"] == [True, False]
+        assert params["flag"]["schema"]["default"] is False
 
 
 # ---------------------------------------------------------------------------
