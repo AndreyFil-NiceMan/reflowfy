@@ -173,6 +173,12 @@ class ApiDestination(BaseDestination):
             raise ValueError("api_destination: params_field= requires per_record=True")
         if params_field is not None and params_field == body_field:
             raise ValueError("api_destination: params_field= and body_field= must differ")
+        if body is not None and method.upper() in ("GET", "HEAD"):
+            # Many servers drop or refuse it, so it was a silent mistake.
+            raise ValueError(
+                f"api_destination: method={method.upper()} sends no body; pass the values "
+                "as params= or use POST/PUT/PATCH"
+            )
         check_auth_type(auth_type)
         _check_timeout(timeout)
         config = {
@@ -442,6 +448,8 @@ class ApiDestination(BaseDestination):
                 )
                 for name, value in static.items()
             }
+            for name, value in params.items():
+                _check_query_value(name, value, index, total)
 
         params_field: Optional[str] = self.config.get("params_field")
         if params_field and params_field in fields:
@@ -597,6 +605,24 @@ class ApiDestination(BaseDestination):
         if self._client:
             await self._client.aclose()
             self._client = None
+
+
+def _check_query_value(name: str, value: Any, index: int, total: int) -> None:
+    """``ValueError`` for a filled ``params`` value httpx would send as a Python repr.
+
+    ``params={"v": "{version}"}`` with a dict ``version`` sent ``v={'a': 1}``.
+    """
+    items: List[object] = (
+        list(cast(List[object], value)) if isinstance(value, (list, tuple)) else [value]
+    )
+    kinds = [k.__name__ for k in map(type, items) if issubclass(k, (dict, list, tuple))]
+    bad = kinds[0] if kinds else None
+    if bad is not None:
+        raise ValueError(
+            f"api_destination: params[{name!r}] on record {index + 1} of {total} is a "
+            f"{bad}; a query parameter is a scalar or a list of scalars "
+            "(send it in the body, or JSON-encode it in a transformation)"
+        )
 
 
 def _check_timeout(timeout: object) -> None:

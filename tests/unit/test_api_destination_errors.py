@@ -445,3 +445,26 @@ class TestTimeoutIsCheckedWhenBuilt:
     @pytest.mark.parametrize("good", [0.5, 30, None])
     def test_a_good_timeout_is_kept(self, good: Any):
         assert api_destination(url="http://h", timeout=good).config["timeout"] == good
+
+
+class TestQueryValuesAndGetBodies:
+    """A dict in a query param went out as a Python repr (``v={'a': 1}``); a GET body was
+    sent although many servers drop or refuse it."""
+
+    @pytest.mark.parametrize("bad", [{"a": 1}, [1, {"a": 1}], [[1, 2]]])
+    def test_a_dict_or_nested_list_query_value_fails_before_any_request(self, bad: Any):
+        dest = api_destination(url="http://h/u/{id}", per_record=True, params={"v": "{v}"})
+        records = [{"id": 1, "v": 1}, {"id": 2, "v": bad}]
+        with pytest.raises(ValueError, match=r"params\['v'\] on record 2 of 2 is a (dict|list)"):
+            dest.check_messages(records)
+
+    @pytest.mark.parametrize("good", [1, "x", None, True, [1, "a"]])
+    def test_scalars_and_flat_lists_pass(self, good: Any):
+        dest = api_destination(url="http://h/u", per_record=True, params={"v": "{v}"})
+        dest.check_messages([{"v": good}])
+
+    @pytest.mark.parametrize("method", ["GET", "head"])
+    def test_a_body_with_get_or_head_is_refused_when_built(self, method: str):
+        with pytest.raises(ValueError, match=f"method={method.upper()} sends no body"):
+            api_destination(url="http://h", method=method, body={"n": 1})
+        api_destination(url="http://h", method=method, params={"n": 1})
