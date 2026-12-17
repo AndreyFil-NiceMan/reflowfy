@@ -269,9 +269,13 @@ async def gap_endpoint(
 
 
 @app.head("/gaps/{run}/{name}")
-async def gap_head(run: str, name: str):
-    """Health probe: always healthy, so only the send itself is under test."""
-    return None
+async def gap_head(run: str, name: str, head_status: int = 200):
+    """Health probe: healthy unless ``head_status`` says otherwise (a 501 for a server that
+    does not implement HEAD, a 503 for one that is down), so by default only the send
+    itself is under test."""
+    from fastapi.responses import Response
+
+    return Response(status_code=head_status)
 
 
 @app.get("/gaps/{run}/{name}")
