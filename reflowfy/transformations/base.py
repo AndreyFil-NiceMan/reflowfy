@@ -16,6 +16,7 @@ from typing import (
     Type,
     Union,
     cast,
+    get_origin,
 )
 
 from reflowfy.core.exceptions import SkipJob, SkipRecord
@@ -49,6 +50,14 @@ class TransformationMeta(ABCMeta):
         if retry is not None and not isinstance(retry, RetryConfig):
             raise TypeError(
                 f"{name}.retry must be a RetryConfig or None, got {type(retry).__name__}"
+            )
+        output = namespace.get("output_type")
+        if get_origin(output) in (list, tuple) or output in (list, tuple):
+            # Checked per record, so List[X] made every correct output fail with
+            # "does not match list[X]: list_type".
+            raise TypeError(
+                f"{name}.output_type is the type of ONE record the step returns, not a "
+                f"list of them: write output_type = X, not {output!r}"
             )
 
         # Only register concrete transformations (not the base class)

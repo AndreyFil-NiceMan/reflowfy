@@ -610,3 +610,18 @@ def test_validate_steps_checks_a_subclass_return_type_against_its_data():
     assert "returned record 1 of 1 does not match TaxedOrder: data.order_id: string_type" in str(
         info.value
     )
+
+
+@pytest.mark.parametrize("declared", [List[Order], list, Tuple[Order, ...], list[Order]])
+def test_a_list_output_type_is_refused_when_the_class_is_defined(declared: Any):
+    with pytest.raises(TypeError, match="type of ONE record the step returns, not a list"):
+        type(
+            "ListOutput",
+            (BaseTransformation,),
+            {"name": "rv_list_output", "output_type": declared, "apply": Explicit.apply},
+        )
+
+
+def test_a_record_or_dict_output_type_is_still_accepted():
+    assert step_output_type(Explicit()) is Order
+    assert ExplicitDict.output_type == Dict[str, Any]
