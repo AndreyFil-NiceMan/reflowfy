@@ -477,7 +477,10 @@ class ApiDestination(BaseDestination):
             # A request httpx refuses to send (a header value with a newline, a URL with
             # no or a wrong scheme) fails the same way every time: not retried, and the
             # type only — httpx quotes the header value, a token or a record value.
-            raise PermanentDestinationError("api", f"Invalid request: {type(e).__name__}", e)
+            # `from None`: the stored traceback printed httpx's error (and the value) too.
+            raise PermanentDestinationError(
+                "api", f"Invalid request: {type(e).__name__}", e
+            ) from None
         except httpx.RequestError as e:
             if isinstance(e, httpx.TransportError) and self._used_pool is not None:
                 # The connection may be what broke: the next attempt gets a new client.

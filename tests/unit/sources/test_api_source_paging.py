@@ -7,6 +7,7 @@
 import base64
 import json
 import logging
+import traceback
 from typing import Callable, List
 
 import httpx
@@ -334,3 +335,27 @@ def test_a_header_httpx_refuses_is_named_by_type_only() -> None:
     )
     assert _what(httpx.ReadTimeout("")) == "ReadTimeout"
     assert _what(httpx.ConnectError("refused")) == "ConnectError: refused"
+
+
+@pytest.mark.parametrize("template", ["/users/{id}", "/users"])  # per id, and one batch
+def test_a_refused_header_is_not_in_the_stored_traceback(transport, template) -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.LocalProtocolError("Illegal header value b'Bearer SECRET'")
+
+    transport(refuse)
+    src = id_based_api_source("https://api.test", template, ids=[1])
+
+    with pytest.raises(SourceError) as info:
+        src.fetch({})
+
+    assert "SECRET" not in "".join(traceback.format_exception(info.value))
+
+
+def test_other_request_errors_keep_their_cause(transport) -> None:
+    def refused(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    transport(refused)
+    with pytest.raises(SourceError) as info:
+        id_based_api_source("https://api.test", "/users/{id}", ids=[1]).fetch({})
+    assert isinstance(info.value.__cause__, httpx.ConnectError)

@@ -399,10 +399,13 @@ def test_free_text_fields_lose_url_passwords():
         {
             "error_message": "could not connect to postgresql://app:hunter2@db:5432/x",
             "hook_error": "callback to https://u:p4ss@hooks.example failed",
+            # GET /executions/{id}/jobs returned the job's traceback unmasked.
+            "error_traceback": "httpx.HTTPStatusError: for url 'https://h/x?api_key=k3y'",
             "state": "failed",
         }
     )
     assert "hunter2" not in row["error_message"] and "p4ss" not in row["hook_error"]
+    assert "k3y" not in row["error_traceback"] and "api_key=***" in row["error_traceback"]
     assert row["state"] == "failed"
 
 

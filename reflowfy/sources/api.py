@@ -221,7 +221,8 @@ class IDBasedAPISource(BaseSource):
                 "id_based_api", f"{describe_response(e.response)} for id {id_value}", e
             )
         except httpx.RequestError as e:
-            raise SourceError("id_based_api", f"Request failed for id {id_value}: {_what(e)}", e)
+            error = SourceError("id_based_api", f"Request failed for id {id_value}: {_what(e)}", e)
+            raise error from (None if _withheld(e) else e)
 
     def _fetch_batch(self, ids_batch: List[Union[str, int]]) -> Records:
         """Send the batch request and return the extracted records.
@@ -249,7 +250,8 @@ class IDBasedAPISource(BaseSource):
             log_response_body(logger, e.response, "id_based_api")  # never in the message
             raise SourceError("id_based_api", describe_response(e.response), e)
         except httpx.RequestError as e:
-            raise SourceError("id_based_api", f"Request failed: {_what(e)}", e)
+            error = SourceError("id_based_api", f"Request failed: {_what(e)}", e)
+            raise error from (None if _withheld(e) else e)
 
     # ------------------------------------------------------------------
     # Public interface
@@ -370,9 +372,15 @@ def id_based_api_source(
     ).with_retry(retry)
 
 
+def _withheld(error: httpx.RequestError) -> bool:
+    """httpx refused to build the request: its text quotes the header value (the auth
+    token). Not in the message, nor in the stored traceback (``raise … from None``)."""
+    return isinstance(error, (httpx.LocalProtocolError, httpx.UnsupportedProtocol))
+
+
 def _what(error: httpx.RequestError) -> str:
-    """``ConnectError: ...``; the type alone when httpx refused to build the request,
-    since it quotes the header value (the auth token)."""
-    if isinstance(error, (httpx.LocalProtocolError, httpx.UnsupportedProtocol)) or not str(error):
+    """``ConnectError: ...``; the type alone when httpx refused to build the request
+    (:func:`_withheld`) or said nothing."""
+    if _withheld(error) or not str(error):
         return type(error).__name__
     return f"{type(error).__name__}: {error}"

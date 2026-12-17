@@ -11,6 +11,7 @@
 import email.utils
 import logging
 import time
+import traceback
 from typing import Any, Callable, List
 
 import httpx
@@ -353,6 +354,8 @@ class TestRequestsHttpxRefusesToBuild:
             str(info.value) == f"Destination 'api' error: Invalid request: {type(error).__name__}"
         )
         assert "SECRET" not in str(info.value) and calls == [1]
+        # Nor in the traceback the worker stores: httpx's own error is not chained.
+        assert "SECRET" not in "".join(traceback.format_exception(info.value))
 
     async def test_an_error_with_no_message_still_names_its_type(self) -> None:
         dest, _ = self._failing(httpx.ReadTimeout(""))
