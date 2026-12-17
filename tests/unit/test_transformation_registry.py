@@ -115,3 +115,52 @@ def test_decorator_default_doc_and_duplicate_name() -> None:
     assert nodoc.__doc__ == "Transformation: unit_nodoc"
     with pytest.raises(ValueError, match="already registered"):
         transformation("unit_nodoc")(lambda records, params: records)
+
+
+# -- declared inside a hook ------------------------------------------------------------
+
+
+def _declare_in_hook(factor: int) -> Any:
+    # What define_transformations does when it declares its step itself: the runner
+    # calls it again before every step, so this runs once per step.
+    @transformation("unit_in_hook")
+    def scaled(records: List[int], runtime_params: Dict[str, Any]) -> List[int]:
+        return [r * factor for r in records]
+
+    return scaled
+
+
+def _declare_class_in_hook() -> Any:
+    class InHook(BaseTransformation):
+        name = "unit_class_in_hook"
+
+        def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
+            return records
+
+    return InHook
+
+
+def test_the_same_declaration_in_a_hook_registers_again_and_the_newest_wins() -> None:
+    first = _declare_in_hook(2)
+    second = _declare_in_hook(3)  # used to raise "already registered"
+    assert transformation_registry.get("unit_in_hook") is second
+    assert first().apply([1], {}) == [2] and second().apply([1], {}) == [3]
+
+    again = _declare_class_in_hook()
+    assert _declare_class_in_hook() is not again
+    assert transformation_registry.get("unit_class_in_hook") is not again
+
+
+def test_another_function_under_the_name_of_a_hook_declared_one_is_refused() -> None:
+    _declare_in_hook(2)
+    with pytest.raises(ValueError, match="'unit_in_hook' is already registered"):
+        transformation("unit_in_hook")(lambda records, params: records)
+
+    _declare_class_in_hook()
+    with pytest.raises(ValueError, match="'unit_class_in_hook' is already registered"):
+
+        class Other(BaseTransformation):
+            name = "unit_class_in_hook"
+
+            def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
+                return records

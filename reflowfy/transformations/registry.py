@@ -53,6 +53,12 @@ class TransformationRegistry:
 
             if name in self._transformations:
                 existing = self._transformations[name]
+                if _same_declaration(existing, transformation_class):
+                    # Declared inside a hook: define_transformations runs again before
+                    # every step, so the same declaration registers again. The newest
+                    # class wins (its closure holds this call's values).
+                    self._transformations[name] = transformation_class
+                    return
                 raise ValueError(
                     f"Transformation '{name}' is already registered by "
                     f"{existing.__name__} (in {existing.__module__}). Cannot register "
@@ -110,3 +116,22 @@ class TransformationRegistry:
 
 # Global singleton instance
 transformation_registry = TransformationRegistry()
+
+
+def _same_declaration(existing: Type[Any], new: Type[Any]) -> bool:
+    """True when ``new`` is ``existing`` declared again by the same code.
+
+    A ``@transformation`` function re-declared inside a hook has the same code object
+    each time; a class declared there has the same module and ``<locals>`` qualname.
+    Two different functions or classes taking one name are still refused.
+    """
+    old_fn: object = getattr(existing, "_transform_fn", None)
+    new_fn: object = getattr(new, "_transform_fn", None)
+    if old_fn is not None or new_fn is not None:
+        old_code: object = getattr(old_fn, "__code__", None)
+        return old_code is not None and old_code is getattr(new_fn, "__code__", None)
+    return (
+        "<locals>" in existing.__qualname__
+        and existing.__module__ == new.__module__
+        and existing.__qualname__ == new.__qualname__
+    )
