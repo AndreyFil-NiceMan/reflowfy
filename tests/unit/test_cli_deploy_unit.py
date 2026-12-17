@@ -52,6 +52,8 @@ DEPLOY_ENV = [
     "ELASTIC_LOG_USERNAME",
     "ELASTIC_LOG_PASSWORD",
     "DATABASE_URL",
+    "REFLOWFY_API_TOKEN",
+    "REFLOWFY_API_TOKEN_SECRET",
 ]
 
 
@@ -534,3 +536,33 @@ class TestSecretValuesFile:
         assert "-f" not in calls[0]["cmd"]
         assert "values" not in calls[0]
         assert "<secret values file>" not in result.output
+
+
+class TestApiToken:
+    """The token was not a deploy option: a token set on the release by hand was reset
+    by the next deploy, which also exposed the manager's Route with no word."""
+
+    def test_the_token_from_the_env_goes_in_the_secret_values_file(self, calls, monkeypatch):
+        monkeypatch.setenv("REFLOWFY_API_TOKEN", " t0ken-from-env ")
+        result = deploy(*BASE)
+        assert result.exit_code == 0, result.output
+        helm = calls[0]
+        assert secrets(helm)["auth.apiToken"] == "t0ken-from-env"
+        assert "t0ken-from-env" not in " ".join(helm["cmd"]) + result.output
+        assert "No API token" not in result.output
+
+    def test_an_existing_secret_is_named_instead(self, calls):
+        result = deploy(*BASE, "--api-token-secret", "my-token", "--api-token", "ignored")
+        assert result.exit_code == 0, result.output
+        assert set_map(calls[0]["cmd"])["auth.existingSecret"] == "my-token"
+        assert "auth.apiToken" not in secrets(calls[0])
+
+    @pytest.mark.parametrize("token", [None, "  "])
+    def test_no_token_is_a_warning_naming_the_open_routes(self, calls, token):
+        args = [*BASE, *(["--api-token", token] if token is not None else [])]
+        result = deploy(*args)
+        assert result.exit_code == 0, result.output
+        assert "No API token" in result.output and "OpenShift Routes" in " ".join(
+            result.output.split()
+        )
+        assert "auth.apiToken" not in secrets(calls[0])

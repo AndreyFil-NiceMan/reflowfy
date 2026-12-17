@@ -213,6 +213,22 @@ def register(app: typer.Typer) -> None:
             envvar="ELASTIC_LOG_PASSWORD",
             help="Elasticsearch password (or set ELASTIC_LOG_PASSWORD in .env)",
         ),
+        api_token: Optional[str] = typer.Option(
+            None,
+            "--api-token",
+            envvar="REFLOWFY_API_TOKEN",
+            help=(
+                "Bearer token the API and the manager require (or set REFLOWFY_API_TOKEN "
+                "in .env). Sent on every deploy: a token set on the release by hand is "
+                "reset by the next one"
+            ),
+        ),
+        api_token_secret: Optional[str] = typer.Option(
+            None,
+            "--api-token-secret",
+            envvar="REFLOWFY_API_TOKEN_SECRET",
+            help="Name of an existing K8s secret holding the token under the key 'token'",
+        ),
     ) -> None:
         """
         Deploy Reflowfy to Kubernetes/OpenShift using Helm.
@@ -439,6 +455,20 @@ def register(app: typer.Typer) -> None:
             cmd.extend(["--set", f"observability.elasticLog.username={elastic_log_username}"])
         if elastic_log_password:
             cmd.extend(["--set", f"observability.elasticLog.password={elastic_log_password}"])
+
+        # The token is a chart value: without one here, the release's token (if any)
+        # was dropped and both Routes below answered anyone.
+        if api_token_secret:
+            cmd.extend(["--set", f"auth.existingSecret={api_token_secret}"])
+        elif api_token and api_token.strip():
+            cmd.extend(["--set", f"auth.apiToken={api_token.strip()}"])
+        else:
+            console.print(
+                "⚠️  No API token (--api-token / REFLOWFY_API_TOKEN, or --api-token-secret): "
+                "the API and the manager accept every request, and this deploy exposes both "
+                "as OpenShift Routes.",
+                style="yellow",
+            )
 
         cmd, secret_values = split_secrets(cmd)
         console.print("\n📋 [bold]Helm Command:[/bold]")
