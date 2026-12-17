@@ -110,7 +110,14 @@ def record_identity(record: Any, dedup_key: Optional[DedupKey], runtime_params: 
             raise DedupKeyMissing(
                 f"dedup_key {dedup_key!r}: a record has no field {dedup_key!r}"
             ) from None
-    return to_json_safe(dedup_key(record, runtime_params))
+    try:
+        return to_json_safe(dedup_key(record, runtime_params))
+    except KeyError as e:
+        # The bare KeyError said only "'id'": name the key function and the missing key.
+        name = getattr(dedup_key, "__name__", type(dedup_key).__name__)
+        raise DedupKeyMissing(
+            f"dedup_key {name}: KeyError {e} (a record or the params lack that key)"
+        ) from e
 
 
 def compute_record_hash(

@@ -138,6 +138,19 @@ def test_a_missing_key_field_raises_naming_it():
         record_identity({"id": 1}, "order_id", {})
 
 
+def test_a_key_function_missing_a_key_names_the_function_and_the_key():
+    def by_order(record, params):
+        return record["order_id"]
+
+    with pytest.raises(KeyError) as exc_info:
+        record_identity({"id": 1}, by_order, {})
+    assert str(exc_info.value) == (
+        "dedup_key by_order: KeyError 'order_id' (a record or the params lack that key)"
+    )
+    with pytest.raises(KeyError, match="dedup_key <lambda>: KeyError 'x'"):
+        record_identity({}, lambda record, params: record["x"], {})
+
+
 def test_a_key_function_gets_the_record_and_runtime_params():
     def key(record, params):
         return (params.get("tenant"), record["order_id"])
