@@ -547,21 +547,35 @@ def test_kafka_down_backs_off_within_half_the_lease_and_keeps_the_run(db, monkey
     runner = _runner(db)
     down = DispatchUnavailable("Kafka is unreachable: KafkaConnectionError: down")
     script: List[Any] = [down] * 4 + [(1, 1, 0)]
+    # The database is gone too while Kafka is: the commit before the back-off fails,
+    # and the loop sleeps anyway.
+    database_down = False
+    real_commit = runner.job_manager.db.commit
 
     async def step(*_args):
+        nonlocal database_down
         item = script.pop(0)
         if isinstance(item, Exception):
+            database_down = True
             raise item
         return item
 
     sleeps: List[float] = []
 
     async def record_sleep(seconds):
+        nonlocal database_down
+        database_down = False
         sleeps.append(seconds)
+
+    def commit():
+        if database_down:
+            raise RuntimeError("connection gone too")
+        real_commit()
 
     monkeypatch.setattr(runner, "_drive_step", step)
     monkeypatch.setattr(loop_mod.asyncio, "sleep", record_sleep)
     monkeypatch.setattr(loop_mod, "DRIVER_LEASE_SECONDS", 30.0)
+    monkeypatch.setattr(runner.job_manager.db, "commit", commit)
 
     with caplog.at_level(logging.WARNING, logger="reflowfy.reflow_manager"):
         result = asyncio.run(runner._drive_async("e", "p", None, "me"))

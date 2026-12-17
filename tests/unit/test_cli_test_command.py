@@ -702,6 +702,17 @@ class TestRun:
         sent = dest.send_with_retry.call_args.args[0]
         assert [r["data"]["id"] for r in sent] == [2]
 
+    def test_the_skip_summary_names_only_the_steps_that_skipped(self):
+        @transformation("cli_keep_all")
+        def keep_all(records: Any, runtime_params: Any) -> Any:
+            return records
+
+        _pipeline("cli_skip_two_steps", transforms=[skip_odd(), keep_all()])
+        result = invoke("cli_skip_two_steps", "--no-input")
+        assert result.exit_code == 0, result.output
+        assert "2 skipped (skip_odd: 2)" in result.output
+        assert "cli_keep_all:" not in result.output
+
     def test_skip_record_in_json(self):
         _pipeline("cli_skip_json", transforms=[skip_odd()])
         result = invoke("cli_skip_json", "--no-input", "--dry-run", "--json")

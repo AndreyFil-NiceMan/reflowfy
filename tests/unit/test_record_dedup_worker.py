@@ -319,3 +319,16 @@ async def test_the_destination_is_rebuilt_off_the_event_loop(register, worker): 
 
     assert len(threads) == 3
     assert loop_thread not in threads
+
+
+async def test_claiming_without_a_per_destination_map_still_drops_what_is_held(worker):
+    # claimed_for is optional: a caller that does not need the claims per destination.
+    pipeline = FakePipeline("rd-direct", FakeDest())
+    first, claimed = await worker._claim_records(
+        pipeline, "rd-direct", "a", _ids(1, 2), None, pipeline.dest, {}
+    )
+    second, _ = await worker._claim_records(
+        pipeline, "rd-direct", "b", _ids(1, 3), None, pipeline.dest, {}
+    )
+    assert len(first) == 2 and len(claimed) == 2
+    assert second == [{"id": 3}]
