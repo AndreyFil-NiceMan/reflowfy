@@ -33,6 +33,9 @@ class DLQJobResponse(BaseModel):
     updated_at: Optional[datetime] = None
     processed_at: Optional[datetime] = None
     execution_id: Optional[str] = None
+    # Only in the answer to /dlq/schedule: keys the pipeline does not declare (a typo
+    # that the deferred run would ignore), as /run answers them.
+    warnings: Optional[List[str]] = None
 
     model_config = ConfigDict(from_attributes=True)
 

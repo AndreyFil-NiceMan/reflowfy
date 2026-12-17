@@ -48,7 +48,7 @@ async def schedule_dlq_job(
     # an unknown pipeline (404) and params it would refuse (422; they were accepted here
     # and failed only at dispatch, retried until archived).
     try:
-        check_runnable(request.pipeline_name, request.job_payload)
+        pipeline = check_runnable(request.pipeline_name, request.job_payload)
     except (PipelineNotFoundError, InvalidParametersError) as exc:
         not_found = isinstance(exc, PipelineNotFoundError)
         logger.warning(
@@ -103,7 +103,22 @@ async def schedule_dlq_job(
             "param_count": len(request.job_payload or {}),
         },
     )
-    return public_row(dlq_job)
+    answer = public_row(dlq_job)
+    # The run comes later, so a typo it would ignore is said now or never (/run warns too).
+    undeclared = pipeline.undeclared_params(request.job_payload or {})
+    if undeclared:
+        logger.warning(
+            "DLQ job %s: job_payload parameter(s) %s; the run will ignore them",
+            dlq_job.id,
+            undeclared,
+            extra={
+                "event": "dlq_undeclared_params",
+                "dlq_job_id": dlq_job.id,
+                "pipeline_name": request.pipeline_name,
+            },
+        )
+        answer["warnings"] = [f"parameters ignored, {undeclared}"]
+    return answer
 
 
 @router.get("/jobs", response_model=DLQJobListResponse)

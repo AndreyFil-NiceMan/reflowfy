@@ -11,6 +11,7 @@ import logging
 
 import pytest
 from types import SimpleNamespace
+from typing_extensions import Annotated, NotRequired
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -24,6 +25,8 @@ from reflowfy.reflow_manager.dlq_scheduler import (
     DLQ_MAX_RETRIES,
     DLQScheduler,
 )
+from reflowfy.core.abstract_pipeline import AbstractPipeline
+from reflowfy.core.runtime_params import Param, RuntimeParams
 from reflowfy.store.models import Base, DLQJob
 
 
@@ -59,7 +62,10 @@ def _registered_pipelines():
     for name in added:
         # Only what the schedule's check_runnable calls: every params valid.
         pipeline_registry._pipelines[name] = SimpleNamespace(
-            name=name, apply_defaults=lambda params: params, validate_parameters=lambda p: []
+            name=name,
+            apply_defaults=lambda params: params,
+            validate_parameters=lambda p: [],
+            undeclared_params=lambda p: None,
         )
     yield
     for name in added:
@@ -441,6 +447,38 @@ def test_schedule_is_logged_with_a_count_and_never_the_payload(client, logs):
     assert rec.delay_minutes == 30 and rec.param_count == 2
     assert all("hunter2" not in r.getMessage() for r in logs.records)
     assert all("hunter2" not in str(r.__dict__) for r in logs.records)
+
+
+class _SentParams(RuntimeParams, total=False):
+    sent: Annotated[NotRequired[int], Param("Rows sent", default=0)]
+
+
+class _TypedDLQPipeline(AbstractPipeline[_SentParams]):
+    name = "dlq_routes_typed"
+
+    def define_source(self, runtime_params: Any) -> Any:
+        return []
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        return None
+
+
+def test_an_undeclared_key_is_warned_about_in_the_answer_and_the_log(client, logs):
+    # The run comes later: a typo it would ignore used to be said nowhere.
+    body = {"sent": 1, "sentt": 2}
+    job = _schedule(client, _TypedDLQPipeline.name, job_payload=body)
+
+    assert job["warnings"] == [
+        "parameters ignored, not declared by dlq_routes_typed: 'sentt' (did you mean "
+        "'sent'?); it declares sent"
+    ]
+    (rec,) = logs.events("dlq_undeclared_params")
+    assert rec.dlq_job_id == job["id"] and rec.pipeline_name == _TypedDLQPipeline.name
+    assert client.get(f"/dlq/jobs/{job['id']}").json()["warnings"] is None  # the answer only
+    assert _schedule(client, _TypedDLQPipeline.name, job_payload={"sent": 1})["warnings"] is None
 
 
 def test_rejected_schedule_is_logged(client, logs):
