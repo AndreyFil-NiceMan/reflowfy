@@ -280,6 +280,35 @@ def test_run_accepts_a_zero_rate_and_both_modes(client, background, options):
     assert response.status_code == 202, response.text
 
 
+@pytest.mark.parametrize(
+    "env_mode,options", [("local", {"mode": "distributed"}), ("distributed", {})]
+)
+def test_a_distributed_run_on_a_stack_without_kafka_is_422(
+    client, db, background, monkeypatch, env_mode, options
+):
+    # The scaffold's local stack sets KAFKA_BOOTSTRAP_SERVERS to a placeholder: the run
+    # was accepted (202) and failed seconds later with a bare KafkaConnectionError.
+    monkeypatch.setenv("EXECUTION_MODE", env_mode)
+    monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "ignored:9092")
+    response = client.post(
+        "/run", json={"pipeline_name": PIPE, "runtime_params": {"env": "dev"}, **options}
+    )
+
+    assert response.status_code == 422, response.text
+    assert "mode=local" in response.json()["detail"]
+    assert db.query(Execution).count() == 0
+    assert background["dispatch"] == []
+
+
+def test_a_local_run_on_a_stack_without_kafka_is_accepted(client, background, monkeypatch):
+    monkeypatch.setenv("EXECUTION_MODE", "distributed")
+    monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "ignored:9092")
+    response = client.post(
+        "/run", json={"pipeline_name": PIPE, "runtime_params": {"env": "dev"}, "mode": "local"}
+    )
+    assert response.status_code == 202, response.text
+
+
 def test_run_accepts_persists_and_schedules_the_dispatch(client, db, background):
     response = client.post(
         "/run",

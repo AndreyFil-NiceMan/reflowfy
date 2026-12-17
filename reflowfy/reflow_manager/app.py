@@ -521,6 +521,16 @@ async def run_pipeline(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
         except InvalidParametersError as exc:
             raise HTTPException(status_code=422, detail=str(exc))  # Unprocessable Content
+        from reflowfy.reflow_manager import factory
+
+        no_kafka = factory.distributed_unavailable(request.mode)
+        if no_kafka:
+            logger.info(
+                "Run refused: %s",
+                no_kafka,
+                extra={"event": "run_refused_no_kafka", "pipeline_name": request.pipeline_name},
+            )
+            raise HTTPException(status_code=422, detail=no_kafka)
 
         manager = make_manager(db)
         if manager.get_execution(execution_id):
@@ -591,8 +601,6 @@ async def run_pipeline(
         )
 
         # Return immediately with execution details
-        from reflowfy.reflow_manager import factory
-
         accepted: Dict[str, Any] = {
             "execution_id": execution_id,
             "pipeline_name": request.pipeline_name,
