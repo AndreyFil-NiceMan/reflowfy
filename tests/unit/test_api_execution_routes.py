@@ -151,6 +151,36 @@ def test_the_list_is_forwarded_with_its_filters_and_paging(client, monkeypatch, 
     assert request.headers["authorization"] == "Bearer tok"
 
 
+def test_the_list_forwards_the_time_range_and_the_cursor(client, monkeypatch, sent):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
+
+    response = client.get(
+        "/executions",
+        params={
+            "state": "failed,running",
+            "since": "2026-12-01T10:00:00+02:00",
+            "until": "2026-12-02T00:00:00",
+            "before": "e9",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert dict(sent[0].url.params) == {
+        "limit": "50",
+        "offset": "0",
+        "state": "failed,running",
+        "since": "2026-12-01T10:00:00+02:00",  # the offset reaches the manager, which converts it
+        "until": "2026-12-02T00:00:00",
+        "before": "e9",
+    }
+
+
+def test_a_time_that_is_not_one_is_refused_before_the_manager(client, monkeypatch, sent):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
+    assert client.get("/executions", params={"since": "yesterday"}).status_code == 422
+    assert sent == []
+
+
 def test_the_list_without_filters_sends_only_the_paging(client, monkeypatch, sent):
     _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
     assert client.get("/executions").json() == []

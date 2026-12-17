@@ -1,12 +1,20 @@
 feature = "The public API as the web UI's only backend: forwarded manager routes, GET /executions, /config, the UI's files"
 
 [[cover]]
-what = """GET /executions on the manager: newest first, filtered by state (one or several),
+what = """GET /executions on the manager (main's list: live job counts, limit/offset; forwarded by
+the API's execution_routes with every filter): newest first, filtered by state (one or several),
 pipeline and created_at range, paged by the last execution seen (keyset on created_at and
 execution_id), rows through public_row; an unknown state or cursor is a 422; an index for the
 keyset order, with and without the pipeline filter (a query plan, not tested)"""
-source = ["reflowfy/reflow_manager/app.py", "reflowfy/reflow_manager/database.py"]
+source = [
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/api/execution_routes.py",
+]
 unit = [
+    "tests/unit/test_api_execution_routes.py::test_the_list_forwards_the_time_range_and_the_cursor",
+    "tests/unit/test_api_execution_routes.py::test_a_time_that_is_not_one_is_refused_before_the_manager",
     "tests/unit/test_manager_app_routes.py::test_executions_are_listed_newest_first_and_redacted",
     "tests/unit/test_manager_app_routes.py::test_executions_are_filtered_by_state_pipeline_and_time",
     "tests/unit/test_manager_app_routes.py::test_executions_page_by_the_last_one_seen",
