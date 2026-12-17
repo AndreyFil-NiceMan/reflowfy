@@ -101,7 +101,7 @@ class TestExecute:
         assert status.total_jobs == 0
         assert status.state == ExecutionState.RUNNING
 
-    @pytest.mark.parametrize("code", [400, 404, 422, 500, 503])
+    @pytest.mark.parametrize("code", [500, 503])
     def test_error_status_fails_the_execution(self, code):
         ex, _ = _executor(lambda r: httpx.Response(code, json={"detail": "nope"}))
 
@@ -112,6 +112,41 @@ class TestExecute:
         assert status.error_message.startswith("ReflowManager HTTP error:")
         assert str(code) in status.error_message
         assert status.total_jobs == 0
+
+    @pytest.mark.parametrize("code", [400, 404, 422])
+    def test_a_refusal_carries_the_managers_reason_not_its_address(self, code):
+        reason = "Invalid parameters: Parameter 'records' must not be empty"
+        ex, _ = _executor(lambda r: httpx.Response(code, json={"detail": reason}))
+
+        status = ex.execute(PIPELINE, {}, execution_id="e")
+
+        assert status.state == ExecutionState.FAILED
+        assert status.error_message == reason
+        assert status.metadata["rejected"] is True
+        assert "upstream_error" not in status.metadata
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ({"detail": [{"loc": ["body", "x"], "msg": "extra"}]}, '[{"loc": ["body", "x"]'),
+            ({"other": 1}, "ReflowManager HTTP error:"),
+            (["not", "a", "dict"], "ReflowManager HTTP error:"),
+        ],
+    )
+    def test_a_refusal_without_a_text_reason(self, body, expected):
+        ex, _ = _executor(lambda r: httpx.Response(422, json=body))
+
+        status = ex.execute(PIPELINE, {}, execution_id="e")
+
+        assert (status.error_message or "").startswith(expected)
+
+    def test_a_refusal_that_is_not_json_keeps_the_http_error(self):
+        ex, _ = _executor(lambda r: httpx.Response(400, text="<html>bad</html>"))
+
+        status = ex.execute(PIPELINE, {}, execution_id="e")
+
+        assert (status.error_message or "").startswith("ReflowManager HTTP error:")
+        assert "rejected" not in status.metadata
 
     def test_timeout_without_an_answer_from_the_manager_is_reported_as_unknown(self):
         def timeout(request: httpx.Request) -> httpx.Response:

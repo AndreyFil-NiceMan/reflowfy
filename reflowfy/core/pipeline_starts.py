@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional, cast
 
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.start_buffer import (
@@ -214,19 +214,36 @@ def start_pipeline(
             ``PIPELINE_START_MAX_DEPTH``, or holds a value that is not JSON.
     """
     owner = f"start_pipeline({pipeline!r})"
-    given = check_target(
-        pipeline, records=None if records is None else list(records), params=params, owner=owner
-    )
+    pushed = _as_record_list(records, owner)
+    given = check_target(pipeline, records=pushed, params=params, owner=owner)
     request_start(
         StartRequest(
             pipeline=pipeline,
-            records=None if records is None else list(records),
+            records=pushed,
             params=given,
             rate_limit=rate_limit,
             origin=current_origin(),
         ),
         owner,
     )
+
+
+def _as_record_list(records: object, owner: str) -> Optional[List[Any]]:
+    """``records`` as a list; a dict or a string is refused, not split.
+
+    ``list()`` of a dict is its keys and of a string its characters: a child run of
+    ``records={"a": 1}`` used to get the record ``"a"``.
+    """
+    if records is None:
+        return None
+    if isinstance(records, (str, bytes, Mapping)) or not isinstance(records, Iterable):
+        hint = (
+            " (wrap one record in a list: records=[record])" if isinstance(records, Mapping) else ""
+        )
+        raise PipelineStartError(
+            f"{owner}: records must be a list of records, got {type(cast(object, records)).__name__}{hint}"
+        )
+    return list(cast(Iterable[Any], records))
 
 
 def child_execution_id(parent_job_id: str, request: StartRequest) -> str:

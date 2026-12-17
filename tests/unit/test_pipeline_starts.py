@@ -185,6 +185,14 @@ def test_start_pipeline_outside_a_job_raises() -> None:
         (PLAIN, {"params": {"region": object()}}, r"param 1 of 1 is not JSON \(object"),
         (PUSH, {"records": [1, {2}], "params": {"region": "eu"}}, "record 2 of 2 is not JSON"),
         (PUSH, {"records": [], "params": {"region": "eu"}}, "records is empty"),
+        # list() of a dict is its keys and of a string its characters: refused instead.
+        (PUSH, {"records": {"a": 1}, "params": {"region": "eu"}}, r"got dict \(wrap one"),
+        (
+            PUSH,
+            {"records": "abc", "params": {"region": "eu"}},
+            "must be a list of records, got str",
+        ),
+        (PUSH, {"records": 5, "params": {"region": "eu"}}, "got int"),
     ],
 )
 def test_a_request_that_can_never_run_fails_at_the_call(

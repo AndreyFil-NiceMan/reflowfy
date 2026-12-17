@@ -30,7 +30,12 @@ def _check_status(status: Any) -> None:
     if status.state == ExecutionState.FAILED:
         raise HTTPException(
             status_code=502 if status.metadata.get("upstream_error") else 422,
-            detail={"error": status.error_message, "execution_id": status.execution_id},
+            detail=(
+                # The manager refused it: no execution exists under the id we picked.
+                {"error": status.error_message}
+                if status.metadata.get("rejected")
+                else {"error": status.error_message, "execution_id": status.execution_id}
+            ),
         )
 
 

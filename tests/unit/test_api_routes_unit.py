@@ -306,6 +306,24 @@ class TestRunRouteRequests:
             "execution_id": "exec-1",
         }
 
+    def test_a_run_the_manager_refused_names_no_execution(self, make_pipeline):
+        refused = _executor(ExecutionState.FAILED, error="Parameter 'records' must not be empty")
+        execute = refused.execute.side_effect
+
+        def rejected(pipeline, runtime_params, **kwargs):  # type: ignore[no-untyped-def]
+            status = execute(pipeline, runtime_params, **kwargs)
+            status.metadata["rejected"] = True
+            return status
+
+        refused.execute.side_effect = rejected
+        pipeline = make_pipeline("routes_refused", ScalarParams)
+        client = TestClient(_app(pipeline, refused))
+
+        resp = client.post("/pipelines/routes_refused/run")
+
+        assert resp.status_code == 422
+        assert resp.json()["detail"] == {"error": "Parameter 'records' must not be empty"}
+
     def test_optional_body_params_do_not_require_a_body(self, make_pipeline):
         pipeline = make_pipeline("routes_optional_body", OptionalBodyParams)
         client = TestClient(_app(pipeline))
@@ -382,7 +400,7 @@ class TestForwardingToManager:
             "/pipelines/routes_manager_400/run"
         )
         assert resp.status_code == 422
-        assert "ReflowManager HTTP error" in resp.json()["detail"]["error"]
+        assert resp.json()["detail"] == {"error": "unknown pipeline"}
 
     def test_manager_unreachable_reports_the_manager_error(self, make_pipeline):
         def handler(request: httpx.Request) -> httpx.Response:

@@ -5,10 +5,11 @@ reports what the manager said. ``mode`` is per call (``local`` makes the manager
 its in-process dispatcher), so one client serves every route.
 """
 
+import json
 import logging
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, cast
 
 import httpx
 
@@ -230,7 +231,14 @@ class DistributedExecutor:
                 status.metadata["confirmed_after_error"] = type(e).__name__
                 return status
 
-            error_msg = f"ReflowManager HTTP error: {e}"
+            rejection = None if upstream else _rejection(e)
+            if rejection is not None:
+                # The manager refused the request (4xx): its reason is the answer, not
+                # httpx's text naming the manager's internal address.
+                error_msg = rejection
+                status.metadata["rejected"] = True  # no execution was created
+            else:
+                error_msg = f"ReflowManager HTTP error: {e}"
             if accepted is None:
                 error_msg += (
                     f"; the manager could not be asked whether execution '{execution_id}' "
@@ -293,3 +301,17 @@ class DistributedExecutor:
         if self._client:
             self._client.close()
             self._client = None
+
+
+def _rejection(error: Exception) -> Optional[str]:
+    """The manager's own reason for a 4xx (its ``detail``), or None."""
+    if not isinstance(error, httpx.HTTPStatusError):
+        return None
+    try:
+        body: object = error.response.json()
+    except ValueError:
+        return None
+    detail = cast(Dict[str, object], body).get("detail") if isinstance(body, dict) else None
+    if isinstance(detail, str):
+        return detail
+    return None if detail is None else json.dumps(detail, default=str)
