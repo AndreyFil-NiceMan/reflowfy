@@ -85,6 +85,46 @@ class R7Pushed(PushPipeline[R7PushParams]):
 """
 
 
+ALL_FAIL = """
+import os
+from typing import Any, List
+
+from reflowfy import PushPipeline, RuntimeParams, api_destination
+
+
+class R7AllFail(PushPipeline[RuntimeParams]):
+    name = "cli_r7_all_fail"
+    records_per_job = 1
+
+    def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return []
+
+    def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        # No pushed record has a "tenant": every job fails before its request.
+        return api_destination(
+            url=f"{os.environ['WEBHOOK_URL']}/gaps/r7-all-fail/{{tenant}}", per_record=True
+        )
+"""
+
+
+def test_a_push_run_whose_every_job_fails_exits_one(project: Project) -> None:
+    # Some failed jobs of several are tolerated; every job failing processed nothing.
+    project.write_pipeline("cli_r7_all_fail", ALL_FAIL)
+    records = ",".join(json.dumps({"id": i}) for i in range(3))
+    args = ["test", "cli_r7_all_fail", "--no-input", "-p", f"records={records}"]
+
+    text = project.cli(*args, env=live_env())
+    as_json = project.cli(*args, "--json", env=live_env())
+
+    assert text.code == 1, str(text)
+    assert "Job 3/3" in text.text, str(text)
+    assert "has no matching field" in " ".join(text.text.split()), str(text)
+    assert as_json.code == 1, str(as_json)
+    payload = as_json.json
+    assert payload["ok"] is False
+    assert [b["ok"] for b in payload["batches"]] == [False, False, False]
+
+
 def test_a_push_pipelines_source_line_shows_the_count_not_the_records(project: Project) -> None:
     project.write_pipeline("cli_r7_pushed", PUSHED)
     run = f"cli-r7-{uuid.uuid4().hex[:8]}"

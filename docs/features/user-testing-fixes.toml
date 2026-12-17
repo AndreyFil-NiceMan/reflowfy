@@ -1382,6 +1382,7 @@ unit = [
     "tests/unit/test_connector_fixes.py::TestTestingSerializesSources::test_a_literal_credential_in_a_source_is_warned_about",
     "tests/unit/test_cli_follow_starts.py::test_report_batch_names_a_started_pipeline_that_failed",
     "tests/unit/test_cli_test_command.py::TestRun::test_brackets_in_the_full_traceback_are_kept",
+    "tests/unit/test_cli_test_command.py::TestPushBatches::test_every_job_failing_exits_one_in_text_and_json",
 ]
 e2e = [
     "tests/e2e/cli/test_cli_against_services.py::test_sends_to_the_api",
@@ -1390,8 +1391,12 @@ e2e = [
     "tests/e2e/cli/test_round7_cli.py::test_a_push_pipelines_source_line_shows_the_count_not_the_records",
     "tests/e2e/cli/test_round8_cli.py::test_skip_extra_fields_show_in_text_logs_and_drops_in_the_summary",
     "tests/e2e/cli/test_round10_cli.py::test_the_full_traceback_keeps_brackets",
+    "tests/e2e/cli/test_round7_cli.py::test_a_push_run_whose_every_job_fails_exits_one",
 ]
-e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink"]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink",
+    "tests/e2e_distributed/test_review_fixes_a.py::test_reflowfy_test_of_a_push_run_whose_every_job_fails_exits_one",
+]
 
 [cover.observability]
 stats = ["destinations_failed_optional"]

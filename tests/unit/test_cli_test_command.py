@@ -195,9 +195,13 @@ def _pipeline(
     return pipeline
 
 
-def _push_keys_pipeline(name: str, destination: AsyncMock, bad_id: Any = None) -> None:
+def _push_keys_pipeline(
+    name: str, destination: AsyncMock, bad_id: Any = None, all_bad: bool = False
+) -> None:
     def define_source(self, runtime_params):  # type: ignore[no-untyped-def]
         ids = runtime_params["pushed_records"]
+        if all_bad:
+            raise PipelineError(f"cannot resolve id {ids[0]}")
         if bad_id in ids:
             raise PipelineError(f"cannot resolve id {bad_id}")
         return MockSource(data=[{"id": i, "name": f"n{i}"} for i in ids], batch_size=10)
@@ -925,6 +929,18 @@ class TestPushBatches:
         payload = json.loads(result.stdout)
         assert payload["ok"] is False
         assert [b["ok"] for b in payload["batches"]] == [False, True]
+
+    def test_every_job_failing_exits_one_in_text_and_json(self):
+        # A push run whose every job failed processed nothing: not a partial success.
+        _push_keys_pipeline("cli_ids_all_bad", _destination(), all_bad=True)
+        result = invoke("cli_ids_all_bad", "--no-input", "-p", "records=1,2,3")
+        assert result.exit_code == 1, result.output
+        assert "Job 2/2" in result.output
+        as_json = invoke("cli_ids_all_bad", "--no-input", "--json", "-p", "records=1,2,3")
+        assert as_json.exit_code == 1, as_json.output
+        payload = json.loads(as_json.stdout)
+        assert payload["ok"] is False
+        assert [b["ok"] for b in payload["batches"]] == [False, False]
 
     def test_a_limit_below_the_pushed_records_is_a_warning(self):
         _push_keys_pipeline("cli_ids_limited", _destination())

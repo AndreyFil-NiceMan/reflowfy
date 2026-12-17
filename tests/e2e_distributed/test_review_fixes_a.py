@@ -406,3 +406,44 @@ def test_the_charts_raw_password_in_the_url_connects_the_workers_job_store(
     assert connected.stdout.split() == [str(admin.host), role], output
     # The '@' in the password moved the host: the same URL, not encoded, fails.
     assert without.returncode != 0, "the raw URL connected without DATABASE_PASSWORD"
+
+
+# --------------------------------------------------------------------------------
+# 6. reflowfy test of a push run whose every job fails exits 1
+# --------------------------------------------------------------------------------
+
+ALL_FAIL = """
+from typing import Any, List
+
+from reflowfy import PushPipeline, RuntimeParams, api_destination
+
+
+class DistRvaAllFail(PushPipeline[RuntimeParams]):
+    name = "dist_rva_all_fail"
+    records_per_job = 1
+
+    def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return []
+
+    def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        # No pushed record has a "tenant": every job fails before its request.
+        return api_destination(url="SINK/record/rva-all-fail/{tenant}", per_record=True)
+"""
+
+
+def test_reflowfy_test_of_a_push_run_whose_every_job_fails_exits_one(project: Any) -> None:
+    # Some failed jobs of several are tolerated; every job failing processed nothing.
+    project.write_pipeline("dist_rva_all_fail", ALL_FAIL.replace("SINK", SINK_URL))
+    records = ",".join(json.dumps({"id": i}) for i in range(3))
+    args = ["test", "dist_rva_all_fail", "--no-input", "-p", f"records={records}"]
+
+    text = project.cli(*args, env=LOCAL)
+    as_json = project.cli(*args, "--json", env=LOCAL)
+
+    assert text.code == 1, str(text)
+    assert "Job 3/3" in text.text, str(text)
+    assert "has no matching field" in flat(text.text), str(text)
+    assert as_json.code == 1, str(as_json)
+    payload = as_json.json
+    assert payload["ok"] is False
+    assert [b["ok"] for b in payload["batches"]] == [False, False, False]
