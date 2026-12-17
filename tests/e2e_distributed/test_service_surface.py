@@ -85,6 +85,15 @@ def test_a_misspelt_run_field_is_a_422_and_nothing_reaches_the_workers(
     assert response.status_code == 422, response.text
     assert response.json()["detail"][0]["loc"] == ["body", "rate_limt"]
     assert manager.http.get(f"/executions/{execution_id}/stats").status_code == 404
+
+    # A rate must be a JSON number: lax parsing read `true` as a rate of 1 and "60" as 60.
+    for rate in ({"rate_limit": True}, {"record_rate_limit": "60"}):
+        strict_id = f"dist-strict-{uuid.uuid4().hex[:8]}"
+        refused = manager.try_run(
+            PIPELINE, params(total=10, per_job=5), execution_id=strict_id, **rate
+        )
+        assert refused.status_code == 422, refused.text
+        assert manager.http.get(f"/executions/{strict_id}/stats").status_code == 404
     time.sleep(3)
     assert sink.ids(channel) == []
 
@@ -111,9 +120,14 @@ def test_misspelt_dlq_and_rate_fields_are_422(
             f"/executions/{execution_id}/rate-limit", json={"record_rate_limt": 60}
         )
         assert response.status_code == 422, response.text
+        # Not a JSON number: `true` used to change the rate to 1, "60" to 60.
+        for rate in ({"rate_limit": True}, {"record_rate_limit": "60"}):
+            strict = client.patch(f"/executions/{execution_id}/rate-limit", json=rate)
+            assert strict.status_code == 422, strict.text
     stats = manager.wait(execution_id)
     assert stats["state"] == "completed"
     assert stats["record_rate_limit"] is None  # the misspelt change did nothing
+    assert stats["rate_limit"] == 600  # nor did `true`
 
 
 def test_a_run_with_a_failed_job_says_why(

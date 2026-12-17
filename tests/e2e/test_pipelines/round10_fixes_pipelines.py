@@ -29,6 +29,17 @@ per-test ``run`` key (``/gaps/{run}/{name}``), so tests never see each other's r
   ``opt_down`` the optional one is sent ``?status=500`` (every request refused, no retry);
   its ``dedup_identity`` names the run only, so both runs claim the same hashes for it
   (1c317e3: a failed optional destination's claims are given back).
+- ``e2e_r10_no_concurrency``: a ``RecordTransformation`` subclass whose ``__init__`` sets
+  ``self.concurrency = 0`` (86fc337: it started no worker, every record was dropped and
+  the job completed).
+- ``e2e_r10_url_error``: a transformation raises a ``RuntimeError`` quoting the ``dsn``
+  param, a database URL with a password; ``job_retry`` is on, so ``error_history`` is
+  stored too (ac5130a). The URL is a runtime param, never in this file.
+- ``e2e_r10_s3_content``: ``s3_source`` over ``s3_endpoint`` / ``s3_bucket`` /
+  ``s3_prefix`` (53d38cc). boto3 is imported only when the run plans, so this file loads
+  on a stack without it. The stack has no S3: its test runs only with E2E_S3_ENDPOINT.
+- ``e2e_r10_secret_schedule``: a schedule (Jan 1, 00:00) whose params hold an
+  ``api_token`` (ef09839: GET /pipelines/{name} showed it in clear).
 """
 
 import os
@@ -41,7 +52,9 @@ from reflowfy import (
     BaseTransformation,
     JobRetryConfig,
     Param,
+    RecordTransformation,
     RuntimeParams,
+    ScheduledRun,
     api_destination,
     destination,
     elastic_source,
@@ -324,3 +337,136 @@ class R10OptionalDedup(AbstractPipeline[R10OptionalDedupParams]):
             dedup_identity={"e2e_r10_optional_dedup": run},
         )
         return fan_out(gap_destination(run, "req"), optional, optional=[optional])
+
+
+# ---------------------------------------------------------------------------
+# A per-record step with no concurrency fails the job
+# ---------------------------------------------------------------------------
+
+
+class E2ER10NoConcurrency(RecordTransformation):
+    name = "e2e_r10_no_concurrency_step"
+
+    def __init__(self) -> None:
+        # Set on the instance, so the class-definition check never sees it.
+        self.concurrency = 0
+
+    async def apply_record(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
+        return record
+
+
+class R10NoConcurrency(AbstractPipeline[R10Params]):
+    name = "e2e_r10_no_concurrency"
+
+    def define_jobs(self, runtime_params: R10Params) -> Any:
+        yield job([{"id": 1}, {"id": 2}, {"id": 3}])
+
+    def define_transformations(self, records: List[Any], runtime_params: R10Params) -> Any:
+        return [E2ER10NoConcurrency()]
+
+    def define_destination(self, records: List[Any], runtime_params: R10Params) -> Any:
+        return gap_destination(runtime_params.get("run", "x"), "noconc")
+
+
+# ---------------------------------------------------------------------------
+# A failed job's stats.error and error_history without the URL password
+# ---------------------------------------------------------------------------
+
+
+class R10UrlErrorParams(R10Params, total=False):
+    dsn: Annotated[NotRequired[str], Param(default="")]
+
+
+def _connect_error(dsn: str) -> str:
+    """Built here, not on the line that raises: a traceback quotes that line."""
+    return f"could not connect to {dsn}"
+
+
+@transformation("e2e_r10_connect")
+def e2e_r10_connect(records: List[Dict[str, Any]], runtime_params: R10UrlErrorParams) -> List[Any]:
+    raise RuntimeError(_connect_error(runtime_params.get("dsn", "")))
+
+
+class R10UrlError(AbstractPipeline[R10UrlErrorParams]):
+    name = "e2e_r10_url_error"
+    job_retry = ONE_RETRY  # a RuntimeError is not retried; error_history is stored
+
+    def define_jobs(self, runtime_params: R10UrlErrorParams) -> Any:
+        yield job([{"id": 1}])
+
+    def define_transformations(self, records: List[Any], runtime_params: R10UrlErrorParams) -> Any:
+        return [e2e_r10_connect]
+
+    def define_destination(self, records: List[Any], runtime_params: R10UrlErrorParams) -> Any:
+        return gap_destination(runtime_params.get("run", "x"), "urlerror")
+
+
+# ---------------------------------------------------------------------------
+# S3: an object that does not parse names its key; an empty JSON object is no records
+# ---------------------------------------------------------------------------
+
+
+class R10S3Params(R10Params, total=False):
+    s3_endpoint: Annotated[NotRequired[str], Param(default="")]
+    s3_bucket: Annotated[NotRequired[str], Param(default="reflowfy-e2e")]
+    s3_prefix: Annotated[NotRequired[str], Param(default="")]
+    s3_key_id: Annotated[NotRequired[str], Param(default="minioadmin")]
+    s3_secret: Annotated[NotRequired[str], Param(default="minioadmin")]
+
+
+class R10S3Content(AbstractPipeline[R10S3Params]):
+    name = "e2e_r10_s3_content"
+    job_retry = ONE_RETRY  # S3ContentError is a ValueError: never retried
+
+    def define_source(self, runtime_params: R10S3Params) -> Any:
+        # Imported here: boto3 is optional, and the stack's services may not have it.
+        from reflowfy import s3_source
+
+        return s3_source(
+            bucket=runtime_params.get("s3_bucket", "reflowfy-e2e"),
+            prefix=runtime_params.get("s3_prefix", ""),
+            endpoint_url=runtime_params.get("s3_endpoint") or None,
+            aws_access_key_id=runtime_params.get("s3_key_id", "minioadmin"),
+            aws_secret_access_key=runtime_params.get("s3_secret", "minioadmin"),
+        )
+
+    def define_transformations(self, records: List[Any], runtime_params: R10S3Params) -> Any:
+        return []
+
+    def define_destination(self, records: List[Any], runtime_params: R10S3Params) -> Any:
+        return gap_destination(runtime_params.get("run", "x"), "s3")
+
+
+# ---------------------------------------------------------------------------
+# A schedule's params are masked on GET /pipelines/{name}
+# ---------------------------------------------------------------------------
+
+
+class R10SecretScheduleParams(R10Params, total=False):
+    api_token: Annotated[NotRequired[str], Param(default="")]
+    scope: Annotated[NotRequired[str], Param(default="part")]
+
+
+class R10SecretSchedule(AbstractPipeline[R10SecretScheduleParams]):
+    name = "e2e_r10_secret_schedule"
+    # Midnight on January 1st: never due while the suite runs.
+    schedules = [
+        ScheduledRun(
+            name="yearly",
+            cron="0 0 1 1 *",
+            params={"run": "r10-schedule", "api_token": "SEKRET-r10-token", "scope": "full"},
+        )
+    ]
+
+    def define_jobs(self, runtime_params: R10SecretScheduleParams) -> Any:
+        yield job([{"id": 1}])
+
+    def define_transformations(
+        self, records: List[Any], runtime_params: R10SecretScheduleParams
+    ) -> Any:
+        return []
+
+    def define_destination(
+        self, records: List[Any], runtime_params: R10SecretScheduleParams
+    ) -> Any:
+        return gap_destination(runtime_params.get("run", "x"), "schedule")

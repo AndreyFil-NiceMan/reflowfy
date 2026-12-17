@@ -146,6 +146,15 @@ def test_a_run_with_a_misspelt_field_is_a_422_and_starts_nothing(manager: httpx.
     assert response.json()["detail"][0]["loc"] == ["body", "rate_limt"]
     assert manager.get(f"/executions/{execution_id}/stats").status_code == 404
 
+    # A rate must be a JSON number: lax parsing read `true` as a rate of 1 and "60" as 60.
+    for rate in ({"rate_limit": True}, {"record_rate_limit": "60"}):
+        execution_id = f"e2e-strict-{uuid.uuid4().hex[:8]}"
+        body = {"pipeline_name": PIPELINE, "runtime_params": {"needed": "x"}}
+        response = manager.post("/run", json={**body, "execution_id": execution_id, **rate})
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"][0]["loc"] == ["body", *rate]
+        assert manager.get(f"/executions/{execution_id}/stats").status_code == 404
+
 
 def test_a_dlq_job_with_a_misspelt_field_is_a_422(manager: httpx.Client) -> None:
     marker = f"typo-{uuid.uuid4().hex}"
@@ -177,6 +186,10 @@ def test_misspelt_rate_and_pause_fields_are_422_on_both_services(
         )
         assert response.status_code == 422, response.text
         assert response.json()["detail"][0]["loc"] == ["body", "record_rate_limt"]
+        # Not a JSON number: `true` used to change the rate to 1, "60" to 60.
+        for rate in ({"rate_limit": True}, {"record_rate_limit": "60"}):
+            strict = client.patch(f"/executions/{execution_id}/rate-limit", json=rate)
+            assert strict.status_code == 422, strict.text
         paused = client.post("/schedules/e2e_scheduled_pause_test/pause", json={"reasn": "x"})
         assert paused.status_code == 422, paused.text
         assert paused.json()["detail"][0]["type"] == "extra_forbidden"

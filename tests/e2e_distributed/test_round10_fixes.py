@@ -19,7 +19,16 @@ Pipelines: ``pipelines/dist_round10_fixes_pipelines.py``.
 5. with ``enable_duplicate_records = False``, an optional ``fan_out`` destination that a
    worker failed to write gets every record in the next run of the same records, once,
    and the required one is not sent them again (1c317e3);
-6. this round's pipelines load on the API with no problem reported.
+6. this round's pipelines load on the API with no problem reported;
+7. a worker's job whose ``RecordTransformation`` sets ``concurrency = 0`` on the instance
+   fails (``ValueError``) and nothing arrives (86fc337); a worker's failed job serves
+   ``stats.error``, ``error_history``, ``error_message`` and ``error_traceback`` with a
+   database URL as ``u:***@db`` (ac5130a); CORS on the API and the manager answers ``*``
+   without ``allow-credentials`` (d95cc6f); an S3 object that does not parse fails the
+   worker's job with ``S3ContentError`` naming its key, an empty one is no records
+   (53d38cc; runs only with ``E2E_S3_ENDPOINT``: the stack has no S3 and its services no
+   boto3); a declared schedule's params are masked on the manager's
+   ``GET /pipelines/{name}`` (ef09839).
 
 Not here: ``reflowfy_jobs_failed_total{error_type}`` (3) — the stack exposes the metrics
 of one worker of six, so which one ran the job is chance; ``tests/e2e/test_round10_fixes.py``
@@ -59,6 +68,10 @@ R10_PIPELINES = (
     "dist_r10_error_type",
     "dist_r10_four_jobs",
     "dist_r10_optional_dedup",
+    "dist_r10_no_concurrency",
+    "dist_r10_url_error",
+    "dist_r10_s3_content",
+    "dist_r10_secret_schedule",
 )
 PIPELINES = Path(__file__).parent / "pipelines" / "dist_round10_fixes_pipelines.py"
 LOCAL = {"NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost"}
@@ -67,6 +80,16 @@ PASSWORD = "dist-r10-hunter2-pw"
 DSN = f"postgresql://r10user:{PASSWORD}@db.r10.invalid:5432/r10"
 NOTE = "jane.doe@example.com"
 NOT_RUN = "stopped at this job: the plan's later jobs were not run"
+#: A database URL a worker's error quotes: only ``u:***@db`` may be served.
+URL_SECRET = "SEKRET-r10dist"
+URL_DSN = f"postgresql://u:{URL_SECRET}@db/x"
+#: An S3-compatible server, as the test reaches it and as the services do. The stack has
+#: none (and its services no boto3): the S3 test runs only when this is set.
+S3_ENDPOINT = os.getenv("E2E_S3_ENDPOINT", "")
+S3_INTERNAL_ENDPOINT = os.getenv("E2E_S3_INTERNAL_ENDPOINT", S3_ENDPOINT)
+S3_BUCKET = os.getenv("E2E_S3_BUCKET", "reflowfy-e2e")
+S3_KEY_ID = os.getenv("E2E_S3_ACCESS_KEY_ID", "minioadmin")
+S3_SECRET = os.getenv("E2E_S3_SECRET_ACCESS_KEY", "minioadmin")
 
 Params = Callable[..., Dict[str, Any]]
 
@@ -336,3 +359,144 @@ def test_this_rounds_pipelines_load_with_no_problem(api: httpx.Client) -> None:
         line for line in body["problems"] if "round10_fixes" in line or "dist_r10" in line
     ]
     assert problems == [], problems
+
+
+# --------------------------------------------------------------------------------
+# 7. later fixes of this round
+# --------------------------------------------------------------------------------
+
+
+def test_a_step_with_no_concurrency_fails_the_job(
+    manager: Manager, sink: Sink, channel: str, params: Params
+) -> None:
+    _, _, job = _one_job(manager, "dist_r10_no_concurrency", params(), "failed")
+
+    # concurrency = 0 started no worker: every record was dropped and the job completed.
+    assert job["stats"]["error_type"] == "ValueError", job["stats"]
+    message = job["error_message"] or ""
+    assert "DistR10NoConcurrency.concurrency: concurrency must be an integer >= 1" in message
+    time.sleep(1)
+    assert sink.ids(channel) == []
+
+
+def test_a_failed_jobs_stats_error_hides_the_url_password(
+    manager: Manager, sink: Sink, channel: str, params: Params
+) -> None:
+    execution, _, job = _one_job(manager, "dist_r10_url_error", params(dsn=URL_DSN), "failed")
+
+    # The worker stored stats.error (and each error_history message) in clear.
+    stats: Dict[str, Any] = job["stats"] or {}
+    assert stats["error_type"] == "RuntimeError", stats
+    assert len(stats["error_history"]) == 1, stats  # a RuntimeError is not retried
+    shown = [
+        stats.get("error") or "",
+        stats["error_history"][0].get("message") or "",
+        job.get("error_message") or "",
+    ]
+    for text in shown:
+        assert "u:***@db" in text, shown
+    assert URL_SECRET not in (job.get("error_traceback") or ""), job
+    assert not any(URL_SECRET in text for text in shown), shown
+    jobs_text = manager.http.get(f"/executions/{execution}/jobs").text
+    assert URL_SECRET not in jobs_text
+    assert URL_SECRET not in manager.http.get(f"/executions/{execution}/errors").text
+    assert sink.ids(channel) == []
+
+
+_PREFLIGHT = {
+    "Origin": "http://evil.example",
+    "Access-Control-Request-Method": "GET",
+    "Access-Control-Request-Headers": "authorization",
+}
+
+
+def test_cors_never_echoes_an_origin_with_credentials(manager: Manager, api: httpx.Client) -> None:
+    # "*" with allow_credentials=True echoed any site back as trusted with credentials.
+    for client, path in ((api, "/health"), (api, "/pipelines"), (manager.http, "/executions")):
+        preflight = client.options(path, headers=_PREFLIGHT)
+        assert preflight.headers.get("access-control-allow-origin") == "*", (
+            path,
+            dict(preflight.headers),
+        )
+        assert "access-control-allow-credentials" not in preflight.headers, path
+        simple = client.get("/health", headers={"Origin": "http://evil.example"})
+        assert simple.headers.get("access-control-allow-origin") == "*", dict(simple.headers)
+        assert "access-control-allow-credentials" not in simple.headers
+
+
+@pytest.fixture
+def s3_objects() -> Iterator[Any]:
+    """Puts objects in ``E2E_S3_BUCKET`` (created when missing); deletes them after."""
+    import boto3
+
+    client: Any = boto3.client(
+        "s3",
+        region_name="us-east-1",
+        aws_access_key_id=S3_KEY_ID,
+        aws_secret_access_key=S3_SECRET,
+        endpoint_url=S3_ENDPOINT,
+    )
+    try:
+        client.head_bucket(Bucket=S3_BUCKET)
+    except Exception:
+        client.create_bucket(Bucket=S3_BUCKET)
+    keys: List[str] = []
+
+    def put(key: str, body: bytes) -> None:
+        client.put_object(Bucket=S3_BUCKET, Key=key, Body=body)
+        keys.append(key)
+
+    yield put
+    for key in keys:
+        client.delete_object(Bucket=S3_BUCKET, Key=key)
+
+
+@pytest.mark.skipif(
+    not S3_ENDPOINT, reason="no S3 in the stack: set E2E_S3_ENDPOINT to an S3-compatible server"
+)
+def test_an_s3_object_that_does_not_parse_fails_naming_its_key(
+    manager: Manager, sink: Sink, channel: str, params: Params, s3_objects: Any
+) -> None:
+    bad, empty = f"r10/{channel}/bad/b.json", f"r10/{channel}/empty/_SUCCESS"
+    s3_objects(f"r10/{channel}/bad/a.json", b'[{"id": 1}]')
+    s3_objects(bad, b'{"id": nope')
+    s3_objects(f"r10/{channel}/empty/a.json", b'[{"id": 2}]')
+    s3_objects(empty, b"")
+
+    def s3(prefix: str) -> Dict[str, Any]:
+        return params(
+            s3_endpoint=S3_INTERNAL_ENDPOINT,
+            s3_bucket=S3_BUCKET,
+            s3_prefix=prefix,
+            s3_key_id=S3_KEY_ID,
+            s3_secret=S3_SECRET,
+        )
+
+    _, _, job = _one_job(manager, "dist_r10_s3_content", s3(f"r10/{channel}/bad/"), "failed")
+
+    # A bare JSONDecodeError named no object; it names the key now, never the content.
+    message = job["error_message"] or ""
+    assert f"object {bad} is not valid json: JSONDecodeError" in message, job
+    assert "nope" not in message, job
+    stats: Dict[str, Any] = job["stats"] or {}
+    assert stats["error_type"] == "S3ContentError", stats
+    assert [e["type"] for e in stats["error_history"]] == ["S3ContentError"], stats  # no retry
+    assert sink.ids(channel) == []
+
+    # A zero-byte marker beside the data is no records, not a failed job.
+    _one_job(manager, "dist_r10_s3_content", s3(f"r10/{channel}/empty/"), "completed")
+    assert_exactly_once(sink, channel, [2])
+
+
+def test_a_pipelines_schedule_params_are_masked_on_its_detail_route(manager: Manager) -> None:
+    response = manager.http.get("/pipelines/dist_r10_secret_schedule")
+
+    # /schedules masked these params; the pipeline's own route showed them in clear.
+    assert response.status_code == 200, response.text
+    (schedule,) = response.json()["schedules"]
+    assert schedule["name"] == "yearly", schedule
+    assert schedule["params"]["api_token"] == "***", schedule
+    assert schedule["params"]["scope"] == "full", schedule
+    assert "SEKRET" not in response.text
+    listed = manager.http.get("/pipelines")
+    assert listed.status_code == 200 and "SEKRET" not in listed.text

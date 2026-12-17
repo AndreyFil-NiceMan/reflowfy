@@ -26,6 +26,15 @@ this file into a scaffolded project to run ``reflowfy test`` on it.
                         /record/<run>.opt/<id>, optional=[the second])`` with no retry
                         on the optional one; the test makes the sink refuse it
                         (``record_fail_ids``) until the channel's flag is "fixed"
+    dist_r10_no_concurrency a ``RecordTransformation`` subclass whose ``__init__`` sets
+                        ``self.concurrency = 0``: the worker's job fails (``ValueError``)
+    dist_r10_url_error  a transformation raises a ``RuntimeError`` quoting the ``dsn``
+                        param (a database URL with a password); ``job_retry`` is on, so
+                        ``error_history`` is stored too
+    dist_r10_s3_content ``s3_source`` over ``s3_endpoint`` / ``s3_bucket`` / ``s3_prefix``,
+                        ``PUT /record/<run>/<data.id>``; boto3 is imported only when the
+                        run plans (the stack has no S3; the test needs E2E_S3_ENDPOINT)
+    dist_r10_secret_schedule a schedule (Jan 1, 00:00) whose params hold an ``api_token``
 
 Copy into a project with ``sync_pipelines.sh`` like the other ``dist_*.py`` files.
 """
@@ -38,8 +47,10 @@ from reflowfy import (
     AbstractPipeline,
     JobRetryConfig,
     Param,
+    RecordTransformation,
     RetryConfig,
     RuntimeParams,
+    ScheduledRun,
     api_destination,
     destination,
     fan_out,
@@ -253,3 +264,145 @@ class DistR10OptionalDedup(AbstractPipeline[DistR10Params]):
             runtime_params, f"{run}.opt", retry_config=RetryConfig(max_attempts=1)
         )
         return fan_out(_per_record(runtime_params, run), optional, optional=[optional])
+
+
+# --------------------------------------------------------------------------------
+# A per-record step with no concurrency fails the job
+# --------------------------------------------------------------------------------
+
+
+class DistR10NoConcurrency(RecordTransformation):
+    name = "dist_r10_no_concurrency_step"
+
+    def __init__(self) -> None:
+        # Set on the instance, so the class-definition check never sees it.
+        self.concurrency = 0
+
+    async def apply_record(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
+        return record
+
+
+class DistR10NoConcurrencyPipeline(AbstractPipeline[DistR10Params]):
+    name = "dist_r10_no_concurrency"
+
+    def define_jobs(self, runtime_params: DistR10Params) -> Any:
+        yield job([{"id": 1}, {"id": 2}, {"id": 3}])
+
+    def define_transformations(self, records: List[Any], runtime_params: DistR10Params) -> Any:
+        return [DistR10NoConcurrency()]
+
+    def define_destination(self, records: List[Any], runtime_params: DistR10Params) -> Any:
+        return _per_record(runtime_params, runtime_params["run"])
+
+
+# --------------------------------------------------------------------------------
+# A failed job's stats.error and error_history without the URL password
+# --------------------------------------------------------------------------------
+
+
+class DistR10UrlErrorParams(DistR10Params, total=False):
+    dsn: Annotated[NotRequired[str], Param("A database URL the error quotes", default="")]
+
+
+def _connect_error(dsn: str) -> str:
+    """Built here, not on the line that raises: a traceback quotes that line."""
+    return f"could not connect to {dsn}"
+
+
+@transformation("dist_r10_connect")
+def dist_r10_connect(
+    records: List[Dict[str, Any]], runtime_params: DistR10UrlErrorParams
+) -> List[Any]:
+    raise RuntimeError(_connect_error(runtime_params.get("dsn", "")))
+
+
+class DistR10UrlError(AbstractPipeline[DistR10UrlErrorParams]):
+    name = "dist_r10_url_error"
+    job_retry = ONE_RETRY  # a RuntimeError is not retried; error_history is stored
+
+    def define_jobs(self, runtime_params: DistR10UrlErrorParams) -> Any:
+        yield job([{"id": 1}])
+
+    def define_transformations(
+        self, records: List[Any], runtime_params: DistR10UrlErrorParams
+    ) -> Any:
+        return [dist_r10_connect]
+
+    def define_destination(self, records: List[Any], runtime_params: DistR10UrlErrorParams) -> Any:
+        return _per_record(runtime_params, runtime_params["run"])
+
+
+# --------------------------------------------------------------------------------
+# S3: an object that does not parse names its key; an empty JSON object is no records
+# --------------------------------------------------------------------------------
+
+
+class DistR10S3Params(DistR10Params, total=False):
+    s3_endpoint: Annotated[NotRequired[str], Param("S3 as the services see it", default="")]
+    s3_bucket: Annotated[NotRequired[str], Param("Bucket", default="reflowfy-e2e")]
+    s3_prefix: Annotated[NotRequired[str], Param("Key prefix", default="")]
+    s3_key_id: Annotated[NotRequired[str], Param("Access key id", default="minioadmin")]
+    s3_secret: Annotated[NotRequired[str], Param("Secret access key", default="minioadmin")]
+
+
+class DistR10S3Content(AbstractPipeline[DistR10S3Params]):
+    name = "dist_r10_s3_content"
+    job_retry = ONE_RETRY  # S3ContentError is a ValueError: never retried
+
+    def define_source(self, runtime_params: DistR10S3Params) -> Any:
+        # Imported here: boto3 is optional, and the stack's services may not have it.
+        from reflowfy import s3_source
+
+        return s3_source(
+            bucket=runtime_params.get("s3_bucket", "reflowfy-e2e"),
+            prefix=runtime_params.get("s3_prefix", ""),
+            endpoint_url=runtime_params.get("s3_endpoint") or None,
+            aws_access_key_id=runtime_params.get("s3_key_id", "minioadmin"),
+            aws_secret_access_key=runtime_params.get("s3_secret", "minioadmin"),
+        )
+
+    def define_transformations(self, records: List[Any], runtime_params: DistR10S3Params) -> Any:
+        return []
+
+    def define_destination(self, records: List[Any], runtime_params: DistR10S3Params) -> Any:
+        return api_destination(
+            url=f"{_sink(runtime_params)}/record/{runtime_params['run']}/{{data.id}}",
+            method="PUT",
+            per_record=True,
+            retry_config=QUICK_RETRY,
+        )
+
+
+# --------------------------------------------------------------------------------
+# A schedule's params are masked on GET /pipelines/{name}
+# --------------------------------------------------------------------------------
+
+
+class DistR10SecretScheduleParams(DistR10Params, total=False):
+    api_token: Annotated[NotRequired[str], Param("A token", default="")]
+    scope: Annotated[NotRequired[str], Param("What to read", default="part")]
+
+
+class DistR10SecretSchedule(AbstractPipeline[DistR10SecretScheduleParams]):
+    name = "dist_r10_secret_schedule"
+    # Midnight on January 1st: never due while the suite runs.
+    schedules = [
+        ScheduledRun(
+            name="yearly",
+            cron="0 0 1 1 *",
+            params={"run": "dist-r10-schedule", "api_token": "SEKRET-dist-token", "scope": "full"},
+        )
+    ]
+
+    def define_jobs(self, runtime_params: DistR10SecretScheduleParams) -> Any:
+        yield job([{"id": 1}])
+
+    def define_transformations(
+        self, records: List[Any], runtime_params: DistR10SecretScheduleParams
+    ) -> Any:
+        return []
+
+    def define_destination(
+        self, records: List[Any], runtime_params: DistR10SecretScheduleParams
+    ) -> Any:
+        return _per_record(runtime_params, runtime_params["run"])
