@@ -16,6 +16,16 @@ from reflowfy.cli.utils import console, masked_value
 from reflowfy.execution.job_runner import preview_runtime_params
 
 
+def _is_json_object(text: object) -> bool:
+    """True for text that parses as one JSON object (``{"id": 1}``)."""
+    import json
+
+    try:
+        return isinstance(json.loads(str(text)), dict)
+    except ValueError:
+        return False
+
+
 def _article(word: str) -> str:
     """'an' before a vowel ("an integer"), else 'a'."""
     return "an" if word[:1].lower() in "aeiou" else "a"
@@ -237,6 +247,14 @@ def collect_params(
                     f"{_article(param.type_name)} {escape(param.type_name)} parameter; "
                     "leave the --param out to use "
                     "the default[/red]"
+                )
+                raise typer.Exit(2)
+            if param.name == RECORDS_PARAM and _is_json_object(supplied[param.name]):
+                # One object was wrapped as a one-record list; /run and reflowfy.testing
+                # refuse it (records is a list), so a preview should too.
+                console.print(
+                    "[red]❌ --param records: one JSON object, but records is a list; "
+                    """wrap it: -p 'records=[{"id": 1}]'[/red]"""
                 )
                 raise typer.Exit(2)
             params[param.name] = param.coerce(supplied[param.name])

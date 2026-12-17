@@ -915,6 +915,13 @@ class TestPushBatches:
         output = " ".join(result.output.split())
         assert f"--param records: not valid JSON ({reason} at character {at})" in output
 
+    def test_one_json_object_is_refused_not_wrapped(self):
+        # It became a one-record list; /run and reflowfy.testing refuse a dict.
+        _push_keys_pipeline("cli_ids_object", _destination())
+        result = invoke("cli_ids_object", "--no-input", "--dry-run", "-p", 'records={"id": 1}')
+        assert result.exit_code == 2
+        assert "one JSON object, but records is a list" in " ".join(result.output.split())
+
     def test_text_that_parses_is_not_called_broken(self):
         from reflowfy.cli.commands.preview_inputs import _broken_list
 
