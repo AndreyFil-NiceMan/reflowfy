@@ -35,8 +35,17 @@ message of a batch, which the stack's Kafka cannot be told to do; unit-tested in
 
 1, 2 and 8 read the services' logs from the stack's Elasticsearch (``reflowfy-logs-*``,
 ``LOG_DESTINATION=elastic``), as ``test_round6_fixes.py`` does.
+
+The ``e2e_gb_`` destination tests at the end (pipelines in
+``tests/e2e/test_pipelines/gaps_b_pipelines.py``) cover ``api_destination``'s
+``params_field`` warning, a body JSON cannot encode and a URL with no host;
+``kafka_destination``'s records JSON cannot encode, an empty topic, the lag check and a
+send outside any connection pool; and a ``RecordDestination`` subclass's class-attribute
+``concurrency``, its direct ``send`` and a dry run through ``reflowfy.testing``.
 """
 
+import asyncio
+import json
 import os
 import re
 import time
@@ -468,4 +477,247 @@ def test_this_rounds_pipelines_load_with_no_problem(api: httpx.Client) -> None:
 
     assert set(R7_PIPELINES) <= names, sorted(set(R7_PIPELINES) - names)
     problems = [line for line in body["problems"] if "round7_fixes" in line or "e2e_r7" in line]
+    assert problems == [], problems
+
+
+# ---------------------------------------------------------------------------
+# e2e_gb_: api_destination, kafka_destination and RecordDestination edge cases
+# ---------------------------------------------------------------------------
+
+GB_KAFKA_SERVERS = os.getenv("E2E_KAFKA_SERVERS", "localhost:9095")
+GB_KAFKA_SASL: Dict[str, Any] = {
+    "security_protocol": os.getenv("KAFKA_SECURITY_PROTOCOL", "SASL_PLAINTEXT"),
+    "sasl_mechanism": os.getenv("KAFKA_SASL_MECHANISM", "PLAIN"),
+    "sasl_plain_username": os.getenv("KAFKA_SASL_USERNAME", "admin"),
+    "sasl_plain_password": os.getenv("KAFKA_SASL_PASSWORD", "admin-secret"),
+}
+GB_PIPELINES = (
+    "e2e_gb_api_dest",
+    "e2e_gb_kafka",
+    "e2e_gb_kafka_lag",
+    "e2e_gb_router",
+)
+
+
+def _gb_items(run: str) -> Dict[str, Any]:
+    return dict(httpx.get(f"{MOCK_URL}/items/{run}", timeout=10).json())
+
+
+class TestGbApiDestination:
+    def test_a_params_field_no_record_holds_at_the_top_is_warned_about(
+        self, manager: httpx.Client
+    ) -> None:
+        run = _run_key("gbpf")
+
+        execution_id, job = _one_job(
+            manager, "e2e_gb_api_dest", {"run": run, "scenario": "params_field"}, "completed"
+        )
+
+        # The records hold "query" under "data": no query params came from them, and
+        # the records were sent whole, the field still in the body.
+        bodies = sorted((r["body"] for r in _gaps(run, "pf")), key=lambda b: b["data"]["id"])
+        assert [b["data"] for b in bodies] == [
+            {"id": 1, "query": {"page": "1"}},
+            {"id": 2, "query": {"page": "2"}},
+        ], bodies
+        assert job["stats"]["records_output"] == 2, job
+        line = _log_line("api_params_field_unmatched", execution_id)
+        assert "params_field 'query' is on none of the 2 records" in line["message"], line
+        assert "page" not in line["message"], line  # names the field, never a value
+
+    def test_a_body_json_cannot_encode_fails_once_naming_only_the_type(
+        self, manager: httpx.Client
+    ) -> None:
+        run = _run_key("gbset")
+
+        _, job = _one_job(
+            manager, "e2e_gb_api_dest", {"run": run, "scenario": "set_body"}, "failed"
+        )
+
+        message = job["error_message"] or ""
+        assert "Invalid request: TypeError" in message, job
+        stats: Dict[str, Any] = job["stats"] or {}
+        assert stats["error_type"] == "PermanentDestinationError", stats
+        # The same body fails the same way every time: sent once, not retried.
+        assert not stats.get("step_retries"), stats
+        assert job["attempts"] == 1, job
+        assert _gaps(run, "setbody") == []
+
+    def test_a_url_with_no_host_fails_the_health_check_as_an_invalid_url(
+        self, manager: httpx.Client
+    ) -> None:
+        run = _run_key("gbnohost")
+
+        _, job = _one_job(manager, "e2e_gb_api_dest", {"run": run, "scenario": "no_host"}, "failed")
+
+        message = job["error_message"] or ""
+        assert message.startswith("Destination health check failed: "), job
+        assert "API destination (invalid URL)" in message, job
+        assert "/e2e-gb/" not in message, job  # the host only, never the path
+
+
+class TestGbKafkaDestination:
+    @pytest.mark.parametrize(
+        "scenario,expected",
+        [
+            (
+                "set",
+                "record 1 of 2 is not JSON serializable: a set value (convert it to a str, "
+                "number, list or dict)",
+            ),
+            ("circular", "record 1 of 2 is not JSON serializable: ValueError"),
+        ],
+    )
+    def test_a_record_json_cannot_encode_fails_the_job_naming_its_position(
+        self, manager: httpx.Client, scenario: str, expected: str
+    ) -> None:
+        run = _run_key(f"gbjson-{scenario}")
+
+        _, job = _one_job(manager, "e2e_gb_kafka", {"run": run, "scenario": scenario}, "failed")
+
+        message = job["error_message"] or ""
+        assert expected in message, job
+        assert "'x'" not in message and "'y'" not in message, job  # the type, not the value
+        assert job["attempts"] == 1, job
+
+    def test_an_empty_topic_fails_in_define_destination(self, manager: httpx.Client) -> None:
+        run = _run_key("gbtopic")
+
+        _, job = _one_job(manager, "e2e_gb_kafka", {"run": run, "scenario": "no_topic"}, "failed")
+
+        assert "kafka_destination: topic must be a non-empty str, got ''" in (
+            job["error_message"] or ""
+        ), job
+
+    async def test_lag_over_the_threshold_fails_the_job_naming_the_group(
+        self, manager: httpx.Client
+    ) -> None:
+        from aiokafka import AIOKafkaProducer
+
+        from tests.e2e.test_pipelines.gaps_b_pipelines import GB_LAG_TOPIC
+
+        run = _run_key("gblag")
+        group = f"e2e-gb-lag-{run}"  # never commits: its lag is the topic's end offsets
+        producer = AIOKafkaProducer(bootstrap_servers=GB_KAFKA_SERVERS, **GB_KAFKA_SASL)
+        await producer.start()
+        try:
+            await producer.send_and_wait(GB_LAG_TOPIC, json.dumps({"run": run}).encode())
+        finally:
+            await producer.stop()
+
+        params = {"run": run, "group": group, "lag_threshold": 0}
+        _, job = await asyncio.to_thread(_one_job, manager, "e2e_gb_kafka_lag", params, "failed")
+
+        message = job["error_message"] or ""
+        assert message.startswith("Destination health check failed: "), job
+        assert re.search(rf"Kafka destination: lag [1-9]\d* of group '{group}' exceeds 0", message)
+
+    async def test_a_destination_outside_any_pool_sends_on_its_own_producer(self) -> None:
+        from aiokafka import AIOKafkaConsumer
+
+        from reflowfy import kafka_destination
+
+        run = _run_key("gbdirect")
+        topic = "e2e-gb-direct"
+        destination = kafka_destination(
+            bootstrap_servers=GB_KAFKA_SERVERS,
+            topic=topic,
+            security_protocol=GB_KAFKA_SASL["security_protocol"],
+            sasl_mechanism=GB_KAFKA_SASL["sasl_mechanism"],
+            sasl_username=GB_KAFKA_SASL["sasl_plain_username"],
+            sasl_password=GB_KAFKA_SASL["sasl_plain_password"],
+        )
+        try:
+            # No worker, no LocalDispatcher, no reflowfy test: no pool is open, so the
+            # destination starts a producer of its own (and closes it below).
+            await destination.send([{"run": run, "n": n} for n in range(3)])
+            await destination.send([{"run": run, "n": 3}])  # the same producer again
+        finally:
+            await destination.close()
+
+        consumer = AIOKafkaConsumer(
+            topic,
+            bootstrap_servers=GB_KAFKA_SERVERS,
+            group_id=f"e2e-gb-direct-{uuid.uuid4().hex}",
+            auto_offset_reset="earliest",
+            enable_auto_commit=False,
+            **GB_KAFKA_SASL,
+        )
+        await consumer.start()
+        found: List[int] = []
+        try:
+            deadline = time.time() + 30
+            while len(found) < 4 and time.time() < deadline:
+                batch = await consumer.getmany(timeout_ms=1000)
+                for messages in batch.values():
+                    for message in messages:
+                        value = json.loads(message.value.decode("utf-8"))
+                        if value.get("run") == run:
+                            found.append(int(value["n"]))
+        finally:
+            await consumer.stop()
+        assert sorted(found) == [0, 1, 2, 3], found
+
+
+class TestGbRecordDestinationSubclass:
+    def test_its_class_attribute_concurrency_caps_a_jobs_requests(
+        self, manager: httpx.Client
+    ) -> None:
+        run = _run_key("gbrouter")
+
+        _one_job(manager, "e2e_gb_router", {"run": run, "size": 6}, "completed")
+
+        items = _gb_items(run)
+        assert sorted(int(r["item_id"]) for r in items["received"]) == [1, 2, 3, 4, 5, 6]
+        # Each request is held open 150 ms: concurrency = 2 lets two overlap, never three.
+        assert items["peak_by_job"][run] == 2, items["peak_by_job"]
+
+    async def test_a_direct_send_routes_the_records_itself(self) -> None:
+        from tests.e2e.test_pipelines.gaps_b_pipelines import GbItemsRouter
+
+        run = _run_key("gbdirectsend")
+        router = GbItemsRouter(base=MOCK_URL, run=run)
+        records = [{"id": i} for i in range(1, 5)]
+
+        # Not through a job runner: send() routes the records no one routed yet.
+        try:
+            await router.send(records)
+        finally:
+            await router.close()
+
+        items = await asyncio.to_thread(_gb_items, run)
+        assert sorted(int(r["item_id"]) for r in items["received"]) == [1, 2, 3, 4]
+        assert sorted(r["body"]["id"] for r in items["received"]) == [1, 2, 3, 4]
+        assert items["peak_by_job"][run] <= 2, items["peak_by_job"]
+
+    def test_a_dry_run_builds_each_routed_records_request_and_sends_none(self) -> None:
+        from reflowfy.testing import run_pipeline
+        from tests.e2e.test_pipelines import gaps_b_pipelines  # registers them here
+
+        run = _run_key("gbdry")
+        name = gaps_b_pipelines.GbRouter.name
+
+        ok = run_pipeline(
+            name, params={"run": run}, records=[{"id": 1}, {"id": 2}], wrap=False, send=False
+        )
+        # A record without the URL's field fails the dry run where the real send would.
+        bad = run_pipeline(
+            name, params={"run": run}, records=[{"id": 1}, {"nope": 2}], wrap=False, send=False
+        )
+
+        assert ok.error is None, ok.error
+        assert [job.records for job in ok.jobs] == [[{"id": 1}, {"id": 2}]]
+        assert ok.sent == []
+        assert bad.error is not None
+        assert "url placeholder {id} has no matching field on record 2 of 2" in str(bad.error)
+        assert "nope" not in str(bad.error)
+        assert _gb_items(run)["received"] == []  # nothing reached the server
+
+
+def test_the_gaps_b_destination_pipelines_load_with_no_problem(api: httpx.Client) -> None:
+    body = api.get("/pipelines").json()
+    names = {p["name"] for p in body["pipelines"]}
+
+    assert set(GB_PIPELINES) <= names, sorted(set(GB_PIPELINES) - names)
+    problems = [line for line in body["problems"] if "gaps_b" in line or "e2e_gb" in line]
     assert problems == [], problems

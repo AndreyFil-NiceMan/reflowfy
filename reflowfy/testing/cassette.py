@@ -445,7 +445,8 @@ class Session:
         """What this test does answer that is close to ``url``: the same path with
         another query, or the same path on another host (a base URL taken from the
         environment that differs from when the fixture was recorded)."""
-        wanted = urlsplit(url)
+        # Compared as stored: a recorded URL has its redacted query values masked.
+        wanted = urlsplit(stored_url(url, self.redact_query))
         known = [(route.method, route.url, "mock_http answers") for route in self.http.routes()]
         with self._lock:
             known += [(m, u, "the fixture recorded") for m, u, _ in self._http_queue]
@@ -453,7 +454,7 @@ class Session:
         for known_method, known_url, who in known:
             if known_method != method or not isinstance(known_url, str):
                 continue
-            seen = urlsplit(known_url)
+            seen = urlsplit(stored_url(known_url, self.redact_query))
             if seen.path != wanted.path:
                 continue
             if seen.netloc != wanted.netloc:

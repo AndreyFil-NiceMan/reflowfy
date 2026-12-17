@@ -12,7 +12,13 @@ reads the shared ``/webhook``.
   with "did you mean";
 - ``api_destination`` sends non-ASCII header values (static, templated, from a function)
   and refuses an unknown ``auth_type``;
-- an ``sql_source`` query ending ``;  -- comment`` plans and runs (probe and windows).
+- an ``sql_source`` query ending ``;  -- comment`` plans and runs (probe and windows);
+- with ``gaps_c_pipelines.py``: a generic envelope's ``List[T]`` checked two TypedDict
+  subclasses down, a ``bytea`` job param, an unhealthy destination of the user's own under
+  record dedup, child runs from a job (``start_pipeline`` with params only,
+  ``run_pipeline``), record-rate pacing and its stop on cancel, the API's client for the
+  manager's ``/run`` on a 422 and an unreachable manager, the cached OpenAPI document,
+  and the class-definition checks a pipeline author meets in the test process.
 """
 
 import os
@@ -223,3 +229,349 @@ class TestSqlTrailingComment:
         assert sent and all(r["body"]["data"]["status"] == "active" for r in sent)
         ids = [r["body"]["data"]["id"] for r in sent]
         assert len(ids) == len(set(ids))
+
+
+# ---------------------------------------------------------------------------
+# Changed core, worker and manager lines, end to end
+# (pipelines: tests/e2e/test_pipelines/gaps_c_pipelines.py)
+# ---------------------------------------------------------------------------
+
+
+def _wait_for_gaps(run: str, name: str, count: int) -> List[Dict[str, Any]]:
+    deadline = time.time() + MAX_WAIT
+    sent = _gaps(run, name)
+    while len(sent) < count and time.time() < deadline:
+        time.sleep(POLL_INTERVAL)
+        sent = _gaps(run, name)
+    return sent
+
+
+class TestGenericRecordType:
+    def test_a_list_of_the_type_variable_is_checked_two_subclasses_down(self, manager):
+        run = _run_key("gctyped")
+
+        execution_id = _start(manager, "e2e_gc_typed", {"run": run})
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "completed", stats
+        # history: List[T] was read as List[GcOrder] through GcAudited -> GcTaxed ->
+        # GcEnvelope[GcOrder]; the order whose history holds a str id is skipped.
+        assert sorted(r["body"]["data"]["id"] for r in _gaps(run, "typed")) == [1, 3]
+        (job,) = _jobs(manager, execution_id)
+        assert job["stats"]["records_skipped"] == 1, job["stats"]
+        assert job["stats"]["record_skip_reasons"] == {"invalid history[].id: int_type": 1}
+
+
+class TestByteaJobParam:
+    def test_a_bytea_job_param_arrives_as_its_bytes_not_an_address(self, manager):
+        run = _run_key("gcbytes")
+
+        stats = _wait(manager, _start(manager, "e2e_gc_bytes_param", {"run": run}))
+
+        assert stats["state"] == "completed", stats
+        sent = _gaps(run, "bytes")
+        assert sorted(r["body"]["id"] for r in sent) == [1, 2]
+        # A memoryview used to become "<memory at 0x…>", different on every run.
+        assert {r["body"]["checksum"] for r in sent} == {"b'\\x01\\xff'"}
+
+
+class TestUnhealthyDestinationWithDedup:
+    def test_the_job_fails_and_its_dedup_claims_are_released(self, manager):
+        run = _run_key("gchealth")
+
+        sick = _start(manager, "e2e_gc_health", {"run": run, "healthy": False})
+        stats = _wait(manager, sick)
+
+        assert stats["state"] == "failed", stats
+        (job,) = _jobs(manager, sick)
+        # No probe said why: the message has nothing after it.
+        assert job["stats"]["error"] == "Destination health check failed", job["stats"]
+        assert (job["error_message"] or "").endswith("Destination health check failed"), job
+        assert _gaps(run, "health") == []
+
+        # The claims were let go: the same records are new work for the next run...
+        well = _start(manager, "e2e_gc_health", {"run": run, "healthy": True})
+        assert _wait(manager, well)["state"] == "completed"
+        assert sorted(r["body"]["id"] for r in _gaps(run, "health")) == [1, 2]
+        (job,) = _jobs(manager, well)
+        assert job["state"] == "completed", job
+
+        # ...and only once: a third run finds them sent.
+        again = _start(manager, "e2e_gc_health", {"run": run, "healthy": True})
+        _wait(manager, again)
+        (job,) = _jobs(manager, again)
+        assert job["state"] == "deduplicated", job
+        assert len(_gaps(run, "health")) == 2
+
+
+class TestChildRunsFromAJob:
+    def test_start_pipeline_with_params_only_starts_the_child_after_the_job(self, manager):
+        run = _run_key("gcstart")
+
+        parent = _start(manager, "e2e_gc_parent", {"run": run, "via": "start"})
+        assert _wait(manager, parent)["state"] == "completed"
+
+        sent = _wait_for_gaps(run, "child-start", 2)
+        assert sorted(r["body"]["id"] for r in sent) == [1, 2]
+        children = manager.get(f"/executions/{parent}/stats").json()["child_pipelines"]
+        assert children["counts"] == {"started": 1}, children
+        (child,) = children["runs"]
+        assert child["pipeline_name"] == "e2e_gc_child", child
+        assert child["params"] == {"run": run, "tag": "start"}, child
+        assert child["depth"] == 1, child
+
+    def test_run_pipeline_outside_a_hook_starts_a_run_with_no_parent(self, manager):
+        run = _run_key("gcrun")
+
+        parent = _start(manager, "e2e_gc_parent", {"run": run, "via": "run"})
+        assert _wait(manager, parent)["state"] == "completed"
+
+        (record,) = _gaps(run, "parent")
+        child_id = record["body"]["child_execution_id"]
+        child = _wait(manager, child_id)
+        assert child["state"] == "completed", child
+        assert child["depth"] == 0, child  # not chained from a hook: depth 0, no parent
+        assert child.get("parent_execution_id") is None, child
+        assert sorted(r["body"]["id"] for r in _gaps(run, "child-run")) == [1, 2]
+
+
+class TestRecordRateOnTheWorker:
+    """``e2e_record_rate_test`` (``record_rate_pipeline.py``): 600 records a minute."""
+
+    def test_a_paced_job_reports_its_pacing(self, manager):
+        run = _run_key("gcpace")
+        params = {"run": run, "count": 5, "batch_size": 5, "dest": "custom"}
+
+        execution_id = _start(manager, "e2e_record_rate_test", params)
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "completed", stats
+        assert sorted(int(r["item_id"]) for r in _items(run)) == [1, 2, 3, 4, 5]
+        (job,) = _jobs(manager, execution_id)
+        assert job["stats"]["record_rate_limit"] == 600, job["stats"]
+        assert job["stats"]["record_rate_tokens"] == 5, job["stats"]
+        assert job["stats"]["record_rate_sends"] == 1, job["stats"]
+
+    def test_cancel_stops_a_job_waiting_for_tokens_and_keeps_the_reason(self, manager):
+        run = _run_key("gcstop")
+        # 60 records in one job at 600/min: about 6 s of sending.
+        params = {"run": run, "count": 60, "batch_size": 60}
+
+        execution_id = _start(manager, "e2e_record_rate_test", params)
+        deadline = time.time() + MAX_WAIT
+        while time.time() < deadline and len(_items(run)) < 3:
+            time.sleep(POLL_INTERVAL)
+        assert len(_items(run)) >= 3
+        assert manager.post(f"/executions/{execution_id}/cancel").status_code == 200
+        deadline = time.time() + MAX_WAIT
+        (job,) = _jobs(manager, execution_id)
+        while job["state"] == "running" and time.time() < deadline:
+            time.sleep(POLL_INTERVAL)
+            (job,) = _jobs(manager, execution_id)
+
+        assert job["state"] == "cancelled", job
+        assert job["stats"]["record_rate_stopped"] is True, job["stats"]
+        assert "execution ended" in (job["stats"]["error"] or ""), job["stats"]
+        assert len(_items(run)) < 60
+
+
+class TestApiToManagerErrors:
+    """The API's client for the manager's ``/run`` (``DistributedExecutor``), driven from
+    here against the stack's manager."""
+
+    class _Pipeline:
+        name = "e2e_gc_child"
+
+    def test_a_manager_422_with_a_list_detail_is_the_answer(self, manager):
+        from reflowfy.execution.distributed_executor import DistributedExecutor
+
+        client = DistributedExecutor(reflow_manager_url=REFLOW_MANAGER_URL)
+        try:
+            status = client.execute(
+                self._Pipeline(), {"run": _run_key("gc422")}, rate_limit_override=-1.0
+            )
+        finally:
+            client.close()
+
+        assert status.state == "failed"
+        assert status.metadata.get("rejected") is True, status.metadata
+        # FastAPI's validation detail is a list: it is passed on as JSON, not dropped.
+        assert status.error_message.startswith("[{"), status.error_message
+        assert "greater_than_equal" in status.error_message
+        assert "rate_limit" in status.error_message
+
+    def test_an_unreachable_manager_is_an_upstream_error_with_nothing_created(self):
+        from reflowfy.execution.distributed_executor import DistributedExecutor
+
+        client = DistributedExecutor(reflow_manager_url="http://127.0.0.1:9", timeout=5)
+        try:
+            status = client.execute(self._Pipeline(), {"run": "never"})
+        finally:
+            client.close()
+
+        assert status.state == "failed"
+        assert status.error_message.startswith("ReflowManager HTTP error: "), status
+        assert status.metadata.get("upstream_error") is True, status.metadata
+        assert status.metadata.get("not_created") is True, status.metadata
+
+
+class TestOpenApiDocument:
+    @pytest.mark.parametrize("base", [API_URL, REFLOW_MANAGER_URL])
+    def test_the_document_declares_bearer_auth_every_time_it_is_asked(self, base):
+        first = httpx.get(f"{base}/openapi.json", timeout=30)
+        second = httpx.get(f"{base}/openapi.json", timeout=30)
+
+        assert first.status_code == second.status_code == 200
+        schemes = second.json()["components"]["securitySchemes"]
+        assert schemes["bearerAuth"]["scheme"] == "bearer", schemes
+        assert first.json() == second.json()  # the cached document, unchanged
+
+
+# ---------------------------------------------------------------------------
+# Checks a pipeline author meets in the test process (class definition, reflowfy.testing)
+# ---------------------------------------------------------------------------
+
+
+class TestAuthoringChecks:
+    def test_a_schedule_that_never_fires_is_refused_at_the_class(self):
+        from reflowfy import AbstractPipeline, RuntimeParams, ScheduledRun
+
+        with pytest.raises(ValueError) as error:
+
+            class Feb31(AbstractPipeline[RuntimeParams]):
+                name = "e2e_gc_feb31"
+                schedules = [ScheduledRun(name="feb31", cron="0 0 31 2 *")]
+
+        assert "cron '0 0 31 2 *' never fires: no date matches it" in str(error.value)
+
+    def test_reflowfy_testing_says_why_a_pipeline_failed_to_register(self):
+        from datetime import date
+        from typing import Tuple
+
+        from typing_extensions import Annotated, NotRequired
+
+        from reflowfy import AbstractPipeline, Param, RuntimeParams, console_destination
+        from reflowfy.testing import run_pipeline
+
+        class GcDayParams(RuntimeParams, total=False):
+            day: NotRequired[date]
+
+        class GcPairParams(RuntimeParams, total=False):
+            pair: NotRequired[Tuple[int, int]]
+
+        class GcSizeParams(RuntimeParams, total=False):
+            size: Annotated[NotRequired[int], Param("n", default="big")]
+
+        class _Base:
+            def define_source(self, runtime_params: Any) -> Any:
+                return [[{"id": 1}]]
+
+            def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+                return []
+
+            def define_destination(self, records: Any, runtime_params: Any) -> Any:
+                return console_destination()
+
+        class GcDay(_Base, AbstractPipeline[GcDayParams]):
+            name = "e2e_gc_bad_day"
+
+        class GcPair(_Base, AbstractPipeline[GcPairParams]):
+            name = "e2e_gc_bad_pair"
+
+        class GcSize(_Base, AbstractPipeline[GcSizeParams]):
+            name = "e2e_gc_bad_size"
+
+        expected = {
+            "e2e_gc_bad_day": "TypeError: GcDayParams.day is annotated date: a parameter's "
+            "type must be str, int, float, bool, list or dict",
+            "e2e_gc_bad_pair": "TypeError: GcPairParams.pair is annotated Tuple[int, int]:",
+            "e2e_gc_bad_size": "ValueError: GcSizeParams.size has a default that fails: "
+            "Parameter 'size' must be integer, got str",
+        }
+        for name, reason in expected.items():
+            with pytest.raises(LookupError) as error:
+                run_pipeline(name)
+            assert f"(it failed to register: {reason}" in str(error.value), str(error.value)
+
+    def test_a_mixed_literal_choice_typed_as_text_becomes_the_choice(self):
+        from typing_extensions import Annotated, Literal, NotRequired
+
+        from reflowfy import Param, RuntimeParams
+        from reflowfy.core.abstract_pipeline import params_from_typeddict
+
+        class GcLevelParams(RuntimeParams, total=False):
+            level: Annotated[NotRequired[Literal["auto", 1, 2]], Param("lvl", default="auto")]
+
+        (level,) = [p for p in params_from_typeddict(GcLevelParams) if p.name == "level"]
+
+        # What `reflowfy test -p level=2` and its prompt hand over: text.
+        assert level.coerce("2") == 2 and isinstance(level.coerce("2"), int)
+        assert level.validate(level.coerce("2")) is None
+        assert level.coerce("auto") == "auto"
+
+    def test_records_per_job_below_one_is_refused_at_the_class(self):
+        from reflowfy import PushPipeline
+
+        with pytest.raises(TypeError, match="records_per_job must be a whole number of 1 or more"):
+
+            class GcNoBatch(PushPipeline):
+                name = "e2e_gc_no_batch"
+                records_per_job = 0
+
+    def test_transformation_signatures_and_options_are_checked_when_built(self):
+        from reflowfy import transformation
+
+        with pytest.raises(TypeError, match=r"must take the record\(s\) and runtime_params"):
+
+            @transformation("e2e_gc_one_arg")
+            def one_arg(records: Any) -> Any:
+                return records
+
+        @transformation("e2e_gc_scale")
+        def scale(records: Any, runtime_params: Any, *, factor: int) -> Any:
+            return records
+
+        @transformation("e2e_gc_plain")
+        def plain(records: Any, runtime_params: Any) -> Any:
+            return records
+
+        with pytest.raises(TypeError, match="; it takes factor$"):
+            scale(zzz=2)  # nothing close: the options it takes are named
+        with pytest.raises(TypeError, match="; it takes no options$"):
+            plain(zzz=2)
+
+    def test_an_output_type_that_is_a_list_is_refused_at_the_class(self):
+        from typing import List
+
+        from reflowfy import BaseTransformation
+
+        with pytest.raises(TypeError, match="output_type is the type of ONE record"):
+
+            class GcListOut(BaseTransformation):
+                name = "e2e_gc_list_out"
+                output_type = List[Dict[str, Any]]
+
+                def apply(self, records: Any, runtime_params: Any) -> Any:
+                    return records
+
+    def test_the_package_logger_is_the_reflowfy_logger(self):
+        from reflowfy.observability.logging import get_logger
+
+        assert get_logger("reflowfy").name == "reflowfy"
+        assert get_logger("").name == "reflowfy"
+        assert get_logger("reflowfy.worker").name == "reflowfy.worker"
+
+    def test_a_database_password_with_url_characters_is_encoded(self, monkeypatch):
+        from sqlalchemy.engine import make_url
+
+        from reflowfy.store.db_settings import database_url
+
+        monkeypatch.setenv("DATABASE_URL", "postgresql://app:p@ss#1@localhost:5433/app")
+        monkeypatch.setenv("DATABASE_PASSWORD", "p@ss#1")
+
+        url = database_url()
+
+        assert url == "postgresql://app:p%40ss%231@localhost:5433/app"
+        parsed = make_url(url)
+        assert (parsed.username, parsed.host, parsed.port) == ("app", "localhost", 5433)
+        assert parsed.password == "p@ss#1"

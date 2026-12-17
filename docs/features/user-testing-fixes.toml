@@ -9,6 +9,7 @@ feature = "Fixes from overnight user testing (rounds 1-9)"
 # --------------------------------------------------------------------------- secrets
 
 [[cover]]
+e2e_exempt = { "reflowfy/reflow_manager/app.py:540-540" = "the e2e stack points KAFKA_BOOTSTRAP_SERVERS at its real broker (scripts/e2e_lib.sh), so the local-stack placeholder check never refuses a distributed run there, unit-tested" }
 what = """The access logs of the API and the manager mask credential-named query values
 (?token=, ?api_key=, short keys too) and URL passwords; both services serve uvicorn with
 the redacting log config."""
@@ -41,6 +42,7 @@ e2e_dist = [
 none = "masking only: the access line is still written, the credential value replaced by ***"
 
 [[cover]]
+e2e_exempt = { "reflowfy/destinations/api.py:62-63" = "origin() only gets URLs httpx already parsed: a send error comes after the request was built (an unparseable URL is caught first as InvalidURL, a PermanentDestinationError), and the health check computes health_key() from the same URL before the probe, so the parse cannot fail there end to end, unit-tested", "reflowfy/reflow_manager/redaction.py:71-71" = "a non-dict error_history entry: the worker only ever writes dict entries ({type, message}), unit-tested" }
 what = """Credentials stay out of what the framework shows: a source's repr hides its secret
 fields and URL passwords, console_destination hides credentials in its metadata, credential
 query values are masked in reprs, stored rows, job error messages and tracebacks (/errors and
@@ -173,6 +175,7 @@ e2e_dist = [
 none = "a send that used to fail now succeeds; the job's ordinary outcome and counts show it"
 
 [[cover]]
+e2e_exempt = { "reflowfy/http_auth.py:36-36" = "the api source and destination call check_auth_type in their constructors, so build_auth_headers never sees an unknown auth_type end to end, unit-tested" }
 what = """auth_type is checked when the API source or destination is built: an unknown type,
 an auth_type whose token is empty (an unset variable), or basic without 'user:password'
 fails before any request instead of sending without credentials."""
@@ -733,6 +736,7 @@ e2e_dist = ["tests/e2e_distributed/test_round9_fixes.py::test_steps_declared_in_
 none = "a registration fix: the job's outcome is an ordinary success"
 
 [[cover]]
+e2e_exempt = { "reflowfy/reflow_manager/manager.py:167-167" = "force_fail_execution returns None only when the drive loop settles the execution between the route's own terminal-state check and the compare-and-set, a race a test cannot produce deterministically, unit-tested" }
 what = """Content dedup: a record missing its dedup_key field fails naming the field once
 (not KeyError's extra quotes); a key function raising KeyError names the function and the
 key; the API's /executions/{id}/status counts deduplicated jobs as completed."""
@@ -765,6 +769,7 @@ e2e_dist = [
 none = "a count and message fix: deduplicated jobs already have their own status and counter"
 
 [[cover]]
+e2e_exempt = { "reflowfy/reflow_manager/drive_loop.py:93-93" = "the services drive an execution on a background thread with no running event loop; only a caller already inside a loop (Jupyter, a test) takes this branch, unit-tested" }
 what = """Job errors carry no unrelated context: _run_async no longer runs the coroutine inside
 its except RuntimeError block (every stored traceback began with 'no running event loop'),
 nor does run_coroutine_sync chain its loop probe."""
@@ -808,7 +813,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_round3_fixes.py::test_start_pipeline_records_that_are_not_a_list_fail_the_job",
     "tests/e2e_distributed/test_round3_fixes.py::test_a_run_the_manager_refuses_answers_its_reason_with_no_execution_id",
 ]
-e2e_exempt = { "reflowfy/execution/distributed_executor.py:248-253" = "the manager refusing the API's own token: both stacks give the API and the manager one REFLOWFY_API_TOKEN, unit-tested" }
+e2e_exempt = { "reflowfy/execution/distributed_executor.py:248-253" = "the manager refusing the API's own token: both stacks give the API and the manager one REFLOWFY_API_TOKEN, unit-tested", "reflowfy/execution/distributed_executor.py:327-327" = "_rejection is only asked about a non-upstream error, and an httpx error that is neither a TransportError nor an HTTPStatusError (DecodingError, TooManyRedirects) needs a manager that answers with a broken body or redirects, which the stack's manager never does, unit-tested", "reflowfy/execution/distributed_executor.py:330-331" = "a 4xx from /run whose body is not JSON: the manager (FastAPI) always answers its 4xx in JSON, unit-tested" }
 
 [cover.observability]
 none = "a refusal: the API answers 422/502 with the manager's reason; the job fails as an ordinary PipelineStartError"
@@ -1224,6 +1229,7 @@ metrics = ['reflowfy_jobs_processed_total{status="paused"}']
 # --------------------------------------------------------------------------- project loading
 
 [[cover]]
+e2e_exempt = { "reflowfy/core/registry.py:195-195" = "PipelineRegistry.clear() is called only by tests; no service, CLI or reflowfy.testing path clears the registry, unit-tested" }
 what = """Project problems are not silent: two classes claiming one pipeline name are refused
 and listed, files that failed to import are recorded (reset per scan) and named when a
 pipeline is missing, `reflowfy validate` lists every pipeline and problem (exit 1), and

@@ -657,6 +657,21 @@ class TestBaseImage:
         monkeypatch.setenv("REFLOWFY_BASE_IMAGE", "base:shell")
         assert utils.base_image(tmp_path) == "base:shell"
 
+    @pytest.mark.parametrize(
+        "line,image",
+        [
+            ("REFLOWFY_BASE_IMAGE=base:scaffold  # Base image for the services", "base:scaffold"),
+            ('REFLOWFY_BASE_IMAGE="base:quoted#1"  # comment', "base:quoted#1"),
+            ("REFLOWFY_BASE_IMAGE=base:tag#not-a-comment", "base:tag#not-a-comment"),
+        ],
+    )
+    def test_a_dot_env_comment_is_not_part_of_the_image(self, tmp_path, monkeypatch, line, image):
+        # The scaffolded line carries a comment; with the variable set but blank in the
+        # shell, the whole line after "=" was taken as the image name.
+        monkeypatch.setenv("REFLOWFY_BASE_IMAGE", "")
+        (tmp_path / ".env").write_text(line + "\n")
+        assert utils.base_image(tmp_path) == image
+
     def test_an_empty_value_in_dot_env_means_the_default(self, tmp_path):
         (tmp_path / ".env").write_text("REFLOWFY_BASE_IMAGE=\n")
         assert utils.base_image(tmp_path) == "reflowfy-base:latest"

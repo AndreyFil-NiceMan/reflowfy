@@ -42,6 +42,26 @@ from typing import Any, Dict, Iterator, List, Optional
 import httpx
 import pytest
 
+from reflowfy import (
+    AbstractPipeline,
+    RuntimeParams,
+    SkipRecord,
+    console_destination,
+    job,
+    kafka_destination,
+    mock_source,
+    transformation,
+)
+from reflowfy.core.exceptions import TransformationError
+from reflowfy.testing import (
+    UnmockedCallError,
+    apply_transformation,
+    assert_skipped,
+    mock_network,
+    record_fixture,
+    run_fixture,
+    run_pipeline,
+)
 from tests.e2e.conftest import API_URL, ELASTICSEARCH_URL, REFLOW_MANAGER_URL
 from tests.e2e.polling import POLL_INTERVAL
 
@@ -516,3 +536,281 @@ def test_this_rounds_pipelines_load_with_no_problem(api: httpx.Client) -> None:
     assert set(R6_PIPELINES) <= names, sorted(set(R6_PIPELINES) - names)
     problems = [line for line in body["problems"] if "round6_fixes" in line or "e2e_r6" in line]
     assert problems == [], problems
+
+
+# ---------------------------------------------------------------------------------------
+# Gaps A: ``reflowfy.testing`` in this process, as a pipeline author's own test runs it.
+# The pipelines below register here only (not on the services). Recording a fixture makes
+# real requests to the mock API's ``/gaps/{run}/{name}``; everything else is offline.
+# ---------------------------------------------------------------------------------------
+
+GA_KAFKA = os.getenv("E2E_KAFKA_SERVERS", "localhost:9095")
+#: What ``e2e_ga_post`` does, changed by a test between recording and replaying.
+GA_STEP: Dict[str, Any] = {"body": "recorded", "fetch": False, "query": ""}
+
+
+def _ga_client() -> httpx.Client:
+    return httpx.Client(timeout=10, trust_env=False)
+
+
+@transformation("e2e_ga_lookup", per_record=True)
+def e2e_ga_lookup(record: Dict[str, Any], runtime_params: Dict[str, Any]) -> Dict[str, Any]:
+    with _ga_client() as http:
+        answer = http.get(f"{MOCK_URL}/ga/lookup?id={record['id']}")
+    return {**record, "status": answer.status_code}
+
+
+@transformation("e2e_ga_lookup_or_skip", per_record=True, on_error="skip")
+def e2e_ga_lookup_or_skip(record: Dict[str, Any], runtime_params: Dict[str, Any]) -> Dict[str, Any]:
+    with _ga_client() as http:
+        http.get(f"{MOCK_URL}/ga/lookup?id={record['id']}")
+    return record
+
+
+@transformation("e2e_ga_sevens", per_record=True)
+def e2e_ga_sevens(record: Dict[str, Any], runtime_params: Dict[str, Any]) -> Dict[str, Any]:
+    if record["id"] == 7:
+        raise SkipRecord("e2e_ga seven")
+    if record["id"] == 99:
+        raise ValueError("e2e_ga record 99 is broken")
+    return record
+
+
+@transformation("e2e_ga_post")
+def e2e_ga_post(records: List[Dict[str, Any]], runtime_params: Dict[str, Any]) -> List[Any]:
+    url = f"{MOCK_URL}/gaps/{runtime_params['run']}/fixture{GA_STEP['query']}"
+    with _ga_client() as http:
+        http.post(url, json={"body": GA_STEP["body"]}).raise_for_status()
+    if GA_STEP["fetch"]:
+        return [*records, *mock_source([{"id": 1000}]).fetch(dict(runtime_params))]
+    return records
+
+
+class E2eGaParams(RuntimeParams, total=False):
+    run: str
+
+
+class E2eGaFixture(AbstractPipeline[E2eGaParams]):
+    name = "e2e_ga_fixture"
+
+    def define_jobs(self, runtime_params: E2eGaParams) -> Any:
+        yield job([{"id": 1}, {"id": 2}])
+
+    def define_transformations(self, records: List[Any], runtime_params: E2eGaParams) -> Any:
+        return [e2e_ga_post]
+
+    def define_destination(self, records: List[Any], runtime_params: E2eGaParams) -> Any:
+        return console_destination()
+
+
+class E2eGaSkips(AbstractPipeline[RuntimeParams]):
+    name = "e2e_ga_skips"
+
+    def define_jobs(self, runtime_params: RuntimeParams) -> Any:
+        yield job([{"id": 1}, {"id": 7}])
+
+    def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return [e2e_ga_sevens]
+
+    def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return console_destination()
+
+
+class E2eGaPlanBreaks(AbstractPipeline[RuntimeParams]):
+    name = "e2e_ga_plan_breaks"
+
+    def define_jobs(self, runtime_params: RuntimeParams) -> Any:
+        yield job([{"id": 99}])
+        raise RuntimeError("e2e_ga the plan broke after its first job")
+
+    def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return [e2e_ga_sevens]
+
+    def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return console_destination()
+
+
+class E2eGaKafka(AbstractPipeline[RuntimeParams]):
+    name = "e2e_ga_kafka"
+
+    def define_jobs(self, runtime_params: RuntimeParams) -> Any:
+        yield job([{"id": 1}])
+
+    def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return []
+
+    def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return kafka_destination(bootstrap_servers=GA_KAFKA, topic="e2e-ga-never-written")
+
+
+@pytest.fixture
+def ga_step() -> Iterator[Dict[str, Any]]:
+    GA_STEP.update(body="recorded", fetch=False, query="")
+    yield GA_STEP
+    GA_STEP.update(body="recorded", fetch=False, query="")
+
+
+def _ga_gap_bodies(run: str) -> List[Any]:
+    with _ga_client() as http:
+        answer = http.get(f"{MOCK_URL}/gaps/{run}/fixture")
+    answer.raise_for_status()
+    return [r["body"] for r in answer.json()["requests"]]
+
+
+class TestGaApplyTransformation:
+    def test_a_per_record_step_returns_its_records_and_skip_reasons(self) -> None:
+        out, skips = apply_transformation(
+            e2e_ga_sevens, [{"id": 1}, {"id": 7}, {"id": 2}, {"id": 7}]
+        )
+
+        assert out == [{"id": 1}, {"id": 2}]
+        assert skips == {"e2e_ga seven": 2}
+
+    def test_a_failing_step_raises_transformation_error_with_the_cause(self) -> None:
+        with pytest.raises(TransformationError) as caught:
+            apply_transformation(e2e_ga_sevens(), [{"id": 1}, {"id": 99}])
+
+        assert isinstance(caught.value.original_error, ValueError)
+        assert "e2e_ga record 99 is broken" in str(caught.value.original_error)
+
+    def test_an_unmocked_request_is_refused_not_sent(self) -> None:
+        with pytest.raises(UnmockedCallError) as caught:
+            apply_transformation(e2e_ga_lookup, [{"id": 5}])
+
+        assert f"GET {MOCK_URL}/ga/lookup?id=5" in str(caught.value)
+
+    def test_a_refusal_the_step_swallowed_is_still_raised(self) -> None:
+        # on_error="skip" turns the refused call into a skipped record; the test still
+        # learns that a request went unanswered.
+        with pytest.raises(UnmockedCallError) as caught:
+            apply_transformation(e2e_ga_lookup_or_skip, [{"id": 5}])
+
+        assert f"GET {MOCK_URL}/ga/lookup?id=5" in str(caught.value)
+
+    def test_inside_mock_network_its_mocks_answer(self) -> None:
+        with mock_network() as net:
+            net.http.get(f"{MOCK_URL}/ga/lookup?id=5", status=204)
+            out, skips = apply_transformation(e2e_ga_lookup, [{"id": 5}])
+
+        assert out == [{"id": 5, "status": 204}]
+        assert skips == {}
+        assert [call.url for call in net.http.calls] == [f"{MOCK_URL}/ga/lookup?id=5"]
+
+    def test_an_unmocked_request_names_only_the_mocks_close_to_it(self) -> None:
+        with mock_network() as net:
+            net.http.post(f"{MOCK_URL}/ga/lookup?id=5", json={})  # another method
+            net.http.get(f"{MOCK_URL}/ga/other?id=5", json={})  # another path
+            net.http.get(f"{MOCK_URL}/ga/lookup?id=6", json={})  # another query
+            with pytest.raises(UnmockedCallError) as caught:
+                apply_transformation(e2e_ga_lookup, [{"id": 5}])
+
+        close = str(caught.value).split("Close:", 1)[1]
+        assert f"mock_http answers GET {MOCK_URL}/ga/lookup?id=6 with another query" in close
+        assert "/ga/other" not in close and "POST" not in close, close
+
+
+class TestGaRunPipeline:
+    def test_an_undeclared_param_is_refused(self) -> None:
+        with pytest.raises(ValueError) as caught:
+            run_pipeline("e2e_ga_fixture", params={"run": "x", "rnu": "y"})
+
+        message = str(caught.value)
+        assert message.startswith("Invalid parameters: not declared by e2e_ga_fixture"), message
+        assert "'rnu' (did you mean 'run'?)" in message, message
+
+    def test_a_misspelt_destination_is_refused(self) -> None:
+        with pytest.raises(ValueError) as caught:
+            run_pipeline("e2e_ga_skips", destination="reel")
+
+        assert "destination must be 'capture', 'real' or a destination instance" in str(
+            caught.value
+        )
+
+    def test_jobs_run_one_job_per_list_and_a_dict_is_refused(self) -> None:
+        result = run_pipeline(
+            "e2e_ga_skips", jobs=[[{"id": 1}, {"id": 7}], [{"id": 2}]], wrap=False
+        )
+
+        assert result.ok, result.error
+        assert len(result.jobs) == 2
+        assert result.sent == [{"id": 1}, {"id": 2}]
+        with pytest.raises(ValueError) as caught:
+            run_pipeline("e2e_ga_skips", jobs=[[{"id": 1}], {"id": 2}])
+        assert "jobs[1] must be a list of records, got dict" in str(caught.value)
+
+    def test_a_plan_that_breaks_after_a_failed_job_counts_as_more_jobs(self) -> None:
+        result = run_pipeline("e2e_ga_plan_breaks")
+
+        # The job's own error is the run's, not the plan's.
+        assert isinstance(result.error, TransformationError), result.error
+        assert "e2e_ga record 99 is broken" in str(result.error)
+        assert result.jobs_not_run is True
+
+    def test_a_count_assert_on_a_run_that_succeeded_blames_no_failure(self) -> None:
+        result = run_pipeline("e2e_ga_skips")
+
+        assert result.ok, result.error
+        with pytest.raises(AssertionError) as caught:
+            assert_skipped(result, reason="e2e_ga seven", count=3)
+        message = str(caught.value)
+        assert message.startswith("expected 3 record(s) skipped"), message
+        assert "failed (" not in message, message
+
+    def test_a_real_kafka_destination_is_refused_without_allow_network(self) -> None:
+        with pytest.raises(UnmockedCallError) as caught:
+            run_pipeline("e2e_ga_kafka", destination="real")
+
+        message = str(caught.value)
+        assert f"a Kafka connection to {GA_KAFKA}" in message, message
+        assert "Kafka is not mocked" in message, message
+
+
+class TestGaFixtures:
+    def test_a_redacted_query_value_is_masked_in_the_file_and_still_replays(
+        self, ga_step: Dict[str, Any], tmp_path: Any
+    ) -> None:
+        run = f"ga-{uuid.uuid4().hex[:8]}"
+        ga_step["query"] = "?tenant=acme&page=1"
+
+        fixture = record_fixture("e2e_ga_fixture", {"run": run}, redact_fields=["tenant"])
+        path = fixture.save(tmp_path / "ga_redacted.json")
+
+        stored = fixture.http[0]["request"]["url"]
+        assert stored == f"{MOCK_URL}/gaps/{run}/fixture?tenant=***&page=1", stored
+        assert "acme" not in path.read_text()
+        # The live request is masked the same way before it is looked up.
+        result = run_fixture(path)
+        assert result.ok, result.error
+        # Recording reached the mock once; the replay did not.
+        assert _ga_gap_bodies(run) == [{"body": "recorded"}]
+
+    def test_a_replay_names_a_recorded_request_with_another_body(
+        self, ga_step: Dict[str, Any], tmp_path: Any
+    ) -> None:
+        run = f"ga-{uuid.uuid4().hex[:8]}"
+        path = record_fixture("e2e_ga_fixture", {"run": run}).save(tmp_path / "ga_body.json")
+
+        ga_step["body"] = "changed"
+        with pytest.raises(UnmockedCallError) as caught:
+            run_fixture(path)
+
+        message = str(caught.value)
+        assert f"POST {MOCK_URL}/gaps/{run}/fixture" in message, message
+        assert (
+            f"Close: the fixture recorded POST {MOCK_URL}/gaps/{run}/fixture "
+            "with another request body" in message
+        ), message
+
+    def test_a_replay_refuses_a_source_fetch_the_fixture_does_not_hold(
+        self, ga_step: Dict[str, Any], tmp_path: Any
+    ) -> None:
+        run = f"ga-{uuid.uuid4().hex[:8]}"
+        path = record_fixture("e2e_ga_fixture", {"run": run}).save(tmp_path / "ga_fetch.json")
+
+        ga_step["fetch"] = True
+        with pytest.raises(UnmockedCallError) as caught:
+            run_fixture(path)
+
+        message = str(caught.value)
+        assert "step 'e2e_ga_post' made a fetch on MockSource" in message, message
+        assert "Re-record the fixture, or stub it (mock_source)." in message, message

@@ -26,6 +26,13 @@ HTTP server's ``/gaps/{run}/{name}``, per-test keys, so no test here reads the s
 
 8 reads the services' logs from the stack's Elasticsearch (``reflowfy-logs-*``,
 ``LOG_DESTINATION=elastic``), as ``test_round2_fixes.py`` does.
+
+The ``e2e_gb_`` source tests at the end (pipelines in
+``tests/e2e/test_pipelines/gaps_b_pipelines.py``) cover ``id_based_api_source`` in batch
+mode (a ``response_key`` through a number, one ending at null, an unreachable API),
+``elastic_source(window_mode="range")`` planning (no sort, a keyword scan whose last edge
+is the field's last value, most documents without the field), ``sql_source`` templates
+and fetch errors, and ``s3_source`` reading a key that is gone.
 """
 
 import os
@@ -543,4 +550,305 @@ def test_this_rounds_pipelines_load_with_no_problem(api: httpx.Client) -> None:
 
     assert set(R3_PIPELINES) <= names, sorted(set(R3_PIPELINES) - names)
     problems = [line for line in body["problems"] if "round3_fixes" in line or "e2e_r3" in line]
+    assert problems == [], problems
+
+
+# ---------------------------------------------------------------------------
+# e2e_gb_: id_based_api_source, elastic_source, sql_source and s3_source edge cases
+# ---------------------------------------------------------------------------
+
+GB_S3_ENDPOINT = os.getenv("E2E_S3_ENDPOINT", "http://localhost:5005")
+GB_S3_BUCKET = os.getenv("E2E_S3_BUCKET", "reflowfy-e2e")
+GB_S3_KEY_ID = os.getenv("E2E_S3_ACCESS_KEY_ID", "minioadmin")
+GB_S3_SECRET = os.getenv("E2E_S3_SECRET_ACCESS_KEY", "minioadmin")
+GB_PIPELINES = ("e2e_gb_api_source", "e2e_gb_elastic", "e2e_gb_sql")
+
+
+def _gb_one_job(
+    manager: httpx.Client, pipeline: str, params: Dict[str, Any], state: str
+) -> Dict[str, Any]:
+    """Run a one-job pipeline; its job row, the run and the job in ``state``."""
+    execution_id = _start(manager, pipeline, params)
+    stats = _wait(manager, execution_id)
+    assert stats["state"] == state, stats
+    (job,) = _jobs(manager, execution_id)
+    assert job["state"] == state, job
+    return job
+
+
+def _gb_planning_error(manager: httpx.Client, pipeline: str, params: Dict[str, Any]) -> str:
+    """Run a pipeline whose planning fails; the execution's error. No job was planned."""
+    execution_id = _start(manager, pipeline, params)
+    stats = _wait(manager, execution_id)
+    assert stats["state"] == "failed", stats
+    assert _jobs(manager, execution_id) == []
+    return str(stats.get("error_message") or "")
+
+
+class TestGbApiSourceBatchMode:
+    def test_a_response_key_through_a_number_names_where_it_stopped(
+        self, manager: httpx.Client
+    ) -> None:
+        run = _run_key("gbnested")
+
+        job = _gb_one_job(
+            manager, "e2e_gb_api_source", {"run": run, "scenario": "nested"}, "failed"
+        )
+
+        message = job["error_message"] or ""
+        assert "response_key 'total.count': total is int, not a JSON object" in message, job
+        assert job["attempts"] == 1, job  # a contract error (TypeError): not retried
+        assert _gaps(run, "apisrc") == []
+
+    def test_a_response_key_ending_at_null_is_no_records(self, manager: httpx.Client) -> None:
+        run = _run_key("gbnull")
+
+        execution_id = _start(manager, "e2e_gb_api_source", {"run": run, "scenario": "null"})
+        stats = _wait(manager, execution_id)
+
+        # The last page's next_cursor is null: no records, not a record holding None.
+        assert stats["state"] == "completed", stats
+        assert stats.get("no_data") is True, stats
+        (job,) = _jobs(manager, execution_id)
+        assert job["stats"]["records_input"] == 0, job
+        assert _gaps(run, "apisrc") == []
+
+    def test_an_unreachable_api_fails_the_job_naming_the_connection_error(
+        self, manager: httpx.Client
+    ) -> None:
+        run = _run_key("gbdown")
+
+        job = _gb_one_job(manager, "e2e_gb_api_source", {"run": run, "scenario": "down"}, "failed")
+
+        message = job["error_message"] or ""
+        assert "Request failed: ConnectError: " in message, job
+        assert job["stats"]["error_type"] == "SourceError", job
+        assert _gaps(run, "apisrc") == []
+
+
+@pytest.fixture
+def gb_es_index() -> Iterator[Any]:
+    """Creates indices with a keyword ``k`` and a long ``n``; deletes them after."""
+    from elasticsearch import Elasticsearch, helpers
+
+    es = Elasticsearch(hosts=[ELASTICSEARCH_URL])
+    made: List[str] = []
+
+    def make(docs: List[Dict[str, Any]]) -> str:
+        index = f"e2e-gb-{uuid.uuid4().hex[:10]}"
+        es.indices.create(
+            index=index,
+            mappings={"properties": {"k": {"type": "keyword"}, "n": {"type": "long"}}},
+            settings={"number_of_shards": 1, "number_of_replicas": 0},
+        )
+        made.append(index)
+        helpers.bulk(es, ({"_index": index, "_source": doc} for doc in docs), refresh=True)
+        return index
+
+    try:
+        yield make
+    finally:
+        for index in made:
+            es.options(ignore_status=404).indices.delete(index=index)
+        es.close()
+
+
+def _gb_es_numbers(run: str) -> List[int]:
+    return sorted(int(r["body"]["data"]["n"]) for r in _gaps(run, "es"))
+
+
+class TestGbElasticRangePlanning:
+    def test_range_windows_without_a_sort_fail_planning_saying_so(
+        self, manager: httpx.Client, gb_es_index: Any
+    ) -> None:
+        run = _run_key("gbnosort")
+        index = gb_es_index([{"k": "a", "n": i} for i in range(20)])
+
+        message = _gb_planning_error(
+            manager, "e2e_gb_elastic", {"run": run, "index": index, "scenario": "nosort"}
+        )
+
+        assert 'window_mode="range" needs base_query["sort"] to start with a field' in message
+        assert "(no sort)" in message, message
+        assert _gaps(run, "es") == []
+
+    def test_a_scan_whose_last_edge_is_the_last_value_plans_no_empty_window(
+        self, manager: httpx.Client, gb_es_index: Any
+    ) -> None:
+        run = _run_key("gbscan")
+        # Two keyword values: the scan's edges at every 10th document are a, a, b; the
+        # window after b would read nothing.
+        docs = [{"k": "a" if i < 20 else "b", "n": i} for i in range(40)]
+        index = gb_es_index(docs)
+
+        execution_id = _start(
+            manager, "e2e_gb_elastic", {"run": run, "index": index, "docs_per_job": 10}
+        )
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "completed", stats
+        jobs = _jobs(manager, execution_id)
+        assert len(jobs) == 2, jobs  # (…, a] and (a, …): no third, empty job
+        assert sorted(j["stats"]["records_input"] for j in jobs) == [20, 20], jobs
+        assert _gb_es_numbers(run) == list(range(40))  # each document exactly once
+
+    def test_documents_mostly_without_the_sort_field_are_one_job(
+        self, manager: httpx.Client, gb_es_index: Any
+    ) -> None:
+        run = _run_key("gbmissing")
+        # 20 documents, 16 of them without k: the 4 with it fit one window, so one job
+        # reads every document.
+        docs = [{"k": f"v{i}", "n": i} if i < 4 else {"n": i} for i in range(20)]
+        index = gb_es_index(docs)
+
+        execution_id = _start(
+            manager, "e2e_gb_elastic", {"run": run, "index": index, "docs_per_job": 10}
+        )
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "completed", stats
+        (job,) = _jobs(manager, execution_id)
+        assert job["stats"]["records_input"] == 20, job
+        assert _gb_es_numbers(run) == list(range(20))
+
+
+class TestGbSqlSource:
+    def test_a_trailing_comment_after_a_quoted_dash_dash_is_dropped(
+        self, manager: httpx.Client, check_postgres: None
+    ) -> None:
+        run = _run_key("gbsqlcomment")
+
+        _gb_one_job(manager, "e2e_gb_sql", {"run": run, "scenario": "comment"}, "completed")
+
+        # The "--" inside 'x--y' is not a comment; the one after ";" went with the ";".
+        assert len(_gaps(run, "sql")) == 3
+
+    def test_a_dollar_quoted_string_is_read_as_text(
+        self, manager: httpx.Client, check_postgres: None
+    ) -> None:
+        run = _run_key("gbsqldollar")
+
+        _gb_one_job(manager, "e2e_gb_sql", {"run": run, "scenario": "dollar"}, "completed")
+
+        notes = [r["body"]["data"]["note"] for r in _gaps(run, "sql")]
+        assert notes == ["dollar quoted", "dollar quoted"], notes
+
+    def test_from_inside_a_call_after_a_nested_call_takes_a_value(
+        self, manager: httpx.Client, check_postgres: None
+    ) -> None:
+        run = _run_key("gbsqltrim")
+
+        _gb_one_job(
+            manager,
+            "e2e_gb_sql",
+            {"run": run, "scenario": "nested_from", "word": "XokX"},
+            "completed",
+        )
+
+        trimmed = [r["body"]["data"]["trimmed"] for r in _gaps(run, "sql")]
+        assert trimmed == ["ok", "ok"], trimmed
+
+    def test_a_value_after_a_table_from_is_refused_as_an_identifier(
+        self, manager: httpx.Client, check_postgres: None
+    ) -> None:
+        run = _run_key("gbsqltable")
+
+        message = _gb_planning_error(
+            manager, "e2e_gb_sql", {"run": run, "scenario": "from_table", "table": "test_events"}
+        )
+
+        assert "in identifier position" in message, message
+        assert "{{ name | ident }}" in message, message
+        assert _gaps(run, "sql") == []
+
+    def test_a_dict_value_is_refused_at_planning(
+        self, manager: httpx.Client, check_postgres: None
+    ) -> None:
+        run = _run_key("gbsqldict")
+
+        message = _gb_planning_error(
+            manager,
+            "e2e_gb_sql",
+            {"run": run, "scenario": "dict_value", "where": {"status": "gb-hidden"}},
+        )
+
+        assert "is a dict, which no database binds as one value" in message, message
+        assert "gb-hidden" not in message, message
+        assert _gaps(run, "sql") == []
+
+    def test_an_id_column_with_a_table_prefix_is_refused_naming_the_bare_name(
+        self, manager: httpx.Client, check_postgres: None
+    ) -> None:
+        run = _run_key("gbsqlprefix")
+
+        message = _gb_planning_error(manager, "e2e_gb_sql", {"run": run, "scenario": "id_prefix"})
+
+        assert "id_column 'e.id' must be the column's name as the query returns it" in message
+        assert "(id_column='id'" in message, message
+
+    def test_a_database_error_while_fetching_fails_the_job(
+        self, manager: httpx.Client, check_postgres: None
+    ) -> None:
+        run = _run_key("gbsqlfetch")
+
+        # Planning reads one row and succeeds; the job's fetch divides by zero.
+        job = _gb_one_job(manager, "e2e_gb_sql", {"run": run, "scenario": "fetch_error"}, "failed")
+
+        message = job["error_message"] or ""
+        assert "Failed to fetch data: " in message, job
+        assert "division by zero" in message, job
+        assert job["stats"]["error_type"] == "SourceError", job
+        assert _gaps(run, "sql") == []
+
+
+def test_an_s3_key_that_is_gone_fails_the_read_naming_it() -> None:
+    """A job's slice lists its keys at planning; one deleted before the job reads it
+    is a SourceError naming the key. The worker rebuilds the slice from its descriptor,
+    as here."""
+    import boto3
+
+    from reflowfy import SourceError
+    from reflowfy.factories.source_factory import SourceFactory
+
+    client: Any = boto3.client(
+        "s3",
+        region_name="us-east-1",
+        aws_access_key_id=GB_S3_KEY_ID,
+        aws_secret_access_key=GB_S3_SECRET,
+        endpoint_url=GB_S3_ENDPOINT,
+    )
+    try:
+        client.head_bucket(Bucket=GB_S3_BUCKET)
+    except Exception:
+        client.create_bucket(Bucket=GB_S3_BUCKET)
+    prefix = f"gb/{uuid.uuid4().hex[:8]}"
+    kept, gone = f"{prefix}/a.json", f"{prefix}/b.json"
+    client.put_object(Bucket=GB_S3_BUCKET, Key=kept, Body=b'[{"id": 1}]')
+    config = {
+        "bucket": GB_S3_BUCKET,
+        "prefix": prefix,
+        "aws_access_key_id": GB_S3_KEY_ID,
+        "aws_secret_access_key": GB_S3_SECRET,
+        "endpoint_url": GB_S3_ENDPOINT,
+    }
+    try:
+        present = SourceFactory.create("S3Source", {**config, "keys": [kept]})
+        assert present.fetch({}) == [{"data": {"id": 1}}]
+
+        missing = SourceFactory.create("S3Source", {**config, "keys": [kept, gone]})
+        with pytest.raises(SourceError) as info:
+            missing.fetch({})
+    finally:
+        client.delete_object(Bucket=GB_S3_BUCKET, Key=kept)
+
+    assert f"Failed to read object {gone}: " in str(info.value)
+    assert "NoSuchKey" in str(info.value)
+
+
+def test_the_gaps_b_source_pipelines_load_with_no_problem(api: httpx.Client) -> None:
+    body = api.get("/pipelines").json()
+    names = {p["name"] for p in body["pipelines"]}
+
+    assert set(GB_PIPELINES) <= names, sorted(set(GB_PIPELINES) - names)
+    problems = [line for line in body["problems"] if "gaps_b" in line or "e2e_gb" in line]
     assert problems == [], problems

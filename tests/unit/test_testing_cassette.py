@@ -558,3 +558,26 @@ class TestNearMisses:
         with pytest.raises(UnmockedCallError) as unrelated:
             session.http_lookup("GET", "http://zzz/none", None)
         assert "Close:" not in str(unrelated.value)
+
+    def test_a_redacted_query_value_is_not_another_query(self):
+        # The fixture keeps "tenant=***"; compared with the live "tenant=acme", a request
+        # whose body had changed was said to have another query string.
+        from reflowfy.testing import UnmockedCallError
+        from reflowfy.testing.cassette import Session
+
+        recorded = [
+            {
+                "request": {
+                    "method": "POST",
+                    "url": "http://h/orders?tenant=***&page=1",
+                    "body_sha256": "0" * 64,
+                },
+                "response": {"status": 200, "headers": {}, "body": {}},
+            }
+        ]
+        session = Session("replay", http=recorded, redact_query=["tenant"])
+
+        with pytest.raises(UnmockedCallError) as body:
+            session.http_lookup("POST", "http://h/orders?tenant=acme&page=1", b"{}")
+        assert "with another request body" in str(body.value)
+        assert "acme" not in str(body.value)

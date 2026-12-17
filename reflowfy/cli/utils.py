@@ -1,6 +1,7 @@
 """Shared utilities for CLI commands."""
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -113,9 +114,21 @@ def base_image(project_dir: Path = Path(".")) -> str:
     if env_file.is_file():
         for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
             key, sep, value = line.strip().partition("=")
-            if sep and key.strip() == "REFLOWFY_BASE_IMAGE" and value.strip():
-                return value.strip().strip("'\"")
+            image = _dotenv_value(value)
+            if sep and key.strip() == "REFLOWFY_BASE_IMAGE" and image:
+                return image
     return DEFAULT_BASE_IMAGE
+
+
+def _dotenv_value(value: str) -> str:
+    """A ``.env`` value as Docker Compose reads it: a quoted one up to its closing quote,
+    an unquoted one up to a `` #`` comment. The scaffolded line carries a comment, which
+    was read as part of the image name."""
+    value = value.strip()
+    if value[:1] in ("'", '"'):
+        quote = value[0]
+        return value[1:].partition(quote)[0]
+    return re.split(r"\s#", value, maxsplit=1)[0].strip()
 
 
 def warn_if_base_image_missing(image: str) -> None:
