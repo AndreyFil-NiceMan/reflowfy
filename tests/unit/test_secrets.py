@@ -248,6 +248,40 @@ class TestRedaction:
         # a reference is only a variable name, wherever it sits
         assert redact_config({"opts": {"$secret": "E"}}, ()) == {"opts": {"$secret": "E"}}
 
+    def test_a_declared_mapping_hides_every_value_but_a_public_headers(self) -> None:
+        # Only credential-named keys used to be hidden: a literal X-Key header of an
+        # id_based_api_source was shown by every route returning the job.
+        headers = {
+            "X-Key": "hdr-888",
+            "Accept": "application/json",
+            "content_type": "text/plain",
+            "X-Ref": {"$secret": "E"},
+            "X-Count": 3,
+        }
+        assert redact_config({"headers": headers}, ("headers",)) == {
+            "headers": {
+                "X-Key": REDACTED,
+                "Accept": "application/json",
+                "content_type": "text/plain",
+                "X-Ref": {"$secret": "E"},
+                "X-Count": REDACTED,
+            }
+        }
+        # Not declared: only credential-named keys, as before.
+        assert redact_config({"headers": {"X-Key": "k"}}, ()) == {"headers": {"X-Key": "k"}}
+
+    def test_a_literal_header_warns_and_a_public_one_does_not(self) -> None:
+        assert literal_secret_fields({"headers": {"X-Key": "k"}}, ("headers",)) == ["headers"]
+        assert literal_secret_fields({"headers": {"Accept": "json"}}, ("headers",)) == []
+
+    def test_id_based_api_source_headers_are_hidden_in_a_job_row(self) -> None:
+        source = IDBasedAPISource(
+            base_url="http://h", endpoint_template="/u/{id}", headers={"X-Key": "hdr-888"}
+        )
+        row = {"job_payload": {"source": SourceFactory.serialize(source)}}
+        shown = redact_row(row)["job_payload"]["source"]["config"]["headers"]
+        assert shown == {"X-Key": REDACTED}
+
     def test_literal_secret_fields(self) -> None:
         config = {"password": "x", "url": "http://u:p@h", "ref": {"$secret": "E"}, "n": 1}
         assert literal_secret_fields(config, ("ref",)) == ["password", "url"]

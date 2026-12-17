@@ -197,6 +197,25 @@ def mask_url_passwords_in_text(text: Optional[str]) -> Optional[str]:
     return _URL_QUERY_IN_TEXT.sub(lambda m: mask_url_password(m.group(0)), text)
 
 
+#: Headers that describe the request, not who sends it: shown inside a secret field.
+_PUBLIC_HEADERS = frozenset(
+    {
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "cache-control",
+        "content-encoding",
+        "content-language",
+        "content-type",
+        "user-agent",
+    }
+)
+
+
+def _is_public_header(key: Any) -> bool:
+    return isinstance(key, str) and key.lower().replace("_", "-") in _PUBLIC_HEADERS
+
+
 def _redact_secret_value(value: Any) -> Any:
     """Redact a value that is known to hold a credential."""
     if value is None or value == "" or _is_marker(value) or isinstance(value, SecretRef):
@@ -207,8 +226,13 @@ def _redact_secret_value(value: Any) -> Any:
             return masked  # a URL: only its password is secret
         return REDACTED
     if isinstance(value, dict):
-        # A mapping (headers, params): only its sensitive keys are secret.
-        return _redact(value, ())
+        # A mapping declared secret (headers): every value but a known-public header's.
+        # Only credential-named keys used to be hidden, so a literal X-Key was shown.
+        mapping = cast(Dict[Any, Any], value)
+        return {
+            k: _redact(v, ()) if _is_public_header(k) else _redact_secret_value(v)
+            for k, v in mapping.items()
+        }
     if isinstance(value, (list, tuple)):
         items: List[Any] = list(cast(Any, value))
         if len(items) == 2 and isinstance(items[0], str):  # (username, password)
