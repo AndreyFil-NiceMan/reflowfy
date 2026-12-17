@@ -518,7 +518,8 @@ e2e_dist = [
     "tests/e2e_distributed/test_round2_fixes.py::test_a_step_retry_named_for_key_error_retries_it_on_the_worker",
     "tests/e2e_distributed/test_round2_fixes.py::test_a_job_retry_named_for_key_error_retries_the_job",
     "tests/e2e_distributed/test_round3_fixes.py::test_the_kafka_job_message_lists_timeout_error_once",
-    "tests/e2e_distributed/test_round7_fixes.py::test_an_error_job_retry_refuses_fails_at_once",
+    "tests/e2e_distributed/test_review32_d.py::test_the_workers_not_retried_log_names_the_never_retry_match",
+    "tests/e2e_distributed/test_review32_d.py::test_the_workers_not_retried_log_says_the_error_is_not_in_retry_on",
 ]
 
 [cover.observability]
@@ -690,9 +691,17 @@ unit = [
 e2e = [
     "tests/e2e/test_core_fixes.py::TestTypedRecordSubclass::test_the_record_whose_data_breaks_the_type_is_skipped_and_counted",
     "tests/e2e/test_round10_fixes.py::TestOutputType::test_a_record_typed_output_type_is_checked_and_passes",
+    "tests/e2e/test_review32_d.py::test_a_typed_record_subclass_fails_the_job_on_a_wrong_data_type",
+    "tests/e2e/test_review32_d.py::test_validate_steps_fails_a_step_whose_subclass_return_breaks_its_data",
+    "tests/e2e/test_review32_d.py::test_validate_steps_passes_a_step_whose_subclass_return_matches",
+    "tests/e2e/cli/test_review32_d_cli.py::test_validate_reports_a_list_output_type",
+    "tests/e2e/test_core_fixes.py::TestAuthoringChecks::test_an_output_type_that_is_a_list_is_refused_at_the_class",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_core_fixes.py::test_a_typed_record_subclass_skips_the_orders_whose_data_breaks_it",
+    "tests/e2e_distributed/test_review32_d.py::test_a_typed_record_subclass_fails_the_workers_job_on_a_wrong_data_type",
+    "tests/e2e_distributed/test_review32_d.py::test_validate_steps_checks_a_subclass_return_type_on_the_worker",
+    "tests/e2e_distributed/test_review32_d.py::test_validate_in_the_distributed_project_refuses_a_list_output_type",
 ]
 
 [cover.observability]
@@ -729,12 +738,20 @@ e2e = [
     "tests/e2e/test_core_fixes.py::TestParamsAndPlanningErrors::test_records_returned_by_define_source_fail_the_run_naming_it",
     "tests/e2e/test_core_fixes.py::TestParamsAndPlanningErrors::test_an_option_typo_fails_the_job_saying_what_was_meant",
     "tests/e2e/cli/test_round10_cli.py::test_a_dict_param_with_broken_json_exits_2_saying_where",
+    "tests/e2e/test_core_fixes.py::TestAuthoringChecks::test_records_per_job_below_one_is_refused_at_the_class",
+    "tests/e2e/test_core_fixes.py::TestAuthoringChecks::test_transformation_signatures_and_options_are_checked_when_built",
+    "tests/e2e/cli/test_review32_d_cli.py::test_validate_reports_a_step_and_a_destination_without_runtime_params",
+    "tests/e2e/cli/test_review32_d_cli.py::test_validate_reports_records_per_job_that_is_not_a_whole_number_of_one_or_more",
+    "tests/e2e/cli/test_review32_d_cli.py::test_validate_reports_a_transformation_name_taken_naming_both_modules",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_core_fixes.py::test_run_refuses_a_list_parameter_given_as_broken_json",
     "tests/e2e_distributed/test_core_fixes.py::test_the_same_parameter_as_a_list_runs",
     "tests/e2e_distributed/test_core_fixes.py::test_records_from_define_source_fail_the_run_at_planning",
     "tests/e2e_distributed/test_core_fixes.py::test_an_option_typo_fails_every_job_on_the_workers_saying_what_was_meant",
+    "tests/e2e_distributed/test_review32_d.py::test_validate_in_the_distributed_project_reports_functions_without_runtime_params",
+    "tests/e2e_distributed/test_review32_d.py::test_validate_in_the_distributed_project_reports_records_per_job_below_one_or_fractional",
+    "tests/e2e_distributed/test_review32_d.py::test_validate_in_the_distributed_project_names_both_modules_of_a_duplicate_step_name",
 ]
 
 [cover.observability]
@@ -760,15 +777,20 @@ unit = [
     "tests/unit/test_abstract_pipeline_schedule.py::test_a_cron_that_never_fires_is_refused",
     "tests/unit/test_abstract_pipeline_schedule.py::test_a_cron_alias_is_accepted",
     "tests/unit/test_cli_gaps.py::TestRenderFailure::test_a_skip_record_in_a_batch_step_shows_what_to_do_instead",
+    "tests/unit/test_review32_d.py::test_the_scaffolded_pipeline_points_at_the_transformation_file_init_writes",
 ]
 e2e = [
     "tests/e2e/cli/test_review_cli_a.py::test_validate_reports_declarations_no_run_can_satisfy_and_a_six_field_cron",
     "tests/e2e/cli/test_review_cli_a.py::test_skip_record_in_a_batch_step_says_what_to_do_instead",
     "tests/e2e/cli/test_review_cli_a.py::test_the_scaffolded_pipeline_points_at_the_transformation_file_init_wrote",
+    "tests/e2e/test_core_fixes.py::TestAuthoringChecks::test_a_schedule_that_never_fires_is_refused_at_the_class",
+    "tests/e2e/cli/test_review32_d_cli.py::test_validate_reports_a_cron_that_never_fires_and_loads_a_daily_alias",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_review_fixes_a.py::test_validate_in_the_distributed_project_reports_declarations_no_run_can_satisfy",
     "tests/e2e_distributed/test_review_fixes_a.py::test_skip_record_in_a_batch_step_says_what_to_do_in_the_cli_and_on_the_worker",
+    "tests/e2e_distributed/test_review32_d.py::test_validate_in_the_distributed_project_refuses_a_cron_that_never_fires_not_daily",
+    "tests/e2e_distributed/test_review32_d.py::test_the_distributed_projects_scaffolded_pipeline_points_at_its_transformation_file",
 ]
 
 [cover.observability]
@@ -807,9 +829,11 @@ unit = [
 ]
 e2e = [
     "tests/e2e/test_round9_fixes.py::TestLocalTransformations::test_steps_declared_in_the_hook_run_again_with_this_runs_values",
+    "tests/e2e/test_review32_d.py::test_a_step_declared_in_the_hook_runs_and_another_function_under_its_name_fails_the_job",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round9_fixes.py::test_steps_declared_in_the_hook_run_on_a_worker",
+    "tests/e2e_distributed/test_review32_d.py::test_another_function_under_a_hook_declared_steps_name_fails_the_workers_job",
 ]
 
 [cover.observability]
@@ -927,12 +951,14 @@ e2e = [
     "tests/e2e/test_round8_fixes.py::TestStartPipelineChecksParams::test_an_undeclared_param_fails_the_job_and_starts_nothing",
     "tests/e2e/test_round8_fixes.py::TestStartPipelineChecksParams::test_a_negative_rate_limit_fails_the_job_and_starts_nothing",
     "tests/e2e/test_round8_fixes.py::TestStartPipelineChecksParams::test_run_pipeline_from_a_hook_refuses_and_starts_nothing",
+    "tests/e2e/test_round6_fixes.py::TestGaRunPipeline::test_an_undeclared_param_is_refused",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round8_fixes.py::TestStartChecks::test_declared_params_start_the_child_on_the_workers",
     "tests/e2e_distributed/test_round8_fixes.py::TestStartChecks::test_an_undeclared_param_fails_the_job_and_starts_nothing",
     "tests/e2e_distributed/test_round8_fixes.py::TestStartChecks::test_a_negative_rate_limit_fails_the_job_and_starts_nothing",
     "tests/e2e_distributed/test_round8_fixes.py::TestStartChecks::test_run_pipeline_from_a_hook_refuses_an_undeclared_param",
+    "tests/e2e_distributed/test_review_fixes_b.py::test_reflowfy_testing_checks_its_inputs_on_the_deployed_push_pipeline",
 ]
 
 [cover.observability]
@@ -1417,6 +1443,8 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_validate_loads_what_the_deployment_runs",
     "tests/e2e_distributed/test_core_fixes.py::test_the_public_api_lists_no_problems_beside_the_pipelines",
+    "tests/e2e_distributed/test_review32_d.py::test_two_classes_claiming_a_deployed_pipelines_name_are_refused",
+    "tests/e2e_distributed/test_review32_d.py::test_a_missing_pipeline_names_the_distributed_projects_file_that_failed_to_import",
 ]
 
 [cover.observability]
