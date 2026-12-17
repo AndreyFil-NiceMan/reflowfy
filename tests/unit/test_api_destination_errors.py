@@ -265,14 +265,20 @@ class TestHealth:
 
     async def test_a_5xx_probe_is_logged_with_its_status(self, transport, sleeps, caplog):
         # The job failed with "destination health check failed" and nothing else.
-        transport(lambda r: httpx.Response(501))
+        transport(lambda r: httpx.Response(502))
         with caplog.at_level(logging.WARNING, logger="reflowfy.destinations.api"):
             assert not await api_destination(url="https://sink.test/in?k=1").health_check()
         lines = [r for r in caplog.records if getattr(r, "event", None) == "health_check_failed"]
         assert lines and lines[0].getMessage().startswith(
-            "API destination health check failed: HEAD https://sink.test answered HTTP 501"
+            "API destination health check failed: HEAD https://sink.test answered HTTP 502"
         )
-        assert getattr(lines[0], "status_code") == 501
+        assert getattr(lines[0], "status_code") == 502
+
+    async def test_a_server_that_does_not_implement_head_is_healthy(self, transport, sleeps):
+        # http.server answers 501 to HEAD/OPTIONS it has no handler for: it is up.
+        seen = transport(lambda r: httpx.Response(501))
+        assert await api_destination(url="https://sink.test/in").health_check()
+        assert [r.method for r in seen] == ["HEAD"]
 
     async def test_the_options_probe_is_named_when_head_raised(self, transport, sleeps, caplog):
         def answer(request: httpx.Request) -> httpx.Response:

@@ -528,12 +528,14 @@ class ApiDestination(BaseDestination):
             except Exception:
                 # Some servers refuse HEAD outright; OPTIONS is the second probe.
                 response = await client.request("OPTIONS", url, timeout=5.0)
-            if response.status_code < 500:
+            # 501: the server is up and does not implement the probe's method (a stub
+            # sink with no HEAD/OPTIONS handler); it used to fail every job.
+            if response.status_code < 500 or response.status_code == 501:
                 return True
             # A 5xx used to fail the job with "destination health check failed" alone.
             logger.warning(
                 "API destination health check failed: %s %s answered HTTP %d "
-                "(a status below 500 is healthy; a stub server needs to answer HEAD)",
+                "(a status below 500, or 501, is healthy)",
                 response.request.method,
                 f"{response.request.url.scheme}://{response.request.url.netloc.decode()}",
                 response.status_code,
