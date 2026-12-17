@@ -1,6 +1,7 @@
 // Mock answers for the planned /analytics/* routes (ClickHouse history and telemetry).
 // Each function names the route it stands in for; see ui/PLAN.md §3.
-import { NOW, errorsFor, hash, rng } from './mockData'
+import { NOW, hash, rng } from './mockData'
+import { errorsFor } from './store'
 import type { Execution, Job, Pipeline } from './types'
 
 const DAY = 24 * 3_600_000

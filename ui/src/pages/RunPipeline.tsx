@@ -126,14 +126,14 @@ export function RunPipeline() {
     const real: Record<string, unknown> = { ...body }
     if (p.kind === 'push') real.records = parsed
     setBusy(true)
-    window.setTimeout(() => {
+    void (async () => {
       try {
         if (later) {
-          scheduleDlq(p.name, real, new Date(when).toISOString(), reason || 'Scheduled from the console')
+          await scheduleDlq(p.name, real, new Date(when).toISOString(), reason || 'Scheduled from the console')
           toast('ok', <>Queued in the DLQ for {new Date(when).toLocaleString('en-GB')}. <Link to="/dlq">Open DLQ</Link></>)
           navigate('/dlq')
         } else {
-          const id = runPipeline(p.name, real, { mode, rate_limit: rate ? Number(rate) : null })
+          const id = await runPipeline(p.name, real, { mode, rate_limit: rate ? Number(rate) : null })
           toast('ok', `${p.name} accepted (202). Planning has started.`)
           navigate(`/executions/${id}`)
         }
@@ -141,7 +141,7 @@ export function RunPipeline() {
         toast('fail', e instanceof ActionError ? e.message : 'The API did not answer; nothing was started.')
         setBusy(false)
       }
-    }, 450)
+    })()
   }
 
   const show = (k: string) => (touched ? allErrors[k] : undefined)
@@ -261,7 +261,7 @@ export function RunPipeline() {
             <dl className="kv">
               <dt>Route</dt>
               <dd className="mono" style={{ fontSize: 12 }}>
-                {later ? 'POST /dlq/schedule' : `POST /pipelines/${p.folder}/${p.name}/run`}
+                {later ? 'POST /dlq/schedule' : `POST ${p.run_path}`}
               </dd>
               <dt>Mode</dt>
               <dd>{mode}</dd>
@@ -283,7 +283,7 @@ export function RunPipeline() {
               )}
             </dl>
             <pre className="code code-wrap" aria-label="The same request with curl">
-              {`curl -X POST "$REFLOWFY_URL/pipelines/${p.folder}/${p.name}/run" \\\n  -H "Authorization: Bearer $REFLOWFY_API_TOKEN" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(body, null, 2).replace(/"(\[…[^"]*\])"/, '$1').replace(/\n/g, '\n     ')}'`}
+              {`curl -X POST "$REFLOWFY_URL${p.run_path}" \\\n  -H "Authorization: Bearer $REFLOWFY_API_TOKEN" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(body, null, 2).replace(/"(\[…[^"]*\])"/, '$1').replace(/\n/g, '\n     ')}'`}
             </pre>
             {touched && hasErrors && (
               <div className="callout callout-fail" role="alert">

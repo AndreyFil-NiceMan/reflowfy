@@ -50,6 +50,9 @@ export function Shell() {
   const failing = useStore((s) => s.executions.filter((e) => e.state === 'failed' && Date.parse(e.created_at) > Date.now() - 6 * 3600_000).length)
   const due = useStore((s) => s.dlq.filter((d) => Date.parse(d.scheduled_for) <= Date.now()).length)
   const paused = useStore((s) => s.schedules.filter((x) => x.paused).length)
+  const source = useStore((s) => s.source)
+  const version = useStore((s) => s.config?.version)
+  const pollError = useStore((s) => s.poll_error)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -83,10 +86,21 @@ export function Shell() {
           <span className="wordmark">Reflowfy</span>
         </Link>
         <div className="rail-env">
-          <span>
-            <strong>production-eu</strong> · distributed
-          </span>
-          <span>manager v1.1.14</span>
+          {source === 'mock' ? (
+            <>
+              <span>
+                <strong>Demo</strong> · no API here
+              </span>
+              <span>reflowfy 1.1.14 (mock)</span>
+            </>
+          ) : (
+            <>
+              <span>
+                <strong>Live</strong> · this deployment
+              </span>
+              <span>{version ? `reflowfy-api ${version}` : 'connecting…'}</span>
+            </>
+          )}
         </div>
         <nav>
           {link('/', <LayoutGrid size={17} />, 'Overview')}
@@ -123,9 +137,16 @@ export function Shell() {
               <span className="nav-count alert" style={{ marginLeft: 0 }}>{failing}</span> failed in the last 6 h
             </Link>
           )}
-          <p className="mock-flag">
-            <b>Mock data.</b> Every pipeline, number and error here is synthetic.
-          </p>
+          {source === 'mock' && (
+            <p className="mock-flag">
+              <b>Mock data.</b> No API answered, so every pipeline, number and error here is synthetic.
+            </p>
+          )}
+          {source === 'live' && pollError && (
+            <p className="mock-flag" role="status">
+              <b>Not updating.</b> {pollError}. Showing the last answer.
+            </p>
+          )}
         </div>
       </aside>
       <div className="main">

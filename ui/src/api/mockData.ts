@@ -69,7 +69,7 @@ interface ScheduleSeed {
   paused?: { reason: string; agoMin: number }
 }
 
-interface PipelineSeed extends Omit<Pipeline, 'schedules'> {
+interface PipelineSeed extends Omit<Pipeline, 'schedules' | 'run_path'> {
   scheduleSeeds: ScheduleSeed[]
 }
 
@@ -340,6 +340,7 @@ export const SCHEDULES: Schedule[] = PIPELINE_SEEDS.flatMap((p) =>
 export const PIPELINES: Pipeline[] = PIPELINE_SEEDS.map(({ scheduleSeeds: _seeds, ...p }) => ({
   ...p,
   schedules: SCHEDULES.filter((s) => s.pipeline_name === p.name),
+  run_path: `/pipelines/${p.folder ? `${p.folder}/` : ''}${p.name}/run`,
 }))
 
 const ERRORS: Record<string, { type: string; message: string }[]> = {

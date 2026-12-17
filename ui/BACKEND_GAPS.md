@@ -9,6 +9,19 @@
 > - `/auth/check` was not added: the sign-in page reads `GET /config`, which needs the token.
 >
 > P1 and later below are still open.
+>
+> **Update 2026-12-17: the UI is wired to the API** (`ui/src/api/client.ts`, `live.ts`).
+> - At start the console calls `GET /config`. An answer (or a 401) means an API is behind the
+>   page: it polls `/executions` every 3 s, and `/pipelines`, `/schedules`, `/dlq/jobs` and
+>   `/archive/jobs` every 15 s. An open execution polls `/executions/{id}/stats` every 2 s, and
+>   its jobs and errors come from `…/jobs` and `…/errors`. With no API it runs on the mock.
+> - Every action calls its real route: cancel, pause, resume, retry-failed, force-fail, the
+>   typed run route, schedule pause/resume, and DLQ schedule/dispatch/cancel.
+> - What the P1 list names still shows as missing in live mode rather than being invented:
+>   execution mode, record counts per run (shown as —), per-step records in/out, the DLQ
+>   `reason`, and a pipeline's source and destination.
+> - `npm run dev` proxies those routes to `REFLOWFY_API_URL` (default `http://localhost:8003`,
+>   the e2e stack).
 
 This audit compares every screen in the mock UI with what the services expose today. It
 checks routes, fields and stored data. It was written on 2026-12-16 against this branch's

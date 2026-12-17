@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
-import { useStore } from '../api/store'
+import { useRecordsKnown, useStore } from '../api/store'
 import type { Execution, ExecutionState } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { useLevel } from '../components/levels'
@@ -27,6 +27,7 @@ function took(e: Execution, now: number) {
 }
 
 export function Executions() {
+  const recordsKnown = useRecordsKnown()
   const executions = useStore((s) => s.executions)
   const pipelines = useStore((s) => s.pipelines)
   const { history } = useLevel()
@@ -205,8 +206,7 @@ export function Executions() {
                             : e.triggered_by === 'dlq'
                               ? 'DLQ'
                               : 'Manual / API'}
-                        {' · '}
-                        {e.mode}
+                        {e.mode && ` · ${e.mode}`}
                       </span>
                         </div>
                       </div>
@@ -226,7 +226,7 @@ export function Executions() {
                       </span>
                     </td>
                     <td className="r hide-sm">
-                      {e.state === 'pending' ? <span className="muted">—</span> : <Magnitude n={e.records_out} />}
+                      {e.state === 'pending' || !recordsKnown ? <span className="muted">—</span> : <Magnitude n={e.records_out} />}
                     </td>
                     <td className="num s-d">
                       {e.state === 'pending' ? '—' : duration(took(e, now))}

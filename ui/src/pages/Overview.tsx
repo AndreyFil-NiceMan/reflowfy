@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ArrowRight, CircleAlert, Clock3, Pause } from 'lucide-react'
-import { errorsFor, overview, useStore } from '../api/store'
+import { errorsFor, overview, useRecordsKnown, useStore } from '../api/store'
 import type { Execution, Schedule } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Capacity, Flap, JobFlow, MiniPlate, Remark, Skeleton, Spark, StateBadge, useLoaded, useNow } from '../components/bits'
@@ -84,9 +84,11 @@ export function NowRunningBoard({
                       </div>
                     </td>
                     <td className="c-mode">
-                      <span className="platform" title={e.mode === 'distributed' ? 'Distributed: Kafka and workers' : 'Local: in-process'}>
-                        {e.mode === 'distributed' ? 'Distributed' : 'Local'}
-                      </span>
+                      {e.mode && (
+                        <span className="platform" title={e.mode === 'distributed' ? 'Distributed: Kafka and workers' : 'Local: in-process'}>
+                          {e.mode === 'distributed' ? 'Distributed' : 'Local'}
+                        </span>
+                      )}
                     </td>
                     <td className="c-jobs">
                       <div className="flow-cell">
@@ -205,6 +207,7 @@ export function NextRunsBoard({ schedules, limit = 8 }: { schedules: Schedule[];
 }
 
 export function Overview() {
+  const recordsKnown = useRecordsKnown()
   const executions = useStore((s) => s.executions)
   const schedules = useStore((s) => s.schedules)
   const dlq = useStore((s) => s.dlq)
@@ -269,13 +272,13 @@ export function Overview() {
             <div>
               <dt>Records in → out</dt>
               <dd className="num">
-                {short(ov.records_last_24h.in)} → {short(ov.records_last_24h.out)}
+                {recordsKnown ? `${short(ov.records_last_24h.in)} → ${short(ov.records_last_24h.out)}` : '—'}
               </dd>
             </div>
             <div>
               <dt>Skipped · deduplicated</dt>
               <dd className="num">
-                {short(ov.records_last_24h.skipped)} · {short(ov.records_last_24h.deduplicated)}
+                {recordsKnown ? `${short(ov.records_last_24h.skipped)} · ${short(ov.records_last_24h.deduplicated)}` : '—'}
               </dd>
             </div>
           </dl>
@@ -423,7 +426,7 @@ export function Overview() {
                       {e.pipeline_name}
                     </Link>
                     <span className="sub num">
-                      {num(e.total_jobs)} jobs · {short(e.records_out)} records out
+                      {num(e.total_jobs)} jobs{recordsKnown && ` · ${short(e.records_out)} records out`}
                     </span>
                   </td>
                   <td className="num s-d">{duration(Date.parse(e.completed_at!) - Date.parse(e.created_at))}</td>

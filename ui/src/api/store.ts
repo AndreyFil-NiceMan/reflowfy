@@ -1,6 +1,9 @@
-// An in-memory stand-in for the manager: the mock data plus the actions the real routes take,
-// and a ticker that moves running executions forward so the screens show live change.
-import { useSyncExternalStore } from 'react'
+// The console's one store. Against a deployment (`GET /config` answers) it polls the API and
+// every action calls the real route; without one it is an in-memory stand-in for the manager:
+// the mock data, the actions the real routes take, and a ticker that moves runs forward.
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { ApiError, api, isConfig, type ApiConfig } from './client'
+import * as live from './live'
 import {
   ARCHIVE,
   DLQ,
@@ -8,7 +11,7 @@ import {
   NOW,
   PIPELINES,
   SCHEDULES,
-  errorsFor,
+  errorsFor as mockErrorsFor,
   hash,
   jobAt,
   nextCron,
@@ -17,6 +20,7 @@ import {
 import type {
   ArchivedDlqJob,
   DlqJob,
+  ErrorGroup,
   Execution,
   ExecutionMode,
   Job,
@@ -36,6 +40,11 @@ interface State {
   level: DataLevel
   /** Last history sync (ClickHouse), for "synced Ns ago". */
   synced_at: number
+  /** 'probing' until GET /config answers (or does not): then the API, or the mock. */
+  source: 'probing' | 'live' | 'mock'
+  config: ApiConfig | null
+  /** The last poll that failed, shown until one succeeds. */
+  poll_error: string | null
   version: number
 }
 
@@ -49,6 +58,9 @@ let state: State = {
   archive: ARCHIVE,
   level: 'telemetry',
   synced_at: Date.now(),
+  source: 'probing',
+  config: null,
+  poll_error: null,
   version: 0,
 }
 
@@ -72,6 +84,16 @@ export function useStore<T>(select: (s: State) => T): T {
 
 export class ActionError extends Error {}
 
+/** Record counts per execution: the mock has them; the manager does not report them yet. */
+export function useRecordsKnown(): boolean {
+  return useStore((s) => s.source !== 'live')
+}
+
+/** What a toast says when an action failed. */
+export function failure(err: unknown): string {
+  return err instanceof ActionError ? err.message : 'The manager did not answer. Nothing was changed.'
+}
+
 function patchExecution(id: string, fn: (e: Execution) => Execution) {
   commit({ executions: state.executions.map((e) => (e.execution_id === id ? fn(e) : e)) })
 }
@@ -87,7 +109,7 @@ const nowIso = () => new Date().toISOString()
 
 // ---- Execution actions (POST /executions/{id}/…) -------------------------------------------
 
-export function cancelExecution(id: string): { jobs_cancelled: number } {
+function mock_cancelExecution(id: string): { jobs_cancelled: number } {
   const e = find(id)
   if (TERMINAL.has(e.state)) throw new ActionError(`Execution is already ${e.state} (409)`)
   const n = e.jobs.pending + e.jobs.dispatched
@@ -102,22 +124,22 @@ export function cancelExecution(id: string): { jobs_cancelled: number } {
   return { jobs_cancelled: n }
 }
 
-export function pauseExecution(id: string) {
+function mock_pauseExecution(id: string) {
   const e = find(id)
   if (e.state !== 'running' && e.state !== 'pending') throw new ActionError(`Cannot pause a ${e.state} execution`)
   patchExecution(id, (x) => ({ ...x, state: 'paused' }))
 }
 
-export function resumeExecution(id: string) {
+function mock_resumeExecution(id: string) {
   const e = find(id)
   if (e.state !== 'paused') throw new ActionError(`Cannot resume a ${e.state} execution`)
   patchExecution(id, (x) => ({ ...x, state: 'running' }))
 }
 
-export function retryFailed(id: string, errorContains?: string): { requeued: number } {
+function mock_retryFailed(id: string, errorContains?: string): { requeued: number } {
   const e = find(id)
   if (e.state === 'paused') throw new ActionError('Execution is paused: resume it first (409)')
-  const groups = errorsFor(e)
+  const groups = mockErrorsFor(e)
   const matched = errorContains
     ? groups.filter((g) => `${g.error_type}: ${g.message}`.toLowerCase().includes(errorContains.toLowerCase()))
     : groups
@@ -134,7 +156,7 @@ export function retryFailed(id: string, errorContains?: string): { requeued: num
   return { requeued: n }
 }
 
-export function forceFail(id: string, message: string) {
+function mock_forceFail(id: string, message: string) {
   const e = find(id)
   if (TERMINAL.has(e.state)) throw new ActionError(`Execution is already ${e.state}`)
   patchExecution(id, (x) => ({ ...x, state: 'failed', completed_at: nowIso(), error_message: message || 'Force-failed by operator' }))
@@ -142,7 +164,7 @@ export function forceFail(id: string, message: string) {
 
 // ---- Runs (POST /pipelines/{folder}/{name}/run) --------------------------------------------
 
-export function runPipeline(
+function mock_runPipeline(
   name: string,
   params: Record<string, unknown>,
   opts: { mode: ExecutionMode; rate_limit: number | null },
@@ -191,7 +213,7 @@ export function runPipeline(
 
 // ---- Schedules ---------------------------------------------------------------------------------
 
-export function pauseSchedules(pipeline: string, schedule: string | null, reason: string): number {
+function mock_pauseSchedules(pipeline: string, schedule: string | null, reason: string): number {
   let changed = 0
   commit({
     schedules: state.schedules.map((s) => {
@@ -204,7 +226,7 @@ export function pauseSchedules(pipeline: string, schedule: string | null, reason
   return changed
 }
 
-export function resumeSchedules(pipeline: string, schedule: string | null): number {
+function mock_resumeSchedules(pipeline: string, schedule: string | null): number {
   let changed = 0
   commit({
     schedules: state.schedules.map((s) => {
@@ -234,7 +256,7 @@ function syncPipelineSchedules() {
 
 // ---- DLQ -------------------------------------------------------------------------------------
 
-export function cancelDlq(jobId: string) {
+function mock_cancelDlq(jobId: string) {
   const j = state.dlq.find((x) => x.job_id === jobId)
   if (!j || j.status !== 'pending') throw new ActionError('Only a pending DLQ job can be cancelled (400)')
   commit({
@@ -246,10 +268,10 @@ export function cancelDlq(jobId: string) {
   })
 }
 
-export function dispatchDlq(jobId: string): string {
+function mock_dispatchDlq(jobId: string): string {
   const j = state.dlq.find((x) => x.job_id === jobId)
   if (!j || j.status !== 'pending') throw new ActionError('Only a pending DLQ job can be dispatched')
-  const id = runPipeline(j.pipeline_name, j.job_payload, { mode: 'distributed', rate_limit: null })
+  const id = mock_runPipeline(j.pipeline_name, j.job_payload, { mode: 'distributed', rate_limit: null })
   patchExecution(id, (x) => ({ ...x, triggered_by: 'dlq' }))
   commit({
     dlq: state.dlq.filter((x) => x.job_id !== jobId),
@@ -261,7 +283,7 @@ export function dispatchDlq(jobId: string): string {
   return id
 }
 
-export function scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, reason: string) {
+function mock_scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, reason: string) {
   if (!state.pipelines.some((p) => p.name === pipeline)) throw new ActionError(`Pipeline '${pipeline}' not found (404)`)
   const r = rng(Date.now())
   commit({
@@ -283,7 +305,7 @@ export function scheduleDlq(pipeline: string, payload: Record<string, unknown>, 
 
 // ---- Reads -------------------------------------------------------------------------------------
 
-export function getJobs(e: Execution, filter: JobState | 'all', offset: number, limit: number): { jobs: Job[]; total: number } {
+function mockJobs(e: Execution, filter: JobState | 'all', offset: number, limit: number): { jobs: Job[]; total: number } {
   // The real route pages oldest first; here every position is derived on demand.
   const out: Job[] = []
   const total = filter === 'all' ? e.total_jobs : e.jobs[filter]
@@ -298,7 +320,7 @@ export function getJobs(e: Execution, filter: JobState | 'all', offset: number, 
   return { jobs: out, total }
 }
 
-export function findJob(e: Execution, jobId: string): Job | null {
+function mockFindJob(e: Execution, jobId: string): Job | null {
   for (let i = 0; i < Math.min(e.total_jobs, 20000); i++) {
     const j = jobAt(e, i)
     if (j.job_id === jobId) return j
@@ -306,9 +328,8 @@ export function findJob(e: Execution, jobId: string): Job | null {
   return null
 }
 
-export { errorsFor }
 
-export function overview(s: { executions: Execution[] }): Overview {
+function mockOverview(s: { executions: Execution[] }): Overview {
   const r = rng(hash('overview'))
   const BUCKET = 10 * 60_000
   const start = Math.floor(NOW / BUCKET) * BUCKET - 35 * BUCKET
@@ -326,7 +347,7 @@ export function overview(s: { executions: Execution[] }): Overview {
   const failing = s.executions.filter((e) => e.jobs.failed > 0 && Date.parse(e.created_at) > NOW - 24 * 3600_000)
   const byType = new Map<string, { count: number; pipelines: Set<string> }>()
   for (const e of failing) {
-    for (const g of errorsFor(e)) {
+    for (const g of mockErrorsFor(e)) {
       const v = byType.get(g.error_type) ?? { count: 0, pipelines: new Set<string>() }
       v.count += g.count
       v.pipelines.add(e.pipeline_name)
@@ -415,7 +436,7 @@ function advance(e: Execution, r: () => number): Execution {
 }
 
 let ticker: number | undefined
-export function startTicker() {
+function startTicker() {
   if (ticker !== undefined) return
   const r = rng(7)
   ticker = window.setInterval(() => {
@@ -434,4 +455,342 @@ export function setLevel(level: DataLevel) {
 /** The history sync runs every 10 s on the manager; the mock stamps it on the same beat. */
 export function markSynced() {
   commit({ synced_at: Date.now() })
+}
+
+// ---- Live: the API --------------------------------------------------------------------------
+
+const isLive = () => state.source === 'live'
+const message = (err: unknown) => (err instanceof Error ? err.message : 'The API did not answer.')
+
+/** Run a route; a refusal (404/409/422…) becomes the ActionError the screens show. */
+async function call<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn()
+  } catch (err) {
+    throw new ActionError(err instanceof ApiError && err.status ? `${err.message} (${err.status})` : message(err))
+  }
+}
+
+/** Execution ids a schedule or the DLQ started, so the list can say how a run began. */
+let startedBy = { schedule: new Set<string>(), dlq: new Set<string>() }
+let watched: Execution[] = []
+
+async function pollExecutions() {
+  const rows = await live.read.executions()
+  const prev = new Map(state.executions.map((e) => [e.execution_id, e]))
+  const listed = rows.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq))
+  const ids = new Set(listed.map((e) => e.execution_id))
+  // An execution opened by id that is older than the page keeps its place.
+  commit({ executions: [...listed, ...watched.filter((e) => !ids.has(e.execution_id))], poll_error: null })
+}
+
+async function pollCatalog() {
+  const [pipelines, schedules, dlq, archive] = await Promise.all([
+    live.read.pipelines(),
+    live.read.schedules(),
+    live.read.dlq(),
+    live.read.archive(),
+  ])
+  const sched = schedules.map((r) => live.toSchedule(r, state.executions))
+  const dlqRows = dlq.map(live.toDlq)
+  startedBy = {
+    schedule: new Set(sched.map((s) => s.last_execution_id).filter((x): x is string => Boolean(x))),
+    dlq: new Set(dlqRows.map((d) => d.execution_id).filter((x): x is string => Boolean(x))),
+  }
+  commit({
+    pipelines: pipelines.map((r) => live.toPipeline(r, sched)),
+    schedules: sched,
+    dlq: dlqRows.filter((d) => d.status === 'pending'),
+    archive: [
+      ...dlqRows
+        .filter((d) => d.status !== 'pending')
+        .map((d) => live.toArchived({ ...d, id: d.job_id, error_message: d.reason, archived_at: d.scheduled_for, scheduled_at: d.scheduled_for }, d.status === 'cancelled' ? 'cancelled' : 'completed')),
+      ...archive.map((r) => live.toArchived(r, 'failed')),
+    ].sort((a, b) => b.archived_at.localeCompare(a.archived_at)),
+    poll_error: null,
+  })
+}
+
+async function refresh(what: 'executions' | 'all' = 'executions') {
+  try {
+    if (what === 'all') await pollCatalog()
+    await pollExecutions()
+  } catch (err) {
+    commit({ poll_error: message(err) })
+  }
+}
+
+let started = false
+/** Find out whether an API is behind this page, then poll it (or run the mock ticker). */
+export function start(): () => void {
+  if (started) return () => undefined
+  started = true
+  let fast: number | undefined
+  let slow: number | undefined
+  void api<unknown>('/config')
+    .then((cfg) => {
+      if (!isConfig(cfg)) throw new Error('not the API')
+      commit({ source: 'live', config: cfg, level: 'live', executions: [], pipelines: [], schedules: [], dlq: [], archive: [] })
+    })
+    .catch((err: unknown) => {
+      // 401 is the API with a token missing or revoked: live, after sign-in.
+      if (err instanceof ApiError && err.status === 401) commit({ source: 'live', level: 'live', executions: [], pipelines: [], schedules: [], dlq: [], archive: [] })
+      else commit({ source: 'mock' })
+    })
+    .then(() => {
+      if (!isLive()) return startTicker()
+      void refresh('all')
+      fast = window.setInterval(() => !document.hidden && void refresh(), 3000)
+      slow = window.setInterval(() => !document.hidden && void refresh('all'), 15000)
+    })
+  return () => {
+    window.clearInterval(fast)
+    window.clearInterval(slow)
+  }
+}
+
+/** Sign-in calls this once the token is stored, so the first screen does not wait a poll. */
+export function reloadLive() {
+  if (isLive()) {
+    void api<unknown>('/config').then((cfg) => isConfig(cfg) && commit({ config: cfg }), () => undefined)
+    void refresh('all')
+  }
+}
+
+// ---- Actions: the real route when live, the stand-in otherwise -------------------------------
+
+export async function cancelExecution(id: string): Promise<{ jobs_cancelled: number }> {
+  if (!isLive()) return mock_cancelExecution(id)
+  const r = await call(() => live.write.cancel(id))
+  await refresh()
+  return { jobs_cancelled: typeof r.cancelled_jobs === 'number' ? r.cancelled_jobs : 0 }
+}
+
+export async function pauseExecution(id: string) {
+  if (!isLive()) return mock_pauseExecution(id)
+  await call(() => live.write.pause(id))
+  await refresh()
+}
+
+export async function resumeExecution(id: string) {
+  if (!isLive()) return mock_resumeExecution(id)
+  await call(() => live.write.resume(id))
+  await refresh()
+}
+
+export async function retryFailed(id: string, errorContains?: string): Promise<{ requeued: number }> {
+  if (!isLive()) return mock_retryFailed(id, errorContains)
+  const r = await call(() => live.write.retryFailed(id, errorContains))
+  if (r.requeued === 0) throw new ActionError('No failed jobs match')
+  await refresh()
+  return r
+}
+
+export async function forceFail(id: string, msg: string) {
+  if (!isLive()) return mock_forceFail(id, msg)
+  await call(() => live.write.forceFail(id, msg))
+  await refresh()
+}
+
+export async function runPipeline(
+  name: string,
+  params: Record<string, unknown>,
+  opts: { mode: ExecutionMode; rate_limit: number | null },
+): Promise<string> {
+  if (!isLive()) return mock_runPipeline(name, params, opts)
+  const p = state.pipelines.find((x) => x.name === name)
+  if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
+  const r = await call(() => live.write.run(p, params, opts.mode, opts.rate_limit))
+  await refresh()
+  return r.execution_id
+}
+
+export async function pauseSchedules(pipeline: string, schedule: string | null, reason: string): Promise<number> {
+  if (!isLive()) return mock_pauseSchedules(pipeline, schedule, reason)
+  const r = await call(() => live.write.pauseSchedules(pipeline, schedule, reason))
+  await refresh('all')
+  return r.changed.length
+}
+
+export async function resumeSchedules(pipeline: string, schedule: string | null): Promise<number> {
+  if (!isLive()) return mock_resumeSchedules(pipeline, schedule)
+  const r = await call(() => live.write.resumeSchedules(pipeline, schedule))
+  await refresh('all')
+  return r.changed.length
+}
+
+export async function cancelDlq(jobId: string) {
+  if (!isLive()) return mock_cancelDlq(jobId)
+  await call(() => live.write.cancelDlq(jobId))
+  await refresh('all')
+}
+
+export async function dispatchDlq(jobId: string): Promise<string> {
+  if (!isLive()) return mock_dispatchDlq(jobId)
+  const r = await call(() => live.write.dispatchDlq(jobId))
+  await refresh('all')
+  const id = r.execution_id ?? r.execution_ids[0]
+  if (!id) throw new ActionError('The DLQ job started no run')
+  return id
+}
+
+export async function scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, reason: string) {
+  if (!isLive()) return mock_scheduleDlq(pipeline, payload, at, reason)
+  // The DLQ keeps no reason of its own yet (BACKEND_GAPS P1); the time and params are sent.
+  await call(() => live.write.scheduleDlq(pipeline, payload, at))
+  await refresh('all')
+}
+
+// ---- Reads that are routes of their own when live ----------------------------------------------
+
+const errorCache = new Map<string, ErrorGroup[]>()
+
+/** The error groups of an execution: `/errors` once fetched (useErrors), else its error message. */
+export function errorsFor(e: Execution): ErrorGroup[] {
+  if (!isLive()) return mockErrorsFor(e)
+  const cached = errorCache.get(e.execution_id)
+  if (cached) return cached
+  if (e.jobs.failed === 0 && !e.error_message) return []
+  const { type, message: msg } = live.splitError(e.error_message)
+  const at = e.completed_at ?? e.created_at
+  return [{ error_type: type, message: msg, count: e.jobs.failed, first_seen: at, last_seen: at, sample_job_id: '' }]
+}
+
+export function useErrors(e: Execution | undefined): ErrorGroup[] {
+  const [, bump] = useState(0)
+  const id = e?.execution_id
+  const failed = e?.jobs.failed ?? 0
+  const liveMode = useStore((s) => s.source === 'live')
+  useEffect(() => {
+    if (!liveMode || !id || failed === 0) return
+    let alive = true
+    live.read.errors(id).then(
+      (rows) => {
+        errorCache.set(id, live.groupErrors(rows))
+        if (alive) bump((n) => n + 1)
+      },
+      () => undefined,
+    )
+    return () => {
+      alive = false
+    }
+  }, [liveMode, id, failed])
+  return e ? errorsFor(e) : []
+}
+
+/** A page of an execution's jobs: derived in the mock, `GET …/jobs` when live. */
+export function useJobs(e: Execution | undefined, filter: JobState | 'all', offset: number, limit: number) {
+  const liveMode = useStore((s) => s.source === 'live')
+  const total = e ? (filter === 'all' ? e.total_jobs : e.jobs[filter]) : 0
+  const mock = useMemo(() => (!liveMode && e ? mockJobs(e, filter, offset, limit) : null), [liveMode, e, filter, offset, limit])
+  const [fetched, setFetched] = useState<{ key: string; jobs: Job[] } | null>(null)
+  const id = e?.execution_id
+  // Refetch when the counts move, not on every poll.
+  const signal = e ? JSON.stringify(e.jobs) : ''
+  const key = `${id}|${filter}|${offset}|${limit}`
+  useEffect(() => {
+    if (!liveMode || !id) return
+    let alive = true
+    live.read.jobs(id, filter, offset, limit).then(
+      (rows) => alive && setFetched({ key, jobs: rows.map(live.toJob) }),
+      () => alive && setFetched({ key, jobs: [] }),
+    )
+    return () => {
+      alive = false
+    }
+  }, [liveMode, id, filter, offset, limit, key, signal])
+  if (mock) return { jobs: mock.jobs, total: mock.total, loading: false }
+  return { jobs: fetched?.key === key ? fetched.jobs : [], total, loading: fetched?.key !== key }
+}
+
+export function findJob(e: Execution, jobId: string, page: Job[]): Job | null {
+  return page.find((j) => j.job_id === jobId) ?? (isLive() ? null : mockFindJob(e, jobId))
+}
+
+/** Keep an open execution current: `/stats` every 2 s when live. 'missing' once it answers 404. */
+export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' {
+  const liveMode = useStore((s) => s.source === 'live')
+  const probing = useStore((s) => s.source === 'probing')
+  const present = useStore((s) => s.executions.some((e) => e.execution_id === id))
+  const [missing, setMissing] = useState<string | null>(null)
+  useEffect(() => {
+    if (!liveMode || !id) return
+    let alive = true
+    const tick = () =>
+      live.read.stats(id).then(
+        (s) => {
+          if (!alive) return
+          const current = state.executions.find((e) => e.execution_id === id)
+          const next = live.withStats(current ?? live.toExecution(s, undefined, startedBy.schedule, startedBy.dlq), s)
+          if (!current) watched = [...watched.filter((e) => e.execution_id !== id), next]
+          commit({ executions: current ? state.executions.map((e) => (e.execution_id === id ? next : e)) : [...state.executions, next] })
+        },
+        (err: unknown) => {
+          if (alive && err instanceof ApiError && err.status === 404) setMissing(id)
+        },
+      )
+    void tick()
+    const t = window.setInterval(() => !document.hidden && void tick(), 2000)
+    return () => {
+      alive = false
+      window.clearInterval(t)
+    }
+  }, [liveMode, id])
+  if (probing) return 'loading'
+  if (!liveMode) return present ? 'ready' : 'missing'
+  if (missing === id) return 'missing'
+  return present ? 'ready' : 'loading'
+}
+
+/** The overview: the mock's, or what the executions in hand say when live. */
+export function overview(s: { executions: Execution[] }): Overview {
+  if (!isLive()) return mockOverview(s)
+  const DAY = 24 * 3600_000
+  const now = Date.now()
+  const day = s.executions.filter((e) => Date.parse(e.created_at) > now - DAY)
+  const sum = (f: (e: Execution) => number) => day.reduce((a, e) => a + f(e), 0)
+  const BUCKET = 10 * 60_000
+  const start0 = Math.floor(now / BUCKET) * BUCKET - 35 * BUCKET
+  // Jobs of the runs that ended in each 10 minutes: what Postgres can say without a history.
+  const throughput = Array.from({ length: 36 }, (_, i) => {
+    const from = start0 + i * BUCKET
+    const ended = s.executions.filter((e) => {
+      const t = e.completed_at ? Date.parse(e.completed_at) : NaN
+      return t >= from && t < from + BUCKET
+    })
+    return {
+      at: new Date(from).toISOString(),
+      completed: ended.reduce((a, e) => a + e.jobs.completed + e.jobs.deduplicated, 0),
+      failed: ended.reduce((a, e) => a + e.jobs.failed, 0),
+    }
+  })
+  const byType = new Map<string, { count: number; pipelines: Set<string> }>()
+  for (const e of day) {
+    for (const g of errorsFor(e)) {
+      const v = byType.get(g.error_type) ?? { count: 0, pipelines: new Set<string>() }
+      v.count += g.count
+      v.pipelines.add(e.pipeline_name)
+      byType.set(g.error_type, v)
+    }
+  }
+  const down = Boolean(state.poll_error)
+  return {
+    services: [
+      { name: 'API', status: down ? 'degraded' : 'ok', detail: state.config ? `reflowfy-api ${state.config.version}` : 'answering' },
+      { name: 'Manager', status: down ? 'down' : 'ok', detail: down ? (state.poll_error ?? '') : 'answering through the API' },
+    ],
+    workers: { online: 0, busy: 0, partitions: 0 },
+    jobs_last_24h: {
+      completed: sum((e) => e.jobs.completed),
+      failed: sum((e) => e.jobs.failed),
+      deduplicated: sum((e) => e.jobs.deduplicated),
+      retried: sum((e) => e.jobs_retry_scheduled),
+    },
+    records_last_24h: { in: 0, out: 0, skipped: 0, deduplicated: 0 },
+    throughput,
+    incident: null,
+    failures_by_type: [...byType.entries()]
+      .map(([error_type, v]) => ({ error_type, count: v.count, pipelines: [...v.pipelines] }))
+      .sort((a, b) => b.count - a.count),
+  }
 }

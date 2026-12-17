@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowRight, Pause, Play } from 'lucide-react'
-import { pauseSchedules, resumeSchedules, useStore } from '../api/store'
+import { failure, pauseSchedules, resumeSchedules, useRecordsKnown, useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, JobFlow, Magnitude, Plate, StateBadge } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
@@ -11,6 +11,7 @@ import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/leve
 import { ago, clock, countdown, cronText, dayClock, duration, num } from '../lib/format'
 
 export function PipelineDetail() {
+  const recordsKnown = useRecordsKnown()
   const { name = '' } = useParams()
   const p = useStore((s) => s.pipelines.find((x) => x.name === name))
   const runs = useStore((s) => s.executions.filter((e) => e.pipeline_name === name))
@@ -160,7 +161,7 @@ export function PipelineDetail() {
               <dt>End hook</dt>
               <dd>{p.has_end_hook ? 'on_execution_complete / _failed' : 'None'}</dd>
               <dt>Run path</dt>
-              <dd className="mono">/pipelines/{p.folder}/{p.name}/run</dd>
+              <dd className="mono">{p.run_path}</dd>
             </dl>
           </div>
         </section>
@@ -220,7 +221,7 @@ export function PipelineDetail() {
                   </td>
                   <td className="r">
                     {s.paused ? (
-                      <button className="btn btn-sm" onClick={() => { resumeSchedules(p.name, s.schedule_name); toast('ok', `${s.schedule_name} resumed. It runs at its next cron time, not at once.`) }}>
+                      <button className="btn btn-sm" onClick={() => resumeSchedules(p.name, s.schedule_name).then(() => toast('ok', `${s.schedule_name} resumed. It runs at its next cron time, not at once.`), (err: unknown) => toast('fail', failure(err)))}>
                         <Play size={12} /> Resume
                       </button>
                     ) : (
@@ -276,7 +277,7 @@ export function PipelineDetail() {
                     <span className="sub num">{num(r.total_jobs)} jobs</span>
                   </td>
                   <td className="r">
-                    <Magnitude n={r.records_out} />
+                    {recordsKnown ? <Magnitude n={r.records_out} /> : <span className="muted">—</span>}
                   </td>
                   <td>
                     <StateBadge state={r.state} />
@@ -300,8 +301,11 @@ export function PipelineDetail() {
             <button
               className="btn btn-primary"
               onClick={() => {
-                pauseSchedules(p.name, pausing, reason)
-                toast('ok', `${pausing} paused. A manual run still works.`)
+                const name = pausing
+                pauseSchedules(p.name, name, reason).then(
+                  () => toast('ok', `${name} paused. A manual run still works.`),
+                  (err: unknown) => toast('fail', failure(err)),
+                )
                 setPausing(null)
                 setReason('')
               }}

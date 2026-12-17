@@ -74,6 +74,8 @@ export interface Pipeline {
   records_per_job: number | null
   has_end_hook: boolean
   schedules: Schedule[]
+  /** The API's typed run route (POST), e.g. /pipelines/billing/orders/run. */
+  run_path: string
 }
 
 export interface ChildRun {
@@ -89,8 +91,10 @@ export interface Execution {
   execution_id: string
   pipeline_name: string
   state: ExecutionState
-  mode: ExecutionMode
-  triggered_by: 'api' | 'schedule' | 'dlq' | 'pipeline_start'
+  /** null: the manager does not record it yet (BACKEND_GAPS P1). */
+  mode: ExecutionMode | null
+  /** null: not known (a live run with no parent, schedule or DLQ entry pointing at it). */
+  triggered_by: 'api' | 'schedule' | 'dlq' | 'pipeline_start' | null
   created_at: string
   started_at: string | null
   completed_at: string | null

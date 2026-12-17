@@ -1,11 +1,14 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Eye, EyeOff, KeyRound } from 'lucide-react'
+import { ApiError, TOKEN_KEY, api, isConfig } from '../api/client'
+import { reloadLive, useStore } from '../api/store'
 
 /**
  * One token for the whole console (D15): REFLOWFY_API_TOKEN, entered once per tab and kept in
  * sessionStorage, which the browser clears when the tab closes. The page is served by the api,
- * so there is no URL to enter. The mock accepts any non-empty token.
+ * so there is no URL to enter. The token is checked with GET /config before it is kept; the mock
+ * (no API behind the page) accepts any non-empty token.
  */
 export function SignIn() {
   const navigate = useNavigate()
@@ -13,6 +16,8 @@ export function SignIn() {
   const [show, setShow] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const source = useStore((s) => s.source)
+  const config = useStore((s) => s.config)
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -21,10 +26,30 @@ export function SignIn() {
       return
     }
     setBusy(true)
-    window.setTimeout(() => {
-      sessionStorage.setItem('reflowfy.token', 'mock')
+    if (source !== 'live') {
+      sessionStorage.setItem(TOKEN_KEY, 'mock')
       navigate('/')
-    }, 500)
+      return
+    }
+    const t = token.trim()
+    api<unknown>('/config', { token: t }).then(
+      (cfg) => {
+        if (!isConfig(cfg)) throw new ApiError(0, 'The API answered with something else. Is this the Reflowfy API?')
+        sessionStorage.setItem(TOKEN_KEY, t)
+        reloadLive()
+        navigate('/')
+      },
+      (err: unknown) => {
+        setBusy(false)
+        setError(
+          err instanceof ApiError && err.status === 401
+            ? 'The API refused this token. Check REFLOWFY_API_TOKEN on the api.'
+            : err instanceof Error
+              ? err.message
+              : 'The API did not answer.',
+        )
+      },
+    )
   }
 
   return (
@@ -36,7 +61,7 @@ export function SignIn() {
         </div>
         <div>
           <h1>Sign in</h1>
-          <p>production-eu · reflowfy-api 1.1.14</p>
+          <p>{source === 'live' ? `reflowfy-api${config ? ` ${config.version}` : ''}` : 'Demo data: no API behind this page'}</p>
         </div>
         <div className="field">
           <label htmlFor="token">API token</label>

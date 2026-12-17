@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
 import { CircleCheck, Eye, EyeOff } from 'lucide-react'
 import { Crumbs } from '../components/Crumbs'
 import { useToast } from '../components/overlays'
@@ -10,6 +9,8 @@ import { LEVEL_LABEL } from '../components/levels'
 export function Settings() {
   const toast = useToast()
   const level = useStore((s) => s.level)
+  const source = useStore((s) => s.source)
+  const config = useStore((s) => s.config)
   const [token, setToken] = useState('')
   const [show, setShow] = useState(false)
   const [tested, setTested] = useState<null | 'ok' | 'fail' | 'busy'>(null)
@@ -179,13 +180,17 @@ export function Settings() {
             <div className="panel-body">
               <dl className="kv">
                 <dt>Console</dt>
-                <dd>Mock build: synthetic data, no requests leave the browser</dd>
-                <dt>API</dt>
-                <dd>reflowfy 1.1.14 (mock)</dd>
-                <dt>Needs from the API</dt>
                 <dd>
-                  <span className="mono">GET /executions</span> (list), job detail, response models and live events: planned, see{' '}
-                  <Link to="/executions">Executions</Link> for what they drive.
+                  {source === 'live'
+                    ? 'Live: every screen reads this deployment through its API'
+                    : 'Demo: no API answered GET /config, so the data is synthetic and nothing leaves the browser'}
+                </dd>
+                <dt>API</dt>
+                <dd>{source === 'live' ? `reflowfy-api ${config?.version ?? '…'}${config?.auth ? ' · token required' : ' · no token set'}` : 'none'}</dd>
+                <dt>Not reported yet</dt>
+                <dd>
+                  Execution mode, record counts per run, per-step records and job totals: planned, see{' '}
+                  <span className="mono">ui/BACKEND_GAPS.md</span>.
                 </dd>
                 <dt>Shortcuts</dt>
                 <dd>

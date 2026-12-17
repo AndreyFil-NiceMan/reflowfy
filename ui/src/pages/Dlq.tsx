@@ -34,15 +34,15 @@ export function Dlq() {
     if (!form.pipeline) return setFormErr('Choose a pipeline.')
     if (!form.at) return setFormErr('Choose when it should run.')
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return setFormErr('Params must be a JSON object.')
-    try {
-      scheduleDlq(form.pipeline, payload as Record<string, unknown>, new Date(form.at).toISOString(), form.reason || 'Scheduled from the console')
-      toast('ok', `${form.pipeline} queued for ${new Date(form.at).toLocaleString('en-GB')}.`)
-      setAdding(false)
-      setForm({ pipeline: '', payload: '{\n  \n}', at: '', reason: '' })
-      setFormErr('')
-    } catch (e) {
-      setFormErr(e instanceof ActionError ? e.message : 'The manager did not answer.')
-    }
+    scheduleDlq(form.pipeline, payload as Record<string, unknown>, new Date(form.at).toISOString(), form.reason || 'Scheduled from the console').then(
+      () => {
+        toast('ok', `${form.pipeline} queued for ${new Date(form.at).toLocaleString('en-GB')}.`)
+        setAdding(false)
+        setForm({ pipeline: '', payload: '{\n  \n}', at: '', reason: '' })
+        setFormErr('')
+      },
+      (e: unknown) => setFormErr(e instanceof ActionError ? e.message : 'The manager did not answer.'),
+    )
   }
 
   return (
@@ -125,12 +125,10 @@ export function Dlq() {
                               <button
                                 className="btn btn-sm"
                                 onClick={() => {
-                                  try {
-                                    const id = dispatchDlq(j.job_id)
-                                    toast('ok', <>Started {j.pipeline_name} now. <Link to={`/executions/${id}`}>Open execution</Link></>)
-                                  } catch (e) {
-                                    toast('fail', e instanceof ActionError ? e.message : 'Could not start it.')
-                                  }
+                                  dispatchDlq(j.job_id).then(
+                                    (id) => toast('ok', <>Started {j.pipeline_name} now. <Link to={`/executions/${id}`}>Open execution</Link></>),
+                                    (e: unknown) => toast('fail', e instanceof ActionError ? e.message : 'Could not start it.'),
+                                  )
                                 }}
                               >
                                 <Play size={12} /> Run now
@@ -208,12 +206,11 @@ export function Dlq() {
               className="btn btn-danger-solid"
               onClick={() => {
                 if (!confirm) return
-                try {
-                  cancelDlq(confirm.job_id)
-                  toast('ok', `Queued ${confirm.pipeline_name} run cancelled and archived.`)
-                } catch (e) {
-                  toast('fail', e instanceof ActionError ? e.message : 'Could not cancel it.')
-                }
+                const job = confirm
+                cancelDlq(job.job_id).then(
+                  () => toast('ok', `Queued ${job.pipeline_name} run cancelled and archived.`),
+                  (e: unknown) => toast('fail', e instanceof ActionError ? e.message : 'Could not cancel it.'),
+                )
                 setConfirm(null)
               }}
             >

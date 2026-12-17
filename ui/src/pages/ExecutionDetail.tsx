@@ -7,11 +7,14 @@ import {
   errorsFor,
   findJob,
   forceFail,
-  getJobs,
   pauseExecution,
   resumeExecution,
   retryFailed,
+  useErrors,
+  useJobs,
+  useRecordsKnown,
   useStore,
+  useWatchExecution,
 } from '../api/store'
 import { JOB_STATES } from '../api/types'
 import type { Execution, Job, JobState } from '../api/types'
@@ -51,12 +54,24 @@ export function ExecutionDetail() {
     setParams(next, { replace: true })
   }
 
-  const errors = useMemo(() => (execution ? errorsFor(execution) : []), [execution])
-  const jobs = useMemo(
-    () => (execution ? getJobs(execution, jobFilter, (jobPage - 1) * JOB_PAGE, JOB_PAGE) : { jobs: [], total: 0 }),
-    [execution, jobFilter, jobPage],
+  const watch = useWatchExecution(id)
+  const recordsKnown = useRecordsKnown()
+  const rec = (n: number) => (recordsKnown ? num(n) : '—')
+  const errors = useErrors(execution)
+  const jobs = useJobs(execution, jobFilter, (jobPage - 1) * JOB_PAGE, JOB_PAGE)
+  const openJob = useMemo(
+    () => (execution && openJobId ? findJob(execution, openJobId, jobs.jobs) : null),
+    [execution, openJobId, jobs.jobs],
   )
-  const openJob = useMemo(() => (execution && openJobId ? findJob(execution, openJobId) : null), [execution, openJobId])
+
+  if (!execution && watch === 'loading') {
+    return (
+      <>
+        <Crumbs title="Execution" items={[{ label: 'Executions', to: '/executions' }, { label: shortId(id) }]} />
+        <Skeleton rows={8} />
+      </>
+    )
+  }
 
   if (!execution) {
     return (
@@ -75,9 +90,9 @@ export function ExecutionDetail() {
   const end = e.completed_at ? Date.parse(e.completed_at) : Date.now()
   const parent = e.parent_execution_id ? allExecutions.find((x) => x.execution_id === e.parent_execution_id) : null
 
-  const act = (fn: () => string) => {
+  const act = async (fn: () => Promise<string>) => {
     try {
-      toast('ok', fn())
+      toast('ok', await fn())
     } catch (err) {
       toast('fail', err instanceof ActionError ? err.message : 'The manager did not answer. Nothing was changed.')
     }
@@ -104,7 +119,7 @@ export function ExecutionDetail() {
           <span className="num">
             {terminal ? 'Took' : 'Running for'} {e.state === 'pending' ? '—' : duration(end - Date.parse(e.created_at))}
           </span>
-          <span>{e.mode === 'distributed' ? 'Distributed (Kafka + workers)' : 'Local (in-process)'}</span>
+          {e.mode && <span>{e.mode === 'distributed' ? 'Distributed (Kafka + workers)' : 'Local (in-process)'}</span>}
           <span>
             {e.triggered_by === 'schedule'
               ? 'Started by a schedule'
@@ -123,12 +138,12 @@ export function ExecutionDetail() {
         </div>
         <div className="exec-actions">
           {e.state === 'running' || e.state === 'pending' ? (
-            <button className="btn" onClick={() => act(() => (pauseExecution(e.execution_id), 'Paused. Jobs already in flight will finish; nothing new is sent.'))}>
+            <button className="btn" onClick={() => void act(async () => (await pauseExecution(e.execution_id), 'Paused. Jobs already in flight will finish; nothing new is sent.'))}>
               <Pause size={14} /> Pause
             </button>
           ) : null}
           {e.state === 'paused' && (
-            <button className="btn btn-primary" onClick={() => act(() => (resumeExecution(e.execution_id), 'Resumed. A new dispatch loop picked the execution up.'))}>
+            <button className="btn btn-primary" onClick={() => void act(async () => (await resumeExecution(e.execution_id), 'Resumed. A new dispatch loop picked the execution up.'))}>
               <Play size={14} /> Resume
             </button>
           )}
@@ -228,22 +243,22 @@ export function ExecutionDetail() {
       <dl className="figures" aria-label="Records">
         <div className="figure">
           <dt>Records in</dt>
-          <dd className="num"><Flap value={num(e.records_in)} /></dd>
+          <dd className="num"><Flap value={rec(e.records_in)} /></dd>
           <span className="note">fetched by the source</span>
         </div>
         <div className="figure">
           <dt>Records out</dt>
-          <dd className="num"><Flap value={num(e.records_out)} /></dd>
+          <dd className="num"><Flap value={rec(e.records_out)} /></dd>
           <span className="note">sent to {pipeline?.destination.type ?? 'the destination'}</span>
         </div>
         <div className="figure">
           <dt>Skipped</dt>
-          <dd className="num">{num(e.records_skipped)}</dd>
+          <dd className="num">{rec(e.records_skipped)}</dd>
           <span className="note">see job steps for reasons</span>
         </div>
         <div className="figure">
           <dt>Deduplicated</dt>
-          <dd className="num">{num(e.records_deduplicated)}</dd>
+          <dd className="num">{rec(e.records_deduplicated)}</dd>
           <span className="note">{pipeline?.enable_duplicate_records ? 'dedup off for this pipeline' : `by ${pipeline?.dedup_key ?? 'record content'}`}</span>
         </div>
         <div className="figure">
@@ -273,7 +288,7 @@ export function ExecutionDetail() {
         </div>
 
         <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="panel" style={{ borderTop: 0 }}>
-          {!loaded ? (
+          {!loaded || (tab === 'jobs' && jobs.loading) ? (
             <Skeleton rows={6} />
           ) : tab === 'jobs' ? (
             <JobsTab e={e} jobs={jobs.jobs} total={jobs.total} filter={jobFilter} page={jobPage} set={set} />
@@ -314,7 +329,7 @@ export function ExecutionDetail() {
               className="btn btn-danger-solid"
               onClick={() => {
                 setDialog(null)
-                act(() => `Cancelled. ${num(cancelExecution(e.execution_id).jobs_cancelled)} jobs that had not started were cancelled.`)
+                void act(async () => `Cancelled. ${num((await cancelExecution(e.execution_id)).jobs_cancelled)} jobs that had not started were cancelled.`)
               }}
             >
               Cancel execution
@@ -343,7 +358,7 @@ export function ExecutionDetail() {
               className="btn btn-danger-solid"
               onClick={() => {
                 setDialog(null)
-                act(() => (forceFail(e.execution_id, failMsg), 'Marked failed. Its on_execution_failed hook will run once.'))
+                void act(async () => (await forceFail(e.execution_id, failMsg), 'Marked failed. Its on_execution_failed hook will run once.'))
               }}
             >
               Mark failed
@@ -375,7 +390,7 @@ export function ExecutionDetail() {
               className="btn btn-primary"
               onClick={() => {
                 setDialog(null)
-                act(() => `${num(retryFailed(e.execution_id, retryFilter || undefined).requeued)} jobs requeued. The execution is running again.`)
+                void act(async () => `${num((await retryFailed(e.execution_id, retryFilter || undefined)).requeued)} jobs requeued. The execution is running again.`)
                 setRetryFilter('')
               }}
             >
@@ -393,8 +408,8 @@ export function ExecutionDetail() {
           <select id="retry-filter" className="select" value={retryFilter} onChange={(ev) => setRetryFilter(ev.target.value)}>
             <option value="">Any error ({num(e.jobs.failed)} jobs)</option>
             {errors.map((g) => (
-              <option key={g.error_type} value={g.error_type}>
-                {g.error_type} ({num(g.count)} jobs)
+              <option key={`${g.error_type}:${g.message}`} value={g.message}>
+                {g.error_type}: {g.message.length > 60 ? `${g.message.slice(0, 60)}…` : g.message} ({num(g.count)} jobs)
               </option>
             ))}
           </select>
@@ -524,7 +539,7 @@ function ErrorsTab({
   return (
     <div>
       {errors.map((g) => (
-        <div key={g.error_type} className="error-group">
+        <div key={`${g.error_type}:${g.message}`} className="error-group">
           <div style={{ display: 'grid', gap: 6, minWidth: 0 }}>
             <span className="error-type">
               <i aria-hidden="true" /> {g.error_type}
@@ -538,7 +553,7 @@ function ErrorsTab({
             </span>
             <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
               {e.state !== 'paused' && (
-                <button className="btn btn-sm" onClick={() => onRetry(g.error_type)}>
+                <button className="btn btn-sm" onClick={() => onRetry(g.message)}>
                   <RotateCcw size={13} /> Retry these {num(g.count)}
                 </button>
               )}
@@ -641,7 +656,7 @@ function ParamsTab({ e }: { e: Execution }) {
           <dt>In-flight window</dt>
           <dd className="num">{num(e.max_in_flight)} jobs</dd>
           <dt>Mode</dt>
-          <dd>{e.mode}</dd>
+          <dd>{e.mode ?? 'Not recorded'}</dd>
           <dt>Created</dt>
           <dd className="num">{fullTime(e.created_at)}</dd>
           <dt>Started</dt>

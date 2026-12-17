@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Pause, Play } from 'lucide-react'
-import { pauseSchedules, resumeSchedules, useStore } from '../api/store'
+import { failure, pauseSchedules, resumeSchedules, useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
 import { Flap, stateLabel, useNow } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
@@ -123,8 +123,10 @@ export function Schedules() {
                           className="btn btn-sm btn-primary"
                           style={{ background: 'var(--amber)', borderColor: 'var(--amber)', color: 'var(--amber-ink)' }}
                           onClick={() => {
-                            resumeSchedules(s.pipeline_name, s.schedule_name)
-                            toast('ok', `${s.pipeline_name} / ${s.schedule_name} resumed. It runs at its next cron time, not at once.`)
+                            resumeSchedules(s.pipeline_name, s.schedule_name).then(
+                              () => toast('ok', `${s.pipeline_name} / ${s.schedule_name} resumed. It runs at its next cron time, not at once.`),
+                              (err: unknown) => toast('fail', failure(err)),
+                            )
                           }}
                         >
                           <Play size={12} /> Resume
@@ -184,8 +186,10 @@ export function Schedules() {
                       className="btn btn-sm"
                       disabled={p === 0}
                       onClick={() => {
-                        const n = resumeSchedules(name, null)
-                        toast('ok', `${n} ${n === 1 ? 'schedule' : 'schedules'} of ${name} resumed.`)
+                        resumeSchedules(name, null).then(
+                          (n) => toast('ok', `${n} ${n === 1 ? 'schedule' : 'schedules'} of ${name} resumed.`),
+                          (err: unknown) => toast('fail', failure(err)),
+                        )
                       }}
                     >
                       <Play size={12} /> Resume all
@@ -211,8 +215,10 @@ export function Schedules() {
               className="btn btn-primary"
               onClick={() => {
                 if (!target) return
-                const n = pauseSchedules(target.pipeline, target.schedule, reason)
-                toast('ok', `${n} ${n === 1 ? 'schedule' : 'schedules'} paused. Manual runs still work.`)
+                pauseSchedules(target.pipeline, target.schedule, reason).then(
+                  (n) => toast('ok', `${n} ${n === 1 ? 'schedule' : 'schedules'} paused. Manual runs still work.`),
+                  (err: unknown) => toast('fail', failure(err)),
+                )
                 setTarget(null)
                 setReason('')
               }}

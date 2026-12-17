@@ -2,7 +2,7 @@ import { StrictMode, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createHashRouter, Link, RouterProvider } from 'react-router-dom'
 import './index.css'
-import { startTicker } from './api/store'
+import { start } from './api/store'
 import { Shell } from './components/Shell'
 import { Crumbs } from './components/Crumbs'
 import { Empty } from './components/bits'
@@ -53,7 +53,7 @@ const router = createHashRouter([
 ])
 
 function App() {
-  useEffect(() => startTicker(), [])
+  useEffect(() => start(), [])
   return (
     <ToastProvider>
       <RouterProvider router={router} />
