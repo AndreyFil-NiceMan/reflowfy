@@ -93,6 +93,8 @@ class BatchReport:
     """The started pipelines this batch ran at the call (``--follow-starts``)."""
     start_notes: List[str] = field(default_factory=lambda: [])
     """Where what ran at the call differs from what production would start."""
+    jobs_not_run: bool = False
+    """A job failed and the plan had more, which this preview did not run."""
 
     @property
     def ok(self) -> bool:
@@ -120,6 +122,7 @@ class BatchReport:
             "records_sent": self.records_sent,
             "destinations_failed_optional": len(self.failed_optional),
             "jobs_dropped": list(self.jobs_dropped),
+            **({"jobs_not_run": True} if self.jobs_not_run else {}),
             "started_pipelines": [
                 {
                     "pipeline": r.pipeline,
@@ -393,10 +396,22 @@ def render_params(params: Dict[str, Any], opts: TestOptions, indent: str = "") -
         console.print(f"{indent}  [dim]{key}[/dim] = {escape(repr(shown[key]))}")
 
 
+def _render_failure_of(
+    error: BaseException, report: BatchReport, opts: TestOptions, indent: str
+) -> None:
+    render_failure(error, opts, indent)
+    if report.jobs_not_run:
+        # Nothing said that the rest of the plan was skipped; a worker runs every job.
+        console.print(
+            f"{indent}   [yellow]stopped at this job: the plan's later jobs were not run "
+            f"(production runs every job)[/yellow]"
+        )
+
+
 def report_batch(report: BatchReport, opts: TestOptions, indent: str = "") -> None:
     """Render one batch's outcome."""
     if report.error is not None and report.fetched == 0 and not report.applied:
-        render_failure(report.error, opts, indent)
+        _render_failure_of(report.error, report, opts, indent)
         return
 
     for reason in report.jobs_dropped:
@@ -411,7 +426,7 @@ def report_batch(report: BatchReport, opts: TestOptions, indent: str = "") -> No
 
     render_steps(report, opts, indent)
     if report.error is not None:
-        render_failure(report.error, opts, indent)
+        _render_failure_of(report.error, report, opts, indent)
         return
     render_records(report, opts, indent)
     render_starts(report, indent)

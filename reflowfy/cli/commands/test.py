@@ -177,6 +177,7 @@ def run_batch(
         report.jobs_dropped = result.jobs_dropped
         report.started_pipelines = result.started_pipelines
         report.error = result.error
+        report.jobs_not_run = result.jobs_not_run
         for job in result.jobs:
             report.start_notes.extend(start_notes(job))
 

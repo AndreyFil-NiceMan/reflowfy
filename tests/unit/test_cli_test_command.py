@@ -853,6 +853,21 @@ class TestRun:
         traceback_part = result.output.split("--- full traceback ---", 1)[1]
         assert "No mapping found for [nope]" in traceback_part
 
+    def test_a_failed_job_says_the_rest_of_the_plan_was_not_run(self):
+        # bob's job (2 of 3) failed and carol's was silently never run.
+        _pipeline("cli_not_run", transforms=[Explode()], batch_size=1)
+        result = invoke("cli_not_run", "--no-input", "--dry-run")
+        assert result.exit_code == 1
+        assert "the plan's later jobs were not run" in " ".join(result.output.split())
+        as_json = invoke("cli_not_run", "--no-input", "--dry-run", "--json")
+        assert json.loads(as_json.stdout)["batches"][0]["jobs_not_run"] is True
+
+    def test_a_failed_last_job_has_no_such_note(self):
+        _pipeline("cli_last_fails", transforms=[Explode()], data=RECORDS[:2], batch_size=1)
+        result = invoke("cli_last_fails", "--no-input", "--dry-run", "--json")
+        assert result.exit_code == 1
+        assert "jobs_not_run" not in json.loads(result.stdout)["batches"][0]
+
     def test_verbose_shows_params_timings_and_full_traceback(self):
         _pipeline("cli_verbose", transforms=[Upper(), Explode()])
         result = invoke("cli_verbose", "--no-input", "--dry-run", "-vv")

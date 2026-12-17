@@ -45,6 +45,9 @@ class PipelineResult:
     jobs: List[JobResult] = field(default_factory=lambda: [])
     error: Optional[BaseException] = None
     """The failure that stopped the run: a job's, or the planning's."""
+    jobs_not_run: bool = False
+    """True when a job failed and the plan had more jobs, which were not run (a worker
+    runs every job; this run stops at the first failure)."""
 
     @property
     def ok(self) -> bool:

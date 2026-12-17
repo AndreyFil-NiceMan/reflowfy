@@ -19,7 +19,6 @@ load_dotenv()
 from reflowfy import __version__  # noqa: E402
 
 from reflowfy.core.api_auth import install_api_auth  # noqa: E402
-from reflowfy.core.secrets import mask_error_text  # noqa: E402
 from reflowfy.reflow_manager.redaction import public_row, redact_row  # noqa: E402
 from reflowfy.observability.context import bind_log_context  # noqa: E402
 from reflowfy.observability.logging import setup_logging  # noqa: E402
@@ -473,6 +472,8 @@ async def get_execution_errors(
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> List[Dict[str, Any]]:
     """Get all failed jobs with their error messages and tracebacks."""
+    from reflowfy.core.secrets import mask_error_text
+
     failed_jobs = manager.job_manager.get_jobs(execution_id, state=JobState.FAILED)
     if not failed_jobs:
         execution = manager.get_execution(execution_id)

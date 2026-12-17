@@ -10,7 +10,20 @@ in-memory capture, and the network is answered by mocks or a recorded fixture.
 import copy
 import inspect
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, cast, List, Mapping, Optional, Set, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    cast,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+)
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
@@ -327,7 +340,8 @@ def execute(
     session.in_job = False
     session.current_step = None
     try:
-        for planned in plan_slices(plan(), flat):
+        planned_jobs = iter(plan_slices(plan(), flat))
+        for planned in planned_jobs:
             remaining = None if limit is None else limit - result.fetched
             if remaining is not None and remaining <= 0:
                 break
@@ -392,6 +406,7 @@ def execute(
                 if isinstance(exc, TransformationError):
                     job.steps = [s for s in exc.applied_steps if isinstance(s, AppliedStep)]
                 result.error = exc
+                result.jobs_not_run = _more_planned(planned_jobs)
                 break
             finally:
                 job.followed = list(starts.followed)
@@ -405,6 +420,15 @@ def execute(
     if problem is not None:
         raise problem
     return result
+
+
+def _more_planned(planned_jobs: Iterator[Any]) -> bool:
+    """Whether the plan holds another job after the one that failed. Planning only
+    (no fetch); a plan that fails there is reported as having more."""
+    try:
+        return next(planned_jobs, None) is not None
+    except Exception:  # its own error is not the run's
+        return True
 
 
 def _refuse_undeclared(pipeline: AbstractPipeline[Any], params: Dict[str, Any]) -> None:

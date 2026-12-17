@@ -622,3 +622,52 @@ class TestUnansweredCallsAreNotSkipped:
             assert (
                 apply_transformation(lookup_or_skip, make_records([{"id": 1}])).skip_reasons == {}
             )
+
+
+@transformation("tk_fail_on_id")
+def fail_on_id(records: Any, params: Any, *, bad: int) -> Any:
+    if any(r["id"] == bad for r in records):
+        raise ValueError("bad id")
+    return records
+
+
+class FailsMidPlan(AbstractPipeline[RuntimeParams]):
+    name = "tk_fails_mid_plan"
+    bad_id = 2
+
+    def define_jobs(self, runtime_params: Any) -> Any:
+        for i in range(1, 5):
+            yield job([{"id": i}])
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return [fail_on_id(bad=self.bad_id)]
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        return CaptureDestination()
+
+
+class TestStoppingAtAFailedJob:
+    """The run stops at the first failed job; nothing said the plan had more."""
+
+    def test_more_planned_jobs_are_reported_as_not_run(self):
+        result = run_pipeline(FailsMidPlan)
+        assert len(result.jobs) == 2 and isinstance(result.error, TransformationError)
+        assert result.jobs_not_run is True
+
+    def test_the_last_job_failing_leaves_nothing_not_run(self):
+        class FailsLast(FailsMidPlan):
+            name = "tk_fails_last"
+            bad_id = 4
+
+        result = run_pipeline(FailsLast)
+        assert len(result.jobs) == 4 and result.error is not None
+        assert result.jobs_not_run is False
+
+    def test_a_plan_that_breaks_after_the_failure_counts_as_more(self):
+        from reflowfy.testing.runner import _more_planned
+
+        def plan() -> Iterator[Any]:
+            raise RuntimeError("planning broke")
+            yield
+
+        assert _more_planned(plan()) is True
