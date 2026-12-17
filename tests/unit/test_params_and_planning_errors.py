@@ -172,7 +172,11 @@ class TestOptionHints:
         def anything(*args: Any) -> Any:
             return args[0]
 
-        transformation(name="pe_star_args")(anything)
+        built = transformation(name="pe_star_args")(anything)
+
+        step = built()  # no options to bind: *args takes the records and runtime_params
+        assert (built.name, step.name, step.options) == ("pe_star_args", "pe_star_args", {})
+        assert step.apply([{"id": 1}], {}) == [{"id": 1}]
 
     def test_a_per_record_destination_gets_the_same_hints(self) -> None:
         with pytest.raises(TypeError) as info:

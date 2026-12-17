@@ -456,7 +456,7 @@ none = "template validation: the run fails at planning as before (SqlTemplateErr
 what = """elastic_source planning: an unknown window_mode is refused; an Elasticsearch error
 while planning is a SourceError; docs_per_job < 1 is refused; range on an unmapped sort field
 fails at planning; no empty job is planned; a max_slices cap is logged; size and max_slices
-below 1 are refused like docs_per_job."""
+below 1 are refused like docs_per_job. Range windows whose first sort key is not a field fail planning naming what they got ('(no sort)', or "(got '_doc')")."""
 source = ["reflowfy/sources/elastic.py"]
 unit = [
     "tests/unit/test_connector_fixes.py::TestElasticWindowMode::test_an_unknown_mode_is_refused",
@@ -468,6 +468,7 @@ unit = [
     "tests/unit/test_elastic_range_windows.py::test_a_templated_size_is_checked_once_resolved",
     "tests/unit/test_elastic_range_windows.py::test_range_on_an_unmapped_sort_field_fails_at_planning",
     "tests/unit/test_elastic_range_windows.py::test_the_scan_plans_no_empty_last_window",
+    "tests/unit/test_elastic_range_windows.py::test_the_range_sort_error_names_the_rejected_key",
 ]
 e2e = [
     "tests/e2e/test_round3_fixes.py::TestElasticPlanningErrors::test_a_misspelt_window_mode_fails_the_run",
@@ -478,6 +479,8 @@ e2e = [
     "tests/e2e/test_round10_fixes.py::TestElasticSize::test_size_zero_fails_the_run_at_planning",
     "tests/e2e/test_review32_c.py::TestElasticPlanning::test_max_slices_zero_fails_the_run_at_planning",
     "tests/e2e/test_review32_c.py::TestElasticPlanning::test_the_scan_plans_no_empty_job_after_the_last_value",
+    "tests/e2e/test_round3_fixes.py::TestGbElasticRangePlanning::test_range_windows_without_a_sort_fail_planning_saying_so",
+    "tests/e2e/test_review32_h.py::test_range_windows_sorted_by_doc_fail_planning_naming_the_key",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round3_fixes.py::test_a_misspelt_window_mode_fails_the_run",
@@ -488,6 +491,8 @@ e2e_dist = [
     "tests/e2e_distributed/test_review32_c.py::test_elastic_size_zero_fails_the_run_at_planning",
     "tests/e2e_distributed/test_review32_c.py::test_elastic_max_slices_zero_fails_the_run_at_planning",
     "tests/e2e_distributed/test_review32_c.py::test_the_elastic_scan_plans_no_empty_job_after_the_last_value",
+    "tests/e2e_distributed/test_review32_h.py::test_range_windows_without_a_sort_fail_planning_saying_no_sort",
+    "tests/e2e_distributed/test_review32_h.py::test_range_windows_sorted_by_doc_fail_planning_naming_the_key",
 ]
 
 [cover.observability]
@@ -529,7 +534,7 @@ logs = ["job_retry_exhausted"]
 what = """A failed job is counted under the error a framework wrapper hid (the cause of a
 PipelineError raised by define_destination etc., of a step's TransformationError, of a
 per-record destination's RecordDestinationError), not the wrapper: stats error_type,
-error_history, the job_failed / job_retry_exhausted logs and jobs_failed_total."""
+error_history, the job_failed / job_retry_exhausted logs and jobs_failed_total. A SourceError needs no original_error: SourceError(source_type, message) is the job's error and job_retry retries it (it raised a TypeError in its place, which is never retried)."""
 source = [
     "reflowfy/core/exceptions.py",
     "reflowfy/core/job_retry.py",
@@ -548,10 +553,12 @@ e2e = [
     "tests/e2e/test_round9_fixes.py::TestFailureType::test_a_define_destination_error_is_counted_under_its_own_type",
     "tests/e2e/test_round10_fixes.py::TestFailureType::test_the_wrapped_error_is_the_jobs_error_type_and_metric_label",
     "tests/e2e/test_round10_fixes.py::TestFailureType::test_no_failure_is_counted_as_the_wrapper",
+    "tests/e2e/test_review32_h.py::test_a_source_error_without_original_error_is_the_jobs_error_and_is_retried",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round9_fixes.py::test_a_define_destination_error_is_the_jobs_error_type",
     "tests/e2e_distributed/test_round10_fixes.py::test_the_wrapped_error_is_the_workers_job_error_type",
+    "tests/e2e_distributed/test_review32_h.py::test_a_source_error_without_original_error_fails_the_workers_job_and_is_retried",
 ]
 
 [cover.observability]
@@ -712,7 +719,7 @@ what = """Planning and authoring errors say what to do: a list parameter given a
 refused (422); records returned by define_source fail the run naming define_source and
 mock_source; an option typo says 'did you mean' (the function named only when it differs);
 a step function without runtime_params is refused at decoration; records_per_job must be
-a whole number >= 1; a duplicate transformation name names both modules."""
+a whole number >= 1; a duplicate transformation name names both modules. define_jobs returning records instead of jobs fails planning saying, in words, to wrap them with chunk(records, size=N) or put them in a list of one element (the hint said '[records]', which Rich swallowed); an option close to no real one lists the options the step takes ('; it takes factor', or '; it takes no options')."""
 source = [
     "reflowfy/core/abstract_pipeline.py",
     "reflowfy/core/options.py",
@@ -731,6 +738,12 @@ unit = [
     "tests/unit/test_params_and_planning_errors.py::TestDefineSourceReturningRecords::test_a_list_of_record_dicts_names_define_source_and_mock_source",
     "tests/unit/test_params_and_planning_errors.py::test_plan_slices_says_how_to_make_one_job_without_rich_markup",
     "tests/unit/test_transformation_registry.py::test_re_registering_a_name_is_rejected_and_keeps_the_first",
+    "tests/unit/test_params_and_planning_errors.py::TestOptionHints::test_star_args_counts_as_taking_them",
+    "tests/unit/test_params_and_planning_errors.py::TestOptionHints::test_a_missing_option_lists_what_the_step_takes",
+    "tests/unit/test_params_and_planning_errors.py::TestOptionHints::test_an_unknown_option_far_from_any_lists_what_the_step_takes",
+    "tests/unit/test_params_and_planning_errors.py::TestOptionHints::test_a_step_without_options_says_so",
+    "tests/unit/test_params_and_planning_errors.py::TestOptionHints::test_several_typos_are_all_named",
+    "tests/unit/test_params_and_planning_errors.py::TestOptionHints::test_a_per_record_destination_gets_the_same_hints",
 ]
 e2e = [
     "tests/e2e/test_core_fixes.py::TestParamsAndPlanningErrors::test_run_refuses_a_list_parameter_given_as_broken_json",
@@ -743,6 +756,10 @@ e2e = [
     "tests/e2e/cli/test_review32_d_cli.py::test_validate_reports_a_step_and_a_destination_without_runtime_params",
     "tests/e2e/cli/test_review32_d_cli.py::test_validate_reports_records_per_job_that_is_not_a_whole_number_of_one_or_more",
     "tests/e2e/cli/test_review32_d_cli.py::test_validate_reports_a_transformation_name_taken_naming_both_modules",
+    "tests/e2e/test_review32_h.py::test_define_jobs_returning_records_fails_planning_saying_how_to_make_one_job",
+    "tests/e2e/test_review32_h.py::test_an_option_far_from_any_fails_the_job_listing_what_the_step_takes",
+    "tests/e2e/test_review32_h.py::test_an_option_given_to_a_step_without_options_says_it_takes_none",
+    "tests/e2e/test_review32_h.py::test_the_option_it_takes_builds_the_step_and_the_record_arrives",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_core_fixes.py::test_run_refuses_a_list_parameter_given_as_broken_json",
@@ -752,6 +769,10 @@ e2e_dist = [
     "tests/e2e_distributed/test_review32_d.py::test_validate_in_the_distributed_project_reports_functions_without_runtime_params",
     "tests/e2e_distributed/test_review32_d.py::test_validate_in_the_distributed_project_reports_records_per_job_below_one_or_fractional",
     "tests/e2e_distributed/test_review32_d.py::test_validate_in_the_distributed_project_names_both_modules_of_a_duplicate_step_name",
+    "tests/e2e_distributed/test_review32_h.py::test_define_jobs_returning_records_fails_planning_saying_how_to_make_one_job",
+    "tests/e2e_distributed/test_review32_h.py::test_an_option_far_from_any_fails_the_workers_job_listing_what_the_step_takes",
+    "tests/e2e_distributed/test_review32_h.py::test_an_option_given_to_a_step_without_options_says_it_takes_none_on_the_worker",
+    "tests/e2e_distributed/test_review32_h.py::test_the_option_it_takes_builds_the_step_on_the_worker",
 ]
 
 [cover.observability]
@@ -762,7 +783,7 @@ what = """Declarations no run can satisfy are refused when the pipeline is const
 key typed date/tuple/set/Any, a Param default its own type or choices refuse) so validate
 and GET /pipelines report them; a schedule cron without five fields is refused; reflowfy
 test shows what to do for SkipRecord raised in a batch step; the scaffolded pipeline points
-at the real transformation file."""
+at the real transformation file. A cron that never fires (no date matches it, e.g. '0 0 31 2 *') is refused at class definition too, and a cron with the wrong number of fields says how many it has."""
 source = [
     "reflowfy/core/abstract_pipeline.py",
     "reflowfy/templates/pipeline_template.py",
@@ -898,7 +919,7 @@ none = "traceback hygiene: the same failure, without a misleading chained except
 [[cover]]
 what = """start_pipeline refuses a dict, str or scalar as records (they became keys or
 characters); a /run the manager refuses (4xx), or never gets (it refused the API's token:
-a 502 naming REFLOWFY_API_TOKEN), answers with the manager's reason and no execution_id."""
+a 502 naming REFLOWFY_API_TOKEN), answers with the manager's reason and no execution_id. A /run that never reached the manager (it is down or unreachable) answers 502 'ReflowManager HTTP error: …' with no execution_id, since nothing was created under the id the API picked."""
 source = [
     "reflowfy/core/pipeline_starts.py",
     "reflowfy/api/routes.py",
@@ -917,10 +938,12 @@ unit = [
 e2e = [
     "tests/e2e/test_round3_fixes.py::TestStartPipelineRecords::test_records_that_are_not_a_list_fail_the_job_that_asked",
     "tests/e2e/test_round3_fixes.py::TestApiRunRefusedByTheManager::test_the_managers_reason_comes_back_with_no_execution_id",
+    "tests/e2e/test_core_fixes.py::TestApiToManagerErrors::test_an_unreachable_manager_is_an_upstream_error_with_nothing_created",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round3_fixes.py::test_start_pipeline_records_that_are_not_a_list_fail_the_job",
     "tests/e2e_distributed/test_round3_fixes.py::test_a_run_the_manager_refuses_answers_its_reason_with_no_execution_id",
+    "tests/e2e_distributed/test_review32_h.py::test_a_run_sent_while_the_manager_is_down_is_a_502_naming_no_execution",
 ]
 e2e_exempt = { "reflowfy/execution/distributed_executor.py:248-253" = "the manager refusing the API's own token: both stacks give the API and the manager one REFLOWFY_API_TOKEN, unit-tested", "reflowfy/execution/distributed_executor.py:327-327" = "_rejection is only asked about a non-upstream error, and an httpx error that is neither a TransportError nor an HTTPStatusError (DecodingError, TooManyRedirects) needs a manager that answers with a broken body or redirects, which the stack's manager never does, unit-tested", "reflowfy/execution/distributed_executor.py:330-331" = "a 4xx from /run whose body is not JSON: the manager (FastAPI) always answers its 4xx in JSON, unit-tested" }
 
@@ -1390,15 +1413,17 @@ unit = [
     "tests/unit/test_pause_backlog.py::test_a_running_execution_still_claims",
     "tests/unit/test_pause_backlog.py::test_a_finished_job_of_a_paused_execution_is_a_redelivery",
     "tests/unit/test_pause_backlog.py::test_the_message_is_skipped_counted_and_commits",
+    "tests/unit/test_review32_f.py::test_a_job_handed_back_for_a_paused_execution_logs_job_paused",
 ]
 e2e = [
     "tests/e2e/test_round2_fixes.py::TestLiveCounters::test_listing_pause_resume_and_cancel_answer_with_live_counts",
     "tests/e2e/test_round2_fixes.py::TestLiveCounters::test_a_paused_run_keeps_its_backlog_pending_and_resume_delivers_it_once",
+    "tests/e2e/test_review32_f.py::TestPausedHandBack::test_a_job_claimed_after_its_execution_paused_is_handed_back_and_logged",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round8_fixes.py::test_a_pause_stops_the_backlog_on_the_workers_and_resume_delivers_the_rest_once",
+    "tests/e2e_distributed/test_review32_f.py::test_a_pause_hands_the_backlog_back_on_the_workers_and_logs_job_paused",
 ]
-e2e_exempt = { "reflowfy/worker/job_store.py:135-153" = "a worker receiving an already-dispatched message of a paused execution: local mode has no Kafka backlog; distributed test covers it", "reflowfy/worker/executor.py:362-366" = "the paused hand-back on a worker: local mode has no Kafka backlog; distributed test covers it", "reflowfy/worker/job_stats.py:105" = "outcome of the paused hand-back, reached only on a Kafka worker; distributed test covers it" }
 
 [cover.observability]
 logs = ["job_paused"]
@@ -1411,7 +1436,7 @@ e2e_exempt = { "reflowfy/core/registry.py:195-195" = "PipelineRegistry.clear() i
 what = """Project problems are not silent: two classes claiming one pipeline name are refused
 and listed, files that failed to import are recorded (reset per scan) and named when a
 pipeline is missing, `reflowfy validate` lists every pipeline and problem (exit 1), and
-`reflowfy test` refuses to run until they are fixed."""
+`reflowfy test` refuses to run until they are fixed. A project with no pipeline at all is not reported clean: validate says 'No pipelines found (is this a reflowfy project?)' and exits 1."""
 source = [
     "reflowfy/core/registry.py",
     "reflowfy/core/pipeline_discovery.py",
@@ -1433,18 +1458,21 @@ unit = [
     "tests/unit/test_cli_test_command.py::TestProjectProblems::test_a_file_that_failed_to_import_fails_the_command",
     "tests/unit/test_cli_test_command.py::TestProjectProblems::test_two_classes_with_one_name_fail_the_command",
     "tests/unit/test_user_dx.py::test_a_missing_pipeline_names_the_files_that_failed_to_import",
+    "tests/unit/test_cli_validate.py::test_no_pipelines_exits_1",
 ]
 e2e = [
     "tests/e2e/cli/test_cli_against_services.py::test_a_project_that_does_not_load_is_reported",
     "tests/e2e/cli/test_cli_against_services.py::test_discovery_progress_shows_only_with_v",
     "tests/e2e/cli/test_round8_cli.py::test_a_missing_pipeline_names_the_file_that_failed_to_import",
     "tests/e2e/test_core_fixes.py::TestPipelineProblems::test_the_api_lists_no_problems_for_a_healthy_project",
+    "tests/e2e/cli/test_round9_cli.py::test_validate_with_no_pipeline_fails",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_validate_loads_what_the_deployment_runs",
     "tests/e2e_distributed/test_core_fixes.py::test_the_public_api_lists_no_problems_beside_the_pipelines",
     "tests/e2e_distributed/test_review32_d.py::test_two_classes_claiming_a_deployed_pipelines_name_are_refused",
     "tests/e2e_distributed/test_review32_d.py::test_a_missing_pipeline_names_the_distributed_projects_file_that_failed_to_import",
+    "tests/e2e_distributed/test_review32_g.py::test_validate_in_the_distributed_project_says_when_no_pipeline_is_left",
 ]
 
 [cover.observability]
@@ -1483,7 +1511,7 @@ one JSON object as records is refused, not wrapped; a dict param's broken JSON s
 it breaks; a wrong-typed -p value is shown (masked
 for credentials); credential params are masked in everything it prints; records for a
 pipeline that is not a PushPipeline, a limit below one and an ambiguous file with
---no-input exit 2."""
+--no-input exit 2. An undeclared -p key for a pipeline that declares its parameters exits 2 naming the key, the close parameter ('did you mean ...?') when there is one, and the declared parameters (it used to warn and pass the value through)."""
 source = [
     "reflowfy/cli/commands/preview_inputs.py",
     "reflowfy/cli/commands/preview_report.py",
@@ -1506,6 +1534,9 @@ unit = [
     "tests/unit/test_cli_test_command.py::TestPushBatches::test_one_json_object_is_refused_not_wrapped",
     "tests/unit/test_cli_test_command.py::TestPushBatches::test_text_that_parses_is_not_called_broken",
     "tests/unit/test_cli_test_command.py::TestPushBatches::test_a_broken_json_object_param_says_where_it_breaks",
+    "tests/unit/test_cli_test_command.py::TestParams::test_an_undeclared_flag_is_a_usage_error_with_a_suggestion",
+    "tests/unit/test_cli_test_command.py::TestParams::test_an_undeclared_flag_with_nothing_close_has_no_suggestion",
+    "tests/unit/test_cli_test_command.py::TestResolvePipeline::test_several_pipelines_with_no_input_refuses_to_guess",
 ]
 e2e = [
     "tests/e2e/cli/test_cov_a_cli_commands.py::test_parameter_flags_and_errors",
@@ -1537,7 +1568,7 @@ dropped by SkipJob; -l below the pushed records warns; the Where list leaves out
 standard-library frames; a define_jobs generator is named, not shown by address; a
 PushPipeline's Source line shows StaticSource(N records); -v shows each job's params;
 all jobs failing exits 1; every source is serialized as the manager does (round-trip
-check, literal credential warning); -vv keeps brackets in the full traceback."""
+check, literal credential warning); -vv keeps brackets in the full traceback. The Source and Destination lines are cut at 160 characters below -vv ('… (+N chars, -vv for full)') and shown whole at -vv; discovery's progress lines show only with -v (a file that fails to load is still warned about; the logger's level is put back when the command ends); the summary's ', N skipped (step: n, …)' names only the steps that skipped records (a per-record step, a record_type check, a destination's route). The note that started pipelines run at the call is printed once per command, and only when a start is followed (not for a run that starts nothing, nor with --no-follow-starts). User text (an error message, a record of the sample, the user's line of code) is escaped for Rich markup, so its brackets print as written at every verbosity. A destination's error is shown as the destination wrote it (the record's position), not the httpx error under it, whose URL is filled from the record. A failing @destination(per_record=True) prints 'Destination route failed', the destination's message, then 'caused by' and the function's own error; with no exception under it there is no 'caused by' line. --json batches carry records_sent (records, beside sent_count) and tree_ok (false when a pipeline the batch started failed), and the text report names each started pipeline that failed ('✗ started pipeline X failed (depth n); see above')."""
 source = [
     "reflowfy/cli/commands/preview_report.py",
     "reflowfy/cli/commands/test.py",
@@ -1558,6 +1589,17 @@ unit = [
     "tests/unit/test_cli_follow_starts.py::test_report_batch_names_a_started_pipeline_that_failed",
     "tests/unit/test_cli_test_command.py::TestRun::test_brackets_in_the_full_traceback_are_kept",
     "tests/unit/test_cli_test_command.py::TestPushBatches::test_every_job_failing_exits_one_in_text_and_json",
+    "tests/unit/test_cli_test_command.py::TestOutputAccuracy::test_a_long_source_is_shown_in_full_only_at_vv",
+    "tests/unit/test_cli_test_command.py::TestOutputAccuracy::test_discovery_progress_is_hidden_unless_verbose",
+    "tests/unit/test_cli_test_command.py::TestRun::test_the_skip_summary_names_only_the_steps_that_skipped",
+    "tests/unit/test_cli_test_command.py::TestOutputAccuracy::test_the_summary_names_each_step_that_skipped",
+    "tests/unit/test_cli_follow_starts.py::test_the_follow_note_is_said_once_and_only_when_a_start_is_followed",
+    "tests/unit/test_cli_follow_starts.py::test_the_follow_note_is_not_repeated_at_depth_2",
+    "tests/unit/test_cli_test_command.py::TestOutputAccuracy::test_user_text_with_brackets_is_printed_literally",
+    "tests/unit/test_cli_test_command.py::TestHelpers::test_root_cause_keeps_a_destination_error",
+    "tests/unit/test_cli_test_command.py::TestOutputAccuracy::test_a_destination_error_is_shown_without_the_library_error_under_it",
+    "tests/unit/test_cli_test_command.py::TestOutputAccuracy::test_a_failing_route_names_the_destination_and_its_cause",
+    "tests/unit/test_changed_edges.py::test_a_route_failure_with_no_cause_shows_no_caused_by",
 ]
 e2e = [
     "tests/e2e/cli/test_cli_against_services.py::test_sends_to_the_api",
@@ -1575,6 +1617,18 @@ e2e = [
     "tests/e2e/cli/test_review32_a.py::test_verbose_shows_each_jobs_own_params",
     "tests/e2e/cli/test_review32_a.py::test_a_source_a_worker_could_not_rebuild_fails_the_run",
     "tests/e2e/cli/test_review32_a.py::test_a_literal_credential_in_a_source_is_warned_about",
+    "tests/e2e/cli/test_review32_f_cli.py::test_a_long_source_is_cut_unless_vv_and_the_run_still_sends_every_record",
+    "tests/e2e/cli/test_review32_f_cli.py::test_discovery_is_quiet_without_v_but_still_warns_about_a_file_that_fails",
+    "tests/e2e/cli/test_review32_f_cli.py::test_the_skip_summary_names_only_the_steps_that_skipped",
+    "tests/e2e/cli/test_cli_against_services.py::test_discovery_progress_shows_only_with_v",
+    "tests/e2e/cli/test_cli_against_services.py::test_a_started_pipeline_runs_at_the_call_and_sends_for_real",
+    "tests/e2e/cli/test_round10_cli.py::test_a_destination_error_is_shown_as_the_destination_wrote_it",
+    "tests/e2e/cli/test_round10_cli.py::test_a_route_failure_names_the_destination_and_its_cause",
+    "tests/e2e/cli/test_review32_g_cli.py::test_brackets_in_a_message_a_line_and_a_record_print_as_written",
+    "tests/e2e/cli/test_review32_g_cli.py::test_the_destinations_error_is_shown_not_the_http_librarys",
+    "tests/e2e/cli/test_review32_g_cli.py::test_a_failing_route_names_the_destination_then_its_cause",
+    "tests/e2e/cli/test_review32_g_cli.py::test_a_route_with_no_exception_under_it_has_no_caused_by_line",
+    "tests/e2e/cli/test_review32_g_cli.py::test_the_follow_note_is_said_once_and_only_when_a_start_is_followed",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink",
@@ -1584,6 +1638,15 @@ e2e_dist = [
     "tests/e2e_distributed/test_review32_a.py::test_a_define_jobs_generator_is_named_and_the_workers_run_its_jobs",
     "tests/e2e_distributed/test_review32_a.py::test_verbose_shows_each_jobs_own_share_as_each_worker_job_gets_it",
     "tests/e2e_distributed/test_review32_a.py::test_sources_are_serialized_as_the_manager_does",
+    "tests/e2e_distributed/test_review32_f.py::test_reflowfy_test_cuts_a_long_source_unless_vv_and_the_workers_get_every_record",
+    "tests/e2e_distributed/test_review32_f.py::test_reflowfy_test_shows_discovery_progress_only_with_v",
+    "tests/e2e_distributed/test_review32_f.py::test_the_skip_summary_names_only_the_steps_that_skipped_as_the_workers_count_them",
+    "tests/e2e_distributed/test_review32_g.py::test_brackets_in_a_message_a_record_and_a_line_print_as_written",
+    "tests/e2e_distributed/test_review32_g.py::test_the_destinations_error_is_shown_not_the_http_librarys_as_the_workers_store_it",
+    "tests/e2e_distributed/test_review32_g.py::test_a_failing_route_names_the_destination_then_its_cause_as_the_workers_count_it",
+    "tests/e2e_distributed/test_review32_g.py::test_a_route_with_no_exception_under_it_has_no_caused_by_line",
+    "tests/e2e_distributed/test_review32_g.py::test_the_follow_note_is_said_once_and_only_when_a_start_is_followed",
+    "tests/e2e_distributed/test_review32_g.py::test_a_started_pipeline_that_failed_is_named_and_json_says_tree_ok_false",
 ]
 
 [cover.observability]
@@ -1747,7 +1810,7 @@ what = """Scaffolding: the compose file gives the manager and the API host.docke
 the starter pipeline names the real run route; `new pipeline` says what is left to write;
 the starter test xfails only on the stub's 'not implemented'; the scaffolded pyproject sets
 asyncio_mode; init's agents note; skill install keeps a docs address's query after /mcp and
-masks a credential in it."""
+masks a credential in it. init over a folder already there says '✔ Exists src/<folder>/' instead of 'Created'."""
 source = [
     "reflowfy/cli/commands/init_cmd.py",
     "reflowfy/cli/commands/new_cmd.py",
@@ -1766,6 +1829,7 @@ unit = [
     "tests/unit/test_init_env.py::test_init_scaffolds_a_uv_project_and_no_requirements_txt",
     "tests/unit/test_agent_context.py::TestDocsUrl::test_a_query_stays_after_the_mcp_path",
     "tests/unit/test_agent_context.py::TestDocsUrl::test_the_cli_masks_a_credential_in_the_address_and_warns",
+    "tests/unit/test_cli_build_run_new.py::TestInit::test_a_folder_already_there_says_exists",
 ]
 e2e = [
     "tests/e2e/cli/test_round7_cli.py::test_the_scaffold_compose_reaches_services_on_the_host",
@@ -1793,7 +1857,7 @@ what = """build, run and deploy: build and run --build check that the base image
 (environment, then .env) and say to docker load it; build honours IMAGE_TAG and says when
 nothing was pushed; a missing uv.lock only needs uv lock; deploy hands helm the secrets
 (password/token leaves, the API token from --api-token / REFLOWFY_API_TOKEN or
---api-token-secret) in a private values file and warns when the Routes are open."""
+--api-token-secret) in a private values file and warns when the Routes are open. A failed docker build or push says 'docker exited with code N; its error is in the output above' (python-on-whales' message pointed at a stack trace that is not printed), adding the registry/login hint only when pushing."""
 source = [
     "reflowfy/cli/commands/build.py",
     "reflowfy/cli/commands/run.py",
@@ -1813,6 +1877,8 @@ unit = [
     "tests/unit/test_cli_deploy_unit.py::TestApiToken::test_the_token_from_the_env_goes_in_the_secret_values_file",
     "tests/unit/test_cli_deploy_unit.py::TestApiToken::test_an_existing_secret_is_named_instead",
     "tests/unit/test_cli_deploy_unit.py::TestApiToken::test_no_token_is_a_warning_naming_the_open_routes",
+    "tests/unit/test_cli_build_run_new.py::TestBuild::test_a_docker_failure_names_the_exit_code_not_a_missing_stack_trace",
+    "tests/unit/test_cli_build_run_new.py::TestBuild::test_a_docker_build_failure_without_push_says_build",
 ]
 e2e = [
     "tests/e2e/cli/test_cov_a_cli_commands.py::test_deploy_builds_the_helm_command",
@@ -1822,6 +1888,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_review_fixes_b.py::test_build_and_run_check_the_base_image_and_build_honours_image_tag",
     "tests/e2e_distributed/test_review_fixes_b.py::test_deploy_hands_helm_the_secrets_in_a_private_file_and_warns_of_open_routes",
+    "tests/e2e_distributed/test_review32_g.py::test_a_failed_docker_build_in_the_distributed_project_names_dockers_exit_code",
 ]
 
 [cover.observability]
@@ -1885,12 +1952,19 @@ source = [
 ]
 unit = [
     "tests/unit/test_fan_out.py::TestWorkerDedup::test_a_failed_optional_destination_gets_the_records_on_the_next_run",
+    "tests/unit/test_review32_f.py::test_the_claims_of_a_failed_optional_destination_are_given_back_and_logged",
+    "tests/unit/test_review32_f.py::test_an_unhealthy_optional_destination_gives_back_its_claims",
+    "tests/unit/test_review32_f.py::test_a_job_whose_optional_destinations_all_worked_gives_back_nothing",
 ]
 e2e = [
     "tests/e2e/test_round10_fixes.py::TestOptionalDestinationDedup::test_a_failed_optional_destination_gets_the_records_on_the_next_run",
+    "tests/e2e/test_review32_f.py::TestOptionalClaimsReleased::test_a_failed_optional_destinations_claims_are_given_back_and_logged",
+    "tests/e2e/test_review32_f.py::TestOptionalClaimsReleased::test_an_unhealthy_optional_destination_gives_back_its_claims",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round10_fixes.py::test_a_failed_optional_destination_gets_the_records_on_the_next_run",
+    "tests/e2e_distributed/test_review32_f.py::test_a_failed_optional_destinations_claims_are_given_back_and_logged_on_the_worker",
+    "tests/e2e_distributed/test_review32_f.py::test_an_unhealthy_optional_destination_gives_back_its_claims_on_the_worker",
 ]
 
 [cover.observability]
@@ -2011,3 +2085,23 @@ e2e_dist = [
 
 [cover.observability]
 none = "response masking only; no outcome to log or count"
+
+[[cover]]
+what = """One fan_out (or other RecordDestination) instance that define_destination returns for
+every job (built once and kept, e.g. in __init__ or a module) starts each job afresh: route()
+forgets the last job's groups, routed records, failed optional destinations and unhealthy
+optional groups, so a job's destinations_failed_optional counts only its own failures. The
+second job used to report the first job's failed optional destination as well."""
+source = ["reflowfy/destinations/record.py"]
+unit = [
+    "tests/unit/test_fan_out.py::TestFanOut::test_one_instance_used_for_two_jobs_starts_each_job_afresh",
+]
+e2e = [
+    "tests/e2e/test_review32_f.py::TestReusedFanOut::test_one_fan_out_instance_used_for_every_job_starts_each_job_afresh",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_review32_f.py::test_one_fan_out_instance_on_a_worker_starts_each_job_afresh",
+]
+
+[cover.observability]
+stats = ["destinations_failed_optional"]
