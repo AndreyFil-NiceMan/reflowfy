@@ -26,7 +26,9 @@ Endpoints
     GET  /users/... via /api/{run}/users/{id} and POST /api/{run}/users/batch
     GET  /api/{run}/stats         mock API calls and the most in flight at once, for the
                                   whole run and per ``?job=`` tag the caller sent
-    GET  /health, GET /channels, HEAD/OPTIONS on any path (destination health checks)
+    GET  /health, GET /channels, HEAD/OPTIONS on any path (destination health checks);
+                                  HEAD answers ``?head_status=`` (default 200), so a
+                                  destination's health probe can see a 503
 """
 
 import json
@@ -118,7 +120,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- verbs ------------------------------------------------------------------
     def do_HEAD(self) -> None:
-        self._send(200)
+        # ``?head_status=503``: a destination whose health probe finds the server down.
+        wanted = parse_qs(urlparse(self.path).query).get("head_status", ["200"])[0]
+        self._send(int(wanted) if wanted.isdigit() else 200)
 
     def do_OPTIONS(self) -> None:
         self._send(200)
