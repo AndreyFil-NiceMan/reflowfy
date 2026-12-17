@@ -45,7 +45,7 @@ class TestUiGateway:
         execution = _run(reflow_client, wait_for_pipeline_completion, mode="local")
 
         listed = api.get("/executions", params={"pipeline": PIPELINE, "limit": 50}).json()
-        row = next(e for e in listed["executions"] if e["execution_id"] == execution)
+        row = next(e for e in listed if e["execution_id"] == execution)
         stats = api.get(f"/executions/{execution}/stats").json()
         for view in (row, stats):
             assert view["mode"] == "local"
@@ -73,15 +73,15 @@ class TestUiGateway:
         newer = _run(reflow_client, wait_for_pipeline_completion)
 
         page = api.get("/executions", params={"pipeline": PIPELINE, "limit": 1}).json()
-        assert [e["execution_id"] for e in page["executions"]] == [newer]
-        rest = api.get(
-            "/executions", params={"pipeline": PIPELINE, "before": page["next_before"]}
-        ).json()
-        assert older in [e["execution_id"] for e in rest["executions"]]
+        assert [e["execution_id"] for e in page] == [newer]
+        # The next page starts after the last run seen (the keyset cursor the UI pages with).
+        rest = api.get("/executions", params={"pipeline": PIPELINE, "before": newer}).json()
+        assert older in [e["execution_id"] for e in rest]
+        assert newer not in [e["execution_id"] for e in rest]
         completed = api.get(
             "/executions", params={"pipeline": PIPELINE, "state": "completed,failed"}
         ).json()
-        assert {older, newer} <= {e["execution_id"] for e in completed["executions"]}
+        assert {older, newer} <= {e["execution_id"] for e in completed}
 
         # A range with an offset (as the UI sends it) and without one (naive UTC, as the
         # manager stores it): both runs are inside it.
@@ -94,7 +94,7 @@ class TestUiGateway:
                 "until": (now + timedelta(minutes=1)).replace(tzinfo=None).isoformat(),
             },
         ).json()
-        assert {older, newer} <= {e["execution_id"] for e in in_range["executions"]}
+        assert {older, newer} <= {e["execution_id"] for e in in_range}
 
         stats = api.get(f"/executions/{newer}/stats").json()
         assert (stats["state"], stats["jobs_completed"]) == ("completed", 2)

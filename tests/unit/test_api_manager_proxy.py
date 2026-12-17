@@ -59,14 +59,15 @@ def test_every_forwarded_route_exists_on_the_manager():
 
 
 def test_a_read_is_forwarded_with_its_query_and_the_token(client, monkeypatch, sent):
-    _manager(monkeypatch, sent, lambda r: httpx.Response(200, json={"executions": []}))
+    # The execution list is execution_routes'; a jobs page is one of the proxy's routes.
+    _manager(monkeypatch, sent, lambda r: httpx.Response(200, json=[]))
 
-    response = client.get("/executions?state=running,failed&limit=5&pipeline=a")
+    response = client.get("/executions/e-1/jobs?state=failed&limit=5&offset=10")
 
-    assert (response.status_code, response.json()) == (200, {"executions": []})
+    assert (response.status_code, response.json()) == (200, [])
     (request,) = sent
-    assert (request.method, request.url.path) == ("GET", "/executions")
-    assert dict(request.url.params) == {"state": "running,failed", "limit": "5", "pipeline": "a"}
+    assert (request.method, request.url.path) == ("GET", "/executions/e-1/jobs")
+    assert dict(request.url.params) == {"state": "failed", "limit": "5", "offset": "10"}
     assert request.headers["authorization"] == "Bearer tok"
 
 

@@ -978,15 +978,17 @@ def test_executions_are_listed_newest_first_and_redacted(client, db):
     _execution(db, "completed", "old", created_at=_at(30))
     _execution(
         db,
-        "running",
+        "failed",
         "new",
         created_at=_at(1),
-        runtime_params={"password": "hunter2", "env": "dev"},
+        error_message="connect to postgresql://app:hunter2@db:5432/x failed",
     )
 
     answer = client.get("/executions").json()
 
     assert [e["execution_id"] for e in answer] == ["new", "old"]
+    # A list row carries error_message (not runtime_params): its URL password is masked.
+    assert "postgresql://app:" in answer[0]["error_message"]
     assert "hunter2" not in str(answer)
 
 
@@ -1013,7 +1015,7 @@ def test_executions_are_filtered_by_state_pipeline_and_time(client, db):
 
 def test_executions_page_by_the_last_one_seen(client, db):
     created = _at(5)
-    for eid in ("p1", "p2", "p3"):  # same created_at: the id breaks the tie
+    for eid in ("p1", "p2", "p3"):  # same created_at: the id breaks the tie, descending
         _execution(db, "completed", eid, created_at=created)
     _execution(db, "completed", "p0", created_at=_at(60))
 
@@ -1024,8 +1026,8 @@ def test_executions_page_by_the_last_one_seen(client, db):
     # A run started between the pages does not shift the second one.
     _execution(db, "running", "late", created_at=_at(0))
 
-    assert first == ["p1", "p2"]
-    assert page(f"limit=2&before={first[-1]}") == ["p3", "p0"]
+    assert first == ["p3", "p2"]
+    assert page(f"limit=2&before={first[-1]}") == ["p1", "p0"]
     assert page("limit=2&before=p0") == []
 
 

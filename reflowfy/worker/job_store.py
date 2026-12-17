@@ -391,10 +391,16 @@ class JobStore:
     @staticmethod
     async def _add_record_counts(db: AsyncSession, execution_id: str, stats: JobStats) -> None:
         """Add a finished job's records to its execution's totals, in the transaction that
-        finishes the job: the claim fence above lets one delivery of a job get here, so each
-        job counts once. A failed job is not counted: /retry-failed runs it again and its
-        records would count twice. Totals still NULL (an execution from before the columns)
-        stay NULL rather than show a fraction of the run."""
+        finishes the job: the update above matches only a ``running`` job (and, with a claim
+        token, only this delivery's claim), so one delivery of a job gets here and each job
+        counts once, a delivery whose claim failed open included: once any delivery marks
+        the job finished, the others match nothing. A failed job is not counted:
+        /retry-failed runs it again and its records would count twice. Nor is a job stored
+        ``cancelled`` after it began sending (``RecordRateStopped``): the totals are those of
+        the jobs that finished, so records_out can be below what reached the destination
+        then. A job dropped by ``SkipJob`` is ``completed``: its records in, none out.
+        Totals still NULL (an execution from before the columns) stay NULL rather than show
+        a fraction of the run."""
         from sqlalchemy import update
 
         await db.execute(

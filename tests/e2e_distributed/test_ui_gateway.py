@@ -16,6 +16,9 @@ from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
 Params = Callable[..., Dict[str, Any]]
 PIPELINE = "dist_abstract"
 API_URL = os.getenv("E2E_DIST_API_URL", "")
+TOKEN = os.getenv("REFLOWFY_API_TOKEN", "").strip()
+# As the UI does once signed in: the token when the deployment needs one.
+HEADERS = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
 
 
 @pytest.fixture
@@ -23,7 +26,7 @@ def ui() -> Iterator[httpx.Client]:
     # Through the API or not at all: the manager's own routes would prove nothing about
     # the forwarding these tests are for.
     assert API_URL, "set E2E_DIST_API_URL to the deployment's API (the UI's only backend)"
-    with httpx.Client(base_url=API_URL, timeout=60.0) as client:
+    with httpx.Client(base_url=API_URL, timeout=60.0, headers=HEADERS) as client:
         yield client
 
 
@@ -41,7 +44,7 @@ def test_a_distributed_run_is_listed_and_read_back_through_the_api(
         "/executions",
         params={"pipeline": PIPELINE, "since": started.isoformat(), "limit": 500},
     ).json()
-    row = next(e for e in listed["executions"] if e["execution_id"] == execution)
+    row = next(e for e in listed if e["execution_id"] == execution)
     assert (row["state"], row["jobs_completed"]) == ("completed", 4)
 
     assert ui.get(f"/executions/{execution}/stats").json()["jobs_completed"] == 4
@@ -78,19 +81,20 @@ def test_the_pipeline_metadata_carries_its_description(manager: Manager, ui: htt
     pipeline = manager.http.get(f"/pipelines/{PIPELINE}").json()
 
     assert pipeline["description"] == "Distributed E2E: generated records -> sink"
-    if API_URL:  # the API's list adds where to run it and what kind it is
-        listed = {p["name"]: p for p in ui.get("/pipelines").json()["pipelines"]}
-        assert listed[PIPELINE]["description"] == pipeline["description"]
-        assert listed[PIPELINE]["kind"] == "pull"
+    # The API's list (the ui fixture needs E2E_DIST_API_URL) adds what kind it is.
+    listed = {p["name"]: p for p in ui.get("/pipelines").json()["pipelines"]}
+    assert listed[PIPELINE]["description"] == pipeline["description"]
+    assert listed[PIPELINE]["kind"] == "pull"
 
 
 def test_the_api_tells_the_ui_its_version_and_whether_a_token_is_needed(manager: Manager):
     assert API_URL, "set E2E_DIST_API_URL: /config is served by the API only"
-    with httpx.Client(base_url=API_URL, timeout=30.0) as api:
+    with httpx.Client(base_url=API_URL, timeout=30.0, headers=HEADERS) as api:
         config = api.get("/config").json()
         health = manager.http.get("/health").json()
 
     # The API and the manager the UI talks to through it run the same release.
     assert config["version"] == health["version"]
-    assert isinstance(config["auth"], bool)
+    # The suite sends REFLOWFY_API_TOKEN when the deployment needs one: auth says so.
+    assert config["auth"] is bool(TOKEN)
     assert config["kibana_url"] is None or config["kibana_url"].startswith("http")

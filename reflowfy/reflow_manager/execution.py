@@ -236,11 +236,12 @@ class ExecutionManager:
             query = query.filter(
                 or_(
                     Execution.created_at < cursor,
-                    and_(Execution.created_at == cursor, Execution.execution_id > page.before),
+                    and_(Execution.created_at == cursor, Execution.execution_id < page.before),
                 )
             )
         return (
-            query.order_by(Execution.created_at.desc(), Execution.execution_id)
+            # Ties by id, descending: the order of idx_executions_created_at, so no sort.
+            query.order_by(Execution.created_at.desc(), Execution.execution_id.desc())
             .offset(offset)
             .limit(limit)
             .all()
