@@ -57,14 +57,21 @@ class _Missing:
         self.name = name
 
 
+#: The opening delimiter of a PostgreSQL dollar-quoted string: ``$$`` or ``$tag$``.
+_DOLLAR_QUOTE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
+
+
 def _ident_filter(value: Any) -> Any:
     if isinstance(value, Undefined):
         return value  # reported by finalize, unless it is in a comment
     name = str(value)
     if not _IDENT.fullmatch(name):
+        # The value itself is not shown: it comes from the run's params (docs: messages
+        # show the template as {{ … }}, never the value).
         raise SqlTemplateError(
-            f"{{{{ … | ident }}}} got {name!r}, which is not an identifier "
-            "([A-Za-z_][A-Za-z0-9_.]*); a value belongs in a plain {{ … }}, which is bound"
+            f"{{{{ … | ident }}}} got a {type(value).__name__} of {len(name)} characters "
+            "that is not an identifier ([A-Za-z_][A-Za-z0-9_.]*); a value belongs in a "
+            "plain {{ … }}, which is bound"
         )
     return _Ident(name)
 
@@ -158,8 +165,9 @@ class _BindPlacer:
         self.values = values
         self.binds: Dict[str, Any] = {}
         self.out: List[str] = []
-        self.state = "code"  # code | quote | dquote | line_comment | block_comment
+        self.state = "code"  # code | quote | dquote | dollar | line_comment | block_comment
         self.literal_start = 0  # index in `out` of the open '…' literal's quote
+        self.dollar_tag = ""  # the open $tag$ … $tag$ literal's delimiter
 
     def _placeholder(self, index: int) -> str:
         value = self.values[index]
@@ -178,6 +186,7 @@ class _BindPlacer:
             "code": self._code,
             "quote": self._quote,
             "dquote": self._dquote,
+            "dollar": self._dollar,
             "line_comment": self._comment,
             "block_comment": self._comment,
         }
@@ -197,6 +206,13 @@ class _BindPlacer:
             return i + 1, "quote"
         if ch == '"':
             return i + 1, "dquote"
+        dollar = _DOLLAR_QUOTE.match(sql, i)
+        if dollar and not (i and (sql[i - 1].isalnum() or sql[i - 1] in "_$")):
+            # PostgreSQL's $$ … $$ / $tag$ … $tag$ string: a value there was bound as a
+            # placeholder that PostgreSQL read as text, and the query matched nothing.
+            self.dollar_tag = dollar.group(0)
+            self.out.append(self.dollar_tag[1:])
+            return dollar.end(), "dollar"
         if sql.startswith("--", i):
             return i + 1, "line_comment"
         if sql.startswith("/*", i):
@@ -249,6 +265,18 @@ class _BindPlacer:
             )
         self.out.append(ch)
         return i + 1, "code"
+
+    def _dollar(self, i: int) -> Tuple[int, str]:
+        if _SENTINEL.match(self.sql, i):
+            raise SqlTemplateError(
+                f"{{{{ … }}}} inside a {self.dollar_tag}-quoted string: values are bound as "
+                "parameters, so they cannot be part of a literal. Write the value unquoted."
+            )
+        if self.sql.startswith(self.dollar_tag, i):
+            self.out.append(self.dollar_tag)
+            return i + len(self.dollar_tag), "code"
+        self.out.append(self.sql[i])
+        return i + 1, "dollar"
 
     def _dquote(self, i: int) -> Tuple[int, str]:
         if _SENTINEL.match(self.sql, i):

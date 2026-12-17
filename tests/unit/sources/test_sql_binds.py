@@ -251,3 +251,33 @@ def test_ident_of_a_missing_parameter() -> None:
         render_sql_template("SELECT * FROM {{ tbl | ident }}", {})
     # ...but in a comment it is dropped like any other value
     assert render_sql_template("-- {{ tbl | ident }}\nSELECT 1", {}) == ("-- \nSELECT 1", {})
+
+
+class TestDollarQuotes:
+    """A value inside PostgreSQL's $$ … $$ was bound as text and matched nothing."""
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "SELECT id FROM s WHERE region = $$ {{ r }} $$",
+            "SELECT $fn$ a {{ r }} b $fn$",
+        ],
+    )
+    def test_a_value_in_a_dollar_quoted_string_is_refused(self, query: str) -> None:
+        with pytest.raises(SqlTemplateError, match="-quoted string: values are bound"):
+            render_sql_template(query, {"r": "eu"})
+
+    def test_a_value_after_a_closed_dollar_string_is_bound(self) -> None:
+        sql, binds = render_sql_template("SELECT $$ ok $$ , {{ r }}", {"r": 1})
+        assert sql == "SELECT $$ ok $$ , :reflowfy_p0" and binds == {"reflowfy_p0": 1}
+
+    def test_positional_and_identifier_dollars_are_not_quotes(self) -> None:
+        assert render_sql_template("SELECT $1, {{ r }}", {"r": 2})[0] == "SELECT $1, :reflowfy_p0"
+        assert render_sql_template("SELECT a$$ {{ r }}", {"r": 2})[0] == "SELECT a$$ :reflowfy_p0"
+
+
+def test_the_ident_error_does_not_show_the_value() -> None:
+    with pytest.raises(SqlTemplateError) as info:
+        render_sql_template("SELECT * FROM {{ t | ident }}", {"t": "events; DROP TABLE users"})
+    assert "DROP TABLE" not in str(info.value)
+    assert "str of 24 characters" in str(info.value)
