@@ -193,5 +193,14 @@ def setup_logging(service_name: str = "reflowfy") -> logging.Logger:
 
 
 def get_logger(name: Optional[str] = None) -> logging.Logger:
-    """Return a child of the configured 'reflowfy' logger."""
-    return logging.getLogger(f"reflowfy.{name}" if name else "reflowfy")
+    """Return a child of the configured 'reflowfy' logger.
+
+    ``get_logger(__name__)`` in a reflowfy module (``reflowfy.destinations.api``) is that
+    name itself: it used to become ``reflowfy.reflowfy.destinations.api``, so a level or
+    filter set on ``reflowfy.destinations`` missed it.
+    """
+    if not name or name == "reflowfy":
+        return logging.getLogger("reflowfy")
+    if name.startswith("reflowfy."):
+        return logging.getLogger(name)
+    return logging.getLogger(f"reflowfy.{name}")

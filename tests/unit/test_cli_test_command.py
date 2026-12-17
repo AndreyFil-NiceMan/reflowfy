@@ -1340,3 +1340,40 @@ class TestOutputAccuracy:
         vv = invoke("cli_long_source", "--no-input", "--dry-run", "-vv")
         assert vv.exit_code == 0, vv.output
         assert "-vv for full" not in vv.output
+
+
+class TestOptionalDestinationFailures:
+    """An optional fan_out destination that failed ended "sent successfully"."""
+
+    def test_the_report_says_which_optional_destination_failed(self):
+        from reflowfy.core.exceptions import PermanentDestinationError
+        from reflowfy.destinations.base import BaseDestination
+        from reflowfy.destinations.fan_out import fan_out
+
+        class _Down(BaseDestination):
+            async def send(self, records, metadata=None):
+                raise PermanentDestinationError("down", "HTTP 400 Bad Request")
+
+            async def health_check(self):
+                return True
+
+        class _Up(BaseDestination):
+            async def send(self, records, metadata=None):
+                return None
+
+            async def health_check(self):
+                return True
+
+        down = _Down({"name": "down"})
+        _pipeline(
+            "cli_optional_fail", destination=fan_out(_Up({"name": "up"}), down, optional=[down])
+        )
+
+        result = invoke("cli_optional_fail", "--no-input")
+        assert result.exit_code == 0, result.output
+        assert "1 optional destination(s) failed" in result.output
+        assert "sent successfully" not in result.output
+        assert "records sent, but 1 optional destination(s) failed" in result.output
+
+        payload = json.loads(invoke("cli_optional_fail", "--no-input", "--json").stdout)
+        assert payload["batches"][0]["destinations_failed_optional"] == 1

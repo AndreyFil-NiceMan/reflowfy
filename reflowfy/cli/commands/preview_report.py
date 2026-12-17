@@ -64,6 +64,8 @@ class BatchReport:
     sent_count: int = 0
     """Sends: one per job that reached its destination (not a record count)."""
     records_sent: int = 0
+    failed_optional: List[str] = field(default_factory=lambda: [])
+    """Optional destinations (``fan_out(..., optional=[...])``) that failed, one per failure."""
     jobs_dropped: List[str] = field(default_factory=lambda: [])
     """``SkipJob`` reasons, one per job the pipeline dropped."""
     started_pipelines: List[StartRequest] = field(default_factory=lambda: [])
@@ -97,6 +99,7 @@ class BatchReport:
             "sent": self.sent,
             "sent_count": self.sent_count,
             "records_sent": self.records_sent,
+            "destinations_failed_optional": len(self.failed_optional),
             "jobs_dropped": list(self.jobs_dropped),
             "started_pipelines": [
                 {

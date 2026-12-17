@@ -285,3 +285,35 @@ class TestRedaction:
             "runtime_params": {"token": REDACTED},
         }
         assert redact_row({"id": 1}) == {"id": 1}
+
+
+class TestCredentialsInUrlQueries:
+    """``api_destination(url="…?key=K")`` showed K in reflowfy test and in reprs."""
+
+    @pytest.mark.parametrize(
+        "url, shown",
+        [
+            ("http://h/unauth/?key=Q999", "http://h/unauth/?key=***"),
+            ("https://u:p@h/x?token=t&n=1#f", "https://u:***@h/x?token=***&n=1#f"),
+            ("https://h/x?keyboard=1&sig=a%3D", "https://h/x?keyboard=1&sig=***"),
+            ("https://h/x?api_key=k&flag", "https://h/x?api_key=***&flag"),
+            ("https://h/x", "https://h/x"),
+            ("plain text ?key=1", "plain text ?key=1"),
+        ],
+    )
+    def test_mask_url_password_masks_query_credentials(self, url, shown):
+        from reflowfy.core.secrets import mask_url_password
+
+        assert mask_url_password(url) == shown
+
+    def test_a_destination_repr_hides_a_query_key(self):
+        from reflowfy.destinations.api import api_destination
+
+        dest = api_destination(url="https://api.example/in?key=QUERYKEY999&v=2")
+        assert "QUERYKEY999" not in repr(dest)
+        assert "v=2" in repr(dest)
+
+    def test_the_access_log_masks_short_query_keys_too(self):
+        from reflowfy.observability.access_log import redact_path
+
+        assert redact_path("/run?key=abc&n=1") == "/run?key=***&n=1"

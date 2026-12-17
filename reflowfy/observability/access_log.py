@@ -4,7 +4,7 @@ A pipeline's scalar parameters are query parameters of its ``/run`` route, so
 uvicorn's access line (``"POST /pipelines/x/run?api_token=… HTTP/1.1" 200``) used to
 write a credential passed that way in clear text. :class:`RedactQueryFilter` rewrites
 the path of each access record: the value of a credential-named query parameter
-(:func:`~reflowfy.core.secrets.is_sensitive_key`) becomes ``***`` and the password of
+(:func:`~reflowfy.core.secrets.is_sensitive_query_key`) becomes ``***`` and the password of
 any ``scheme://user:password@`` URL in a value is masked.
 """
 
@@ -13,7 +13,7 @@ import logging
 from typing import Any, Dict, Tuple
 from urllib.parse import parse_qsl
 
-from reflowfy.core.secrets import REDACTED, is_sensitive_key, mask_url_password
+from reflowfy.core.secrets import REDACTED, is_sensitive_query_key, mask_url_password
 
 # uvicorn's access record: args = (client_addr, method, full_path, http_version, status)
 _PATH_ARG = 2
@@ -26,7 +26,7 @@ def redact_path(path: str) -> str:
         return path
     pairs = parse_qsl(query, keep_blank_values=True)
     redacted = [
-        (key, REDACTED if is_sensitive_key(key) else mask_url_password(value))
+        (key, REDACTED if is_sensitive_query_key(key) else mask_url_password(value))
         for key, value in pairs
     ]
     if redacted == pairs:

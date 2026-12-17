@@ -32,6 +32,7 @@ from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
 from reflowfy.destinations.pool import loop_pool_scope
+from reflowfy.destinations.record import RecordDestination
 from reflowfy.sources.static import StaticSource
 from reflowfy.observability.logging import get_logger, setup_logging
 from reflowfy.core.exceptions import TransformationError
@@ -110,6 +111,15 @@ def _send_job(
     report.sent_count += 1
     report.records_sent += len(records)
     console.print(f"{indent}[green]✓ Sent {len(records)} records[/green]")
+    failed = list(destination.failed_optional) if isinstance(destination, RecordDestination) else []
+    if failed:
+        # The job completes, as on a worker, but a run that wrote nothing to one of
+        # its destinations used to end "sent successfully" with only a log line.
+        report.failed_optional.extend(failed)
+        console.print(
+            f"{indent}[yellow]⚠️  {len(failed)} optional destination(s) failed "
+            f"({escape(', '.join(failed))}): their records were not written there[/yellow]"
+        )
 
 
 def run_batch(
@@ -552,7 +562,11 @@ def register(app: typer.Typer) -> None:
             console.print("\n[yellow]🏜️  Dry run — skipped destination send[/yellow]")
 
         sent = any(r.sent for r in reports)
-        outcome = "records sent successfully" if sent else "records processed"
+        failed_optional = sum(len(r.failed_optional) for r in reports)
+        if failed_optional:
+            outcome = f"records sent, but {failed_optional} optional destination(s) failed"
+        else:
+            outcome = "records sent successfully" if sent else "records processed"
         if total_skipped:
             # Name the steps that skipped: a record_type check or a destination's route
             # skips too, so "by SkipRecord" was wrong for them.
@@ -590,7 +604,10 @@ def register(app: typer.Typer) -> None:
                 "nothing was sent[/bold yellow]"
             )
             return
-        console.print(f"\n[bold green]✅ Test complete: {total_records} {outcome}[/bold green]")
+        colour = "yellow" if failed_optional else "green"
+        console.print(
+            f"\n[bold {colour}]✅ Test complete: {total_records} {outcome}[/bold {colour}]"
+        )
 
 
 def record_fixture_file(

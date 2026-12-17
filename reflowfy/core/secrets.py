@@ -36,6 +36,7 @@ _SENSITIVE_EXACT = frozenset({"auth", "basic_auth", "http_auth"})
 
 # ``scheme://user:password@host`` — only the password is hidden.
 _URL_WITH_PASSWORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://[^/@\s:]*:[^/@\s]*@")
+_URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://\S*$")
 #: The same ``user:password@`` part anywhere inside free text (an error message).
 _URL_PASSWORD_IN_TEXT = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://[^/@\s:]*:)[^/@\s]*@")
 
@@ -143,14 +144,41 @@ def is_sensitive_key(key: Any) -> bool:
     return key.lower() in _SENSITIVE_EXACT or _SENSITIVE_KEY.search(key) is not None
 
 
+# Query keys that carry a credential in URLs although too short to match as a
+# substring of a config key (``?key=…`` on many APIs, a signed URL's ``sig``).
+_SENSITIVE_QUERY_EXACT = frozenset({"key", "sig", "signature", "code"})
+
+
+def is_sensitive_query_key(key: str) -> bool:
+    """True when a URL query parameter's value is a credential (``api_key``, ``key``…)."""
+    return is_sensitive_key(key) or key.lower() in _SENSITIVE_QUERY_EXACT
+
+
+def _mask_query(query: str) -> str:
+    """The query with credential values masked, the rest kept byte for byte."""
+    pairs = query.split("&")
+    masked: List[str] = []
+    for pair in pairs:
+        key, sep, _value = pair.partition("=")
+        masked.append(f"{key}={REDACTED}" if sep and is_sensitive_query_key(key) else pair)
+    return "&".join(masked)
+
+
 def mask_url_password(value: str) -> str:
-    """``postgresql://u:pw@h/db`` → ``postgresql://u:***@h/db``; other strings unchanged."""
-    if not _URL_WITH_PASSWORD.match(value):
+    """``postgresql://u:pw@h/db`` → ``postgresql://u:***@h/db``, and a credential in the
+    query (``https://h/x?api_key=k`` → ``?api_key=***``); other strings unchanged."""
+    if "://" not in value:
         return value
-    parts = urlsplit(value)
-    userinfo, _, hostinfo = parts.netloc.rpartition("@")
-    user = userinfo.split(":", 1)[0]
-    return urlunsplit(parts._replace(netloc=f"{user}:{REDACTED}@{hostinfo}"))
+    if _URL_WITH_PASSWORD.match(value):
+        parts = urlsplit(value)
+        userinfo, _, hostinfo = parts.netloc.rpartition("@")
+        user = userinfo.split(":", 1)[0]
+        value = urlunsplit(parts._replace(netloc=f"{user}:{REDACTED}@{hostinfo}"))
+    base, sep, rest = value.partition("?")
+    if not sep or not _URL_SCHEME.match(base):
+        return value
+    query, hash_sep, fragment = rest.partition("#")
+    return f"{base}?{_mask_query(query)}{hash_sep}{fragment}"
 
 
 def mask_url_passwords_in_text(text: Optional[str]) -> Optional[str]:
