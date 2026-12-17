@@ -277,7 +277,7 @@ async def test_an_error_that_is_not_retried_fails_at_once(db, db_file, monkeypat
     assert job.state == "failed"
     assert job.stats["retry_count"] == 0
     assert job.stats["error_history"][0]["type"] == "KeyError"
-    assert "not retried: error is not retried" in caplog.text
+    assert "not retried: KeyError is in never_retry" in caplog.text
 
 
 async def test_without_job_retry_a_failure_is_final_as_before(db, db_file, monkeypatch):

@@ -296,3 +296,23 @@ def test_the_job_message_names_each_exception_class_once() -> None:
     data = JobRetryConfig().to_dict()
     assert len(data["retry_on"]) == len(set(data["retry_on"]))
     assert data["retry_on"].count("builtins.TimeoutError") == 1
+
+
+def test_why_an_error_is_not_retried_names_the_rule():
+    """The log said "error is not retried" for both rules."""
+    config = JobRetryConfig()
+    assert config.why_not_retried(KeyError("k")) == "KeyError is in never_retry"
+    assert (
+        config.why_not_retried(PermanentDestinationError("api", "HTTP 404"))
+        == "PermanentDestinationError is in never_retry"
+    )
+
+    class Unlisted(Exception):
+        pass
+
+    assert config.why_not_retried(Unlisted()) == "none of Unlisted is in retry_on"
+
+    class Bad(ValueError):
+        pass
+
+    assert config.why_not_retried(Bad()) == "Bad, a ValueError, is in never_retry"

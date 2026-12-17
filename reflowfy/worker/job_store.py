@@ -499,7 +499,7 @@ class JobStore:
             reason = (
                 f"{previous_count} retr{'y' if previous_count == 1 else 'ies'} used"
                 if retry.should_retry(error)
-                else "error is not retried"
+                else retry.why_not_retried(error)
             )
             logger.info(
                 "Job failed (%s), not retried: %s",

@@ -187,6 +187,22 @@ class JobRetryConfig:
             return False
         return any(isinstance(e, self.retry_on) for e in chain)
 
+    def why_not_retried(self, error: BaseException) -> str:
+        """Which rule refuses ``error``: never_retry (naming the match) or retry_on.
+
+        The log used to say "error is not retried" either way, so it could not be told
+        whether to add the error to ``retry_on`` or take it out of ``never_retry``.
+        """
+        chain = error_chain(error)
+        for e in chain:
+            for cls in self.never_retry:
+                if isinstance(e, cls):
+                    name = type(e).__name__
+                    match = name if cls is type(e) else f"{name}, a {cls.__name__},"
+                    return f"{match} is in never_retry"
+        names = ", ".join(type(e).__name__ for e in chain)
+        return f"none of {names} is in retry_on"
+
     def delay_for(self, retry_number: int, error: Optional[BaseException] = None) -> float:
         """Seconds to wait before retry number ``retry_number`` (1 for the first).
 
