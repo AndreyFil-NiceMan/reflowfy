@@ -174,6 +174,9 @@ class RecordDestination(BaseDestination):
         self._groups_of_record: Dict[int, List[int]] = {}
         self.failed_optional: List[str] = []
         """Optional destinations that failed this job (type names), in failure order."""
+        self.failed_optional_destinations: List[BaseDestination] = []
+        """The same, as the group destinations themselves (what ``destinations_for``
+        returns): the worker gives back their content-dedup claims."""
         # Optional groups whose health check failed: not sent to (see health_check).
         self._unhealthy_optional: Set[int] = set()
         # Keeps routed records alive, so their id() is not reused within the job.
@@ -444,6 +447,7 @@ class RecordDestination(BaseDestination):
     def _optional_failed(self, destination: BaseDestination, exc: Exception, records: int) -> None:
         kind = type(destination).__name__
         self.failed_optional.append(kind)
+        self.failed_optional_destinations.append(destination)
         # A destination error names a position, never a record; anything else: its type.
         detail = str(exc) if isinstance(exc, DestinationError) else type(exc).__name__
         logger.warning(

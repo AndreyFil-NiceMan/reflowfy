@@ -349,6 +349,7 @@ class WorkerExecutor(JobStore):
         # job_id/execution_id/pipeline_name are bound onto every record here by the
         # log_context() the caller entered — no need to pass them per call.
         claimed_record_hashes: List[bytes] = []
+        claimed_for: Dict[int, List[bytes]] = {}  # per destination group, for optional ones
         destination: Any = None
         heartbeat: Optional["asyncio.Task[None]"] = None
 
@@ -451,6 +452,7 @@ class WorkerExecutor(JobStore):
                     job_params,
                     destination,
                     runtime_params,
+                    claimed_for,
                 )
                 stats.records_deduplicated = len(transformed_records) - len(kept)
                 if not kept:
@@ -561,6 +563,9 @@ class WorkerExecutor(JobStore):
                 if isinstance(destination, RecordDestination):
                     # Logged by the destination as each failed; kept on the job here.
                     stats.destinations_failed_optional = len(destination.failed_optional)
+                    await self._release_failed_optional(
+                        destination, claimed_for, claimed_record_hashes, job_id
+                    )
 
             stats.success = True
             stats.end_time = time.time()

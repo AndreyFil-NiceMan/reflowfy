@@ -317,6 +317,27 @@ class TestWorkerDedup:
         assert len(Sink.ledger["a"]) == 2 and len(Sink.ledger["b"]) == 2
 
 
+    async def test_a_failed_optional_destination_gets_the_records_on_the_next_run(
+        self, register, dedup_worker  # noqa: F811
+    ):
+        # Its claims were kept: once it recovered, the records were "deduplicated" and
+        # never written there.
+        def build() -> Any:
+            b = Sink("b")
+            return fan_out(Sink("a"), b, optional=[b])
+
+        register(_Multi("fo-dedup-optional", build))
+        Sink.fail_topics = {"b": 99}
+        first = await self._run(dedup_worker, "fo-dedup-optional", "j1", _records("x", "y"))
+        assert first.success and first.destinations_failed_optional == 1
+        assert len(Sink.ledger["a"]) == 2 and "b" not in Sink.ledger
+
+        Sink.fail_topics = {}  # b is back
+        second = await self._run(dedup_worker, "fo-dedup-optional", "j2", _records("x", "y"))
+        assert second.records_output == 2 and second.records_deduplicated == 0
+        assert len(Sink.ledger["a"]) == 2 and len(Sink.ledger["b"]) == 2
+
+
 # ---------------------------------------------------------------- a per-record destination inside
 
 

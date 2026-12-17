@@ -1560,3 +1560,20 @@ e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::TODO_jobs_not_run"]
 
 [cover.observability]
 none = "a CLI/testing report line and a --json key; no service, job state or metric changes"
+
+[[cover]]
+what = """Content dedup with an optional fan_out destination that fails (or is skipped as
+unhealthy): the worker gives back that destination's claims, so the next run sends the
+records to it once it recovers. They were kept, and the records were "deduplicated" there
+for good."""
+source = [
+    "reflowfy/destinations/record.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_store.py",
+]
+unit = ["tests/unit/test_fan_out.py::TestWorkerDedup::test_a_failed_optional_destination_gets_the_records_on_the_next_run"]
+e2e = ["tests/e2e/test_round10_fixes.py::TODO_optional_dedup"]
+e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::TODO_optional_dedup"]
+
+[cover.observability]
+logs = ["dedup_optional_released"]

@@ -546,8 +546,13 @@ class JobStore:
         job_params: Optional[Dict[str, Any]],
         destination: Any,
         runtime_params: Any,
+        claimed_for: Optional[Dict[int, List[bytes]]] = None,
     ) -> Tuple[List[Any], List[bytes]]:
         """Claim a hash per (record, destination) about to be sent.
+
+        ``claimed_for``, when given, is filled with the hashes won per destination
+        (``id()`` of what ``destinations_for`` returned), so the claims of one that
+        then fails can be given back alone.
 
         Returns (records to send, claimed). A pair whose hash another job holds was
         already written there and is dropped, as is a second record with the same
@@ -590,6 +595,11 @@ class JobStore:
         won = await claim_record_hashes(
             self._async_session, [h for _, pairs in hashed for _, h in pairs], job_id
         )
+        if claimed_for is not None:
+            for _, pairs in hashed:
+                for target, h in pairs:
+                    if h in won:
+                        claimed_for.setdefault(id(target), []).append(h)
         kept: List[Any] = []
         seen: Set[bytes] = set()
         for record, pairs in hashed:
@@ -601,6 +611,30 @@ class JobStore:
                 destination.keep_only(record, new_targets)
             kept.append(record)
         return kept, list(won)
+
+    async def _release_failed_optional(
+        self,
+        destination: Any,
+        claimed_for: Dict[int, List[bytes]],
+        claimed: List[bytes],
+        job_id: str,
+    ) -> None:
+        """Give back the claims of the optional destinations that failed (or were not
+        sent to as unhealthy): held, they made the next run drop those records as
+        already written there, so a destination that recovered never got them."""
+        released: List[bytes] = []
+        for failed in getattr(destination, "failed_optional_destinations", []):
+            released.extend(claimed_for.pop(id(failed), []))
+        if not released:
+            return
+        gone = set(released)
+        claimed[:] = [h for h in claimed if h not in gone]
+        await self._release_claims(released, job_id)
+        logger.info(
+            "Gave back %d content-dedup claims of failed optional destinations",
+            len(released),
+            extra={"event": "dedup_optional_released", "claims": len(released)},
+        )
 
     async def _release_claims(self, record_hashes: Any, job_id: str) -> None:
         """Give back this job's content-dedup claims; a failure is logged, not raised.
