@@ -537,3 +537,72 @@ def test_a_decimal_bucket_too_thin_to_cut_inside_is_cut_at_its_end() -> None:
     cuts = elastic._cut_buckets([thin, rest], 3, 7, "asc", False)
     assert cuts[0] == thin.hi
     assert cuts == sorted(cuts) and all(c < rest.hi for c in cuts)
+
+
+# -- round 6: planning errors and empty jobs -------------------------------------------
+
+
+def test_max_slices_plans_no_empty_job_and_says_it_capped(monkeypatch, caplog):
+    # 50 docs capped at 12 windows are 10 windows of 5: the 12-window count planned
+    # an empty job at the end, and the cap overrode docs_per_job silently.
+    es = _FakeEs(list(range(1, 51)))
+    src = ElasticSource(
+        url="http://es",
+        index="i",
+        base_query={"query": {"match_all": {}}},
+        docs_per_job=1,
+        max_slices=12,
+    )
+    monkeypatch.setattr(ElasticSource, "_get_client", lambda self: es)
+    with caplog.at_level(logging.INFO, logger="reflowfy.sources.elastic"):
+        subs = list(src.split({}))
+    assert len(subs) == 10 and {s.config["window"]["size"] for s in subs} == {5}
+    capped = [r for r in caplog.records if getattr(r, "event", None) == "max_slices_capped"]
+    assert capped and getattr(capped[0], "jobs_wanted") == 50 and getattr(capped[0], "jobs") == 10
+
+
+@pytest.mark.parametrize("bad", [0, -5, True, "0", "ten"])
+def test_docs_per_job_below_one_is_refused(bad):
+    # 0 and -5 planned one job for the whole query, with no word.
+    with pytest.raises(ValueError, match="docs_per_job must be an int >= 1"):
+        ElasticSource(url="http://es", index="i", base_query={}, docs_per_job=bad)
+
+
+def test_a_templated_docs_per_job_is_checked_once_resolved(monkeypatch):
+    es = _FakeEs(list(range(1, 11)))
+    src = _source(es, monkeypatch, docs_per_job="{{ n }}")
+    assert len(list(src.split({"n": 5}))) == 2  # rendered as the text "5"
+    with pytest.raises(ValueError, match="docs_per_job must be an int >= 1, got '0'"):
+        list(src.split({"n": 0}))
+
+
+def test_range_on_an_unmapped_sort_field_fails_at_planning(monkeypatch):
+    # It planned one job that failed on every worker with "No mapping found".
+    es = _FakeEs([None] * 30, field_type=None)
+    with pytest.raises(SourceError, match="the sort field 'v' is not mapped in 'i'"):
+        list(_source(es, monkeypatch, docs_per_job=10).split({}))
+
+
+def test_a_mapped_field_no_document_has_is_one_job(monkeypatch):
+    es = _FakeEs([None] * 30)
+    src = _source(es, monkeypatch, docs_per_job=10)
+    assert list(src.split({})) == [src]
+
+
+def test_the_scan_plans_no_empty_last_window(monkeypatch):
+    # Two keyword values: the last edge was the last value, and the window after it
+    # was a job with nothing to read.
+    es = _FakeEs(["a"] * 20 + ["b"] * 20, field_type="keyword")
+    subs = list(_source(es, monkeypatch, docs_per_job=10).split({}))
+    assert [(s.config["window"]["after"], s.config["window"]["upto"]) for s in subs] == [
+        (None, "a"),
+        ("a", None),
+    ]
+    assert [len(s.fetch({})) for s in subs] == [20, 20]
+
+
+def test_the_range_sort_error_names_the_rejected_key():
+    with pytest.raises(SourceError, match="got '_doc'"):
+        _first_sort_key({"sort": ["_doc"]})
+    with pytest.raises(SourceError, match="no sort"):
+        _first_sort_key({})
