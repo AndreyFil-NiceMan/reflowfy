@@ -171,6 +171,8 @@ class RecordDestination(BaseDestination):
         self._groups_of_record: Dict[int, List[int]] = {}
         self.failed_optional: List[str] = []
         """Optional destinations that failed this job (type names), in failure order."""
+        # Optional groups whose health check failed: not sent to (see health_check).
+        self._unhealthy_optional: Set[int] = set()
         # Keeps routed records alive, so their id() is not reused within the job.
         self._routed: List[Any] = []
         # Connections shared by every routed destination, and the job's request budget.
@@ -416,6 +418,12 @@ class RecordDestination(BaseDestination):
         async def send_one(_: int, bucket: Tuple[int, List[Any]]) -> None:
             index, batch = bucket
             destination = self._groups[index]
+            if index in self._unhealthy_optional and not self._group_required[index]:
+                unhealthy = DestinationError(
+                    type(destination).__name__, "its health check failed, so it was not sent to"
+                )
+                self._optional_failed(destination, unhealthy, len(batch))
+                return
             try:
                 if retry:
                     await destination.send_with_retry(batch, metadata)
@@ -498,15 +506,19 @@ class RecordDestination(BaseDestination):
 
         One check per :meth:`BaseDestination.health_key` — per cluster or host, not
         per routed destination — run concurrently. An unhealthy optional destination
-        does not fail the job: it is logged, and its send will fail on its own.
+        does not fail the job: it is logged, and not sent to (counted in
+        :attr:`failed_optional` when the send would have reached it).
         """
+        self._unhealthy_optional = set()  # this check's answer replaces the last one's
         checks: Dict[str, BaseDestination] = {}
         required: Dict[str, bool] = {}
+        groups_of_key: Dict[str, List[int]] = {}
         for index, destination in enumerate(self._groups):
             key = destination.health_key()
             key = key if key is not None else f"#{index}"
             checks.setdefault(key, destination)
             required[key] = required.get(key, False) or self._group_required[index]
+            groups_of_key.setdefault(key, []).append(index)
         keys = list(checks)
         healthy: List[bool] = [True] * len(keys)
 
@@ -516,8 +528,12 @@ class RecordDestination(BaseDestination):
         await for_each_concurrently(keys, self.effective_concurrency(), check)
         for key, ok in zip(keys, healthy):
             if not ok and not required[key]:
+                # Sending to it anyway cost every job its retries (seconds each) to
+                # reach the same failure.
+                self._unhealthy_optional.update(groups_of_key[key])
                 logger.warning(
-                    "%s: optional destination %s is unhealthy; sending to the others",
+                    "%s: optional destination %s is unhealthy; not sending to it, "
+                    "sending to the others",
                     self.name,
                     type(checks[key]).__name__,
                     extra={

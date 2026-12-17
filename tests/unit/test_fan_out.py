@@ -146,6 +146,39 @@ class TestFanOut:
         Sink.unhealthy = {"a"}
         assert not await dest.health_check()  # a required one still fails it
 
+    async def test_an_unhealthy_optional_destination_is_not_sent_to(self):
+        # It used to be sent to anyway, and its retries cost every job seconds to reach
+        # the same failure.
+        Sink.unhealthy = {"b"}
+        b = Sink("b")
+        dest = fan_out(Sink("a"), b, optional=[b])
+        records = _records("x", "y")
+        await dest.route(records, {})
+        with capture_logs("reflowfy.destinations.record") as logs:
+            assert await dest.health_check()
+            await dest.send_with_retry(records, {})
+        assert Sink.ledger == {"a": records}
+        assert "b" not in Sink.send_calls
+        assert dest.failed_optional == ["Sink"]
+        assert any("is unhealthy; not sending to it" in m for m in logs)
+        assert any(
+            "optional destination Sink failed, 2 records not written there" in m
+            and "its health check failed" in m
+            for m in logs
+        )
+
+    async def test_a_destination_healthy_again_is_sent_to(self):
+        Sink.unhealthy = {"b"}
+        b = Sink("b")
+        dest = fan_out(Sink("a"), b, optional=[b])
+        records = _records("x")
+        await dest.route(records, {})
+        assert await dest.health_check()
+        Sink.unhealthy = set()
+        assert await dest.health_check()
+        await dest.send_with_retry(records, {})
+        assert Sink.ledger == {"a": records, "b": records}
+
 
 # ---------------------------------------------------------------- multicast per record
 
