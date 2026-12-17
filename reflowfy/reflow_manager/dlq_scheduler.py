@@ -70,7 +70,9 @@ class DLQScheduler(PeriodicTask):
         db = SessionLocal()
         try:
             # Publish current DLQ depth (all pending jobs) for dashboards.
-            metrics.dlq_depth.set(db.query(DLQJob).filter(DLQJob.status == DLQStatus.PENDING).count())
+            metrics.dlq_depth.set(
+                db.query(DLQJob).filter(DLQJob.status == DLQStatus.PENDING).count()
+            )
 
             # Find all pending jobs whose scheduled_at has passed
             now = datetime.now(timezone.utc).replace(tzinfo=None)

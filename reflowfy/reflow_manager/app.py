@@ -25,7 +25,7 @@ from reflowfy.observability.context import bind_log_context  # noqa: E402
 from reflowfy.observability.logging import setup_logging  # noqa: E402
 from reflowfy.reflow_manager.database import get_db, init_db, engine, SessionLocal  # noqa: E402
 from reflowfy.reflow_manager.manager import ReflowManager  # noqa: E402
-from reflowfy.reflow_manager.execution import ExecutionManager  # noqa: E402
+from reflowfy.reflow_manager.execution import ExecutionManager, with_live_counts  # noqa: E402
 from reflowfy.reflow_manager import lifecycle  # noqa: E402
 from reflowfy.core.kafka_settings import KafkaSettings  # noqa: E402
 from reflowfy.reflow_manager.factory import make_manager  # noqa: E402
@@ -235,7 +235,7 @@ async def update_execution_state(
         cancelled = manager.cancel_execution(execution_id)
         if cancelled is None:
             raise _already_finished(execution_id)
-        return public_row(cancelled.execution)
+        return _live_row(manager, cancelled.execution)
     updated = manager.update_execution_state(
         execution_id=execution_id,
         state=ExecutionState.FAILED,
@@ -243,7 +243,7 @@ async def update_execution_state(
     )
     if updated is None:
         raise _already_finished(execution_id)
-    return public_row(updated)
+    return _live_row(manager, updated)
 
 
 def _already_finished(execution_id: str) -> HTTPException:
@@ -280,7 +280,7 @@ async def cancel_execution(
     return {
         "message": "Execution cancelled",
         "cancelled_jobs": cancelled.cancelled_jobs,
-        "execution": public_row(cancelled.execution),
+        "execution": _live_row(manager, cancelled.execution),
     }
 
 
@@ -333,7 +333,7 @@ async def pause_execution(
             detail=f"Execution '{execution_id}' is not running",
         )
 
-    return {"message": "Execution paused", "execution": public_row(execution)}
+    return {"message": "Execution paused", "execution": _live_row(manager, execution)}
 
 
 @app.post("/executions/{execution_id}/resume")
@@ -358,7 +358,7 @@ async def resume_execution(
         )
 
     background_tasks.add_task(_resume_execution_sync, execution_id)
-    return {"message": "Execution resumed", "execution": public_row(execution)}
+    return {"message": "Execution resumed", "execution": _live_row(manager, execution)}
 
 
 @app.post("/executions/{execution_id}/retry-failed")
@@ -417,7 +417,18 @@ async def list_executions(
             detail=f"Unknown state '{state}': one of {', '.join(sorted(ExecutionState.ALL))}",
         )
     rows = manager.execution_manager.list_executions(pipeline, state, limit=limit, offset=offset)
-    return [redact_row(row.summary_dict()) for row in rows]
+    counts = manager.job_manager.counts_by_execution([row.execution_id for row in rows])
+    return [
+        redact_row(with_live_counts(row.summary_dict(), counts.get(row.execution_id, {})))
+        for row in rows
+    ]
+
+
+def _live_row(manager: ReflowManager, execution: Any) -> Dict[str, Any]:
+    """:func:`public_row` with the job counters read from the jobs table: the row's own
+    are written only at drive-loop checkpoints, so pause and cancel echoed stale ones."""
+    counts = manager.job_manager.counts_by_execution([execution.execution_id])
+    return with_live_counts(public_row(execution), counts.get(execution.execution_id, {}))
 
 
 # ===== Jobs =====

@@ -861,3 +861,25 @@ def test_an_executions_to_dict_still_has_its_params(listed):
     full = execution.to_dict()
     assert "runtime_params" not in summary
     assert full == {**summary, "runtime_params": {"db_password": "pw1", "env": "dev"}}
+
+
+def test_listed_and_paused_executions_count_their_jobs_as_they_are_now(client, db):
+    # The row's counters are written at drive-loop checkpoints only: a running
+    # execution listed 0 jobs completed, and /pause echoed the stale numbers.
+    _execution(db, "running", "live", jobs_completed=0, jobs_dispatched=0)
+    for n, state in enumerate(["completed", "completed", "deduplicated", "failed", "running"]):
+        _job(db, f"j{n}", state, eid="live")
+    _execution(db, "running", "nojobs", jobs_completed=7)
+
+    rows = {row["execution_id"]: row for row in client.get("/executions").json()}
+    live = rows["live"]
+    assert (live["jobs_completed"], live["deduplicated_jobs"], live["jobs_failed"]) == (3, 1, 1)
+    assert live["jobs_dispatched"] == 5
+    assert rows["nojobs"]["jobs_completed"] == 0
+
+    paused = client.post("/executions/live/pause").json()["execution"]
+    assert (paused["state"], paused["jobs_completed"]) == ("paused", 3)
+    resumed = client.post("/executions/live/resume").json()["execution"]
+    assert resumed["jobs_completed"] == 3
+    cancelled = client.post("/executions/live/cancel").json()["execution"]
+    assert (cancelled["state"], cancelled["jobs_completed"]) == ("cancelled", 3)

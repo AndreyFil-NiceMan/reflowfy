@@ -328,6 +328,23 @@ class JobManager:
 
         return self.get_job(job_id)
 
+    def counts_by_execution(self, execution_ids: List[str]) -> Dict[str, Dict[str, int]]:
+        """A count per job state for each execution, in one query (none: ``{}``)."""
+        if not execution_ids:
+            return {}
+        self.db.expire_all()
+        rows = (
+            self.db.query(Job.execution_id, Job.state, func.count(Job.job_id))
+            .filter(Job.execution_id.in_(execution_ids))
+            .group_by(Job.execution_id, Job.state)
+            .all()
+        )
+        counts: Dict[str, Dict[str, int]] = {}
+        for execution_id, state, count in rows:
+            per_state = counts.setdefault(execution_id, {})
+            per_state[state] = count
+        return counts
+
     def get_job_counts(self, execution_id: str) -> Dict[str, int]:
         """
         Get job counts by state for an execution.

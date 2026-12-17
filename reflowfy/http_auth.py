@@ -22,24 +22,32 @@ def build_auth_headers(
     - ``basic``   -> ``Authorization: Basic base64(<token>)`` where ``token``
       is ``"username:password"``.
 
-    ``auth_type`` is case-insensitive. ``None`` or a falsy ``auth_token`` leaves the
-    headers unchanged; any other name raises ``ValueError`` (it used to send the
-    requests with no auth at all, which surfaced only as a 401 later). The input dict
-    is never mutated.
+    ``auth_type`` is case-insensitive. ``None`` leaves the headers unchanged; any other
+    name raises ``ValueError`` (it used to send the requests with no auth at all, which
+    surfaced only as a 401 later), and so does an empty ``auth_token`` (e.g. an unset
+    variable) or a ``basic`` token with no ``:``. The token is never in a message.
+    The input dict is never mutated.
     """
     result = dict(headers)
-    if not auth_token or auth_type is None:
+    if auth_type is None:
         return result
     kind = auth_type.lower()
+    if kind not in AUTH_TYPES:
+        raise ValueError(unknown_auth_type(auth_type))
+    if not auth_token:
+        raise ValueError(
+            f"auth_type {auth_type!r} is set but auth_token is empty: the requests "
+            "would go without credentials"
+        )
     if kind == "bearer":
         result["Authorization"] = f"Bearer {auth_token}"
     elif kind == "apikey":
         result["X-API-Key"] = auth_token
-    elif kind == "basic":
+    else:
+        if ":" not in auth_token:
+            raise ValueError("auth_type 'basic' needs auth_token as 'username:password'")
         encoded = base64.b64encode(auth_token.encode("utf-8")).decode("ascii")
         result["Authorization"] = f"Basic {encoded}"
-    else:
-        raise ValueError(unknown_auth_type(auth_type))
     return result
 
 
