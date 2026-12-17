@@ -1,0 +1,408 @@
+// The live mappers: what the API answers, read into the console's types. Fields the backend
+// does not keep stay null or zero, never invented.
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as live from '../../src/api/live'
+import type { Execution, Pipeline } from '../../src/api/types'
+import { PIPELINE, PUSH_PIPELINE, SCHEDULE, execution, fakeApi, stats } from './fakeApi'
+
+afterEach(() => vi.unstubAllGlobals())
+
+const none = new Set<string>()
+
+describe('toPipeline', () => {
+  it('reads every field the API lists', () => {
+    const sched = live.toSchedule(SCHEDULE, [])
+    const p = live.toPipeline(PIPELINE, [sched, { ...sched, pipeline_name: 'other' }])
+
+    expect(p).toMatchObject({
+      name: 'orders_sync',
+      folder: 'sales',
+      kind: 'pull',
+      description: 'Orders from the shop database to Kafka',
+      rate_limit: 120,
+      enable_duplicate_records: false,
+      dedup_key: 'order_id',
+      job_retry: { max_retries: 2, backoff_seconds: 30, multiplier: 2, max_backoff_seconds: 600 },
+      records_per_job: null,
+      has_end_hook: false,
+      run_path: '/pipelines/sales/orders_sync/run',
+    })
+    expect(p.transformations).toEqual([
+      { name: 'add_tax', mode: 'batch' },
+      { name: 'stamp', mode: 'batch' },
+    ])
+    expect(p.parameters[0]).toEqual({ name: 'region', type: 'str', required: true, description: 'Region code', default: undefined, choices: ['eu', 'us'] })
+    expect(p.parameters[1]).toMatchObject({ name: 'limit', type: 'int', required: false, default: 100, choices: undefined })
+    expect(p.parameters.slice(2).map((x) => x.type)).toEqual(['list', 'dict'])
+    expect(p.schedules.map((s) => s.pipeline_name)).toEqual(['orders_sync'])
+  })
+
+  it('files a root pipeline under pipelines/ and fills what is missing', () => {
+    const p = live.toPipeline(PUSH_PIPELINE, [])
+    expect(p).toMatchObject({ folder: 'pipelines', kind: 'push', records_per_job: 50, job_retry: null, dedup_key: null, rate_limit: null })
+    // `records` has its own box on the run form, so it is not one of the parameters.
+    expect(p.parameters.map((x) => [x.name, x.type])).toEqual([['ratio', 'float']])
+    // A pull pipeline's `records` is an ordinary parameter, and a type the console does not know is kept.
+    const pull = live.toPipeline({ name: 'z', parameters: [{ name: 'records', type: 'array' }, { name: 'when', type: 'date' }] }, [])
+    expect(pull.parameters.map((x) => [x.name, x.type])).toEqual([['records', 'list'], ['when', 'date']])
+
+    const bare = live.toPipeline({ name: 'x', parameters: [{}], transformations: 'nope' }, [])
+    expect(bare).toMatchObject({ run_path: '/pipelines/x/run', enable_duplicate_records: true, transformations: [] })
+    expect(bare.parameters[0]).toMatchObject({ name: '', type: 'str', required: false })
+    expect(live.toPipeline({ name: 'y', parameters: 'nope' }, []).parameters).toEqual([])
+  })
+})
+
+describe('toSchedule', () => {
+  it('reads times as UTC and takes the last state from the execution when the row has none', () => {
+    const e = { execution_id: 'e1', state: 'failed' } as Execution
+    const s = live.toSchedule({ ...SCHEDULE, last_execution_id: 'e1', paused: true, paused_reason: 'maintenance', paused_at: '2026-12-01T10:00:00' }, [e])
+
+    expect(s).toMatchObject({
+      pipeline_name: 'orders_sync',
+      schedule_name: 'nightly',
+      cron: '0 2 * * *',
+      enabled: true,
+      paused: true,
+      paused_reason: 'maintenance',
+      paused_at: '2026-12-01T10:00:00Z',
+      last_execution_id: 'e1',
+      last_state: 'failed',
+      params: { region: 'eu' },
+    })
+    expect(s.next_run_at.endsWith('Z')).toBe(true)
+  })
+
+  it('prefers the state the row carries, keeps an offset as it is, and knows a disabled one', () => {
+    const s = live.toSchedule({ ...SCHEDULE, enabled: false, last_execution_id: 'gone', last_execution_state: 'completed', next_run_at: '2026-12-01T10:00:00+02:00' }, [])
+    expect(s).toMatchObject({ enabled: false, last_state: 'completed', next_run_at: '2026-12-01T10:00:00+02:00' })
+    expect(live.toSchedule({ next_run_at: 5 }, [])).toMatchObject({ next_run_at: '', last_state: null, params: {} })
+  })
+})
+
+describe('toExecution', () => {
+  it('reads a row of the list: mode, records and the jobs still to run', () => {
+    const e = live.toExecution(execution(), undefined, none, none)
+
+    expect(e).toMatchObject({
+      execution_id: 'e-run-0001',
+      pipeline_name: 'orders_sync',
+      state: 'running',
+      mode: 'distributed',
+      triggered_by: null,
+      plan_complete: true,
+      total_jobs: 10,
+      records_known: true,
+      records_in: 400,
+      records_out: 390,
+      records_skipped: 10,
+      records_deduplicated: 0,
+      in_flight: 0,
+      depth: 0,
+      hooks: null,
+      started_at: null,
+    })
+    expect(e.jobs).toEqual({ pending: 6, dispatched: 0, running: 0, completed: 4, failed: 0, deduplicated: 0, cancelled: 0 })
+    expect(e.created_at.endsWith('Z')).toBe(true)
+    expect(e.rate_history).toHaveLength(30)
+  })
+
+  it('knows the records of an execution from before the rollup are not known', () => {
+    const e = live.toExecution(execution({ records_in: null, records_out: null, mode: 'weird' }), undefined, none, none)
+    expect(e).toMatchObject({ records_known: false, records_in: 0, mode: null })
+  })
+
+  it('says how a run started: a parent, a schedule, the DLQ', () => {
+    const at = (over: Record<string, unknown>, s = none, d = none) => live.toExecution(execution(over), undefined, s, d).triggered_by
+    expect(at({ parent_execution_id: 'p' })).toBe('pipeline_start')
+    expect(at({}, new Set(['e-run-0001']))).toBe('schedule')
+    expect(at({}, none, new Set(['e-run-0001']))).toBe('dlq')
+  })
+
+  it('counts the jobs a cancelled run never started as cancelled', () => {
+    const e = live.toExecution(execution({ state: 'cancelled', total_jobs: 10, jobs_completed: 4 }), undefined, none, none)
+    expect(e.jobs).toMatchObject({ pending: 0, cancelled: 6 })
+    const ended = live.toExecution(execution({ state: 'completed', total_jobs: 0, jobs_completed: 0, plan_complete: undefined }), undefined, none, none)
+    expect(ended.plan_complete).toBe(true)
+    const planning = live.toExecution(execution({ state: 'pending', total_jobs: 0, jobs_completed: 0, plan_complete: undefined }), undefined, none, none)
+    expect(planning.plan_complete).toBe(false)
+  })
+
+  it('keeps the split /stats gave while the totals agree, and counts the jobs that finished since', () => {
+    const first = live.withStats(live.toExecution(execution(), undefined, none, none), stats(execution()))
+    const same = live.toExecution(execution(), first, none, none)
+    expect(same.jobs).toBe(first.jobs)
+    expect(same.rate_history.at(-1)).toBe(0)
+
+    const moved = live.toExecution(execution({ jobs_completed: 7 }), first, none, none)
+    expect(moved.jobs.completed).toBe(7)
+    expect(moved.rate_history.at(-1)).toBe(3)
+    expect(moved.checkpoints_total).toBe(2)
+  })
+
+  it('reads the hooks once they fired or failed', () => {
+    const e = live.toExecution(execution({ hooks_fired_at: '2026-12-01T10:00:00', hook_error: 'boom' }), undefined, none, none)
+    expect(e.hooks).toEqual({ fired_at: '2026-12-01T10:00:00Z', finished_at: null, error: 'boom' })
+  })
+})
+
+describe('withStats', () => {
+  it('splits the jobs by state and reads checkpoints, children, hooks and records', () => {
+    const base = live.toExecution(execution(), undefined, none, none)
+    const s = stats(execution(), {
+      jobs_dispatched: 9,
+      jobs_running: 2,
+      jobs_completed: 4,
+      jobs_failed: 1,
+      deduplicated_jobs: 1,
+      jobs_cancelled: 0,
+      jobs_pending: 1,
+      jobs_retry_scheduled: 2,
+      child_pipelines: { counts: { started: 1 }, runs: [{ execution_id: 'c1', pipeline_name: 'child', status: 'started', state: 'running', records: 5, depth: 1 }, 'junk'] },
+      hooks: { fired_at: '2026-12-01T10:00:00', finished_at: '2026-12-01T10:00:01', error: null },
+      error_message: 'oops',
+      mode: 'local',
+      plan_complete: false,
+      records_in: 9,
+    })
+
+    const e = live.withStats(base, s)
+
+    expect(e.jobs).toEqual({ pending: 1, dispatched: 1, running: 2, completed: 4, failed: 1, deduplicated: 1, cancelled: 0 })
+    expect(e).toMatchObject({
+      in_flight: 3,
+      jobs_retry_scheduled: 2,
+      checkpoints_total: 2,
+      checkpoints_done: 1,
+      error_message: 'oops',
+      mode: 'local',
+      plan_complete: false,
+      records_in: 9,
+      hooks: { fired_at: '2026-12-01T10:00:00Z', finished_at: '2026-12-01T10:00:01Z', error: null },
+    })
+    expect(e.children).toEqual([
+      { execution_id: 'c1', pipeline_name: 'child', status: 'started', state: 'running', records: 5, depth: 1 },
+      { execution_id: '', pipeline_name: '', status: 'pending', state: null, records: 0, depth: 0 },
+    ])
+  })
+
+  it('keeps what the row knew when /stats leaves it out', () => {
+    const base = live.toExecution(execution({ hooks_fired_at: '2026-12-01T10:00:00' }), undefined, none, none)
+    const e = live.withStats(base, { jobs_dispatched: 0 })
+    expect(e).toMatchObject({ state: 'running', mode: 'distributed', plan_complete: true, records_known: false, checkpoints_total: 0, children: [] })
+    expect(e.hooks?.fired_at).toBe('2026-12-01T10:00:00Z')
+  })
+})
+
+describe('splitError', () => {
+  it('reads "Type: message" and names anything else Error', () => {
+    expect(live.splitError('reflowfy.core.exceptions.DestinationError: HTTP 503\nTraceback')).toEqual({ type: 'DestinationError', message: 'HTTP 503' })
+    expect(live.splitError('TimeoutError: timed out after 5s')).toEqual({ type: 'TimeoutError', message: 'timed out after 5s' })
+    expect(live.splitError('2 of 4 jobs failed')).toEqual({ type: 'Error', message: '2 of 4 jobs failed' })
+    expect(live.splitError('plain', 'KeyError')).toEqual({ type: 'KeyError', message: 'plain' })
+    expect(live.splitError(null)).toEqual({ type: 'Error', message: 'No message' })
+  })
+})
+
+describe('toJob', () => {
+  it('reads the stats the worker stored, and the slice of the source it read', () => {
+    const j = live.toJob({
+      job_id: 'j1',
+      execution_id: 'e1',
+      state: 'completed',
+      batch_number: 2,
+      attempts: 1,
+      created_at: '2026-12-01T10:00:00',
+      updated_at: '2026-12-01T10:00:05',
+      job_payload: { source: { type: 'SqlSource', config: { table: 'orders', lo: 0, hi: 100, nested: { a: 1 }, nothing: null } } },
+      stats: {
+        duration_seconds: 1.25,
+        records_input: 100,
+        records_output: 98,
+        records_skipped: 2,
+        records_deduplicated: 0,
+        record_skip_reasons: { missing: 2 },
+        transformation_times: { add_tax: 0.5 },
+        step_retries: { add_tax: 1 },
+        retry_count: 1,
+        error_history: [{ type: 'TimeoutError', message: 'slow', at: '2026-12-01T09:59:00' }, 'junk'],
+        retry_scheduled: false,
+        retry_in_seconds: 30,
+        skip_reason: null,
+        started_pipelines: { child: { runs: 1, records: 3 } },
+        destinations: 2,
+      },
+    })
+
+    expect(j).toMatchObject({
+      job_id: 'j1',
+      state: 'completed',
+      batch_number: 2,
+      duration_ms: 1250,
+      error_type: null,
+      source: { type: 'SqlSource', slice: 'table=orders lo=0 hi=100' },
+    })
+    expect(j.stats).toMatchObject({
+      records_fetched: 100,
+      records_sent: 98,
+      records_skipped: 2,
+      record_skip_reasons: { missing: 2 },
+      step_retries: { add_tax: 1 },
+      retry_count: 1,
+      retry_in_seconds: 30,
+      started_pipelines: { child: { runs: 1, records: 3 } },
+      destinations: 2,
+    })
+    expect(j.stats.steps).toEqual([{ name: 'add_tax', mode: 'batch', records_in: 0, records_out: 0, duration_ms: 500, concurrency: null, skip_reasons: {} }])
+    expect(j.stats.error_history).toEqual([
+      { type: 'TimeoutError', message: 'slow', at: '2026-12-01T09:59:00Z' },
+      { type: '', message: '', at: '' },
+    ])
+  })
+
+  it('times a job from its dispatch to its end without stats, and names its error', () => {
+    const j = live.toJob({ job_id: 'j2', dispatched_at: '2026-12-01T10:00:00', completed_at: '2026-12-01T10:00:03', state: 'failed', error_message: 'KeyError: order_id' })
+    expect(j).toMatchObject({ duration_ms: 3000, error_type: 'KeyError', error_message: 'KeyError: order_id', stats: { destinations: null, retry_in_seconds: null } })
+    expect(live.toJob({ job_id: 'j3' })).toMatchObject({ duration_ms: null, error_type: null, state: 'pending', source: { type: '', slice: '' } })
+  })
+})
+
+describe('groupErrors', () => {
+  it('groups failed jobs by type and message, most first, with the first and last time', () => {
+    const groups = live.groupErrors([
+      { job_id: 'a', error_message: 'KeyError: x', failed_at: '2026-12-01T10:00:00' },
+      { job_id: 'b', error_message: 'DestinationError: 503', failed_at: '2026-12-01T10:05:00' },
+      { job_id: 'c', error_message: 'DestinationError: 503', failed_at: '2026-12-01T10:01:00' },
+      { job_id: 'd', error_message: 'DestinationError: 503', failed_at: '2026-12-01T10:09:00' },
+      { job_id: 'e', error_message: 'DestinationError: 503' },
+    ])
+
+    expect(groups.map((g) => [g.error_type, g.count])).toEqual([
+      ['DestinationError', 4],
+      ['KeyError', 1],
+    ])
+    expect(groups[0]).toMatchObject({ first_seen: '2026-12-01T10:01:00Z', last_seen: '2026-12-01T10:09:00Z', sample_job_id: 'b' })
+    expect(live.groupErrors([{ job_id: 'x', error_message: 'E: m' }, { job_id: 'y', error_message: 'E: m', failed_at: '2026-12-01T10:00:00' }])[0].first_seen).toBe('2026-12-01T10:00:00Z')
+  })
+})
+
+describe('DLQ rows', () => {
+  it('reads a queued job and an archived one', () => {
+    const row = { id: 7, pipeline_name: 'orders_sync', status: 'pending', scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00', error_message: 'later', job_payload: { a: 1 }, execution_id: null }
+    expect(live.toDlq(row)).toEqual({
+      job_id: '7',
+      pipeline_name: 'orders_sync',
+      status: 'pending',
+      scheduled_for: '2026-12-01T10:00:00Z',
+      created_at: '2026-12-01T09:00:00Z',
+      reason: 'later',
+      job_payload: { a: 1 },
+      execution_id: null,
+    })
+    expect(live.toArchived({ ...row, processed_at: '2026-12-01T11:00:00' }, 'failed')).toMatchObject({ job_id: '7', archived_at: '2026-12-01T11:00:00Z', outcome: 'failed' })
+    expect(live.toArchived({ id: 1, updated_at: '2026-12-01T12:00:00' }, 'cancelled').archived_at).toBe('2026-12-01T12:00:00Z')
+    expect(live.toArchived({ id: 1 }, 'completed').archived_at).toBe('')
+    expect(live.toDlq({ id: 2 })).toMatchObject({ status: 'pending', scheduled_for: '', created_at: '' })
+  })
+})
+
+describe('read', () => {
+  it('asks each route the console reads', async () => {
+    const api = fakeApi()
+
+    expect((await live.read.pipelines()).map((p) => p.name)).toEqual(['orders_sync', 'enrich_users'])
+    expect(await live.read.schedules()).toHaveLength(1)
+    // The list is a plain array, newest first (the manager's GET /executions).
+    expect((await live.read.executions()).map((e) => e.execution_id)).toEqual(['e-run-0001', 'e-done-0002', 'e-old-0003'])
+    expect(api.sent('GET', /^\/executions$/)[0].query).toEqual({ limit: '200' })
+    expect((await live.read.stats('e-run-0001')).jobs_running).toBe(2)
+    await live.read.jobs('e-run-0001', 'failed', 50, 25)
+    expect(api.sent('GET', /\/jobs$/)[0].query).toEqual({ state: 'failed', offset: '50', limit: '25' })
+    await live.read.jobs('e-run-0001', 'all', 0, 25)
+    expect(api.sent('GET', /\/jobs$/)[1].query).toEqual({ offset: '0', limit: '25' })
+    expect(await live.read.errors('e-done-0002')).toHaveLength(2)
+    expect(await live.read.dlq()).toHaveLength(1)
+    expect(api.sent('GET', /^\/dlq\/jobs$/)[0].query).toEqual({ limit: '500' })
+    expect(await live.read.archive()).toEqual([])
+  })
+})
+
+describe('write', () => {
+  const pipeline = (over: Partial<Pipeline> = {}) => ({ ...live.toPipeline(PIPELINE, []), ...over })
+
+  it('sends each execution action to its route', async () => {
+    const api = fakeApi()
+    await live.write.pause('e-run-0001')
+    await live.write.resume('e-run-0001')
+    await live.write.retryFailed('e-done-0002', 'HTTP 503')
+    await live.write.forceFail('e-run-0001', '')
+    await live.write.cancel('e-done-0002').catch(() => undefined)
+
+    expect(api.calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.path}`)).toEqual([
+      'POST /executions/e-run-0001/pause',
+      'POST /executions/e-run-0001/resume',
+      'POST /executions/e-done-0002/retry-failed',
+      'PATCH /executions/e-run-0001/state',
+      'POST /executions/e-done-0002/cancel',
+    ])
+    expect(api.sent('POST', /retry-failed/)[0].query).toEqual({ error_contains: 'HTTP 503' })
+    expect(api.sent('PATCH', /state$/)[0].body).toEqual({ state: 'failed', error_message: null })
+  })
+
+  it('runs a pipeline with scalars in the query and lists in the body', async () => {
+    const api = fakeApi()
+
+    const r = await live.write.run(pipeline(), { region: 'eu', limit: 5, tags: ['a', 'b'], blank: '', gone: null, obj: { x: 1 } }, 'local', 60)
+
+    expect(r.execution_id).toMatch(/^e-new-/)
+    const [call] = api.sent('POST', /\/run$/)
+    expect(call.path).toBe('/pipelines/sales/orders_sync/run')
+    expect(call.query).toEqual({ mode: 'local', rate_limit: '60', region: 'eu', limit: '5', obj: '{"x":1}' })
+    expect(call.body).toEqual({ tags: ['a', 'b'] })
+  })
+
+  it('sends no body when the pipeline takes no list', async () => {
+    const api = fakeApi()
+    await live.write.run(live.toPipeline({ ...PIPELINE, parameters: [] }, []), {}, 'distributed', null)
+    expect(api.sent('POST', /\/run$/)[0]).toMatchObject({ path: '/pipelines/sales/orders_sync/run', query: { mode: 'distributed' }, body: null })
+  })
+
+  it('sends a push run’s records in the body', async () => {
+    const api = fakeApi()
+    await live.write.run(live.toPipeline(PUSH_PIPELINE, []), { records: [{ id: 1 }], ratio: 0.2 }, 'local', null)
+    expect(api.sent('POST', /\/run$/)[0]).toMatchObject({ query: { mode: 'local', ratio: '0.2' }, body: { records: [{ id: 1 }] } })
+  })
+
+  it('pauses and resumes one schedule or all of a pipeline', async () => {
+    const api = fakeApi()
+    expect(await live.write.pauseSchedules('orders_sync', 'nightly', 'maintenance')).toEqual({ changed: ['nightly'] })
+    expect(await live.write.resumeSchedules('orders_sync', null)).toEqual({ changed: ['nightly'] })
+    await live.write.pauseSchedules('orders_sync', null, '')
+    await live.write.resumeSchedules('orders_sync', 'nightly')
+
+    expect(api.calls.filter((c) => c.method === 'POST').map((c) => [c.path, c.body])).toEqual([
+      ['/schedules/orders_sync/nightly/pause', { reason: 'maintenance' }],
+      ['/schedules/orders_sync/resume', null],
+      ['/schedules/orders_sync/pause', {}],
+      ['/schedules/orders_sync/nightly/resume', null],
+    ])
+  })
+
+  it('cancels, dispatches and schedules DLQ jobs', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-01T10:00:00Z'))
+    const api = fakeApi()
+
+    await live.write.cancelDlq('7')
+    expect((await live.write.dispatchDlq('7')).execution_ids).toEqual(['e-dlq-0009'])
+    await live.write.scheduleDlq('orders_sync', { region: 'us' }, '2026-12-01T10:30:30Z')
+    await live.write.scheduleDlq('orders_sync', {}, '2026-12-01T09:00:00Z')
+    vi.useRealTimers()
+
+    expect(api.sent('DELETE', /dlq/)[0].path).toBe('/dlq/jobs/7')
+    expect(api.sent('POST', /\/dlq\/schedule$/).map((c) => c.body)).toEqual([
+      { pipeline_name: 'orders_sync', job_payload: { region: 'us' }, delay_minutes: 31 },
+      { pipeline_name: 'orders_sync', job_payload: {}, delay_minutes: 0 },
+    ])
+  })
+})

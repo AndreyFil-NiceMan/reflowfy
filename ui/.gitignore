@@ -27,3 +27,8 @@ dist-ssr
 .impeccable/review/
 .impeccable/hook.cache.json
 .impeccable/config.local.json
+
+# Playwright output
+test-results/
+playwright-report/
+coverage/

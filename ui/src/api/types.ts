@@ -24,7 +24,7 @@ export const JOB_STATES: JobState[] = [
 
 export type ExecutionMode = 'local' | 'distributed'
 
-export type ParamType = 'str' | 'int' | 'float' | 'bool' | 'date' | 'list'
+export type ParamType = 'str' | 'int' | 'float' | 'bool' | 'date' | 'list' | 'dict'
 
 export interface PipelineParameter {
   name: string

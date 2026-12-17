@@ -736,7 +736,8 @@ function jobMessage(job: Job, pipelineName: string, params: Record<string, unkno
 /** The worker's log events for this job, in order, as the JSON formatter names them. */
 function jobLog(job: Job): string[] {
   const s = job.stats
-  let t = Date.parse(job.created_at)
+  // A row without created_at (an old manager) would make toISOString throw and take the page down.
+  let t = Date.parse(job.created_at) || Date.parse(job.updated_at) || 0
   const at = (ms: number) => {
     t += ms
     return new Date(t).toISOString().slice(11, 23)

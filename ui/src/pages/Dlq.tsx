@@ -10,6 +10,8 @@ import { ago, countdown, dayClock, shortId } from '../lib/format'
 
 export function Dlq() {
   const dlq = useStore((s) => s.dlq)
+  // The API keeps no note on a DLQ run yet (BACKEND_GAPS: the DLQ `reason`), so live asks for none.
+  const notes = useStore((s) => s.source) !== 'live'
   const archive = useStore((s) => s.archive)
   const pipelines = useStore((s) => s.pipelines)
   const [params, setParams] = useSearchParams()
@@ -263,12 +265,14 @@ export function Dlq() {
           </label>
           <textarea id="dlq-payload" className="textarea" style={{ minHeight: 110 }} spellCheck={false} value={form.payload} onChange={(e) => setForm({ ...form, payload: e.target.value })} />
         </div>
-        <div className="field">
-          <label htmlFor="dlq-reason">
-            Note <span className="req">optional</span>
-          </label>
-          <input id="dlq-reason" className="input" value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="Why it runs later" />
-        </div>
+        {notes && (
+          <div className="field">
+            <label htmlFor="dlq-reason">
+              Note <span className="req">optional</span>
+            </label>
+            <input id="dlq-reason" className="input" value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="Why it runs later" />
+          </div>
+        )}
         {formErr && (
           <p className="err" role="alert" style={{ color: 'var(--fail)', fontWeight: 600, fontSize: 13 }}>
             {formErr}

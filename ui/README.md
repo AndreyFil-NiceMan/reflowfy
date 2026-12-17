@@ -2,9 +2,11 @@
 
 An operations console for Reflowfy: what is running now, what runs next, what failed,
 and (with ClickHouse) the history behind it. The plan for the real thing, combining the
-UI ground work with the ClickHouse analytics design, is in [`PLAN.md`](PLAN.md). This is a **mock**. Every pipeline, number and error comes from
-`src/api/mockData.ts`, and a 2-second ticker in `src/api/store.ts` advances running
-executions. Nothing talks to a manager yet.
+UI ground work with the ClickHouse analytics design, is in [`PLAN.md`](PLAN.md). It talks to
+the Reflowfy API, which serves it at `/ui` (`REFLOWFY_UI_DIR`) and is its only backend
+(`src/api/live.ts`). When no API answers, it runs on demo data instead: every pipeline, number
+and error then comes from `src/api/mockData.ts`, and a 2-second ticker in `src/api/store.ts`
+advances running executions. The rail says which one you are looking at.
 
 ```bash
 cd ui
@@ -66,3 +68,35 @@ A calm product console: light sidebar, IBM Plex Sans with JetBrains Mono for mac
 strings, rounded white cards, sentence-case tables, solid stacked progress bars, one
 blue for actions and running work, red only for failure. `PRODUCT.md` is the product
 brief; `DESIGN.md` still describes an earlier direction and is due a rewrite.
+
+## Tests
+
+```bash
+npm test               # unit tests: Vitest + Testing Library in jsdom (tests/unit)
+npm run test:cov       # the same with coverage; fails under 90% lines/statements/functions, 80% branches
+npm run test:e2e       # build, then the browser tests: Playwright (tests/e2e)
+```
+
+- **Unit** (`tests/unit`). Every page and component renders on a memory router (`render.tsx`
+  `renderAt`), once on the demo data (`noApi()`) and once against `fakeApi.ts`. That is an
+  in-memory API installed as `fetch` that answers what the real API answers, field for field.
+  It keeps every request, so a test can check what the console sent (`api.sent`), and it can
+  refuse any route (`api.fail`). The store is one module-level object, so `renderAt` loads the
+  modules fresh for each test.
+- **Browser** (`tests/e2e`, `playwright.config.ts`). Two `vite preview` servers:
+  - `demo`, on :4173 with no API behind it, runs every page and action on the demo data with
+    nothing else running.
+  - `live`, on :4174, proxies to a real API (`REFLOWFY_API_URL`, default the e2e stack's :8003)
+    and runs real pipelines of `tests/e2e/test_pipelines`:
+    - `e2e_ui_gateway`: records in/out/skipped;
+    - `e2e_slow_rate`: pause, resume, cancel;
+    - `error_pipeline_test`: errors, retry;
+    - `e2e_push_pipeline_test`: a push run;
+    - `e2e_scheduled_pause_test`: pause and resume of a schedule;
+    - plus a DLQ round trip.
+
+    It skips when no API answers. Start the stack with `./scripts/e2e_dev.sh up` from the repo
+    root. `REFLOWFY_API_TOKEN` signs in when the API needs a token.
+- Every browser test fails on a console error or an uncaught exception
+  (`tests/e2e/fixtures.ts`). The only errors it ignores are the expected 404s of API routes on
+  the demo server.

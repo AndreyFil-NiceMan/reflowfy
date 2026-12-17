@@ -31,14 +31,25 @@ const iso = (v: unknown): string | null => {
 
 // ---- Pipelines -----------------------------------------------------------------------------
 
+/** The API names a parameter's type after JSON ("integer", "array"); the console after Python. */
+const PARAM_TYPES: Record<string, ParamType> = {
+  string: 'str',
+  integer: 'int',
+  number: 'float',
+  boolean: 'bool',
+  array: 'list',
+  object: 'dict',
+}
+
 export function toPipeline(r: Row, schedules: Schedule[]): Pipeline {
   const name = str(r.name)
+  const push = r.kind === 'push'
   const retry = r.job_retry ? obj(r.job_retry) : null
   return {
     name,
     // Root pipelines are tagged `pipelines` in Swagger too.
     folder: str(r.folder) || 'pipelines',
-    kind: r.kind === 'push' ? 'push' : 'pull',
+    kind: push ? 'push' : 'pull',
     description: str(r.description),
     // The API does not describe a pipeline's source and destination yet (BACKEND_GAPS P1).
     source: { type: 'source', summary: 'Source · define_source' },
@@ -47,11 +58,13 @@ export function toPipeline(r: Row, schedules: Schedule[]): Pipeline {
       name: String(t),
       mode: 'batch' as const,
     })),
-    parameters: (Array.isArray(r.parameters) ? r.parameters : []).map((p) => {
+    // A push pipeline declares `records` for /run; the run form has its own box for them.
+    parameters: (Array.isArray(r.parameters) ? r.parameters : []).filter((p) => !(push && obj(p).name === 'records')).map((p) => {
       const q = obj(p)
+      const type = str(q.type, 'string')
       return {
         name: str(q.name),
-        type: str(q.type, 'str') as ParamType,
+        type: PARAM_TYPES[type] ?? (type as ParamType),
         required: q.required === true,
         description: str(q.description),
         default: q.default as string | number | boolean | undefined,
@@ -153,7 +166,8 @@ export function toExecution(r: Row, prev: Execution | undefined, scheduled: Set<
     children: prev?.children ?? [],
     hooks,
     error_message: nstr(r.error_message),
-    runtime_params: obj(r.runtime_params),
+    // A list row has no runtime_params: keep what /stats gave rather than blank them each poll.
+    runtime_params: r.runtime_params && typeof r.runtime_params === 'object' ? obj(r.runtime_params) : (prev?.runtime_params ?? {}),
     rate_history: [...(prev?.rate_history ?? Array<number>(30).fill(0)).slice(1), delta],
   }
 }
@@ -206,15 +220,18 @@ export function withStats(e: Execution, s: Row): Execution {
     records_out: int(s.records_out),
     records_skipped: int(s.records_skipped),
     records_deduplicated: int(s.records_deduplicated),
+    // List rows leave runtime_params out; /stats is the only route that carries them.
+    runtime_params: s.runtime_params && typeof s.runtime_params === 'object' ? obj(s.runtime_params) : e.runtime_params,
   }
 }
 
 // ---- Jobs and errors -----------------------------------------------------------------------
 
-/** "Type: message" is how a job's error reads; anything else is grouped under its first line. */
+/** "Type: message" (the type may carry its module path) is how a job's error reads; anything
+ * else is grouped under its first line. */
 export function splitError(text: string | null, fallbackType?: string | null): { type: string; message: string } {
   const first = (text ?? '').split('\n')[0].trim()
-  const m = /^([A-Z][\w.]*(?:Error|Exception|Exit|Interrupt|Timeout)\w*):\s*(.*)$/.exec(first)
+  const m = /^((?:[a-z_]\w*\.)*[A-Z]\w*(?:Error|Exception|Exit|Interrupt|Timeout)\w*):\s*(.*)$/.exec(first)
   if (m) return { type: m[1].split('.').pop() ?? m[1], message: m[2] }
   return { type: fallbackType || 'Error', message: first || 'No message' }
 }
@@ -333,8 +350,8 @@ export function toArchived(r: Row, outcome: ArchivedDlqJob['outcome']): Archived
 export const read = {
   pipelines: () => api<{ pipelines: Row[] }>('/pipelines').then((r) => r.pipelines),
   schedules: () => api<{ schedules: Row[] }>('/schedules').then((r) => r.schedules),
-  executions: (limit = 200) =>
-    api<{ executions: Row[]; next_before: string | null }>('/executions', { query: { limit } }).then((r) => r.executions),
+  /** Newest first; the list is a plain array (`before` = the last id pages on from it). */
+  executions: (limit = 200) => api<Row[]>('/executions', { query: { limit } }),
   stats: (id: string) => api<Row>(path('/executions/{id}/stats', { id })),
   jobs: (id: string, state: JobState | 'all', offset: number, limit: number) =>
     api<Row[]>(path('/executions/{id}/jobs', { id }), { query: { state: state === 'all' ? null : state, offset, limit } }),
@@ -357,7 +374,9 @@ export const write = {
     api<Row>(exec('/executions/{id}/state', id), { method: 'PATCH', body: { state: 'failed', error_message: message || null } }),
   /** The typed run route: list/dict parameters in the body, everything else in the query. */
   run: (p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode, rateLimit: number | null) => {
-    const bodyNames = new Set(p.parameters.filter((x) => !x.choices && (x.type === 'list' || (x.type as string) === 'dict')).map((x) => x.name))
+    const bodyNames = new Set(p.parameters.filter((x) => !x.choices && (x.type === 'list' || x.type === 'dict')).map((x) => x.name))
+    // A push pipeline's records are not among its parameters (toPipeline), and always go in the body.
+    if (p.kind === 'push') bodyNames.add('records')
     const query: Record<string, string | number | null> = { mode, rate_limit: rateLimit }
     const body: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(params)) {

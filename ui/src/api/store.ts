@@ -159,6 +159,8 @@ function mock_forceFail(id: string, message: string) {
 
 // ---- Runs (POST /pipelines/{folder}/{name}/run) --------------------------------------------
 
+let runSeq = 0
+
 function mock_runPipeline(
   name: string,
   params: Record<string, unknown>,
@@ -166,7 +168,8 @@ function mock_runPipeline(
 ): string {
   const p = state.pipelines.find((x) => x.name === name)
   if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
-  const r = rng(Date.now())
+  // A counter beside the clock: two runs started in the same millisecond got the same id.
+  const r = rng(Date.now() + ++runSeq * 7919)
   const id = `${(r() * 1e8).toString(16).slice(0, 8)}-${(r() * 1e4).toString(16).slice(0, 4)}-4${(r() * 1e3).toString(16).slice(0, 3)}-a${(r() * 1e3).toString(16).slice(0, 3)}-${(r() * 1e15).toString(16).slice(0, 12)}`.replace(/\./g, '0')
   const records = Array.isArray(params.records) ? params.records.length : null
   const total =

@@ -32,14 +32,15 @@ export function SignIn() {
       return
     }
     const t = token.trim()
-    api<unknown>('/config', { token: t }).then(
-      (cfg) => {
+    // .catch, not .then's second argument: it must also see the error thrown for a non-config answer.
+    api<unknown>('/config', { token: t })
+      .then((cfg) => {
         if (!isConfig(cfg)) throw new ApiError(0, 'The API answered with something else. Is this the Reflowfy API?')
         sessionStorage.setItem(TOKEN_KEY, t)
         reloadLive()
         navigate('/')
-      },
-      (err: unknown) => {
+      })
+      .catch((err: unknown) => {
         setBusy(false)
         setError(
           err instanceof ApiError && err.status === 401
@@ -48,8 +49,7 @@ export function SignIn() {
               ? err.message
               : 'The API did not answer.',
         )
-      },
-    )
+      })
   }
 
   return (

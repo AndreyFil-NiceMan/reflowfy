@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { CalendarClock, CircleAlert, Play } from 'lucide-react'
-import { ActionError, runPipeline, scheduleDlq, useStore } from '../api/store'
+import { ActionError, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
 import type { ExecutionMode, Pipeline, PipelineParameter } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Plate } from '../components/bits'
@@ -40,6 +40,7 @@ function validate(p: Pipeline, values: Values, records: string): { errors: Recor
     if (!s) continue
     if (x.type === 'int' && !/^-?\d+$/.test(s)) errors[x.name] = 'Enter a whole number, e.g. 5000.'
     if (x.type === 'float' && Number.isNaN(Number(s))) errors[x.name] = 'Enter a number, e.g. 2.5.'
+    if (x.type === 'dict' && !isObject(parseJson(s))) errors[x.name] = 'Enter a JSON object, e.g. {"region": "eu"}.'
     if (x.choices && !x.choices.includes(s)) errors[x.name] = `Pick one of ${x.choices.join(', ')}.`
   }
   let parsed: unknown[] | null = null
@@ -63,10 +64,26 @@ function validate(p: Pipeline, values: Values, records: string): { errors: Recor
   return { errors, parsed }
 }
 
+function parseJson(s: string): unknown {
+  try {
+    return JSON.parse(s)
+  } catch {
+    return undefined
+  }
+}
+
+const isObject = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v)
+
 function coerce(x: PipelineParameter, v: string | boolean): unknown {
   if (x.type === 'bool') return Boolean(v)
   if (x.type === 'int') return Number.parseInt(String(v), 10)
   if (x.type === 'float') return Number(v)
+  // A list is a JSON list, or comma-separated words; an object is JSON (checked by validate).
+  if (x.type === 'list') {
+    const j = parseJson(String(v))
+    return Array.isArray(j) ? j : String(v).split(',').map((w) => w.trim()).filter(Boolean)
+  }
+  if (x.type === 'dict') return parseJson(String(v))
   return v
 }
 
@@ -75,10 +92,19 @@ export function RunPipeline() {
   const [search] = useSearchParams()
   const p = useStore((s) => s.pipelines.find((x) => x.name === name))
   const from = useStore((s) => s.executions.find((e) => e.execution_id === search.get('from')))
+  // Live, a listed run has no params until its /stats is read.
+  useWatchExecution(search.get('from') ?? '')
   const navigate = useNavigate()
   const toast = useToast()
 
   const [values, setValues] = useState<Values>(() => (p ? initialValues(p, from?.runtime_params) : {}))
+  // Seed again once the pipeline (or the ?from= run) loads: live, the first render has neither.
+  const seedKey = p ? `${p.name}:${from?.execution_id ?? ''}:${JSON.stringify(from?.runtime_params ?? {})}` : null
+  const [seededFor, setSeededFor] = useState(seedKey)
+  if (p && seedKey !== seededFor) {
+    setSeededFor(seedKey)
+    setValues(initialValues(p, from?.runtime_params))
+  }
   const [records, setRecords] = useState('')
   const [mode, setMode] = useState<ExecutionMode>('distributed')
   const [rate, setRate] = useState('')
@@ -89,6 +115,8 @@ export function RunPipeline() {
     return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
   })
   const [reason, setReason] = useState('')
+  // The API keeps no note on a DLQ run yet (BACKEND_GAPS: the DLQ `reason`), so live asks for none.
+  const notes = useStore((st) => st.source) !== 'live'
   const [touched, setTouched] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -104,7 +132,8 @@ export function RunPipeline() {
   }
 
   const rateErr = rate.trim() && (Number.isNaN(Number(rate)) || Number(rate) <= 0) ? 'A rate limit is a positive number of jobs per minute.' : ''
-  const allErrors: Record<string, string> = { ...errors, ...(rateErr ? { rate_limit: rateErr } : {}) }
+  const whenErr = later && Number.isNaN(Date.parse(when)) ? 'Choose when it should run.' : ''
+  const allErrors: Record<string, string> = { ...errors, ...(rateErr ? { rate_limit: rateErr } : {}), ...(whenErr ? { when: whenErr } : {}) }
   const hasErrors = Object.keys(allErrors).length > 0
   const body: Record<string, unknown> = {}
   for (const x of p.parameters) {
@@ -119,8 +148,9 @@ export function RunPipeline() {
     ev.preventDefault()
     setTouched(true)
     if (hasErrors) {
-      const first = document.querySelector<HTMLElement>('[aria-invalid="true"]')
-      first?.focus()
+      // aria-invalid is only rendered once touched, so find the first bad field by its id.
+      const k = Object.keys(allErrors)[0]
+      document.getElementById(k === 'records' || k === 'when' ? k : k === 'rate_limit' ? 'rate' : `p-${k}`)?.focus()
       return
     }
     const real: Record<string, unknown> = { ...body }
@@ -240,14 +270,24 @@ export function RunPipeline() {
               <div className="form-row">
                 <div className="field">
                   <label htmlFor="when">Start at</label>
-                  <input id="when" type="datetime-local" className="input" value={when} onChange={(e) => setWhen(e.target.value)} />
+                  <input
+                    id="when"
+                    type="datetime-local"
+                    className="input"
+                    value={when}
+                    aria-invalid={Boolean(show('when'))}
+                    onChange={(e) => setWhen(e.target.value)}
+                  />
+                  {show('when') && <span className="err">{show('when')}</span>}
                 </div>
-                <div className="field">
-                  <label htmlFor="why">
-                    Note <span className="req">optional</span>
-                  </label>
-                  <input id="why" className="input" placeholder="Why it runs later" value={reason} onChange={(e) => setReason(e.target.value)} />
-                </div>
+                {notes && (
+                  <div className="field">
+                    <label htmlFor="why">
+                      Note <span className="req">optional</span>
+                    </label>
+                    <input id="why" className="input" placeholder="Why it runs later" value={reason} onChange={(e) => setReason(e.target.value)} />
+                  </div>
+                )}
               </div>
             )}
           </div>
