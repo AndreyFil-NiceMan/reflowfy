@@ -34,9 +34,9 @@ class ChangeRateLimits(BaseModel):
     # A misspelt rate is a 422, not a change that does nothing.
     model_config = ConfigDict(extra="forbid")
 
-    rate_limit: Optional[float] = Field(None, ge=0, description="Jobs per minute")
+    rate_limit: Optional[float] = Field(None, ge=0, strict=True, description="Jobs per minute")
     record_rate_limit: Optional[float] = Field(
-        None, ge=0, description="Records per minute, every worker of the run together"
+        None, ge=0, strict=True, description="Records per minute, every worker of the run together"
     )
 
 

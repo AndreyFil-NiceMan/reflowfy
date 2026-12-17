@@ -950,7 +950,8 @@ none = "status codes and logger names only; the existing log lines keep their ev
 
 [[cover]]
 what = """Request bodies with a misspelt field are a 422 and change nothing: /run, DLQ
-schedule, state override, rate change and schedule pause, on the manager and the API."""
+schedule, state override, rate change and schedule pause, on the manager and the API. A rate
+must be a JSON number: `true` and "60" are a 422 (lax parsing read `true` as a rate of 1)."""
 source = [
     "reflowfy/reflow_manager/schemas.py",
     "reflowfy/reflow_manager/dlq_schemas.py",
@@ -966,6 +967,8 @@ unit = [
     "tests/unit/test_schedule_routes.py::test_a_pause_with_a_misspelt_field_is_422_and_pauses_nothing",
     "tests/unit/test_api_schedule_routes.py::test_a_pause_with_a_misspelt_field_is_refused_before_the_manager",
     "tests/unit/test_api_execution_routes.py::test_a_misspelt_rate_is_refused_before_the_manager",
+    "tests/unit/test_api_execution_routes.py::test_a_rate_that_is_not_a_number_is_refused_before_the_manager",
+    "tests/unit/test_api_execution_routes.py::test_the_managers_request_models_take_numbers_only",
 ]
 e2e = [
     "tests/e2e/test_service_surface.py::test_a_run_with_a_misspelt_field_is_a_422_and_starts_nothing",

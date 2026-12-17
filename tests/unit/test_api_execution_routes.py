@@ -71,6 +71,32 @@ def test_a_negative_rate_is_refused_before_the_manager(client, monkeypatch, sent
     assert sent == []
 
 
+@pytest.mark.parametrize(
+    "body", [{"rate_limit": True}, {"record_rate_limit": False}, {"rate_limit": "60"}]
+)
+def test_a_rate_that_is_not_a_number_is_refused_before_the_manager(client, monkeypatch, sent, body):
+    # pydantic's lax mode read `true` as 1.0 and "60" as 60.0: a bool became a rate.
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json={}))
+    assert client.patch("/executions/e/rate-limit", json=body).status_code == 422
+    assert sent == []
+
+
+def test_the_managers_request_models_take_numbers_only():
+    from pydantic import ValidationError
+
+    from reflowfy.reflow_manager.schemas import ChangeRateLimitsRequest, RunPipelineRequest
+
+    assert ChangeRateLimitsRequest(rate_limit=5, record_rate_limit=2.5).rate_limit == 5.0
+    assert RunPipelineRequest(pipeline_name="p", rate_limit=30).rate_limit == 30.0
+    for model, body in [
+        (ChangeRateLimitsRequest, '{"rate_limit": true}'),
+        (RunPipelineRequest, '{"pipeline_name": "p", "record_rate_limit": false}'),
+        (RunPipelineRequest, '{"pipeline_name": "p", "rate_limit": "30"}'),
+    ]:
+        with pytest.raises(ValidationError):
+            model.model_validate_json(body)
+
+
 def test_a_manager_that_fails_or_cannot_be_reached_is_a_502(client, monkeypatch, sent, caplog):
     _manager(monkeypatch, sent, lambda request: httpx.Response(500, json={}))
     assert client.patch("/executions/e/rate-limit", json={"rate_limit": 5}).status_code == 502
