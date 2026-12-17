@@ -525,11 +525,25 @@ class ApiDestination(BaseDestination):
             url = self.config["url"].split("{", 1)[0]
             try:
                 response = await client.head(url, timeout=5.0)
-                return response.status_code < 500
             except Exception:
                 # Some servers refuse HEAD outright; OPTIONS is the second probe.
                 response = await client.request("OPTIONS", url, timeout=5.0)
-                return response.status_code < 500
+            if response.status_code < 500:
+                return True
+            # A 5xx used to fail the job with "destination health check failed" alone.
+            logger.warning(
+                "API destination health check failed: %s %s answered HTTP %d "
+                "(a status below 500 is healthy; a stub server needs to answer HEAD)",
+                response.request.method,
+                f"{response.request.url.scheme}://{response.request.url.netloc.decode()}",
+                response.status_code,
+                extra={
+                    "event": "health_check_failed",
+                    "status_code": response.status_code,
+                    "probe": response.request.method,
+                },
+            )
+            return False
         except Exception as exc:
             return log_unhealthy(logger, "API destination", exc)
 

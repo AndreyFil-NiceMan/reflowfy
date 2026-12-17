@@ -263,6 +263,30 @@ class TestHealth:
             assert await dest.health_check()  # now cached
         assert len(seen) == 3
 
+    async def test_a_5xx_probe_is_logged_with_its_status(self, transport, sleeps, caplog):
+        # The job failed with "destination health check failed" and nothing else.
+        transport(lambda r: httpx.Response(501))
+        with caplog.at_level(logging.WARNING, logger="reflowfy.destinations.api"):
+            assert not await api_destination(url="https://sink.test/in?k=1").health_check()
+        lines = [r for r in caplog.records if getattr(r, "event", None) == "health_check_failed"]
+        assert lines and lines[0].getMessage().startswith(
+            "API destination health check failed: HEAD https://sink.test answered HTTP 501"
+        )
+        assert getattr(lines[0], "status_code") == 501
+
+    async def test_the_options_probe_is_named_when_head_raised(self, transport, sleeps, caplog):
+        def answer(request: httpx.Request) -> httpx.Response:
+            if request.method == "HEAD":
+                raise httpx.RemoteProtocolError("HEAD refused")
+            return httpx.Response(503)
+
+        transport(answer)
+        with caplog.at_level(logging.WARNING, logger="reflowfy.destinations.api"):
+            assert not await api_destination(url="https://sink.test/in").health_check()
+        assert any(
+            "OPTIONS https://sink.test answered HTTP 503" in r.getMessage() for r in caplog.records
+        )
+
     async def test_different_hosts_are_probed_separately(self, transport):
         seen = transport(lambda r: httpx.Response(200))
         async with loop_pool_scope():
