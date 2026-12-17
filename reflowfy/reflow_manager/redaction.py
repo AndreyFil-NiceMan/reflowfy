@@ -3,7 +3,7 @@
 The stored rows are unchanged: only what the API hands out is redacted.
 """
 
-from typing import Any, Dict, Protocol, cast
+from typing import Any, Dict, List, Protocol, cast
 
 from reflowfy.core.secrets import mask_error_text, redact_config
 from reflowfy.factories.source_factory import SourceFactory
@@ -48,7 +48,30 @@ def redact_row(row: Dict[str, Any]) -> Dict[str, Any]:
     for field in _TEXT_FIELDS:
         if isinstance(redacted.get(field), str):
             redacted[field] = mask_error_text(redacted[field])
+    stats = redacted.get("stats")
+    if isinstance(stats, dict):
+        # A job's stats repeat its error (and each retry's): stored unmasked before the
+        # worker masked them, so a row written then still holds a URL's password.
+        redacted["stats"] = _redact_stats(cast(Dict[str, Any], stats))
     return redacted
+
+
+def _redact_stats(stats: Dict[str, Any]) -> Dict[str, Any]:
+    masked = dict(stats)
+    if isinstance(masked.get("error"), str):
+        masked["error"] = mask_error_text(masked["error"])
+    history: Any = masked.get("error_history")
+    if isinstance(history, list):
+        masked["error_history"] = [_mask_entry(entry) for entry in cast(List[Any], history)]
+    return masked
+
+
+def _mask_entry(entry: Any) -> Any:
+    if not isinstance(entry, dict):
+        return entry
+    fields = cast(Dict[str, Any], entry)
+    message = fields.get("message")
+    return {**fields, "message": mask_error_text(message)} if isinstance(message, str) else fields
 
 
 class _Row(Protocol):

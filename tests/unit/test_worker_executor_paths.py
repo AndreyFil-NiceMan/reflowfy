@@ -249,6 +249,22 @@ class TestOutcomes:
         assert failed_by_type("p2-destfail", "DestinationError") == before_typed + 1
         assert dest.closed  # producer released even on failure
 
+    async def test_an_error_quoting_a_url_is_stored_and_logged_without_its_password(
+        self, register, stub_worker
+    ):
+        # /executions/{id}/jobs served stats.error as stored, and the log shipped it.
+        url = "postgresql://u:SEKRET1@db/x?password=SEKRET1"
+        register(FakePipeline("p2-urlfail", FakeDest(send_error=DestinationError("pg", url))))
+
+        with capture_logs() as logs:
+            assert await stub_worker.execute_job(_payload("p2-urlfail")) is False
+
+        (stats,) = stub_worker.updates
+        assert stats.error == "Destination 'pg' error: postgresql://u:***@db/x?password=***"
+        assert "SEKRET1" not in stats.error_traceback
+        assert f"Job failed: {stats.error}" in logs
+        assert not any("SEKRET1" in m for m in logs)
+
     async def test_transformation_failure_never_reaches_the_destination(
         self, register, stub_worker
     ):

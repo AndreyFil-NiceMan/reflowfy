@@ -1632,3 +1632,26 @@ e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_a_step_with_no_co
 
 [cover.observability]
 none = "a ValueError at class definition or a failed job (error_type ValueError) naming the class's concurrency"
+
+[[cover]]
+what = """A job's error no longer carries a URL's password: the worker stores stats.error and
+each error_history message masked, the "Job failed" log line and every logged exception
+(error.message, error.stack_trace, the text format) mask URL passwords, and the routes mask
+stats.error / error_history of rows stored before."""
+source = [
+    "reflowfy/worker/executor.py",
+    "reflowfy/core/job_retry.py",
+    "reflowfy/observability/logging.py",
+    "reflowfy/reflow_manager/redaction.py",
+]
+unit = [
+    "tests/unit/test_worker_executor_paths.py::TestOutcomes::test_an_error_quoting_a_url_is_stored_and_logged_without_its_password",
+    "tests/unit/test_job_retry.py::test_error_history_holds_no_url_password",
+    "tests/unit/test_observability.py::test_an_exception_quoting_a_url_is_logged_without_its_password",
+    "tests/unit/test_secrets.py::test_a_jobs_stats_error_and_error_history_are_served_masked",
+]
+e2e = ["tests/e2e/test_round10_fixes.py::test_a_failed_jobs_stats_error_hides_the_url_password"]
+e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_a_failed_jobs_stats_error_hides_the_url_password"]
+
+[cover.observability]
+none = "masks text in an existing log line and stored error; adds no outcome"

@@ -399,6 +399,22 @@ def test_error_text_drops_the_values_a_database_error_quotes():
     assert mask_error_text("see [x] and LINE of text") == "see [x] and LINE of text"
 
 
+def test_a_jobs_stats_error_and_error_history_are_served_masked():
+    # error_message was masked, but /executions/{id}/jobs served stats.error as stored.
+    from reflowfy.reflow_manager.redaction import redact_row
+
+    url = "postgresql://u:SEKRET1@db/x"
+    row = redact_row(
+        {"stats": {"error": url, "error_history": [{"type": "E", "message": url}, "x"], "n": 1}}
+    )
+    masked = "postgresql://u:***@db/x"
+    assert row["stats"] == {
+        "error": masked,
+        "error_history": [{"type": "E", "message": masked}, "x"],
+        "n": 1,
+    }
+
+
 def test_a_stored_traceback_is_served_without_bound_values():
     # error_message was cleaned, but /errors and /jobs served error_traceback as stored.
     from reflowfy.reflow_manager.redaction import redact_row

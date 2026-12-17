@@ -526,7 +526,7 @@ class WorkerExecutor(JobStore):
                     unhealthy = unhealthy_message(reasons)
                     logger.error(unhealthy, extra={"event": "destination_unhealthy"})
                     stats.success = False
-                    stats.error = unhealthy
+                    stats.error = mask_error_text(unhealthy)
                     stats.end_time = time.time()
                     if claimed_record_hashes:
                         await self._release_claims(claimed_record_hashes, job_id)
@@ -599,7 +599,7 @@ class WorkerExecutor(JobStore):
                 extra={"event": "record_rate_stopped", "tokens_taken": stats.record_rate_tokens},
             )
             stats.record_rate_stopped = True
-            stats.error = str(e)
+            stats.error = mask_error_text(str(e))
             stats.end_time = time.time()
             if claimed_record_hashes:
                 await self._release_claims(claimed_record_hashes, job_id)
@@ -611,16 +611,19 @@ class WorkerExecutor(JobStore):
             # Stored on the job and served by the API: a database error's traceback
             # repeats the statement's bound values, which error_message leaves out.
             tb_str = mask_error_text(traceback.format_exc())
+            # Served by /executions/{id}/jobs as stats.error and shipped with the log: an
+            # error quoting a database URL carried its password in clear in both.
+            error_text = mask_error_text(str(e))
             logger.error(
                 "Job failed: %s",
-                e,
+                error_text,
                 exc_info=True,
                 extra={"event": "job_failed", "error_type": failure_type(e)},
             )
 
             # Both the summary and the full traceback are kept on the job.
             stats.success = False
-            stats.error = str(e)
+            stats.error = error_text
             stats.error_type = failure_type(e)
             stats.error_traceback = tb_str
             stats.end_time = time.time()

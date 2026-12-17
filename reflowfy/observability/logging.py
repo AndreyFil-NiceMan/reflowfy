@@ -14,6 +14,8 @@ import sys
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple, cast
 
+from reflowfy.core.secrets import mask_url_passwords_in_text
+
 # Attributes every LogRecord has. Anything else on a record came from `extra=` or the
 # log_context() record factory, and is emitted — so a field passed to a log call can
 # never be silently dropped for not being on an allowlist.
@@ -107,8 +109,10 @@ class ECSJSONFormatter(logging.Formatter):
             if exc_type is not None:
                 data["error.type"] = exc_type.__name__
             if exc is not None:
-                data["error.message"] = str(exc)
-            data["error.stack_trace"] = self.formatException(record.exc_info)
+                data["error.message"] = mask_url_passwords_in_text(str(exc))
+            data["error.stack_trace"] = mask_url_passwords_in_text(
+                self.formatException(record.exc_info)
+            )
         # default=str: a stray non-serializable extra must not lose the whole line.
         return json.dumps(data, default=str)
 
@@ -118,6 +122,10 @@ class TextFormatter(logging.Formatter):
 
     def __init__(self) -> None:
         super().__init__("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+
+    def formatException(self, ei: Any) -> str:
+        # As in the JSON line: an exception quoting a database URL carries its password.
+        return mask_url_passwords_in_text(super().formatException(ei)) or ""
 
     def format(self, record: logging.LogRecord) -> str:
         line = super().format(record)

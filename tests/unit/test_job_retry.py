@@ -107,6 +107,12 @@ def test_error_chain_follows_original_error_and_stops_on_cycles() -> None:
     assert error_chain(a) == [a, b]
 
 
+def test_error_history_holds_no_url_password() -> None:
+    # Masked before the cut: a long message must not keep the first half of a password.
+    entry = describe_error(SourceError("pg", "refused postgresql://u:SEKRET1@db/x"))
+    assert "SEKRET1" not in entry["message"] and "u:***@db" in entry["message"]
+
+
 def test_describe_error_keeps_the_type_and_a_short_message() -> None:
     entry = describe_error(SourceError("es", "x" * 500, None))
     assert entry["type"] == "SourceError"

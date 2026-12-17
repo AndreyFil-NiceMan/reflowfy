@@ -30,6 +30,7 @@ from reflowfy.core.exceptions import (
     failure_type,
     StepOutputError,
 )
+from reflowfy.core.secrets import mask_error_text
 
 ExceptionTypes = Tuple[Type[BaseException], ...]
 
@@ -125,7 +126,8 @@ def error_chain(error: BaseException) -> List[BaseException]:
 
 def describe_error(error: BaseException) -> Dict[str, str]:
     """One ``error_history`` entry: the type and the start of the message."""
-    message = str(error)
+    # Masked before it is cut: a URL's password must not survive as its first half.
+    message = mask_error_text(str(error)) or ""
     if len(message) > ERROR_MESSAGE_MAX:
         message = message[: ERROR_MESSAGE_MAX - 1] + "…"
     return {"type": failure_type(error), "message": message}
