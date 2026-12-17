@@ -374,8 +374,28 @@ def _type_problem(param: Any, raw: Any, value: Any) -> Optional[str]:
     """
     if raw == "" and not param.required:
         return None
+    if param.param_type is list and isinstance(raw, str) and isinstance(value, str):
+        # The list did not parse, and coercion kept the text: "must be array, got str"
+        # did not say the JSON was broken, let alone where.
+        return _broken_list(raw)
     problem: Optional[str] = param.validate(value)
     return problem
+
+
+def _broken_list(raw: str) -> str:
+    """Why ``raw`` is not a list: where its JSON breaks.
+
+    Coercion keeps the text only when it starts like JSON (``[`` or ``{``) and does not
+    parse, as JSON or as a Python literal.
+    """
+    text = raw.strip()
+    bracketed = text.startswith("[")
+    try:
+        json.loads(text if bracketed else f"[{text}]")  # objects without their list
+    except json.JSONDecodeError as exc:
+        where = exc.pos - (0 if bracketed else 1)  # minus the bracket added above
+        return f"not valid JSON ({exc.msg} at character {max(where, 0) + 1})"
+    return "not a list"
 
 
 def split_fields(values: Sequence[str]) -> List[str]:

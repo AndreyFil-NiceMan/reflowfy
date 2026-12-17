@@ -860,6 +860,26 @@ class TestPushBatches:
         )
         assert "2 record(s) in 1 job(s)" in result.output
 
+    @pytest.mark.parametrize(
+        "text, reason, at",
+        [
+            ('[{"id":1},{"id"', "Expecting ':' delimiter", 16),
+            ('{"id":1', "Expecting ',' delimiter", 8),
+        ],
+    )
+    def test_broken_json_says_where_it_breaks(self, text, reason, at):
+        # It said "must be array, got str", which did not say the JSON was broken.
+        _push_keys_pipeline("cli_ids_broken", _destination())
+        result = invoke("cli_ids_broken", "--no-input", "-p", f"records={text}")
+        assert result.exit_code == 2
+        output = " ".join(result.output.split())
+        assert f"--param records: not valid JSON ({reason} at character {at})" in output
+
+    def test_text_that_parses_is_not_called_broken(self):
+        from reflowfy.cli.commands.preview_inputs import _broken_list
+
+        assert _broken_list("[1]") == "not a list"
+
     def test_no_records(self):
         _push_keys_pipeline("cli_ids_none", _destination())
         result = invoke("cli_ids_none", "--no-input", "-p", "records=")
