@@ -14,7 +14,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from reflowfy.core.api_auth import auth_headers, install_api_auth
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.pipeline_discovery import discover_and_load_pipelines, project_problems
-from reflowfy.core.secrets import mask_url_passwords_in_text
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability import (  # noqa: F401  (register families)
     metrics as _metrics,  # pyright: ignore[reportUnusedImport]
 )
@@ -108,7 +108,7 @@ def create_app() -> FastAPI:
                 for p in pipelines
             ],
             # A pipeline that failed to load or register used to just be missing here.
-            "problems": [mask_url_passwords_in_text(line) for line in project_problems()],
+            "problems": [mask_error_text(line) for line in project_problems()],
         }
 
     @app.get("/executions/{execution_id}/status")

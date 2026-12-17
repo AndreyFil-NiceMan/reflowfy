@@ -24,7 +24,7 @@ from reflowfy.sources.base import BaseSource
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
-from reflowfy.core.secrets import mask_url_passwords_in_text
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability.logging import get_logger
 
 logger = get_logger(__name__)
@@ -43,21 +43,9 @@ _IDENT_HINT = (
 )
 
 
-# SQLAlchemy appends the bound values to its message, and PostgreSQL quotes the value
-# it could not parse: both reached the job's error_message and the API. A bound value
-# is data (an id, an email in a WHERE clause), never shown (docs: "never the value").
-_BOUND_VALUES = re.compile(r"\n?\[parameters: .*?\](?=\n|$)", re.DOTALL)
-_QUOTED_INPUT = re.compile(
-    r"(invalid input (?:syntax|value) for (?:type|enum) [\w ]+?: )\"(?:[^\"]|\"\")*\"",
-    re.IGNORECASE,
-)
-
-
 def db_error_text(exc: BaseException) -> str:
     """A database error's message without the values bound to the statement."""
-    text = _BOUND_VALUES.sub("", str(exc))
-    text = _QUOTED_INPUT.sub(lambda m: m.group(1) + '"…"', text)
-    return mask_url_passwords_in_text(text) or ""
+    return mask_error_text(str(exc)) or ""
 
 
 class SqlTemplateError(ValueError):

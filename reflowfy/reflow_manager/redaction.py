@@ -5,7 +5,7 @@ The stored rows are unchanged: only what the API hands out is redacted.
 
 from typing import Any, Dict, Protocol, cast
 
-from reflowfy.core.secrets import mask_url_passwords_in_text, redact_config
+from reflowfy.core.secrets import mask_error_text, redact_config
 from reflowfy.factories.source_factory import SourceFactory
 
 
@@ -47,7 +47,7 @@ def redact_row(row: Dict[str, Any]) -> Dict[str, Any]:
             redacted[field] = redact_job_payload(redacted[field])
     for field in _TEXT_FIELDS:
         if isinstance(redacted.get(field), str):
-            redacted[field] = mask_url_passwords_in_text(redacted[field])
+            redacted[field] = mask_error_text(redacted[field])
     return redacted
 
 

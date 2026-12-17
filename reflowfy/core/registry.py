@@ -208,13 +208,11 @@ pipeline_registry = PipelineRegistry()
 def _import_failures_hint(limit: int = 3) -> str:
     """The files discovery could not import, as a message suffix ("" when none)."""
     from reflowfy.core.pipeline_discovery import load_failures
-    from reflowfy.core.secrets import mask_url_passwords_in_text
+    from reflowfy.core.secrets import mask_error_text
 
     failures = sorted(load_failures().items())
     if not failures:
         return ""
-    shown = "; ".join(
-        f"{path}: {mask_url_passwords_in_text(reason)}" for path, reason in failures[:limit]
-    )
+    shown = "; ".join(f"{path}: {mask_error_text(reason)}" for path, reason in failures[:limit])
     more = f"; and {len(failures) - limit} more" if len(failures) > limit else ""
     return f" (it may be in a file that failed to import: {shown}{more})"

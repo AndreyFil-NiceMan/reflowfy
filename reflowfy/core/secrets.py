@@ -197,6 +197,30 @@ def mask_url_passwords_in_text(text: Optional[str]) -> Optional[str]:
     return _URL_QUERY_IN_TEXT.sub(lambda m: mask_url_password(m.group(0)), text)
 
 
+# A database driver's error quotes the data of the statement: SQLAlchemy appends the
+# bound values, PostgreSQL quotes a value it could not parse and repeats the statement
+# (with psycopg2, the values inlined) on a "LINE n:" line with a caret under it. A bound
+# value is data (an id, an email in a WHERE clause), never shown (docs: "never the value").
+_BOUND_VALUES = re.compile(r"\n?\[parameters: .*?\](?=\n|$)", re.DOTALL)
+_QUOTED_INPUT = re.compile(
+    r"(invalid input (?:syntax|value) for (?:type|enum) [\w ]+?: )\"(?:[^\"]|\"\")*\"",
+    re.IGNORECASE,
+)
+_STATEMENT_CONTEXT = re.compile(r"\n?LINE \d+: [^\n]*(?:\n *\^ *(?=\n|$))?")
+
+
+def mask_error_text(text: Optional[str]) -> Optional[str]:
+    """``text`` (an error message or traceback) without the credentials of the URLs it
+    quotes (:func:`mask_url_passwords_in_text`) and without the values a database
+    error quotes from its statement: the run's data, not the cause."""
+    if not text:
+        return text
+    text = _BOUND_VALUES.sub("", text)
+    text = _QUOTED_INPUT.sub(lambda m: m.group(1) + '"…"', text)
+    text = _STATEMENT_CONTEXT.sub("", text)
+    return mask_url_passwords_in_text(text)
+
+
 #: Headers that describe the request, not who sends it: shown inside a secret field.
 _PUBLIC_HEADERS = frozenset(
     {

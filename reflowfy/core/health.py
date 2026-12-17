@@ -12,7 +12,7 @@ from typing import Any, Generator, List, Optional
 
 import httpx
 
-from reflowfy.core.secrets import mask_url_passwords_in_text
+from reflowfy.core.secrets import mask_error_text
 
 # The reasons of the probes that failed inside a ``health_reasons()`` scope. A list,
 # not a value: a destination with several groups probes them in tasks of their own,
@@ -56,7 +56,7 @@ def log_unhealthy(log: Any, what: str, exc: BaseException) -> bool:
         # httpx refusing a header quotes its value (an auth token, a record value).
         "(message withheld: it can quote a header value)"
         if isinstance(exc, httpx.LocalProtocolError)
-        else mask_url_passwords_in_text(str(exc))
+        else mask_error_text(str(exc))
     )
     log.warning(
         "%s health check failed: %s: %s",

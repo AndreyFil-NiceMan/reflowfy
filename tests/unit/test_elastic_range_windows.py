@@ -568,6 +568,29 @@ def test_docs_per_job_below_one_is_refused(bad):
         ElasticSource(url="http://es", index="i", base_query={}, docs_per_job=bad)
 
 
+@pytest.mark.parametrize("setting", ["size", "max_slices"])
+@pytest.mark.parametrize("bad", [0, -1, True, "ten"])
+def test_size_and_max_slices_below_one_are_refused(setting: str, bad: object):
+    # size=0 read nothing and the run completed with no_data; max_slices=0 planned
+    # one job for the whole query, with no word.
+    with pytest.raises(ValueError, match=f"{setting} must be an int >= 1"):
+        ElasticSource(url="http://es", index="i", base_query={}, **{setting: bad})
+
+
+def test_a_templated_size_is_checked_once_resolved(monkeypatch):
+    src = ElasticSource(
+        url="http://es",
+        index="i",
+        base_query={"query": {"match_all": {}}, "sort": [{"v": "asc"}]},
+        size="{{ page }}",
+        docs_per_job=5,
+        window_mode="range",
+    )
+    monkeypatch.setattr(ElasticSource, "_get_client", lambda self: _FakeEs(list(range(1, 11))))
+    with pytest.raises(ValueError, match="size must be an int >= 1, got '0'"):
+        list(src.split({"page": 0}))
+
+
 def test_a_templated_docs_per_job_is_checked_once_resolved(monkeypatch):
     es = _FakeEs(list(range(1, 11)))
     src = _source(es, monkeypatch, docs_per_job="{{ n }}")

@@ -845,6 +845,14 @@ class TestRun:
         assert "ValueError: bad index" in result.output
         assert "Test failed" in result.output
 
+    def test_brackets_in_the_full_traceback_are_kept(self):
+        # Rich read "[nope]" as a style tag: "No mapping found for  in order to sort on".
+        _pipeline("cli_tb_brackets", source_error=ValueError("No mapping found for [nope]"))
+        result = invoke("cli_tb_brackets", "--no-input", "--dry-run", "-vv")
+        assert result.exit_code == 1
+        traceback_part = result.output.split("--- full traceback ---", 1)[1]
+        assert "No mapping found for [nope]" in traceback_part
+
     def test_verbose_shows_params_timings_and_full_traceback(self):
         _pipeline("cli_verbose", transforms=[Upper(), Explode()])
         result = invoke("cli_verbose", "--no-input", "--dry-run", "-vv")

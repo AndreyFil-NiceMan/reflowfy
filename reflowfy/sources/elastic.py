@@ -135,15 +135,16 @@ def _windows(count: int, docs_per_job: int, max_slices: int) -> Tuple[int, int]:
     return windows, size
 
 
-def _check_docs_per_job(value: Any) -> None:
-    """0 or a negative number used to plan one job for the whole query, silently."""
+def _check_positive_int(name: str, value: Any) -> None:
+    """0 or a negative number used to plan one job for the whole query (docs_per_job,
+    max_slices) or to read nothing at all (size), silently."""
     if value is None or (isinstance(value, str) and "{{" in value):
         return  # unset, or a template checked once split() has resolved it
     number: Any = value
     if isinstance(value, str):  # a rendered template is text: "10"
         number = int(value) if value.strip().isdigit() else None
     if isinstance(number, bool) or not isinstance(number, int) or number < 1:
-        raise ValueError(f"elastic_source: docs_per_job must be an int >= 1, got {value!r}")
+        raise ValueError(f"elastic_source: {name} must be an int >= 1, got {value!r}")
 
 
 class _Bucket:
@@ -375,7 +376,8 @@ class ElasticSource(BaseSource):
             **kwargs,
         }
         _check_window_mode(config.get("window_mode", WINDOW_SNAPSHOT))
-        _check_docs_per_job(config.get("docs_per_job"))
+        for name in ("docs_per_job", "max_slices", "size"):
+            _check_positive_int(name, config.get(name))
         super().__init__(config)
         self._client: Optional[Elasticsearch] = None
 
@@ -1051,7 +1053,8 @@ class ElasticSource(BaseSource):
         if count == 0:
             return
 
-        _check_docs_per_job(resolved.get("docs_per_job"))  # a template, resolved
+        for name in ("docs_per_job", "max_slices", "size"):  # templates, resolved
+            _check_positive_int(name, resolved.get(name))
         docs_per_job = int(resolved.get("docs_per_job") or 0)
         _check_window_mode(resolved.get("window_mode", WINDOW_SNAPSHOT))  # a template, resolved
         if docs_per_job and resolved.get("window_mode") == WINDOW_RANGE:

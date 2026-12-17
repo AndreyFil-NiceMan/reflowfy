@@ -349,7 +349,7 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
         shown = frames if opts.verbose >= 1 else frames[-3:]
         for frame in shown:
             console.print(
-                f"{indent}     [cyan]{frame.filename}:{frame.lineno}[/cyan] in {frame.name}"
+                f"{indent}     [cyan]{escape(frame.filename)}:{frame.lineno}[/cyan] in {escape(frame.name)}"
             )
             if frame.line:
                 console.print(f"{indent}       [dim]{escape(frame.line.strip())}[/dim]")
@@ -358,8 +358,9 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
 
     if opts.verbose >= 2:
         console.print(f"\n{indent}   [dim]--- full traceback ---[/dim]")
+        # escape: "No mapping found for [nope]" printed as "No mapping found for ".
         console.print(
-            "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
+            escape("".join(traceback.format_exception(type(exc), exc, exc.__traceback__))),
             style="dim",
         )
 

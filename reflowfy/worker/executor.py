@@ -19,6 +19,7 @@ from reflowfy.core.execution_context import build_flat_runtime_params_from_metad
 from reflowfy.core.record_rate import RecordRateStopped, record_rate_scope
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.retry import count_retries
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_DESTINATION,
     collect_starts,
@@ -602,7 +603,9 @@ class WorkerExecutor(JobStore):
             return True
 
         except Exception as e:
-            tb_str = traceback.format_exc()
+            # Stored on the job and served by the API: a database error's traceback
+            # repeats the statement's bound values, which error_message leaves out.
+            tb_str = mask_error_text(traceback.format_exc())
             logger.error(
                 "Job failed: %s",
                 e,

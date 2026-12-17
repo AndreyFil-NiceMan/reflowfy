@@ -376,3 +376,34 @@ class TestQueryCredentialsInFreeText:
         from reflowfy.core.secrets import mask_url_passwords_in_text
 
         assert mask_url_passwords_in_text(text) == expected
+
+
+_PG_CAST_ERROR = (
+    "(psycopg2.errors.InvalidTextRepresentation) invalid input syntax for type integer: "
+    '"jane.doe-7731@example.com"\n'
+    "LINE 1: ...) AS nulls FROM (SELECT id FROM orders WHERE id = 'jane.doe-...\n"
+    "                                                             ^\n"
+    "\n"
+    "[SQL: SELECT id FROM orders WHERE id = %(reflowfy_p0)s::int]\n"
+    "[parameters: {'reflowfy_p0': 'jane.doe-7731@example.com'}]"
+)
+
+
+def test_error_text_drops_the_values_a_database_error_quotes():
+    # PostgreSQL's LINE context repeated the start of the bound value ("jane.doe-...").
+    from reflowfy.core.secrets import mask_error_text
+
+    text = mask_error_text(_PG_CAST_ERROR) or ""
+    assert "jane" not in text and "LINE 1" not in text and "^" not in text
+    assert "[SQL: SELECT id FROM orders WHERE id = %(reflowfy_p0)s::int]" in text
+    assert mask_error_text("see [x] and LINE of text") == "see [x] and LINE of text"
+
+
+def test_a_stored_traceback_is_served_without_bound_values():
+    # error_message was cleaned, but /errors and /jobs served error_traceback as stored.
+    from reflowfy.reflow_manager.redaction import redact_row
+
+    row = redact_row(
+        {"error_traceback": f"Traceback ...\n{_PG_CAST_ERROR}\npostgresql://u:pw@h/db"}
+    )
+    assert "jane" not in row["error_traceback"] and "pw@" not in row["error_traceback"]
