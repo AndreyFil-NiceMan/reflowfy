@@ -392,6 +392,17 @@ class TestParameterResolver:
         with pytest.raises(ValueError, match="Missing required parameter"):
             ParameterResolver().resolve("{{ day.missing.deeper }}", {"day": {}})
 
+    def test_a_name_the_params_lack_fails_instead_of_rendering_empty(self) -> None:
+        # It rendered "": an Elasticsearch term query for "" matched nothing, no error.
+        query = {"query": {"term": {"env": "{{ envx }}"}}}
+        with pytest.raises(ValueError, match="Missing required parameter: 'envx' is undefined"):
+            ParameterResolver().resolve(query, {"env": "dev"})
+
+    def test_an_optional_name_can_still_be_tested_or_defaulted(self) -> None:
+        resolver = ParameterResolver()
+        assert resolver.resolve("{% if opt %}a{% endif %}b", {}) == "b"
+        assert resolver.resolve("{{ opt | default('z') }}", {}) == "z"
+
     def test_extract_parameters_walks_dicts_and_lists(self) -> None:
         config = {
             "index": "logs-{{ env }}",
