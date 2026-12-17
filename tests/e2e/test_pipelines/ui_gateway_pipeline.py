@@ -8,12 +8,23 @@ from typing import Any, List
 from reflowfy import (
     AbstractPipeline,
     BaseDestination,
+    Record,
     Records,
     RuntimeParams,
+    SkipRecord,
     Transformations,
     job,
+    transformation,
 )
 from tests.e2e.test_pipelines.destinations import e2e_console
+
+
+@transformation(name="ui_gateway_skip_three", per_record=True)
+def skip_three(record: Record, runtime_params: RuntimeParams) -> Record:
+    """Drops record 3 with a reason, so the run's skipped total is not zero."""
+    if record["id"] == 3:
+        raise SkipRecord("three")
+    return record
 
 
 class E2EUiGatewayPipeline(AbstractPipeline[RuntimeParams]):
@@ -28,7 +39,7 @@ class E2EUiGatewayPipeline(AbstractPipeline[RuntimeParams]):
     def define_transformations(
         self, records: Records, runtime_params: RuntimeParams
     ) -> Transformations:
-        return []
+        return [skip_three]
 
     def define_destination(
         self, records: Records, runtime_params: RuntimeParams

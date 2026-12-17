@@ -210,8 +210,9 @@ async def list_executions(
     from reflowfy.store.models import Execution
 
     query = db.query(Execution)
-    if state:
-        states = [s.strip() for s in state.split(",") if s.strip()]
+    # "" and "," alike mean no filter: an empty list would filter everything out.
+    states = [s.strip() for s in (state or "").split(",") if s.strip()]
+    if states:
         unknown = sorted(set(states) - set(ExecutionState.ALL))
         if unknown:
             raise HTTPException(

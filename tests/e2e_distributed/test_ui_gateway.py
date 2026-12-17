@@ -1,8 +1,7 @@
 """The public API as the web UI uses it, over a run that went through Kafka to the workers.
 
 The UI reads executions, jobs and stats from the API only, which forwards to the manager
-(api/manager_proxy.py). Through ``E2E_DIST_API_URL`` when set; otherwise the same routes on
-the manager, so the checks still hold against a deployment without a reachable API.
+(api/manager_proxy.py), so these tests go through ``E2E_DIST_API_URL``, which they require.
 """
 
 import os
@@ -20,11 +19,12 @@ API_URL = os.getenv("E2E_DIST_API_URL", "")
 
 
 @pytest.fixture
-def ui(manager: Manager) -> Iterator[httpx.Client]:
-    client = httpx.Client(base_url=API_URL, timeout=60.0) if API_URL else manager.http
-    yield client
-    if API_URL:
-        client.close()
+def ui() -> Iterator[httpx.Client]:
+    # Through the API or not at all: the manager's own routes would prove nothing about
+    # the forwarding these tests are for.
+    assert API_URL, "set E2E_DIST_API_URL to the deployment's API (the UI's only backend)"
+    with httpx.Client(base_url=API_URL, timeout=60.0) as client:
+        yield client
 
 
 def test_a_distributed_run_is_listed_and_read_back_through_the_api(

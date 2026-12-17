@@ -728,3 +728,4 @@ def test_an_empty_state_filter_lists_everything(client, db):
     _execution(db, "completed", "x", created_at=_at(1))
 
     assert len(client.get("/executions?state=").json()["executions"]) == 1
+    assert len(client.get("/executions?state=,%20").json()["executions"]) == 1

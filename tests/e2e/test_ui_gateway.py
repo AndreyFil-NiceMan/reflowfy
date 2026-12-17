@@ -50,13 +50,15 @@ class TestUiGateway:
         for view in (row, stats):
             assert view["mode"] == "local"
             assert view["plan_complete"] is True
-            # Two jobs of two records each, to a console: every record in and out.
-            assert (view["records_in"], view["records_out"]) == (4, 4)
-            assert (view["records_skipped"], view["records_deduplicated"]) == (0, 0)
+            # Two jobs of two records each; a step skips record 3 (SkipRecord).
+            assert (view["records_in"], view["records_out"]) == (4, 3)
+            assert (view["records_skipped"], view["records_deduplicated"]) == (1, 0)
 
     def test_config_and_the_pipeline_list(self, api):
         config = api.get("/config").json()
         assert config["version"] == __version__
+        # The e2e stack sets no REFLOWFY_API_TOKEN and no KIBANA_URL.
+        assert (config["auth"], config["kibana_url"]) == (False, None)
 
         listed = {p["name"]: p for p in api.get("/pipelines").json()["pipelines"]}
         pipeline = listed[PIPELINE]

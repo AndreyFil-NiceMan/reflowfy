@@ -126,6 +126,8 @@ unit = [
     "tests/unit/test_execution_summary_fields.py::test_each_finished_job_adds_its_records_to_the_execution",
     "tests/unit/test_execution_summary_fields.py::test_a_failed_job_adds_nothing",
     "tests/unit/test_execution_summary_fields.py::test_totals_not_kept_for_an_older_execution_stay_unknown",
+    "tests/unit/test_execution_summary_fields.py::test_each_total_lands_in_its_own_column_and_a_deduplicated_job_counts",
+    "tests/unit/test_execution_summary_fields.py::test_a_delivery_that_lost_its_job_adds_nothing",
     "tests/unit/test_execution_summary_fields.py::test_the_row_and_the_stats_carry_the_mode_and_the_records",
 ]
 e2e = ["tests/e2e/test_ui_gateway.py::TestUiGateway::test_a_run_says_how_it_ran_and_how_many_records_it_moved"]

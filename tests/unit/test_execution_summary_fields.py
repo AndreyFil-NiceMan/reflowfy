@@ -21,6 +21,8 @@ from reflowfy.sources.static import StaticSource
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_stats import JobStats
+from reflowfy.worker.job_store import JobStore
 
 pytestmark = pytest.mark.real_claim
 
@@ -168,6 +170,68 @@ async def test_totals_not_kept_for_an_older_execution_stay_unknown(
         "records_out": None,
         "records_skipped": None,
         "records_deduplicated": None,
+    }
+
+
+def _claimed(db: Session, job_id: str, token: str) -> None:
+    db.query(Job).filter(Job.job_id == job_id).update({"state": "running", "claimed_by": token})
+    db.commit()
+
+
+def _finished(token: str, *, deduplicated: bool = False) -> JobStats:
+    """A job's stats with a different number in each total, so a swap shows."""
+    stats = JobStats()
+    stats.claim_token = token
+    stats.success = True
+    stats.deduplicated = deduplicated
+    stats.records_input = 10
+    stats.records_output = 0 if deduplicated else 6
+    stats.records_skipped = 1
+    stats.records_deduplicated = 9 if deduplicated else 3
+    return stats
+
+
+async def _write(db_file: str, job_id: str, stats: JobStats) -> bool:
+    store = JobStore(database_url=f"sqlite+aiosqlite:///{db_file}")
+    try:
+        return await store._write_job_row("e", job_id, stats, None)
+    finally:
+        await store.close()
+
+
+async def test_each_total_lands_in_its_own_column_and_a_deduplicated_job_counts(
+    db: Session, db_file: str
+) -> None:
+    _claimed(db, "j1", "t1")
+    _claimed(db, "j2", "t2")
+
+    assert await _write(db_file, "j1", _finished("t1")) is True
+    assert await _write(db_file, "j2", _finished("t2", deduplicated=True)) is True
+
+    assert db.query(Job).filter(Job.job_id == "j2").one().state == "deduplicated"
+    assert _counts(db) == {
+        "records_in": 20,
+        "records_out": 6,
+        "records_skipped": 2,
+        "records_deduplicated": 12,
+    }
+
+
+async def test_a_delivery_that_lost_its_job_adds_nothing(db: Session, db_file: str) -> None:
+    # Another delivery holds the claim now (the lease expired and the job was taken).
+    _claimed(db, "j1", "someone-else")
+    assert await _write(db_file, "j1", _finished("t1")) is False
+
+    # And a job already finished by its owner is not counted again by a late delivery.
+    _claimed(db, "j2", "t2")
+    assert await _write(db_file, "j2", _finished("t2")) is True
+    assert await _write(db_file, "j2", _finished("t2")) is False
+
+    assert _counts(db) == {
+        "records_in": 10,
+        "records_out": 6,
+        "records_skipped": 1,
+        "records_deduplicated": 3,
     }
 
 
