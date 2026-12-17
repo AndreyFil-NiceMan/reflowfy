@@ -206,8 +206,8 @@ uv pip install --force-reinstall "$WHEEL_FILE" || {
     exit 1
 }
 log_info "Installing test dependencies..."
-uv pip install "pytest-asyncio>=0.21.0" || {
-    log_error "Failed to install pytest-asyncio"
+uv pip install "pytest-asyncio>=0.21.0" "pytest-xdist>=3.5.0" || {
+    log_error "Failed to install pytest-asyncio / pytest-xdist"
     exit 1
 }
 log_success "Reflowfy installed successfully"
@@ -437,9 +437,54 @@ fi
 # The e2e-s3 server (moto), as the tests reach it and as the services do.
 export E2E_S3_ENDPOINT="${E2E_S3_ENDPOINT:-http://localhost:5005}"
 export E2E_S3_INTERNAL_ENDPOINT="${E2E_S3_INTERNAL_ENDPOINT:-http://reflofy-e2e-s3:5000}"
-pytest "${TEST_PATHS[@]}" -v --tb=short -ra
+# In three phases, as `e2e_dev.sh test` (markers in tests/e2e/conftest.py): in parallel,
+# one xdist group per file or shared resource; then the tests that count the mock
+# /webhook, which everything else writes to; then the few that restart or replace a
+# service. Serially the tests took ~520 s of a ~590 s run.
+# One junit report and one coverage file per phase, so a phase does not overwrite the
+# one before; the reports are merged into the --junitxml PYTEST_ADDOPTS names (the
+# feature gate's), and coverage combines every .coverage.* in E2E_COVERAGE_DIR.
+JUNIT_TARGET=""
+if [[ "${PYTEST_ADDOPTS:-}" =~ --junitxml=([^[:space:]]+) ]]; then
+    JUNIT_TARGET="${BASH_REMATCH[1]}"
+fi
+PHASE_DIR=$(mktemp -d)
+TEST_EXIT_CODE=0
+run_phase() {  # run_phase <n> <pytest args...>; no test selected (exit 5) is not a failure
+    local n=$1 code=0
+    shift
+    local extra=()
+    [ -n "$JUNIT_TARGET" ] && extra+=("--junitxml=$PHASE_DIR/phase$n.xml")
+    if [ -n "${E2E_COVERAGE_DIR:-}" ]; then
+        COVERAGE_FILE="$E2E_COVERAGE_DIR/.coverage.host.phase$n" \
+            pytest "${TEST_PATHS[@]}" "$@" "${extra[@]}" -v --tb=short -ra || code=$?
+    else
+        pytest "${TEST_PATHS[@]}" "$@" "${extra[@]}" -v --tb=short -ra || code=$?
+    fi
+    if [ $code -ne 0 ] && [ $code -ne 5 ]; then
+        TEST_EXIT_CODE=$code
+    fi
+}
+run_phase 1 -m "not serial and not webhook_reader" -n "${E2E_XDIST:-6}" --dist loadgroup
+run_phase 2 -m webhook_reader
+run_phase 3 -m serial
+if [ -n "$JUNIT_TARGET" ]; then
+    python3 - "$JUNIT_TARGET" "$PHASE_DIR"/phase*.xml <<'PYEOF'
+import sys
+import xml.etree.ElementTree as ET
 
-TEST_EXIT_CODE=$?
+target, parts = sys.argv[1], sys.argv[2:]
+merged = ET.Element("testsuites")
+for part in parts:
+    try:
+        root = ET.parse(part).getroot()
+    except (OSError, ET.ParseError):  # a phase that selected no test may write none
+        continue
+    merged.extend(root if root.tag == "testsuites" else [root])
+ET.ElementTree(merged).write(target, encoding="utf-8", xml_declaration=True)
+PYEOF
+fi
+rm -rf "$PHASE_DIR"
 
 if [ $TEST_EXIT_CODE -eq 0 ]; then
     log_success "All E2E tests passed!"
