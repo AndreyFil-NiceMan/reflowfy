@@ -94,7 +94,13 @@ def record_identity(record: Any, dedup_key: Optional[DedupKey], runtime_params: 
     if dedup_key is None:
         return to_json_safe(record)
     if isinstance(dedup_key, str):
-        return to_json_safe(record[dedup_key])
+        try:
+            return to_json_safe(record[dedup_key])
+        except KeyError:
+            # The bare KeyError said only "'order_id'".
+            raise KeyError(
+                f"dedup_key {dedup_key!r}: a record has no field {dedup_key!r}"
+            ) from None
     return to_json_safe(dedup_key(record, runtime_params))
 
 

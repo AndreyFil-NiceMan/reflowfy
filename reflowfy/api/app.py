@@ -143,7 +143,9 @@ def create_app() -> FastAPI:
             )
         stats: Dict[str, Any] = response.json()
         total = stats.get("total_jobs") or 0
-        completed = stats.get("jobs_completed", 0)
+        # A deduplicated job finished successfully (its records were already sent), as
+        # the execution row's jobs_completed counts it: a fully deduplicated run read 0%.
+        completed = (stats.get("jobs_completed") or 0) + (stats.get("deduplicated_jobs") or 0)
         return {
             "execution_id": stats.get("execution_id", execution_id),
             "pipeline_name": stats.get("pipeline_name"),

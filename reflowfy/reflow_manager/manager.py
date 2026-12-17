@@ -214,7 +214,9 @@ class ReflowManager:
             "jobs_cancelled": job_counts.get(JobState.CANCELLED, 0),
             "jobs_completed": job_counts.get(JobState.COMPLETED, 0),
             "jobs_failed": job_counts.get(JobState.FAILED, 0),
-            "deduplicated_jobs": execution.deduplicated_jobs or 0,
+            # From the jobs, like the counts above: the row's counter is written only
+            # when the drive loop stores its counts.
+            "deduplicated_jobs": job_counts.get(JobState.DEDUPLICATED, 0),
             "current_checkpoint": current_checkpoint,
             "created_at": execution.created_at.isoformat() if execution.created_at else None,
             "updated_at": execution.updated_at.isoformat() if execution.updated_at else None,

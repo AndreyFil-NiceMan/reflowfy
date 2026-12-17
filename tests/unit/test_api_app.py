@@ -234,6 +234,24 @@ class TestBuiltinEndpoints:
         assert body["success_rate"] == 0.75
         assert body["no_data"] is False
 
+    def test_a_deduplicated_job_counts_as_completed(self, client, monkeypatch):
+        def manager(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "execution_id": "dedup",
+                    "state": "completed",
+                    "total_jobs": 3,
+                    "jobs_completed": 0,
+                    "deduplicated_jobs": 3,
+                    "jobs_failed": 0,
+                },
+            )
+
+        self._manager(monkeypatch, manager)
+        body = client.get("/executions/dedup/status").json()
+        assert (body["completed_jobs"], body["success_rate"]) == (3, 1.0)
+
     def test_execution_status_says_when_the_run_had_no_data(self, client, monkeypatch):
         def manager(request: httpx.Request) -> httpx.Response:
             return httpx.Response(

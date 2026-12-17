@@ -1262,6 +1262,17 @@ def test_run_async_without_a_running_loop():
     assert loop_mod._run_async(_answer()) == 42
 
 
+def test_run_async_errors_carry_no_unrelated_context():
+    # Run from inside `except RuntimeError`, every error carried "no running event
+    # loop" as its context, at the top of each stored job traceback.
+    async def fail() -> None:
+        raise ValueError("the real error")
+
+    with pytest.raises(ValueError, match="the real error") as info:
+        loop_mod._run_async(fail())
+    assert info.value.__context__ is None
+
+
 async def test_run_async_inside_a_running_loop_without_nest_asyncio(monkeypatch):
     monkeypatch.setitem(sys.modules, "nest_asyncio", None)  # import -> ImportError
     assert loop_mod._run_async(_answer()) == 42

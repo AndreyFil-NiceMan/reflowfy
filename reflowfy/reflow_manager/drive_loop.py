@@ -90,8 +90,13 @@ def _run_async(coro: Any) -> Any:
     """Run async code in sync context, handling nested event loops."""
     try:
         asyncio.get_running_loop()
+        running = True
     except RuntimeError:
-        # No running loop — safe to call asyncio.run directly.
+        running = False
+    if not running:
+        # No running loop — safe to call asyncio.run directly. Outside the except
+        # block: inside it, every error the coroutine raised carried "no running event
+        # loop" as its context, at the top of each stored job traceback.
         return asyncio.run(coro)
     else:
         # A loop is already running (e.g. Jupyter, pytest-asyncio).
