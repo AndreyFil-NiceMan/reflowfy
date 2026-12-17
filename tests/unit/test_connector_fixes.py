@@ -565,3 +565,23 @@ class TestSqlSplitWindows:
         with pytest.raises(ValueError, match="id_column 'id' must hold integers") as info:
             self._read(url, 10)
         assert "secret-ish" not in str(info.value)
+
+
+class TestElasticWindowMode:
+    """A typo ("rnage") used to plan snapshot jobs, silently."""
+
+    def test_an_unknown_mode_is_refused(self) -> None:
+        from reflowfy.sources.elastic import elastic_source
+
+        with pytest.raises(
+            ValueError, match="window_mode must be 'snapshot' or 'range', got 'rnage'"
+        ):
+            elastic_source(url="http://es", index="i", base_query={}, window_mode="rnage")
+
+    def test_a_template_is_checked_once_resolved(self) -> None:
+        from reflowfy.sources.elastic import _check_window_mode
+
+        _check_window_mode("{{ mode }}")
+        _check_window_mode("range")
+        with pytest.raises(ValueError, match="got 'Range'"):
+            _check_window_mode("Range")

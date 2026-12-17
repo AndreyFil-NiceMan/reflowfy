@@ -272,6 +272,17 @@ def _prune_to_path(aggs: Dict[str, Any], path: Tuple[str, ...]) -> List[str]:
     return dropped
 
 
+def _check_window_mode(mode: Any) -> None:
+    """A mode other than snapshot or range (a typo: "rnage") used to plan snapshot jobs."""
+    if isinstance(mode, str) and "{{" in mode:
+        return  # a template: checked once split() has resolved it
+    if mode not in (WINDOW_SNAPSHOT, WINDOW_RANGE, None):
+        raise ValueError(
+            f"elastic_source: window_mode must be {WINDOW_SNAPSHOT!r} or {WINDOW_RANGE!r}, "
+            f"got {mode!r}"
+        )
+
+
 class ElasticSource(BaseSource):
     """
     Elasticsearch source connector.
@@ -325,6 +336,7 @@ class ElasticSource(BaseSource):
             "verify_certs": verify_certs,
             **kwargs,
         }
+        _check_window_mode(config.get("window_mode", WINDOW_SNAPSHOT))
         super().__init__(config)
         self._client: Optional[Elasticsearch] = None
 
@@ -962,6 +974,7 @@ class ElasticSource(BaseSource):
             return
 
         docs_per_job = int(resolved.get("docs_per_job") or 0)
+        _check_window_mode(resolved.get("window_mode", WINDOW_SNAPSHOT))  # a template, resolved
         if docs_per_job and resolved.get("window_mode") == WINDOW_RANGE:
             yield from self._split_range_windows(client, resolved, count)
             return
