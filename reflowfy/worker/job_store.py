@@ -135,11 +135,14 @@ class JobStore:
                 # Paused: the whole backlog may already be in Kafka (up to
                 # MAX_IN_FLIGHT_JOBS), so a pause that only stopped the manager's sends
                 # let the workers carry on. The job goes back to pending, unstarted;
-                # /resume's loop sends it again.
+                # /resume's loop sends it again. next_attempt_at = now: the loop marks
+                # its sends dispatched in groups, after the send, and leaves a pending job
+                # whose next_attempt_at is after the sends began (as for a job_retry
+                # retry); marked dispatched, it waited out the hour-long dispatch lease.
                 handed_back = await db.execute(
                     update(Job)
                     .where(Job.job_id == job_id, Job.state.in_(JobState.UNSTARTED), paused)
-                    .values(state=JobState.PENDING, updated_at=now)
+                    .values(state=JobState.PENDING, updated_at=now, next_attempt_at=now)
                 )
                 state = (
                     PAUSED_EXECUTION

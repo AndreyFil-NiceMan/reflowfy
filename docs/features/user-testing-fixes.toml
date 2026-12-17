@@ -1195,26 +1195,29 @@ logs = ["dispatch_queue_unavailable"]
 [[cover]]
 what = """Pause pauses the backlog on the workers too: a job of a paused execution delivered to a
 worker is handed back to pending unstarted (resume sends it again), skipped, committed and
-counted as paused; a running execution still claims."""
+counted as paused; a running execution still claims. The drive loop's grouped mark never turns
+a handed-back job (next_attempt_at after the sends began), or any pending job of a paused run,
+into dispatched: it waited out the hour-long dispatch lease after /resume."""
 source = [
     "reflowfy/observability/metrics.py",
+    "reflowfy/reflow_manager/job_manager.py",
     "reflowfy/worker/executor.py",
     "reflowfy/worker/job_stats.py",
     "reflowfy/worker/job_store.py",
 ]
 unit = [
     "tests/unit/test_pause_backlog.py::test_a_job_of_a_paused_execution_is_handed_back_unstarted",
+    "tests/unit/test_pause_backlog.py::test_a_handed_back_job_is_not_marked_dispatched_by_the_sends_that_preceded_it",
     "tests/unit/test_pause_backlog.py::test_a_running_execution_still_claims",
     "tests/unit/test_pause_backlog.py::test_a_finished_job_of_a_paused_execution_is_a_redelivery",
     "tests/unit/test_pause_backlog.py::test_the_message_is_skipped_counted_and_commits",
 ]
 e2e = ["tests/e2e/test_round2_fixes.py::TestLiveCounters::test_listing_pause_resume_and_cancel_answer_with_live_counts"]
 e2e_dist = ["tests/e2e_distributed/test_round8_fixes.py::test_a_pause_stops_the_backlog_on_the_workers_and_resume_delivers_the_rest_once"]
-e2e_exempt = { "reflowfy/worker/job_store.py:135-150" = "a worker receiving an already-dispatched message of a paused execution: local mode has no Kafka backlog; distributed test covers it", "reflowfy/worker/executor.py:362-366" = "the paused hand-back on a worker: local mode has no Kafka backlog; distributed test covers it", "reflowfy/worker/job_stats.py:105" = "outcome of the paused hand-back, reached only on a Kafka worker; distributed test covers it" }
+e2e_exempt = { "reflowfy/worker/job_store.py:135-153" = "a worker receiving an already-dispatched message of a paused execution: local mode has no Kafka backlog; distributed test covers it", "reflowfy/worker/executor.py:362-366" = "the paused hand-back on a worker: local mode has no Kafka backlog; distributed test covers it", "reflowfy/worker/job_stats.py:105" = "outcome of the paused hand-back, reached only on a Kafka worker; distributed test covers it" }
 
 [cover.observability]
 logs = ["job_paused"]
-stats = ["paused"]
 metrics = ['reflowfy_jobs_processed_total{status="paused"}']
 
 # --------------------------------------------------------------------------- project loading
@@ -1496,6 +1499,8 @@ source = [
     "reflowfy/cli/commands/skill_cmd.py",
     "reflowfy/agent/__init__.py",
     "reflowfy/templates/pipeline_template.py",
+    "reflowfy/templates/docker-compose.yml",
+    "reflowfy/templates/pyproject.toml.template",
 ]
 unit = [
     "tests/unit/test_cli_scaffolding.py::test_the_scaffold_compose_reaches_services_on_the_host",
@@ -1674,8 +1679,9 @@ none = "response headers only; no outcome to log or count"
 [[cover]]
 what = """S3: an object that does not parse as its content_type fails the job with
 S3ContentError (a SourceError and a ValueError, so never retried) naming the key, never the
-content; it was a bare JSONDecodeError/UnicodeDecodeError naming nothing. An empty JSON object
-(a _SUCCESS marker) is no records, logged, instead of failing the job."""
+content; it was a bare JSONDecodeError/UnicodeDecodeError naming nothing. With content_type
+json, an object whose body is empty or only whitespace (a _SUCCESS marker) is no records,
+logged, instead of failing the job; a `{}` body is still one record."""
 source = ["reflowfy/sources/s3.py"]
 unit = [
     "tests/unit/sources/test_s3_source_stubbed.py::test_an_empty_json_object_is_no_records_not_a_failure",

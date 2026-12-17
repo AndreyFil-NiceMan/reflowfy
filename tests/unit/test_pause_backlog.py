@@ -76,6 +76,36 @@ async def test_a_job_of_a_paused_execution_is_handed_back_unstarted(tmp_path, jo
 
 
 @pytest.mark.real_claim
+async def test_a_handed_back_job_is_not_marked_dispatched_by_the_sends_that_preceded_it(
+    tmp_path,
+):
+    # The loop sends a chunk, /pause lands, a worker takes one of those messages and hands
+    # the job back before the loop's grouped mark: marked dispatched, it waited out the
+    # hour-long dispatch lease after /resume, and the run could not end before.
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from reflowfy.reflow_manager.job_manager import JobManager
+
+    url = await _db(tmp_path, "paused", "pending")
+    sent_after = datetime.now(timezone.utc).replace(tzinfo=None)
+    worker = WorkerExecutor(database_url=url)
+    try:
+        assert await worker._claim_job("j") == PAUSED_EXECUTION
+    finally:
+        await worker.close()
+
+    engine = create_engine(url.replace("+aiosqlite", ""))
+    with sessionmaker(bind=engine)() as db:
+        JobManager(db).mark_jobs_dispatched(["j"], sent_after=sent_after)
+        assert (await _job(url))["state"] == "pending"
+        db.query(Execution).update({"state": "running"})  # /resume
+        db.commit()
+        assert [job.job_id for job in JobManager(db).get_pending_jobs("e", 10)] == ["j"]
+    engine.dispose()
+
+
+@pytest.mark.real_claim
 async def test_a_running_execution_still_claims(tmp_path):
     url = await _db(tmp_path, "running", "dispatched")
     worker = WorkerExecutor(database_url=url)
@@ -111,9 +141,13 @@ async def test_the_message_is_skipped_counted_and_commits(monkeypatch):
     update = AsyncMock()
     monkeypatch.setattr(worker, "_update_job_in_db", update)
     seen: List[Any] = []
-    monkeypatch.setattr(
-        WorkerExecutor, "record_job_metrics", staticmethod(lambda p, s: seen.append(s))
-    )
+    record = WorkerExecutor.record_job_metrics
+
+    def record_and_keep(p: str, s: Any) -> None:
+        seen.append(s)
+        record(p, s)
+
+    monkeypatch.setattr(WorkerExecutor, "record_job_metrics", staticmethod(record_and_keep))
     before = metrics.jobs_processed_total.labels(pipeline="p", status="paused")._value.get()
 
     ok = await worker.execute_job(
@@ -124,7 +158,7 @@ async def test_the_message_is_skipped_counted_and_commits(monkeypatch):
     update.assert_not_awaited()  # the row stays pending, as the claim left it
     [stats] = seen
     assert stats.paused and stats.outcome == metrics.JobOutcome.PAUSED
-    metrics.count_job("p", stats.outcome)
+    # Counted by the executor's own recording, not by the test.
     assert (
         metrics.jobs_processed_total.labels(pipeline="p", status="paused")._value.get()
         == before + 1

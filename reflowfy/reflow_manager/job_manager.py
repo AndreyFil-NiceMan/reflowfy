@@ -4,8 +4,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import exists, func, insert, or_
-from reflowfy.store.models import Job
-from reflowfy.store.states import JobState
+from reflowfy.store.models import Execution, Job
+from reflowfy.store.states import ExecutionState, JobState
 
 
 class JobManager:
@@ -130,7 +130,18 @@ class JobManager:
         self.db.query(Job).filter(Job.job_id.in_(job_ids)).update(
             {"dispatched_at": now}, synchronize_session=False
         )
-        pending = self.db.query(Job).filter(Job.job_id.in_(job_ids), Job.state == JobState.PENDING)
+        pending = self.db.query(Job).filter(
+            Job.job_id.in_(job_ids),
+            Job.state == JobState.PENDING,
+            # A worker hands a paused execution's job back to pending; marked dispatched
+            # it would wait out the dispatch lease after /resume. A job of a paused run
+            # still in Kafka stays pending too: resume sends it again, and the claim
+            # makes the second message harmless.
+            ~exists().where(
+                Execution.execution_id == Job.execution_id,
+                Execution.state == ExecutionState.PAUSED,
+            ),
+        )
         if sent_after is not None:
             pending = pending.filter(
                 or_(Job.next_attempt_at.is_(None), Job.next_attempt_at < sent_after)
