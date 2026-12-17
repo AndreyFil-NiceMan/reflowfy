@@ -5,6 +5,7 @@ Fake aiokafka producer/consumer/admin classes record every call; no broker.
 
 import asyncio
 import datetime as dt
+import json
 import logging
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -693,3 +694,25 @@ class TestProducerThatCannotStart:
             await kafka_mod._started(cast(Any, Refused()))
 
         assert stopped == ["stop"]
+
+
+class TestRetryResumes:
+    """A retry sends only the messages the failed attempt did not get acknowledged."""
+
+    async def test_a_retry_does_not_resend_acknowledged_messages(self, fake_producer):
+        fake_producer.fail_on_send = 3
+        dest = _dest(retry_config=RetryConfig(max_attempts=2, min_wait_seconds=0))
+        records = [{"n": n} for n in range(5)]
+
+        await dest.send_with_retry(records)
+
+        # The failed ack evicts the producer: the retry sends through a new one.
+        sent = [json.loads(m["value"])["n"] for p in fake_producer.instances for m in p.sent]
+        assert sorted(sent) == [0, 1, 2, 3, 4]
+        assert len(sent) == 5
+
+    async def test_a_plain_send_outside_a_retry_sends_everything(self, fake_producer):
+        dest = _dest()
+        await dest.send([{"n": 1}, {"n": 2}])
+        await dest.send([{"n": 1}, {"n": 2}])
+        assert sum(len(p.sent) for p in fake_producer.instances) == 4

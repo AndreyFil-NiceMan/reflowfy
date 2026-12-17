@@ -16,6 +16,7 @@ from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError
 from reflowfy.core.kafka_settings import connection_kwargs
 from reflowfy.core.record_templates import fill
+from reflowfy.destinations.delivered import mark_written, still_to_send
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.core.health import log_unhealthy, note_unhealthy
@@ -341,10 +342,13 @@ class KafkaDestination(BaseDestination):
         per_record, keys, values = self._build_messages(records, base_headers)
 
         producer = await self._get_producer()
+        # On a retry, only the messages the failed attempt did not get acknowledged.
+        pending = still_to_send(total, "kafka_destination")
         futures: List["asyncio.Future[Any]"] = []
         try:
             try:
-                for index, value in enumerate(values):
+                for index in pending:
+                    value = values[index]
                     headers = per_record[index] if per_record is not None else base_headers
                     futures.append(
                         await producer.send(
@@ -358,14 +362,18 @@ class KafkaDestination(BaseDestination):
                 await self._evict(producer)
                 raise DestinationError(
                     "kafka",
-                    f"Failed to send to topic '{topic}': record {len(futures) + 1} of {total}: {e}",
+                    f"Failed to send to topic '{topic}': record {pending[len(futures)] + 1} of "
+                    f"{total}: {e}",
                     e,
                 )
             finally:
                 # Every message handed over is awaited, even after a failure, so no
                 # ack is left unobserved.
                 results = await asyncio.gather(*futures, return_exceptions=True)
-            for index, result in enumerate(results):
+                for index, result in zip(pending, results):
+                    if not isinstance(result, BaseException):
+                        mark_written(index)
+            for index, result in zip(pending, results):
                 if isinstance(result, BaseException):
                     await self._evict(producer)
                     raise DestinationError(

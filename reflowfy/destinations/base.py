@@ -22,6 +22,7 @@ from reflowfy.core.record_rate import (
 )
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
+from reflowfy.destinations.delivered import one_send
 from reflowfy.destinations.pool import ConnectionPool, loop_pool
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 
@@ -214,12 +215,15 @@ class BaseDestination(ABC):
             start += len(part)
 
     async def _send_retrying(self, records: List[Any], metadata: Optional[Dict[str, Any]]) -> None:
-        await retry_async(
-            lambda: self.send(records, metadata),
-            self.retry_config,
-            step=f"destination:{type(self).__name__}",
-            defaults=destination_defaults,
-        )
+        # A destination that writes record by record skips, on a retry, the records the
+        # failed attempt already wrote (reflowfy.destinations.delivered).
+        with one_send():
+            await retry_async(
+                lambda: self.send(records, metadata),
+                self.retry_config,
+                step=f"destination:{type(self).__name__}",
+                defaults=destination_defaults,
+            )
 
     def __repr__(self) -> str:
         # Shown in logs and tracebacks: credentials (sasl_password, auth_token,

@@ -15,6 +15,7 @@ from reflowfy.core.http_errors import (
     retry_after_seconds,
 )
 from reflowfy.core.record_rate import pay_once
+from reflowfy.destinations.delivered import mark_written, still_to_send
 from reflowfy.core.record_templates import fill, fill_value, has_placeholders
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
@@ -260,6 +261,9 @@ class ApiDestination(BaseDestination):
 
         Every request is built first, so a record whose URL, params or headers cannot
         be filled fails the job (a ValueError, not retried) before anything is sent.
+        After a failure no new request starts, but the ones in flight are let finish
+        (cancelling one the server already got would leave it unmarked, and a retry
+        would send it again); then the first failure is raised.
         """
         requests = self._build_requests(records)
         total = len(requests)
@@ -267,7 +271,15 @@ class ApiDestination(BaseDestination):
 
         budget = self.connection_pool.requests if self.connection_pool is not None else None
 
-        async def send_one(index: int, request: _Request) -> None:
+        # On a retry, only the requests the failed attempt did not complete.
+        pending = still_to_send(total, "api_destination")
+
+        failures: List[DestinationError] = []
+
+        async def send_one(_: int, index: int) -> None:
+            if failures:
+                return
+            request = requests[index]
             # The record rate limit, if any: one token per request, its first attempt only.
             await pay_once(index)
             try:
@@ -284,14 +296,20 @@ class ApiDestination(BaseDestination):
             except DestinationError as e:
                 # Say which record, not what it held (URL and body are record data).
                 # Same class and Retry-After: a 404 stays permanent.
-                raise type(e)(
+                failure = type(e)(
                     "api",
                     f"record {index + 1} of {total}: {e.reason}",
                     e.original_error,
                     retry_after=e.retry_after,
-                ) from e
+                )
+                failure.__cause__ = e
+                failures.append(failure)
+                return
+            mark_written(index)
 
-        await for_each_concurrently(requests, concurrency, send_one)
+        await for_each_concurrently(pending, concurrency, send_one)
+        if failures:
+            raise failures[0]
         logger.debug(
             "Sent %d per-record requests (concurrency %d)",
             total,

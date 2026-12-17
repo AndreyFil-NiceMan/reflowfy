@@ -428,3 +428,33 @@ class TestPerRecord:
             api_destination(url="https://api.example.com", body_field="payload")
 
 
+class TestPerRecordRetryResumes:
+    """A retry of a per-record send sends only the requests that did not complete."""
+
+    async def test_a_retry_sends_only_the_failed_record(self):
+        from reflowfy.core.retry import RetryConfig
+
+        calls: list = []
+        failed: set = set()
+
+        async def fake_request(method, url, *, json=None, content=None, params=None):
+            calls.append(json["id"])
+            if json["id"] == 3 and 3 not in failed:
+                failed.add(3)
+                raise httpx.ConnectError("reset")
+            resp = MagicMock()
+            resp.raise_for_status = MagicMock()
+            return resp
+
+        dest = api_destination(
+            url="https://api.example.com/ingest",
+            per_record=True,
+            retry_config=RetryConfig(max_attempts=2, min_wait_seconds=0),
+        )
+        dest._client = MagicMock()
+        dest._client.request = fake_request
+        records = [{"id": n} for n in range(1, 7)]
+
+        await dest.send_with_retry(records)
+
+        assert sorted(calls) == [1, 2, 3, 3, 4, 5, 6]
