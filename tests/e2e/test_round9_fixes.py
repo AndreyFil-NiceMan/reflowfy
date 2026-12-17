@@ -290,8 +290,8 @@ class TestSecretHeaders:
         }, headers
         response = manager.get(f"/executions/{job['execution_id']}/jobs")
         assert LITERAL_HEADER not in response.text
-        # The source still sent it: the records arrived.
-        assert sorted(r["body"]["id"] for r in _gaps(run, "src")) == [1, 2]
+        # The source still sent it: the records arrived (the mock answers {"data": user}).
+        assert sorted(r["body"]["data"]["id"] for r in _gaps(run, "src")) == [1, 2]
         # Once per pipeline/source/field per manager process, whichever run planned first.
         line = _log_line(
             "literal_secret_serialized", pipeline_name="e2e_r9_secret_headers", field="headers"

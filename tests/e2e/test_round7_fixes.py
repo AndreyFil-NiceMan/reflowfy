@@ -401,7 +401,9 @@ class TestSqlSource:
         message = stats.get("error_message") or ""
         assert "Failed to plan jobs" in message, stats
         assert "invalid input syntax for type timestamp" in message, stats
-        assert value not in str(stats), stats
+        # The run's own params are shown as given (runtime_params); the error is not.
+        assert value not in message, stats
+        assert value not in str(_jobs(manager, execution_id))
         assert "[parameters:" not in message, stats
         assert _jobs(manager, execution_id) == []
 

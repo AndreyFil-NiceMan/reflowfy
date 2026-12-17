@@ -165,10 +165,13 @@ class TestStartPipelineChecksParams:
         # The control: the same call with the declared key starts one child run.
         deadline = time.time() + 60
         runs: List[Dict[str, Any]] = []
-        while time.time() < deadline and not runs:
+        # The row is listed from the parent job's commit; its execution exists once the
+        # manager's start poller has staged it ("started").
+        while time.time() < deadline and not (runs and runs[0]["status"] != "pending"):
             runs = _stats(manager, execution_id)["child_pipelines"]["runs"]
             time.sleep(POLL_INTERVAL)
         assert [r["pipeline_name"] for r in runs] == ["e2e_r8_push_child"], runs
+        assert runs[0]["status"] == "started", runs
         child = _wait(manager, runs[0]["execution_id"])
         assert child["state"] == "completed", child
         received = sorted((r["body"]["id"], r["body"]["region"]) for r in _gaps(run, "child"))
