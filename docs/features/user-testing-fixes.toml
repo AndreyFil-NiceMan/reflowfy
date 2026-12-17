@@ -1044,6 +1044,7 @@ e2e_dist = ["tests/e2e_distributed/test_core_fixes.py::test_the_public_api_lists
 none = "documentation and listing: problems were already logged at discovery"
 
 [[cover]]
+e2e_exempt = { "reflowfy/api/routes.py:199-199" = "a query value reaches the choice validator as text over HTTP; a value that is not text only in a direct call, unit-tested" }
 what = """The API's run route refuses an undeclared query parameter, a JSON body to a
 query-only pipeline and a misspelt body field (422, nothing runs); a list or object
 parameter sent in the query string says it goes in the JSON body. Int and bool choices
@@ -1284,6 +1285,7 @@ none = "reported as project problems (validate's list, GET /pipelines problems, 
 # --------------------------------------------------------------------------- reflowfy test (CLI)
 
 [[cover]]
+e2e_exempt = { "reflowfy/cli/commands/preview_inputs.py:368-369" = "a process started with no stdin at all (sys.stdin None or closed); the CLI tests always give it one, unit-tested", "reflowfy/cli/commands/preview_inputs.py:456-456" = "coercion keeps a list typed at a prompt as text only when its JSON does not parse, so this fallback is reached only by a direct call, unit-tested" }
 what = """reflowfy test parameters: an empty -p value for a typed parameter exits 2 (and says
 'an integer'); end of input uses defaults and Enter leaves an optional parameter unset;
 prompting from a pipe says so once; a list parameter's broken JSON says where it breaks;
