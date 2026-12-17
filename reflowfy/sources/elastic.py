@@ -937,6 +937,17 @@ class ElasticSource(BaseSource):
         return planned
 
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["ElasticSource"]:
+        """:meth:`_split`, with an Elasticsearch error during planning a ``SourceError``.
+
+        It was the client's own exception (``NotFoundError(…, meta=ApiResponseMeta(…))``
+        for a missing index), which ``job_retry`` and step retries do not match.
+        """
+        try:
+            yield from self._split(runtime_params)
+        except (ApiError, TransportError) as e:
+            raise SourceError("elasticsearch", f"Failed to plan jobs: {e}", e) from e
+
+    def _split(self, runtime_params: Dict[str, Any]) -> Iterator["ElasticSource"]:
         """Open a PIT and yield one narrowed source per job.
 
         Two planning strategies:

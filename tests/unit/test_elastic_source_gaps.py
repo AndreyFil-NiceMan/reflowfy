@@ -128,6 +128,17 @@ def test_a_search_after_fetch_error_is_a_source_error() -> None:
         src.fetch({})
 
 
+def test_a_planning_error_is_a_source_error() -> None:
+    # A missing index raised the client's NotFoundError (and its response meta) at
+    # planning, which job_retry and step retries do not match.
+    src = _src({"query": {"match_all": {}}})
+    src._client.count.side_effect = _api_error(404)
+
+    with pytest.raises(SourceError, match="Failed to plan jobs") as err:
+        list(src.split({}))
+    assert isinstance(err.value.original_error, ApiError)
+
+
 COMPOSITE: Dict[str, Any] = {
     "aggs": {"by_v": {"composite": {"sources": [{"v": {"terms": {"field": "v"}}}]}}}
 }
