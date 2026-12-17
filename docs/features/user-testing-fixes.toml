@@ -1670,3 +1670,19 @@ e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_cors_never_echoes
 
 [cover.observability]
 none = "response headers only; no outcome to log or count"
+
+[[cover]]
+what = """S3: an object that does not parse as its content_type fails the job with
+S3ContentError (a SourceError and a ValueError, so never retried) naming the key, never the
+content; it was a bare JSONDecodeError/UnicodeDecodeError naming nothing. An empty JSON object
+(a _SUCCESS marker) is no records, logged, instead of failing the job."""
+source = ["reflowfy/sources/s3.py"]
+unit = [
+    "tests/unit/sources/test_s3_source_stubbed.py::test_an_empty_json_object_is_no_records_not_a_failure",
+    "tests/unit/sources/test_s3_source_stubbed.py::test_an_object_that_does_not_parse_fails_naming_its_key",
+]
+e2e = ["tests/e2e/test_round10_fixes.py::test_an_s3_object_that_does_not_parse_fails_naming_its_key"]
+e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_an_s3_object_that_does_not_parse_fails_naming_its_key"]
+
+[cover.observability]
+logs = ["s3_object_empty"]
