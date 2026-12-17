@@ -18,7 +18,8 @@ per-test ``run`` key (``/gaps/{run}/{name}``), so tests never see each other's r
 - ``e2e_r7_sql``: ``sql_source`` over the seeded ``test_events``: ``scenario="empty_list"``
   binds ``IN {{ statuses }}`` to ``[]``, ``scenario="bad_value"`` binds ``since`` (a value
   PostgreSQL cannot read as a timestamp), ``scenario="extract"`` puts values after ``FROM``
-  inside ``EXTRACT`` and after ``IS DISTINCT FROM``.
+  inside ``EXTRACT`` and after ``IS DISTINCT FROM``, ``scenario="templated_batch"`` splits
+  ids 1..6 by ``id_column`` with ``batch_size="{{ per_job }}"``.
 - ``e2e_r7_retry_rule``: ``job_retry`` set; a step raises ``R7Bad`` (a ``ValueError``, in
   ``never_retry``) or ``R7Unlisted`` (in neither list).
 """
@@ -192,6 +193,7 @@ class R7DedupKey(AbstractPipeline[R7Params]):
 class R7SqlParams(R7Params, total=False):
     statuses: NotRequired[List[str]]
     since: Annotated[NotRequired[str], Param(default="2000-01-01")]
+    per_job: Annotated[NotRequired[int], Param(default=2)]
 
 
 R7_SQL_QUERIES = {
@@ -210,6 +212,14 @@ class R7Sql(AbstractPipeline[R7SqlParams]):
 
     def define_source(self, runtime_params: R7SqlParams) -> Any:
         scenario = runtime_params.get("scenario", "extract")
+        if scenario == "templated_batch":
+            # batch_size as a template: it renders to text ("2"), which was refused.
+            return sql_source(
+                connection_url=SQL_URL,
+                query="SELECT id, status FROM test_events WHERE id <= 6",
+                id_column="id",
+                batch_size="{{ per_job }}",
+            )
         query = R7_SQL_QUERIES.get(scenario, R7_SQL_QUERIES["extract"])
         return sql_source(connection_url=SQL_URL, query=query)
 

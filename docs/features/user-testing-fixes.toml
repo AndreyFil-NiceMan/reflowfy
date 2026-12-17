@@ -368,6 +368,7 @@ e2e = [
     "tests/e2e/test_round2_fixes.py::TestSqlSplit::test_a_bad_split_fails_the_run_at_planning",
     "tests/e2e/test_core_fixes.py::TestSqlTrailingComment::test_a_comment_after_the_semicolon_plans_and_runs",
     "tests/e2e/test_core_fixes.py::TestSqlTrailingComment::test_id_column_windows_wrap_a_query_ending_in_a_comment",
+    "tests/e2e/test_round7_fixes.py::TestSqlSource::test_a_templated_batch_size_plans_jobs_of_that_width",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round2_fixes.py::test_sql_rows_with_null_and_sparse_ids_arrive_once_in_few_jobs",

@@ -10,7 +10,7 @@ it is spliced in with ``{{ name | ident }}``, which only accepts
 
 import inspect
 import re
-from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple, cast
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple, Union, cast
 
 from jinja2 import BaseLoader, Environment, TemplateSyntaxError, Undefined, UndefinedError
 from sqlalchemy import bindparam, create_engine, text
@@ -495,7 +495,7 @@ class SqlSource(BaseSource):
         query: str,
         id_column: Optional[str] = None,
         time_column: Optional[str] = None,
-        batch_size: int = 1000,
+        batch_size: Union[int, str] = 1000,
         params: Optional[Dict[str, Any]] = None,
         template: bool = True,
         **engine_kwargs: Any,
@@ -511,7 +511,7 @@ class SqlSource(BaseSource):
             id_column: Column for ID range splitting
             time_column: Not used: kept so existing code still builds. Setting it
                 logs ``sql_time_column_unused`` (it splits nothing; use ``id_column``)
-            batch_size: Records per job
+            batch_size: Records per job, or a template (``"{{ size }}"``) rendering to one
             params: Values for hand-written ``:name`` binds in ``query``; a list or
                 tuple value is an expanding bind (``id IN :ids``)
             template: Whether ``query`` is a Jinja2 template. Planned slices carry the
@@ -713,7 +713,7 @@ def sql_source(
     query: str,
     id_column: Optional[str] = None,
     time_column: Optional[str] = None,
-    batch_size: int = 1000,
+    batch_size: Union[int, str] = 1000,
     params: Optional[Dict[str, Any]] = None,
     retry: Optional[RetryConfig] = None,
     **engine_kwargs: Any,

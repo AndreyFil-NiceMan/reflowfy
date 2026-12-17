@@ -480,6 +480,12 @@ for part in parts:
         root = ET.parse(part).getroot()
     except (OSError, ET.ParseError):  # a phase that selected no test may write none
         continue
+    if part.endswith("phase1.xml"):
+        # --dist loadgroup appends the test's xdist group to its name
+        # ("test_x@test_file.py"); a group name holds no "@". Names as a serial run
+        # reports them, which is what the feature gate matches.
+        for case in root.iter("testcase"):
+            case.set("name", case.get("name", "").rsplit("@", 1)[0])
     merged.extend(root if root.tag == "testsuites" else [root])
 ET.ElementTree(merged).write(target, encoding="utf-8", xml_declaration=True)
 PYEOF

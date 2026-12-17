@@ -430,6 +430,22 @@ class TestSqlSource:
         assert stats["state"] == "completed", stats
         assert len(_gaps(run, "sql")) == 5
 
+    def test_a_templated_batch_size_plans_jobs_of_that_width(
+        self, manager: httpx.Client, check_postgres: None
+    ) -> None:
+        # The template renders to text ("2"), which planning refused as not an int.
+        run = _run_key("sqlbatch")
+
+        execution_id = _start(
+            manager, "e2e_r7_sql", {"run": run, "scenario": "templated_batch", "per_job": 2}
+        )
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "completed", stats
+        assert stats["total_jobs"] == 3, stats
+        ids = sorted(r["body"]["data"]["id"] for r in _gaps(run, "sql"))
+        assert ids == [1, 2, 3, 4, 5, 6], ids
+
 
 # ---------------------------------------------------------------------------
 # 8. job_retry: the "not retried" log names the rule
