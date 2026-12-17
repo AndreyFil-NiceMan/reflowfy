@@ -240,7 +240,12 @@ def test_reflowfy_test_cuts_a_long_source_unless_vv_and_the_workers_get_every_re
 
     workers = f"{channel}-svc"
     try:
-        _one_job(manager, "dist_r32f_long_source", params(run=workers))
+        # mock_source plans batches of 10: three jobs on the workers.
+        execution = manager.run("dist_r32f_long_source", params(run=workers))
+        stats = manager.wait(execution, states=TERMINAL, timeout=180)
+        assert stats["state"] == "completed", stats
+        jobs = manager.jobs(execution)
+        assert len(jobs) == 3 and all(j["state"] == "completed" for j in jobs), jobs
         assert_exactly_once(sink, workers, range(1, 31))
     finally:
         sink.reset(workers)
