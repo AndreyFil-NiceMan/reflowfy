@@ -10,7 +10,7 @@ it is spliced in with ``{{ name | ident }}``, which only accepts
 
 import inspect
 import re
-from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple, cast
 
 from jinja2 import BaseLoader, Environment, TemplateSyntaxError, Undefined, UndefinedError
 from sqlalchemy import bindparam, create_engine, text
@@ -24,6 +24,7 @@ from reflowfy.sources.base import BaseSource
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
+from reflowfy.core.secrets import mask_url_passwords_in_text
 from reflowfy.observability.logging import get_logger
 
 logger = get_logger(__name__)
@@ -40,6 +41,23 @@ _IDENT_HINT = (
     "A table, column or schema name cannot be a bind parameter: write {{ name | ident }} "
     "(it accepts only [A-Za-z_][A-Za-z0-9_.]*)."
 )
+
+
+# SQLAlchemy appends the bound values to its message, and PostgreSQL quotes the value
+# it could not parse: both reached the job's error_message and the API. A bound value
+# is data (an id, an email in a WHERE clause), never shown (docs: "never the value").
+_BOUND_VALUES = re.compile(r"\n?\[parameters: .*?\](?=\n|$)", re.DOTALL)
+_QUOTED_INPUT = re.compile(
+    r"(invalid input (?:syntax|value) for (?:type|enum) [\w ]+?: )\"(?:[^\"]|\"\")*\"",
+    re.IGNORECASE,
+)
+
+
+def db_error_text(exc: BaseException) -> str:
+    """A database error's message without the values bound to the statement."""
+    text = _BOUND_VALUES.sub("", str(exc))
+    text = _QUOTED_INPUT.sub(lambda m: m.group(1) + '"…"', text)
+    return mask_url_passwords_in_text(text) or ""
 
 
 class SqlTemplateError(ValueError):
@@ -138,6 +156,48 @@ def _word_before(sql: str) -> str:
     return sql[j:i]
 
 
+#: Functions whose arguments use FROM as a separator, not as the table clause:
+#: ``EXTRACT(YEAR FROM {{ ts }})``, ``SUBSTRING(x FROM {{ n }})``, ``TRIM(BOTH 'x' FROM …)``.
+_FROM_IN_FUNCTION = frozenset({"EXTRACT", "SUBSTRING", "SUBSTR", "TRIM", "OVERLAY", "POSITION"})
+
+
+def _from_takes_a_value(sql: str) -> bool:
+    """``sql`` ends with FROM: is what follows it a value rather than a table?
+
+    True after ``IS [NOT] DISTINCT FROM`` and inside one of :data:`_FROM_IN_FUNCTION`'s
+    parentheses. Those three used to be refused as "identifier position".
+    """
+    head = sql.rstrip()[: -len("FROM")]
+    if _word_before(head).upper() == "DISTINCT":
+        return True
+    depth = 0
+    for i in range(len(head) - 1, -1, -1):
+        ch = head[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            if depth == 0:
+                return _word_before(head[:i]).upper() in _FROM_IN_FUNCTION
+            depth -= 1
+    return False
+
+
+def _unbindable(value: Any) -> Optional[str]:
+    """Why ``value`` cannot be a bind parameter, or None when it can."""
+    if isinstance(value, (list, tuple)) and not value:
+        return (
+            "is an empty list: `IN ()` is not valid SQL, and an empty expanding bind "
+            "fails on most column types. Guard the clause: {% if ids %} … {% endif %}"
+        )
+    if isinstance(cast(object, value), (dict, set, frozenset)):
+        # It reached the driver and failed every attempt as a retryable SourceError.
+        return (
+            f"is a {type(cast(object, value)).__name__}, which no database binds as one value "
+            "(pass a scalar, a date, or a list of them)"
+        )
+    return None
+
+
 def _char_before(sql: str) -> str:
     stripped = sql.rstrip()
     return stripped[-1] if stripped else ""
@@ -168,6 +228,7 @@ class _BindPlacer:
         self.state = "code"  # code | quote | dquote | dollar | line_comment | block_comment
         self.literal_start = 0  # index in `out` of the open '…' literal's quote
         self.dollar_tag = ""  # the open $tag$ … $tag$ literal's delimiter
+        self._at = 0  # where in `sql` the value being placed is (for error fragments)
 
     def _placeholder(self, index: int) -> str:
         value = self.values[index]
@@ -176,6 +237,10 @@ class _BindPlacer:
                 f"the query uses {{{{ {value.name} }}}} but no runtime parameter "
                 f"{value.name!r} is set"
             )
+        problem = _unbindable(value)
+        if problem is not None:
+            fragment = _described(self.sql[max(0, self._at - 30) : self._at + 30])
+            raise SqlTemplateError(f"{{{{ … }}}} in {fragment!r} {problem}")
         name = f"{BIND_PREFIX}p{index}"
         self.binds[name] = value
         return f":{name}"
@@ -221,14 +286,19 @@ class _BindPlacer:
 
     def _value_in_code(self, i: int, match: "re.Match[str]") -> Tuple[int, str]:
         sql = self.sql
+        self._at = i
         index, end = int(match.group(1)), match.end()
         if isinstance(self.values[index], _Missing):
             self._placeholder(index)  # raises, naming the missing parameter
         so_far = "".join(self.out)
+        keyword = _word_before(so_far).upper()
         if (
             _char_before(so_far) == "."
             or _char_after(sql, end) == "."
-            or _word_before(so_far).upper() in _IDENTIFIER_KEYWORDS
+            or (
+                keyword in _IDENTIFIER_KEYWORDS
+                and not (keyword == "FROM" and _from_takes_a_value(so_far))
+            )
         ):
             fragment = _described(sql[max(0, i - 30) : end + 30])
             raise SqlTemplateError(
@@ -516,7 +586,15 @@ class SqlSource(BaseSource):
         resolved["query"] = strip_trailing_semicolon(query)
         resolved["params"] = binds
         if resolved.get("id_column"):
-            validate_identifier(resolved["id_column"], "id_column")
+            id_column = validate_identifier(resolved["id_column"], "id_column")
+            if "." in id_column:
+                # The query is planned as a subquery, where only the bare column name
+                # exists: "o.id" passed here and failed at planning.
+                raise SqlTemplateError(
+                    f"id_column {id_column!r} must be the column's name as the query "
+                    f"returns it, without a table prefix (id_column="
+                    f"{id_column.rsplit('.', 1)[-1]!r}; alias it in the SELECT if needed)"
+                )
         self._resolved_config = resolved
         return resolved
 
@@ -542,9 +620,20 @@ class SqlSource(BaseSource):
                 rows = result.fetchmany(limit) if limit else result
                 return _rows(rows)
         except SQLAlchemyError as e:
-            raise SourceError("sql", f"Failed to fetch data: {e}", e)
+            raise SourceError("sql", f"Failed to fetch data: {db_error_text(e)}", e)
 
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["SqlSource"]:
+        """Plan the job windows (:meth:`_plan`); a database error is a ``SourceError``.
+
+        It used to escape as SQLAlchemy's own ``ProgrammingError``/``OperationalError``
+        (a missing table, a wrong password), unlike the same error in ``fetch``.
+        """
+        try:
+            yield from self._plan(runtime_params)
+        except SQLAlchemyError as e:
+            raise SourceError("sql", f"Failed to plan jobs: {db_error_text(e)}", e) from e
+
+    def _plan(self, runtime_params: Dict[str, Any]) -> Iterator["SqlSource"]:
         """Plan id-range windows using MIN/MAX only — no row fetch.
 
         Falls back to a single job (yield self) when no id_column is set,

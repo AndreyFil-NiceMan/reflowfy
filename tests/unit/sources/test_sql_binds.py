@@ -281,3 +281,70 @@ def test_the_ident_error_does_not_show_the_value() -> None:
         render_sql_template("SELECT * FROM {{ t | ident }}", {"t": "events; DROP TABLE users"})
     assert "DROP TABLE" not in str(info.value)
     assert "str of 24 characters" in str(info.value)
+
+
+class TestRound7:
+    """Template positions, values that cannot be bound, and database errors."""
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "SELECT EXTRACT(YEAR FROM {{ v }}::timestamp)",
+            "SELECT SUBSTRING(note FROM {{ v }}) FROM t",
+            "SELECT TRIM(BOTH 'x' FROM {{ v }}) FROM t",
+            "SELECT * FROM t WHERE note IS DISTINCT FROM {{ v }}",
+            "SELECT * FROM t WHERE note IS NOT DISTINCT FROM {{ v }}",
+        ],
+    )
+    def test_from_inside_a_function_or_distinct_takes_a_value(self, query: str) -> None:
+        """These used to be refused as "identifier position"."""
+        sql, binds = render_sql_template(query, {"v": "2026"})
+        assert ":reflowfy_p0" in sql and binds == {"reflowfy_p0": "2026"}
+
+    @pytest.mark.parametrize(
+        "query",
+        ["SELECT * FROM {{ v }}", "SELECT * FROM (SELECT a FROM {{ v }}) s"],
+    )
+    def test_the_table_clause_is_still_an_identifier_position(self, query: str) -> None:
+        with pytest.raises(SqlTemplateError, match="identifier position"):
+            render_sql_template(query, {"v": "orders"})
+
+    def test_an_empty_list_is_refused_with_a_guard_hint(self) -> None:
+        """It became CAST(NULL AS INTEGER) and failed the run on any text column."""
+        with pytest.raises(SqlTemplateError, match=r"empty list.*\{% if ids %\}"):
+            render_sql_template("SELECT * FROM t WHERE c IN {{ ids }}", {"ids": []})
+
+    def test_a_dict_value_is_refused(self) -> None:
+        """It reached the driver and failed every retry as a SourceError."""
+        with pytest.raises(SqlTemplateError, match="is a dict"):
+            render_sql_template("SELECT * FROM t WHERE c = {{ d }}", {"d": {"a": 1}})
+
+    def test_a_dotted_id_column_is_refused_when_resolved(self, db_url: str) -> None:
+        src = sql_source(db_url, "SELECT e.id FROM events e", id_column="e.id")
+        with pytest.raises(SqlTemplateError, match="without a table prefix.*'id'"):
+            list(src.split({}))
+
+    def test_a_database_error_while_planning_is_a_source_error(self, db_url: str) -> None:
+        from reflowfy.core.exceptions import SourceError
+
+        src = sql_source(db_url, "SELECT * FROM no_such_table", id_column="id")
+        with pytest.raises(SourceError, match="Failed to plan jobs"):
+            list(src.split({}))
+
+    def test_database_errors_do_not_show_bound_values(self) -> None:
+        from reflowfy.sources.sql import db_error_text
+
+        raw = (
+            "(psycopg.errors.InvalidDatetimeFormat) invalid input syntax for type "
+            'timestamp: "a@b.c"\n[SQL: SELECT 1 WHERE d >= :reflowfy_p0]\n'
+            "[parameters: {'reflowfy_p0': 'a@b.c'}]\n(Background on this error at: x)"
+        )
+        text = db_error_text(Exception(raw))
+        assert "a@b.c" not in text
+        assert 'timestamp: "…"' in text and "[SQL: SELECT 1 WHERE d >= :reflowfy_p0]" in text
+
+
+def test_a_bytea_value_is_its_bytes_not_an_address() -> None:
+    from reflowfy.core.serialization import to_json_safe
+
+    assert to_json_safe({"b": memoryview(b"\xde\xad")}) == {"b": str(b"\xde\xad")}
