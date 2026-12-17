@@ -5,7 +5,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, cast
 
-from jinja2 import BaseLoader, Environment, TemplateSyntaxError, Undefined, UndefinedError
+from jinja2 import (
+    BaseLoader,
+    Environment,
+    TemplateSyntaxError,
+    Undefined,
+    UndefinedError,
+    select_autoescape,
+)
 
 
 def _empty_params() -> Dict[str, Any]:
@@ -157,7 +164,13 @@ class ParameterResolver:
     """
 
     def __init__(self) -> None:
-        self.env = Environment(loader=BaseLoader(), undefined=_FailsWhenRendered)
+        # No HTML escaping, said explicitly: these templates fill source queries and
+        # URLs, where escaping would change the value (``a&b`` → ``a&amp;b``).
+        self.env = Environment(
+            loader=BaseLoader(),
+            undefined=_FailsWhenRendered,
+            autoescape=select_autoescape(enabled_extensions=(), default_for_string=False),
+        )
 
     def resolve(self, obj: Any, params: Dict[str, Any]) -> Any:
         """

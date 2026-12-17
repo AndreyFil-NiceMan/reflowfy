@@ -350,6 +350,7 @@ source = ["reflowfy/core/execution_context.py"]
 unit = [
     "tests/unit/test_core_gaps.py::TestParameterResolver::test_a_name_the_params_lack_fails_instead_of_rendering_empty",
     "tests/unit/test_core_gaps.py::TestParameterResolver::test_an_optional_name_can_still_be_tested_or_defaulted",
+    "tests/unit/test_core_gaps.py::TestParameterResolver::test_values_are_not_html_escaped",
 ]
 e2e = [
     "tests/e2e/test_round6_fixes.py::TestUndefinedTemplateParameter::test_an_elastic_query_naming_a_missing_param_fails_planning",

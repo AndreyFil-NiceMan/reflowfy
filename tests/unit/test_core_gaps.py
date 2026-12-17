@@ -408,6 +408,10 @@ class TestParameterResolver:
         assert resolver.resolve("{% if opt %}a{% endif %}b", {}) == "b"
         assert resolver.resolve("{{ opt | default('z') }}", {}) == "z"
 
+    def test_values_are_not_html_escaped(self) -> None:
+        value = '<a & "b">\''
+        assert ParameterResolver().resolve("q={{ v }}", {"v": value}) == f"q={value}"
+
     def test_extract_parameters_walks_dicts_and_lists(self) -> None:
         config = {
             "index": "logs-{{ env }}",
