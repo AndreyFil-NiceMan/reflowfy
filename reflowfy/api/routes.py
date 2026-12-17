@@ -329,6 +329,20 @@ async def _refuse_undeclared(
     all query parameters.
     """
     unknown = sorted(set(request.query_params) - known_query)
+    in_body = [name for name in unknown if name in declared]
+    if in_body:
+        # A declared list/dict parameter: it was called "unknown" while the answer
+        # listed it among the declared ones.
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": (
+                    f"parameter(s) {in_body} go in the JSON request body, not the query "
+                    'string (lists and objects): {"' + in_body[0] + '": [...]}'
+                ),
+                "declared_parameters": declared,
+            },
+        )
     if unknown:
         raise HTTPException(
             status_code=422,

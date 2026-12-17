@@ -344,6 +344,20 @@ class TestRunRouteRequests:
         }
         manager.execute.assert_not_called()
 
+    def test_a_body_parameter_sent_in_the_query_string_says_where_it_goes(self, make_pipeline):
+        manager = _executor()
+        pipeline = make_pipeline("routes_list_in_query", OptionalBodyParams)
+        client = TestClient(_app(pipeline, manager))
+
+        resp = client.post("/pipelines/routes_list_in_query/run?tags=a")
+
+        assert resp.status_code == 422
+        detail = resp.json()["detail"]
+        assert "go in the JSON request body" in detail["error"]
+        assert "'tags'" in detail["error"]
+        assert detail["declared_parameters"] == ["tags"]
+        manager.execute.assert_not_called()
+
     def test_a_body_sent_to_a_query_only_pipeline_is_refused(self, make_pipeline):
         manager = _executor()
         pipeline = make_pipeline("routes_scalar_body", ScalarParams)
