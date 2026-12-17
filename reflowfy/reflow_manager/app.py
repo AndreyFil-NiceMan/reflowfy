@@ -236,14 +236,10 @@ async def update_execution_state(
         if cancelled is None:
             raise _already_finished(execution_id)
         return _live_row(manager, cancelled.execution)
-    updated = manager.update_execution_state(
-        execution_id=execution_id,
-        state=ExecutionState.FAILED,
-        error_message=request.error_message,
-    )
-    if updated is None:
+    failed = manager.force_fail_execution(execution_id, request.error_message)
+    if failed is None:
         raise _already_finished(execution_id)
-    return _live_row(manager, updated)
+    return _live_row(manager, failed.execution)
 
 
 def _already_finished(execution_id: str) -> HTTPException:

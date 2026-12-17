@@ -342,6 +342,17 @@ def test_patch_can_force_fail_a_stuck_run(db, client):
     assert (execution.state, execution.error_message) == ("failed", "stuck")
 
 
+def test_patch_failed_cancels_the_jobs_no_worker_started(db, client):
+    # They stayed pending with no loop: /resume, /retry-failed and /cancel all refused.
+    _execution(db)
+    _jobs(db, pending=3, running=1)
+    response = client.patch(
+        "/executions/e/state", json={"state": "failed", "error_message": "stuck"}
+    )
+    assert response.status_code == 200 and response.json()["state"] == "failed"
+    assert _by_state(db) == {"cancelled": 3, "running": 1}  # a running job finishes
+
+
 def test_patch_cancelled_cancels_the_jobs_too(db, client):
     _execution(db)
     _jobs(db, pending=3)
