@@ -291,6 +291,7 @@ def test_dispatch_one_runs_the_pipeline_with_its_payload(client, db, runner):
     assert response.status_code == 200
     body = response.json()
     assert body["dispatched_count"] == 1 and body["execution_id"].startswith("dlq-")
+    assert body["execution_ids"] == [body["execution_id"]]  # as the pipeline route answers
     assert len(runner.calls) == 1
     call = runner.calls[0]
     assert call["pipeline_name"] == "p" and call["execution_id"] == body["execution_id"]

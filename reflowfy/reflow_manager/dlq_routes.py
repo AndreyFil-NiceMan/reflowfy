@@ -220,6 +220,7 @@ def dispatch_dlq_job(
         return {
             "dispatched_count": 1,
             "execution_id": execution_id,
+            "execution_ids": [execution_id],  # the pipeline route's shape (it answered [])
             "message": f"DLQ job {job_id} dispatched successfully",
         }
 
