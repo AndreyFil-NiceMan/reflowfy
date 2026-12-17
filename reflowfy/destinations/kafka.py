@@ -341,7 +341,15 @@ class KafkaDestination(BaseDestination):
         # headers or key fails the job (a ValueError, not retried) with nothing written.
         per_record, keys, values = self._build_messages(records, base_headers)
 
-        producer = await self._get_producer()
+        try:
+            producer = await self._get_producer()
+        except KafkaError as e:
+            # The broker unreachable at producer start raised aiokafka's own error, which
+            # is no DestinationError: retry_config and job_retry did not retry it, and
+            # one job of a run failed at once while the others were retried.
+            raise DestinationError(
+                "kafka", f"Could not start a producer for topic '{topic}': {e}", e
+            ) from e
         # On a retry, only the messages the failed attempt did not get acknowledged.
         pending = still_to_send(total, "kafka_destination")
         futures: List["asyncio.Future[Any]"] = []

@@ -175,8 +175,11 @@ class TestProducer:
     async def test_failed_start_is_retried_with_a_new_producer(self, fake_producer):
         dest = _dest()
         fake_producer.fail_start = KafkaConnectionError("down")
-        with pytest.raises(KafkaConnectionError):
+        # A DestinationError, so retry_config and job_retry retry it: aiokafka's own
+        # error was retried by neither.
+        with pytest.raises(DestinationError, match="Could not start a producer") as info:
             await dest.send([{"a": 1}])
+        assert isinstance(info.value.__cause__, KafkaConnectionError)
 
         fake_producer.fail_start = None
         await dest.send([{"a": 1}])
@@ -694,6 +697,25 @@ class TestProducerThatCannotStart:
             await kafka_mod._started(cast(Any, Refused()))
 
         assert stopped == ["stop"]
+
+
+class TestProducerStartIsRetried:
+    async def test_send_with_retry_retries_a_broker_down_at_start(self, fake_producer, monkeypatch):
+        attempts = {"n": 0}
+
+        async def flaky_start(self: FakeProducer) -> None:
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise KafkaConnectionError("down")
+            self.started = True
+
+        monkeypatch.setattr(FakeProducer, "start", flaky_start)
+        dest = _dest(retry_config=RetryConfig(max_attempts=2, min_wait_seconds=0))
+
+        await dest.send_with_retry([{"a": 1}])
+
+        assert attempts["n"] == 2
+        assert sum(len(p.sent) for p in fake_producer.instances) == 1
 
 
 class TestRetryResumes:
