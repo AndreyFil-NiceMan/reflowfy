@@ -426,6 +426,12 @@ def _type_problem(param: Any, raw: Any, value: Any) -> Optional[str]:
         # The list did not parse, and coercion kept the text: "must be array, got str"
         # did not say the JSON was broken, let alone where.
         return _broken_list(raw)
+    if param.param_type is dict and isinstance(value, str):
+        # "must be object, got '{bad'" did not say the JSON was broken, nor where.
+        try:
+            json.loads(value)
+        except json.JSONDecodeError as exc:
+            return f"not valid JSON ({exc.msg} at character {exc.pos + 1})"
     problem: Optional[str] = param.validate(value)
     if problem and isinstance(raw, str) and isinstance(value, str) and param.param_type is not str:
         # "got str" is the type of anything typed on the command line; say what it was.

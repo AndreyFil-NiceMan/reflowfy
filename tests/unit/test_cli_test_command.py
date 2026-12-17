@@ -930,6 +930,25 @@ class TestPushBatches:
         assert result.exit_code == 2
         assert "one JSON object, but records is a list" in " ".join(result.output.split())
 
+    @pytest.mark.parametrize(
+        "raw, problem",
+        [
+            (
+                "{bad",
+                "not valid JSON (Expecting property name enclosed in double quotes at character 2)",
+            ),
+            ('{"a": 1', "not valid JSON (Expecting ',' delimiter at character 8)"),
+            ('{"a": 1}', None),
+        ],
+    )
+    def test_a_broken_json_object_param_says_where_it_breaks(self, raw: str, problem: Any):
+        # It said "must be object, got '{bad'"; a list param already named the break.
+        from reflowfy.core.abstract_pipeline import PipelineParameter
+        from reflowfy.cli.commands.preview_inputs import _type_problem
+
+        param = PipelineParameter(name="opts", param_type=dict, required=True)
+        assert _type_problem(param, raw, param.coerce(raw)) == problem
+
     def test_text_that_parses_is_not_called_broken(self):
         from reflowfy.cli.commands.preview_inputs import _broken_list
 
