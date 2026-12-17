@@ -301,3 +301,45 @@ def test_the_api_lists_problems_and_both_services_declare_the_bearer_scheme(
         scheme = schema["components"]["securitySchemes"]["bearerAuth"]
         assert (scheme["type"], scheme["scheme"]) == ("http", "bearer")
         assert schema["security"] == [{"bearerAuth": []}]
+
+
+# ----- the API's run route: the body, and the rate-limit change it forwards ---------------
+
+
+def test_a_run_with_no_body_gets_the_list_defaults_through_the_api(
+    manager: httpx.Client, api: httpx.Client
+) -> None:
+    response = api.post(_run_path(api, "e2e_surface_list_default"))
+
+    assert response.status_code == 200, response.text
+    stats = _wait(manager, response.json()["execution_id"])
+    assert stats["state"] == "completed", stats
+    # A list default (Param(default=["a"])) was dropped when no body was sent.
+    assert stats["runtime_params"]["tags"] == ["a"], stats
+
+
+def test_a_body_for_a_pipeline_that_takes_none(manager: httpx.Client, api: httpx.Client) -> None:
+    path = _run_path(api, PIPELINE)
+    headers = {"Content-Type": "application/json"}
+
+    not_json = api.post(path, params={"needed": "x"}, content=b"needed=x", headers=headers)
+    # FastAPI reads a body only for a route that declares one, so this one used to be dropped.
+    assert not_json.status_code == 422, not_json.text
+    assert "takes no request body" in not_json.json()["detail"]["error"], not_json.text
+
+    # JSON null (or {}) says nothing: the run goes ahead on the query string.
+    empty = api.post(path, params={"needed": "null-body"}, content=b"null", headers=headers)
+    assert empty.status_code == 200, empty.text
+    assert _wait(manager, empty.json()["execution_id"])["state"] == "completed"
+
+
+def test_the_api_forwards_a_rate_change_and_passes_the_managers_answer_on(
+    manager: httpx.Client, api: httpx.Client
+) -> None:
+    unknown = api.patch(f"/executions/{uuid.uuid4()}/rate-limit", json={"rate_limit": 60})
+    assert unknown.status_code == 404, unknown.text
+
+    execution_id = _run(manager, PIPELINE, {"needed": "rate"})["execution_id"]
+    assert _wait(manager, execution_id)["state"] == "completed"
+    ended = api.patch(f"/executions/{execution_id}/rate-limit", json={"rate_limit": 60})
+    assert ended.status_code == 409, ended.text  # the manager's: the run has ended

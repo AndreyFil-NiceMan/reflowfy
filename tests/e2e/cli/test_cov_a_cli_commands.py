@@ -448,3 +448,25 @@ def test_pipeline_by_file(project):
     project.write("elsewhere/cov_a_outside.py", P.OUTSIDE)
     outside = project.cli("test", "elsewhere/cov_a_outside.py", "--no-input", "--json")
     assert outside.code == 0 and outside.json["pipeline"] == "cov_a_outside", str(outside)
+
+
+def test_deploy_passes_the_api_token_to_the_chart(project, tmp_path):
+    """--api-token-secret names a Secret; --api-token goes in the secret values file,
+    never in the command shown."""
+    work = tmp_path / "work"
+    work.mkdir()
+    env = {"PATH": "/usr/bin:/bin"}  # no helm: the command is shown, then it stops
+    deploy = [*DEPLOY, "--no-kafka-sasl"]
+
+    named = project.cli(*deploy, "--api-token-secret", "cov-a-token-secret", cwd=work, env=env)
+    shown = " ".join(flat(named).replace("\\", " ").split())
+    assert named.code == 1 and "'helm' was not found" in shown, str(named)
+    assert "--set auth.existingSecret=****" in shown, shown  # a credential-named key: masked
+    assert "No API token" not in shown, shown
+
+    literal = project.cli(*deploy, "--api-token", " cov-a-t0ken ", cwd=work, env=env)
+    shown = " ".join(flat(literal).replace("\\", " ").split())
+    assert literal.code == 1 and "'helm' was not found" in shown, str(literal)
+    assert "cov-a-t0ken" not in shown, shown
+    assert "-f <secret values file>" in shown, shown
+    assert "No API token" not in shown, shown
