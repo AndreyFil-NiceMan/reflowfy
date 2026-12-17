@@ -316,7 +316,6 @@ class TestWorkerDedup:
         assert third.deduplicated and third.records_deduplicated == 2
         assert len(Sink.ledger["a"]) == 2 and len(Sink.ledger["b"]) == 2
 
-
     async def test_a_failed_optional_destination_gets_the_records_on_the_next_run(
         self, request: pytest.FixtureRequest
     ):
