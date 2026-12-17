@@ -189,7 +189,7 @@ export function Settings() {
                 <dd>{source === 'live' ? `reflowfy-api ${config?.version ?? '…'}${config?.auth ? ' · token required' : ' · no token set'}` : 'none'}</dd>
                 <dt>Not reported yet</dt>
                 <dd>
-                  Execution mode, record counts per run, per-step records and job totals: planned, see{' '}
+                  Per-step records, how a run was started and the DLQ reason: planned, see{' '}
                   <span className="mono">ui/BACKEND_GAPS.md</span>.
                 </dd>
                 <dt>Shortcuts</dt>

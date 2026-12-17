@@ -465,6 +465,7 @@ RUNS.forEach((seed, i) => {
     pipeline_name: seed.pipeline,
     state: seed.state,
     mode: seed.mode ?? 'distributed',
+    records_known: true,
     triggered_by: seed.trigger ?? 'api',
     created_at: iso(created),
     started_at: plan ? iso(created + 1800) : null,

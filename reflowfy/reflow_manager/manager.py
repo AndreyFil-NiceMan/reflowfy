@@ -216,6 +216,9 @@ class ReflowManager:
             "rate_limit": execution.rate_limit,
             "parent_execution_id": execution.parent_execution_id,
             "depth": execution.depth or 0,
+            "mode": execution.mode,
+            "plan_complete": bool(execution.plan_complete),
+            **execution.record_counts(),
             # Runs its jobs asked for (start_pipeline / pipeline_destination).
             "child_pipelines": self._child_pipelines(execution_id),
             # Lifecycle hooks: when they fired (once the execution ended) and

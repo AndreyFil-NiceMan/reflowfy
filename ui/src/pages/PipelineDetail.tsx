@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowRight, Pause, Play } from 'lucide-react'
-import { failure, pauseSchedules, resumeSchedules, useRecordsKnown, useStore } from '../api/store'
+import { failure, pauseSchedules, resumeSchedules, useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, JobFlow, Magnitude, Plate, StateBadge } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
@@ -11,7 +11,6 @@ import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/leve
 import { ago, clock, countdown, cronText, dayClock, duration, num } from '../lib/format'
 
 export function PipelineDetail() {
-  const recordsKnown = useRecordsKnown()
   const { name = '' } = useParams()
   const p = useStore((s) => s.pipelines.find((x) => x.name === name))
   const runs = useStore((s) => s.executions.filter((e) => e.pipeline_name === name))
@@ -277,7 +276,7 @@ export function PipelineDetail() {
                     <span className="sub num">{num(r.total_jobs)} jobs</span>
                   </td>
                   <td className="r">
-                    {recordsKnown ? <Magnitude n={r.records_out} /> : <span className="muted">—</span>}
+                    {r.records_known ? <Magnitude n={r.records_out} /> : <span className="muted">—</span>}
                   </td>
                   <td>
                     <StateBadge state={r.state} />

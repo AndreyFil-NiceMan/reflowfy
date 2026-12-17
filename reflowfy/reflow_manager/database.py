@@ -112,6 +112,14 @@ def _apply_column_migrations() -> None:
         # A PushPipeline's records: their count, and the list only for an end-of-run hook
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_count INTEGER",
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS pushed_records JSON",
+        # How the planner dispatched the execution (local or distributed)
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS mode VARCHAR(20)",
+        # Records of the finished jobs, rolled up as each job finishes. No default: rows
+        # from before stay NULL ("not kept"); new executions start at 0 (the model's default)
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_in BIGINT",
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_out BIGINT",
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_skipped BIGINT",
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_deduplicated BIGINT",
         # Schedules paused through the API (POST /schedules/.../pause); the startup sync
         # leaves these alone, so a pause survives restarts
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL "

@@ -124,6 +124,13 @@ class ExecutionManager:
         )
         self.db.commit()
 
+    def set_mode(self, execution_id: str, mode: str) -> None:
+        """Record how the execution is dispatched: ``local`` or ``distributed``."""
+        self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
+            {"mode": mode}, synchronize_session=False
+        )
+        self.db.commit()
+
     def store_job_counts(
         self, execution_id: str, counts: Mapping[str, int]
     ) -> Tuple[int, int, int]:

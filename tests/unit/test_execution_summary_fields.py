@@ -1,0 +1,262 @@
+"""What an execution row says about itself for the UI: the mode the planner dispatched it in,
+and its records, rolled up as each job finishes. A real (SQLite) database on both sides."""
+
+import logging
+from types import SimpleNamespace
+from typing import Any, Dict, Iterator, List, Optional
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from reflowfy import AbstractPipeline, RuntimeParams, console_destination
+from reflowfy.core.registry import pipeline_registry
+from reflowfy.reflow_manager.execution import ExecutionManager
+from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
+from reflowfy.reflow_manager.manager import ReflowManager
+from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
+from reflowfy.reflow_manager.redaction import public_row
+from reflowfy.sources.static import StaticSource
+from reflowfy.store.models import Base, Execution, Job
+from reflowfy.transformations.base import BaseTransformation
+from reflowfy.worker.executor import WorkerExecutor
+
+pytestmark = pytest.mark.real_claim
+
+PIPE = "summary_fields_pipeline"
+
+
+@pytest.fixture
+def db_file(tmp_path: Any) -> str:
+    return f"{tmp_path}/summary.db"
+
+
+@pytest.fixture
+def db(db_file: str) -> Iterator[Session]:
+    engine = create_engine(f"sqlite:///{db_file}", connect_args={"timeout": 30})
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    session.add(Execution(execution_id="e", pipeline_name=PIPE, state="running", total_jobs=2))
+    for job_id in ("j1", "j2"):
+        session.add(
+            Job(job_id=job_id, execution_id="e", job_payload={}, batch_number=1, state="dispatched")
+        )
+    session.commit()
+    yield session
+    session.close()
+    engine.dispose()
+
+
+# ----- the records rollup ------------------------------------------------------------------
+
+
+class _DropOdd(BaseTransformation):
+    name = "drop_odd_ids"
+
+    def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
+        return [r for r in records if r["id"] % 2 == 0]
+
+
+class _Destination:
+    def __init__(self, error: Optional[BaseException] = None) -> None:
+        self.error = error
+
+    async def health_check(self) -> bool:
+        return True
+
+    async def send_with_retry(self, records: List[Any], params: Any) -> None:
+        if self.error is not None:
+            raise self.error
+
+    async def close(self) -> None:
+        pass
+
+
+def _register(monkeypatch: pytest.MonkeyPatch, destination: _Destination) -> None:
+    pipe = SimpleNamespace(
+        name=PIPE,
+        define_transformations=lambda records, params: [_DropOdd()],
+        define_destination=lambda records, params: destination,
+    )
+    real_get = pipeline_registry.get
+    monkeypatch.setattr(
+        pipeline_registry, "get", lambda name: pipe if name == PIPE else real_get(name)
+    )
+
+
+def _payload(job_id: str, ids: List[int]) -> Dict[str, Any]:
+    return {
+        "schema_version": 2,
+        "execution_id": "e",
+        "job_id": job_id,
+        "pipeline_name": PIPE,
+        "source": {"type": "StaticSource", "config": {"records": [{"id": i} for i in ids]}},
+        "metadata": {"runtime_params": {}},
+    }
+
+
+async def _run(db_file: str, payload: Dict[str, Any]) -> bool:
+    executor = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_file}")
+    try:
+        return await executor.execute_job(payload)
+    finally:
+        await executor.close()
+
+
+def _execution(db: Session) -> Execution:
+    db.expire_all()
+    return db.query(Execution).filter(Execution.execution_id == "e").one()
+
+
+def _counts(db: Session) -> Dict[str, Optional[int]]:
+    return _execution(db).record_counts()
+
+
+async def test_each_finished_job_adds_its_records_to_the_execution(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(monkeypatch, _Destination())
+
+    assert await _run(db_file, _payload("j1", [1, 2, 3])) is True
+    assert _counts(db) == {
+        "records_in": 3,
+        "records_out": 1,
+        "records_skipped": 0,
+        "records_deduplicated": 0,
+    }
+
+    assert await _run(db_file, _payload("j2", [4, 6])) is True
+    assert _counts(db)["records_in"] == 5
+    assert _counts(db)["records_out"] == 3
+
+
+async def test_a_failed_job_adds_nothing(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(monkeypatch, _Destination(error=KeyError("boom")))
+
+    assert await _run(db_file, _payload("j1", [1, 2])) is False
+
+    assert _counts(db) == {
+        "records_in": 0,
+        "records_out": 0,
+        "records_skipped": 0,
+        "records_deduplicated": 0,
+    }
+
+
+async def test_totals_not_kept_for_an_older_execution_stay_unknown(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # NULL totals, as on a row from before the columns.
+    db.query(Execution).update(
+        {
+            "records_in": None,
+            "records_out": None,
+            "records_skipped": None,
+            "records_deduplicated": None,
+        }
+    )
+    db.commit()
+    _register(monkeypatch, _Destination())
+
+    assert await _run(db_file, _payload("j1", [1, 2])) is True
+
+    assert _counts(db) == {
+        "records_in": None,
+        "records_out": None,
+        "records_skipped": None,
+        "records_deduplicated": None,
+    }
+
+
+def test_a_new_execution_starts_its_totals_at_zero(db: Session) -> None:
+    ExecutionManager(db).create_execution(
+        execution_id="fresh", pipeline_name=PIPE, runtime_params={}
+    )
+    db.expire_all()
+    fresh = db.query(Execution).filter(Execution.execution_id == "fresh").one()
+
+    assert fresh.record_counts() == {
+        "records_in": 0,
+        "records_out": 0,
+        "records_skipped": 0,
+        "records_deduplicated": 0,
+    }
+    assert fresh.mode is None
+
+
+# ----- the mode -------------------------------------------------------------------------------
+
+
+class _Planned(AbstractPipeline[RuntimeParams]):
+    name = "summary_fields_planned"
+
+    def define_source(self, runtime_params: RuntimeParams) -> StaticSource:
+        return StaticSource([{"id": 1}])
+
+    def define_transformations(self, records: Any, runtime_params: RuntimeParams) -> Any:
+        return []
+
+    def define_destination(self, records: Any, runtime_params: RuntimeParams) -> Any:
+        return console_destination()
+
+
+@pytest.mark.parametrize(
+    "dispatcher, mode",
+    [(None, "distributed"), (LocalDispatcher.__new__(LocalDispatcher), "local")],
+)
+def test_the_planner_records_the_mode_it_dispatches_in(
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    dispatcher: Any,
+    mode: str,
+) -> None:
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+    caplog.set_level("INFO", logger="reflowfy")
+    monkeypatch.setattr(PipelineRunner, "_drive_execution", lambda *a, **k: (0, 0, 0))
+    db.add(Execution(execution_id="p", pipeline_name=_Planned.name, state="pending"))
+    db.commit()
+
+    PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher).run_pipeline_jobs(
+        "p", _Planned.name, {}
+    )
+
+    db.expire_all()
+    assert db.query(Execution).filter(Execution.execution_id == "p").one().mode == mode
+    assert any(getattr(r, "event", None) == "execution_mode" for r in caplog.records)
+
+
+# ----- what the routes show ----------------------------------------------------------------
+
+
+def test_the_row_and_the_stats_carry_the_mode_and_the_records(db: Session) -> None:
+    db.query(Execution).update(
+        {
+            "mode": "local",
+            "plan_complete": True,
+            "records_in": 10,
+            "records_out": 8,
+            "records_skipped": 1,
+            "records_deduplicated": 1,
+        }
+    )
+    db.commit()
+    expected = {
+        "mode": "local",
+        "plan_complete": True,
+        "records_in": 10,
+        "records_out": 8,
+        "records_skipped": 1,
+        "records_deduplicated": 1,
+    }
+
+    row = public_row(_execution(db))
+    stats = ReflowManager(db_session=db, execution_mode="local").get_execution_stats("e")
+
+    assert stats is not None
+    for key, value in expected.items():
+        assert row[key] == value
+        assert stats[key] == value

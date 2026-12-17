@@ -87,3 +87,49 @@ e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_the_pipeline_metadat
 
 [cover.observability]
 none = "metadata shape and redaction of a read-only route: no new outcome or decision"
+
+[[cover]]
+what = """executions.mode: the planner records how it dispatches the execution (local in the manager,
+or distributed over Kafka) and logs it; the execution row, GET /executions and
+/executions/{id}/stats carry mode and plan_complete; a column migration"""
+source = [
+    "reflowfy/reflow_manager/pipeline_runner.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/manager.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/store/models.py",
+]
+unit = [
+    "tests/unit/test_execution_summary_fields.py::test_the_planner_records_the_mode_it_dispatches_in",
+    "tests/unit/test_execution_summary_fields.py::test_a_new_execution_starts_its_totals_at_zero",
+    "tests/unit/test_execution_summary_fields.py::test_the_row_and_the_stats_carry_the_mode_and_the_records",
+]
+e2e = ["tests/e2e/test_ui_gateway.py::TestUiGateway::test_a_run_says_how_it_ran_and_how_many_records_it_moved"]
+e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_says_its_mode_and_the_records_its_workers_moved"]
+
+[cover.observability]
+logs = ["execution_mode"]
+
+[[cover]]
+what = """The records rollup: each job that finishes completed or deduplicated adds its records in,
+out, skipped and deduplicated to its execution, in the commit that finishes it (behind the
+claim fence, so once per job); a failed job adds nothing (a retry would count it twice);
+totals from before the columns stay NULL; new executions start at 0; the row and /stats show
+them"""
+source = [
+    "reflowfy/worker/job_store.py",
+    "reflowfy/store/models.py",
+    "reflowfy/reflow_manager/manager.py",
+    "reflowfy/reflow_manager/database.py",
+]
+unit = [
+    "tests/unit/test_execution_summary_fields.py::test_each_finished_job_adds_its_records_to_the_execution",
+    "tests/unit/test_execution_summary_fields.py::test_a_failed_job_adds_nothing",
+    "tests/unit/test_execution_summary_fields.py::test_totals_not_kept_for_an_older_execution_stay_unknown",
+    "tests/unit/test_execution_summary_fields.py::test_the_row_and_the_stats_carry_the_mode_and_the_records",
+]
+e2e = ["tests/e2e/test_ui_gateway.py::TestUiGateway::test_a_run_says_how_it_ran_and_how_many_records_it_moved"]
+e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_says_its_mode_and_the_records_its_workers_moved"]
+
+[cover.observability]
+none = "a sum of each job's existing stats (records_input/output/skipped/deduplicated), stored on the execution: no new outcome or decision; the per-job numbers are already logged and counted"

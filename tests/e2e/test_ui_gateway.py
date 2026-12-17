@@ -21,11 +21,16 @@ def api() -> Iterator[httpx.Client]:
         yield client
 
 
-def _run(reflow_client: httpx.Client, wait_for_pipeline_completion) -> str:
+def _run(reflow_client: httpx.Client, wait_for_pipeline_completion, **options) -> str:
     execution_id = f"ui-gw-{uuid.uuid4().hex[:10]}"
     response = reflow_client.post(
         "/run",
-        json={"pipeline_name": PIPELINE, "runtime_params": {}, "execution_id": execution_id},
+        json={
+            "pipeline_name": PIPELINE,
+            "runtime_params": {},
+            "execution_id": execution_id,
+            **options,
+        },
     )
     assert response.status_code == 202, response.text
     assert wait_for_pipeline_completion(execution_id)["state"] == "completed"
@@ -33,6 +38,22 @@ def _run(reflow_client: httpx.Client, wait_for_pipeline_completion) -> str:
 
 
 class TestUiGateway:
+    def test_a_run_says_how_it_ran_and_how_many_records_it_moved(
+        self, api, reflow_client, wait_for_pipeline_completion
+    ):
+        # Asked for local explicitly, so the answer holds when this suite runs over Kafka too.
+        execution = _run(reflow_client, wait_for_pipeline_completion, mode="local")
+
+        listed = api.get("/executions", params={"pipeline": PIPELINE, "limit": 50}).json()
+        row = next(e for e in listed["executions"] if e["execution_id"] == execution)
+        stats = api.get(f"/executions/{execution}/stats").json()
+        for view in (row, stats):
+            assert view["mode"] == "local"
+            assert view["plan_complete"] is True
+            # Two jobs of two records each, to a console: every record in and out.
+            assert (view["records_in"], view["records_out"]) == (4, 4)
+            assert (view["records_skipped"], view["records_deduplicated"]) == (0, 0)
+
     def test_config_and_the_pipeline_list(self, api):
         config = api.get("/config").json()
         assert config["version"] == __version__

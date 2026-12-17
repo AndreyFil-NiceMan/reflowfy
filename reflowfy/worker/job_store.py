@@ -345,6 +345,9 @@ class JobStore:
                     # else: a retry refused because the execution ended (retry_in).
                     return False
 
+                if retry_in is None and state in (JobState.COMPLETED, JobState.DEDUPLICATED):
+                    await self._add_record_counts(db, execution_id, stats)
+
                 if stats.pipeline_starts and retry_in is None and stats.success:
                     # The child runs the job asked for, in the transaction that marks it
                     # completed: a job either finished and asked, or did neither.
@@ -357,6 +360,26 @@ class JobStore:
             except Exception:
                 await db.rollback()
                 raise
+
+    @staticmethod
+    async def _add_record_counts(db: AsyncSession, execution_id: str, stats: JobStats) -> None:
+        """Add a finished job's records to its execution's totals, in the transaction that
+        finishes the job: the claim fence above lets one delivery of a job get here, so each
+        job counts once. A failed job is not counted: /retry-failed runs it again and its
+        records would count twice. Totals still NULL (an execution from before the columns)
+        stay NULL rather than show a fraction of the run."""
+        from sqlalchemy import update
+
+        await db.execute(
+            update(Execution)
+            .where(Execution.execution_id == execution_id)
+            .values(
+                records_in=Execution.records_in + stats.records_input,
+                records_out=Execution.records_out + stats.records_output,
+                records_skipped=Execution.records_skipped + stats.records_skipped,
+                records_deduplicated=Execution.records_deduplicated + stats.records_deduplicated,
+            )
+        )
 
     @staticmethod
     async def _insert_pipeline_starts(
@@ -385,9 +408,9 @@ class JobStore:
             for request in stats.pipeline_starts
         ]
         await db.execute(
-            pg_insert(PipelineStart).values(rows).on_conflict_do_nothing(
-                index_elements=["execution_id"]
-            )
+            pg_insert(PipelineStart)
+            .values(rows)
+            .on_conflict_do_nothing(index_elements=["execution_id"])
         )
 
     async def _previous_retries(self, job_id: str) -> Optional[Tuple[int, List[Dict[str, str]]]]:

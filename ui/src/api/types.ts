@@ -102,6 +102,8 @@ export interface Execution {
   total_jobs: number
   jobs: Record<JobState, number>
   jobs_retry_scheduled: number
+  /** False for a live execution from before the manager kept record totals. */
+  records_known: boolean
   records_in: number
   records_out: number
   records_skipped: number

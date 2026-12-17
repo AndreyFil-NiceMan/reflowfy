@@ -12,7 +12,6 @@ import {
   retryFailed,
   useErrors,
   useJobs,
-  useRecordsKnown,
   useStore,
   useWatchExecution,
 } from '../api/store'
@@ -55,8 +54,7 @@ export function ExecutionDetail() {
   }
 
   const watch = useWatchExecution(id)
-  const recordsKnown = useRecordsKnown()
-  const rec = (n: number) => (recordsKnown ? num(n) : '—')
+  const rec = (n: number) => (execution?.records_known ? num(n) : '—')
   const errors = useErrors(execution)
   const jobs = useJobs(execution, jobFilter, (jobPage - 1) * JOB_PAGE, JOB_PAGE)
   const openJob = useMemo(

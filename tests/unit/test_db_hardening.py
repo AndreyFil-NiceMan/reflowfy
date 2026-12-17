@@ -101,6 +101,11 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
             "depth",
             "records_count",
             "pushed_records",
+            "mode",
+            "records_in",
+            "records_out",
+            "records_skipped",
+            "records_deduplicated",
         ],
         "pipeline_schedules": ["pipeline_name", "paused", "paused_at", "paused_reason"],
     }

@@ -51,6 +51,20 @@ def test_a_distributed_run_is_listed_and_read_back_through_the_api(
     assert sum(j["stats"]["records_output"] for j in jobs) == 200
 
 
+def test_a_distributed_run_says_its_mode_and_the_records_its_workers_moved(
+    manager: Manager, sink: Sink, channel: str, params: Params, ui: httpx.Client
+):
+    execution = manager.run(PIPELINE, params(total=120, per_job=30), mode="distributed")
+    assert manager.wait(execution)["state"] == "completed"
+    assert_exactly_once(sink, channel, range(1, 121))
+
+    stats = ui.get(f"/executions/{execution}/stats").json()
+    # Four workers' jobs, each added to the execution in the commit that finished it.
+    assert stats["mode"] == "distributed"
+    assert (stats["records_in"], stats["records_out"]) == (120, 120)
+    assert stats["records_skipped"] == 0
+
+
 def test_a_finished_run_cannot_be_cancelled_through_the_api(
     manager: Manager, params: Params, ui: httpx.Client
 ):

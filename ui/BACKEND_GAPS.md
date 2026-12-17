@@ -18,8 +18,15 @@
 > - Every action calls its real route: cancel, pause, resume, retry-failed, force-fail, the
 >   typed run route, schedule pause/resume, and DLQ schedule/dispatch/cancel.
 > - What the P1 list names still shows as missing in live mode rather than being invented:
->   execution mode, record counts per run (shown as —), per-step records in/out, the DLQ
->   `reason`, and a pipeline's source and destination.
+>   per-step records in/out, the DLQ `reason`, and a pipeline's source and destination.
+>
+> **Update 2026-12-17: execution mode and record totals are done.**
+> - `executions.mode` is set by the planner, `local` or `distributed`, and logged as
+>   `execution_mode`.
+> - `records_in/out/skipped/deduplicated` are added by the worker in the commit that finishes
+>   each completed or deduplicated job. A failed job is not counted. Rows from before the
+>   columns stay NULL, and the UI shows — for them.
+> - The row (`GET /executions`) and `/stats` carry both, plus `plan_complete`.
 > - `npm run dev` proxies those routes to `REFLOWFY_API_URL` (default `http://localhost:8003`,
 >   the e2e stack).
 
@@ -124,10 +131,10 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 | Needs | Today | Work |
 |---|---|---|
 | A paged list with filters: state, pipeline, range, text | ❌ | **P0.** `GET /executions?state=&pipeline=&since=&until=&q=&limit=&cursor=`, ordered by `created_at desc`, using a keyset cursor. Rows come from `public_row`. It needs an index on `(created_at)` and `(pipeline_name, created_at)`. |
-| `mode` per execution | ❌ no column | Add `executions.mode`, set from `/run`'s mode or `EXECUTION_MODE`. |
+| `mode` per execution | ✅ done 2026-12-17 | Add `executions.mode`, set from `/run`'s mode or `EXECUTION_MODE`. |
 | `triggered_by`: api, schedule, dlq or pipeline_start | ❌ | Add `executions.trigger`, written by `start.stage_execution` and its callers. This is also ClickHouse prerequisite P1. |
 | `started_at` (planning done, first dispatch) | ❌ | Add `executions.started_at`, set on `pending → running`. |
-| Records in, out, skipped, deduplicated totals | ❌ these exist per job, in stats | Either roll them up at job completion (`UPDATE executions SET records_out = records_out + n` in the job's commit), or sum them in SQL on read. Recommend the rollup: it makes list rows cheap. |
+| Records in, out, skipped, deduplicated totals | ✅ done 2026-12-17 (rollup at job completion) | Either roll them up at job completion (`UPDATE executions SET records_out = records_out + n` in the job's commit), or sum them in SQL on read. Recommend the rollup: it makes list rows cheap. |
 | Range 7d/30d | live: as far back as Postgres keeps data | — |
 
 ### Execution detail

@@ -84,11 +84,6 @@ export function useStore<T>(select: (s: State) => T): T {
 
 export class ActionError extends Error {}
 
-/** Record counts per execution: the mock has them; the manager does not report them yet. */
-export function useRecordsKnown(): boolean {
-  return useStore((s) => s.source !== 'live')
-}
-
 /** What a toast says when an action failed. */
 export function failure(err: unknown): string {
   return err instanceof ActionError ? err.message : 'The manager did not answer. Nothing was changed.'
@@ -190,6 +185,7 @@ function mock_runPipeline(
     total_jobs: total,
     jobs: { pending: 0, dispatched: 0, running: 0, completed: 0, failed: 0, deduplicated: 0, cancelled: 0 },
     jobs_retry_scheduled: 0,
+    records_known: true,
     records_in: 0,
     records_out: 0,
     records_skipped: 0,
@@ -786,7 +782,12 @@ export function overview(s: { executions: Execution[] }): Overview {
       deduplicated: sum((e) => e.jobs.deduplicated),
       retried: sum((e) => e.jobs_retry_scheduled),
     },
-    records_last_24h: { in: 0, out: 0, skipped: 0, deduplicated: 0 },
+    records_last_24h: {
+      in: sum((e) => e.records_in),
+      out: sum((e) => e.records_out),
+      skipped: sum((e) => e.records_skipped),
+      deduplicated: sum((e) => e.records_deduplicated),
+    },
     throughput,
     incident: null,
     failures_by_type: [...byType.entries()]

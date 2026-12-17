@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -87,6 +88,20 @@ class Execution(Base):
     # How many pipelines deep this run is in a chain of start_pipeline calls (0 = started
     # by a user, a schedule or the DLQ). Bounded by PIPELINE_START_MAX_DEPTH.
     depth: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # How the planner dispatched it: "local" (in the manager) or "distributed" (Kafka and
+    # workers). None until planning starts, and for executions from before the column.
+    mode: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    # Records of the execution's finished jobs (completed or deduplicated), added in the
+    # commit that finishes each job (JobStore): what the source fetched, what reached the
+    # destination, what steps dropped, and what content dedup dropped. A failed job's
+    # records are not counted (a retry would count them twice). None for executions from
+    # before these columns: their counts were never kept.
+    records_in: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, default=0)
+    records_out: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, default=0)
+    records_skipped: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, default=0)
+    records_deduplicated: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True, default=0
+    )
 
     # Relationship to jobs
     jobs: Mapped[List["Job"]] = relationship(
@@ -99,6 +114,15 @@ class Execution(Base):
         if self.records_count is not None:
             params["records"] = {"count": self.records_count}
         return params
+
+    def record_counts(self) -> Dict[str, Optional[int]]:
+        """The records rollup, as every route shows it (None: not kept for this execution)."""
+        return {
+            "records_in": self.records_in,
+            "records_out": self.records_out,
+            "records_skipped": self.records_skipped,
+            "records_deduplicated": self.records_deduplicated,
+        }
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary representation."""
@@ -119,6 +143,9 @@ class Execution(Base):
             "rate_limit": self.rate_limit,
             "parent_execution_id": self.parent_execution_id,
             "depth": self.depth or 0,
+            "mode": self.mode,
+            "plan_complete": bool(self.plan_complete),
+            **self.record_counts(),
             "hooks_fired_at": self.hooks_fired_at.isoformat() if self.hooks_fired_at else None,
             "hook_error": self.hook_error,
             "hooks_finished_at": (

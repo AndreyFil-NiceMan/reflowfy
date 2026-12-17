@@ -254,6 +254,10 @@ class PipelineRunner(Recovery):
         # path and run_pipeline / scheduler paths).
         mode = "local" if isinstance(self.dispatcher, LocalDispatcher) else "distributed"
         metrics.pipeline_executions_total.labels(pipeline=pipeline_name, mode=mode).inc()
+        self.execution_manager.set_mode(execution_id, mode)
+        logger.info(
+            "Execution runs in %s mode", mode, extra={"event": "execution_mode", "mode": mode}
+        )
 
         # Resolve effective duplicate setting: API override > pipeline default
         if enable_duplicate_records is None:
