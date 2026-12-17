@@ -192,9 +192,11 @@ class TestApiForwardsErrorsAndRetry:
         errors = api.get(f"/executions/{missing}/errors")
         retry = api.post(f"/executions/{missing}/retry-failed")
 
-        assert errors.status_code == 404, errors.text
-        assert retry.status_code == 404, retry.text
-        assert missing in retry.text, retry.text
+        # The manager's own answer, naming the execution: a route the API did not have
+        # answered FastAPI's bare {"detail": "Not Found"}.
+        for answer in (errors, retry):
+            assert answer.status_code == 404, answer.text
+            assert answer.json()["detail"] == f"Execution '{missing}' not found", answer.text
 
     def test_retry_failed_through_the_api_requeues_and_completes_the_run(
         self, manager: httpx.Client, api: httpx.Client

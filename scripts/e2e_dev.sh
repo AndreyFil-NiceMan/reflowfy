@@ -373,6 +373,9 @@ export_dist_env() {
     export E2E_DIST_RESTART_MANAGER_CMD="docker restart -t 0 reflofy-e2e-reflow-manager"
     export E2E_DIST_API_URL="$E2E_API_URL"
     export E2E_DIST_RESTART_API_CMD="docker restart -t 1 reflofy-e2e-api"
+    # The Kafka-down-at-start test skipped silently without these.
+    export E2E_DIST_STOP_KAFKA_CMD="docker stop reflofy-e2e-kafka"
+    export E2E_DIST_START_KAFKA_CMD="docker start reflofy-e2e-kafka"
     # The stack's scheduler polls every 2 s (configure_workspace); the tests assume 30
     # unless told, and wait that out twice.
     export E2E_DIST_SCHEDULER_POLL_SECONDS=2

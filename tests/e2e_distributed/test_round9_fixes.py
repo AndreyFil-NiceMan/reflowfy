@@ -113,8 +113,14 @@ class TestApiForwardsErrorsAndRetry:
     def test_the_managers_404_is_passed_on(self, api: httpx.Client) -> None:
         missing = str(uuid.uuid4())
 
-        assert api.get(f"/executions/{missing}/errors").status_code == 404
-        assert api.post(f"/executions/{missing}/retry-failed").status_code == 404
+        errors = api.get(f"/executions/{missing}/errors")
+        retry = api.post(f"/executions/{missing}/retry-failed")
+
+        # The manager's own answer, naming the execution: a route the API did not have
+        # answered FastAPI's bare {"detail": "Not Found"}.
+        for answer in (errors, retry):
+            assert answer.status_code == 404, answer.text
+            assert answer.json()["detail"] == f"Execution '{missing}' not found", answer.text
 
 
 class TestApiDestinationQueryValues:

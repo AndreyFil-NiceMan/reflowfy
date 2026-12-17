@@ -526,6 +526,16 @@ class TestSqlSplitWindows:
         with pytest.raises(ValueError, match="batch_size must be an int >= 1"):
             list(source.split({"size": 0}))
 
+    def test_a_templated_batch_size_runs_once_resolved(self, tmp_path: Path) -> None:
+        # The template renders to text ("2"): it was refused as not an int.
+        from reflowfy.sources.sql import SqlSource
+
+        url = self._db(tmp_path, [(1, "a"), (2, "b"), (3, "c")])
+        source = SqlSource(url, "SELECT * FROM t", id_column="id", batch_size="{{ size }}")
+        assert len(list(source.split({"size": 2}))) == 2
+        with pytest.raises(ValueError, match="batch_size must be an int >= 1, got 'many'"):
+            list(source.split({"size": "many"}))
+
     def test_rows_with_a_null_id_get_a_job_of_their_own(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:

@@ -361,6 +361,7 @@ unit = [
     "tests/unit/test_connector_fixes.py::TestSqlTimeColumn::test_it_warns_once_however_often_the_source_is_rebuilt",
     "tests/unit/test_source_split.py::test_sql_split_id_range",
     "tests/unit/test_split_properties.py::test_sql_id_range_windows_cover_each_row_once",
+    "tests/unit/test_connector_fixes.py::TestSqlSplitWindows::test_a_templated_batch_size_runs_once_resolved",
 ]
 e2e = [
     "tests/e2e/test_round2_fixes.py::TestSqlSplit::test_every_row_arrives_once_null_ids_included_in_few_jobs",
@@ -545,6 +546,7 @@ unit = [
     "tests/unit/test_kafka_destination_send.py::TestRetryResumes::test_a_retry_does_not_resend_acknowledged_messages",
     "tests/unit/test_kafka_destination_send.py::TestRetryResumes::test_a_plain_send_outside_a_retry_sends_everything",
     "tests/unit/test_destination_concurrency.py::TestApiRequestsInFlight::test_failure_names_the_record_and_starts_no_more_requests",
+    "tests/unit/test_api_destination.py::TestPerRecordRetryResumes::test_a_custom_destination_writing_through_two_others_sends_both",
 ]
 e2e = ["tests/e2e/test_round7_fixes.py::TestDestinationRetryResumes::test_a_per_record_api_retry_sends_each_record_once"]
 e2e_dist = ["tests/e2e_distributed/test_round7_fixes.py::test_a_per_record_retry_on_a_worker_delivers_each_record_once"]
@@ -1210,9 +1212,9 @@ unit = [
     "tests/unit/test_kafka_dispatcher.py::TestBrokerDownAtStart::test_a_failing_stop_of_the_half_started_producer_is_ignored",
     "tests/unit/test_pipeline_runner_drive.py::test_kafka_down_backs_off_within_half_the_lease_and_keeps_the_run",
 ]
-e2e = ["tests/e2e/test_service_surface.py::test_a_run_through_the_api_without_mode_uses_the_managers"]
+e2e = ["tests/e2e/test_kafka_down_at_start.py::test_a_distributed_run_started_while_kafka_is_down_is_kept_and_sent_once_it_is_back"]
 e2e_dist = ["tests/e2e_distributed/test_round8_fixes.py::test_a_run_started_while_kafka_is_down_completes_once_kafka_is_back"]
-e2e_exempt = { "reflowfy/reflow_manager/dispatcher.py:159-164" = "KafkaDispatcher only: tests/e2e runs local mode (LocalDispatcher), the distributed chaos test covers it", "reflowfy/reflow_manager/dispatcher.py:227-237" = "KafkaDispatcher only: tests/e2e runs local mode (LocalDispatcher), the distributed chaos test covers it", "reflowfy/reflow_manager/drive_loop.py:276-293" = "DispatchUnavailable is raised by the Kafka dispatcher only; local mode never raises it, covered by the distributed chaos test" }
+e2e_exempt = { "reflowfy/reflow_manager/dispatcher.py:159-164" = "KafkaDispatcher only: the stack's manager runs local mode by default; test_kafka_down_at_start.py reaches it with mode=distributed", "reflowfy/reflow_manager/dispatcher.py:227-237" = "KafkaDispatcher only: the stack's manager runs local mode by default; test_kafka_down_at_start.py reaches it with mode=distributed", "reflowfy/reflow_manager/drive_loop.py:276-293" = "DispatchUnavailable is raised by the Kafka dispatcher only; test_kafka_down_at_start.py reaches it with mode=distributed" }
 
 [cover.observability]
 logs = ["dispatch_queue_unavailable"]
@@ -1237,7 +1239,10 @@ unit = [
     "tests/unit/test_pause_backlog.py::test_a_finished_job_of_a_paused_execution_is_a_redelivery",
     "tests/unit/test_pause_backlog.py::test_the_message_is_skipped_counted_and_commits",
 ]
-e2e = ["tests/e2e/test_round2_fixes.py::TestLiveCounters::test_listing_pause_resume_and_cancel_answer_with_live_counts"]
+e2e = [
+    "tests/e2e/test_round2_fixes.py::TestLiveCounters::test_listing_pause_resume_and_cancel_answer_with_live_counts",
+    "tests/e2e/test_round2_fixes.py::TestLiveCounters::test_a_paused_run_keeps_its_backlog_pending_and_resume_delivers_it_once",
+]
 e2e_dist = ["tests/e2e_distributed/test_round8_fixes.py::test_a_pause_stops_the_backlog_on_the_workers_and_resume_delivers_the_rest_once"]
 e2e_exempt = { "reflowfy/worker/job_store.py:135-153" = "a worker receiving an already-dispatched message of a paused execution: local mode has no Kafka backlog; distributed test covers it", "reflowfy/worker/executor.py:362-366" = "the paused hand-back on a worker: local mode has no Kafka backlog; distributed test covers it", "reflowfy/worker/job_stats.py:105" = "outcome of the paused hand-back, reached only on a Kafka worker; distributed test covers it" }
 

@@ -292,7 +292,7 @@ class ApiDestination(BaseDestination):
         budget = self.connection_pool.requests if self.connection_pool is not None else None
 
         # On a retry, only the requests the failed attempt did not complete.
-        pending = still_to_send(total, "api_destination")
+        pending = still_to_send(self, total, "api_destination")
 
         failures: List[DestinationError] = []
 
@@ -325,7 +325,7 @@ class ApiDestination(BaseDestination):
                 failure.__cause__ = e
                 failures.append(failure)
                 return
-            mark_written(index)
+            mark_written(self, index)
 
         await for_each_concurrently(pending, concurrency, send_one)
         if failures:

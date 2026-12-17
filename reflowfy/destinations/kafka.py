@@ -352,7 +352,7 @@ class KafkaDestination(BaseDestination):
                 "kafka", f"Could not start a producer for topic '{topic}': {e}", e
             ) from e
         # On a retry, only the messages the failed attempt did not get acknowledged.
-        pending = still_to_send(total, "kafka_destination")
+        pending = still_to_send(self, total, "kafka_destination")
         futures: List["asyncio.Future[Any]"] = []
         try:
             try:
@@ -381,7 +381,7 @@ class KafkaDestination(BaseDestination):
                 results = await asyncio.gather(*futures, return_exceptions=True)
                 for index, result in zip(pending, results):
                     if not isinstance(result, BaseException):
-                        mark_written(index)
+                        mark_written(self, index)
             for index, result in zip(pending, results):
                 if isinstance(result, BaseException):
                     await self._evict(producer)

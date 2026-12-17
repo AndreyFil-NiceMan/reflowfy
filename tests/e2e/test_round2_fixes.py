@@ -420,6 +420,44 @@ def _settled(manager: httpx.Client, execution_id: str, timeout: float = 60) -> D
 
 
 class TestLiveCounters:
+    def test_a_paused_run_keeps_its_backlog_pending_and_resume_delivers_it_once(
+        self, manager: httpx.Client
+    ) -> None:
+        # No job of a paused run is left dispatched (it waited out the hour-long
+        # dispatch lease after /resume), and resuming sends the rest, each record once.
+        run = _run_key("backlog")
+        execution_id = _start(manager, "e2e_r2_counters", {"run": run, "jobs": 8}, rate_limit=60)
+        try:
+            deadline = time.time() + 60
+            stats = _stats(manager, execution_id)
+            while stats["jobs_completed"] < 2 and time.time() < deadline:
+                time.sleep(POLL_INTERVAL)
+                stats = _stats(manager, execution_id)
+            paused = manager.post(f"/executions/{execution_id}/pause")
+            assert paused.status_code == 200, paused.text
+
+            settled = _settled(manager, execution_id)
+            states = [j["state"] for j in _jobs(manager, execution_id)]
+            assert settled["state"] == "paused", settled
+            assert set(states) <= {"completed", "pending"}, states
+            assert "pending" in states, states  # the pause stopped the run
+            time.sleep(3)  # paused: nothing more is sent
+            assert _stats(manager, execution_id)["jobs_completed"] == settled["jobs_completed"]
+
+            resumed = manager.post(f"/executions/{execution_id}/resume")
+            assert resumed.status_code == 200, resumed.text
+            manager.patch(f"/executions/{execution_id}/rate-limit", json={"rate_limit": 0})
+            done = _wait(manager, execution_id)
+        finally:
+            manager.post(f"/executions/{execution_id}/cancel")  # 409 once finished
+
+        assert done["state"] == "completed", done
+        assert done["jobs_completed"] == 8, done
+        ids = sorted(
+            r["body"].get("id", r["body"].get("data", {}).get("id")) for r in _gaps(run, "counters")
+        )
+        assert ids == list(range(8)), ids
+
     def test_listing_pause_resume_and_cancel_answer_with_live_counts(
         self, manager: httpx.Client
     ) -> None:
@@ -513,3 +551,22 @@ def test_the_api_logs_a_run_as_accepted_under_its_module_logger(
     assert line["message"].startswith(f"Execution {execution_id} accepted (state="), line
     assert line["logger"] == "reflowfy.api.routes", line
     assert _wait(manager, execution_id)["state"] == "completed"
+
+    # A module's get_logger(__name__) is that name: it was
+    # reflowfy.reflowfy.reflow_manager.rate_limiter, so a level set on
+    # reflowfy.reflow_manager missed it. One job a minute keeps the run open to change.
+    slow = manager.post(
+        "/run",
+        json={
+            "pipeline_name": "e2e_r2_counters",
+            "runtime_params": {"run": _run_key("apilog-rate"), "jobs": 3},
+            "rate_limit": 1,
+        },
+    )
+    assert slow.status_code == 202, slow.text
+    slow_id = str(slow.json()["execution_id"])
+    changed = manager.patch(f"/executions/{slow_id}/rate-limit", json={"rate_limit": 600})
+    assert changed.status_code == 200, changed.text
+    rate_line = _log_line("rate_limit_changed", slow_id)
+    assert rate_line["logger"] == "reflowfy.reflow_manager.rate_limiter", rate_line
+    assert _wait(manager, slow_id)["state"] == "completed"

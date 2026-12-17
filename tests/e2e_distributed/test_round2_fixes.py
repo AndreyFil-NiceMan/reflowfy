@@ -421,3 +421,13 @@ def test_the_api_logs_a_run_as_accepted_under_its_module_logger(
     assert line["logger"] == "reflowfy.api.routes", line
     assert manager.wait(execution, states=TERMINAL, timeout=120)["state"] == "completed"
     assert_exactly_once(sink, channel, [1])
+
+    # A module's get_logger(__name__) is that name: it was
+    # reflowfy.reflowfy.reflow_manager.rate_limiter, so a level set on
+    # reflowfy.reflow_manager missed it. One job a minute keeps the run open to change.
+    slow = manager.run("dist_r2_counters", params(jobs=3), rate_limit=1)
+    changed = manager.http.patch(f"/executions/{slow}/rate-limit", json={"rate_limit": 600})
+    assert changed.status_code == 200, changed.text
+    rate_line = _log_line("rate_limit_changed", slow)
+    assert rate_line["logger"] == "reflowfy.reflow_manager.rate_limiter", rate_line
+    assert manager.wait(slow, states=TERMINAL, timeout=120)["state"] == "completed"

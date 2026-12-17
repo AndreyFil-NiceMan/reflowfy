@@ -88,6 +88,7 @@ SHARED_GROUPS = {
 SERIAL = (
     "test_reflow_manager.py::TestCrashRecovery::",
     "test_observability.py::test_the_api_restarts_quickly",
+    "test_kafka_down_at_start.py::",
 )
 E2E_DIR = os.path.dirname(os.path.abspath(__file__))
 

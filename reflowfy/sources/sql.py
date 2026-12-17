@@ -408,7 +408,13 @@ def _rows(result: Any) -> Records:
 
 
 def _check_batch_size(value: object) -> int:
-    """``batch_size`` as a positive int: 0 or less planned windows forever."""
+    """``batch_size`` as a positive int: 0 or less planned windows forever.
+
+    A templated one (``"{{ size }}"``) arrives rendered, as text: whole-number text is
+    read as its number.
+    """
+    if isinstance(value, str) and re.fullmatch(r"\s*-?\d+\s*", value):
+        value = int(value)
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"sql_source: batch_size must be an int >= 1, got {value!r}")
     return value

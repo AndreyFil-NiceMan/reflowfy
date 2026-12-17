@@ -458,3 +458,41 @@ class TestPerRecordRetryResumes:
         await dest.send_with_retry(records)
 
         assert sorted(calls) == [1, 2, 3, 3, 4, 5, 6]
+
+    async def test_a_custom_destination_writing_through_two_others_sends_both(self):
+        # A custom send writing through one per-record destination and then another:
+        # the second found every position marked by the first and sent nothing.
+        from typing import Any, Dict, List, Optional
+
+        from reflowfy.destinations.base import BaseDestination
+
+        calls: Dict[str, list] = {"first": [], "second": []}
+
+        def fake(name: str) -> Any:
+            async def request(method, url, *, json=None, content=None, params=None):
+                calls[name].append(json["id"])
+                resp = MagicMock()
+                resp.raise_for_status = MagicMock()
+                return resp
+
+            return request
+
+        first = api_destination(url="https://a.example.com/in", per_record=True)
+        second = api_destination(url="https://b.example.com/in", per_record=True)
+        for name, dest in (("first", first), ("second", second)):
+            dest._client = MagicMock()
+            dest._client.request = fake(name)
+
+        class Both(BaseDestination):
+            async def send(
+                self, records: List[Any], metadata: Optional[Dict[str, Any]] = None
+            ) -> None:
+                await first.send(records, metadata)
+                await second.send(records, metadata)
+
+            async def health_check(self) -> bool:
+                return True
+
+        await Both({}).send_with_retry([{"id": n} for n in range(1, 4)])
+
+        assert calls == {"first": [1, 2, 3], "second": [1, 2, 3]}

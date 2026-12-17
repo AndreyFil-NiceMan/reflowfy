@@ -224,7 +224,7 @@ class BaseDestination(ABC):
     async def _send_retrying(self, records: List[Any], metadata: Optional[Dict[str, Any]]) -> None:
         # A destination that writes record by record skips, on a retry, the records the
         # failed attempt already wrote (reflowfy.destinations.delivered).
-        with one_send():
+        with one_send(self):
             await retry_async(
                 lambda: self.send(records, metadata),
                 self.retry_config,
