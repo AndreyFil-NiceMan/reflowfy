@@ -40,7 +40,9 @@ def api() -> Iterator[httpx.Client]:
         try:
             http.get("/health")
         except httpx.HTTPError as exc:
-            pytest.skip(f"no API at {API_URL} ({exc}); set E2E_DIST_API_URL")
+            # The stack has a manager (the suite got this far), so a missing API is a
+            # misconfigured run, not a reason to pass.
+            pytest.fail(f"no API at {API_URL} ({exc}); set E2E_DIST_API_URL")
         yield http
 
 

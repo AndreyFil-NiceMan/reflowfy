@@ -25,7 +25,7 @@ from reflowfy.observability.context import bind_log_context  # noqa: E402
 from reflowfy.observability.logging import setup_logging  # noqa: E402
 from reflowfy.reflow_manager.database import get_db, init_db, engine, SessionLocal  # noqa: E402
 from reflowfy.reflow_manager.manager import ReflowManager  # noqa: E402
-from reflowfy.reflow_manager.execution import ExecutionManager, with_live_counts  # noqa: E402
+from reflowfy.reflow_manager.execution import ExecutionManager  # noqa: E402
 from reflowfy.reflow_manager import lifecycle  # noqa: E402
 from reflowfy.core.kafka_settings import KafkaSettings  # noqa: E402
 from reflowfy.reflow_manager.factory import make_manager  # noqa: E402
@@ -417,6 +417,8 @@ async def list_executions(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Unknown state '{state}': one of {', '.join(sorted(ExecutionState.ALL))}",
         )
+    from reflowfy.reflow_manager.execution import with_live_counts
+
     rows = manager.execution_manager.list_executions(pipeline, state, limit=limit, offset=offset)
     counts = manager.job_manager.counts_by_execution([row.execution_id for row in rows])
     return [
@@ -428,6 +430,8 @@ async def list_executions(
 def _live_row(manager: ReflowManager, execution: Any) -> Dict[str, Any]:
     """:func:`public_row` with the job counters read from the jobs table: the row's own
     are written only at drive-loop checkpoints, so pause and cancel echoed stale ones."""
+    from reflowfy.reflow_manager.execution import with_live_counts
+
     counts = manager.job_manager.counts_by_execution([execution.execution_id])
     return with_live_counts(public_row(execution), counts.get(execution.execution_id, {}))
 

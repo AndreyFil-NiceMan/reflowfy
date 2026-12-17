@@ -229,7 +229,7 @@ class TestRunRouteRequests:
     ):
         manager = _executor()
 
-        def execute(pipeline, runtime_params, **kwargs):  # type: ignore[no-untyped-def]
+        def execute(pipeline: Any, runtime_params: Any, **kwargs: Any) -> ExecutionStatus:
             status = ExecutionStatus(
                 execution_id="exec-1", pipeline_name=pipeline.name, state=ExecutionState.RUNNING
             )
@@ -310,7 +310,7 @@ class TestRunRouteRequests:
         refused = _executor(ExecutionState.FAILED, error="Parameter 'records' must not be empty")
         execute = refused.execute.side_effect
 
-        def rejected(pipeline, runtime_params, **kwargs):  # type: ignore[no-untyped-def]
+        def rejected(pipeline: Any, runtime_params: Any, **kwargs: Any) -> Any:
             status = execute(pipeline, runtime_params, **kwargs)
             status.metadata["rejected"] = True
             return status

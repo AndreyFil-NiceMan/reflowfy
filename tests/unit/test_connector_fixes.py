@@ -505,8 +505,9 @@ class TestSqlSplitWindows:
         subs = list(source.split({}))
         values = sorted(r["data"]["v"] for s in subs for r in s.fetch({}))
         for s in [source, *subs]:
-            if s._engine is not None:  # pyright: ignore[reportPrivateUsage]
-                s._engine.dispose()  # pyright: ignore[reportPrivateUsage]
+            engine: Any = getattr(s, "_engine")
+            if engine is not None:
+                engine.dispose()
         return [s.config["slice"] for s in subs], values
 
     @pytest.mark.parametrize("bad", [0, -5, True, 2.5])
