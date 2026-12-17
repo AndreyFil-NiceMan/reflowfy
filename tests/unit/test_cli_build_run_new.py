@@ -324,7 +324,9 @@ class TestNew:
         assert "Created test" in result.output
         text = test_file.read_text()
         assert 'run_pipeline("order_sync", records=[{"id": 1, "name": "example"}])' in text
-        assert "@pytest.mark.xfail(" in text and "strict=True" in text
+        # xfail only on the stub's own error: a bug in a step still fails the suite.
+        assert "@pytest.mark.xfail" not in text
+        assert 'if result.error is not None and "is not implemented" in str(result.error):' in text
         compile(text, "test_order_sync.py", "exec")
         test_file.write_text("# mine\n")
         (tmp_path / "src" / "pipelines" / "order_sync.py").unlink()
