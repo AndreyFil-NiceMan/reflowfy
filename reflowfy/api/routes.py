@@ -2,11 +2,13 @@
 
 import logging
 import os
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, cast
 from inspect import Parameter, Signature
 
 import pydantic
-from fastapi import FastAPI, HTTPException, Query
+import json
+
+from fastapi import FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from reflowfy.store.states import ExecutionState
@@ -232,7 +234,12 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
                     default, description=p.description or f"Runtime parameter: {p.name}"
                 ),
             )
-        BodyModel = pydantic.create_model(f"{pipeline_name}_Body", **fields)
+        # A misspelt body field is a 422, not a run on the defaults.
+        BodyModel = pydantic.create_model(
+            f"{pipeline_name}_Body",
+            __config__=pydantic.ConfigDict(extra="forbid"),
+            **fields,
+        )
         sig_params.insert(
             0,
             Parameter(
@@ -257,7 +264,12 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
         for p in query_params
     ]
 
+    sig_params.insert(0, Parameter("request", Parameter.KEYWORD_ONLY, annotation=Request))
+    known_query = {"mode", "rate_limit", "record_rate_limit"} | {p.name for p in query_params}
+    declared = sorted(p.name for p in params)
+
     async def run_pipeline(
+        request: Request,
         mode: Optional[str] = None,
         rate_limit: Optional[float] = None,
         record_rate_limit: Optional[float] = None,
@@ -265,6 +277,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
         **kwargs: Any,
     ) -> PipelineRunResponse:
         """Execute pipeline. List/dict params come from the JSON body; scalars from the query string."""
+        await _refuse_undeclared(request, known_query, declared, has_body=bool(body_params))
         runtime_params = dict(kwargs)
         if body is not None:
             runtime_params.update(body.model_dump())
@@ -302,6 +315,48 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
         full_query,
         body_str,
         extra={"event": "route_registered"},
+    )
+
+
+async def _refuse_undeclared(
+    request: Request, known_query: set[str], declared: List[str], has_body: bool
+) -> None:
+    """422 for a query parameter the pipeline does not declare, or a body it does not take.
+
+    A misspelt ``?regoin=us`` used to be dropped and the run went ahead on the default
+    region; so did ``{"region": "us"}`` sent as JSON to a pipeline whose parameters are
+    all query parameters.
+    """
+    unknown = sorted(set(request.query_params) - known_query)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": f"unknown query parameter(s) {unknown}",
+                "declared_parameters": declared,
+            },
+        )
+    if has_body:
+        return  # the body model forbids extra fields itself
+    raw = (await request.body()).strip()
+    if not raw:
+        return
+    try:
+        sent: object = json.loads(raw)
+    except ValueError:
+        sent = raw
+    if sent is None or sent == {}:
+        return
+    fields = [str(k) for k in cast(Dict[object, object], sent)] if isinstance(sent, dict) else []
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "error": (
+                "this pipeline takes no request body; pass its parameters in the query "
+                "string" + (f" (?{fields[0]}=...)" if fields else "")
+            ),
+            "declared_parameters": declared,
+        },
     )
 
 

@@ -330,6 +330,51 @@ class TestRunRouteRequests:
         resp = client.post("/pipelines/routes_optional_body/run")
         assert resp.status_code == 200, resp.text
 
+    def test_an_undeclared_query_parameter_is_refused(self, make_pipeline):
+        manager = _executor()
+        pipeline = make_pipeline("routes_typo_query", ScalarParams)
+        client = TestClient(_app(pipeline, manager))
+
+        resp = client.post("/pipelines/routes_typo_query/run?evn=prod")
+
+        assert resp.status_code == 422
+        assert resp.json()["detail"] == {
+            "error": "unknown query parameter(s) ['evn']",
+            "declared_parameters": ["env", "verbose"],
+        }
+        manager.execute.assert_not_called()
+
+    def test_a_body_sent_to_a_query_only_pipeline_is_refused(self, make_pipeline):
+        manager = _executor()
+        pipeline = make_pipeline("routes_scalar_body", ScalarParams)
+        client = TestClient(_app(pipeline, manager))
+
+        resp = client.post("/pipelines/routes_scalar_body/run", json={"env": "prod"})
+
+        assert resp.status_code == 422
+        assert "query string (?env=...)" in resp.json()["detail"]["error"]
+        not_json = client.post("/pipelines/routes_scalar_body/run", content=b"env=prod")
+        assert not_json.status_code == 422
+        assert "(?" not in not_json.json()["detail"]["error"]
+        manager.execute.assert_not_called()
+
+    @pytest.mark.parametrize("empty", [b"", b"  ", b"{}", b"null"])
+    def test_an_empty_body_is_fine(self, make_pipeline, empty):
+        pipeline = make_pipeline("routes_empty_body", ScalarParams)
+        client = TestClient(_app(pipeline))
+        resp = client.post("/pipelines/routes_empty_body/run", content=empty)
+        assert resp.status_code == 200, resp.text
+
+    def test_an_undeclared_body_field_is_refused(self, make_pipeline):
+        manager = _executor()
+        pipeline = make_pipeline("routes_typo_body", RouteParams)
+        client = TestClient(_app(pipeline, manager))
+
+        resp = client.post("/pipelines/routes_typo_body/run?env=dev", json={"tags": [], "tgas": []})
+
+        assert resp.status_code == 422
+        manager.execute.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # Forwarding to the ReflowManager (real DistributedExecutor, mocked httpx)
