@@ -141,6 +141,31 @@ class TestOptionHints:
         with pytest.raises(TypeError, match="'x'; it takes no options$"):
             pe_no_options(x=1)
 
+    @pytest.mark.parametrize("per_record", [False, True])
+    def test_a_function_without_runtime_params_is_refused_at_decoration(
+        self, per_record: bool
+    ) -> None:
+        # It used to fail at the first call with "too many positional arguments; it
+        # takes no options", about options it was never given.
+        def one_arg(records: Any) -> Any:
+            return records
+
+        with pytest.raises(TypeError, match=r"must take the record\(s\) and runtime_params.*1 "):
+            transformation(name="pe_one_arg", per_record=per_record)(one_arg)
+
+    def test_a_destination_without_runtime_params_is_refused_too(self) -> None:
+        def route(record: Any) -> Any:
+            return record
+
+        with pytest.raises(TypeError, match="destination 'pe_route_one' .* 1 positional"):
+            destination(name="pe_route_one", per_record=True)(route)
+
+    def test_star_args_counts_as_taking_them(self) -> None:
+        def anything(*args: Any) -> Any:
+            return args[0]
+
+        transformation(name="pe_star_args")(anything)
+
     def test_a_per_record_destination_gets_the_same_hints(self) -> None:
         with pytest.raises(TypeError) as info:
             pe_route(topik="orders")

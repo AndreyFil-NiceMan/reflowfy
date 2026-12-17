@@ -1,6 +1,8 @@
 """Shared utilities for CLI commands."""
 
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import typer
@@ -86,3 +88,50 @@ def require_tool(name: str, purpose: str) -> str:
         )
         raise typer.Exit(code=1)
     return path
+
+
+#: subprocess.run, by its own name: the run command's tests replace subprocess.run and
+#: assert the docker commands it got, which this check is not one of.
+_run_quietly = subprocess.run
+
+DEFAULT_BASE_IMAGE = "reflowfy-base:latest"
+
+
+def base_image(project_dir: Path = Path(".")) -> str:
+    """The base image the service Dockerfiles build FROM, as Docker Compose resolves it:
+    ``REFLOWFY_BASE_IMAGE`` from the environment, else from the project's ``.env``."""
+    image = os.environ.get("REFLOWFY_BASE_IMAGE", "").strip()
+    if image:
+        return image
+    env_file = project_dir / ".env"
+    if env_file.is_file():
+        for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            key, sep, value = line.strip().partition("=")
+            if sep and key.strip() == "REFLOWFY_BASE_IMAGE" and value.strip():
+                return value.strip().strip("'\"")
+    return DEFAULT_BASE_IMAGE
+
+
+def warn_if_base_image_missing(image: str) -> None:
+    """A yellow hint when ``image`` is not in the local Docker daemon.
+
+    Without it the build failed with BuildKit's "pull access denied" dump for
+    ``docker.io/library/reflowfy-base``, which says nothing about ``docker load``.
+    Only a warning: the image may be in a registry the build pulls from.
+    """
+    try:
+        found = (
+            _run_quietly(
+                ["docker", "image", "inspect", image], capture_output=True, check=False
+            ).returncode
+            == 0
+        )
+    except OSError:
+        return  # docker could not be run at all: the build reports that itself
+    if not found:
+        console.print(
+            f"⚠️  Base image {image} is not loaded in Docker. Unless it is in a registry the "
+            "build can pull from, load it first: docker load < reflowfy-base-<version>.tar.gz "
+            "(from the release), or set REFLOWFY_BASE_IMAGE.",
+            style="yellow",
+        )

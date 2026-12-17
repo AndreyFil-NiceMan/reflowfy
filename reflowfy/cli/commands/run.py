@@ -3,7 +3,13 @@
 import subprocess
 import typer
 
-from reflowfy.cli.utils import check_uv_project, console, require_tool
+from reflowfy.cli.utils import (
+    base_image,
+    check_uv_project,
+    console,
+    require_tool,
+    warn_if_base_image_missing,
+)
 
 
 def register(app: typer.Typer) -> None:
@@ -24,6 +30,7 @@ def register(app: typer.Typer) -> None:
 
         if build:
             check_uv_project()
+            warn_if_base_image_missing(base_image())
             console.print("🔨 Building images with --no-cache...", style="yellow")
             try:
                 subprocess.run(["docker", "compose", "build", "--no-cache"], check=True)

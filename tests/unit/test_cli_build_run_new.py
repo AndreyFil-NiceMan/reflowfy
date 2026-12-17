@@ -38,6 +38,10 @@ def _cwd(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(console, "_width", 300)
     for name in ("REGISTRY", "PROJECT", "REFLOWFY_BASE_IMAGE"):
         monkeypatch.delenv(name, raising=False)
+    # The base image counts as loaded unless a test says otherwise (no real docker).
+    monkeypatch.setattr(
+        utils, "_run_quietly", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0)
+    )
 
 
 def cli(*args: str, **kwargs: Any) -> Any:
@@ -603,3 +607,58 @@ class TestUtils:
 
     def test_dockerfiles_from_package_templates(self):
         assert utils.get_dockerfiles_path() == utils.get_package_path() / "templates"
+
+
+class TestBaseImage:
+    """`run --build` / `build` warn when the base image is not loaded: the build used to
+    fail with BuildKit's "pull access denied" and nothing about docker load."""
+
+    def test_the_environment_wins_then_dot_env_then_the_default(self, tmp_path, monkeypatch):
+        assert utils.base_image(tmp_path) == "reflowfy-base:latest"
+        (tmp_path / ".env").write_text("# c\nOTHER=1\nREFLOWFY_BASE_IMAGE='base:env-file'\n")
+        assert utils.base_image(tmp_path) == "base:env-file"
+        monkeypatch.setenv("REFLOWFY_BASE_IMAGE", "base:shell")
+        assert utils.base_image(tmp_path) == "base:shell"
+
+    def test_an_empty_value_in_dot_env_means_the_default(self, tmp_path):
+        (tmp_path / ".env").write_text("REFLOWFY_BASE_IMAGE=\n")
+        assert utils.base_image(tmp_path) == "reflowfy-base:latest"
+
+    def test_run_build_warns_when_the_image_is_not_loaded(self, commands, monkeypatch):
+        asked: List[List[str]] = []
+
+        def missing(cmd: List[str], **kwargs: Any) -> subprocess.CompletedProcess:
+            asked.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1)
+
+        monkeypatch.setattr(utils, "_run_quietly", missing)
+        result = cli("run", "--build", "-d")
+
+        assert result.exit_code == 0, result.output
+        assert asked == [["docker", "image", "inspect", "reflowfy-base:latest"]]
+        assert "Base image reflowfy-base:latest is not loaded" in result.output
+        assert "docker load" in result.output
+
+    def test_a_loaded_image_says_nothing(self, commands):
+        result = cli("run", "--build", "-d")
+        assert "is not loaded" not in result.output
+
+    def test_docker_that_cannot_run_is_left_to_the_build(self, commands, monkeypatch):
+        def cannot(cmd: List[str], **kwargs: Any) -> None:
+            raise FileNotFoundError("docker")
+
+        monkeypatch.setattr(utils, "_run_quietly", cannot)
+        result = cli("run", "--build", "-d")
+        assert result.exit_code == 0 and "is not loaded" not in result.output
+
+    def test_build_uses_the_image_from_dot_env(self, docker, tmp_path, monkeypatch):
+        (tmp_path / ".env").write_text("REFLOWFY_BASE_IMAGE=base:from-env-file\n")
+        monkeypatch.setattr(
+            utils, "_run_quietly", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1)
+        )
+        result = cli("build", "--registry", "reg", "--project", "p", "--no-push")
+
+        assert result.exit_code == 0, result.output
+        assert "Base image base:from-env-file is not loaded" in result.output
+        build_args = docker.build.call_args_list[0].kwargs["build_args"]
+        assert build_args == {"REFLOWFY_BASE_IMAGE": "base:from-env-file"}
