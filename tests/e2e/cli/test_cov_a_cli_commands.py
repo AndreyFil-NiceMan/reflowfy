@@ -122,13 +122,9 @@ def test_init_options(tmp_path, cli_command, base_env):
 
 
 def test_docs_and_skill(project):
-    listed = project.cli("docs")
-    assert listed.code == 0 and "Topics" in listed.out, str(listed)
-    topic = listed.out.split("\n")[2].split()[0]
-    one = project.cli("docs", topic)
-    assert one.code == 0 and len(one.out) > 100, str(one)
-    unknown = project.cli("docs", "cov_a_nope")
-    assert unknown.code == 2, str(unknown)
+    # `reflowfy docs` was removed (2026-12-14): the pages are served by the docs
+    # site's MCP server, so it is an unknown command like any other.
+    assert project.cli("docs").code == 2
 
     target = project.path / "agent"
     target.mkdir()
