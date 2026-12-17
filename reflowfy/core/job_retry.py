@@ -27,6 +27,7 @@ from reflowfy.core.exceptions import (
     PermanentDestinationError,
     RecordValidationError,
     SourceError,
+    failure_type,
     StepOutputError,
 )
 
@@ -127,7 +128,7 @@ def describe_error(error: BaseException) -> Dict[str, str]:
     message = str(error)
     if len(message) > ERROR_MESSAGE_MAX:
         message = message[: ERROR_MESSAGE_MAX - 1] + "…"
-    return {"type": type(error).__name__, "message": message}
+    return {"type": failure_type(error), "message": message}
 
 
 @dataclass(frozen=True)

@@ -13,7 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, cast
 
 
 from reflowfy.core.async_utils import call_hook
-from reflowfy.core.exceptions import pipeline_step
+from reflowfy.core.exceptions import failure_type, pipeline_step
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
 from reflowfy.core.record_rate import RecordRateStopped, record_rate_scope
@@ -607,13 +607,13 @@ class WorkerExecutor(JobStore):
                 "Job failed: %s",
                 e,
                 exc_info=True,
-                extra={"event": "job_failed", "error_type": type(e).__name__},
+                extra={"event": "job_failed", "error_type": failure_type(e)},
             )
 
             # Both the summary and the full traceback are kept on the job.
             stats.success = False
             stats.error = str(e)
-            stats.error_type = type(e).__name__
+            stats.error_type = failure_type(e)
             stats.error_traceback = tb_str
             stats.end_time = time.time()
 

@@ -49,6 +49,18 @@ def pipeline_step(step: str, pipeline_name: str) -> Generator[None, None, None]:
         ) from exc
 
 
+def failure_type(error: BaseException) -> str:
+    """The class a failed job is counted under: the cause a hook wrapper hid.
+
+    ``pipeline_step`` wraps what escapes a hook in a plain ``PipelineError`` naming the
+    step, so a failing source was counted as ``PipelineError`` rather than ``SourceError``
+    (stats ``error_type``, ``reflowfy_jobs_failed_total``). A subclass is kept as it is.
+    """
+    if type(error) is PipelineError and error.original_error is not None:
+        return type(error.original_error).__name__
+    return type(error).__name__
+
+
 class SkipJob(PipelineError):
     """Raise from any hook (or a transformation) to drop the current job.
 

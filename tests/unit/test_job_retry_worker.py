@@ -394,6 +394,35 @@ async def test_a_failed_job_stores_its_error_type(db, db_file, monkeypatch):
     assert _job(db).stats["error_type"] == "DestinationError"
 
 
+async def test_a_hook_error_is_counted_under_its_own_type_not_pipeline_error(
+    db, db_file, monkeypatch
+):
+    # pipeline_step wraps what escapes define_destination in a plain PipelineError; the
+    # job used to be counted as PipelineError, whatever had failed.
+    def define_destination(records: Any, params: Any) -> Any:
+        raise ConnectionError("sink unreachable")
+
+    pipe = SimpleNamespace(
+        name=PIPE,
+        define_transformations=lambda records, params: [],
+        define_destination=define_destination,
+    )
+    monkeypatch.setattr(pipeline_registry, "get", lambda name: pipe)
+    before = _failed_metric("ConnectionError")
+    retry = JobRetryConfig(max_retries=1, backoff_seconds=1)
+
+    assert await _run(db_file, _payload(retry)) is False
+
+    stats = _job(db).stats
+    assert stats["error_type"] == "ConnectionError"
+    assert "define_destination" in stats["error"]  # the message still names the step
+    assert stats["error_history"][0]["type"] == "ConnectionError"
+    assert _job(db).state == "pending"  # retried: ConnectionError is in retry_on
+    _make_due(db)
+    assert await _run(db_file, _payload(retry)) is False
+    assert _failed_metric("ConnectionError") == before + 1
+
+
 # ----- manager side ---------------------------------------------------------------------
 
 

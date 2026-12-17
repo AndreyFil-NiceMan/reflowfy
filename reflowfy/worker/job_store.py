@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple, cast
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
+from reflowfy.core.exceptions import failure_type
 from reflowfy.core.job_retry import ERROR_HISTORY_MAX, JobRetryConfig, describe_error
 from reflowfy.core.pipeline_starts import child_execution_id
 from reflowfy.execution.content_dedup import (
@@ -480,8 +481,8 @@ class JobStore:
         if previous is None:
             logger.warning(
                 "Job failed (%s), not retried: its earlier retries could not be read",
-                type(error).__name__,
-                extra={"event": "job_retry_exhausted", "error_type": type(error).__name__},
+                failure_type(error),
+                extra={"event": "job_retry_exhausted", "error_type": failure_type(error)},
             )
             stats.error_history = [describe_error(error)]
             await self._update_job_in_db(execution_id, job_id, stats)
@@ -489,7 +490,7 @@ class JobStore:
         previous_count, history = previous
         stats.retry_count = previous_count
         stats.error_history = (history + [describe_error(error)])[-ERROR_HISTORY_MAX:]
-        error_type = type(error).__name__
+        error_type = failure_type(error)
         if retry.should_retry(error) and previous_count < retry.max_retries:
             retry_number = previous_count + 1
             delay = retry.delay_for(retry_number, error)
