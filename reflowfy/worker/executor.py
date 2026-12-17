@@ -493,57 +493,67 @@ class WorkerExecutor(JobStore):
             if isinstance(destination, RecordDestination):
                 stats.destinations = len(destination.destinations)
 
-            # Last check before anything is written: a worker that stalled past its lease
-            # (and whose job was requeued and claimed again, or cancelled) must not send
-            # the job a second time. Its dedup claims are left alone: they are held by
-            # job_id, which the delivery that owns the job now shares.
-            if not await self._still_owns(job_id, stats):
-                stats.end_time = time.time()
-                return True
-
-            with health_reasons() as reasons:
-                healthy = await destination.health_check()
-            if not healthy:
-                unhealthy = unhealthy_message(reasons)
-                logger.error(unhealthy, extra={"event": "destination_unhealthy"})
-                stats.success = False
-                stats.error = unhealthy
-                stats.end_time = time.time()
-                if claimed_record_hashes:
-                    await self._release_claims(claimed_record_hashes, job_id)
-                self._drop_starts(pipeline_name, "the job failed")
-                await self._finish_failed_job(
-                    job_payload,
-                    execution_id,
-                    job_id,
-                    stats,
-                    DestinationError("health_check", unhealthy),
+            if not transformed_records:
+                # The transformations dropped every record (filters, on_error="skip"):
+                # nothing is sent, as reflowfy test and the docs say. A batch
+                # api_destination used to POST its body built from no records.
+                logger.info(
+                    "Nothing to send: the transformations dropped all %d records",
+                    stats.records_input,
+                    extra={"event": "job_sent_nothing", "records_in": stats.records_input},
                 )
-                return False
+            else:
+                # Last check before anything is written: a worker that stalled past its lease
+                # (and whose job was requeued and claimed again, or cancelled) must not send
+                # the job a second time. Its dedup claims are left alone: they are held by
+                # job_id, which the delivery that owns the job now shares.
+                if not await self._still_owns(job_id, stats):
+                    stats.end_time = time.time()
+                    return True
 
-            logger.debug(
-                "Sending %d records to destination",
-                len(transformed_records),
-                extra={"event": "destination_send"},
-            )
-            pacer = await self._pacer_for(
-                stats,
-                pipeline_name,
-                execution_id,
-                job_payload.get("metadata"),
-                lambda: _tokens_for(destination, transformed_records),
-            )
-            dest_start = time.time()
-            try:
-                with record_rate_scope(pacer):
-                    await destination.send_with_retry(transformed_records, runtime_params)
-            finally:
-                if pacer is not None:
-                    self._report_pacing(stats, pacer)
-            stats.destination_write_time = time.time() - dest_start
-            if isinstance(destination, RecordDestination):
-                # Logged by the destination as each failed; kept on the job here.
-                stats.destinations_failed_optional = len(destination.failed_optional)
+                with health_reasons() as reasons:
+                    healthy = await destination.health_check()
+                if not healthy:
+                    unhealthy = unhealthy_message(reasons)
+                    logger.error(unhealthy, extra={"event": "destination_unhealthy"})
+                    stats.success = False
+                    stats.error = unhealthy
+                    stats.end_time = time.time()
+                    if claimed_record_hashes:
+                        await self._release_claims(claimed_record_hashes, job_id)
+                    self._drop_starts(pipeline_name, "the job failed")
+                    await self._finish_failed_job(
+                        job_payload,
+                        execution_id,
+                        job_id,
+                        stats,
+                        DestinationError("health_check", unhealthy),
+                    )
+                    return False
+
+                logger.debug(
+                    "Sending %d records to destination",
+                    len(transformed_records),
+                    extra={"event": "destination_send"},
+                )
+                pacer = await self._pacer_for(
+                    stats,
+                    pipeline_name,
+                    execution_id,
+                    job_payload.get("metadata"),
+                    lambda: _tokens_for(destination, transformed_records),
+                )
+                dest_start = time.time()
+                try:
+                    with record_rate_scope(pacer):
+                        await destination.send_with_retry(transformed_records, runtime_params)
+                finally:
+                    if pacer is not None:
+                        self._report_pacing(stats, pacer)
+                stats.destination_write_time = time.time() - dest_start
+                if isinstance(destination, RecordDestination):
+                    # Logged by the destination as each failed; kept on the job here.
+                    stats.destinations_failed_optional = len(destination.failed_optional)
 
             stats.success = True
             stats.end_time = time.time()

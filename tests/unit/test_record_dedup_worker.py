@@ -184,8 +184,12 @@ async def test_jobs_tagged_for_another_tenant_are_new_work(register, worker):  #
     """reflowfy.job(rows, tenant=...) params count; slice params do not."""
     dest = FakeDest()
     register(FakePipeline("rd-jobparams", dest))
-    await _run(worker, "rd-jobparams", "a", _ids(1, 1), job_params={"tenant": "x", "pushed_records": [1]})
-    await _run(worker, "rd-jobparams", "b", _ids(1, 1), job_params={"tenant": "y", "pushed_records": [2]})
+    await _run(
+        worker, "rd-jobparams", "a", _ids(1, 1), job_params={"tenant": "x", "pushed_records": [1]}
+    )
+    await _run(
+        worker, "rd-jobparams", "b", _ids(1, 1), job_params={"tenant": "y", "pushed_records": [2]}
+    )
     same = await _run(
         worker, "rd-jobparams", "c", _ids(1, 1), job_params={"tenant": "x", "pushed_records": [3]}
     )
@@ -200,6 +204,36 @@ async def test_a_job_whose_transformations_drop_everything_is_not_a_duplicate(
     register(FakePipeline("rd-empty", dest, transformations=[DropAll()]))
     stats = await _run(worker, "rd-empty", "a", _ids(1, 2))
     assert stats.success and not stats.deduplicated and stats.records_deduplicated == 0
+
+
+async def test_a_job_whose_transformations_drop_everything_sends_nothing(
+    request, caplog, monkeypatch
+):
+    """A batch api_destination used to POST its body built from no records; reflowfy
+    test and the docs already said such a job sends nothing."""
+
+    class Counting(FakeDest):
+        def __init__(self) -> None:
+            super().__init__(healthy=False)  # not even health-checked
+            self.calls = 0
+
+        async def send_with_retry(self, records: List[Any], params: Dict[str, Any]) -> None:
+            self.calls += 1
+
+    # Taken by name: this module imports these fixtures, so a parameter would shadow them.
+    add = request.getfixturevalue("register")
+    executor = request.getfixturevalue("worker")
+    dest = Counting()
+    add(FakePipeline("rd-none-sent", dest, transformations=[DropAll()]))
+    import logging
+
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+    with caplog.at_level("INFO"):
+        stats = await _run(executor, "rd-none-sent", "a", _ids(1, 3))
+
+    assert stats.success and stats.records_input == 3 and stats.records_output == 0
+    assert dest.calls == 0
+    assert any(getattr(r, "event", None) == "job_sent_nothing" for r in caplog.records)
 
 
 class _Keyed(AbstractPipeline[RuntimeParams]):
