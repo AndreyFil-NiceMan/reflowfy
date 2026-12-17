@@ -209,15 +209,39 @@ def test_batch_mode_http_error_and_connection_error(transport) -> None:
 @pytest.mark.parametrize(
     "response_key,payload,expected",
     [
-        (None, {"not": "a list"}, []),
-        ("a.b", {"a": [1]}, []),  # walks into a list → nothing
+        (None, [{"id": 1}], [{"id": 1}]),
         ("a", {"a": {"single": 1}}, [{"single": 1}]),  # a lone object becomes one record
-        ("missing", {"a": 1}, []),
+        ("a", {"a": None}, []),
+        ("a.b", {"a": {"b": [1, 2]}}, [1, 2]),
     ],
 )
 def test_extract_records_shapes(response_key, payload, expected) -> None:
     src = IDBasedAPISource("https://api.test", "/b", response_key=response_key)
     assert src._extract_records(payload) == expected
+
+
+@pytest.mark.parametrize(
+    "response_key,payload,message",
+    [
+        # These all gave 0 records and a job that completed with nothing.
+        (None, {"users": [1], "total": 1}, "not a list; set response_key .*keys: users, total"),
+        ("a.b", {"a": [1]}, "'a.b': a is list, not a JSON object"),
+        ("usres", {"users": [1]}, "'usres': the response has no key 'usres' \\(keys: users\\)"),
+    ],
+)
+def test_a_response_the_key_does_not_fit_is_an_error(response_key, payload, message) -> None:
+    from reflowfy.sources.base import SourceContractError
+
+    src = IDBasedAPISource("https://api.test", "/b", response_key=response_key)
+    with pytest.raises(SourceContractError, match=message):
+        src._extract_records(payload)
+
+
+def test_the_key_list_is_cut_at_ten() -> None:
+    from reflowfy.sources.api import _key_names
+
+    assert _key_names({str(n): n for n in range(12)}).endswith("9, … +2")
+    assert _key_names({}) == "none"
 
 
 # -- split (planning) ------------------------------------------------------------

@@ -8,12 +8,19 @@ from reflowfy.core.http_errors import describe_response, log_response_body
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.http_auth import build_auth_headers, check_auth_type
 from reflowfy.observability.logging import get_logger
-from reflowfy.sources.base import BaseSource
+from reflowfy.sources.base import BaseSource, SourceContractError
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
 
 logger = get_logger(__name__)
+
+
+def _key_names(mapping: Dict[str, Any], limit: int = 10) -> str:
+    """The first ``limit`` keys of a response object, for an error message."""
+    names = [str(k) for k in list(mapping)[:limit]]
+    more = f", … +{len(mapping) - limit}" if len(mapping) > limit else ""
+    return (", ".join(names) or "none") + more
 
 
 class IDBasedAPISource(BaseSource):
@@ -139,17 +146,38 @@ class IDBasedAPISource(BaseSource):
         return cast(List[Union[str, int]], ids)
 
     def _extract_records(self, data: Any) -> List[Any]:
-        """Extract records list from a response using ``response_key``."""
+        """Extract records list from a response using ``response_key``.
+
+        A JSON object with no ``response_key``, or one that does not hold the key, raises
+        :class:`SourceContractError` naming the keys it has (never a value): both used to
+        give 0 records and a job that completed with nothing.
+        """
         response_key = self.config.get("response_key")
         if not response_key:
+            if isinstance(data, dict):
+                raise SourceContractError(
+                    "id_based_api: the response is a JSON object, not a list; set "
+                    "response_key to the key that holds the records "
+                    f"(keys: {_key_names(cast(Dict[str, Any], data))})"
+                )
             return cast(List[Any], data) if isinstance(data, list) else []
-        keys = response_key.split(".")
         result: Any = data
-        for key in keys:
-            if isinstance(result, dict):
-                result = cast(Dict[str, Any], result).get(key, [])
-            else:
-                return []
+        for depth, key in enumerate(response_key.split(".")):
+            where = ".".join(response_key.split(".")[:depth]) or "the response"
+            if not isinstance(result, dict):
+                raise SourceContractError(
+                    f"id_based_api: response_key {response_key!r}: {where} is "
+                    f"{type(result).__name__}, not a JSON object"
+                )
+            mapping = cast(Dict[str, Any], result)
+            if key not in mapping:
+                raise SourceContractError(
+                    f"id_based_api: response_key {response_key!r}: {where} has no key "
+                    f"{key!r} (keys: {_key_names(mapping)})"
+                )
+            result = mapping[key]
+        if result is None:
+            return []
         return cast(List[Any], result) if isinstance(result, list) else [result]
 
     def _fetch_by_id(self, id_value: Union[str, int]) -> Optional[Any]:
