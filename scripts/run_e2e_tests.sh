@@ -13,7 +13,7 @@
 #   ./scripts/run_e2e_tests.sh schedule     # Run only pipeline schedule tests
 #   ./scripts/run_e2e_tests.sh --no-docker  # Skip services start (assume running)
 #   ./scripts/run_e2e_tests.sh --keep-docker # Keep Docker running after tests finish
-#   ./scripts/run_e2e_tests.sh --test-file tests/e2e/test_runtime_params_flow.py  # Run specific file
+#   ./scripts/run_e2e_tests.sh --test-file tests/e2e/test_runtime_params_flow.py  # Run specific file(s); repeat --test-file for more, one stack for all
 #
 # Prints how long each step took at the end; E2E_TIMINGS_FILE=<path> also appends
 # them as tab-separated lines. For the edit-and-rerun loop, see scripts/e2e_dev.sh
@@ -32,7 +32,7 @@ source "$PROJECT_ROOT/scripts/e2e_lib.sh"
 
 # Parse arguments
 TEST_SUITE="all"
-TEST_FILE=""
+TEST_FILES=()  # --test-file, once per file: all of them in one stack
 SKIP_DOCKER=false
 KEEP_DOCKER=false
 
@@ -67,7 +67,7 @@ for arg in "$@"; do
             ;;
         *)
             if [ "$prev_arg" = "--test-file" ]; then
-                TEST_FILE="$arg"
+                TEST_FILES+=("$arg")
             fi
             ;;
     esac
@@ -426,8 +426,8 @@ COVEOF
     export E2E_CLI_COVERAGE_RCFILE="$E2E_COVERAGE_DIR/cli.coveragerc"
 fi
 
-if [ -n "$TEST_FILE" ]; then
-    TEST_PATHS=("$TEST_FILE")
+if [ "${#TEST_FILES[@]}" -gt 0 ]; then
+    TEST_PATHS=("${TEST_FILES[@]}")
 else
     # cli: the reflowfy executable in a scaffolded project, against these services
     # (Kafka, the mock API, Elasticsearch, Postgres), plus build / run on

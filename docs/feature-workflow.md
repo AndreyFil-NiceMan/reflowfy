@@ -124,9 +124,9 @@ The gates enforce the map:
   `file:line`s that are not).
 
 ### 7. E2E, local mode: `run e2e`
-- Runs each test file the map's `e2e` tests are in through
-  `./scripts/run_e2e_tests.sh --test-file` (builds the wheel and the Docker stack), and
-  checks that every mapped test passed. Needs Docker.
+- Runs every test file the map's `e2e` tests are in, in one
+  `./scripts/run_e2e_tests.sh --test-file A --test-file B …` (builds the wheel and the
+  Docker stack once), and checks that every mapped test passed. Needs Docker.
 - The run sets `E2E_COVERAGE_DIR`. The runner then installs coverage in the image and
   mounts the directory into the `api` and `reflow-manager` containers with
   `COVERAGE_PROCESS_START`, so the services measure themselves. The gate combines their
