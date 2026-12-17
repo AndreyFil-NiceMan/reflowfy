@@ -538,6 +538,45 @@ def test_database_errors_back_off_exponentially_and_reset_after_a_good_step(db, 
     assert sleeps == [5.0, 10.0, 5.0, 10.0, 20.0, 40.0, 60.0]
 
 
+def test_kafka_down_backs_off_within_half_the_lease_and_keeps_the_run(db, monkeypatch, caplog):
+    # It used to end the loop and fail the run with every job pending, for good:
+    # /retry-failed requeues failed jobs only.
+    from reflowfy.reflow_manager.dispatcher import DispatchUnavailable
+
+    _execution(db)
+    runner = _runner(db)
+    down = DispatchUnavailable("Kafka is unreachable: KafkaConnectionError: down")
+    script: List[Any] = [down] * 4 + [(1, 1, 0)]
+
+    async def step(*_args):
+        item = script.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    sleeps: List[float] = []
+
+    async def record_sleep(seconds):
+        sleeps.append(seconds)
+
+    def broken_commit():
+        raise RuntimeError("connection gone too")
+
+    monkeypatch.setattr(runner, "_drive_step", step)
+    monkeypatch.setattr(loop_mod.asyncio, "sleep", record_sleep)
+    monkeypatch.setattr(loop_mod, "DRIVER_LEASE_SECONDS", 30.0)
+    monkeypatch.setattr(runner.job_manager.db, "commit", broken_commit)
+
+    with caplog.at_level(logging.WARNING, logger="reflowfy.reflow_manager"):
+        result = asyncio.run(runner._drive_async("e", "p", None, "me"))
+
+    assert result == (1, 1, 0)
+    assert sleeps == [5.0, 10.0, 15.0, 15.0]  # capped at half the lease
+    events = [r for r in caplog.records if getattr(r, "event", "") == "dispatch_queue_unavailable"]
+    assert len(events) == 4 and events[0].__dict__["retry_in_s"] == 5.0
+    assert "Kafka is unreachable" in events[0].getMessage()
+
+
 def test_a_dispatcher_that_fails_to_close_does_not_lose_the_result(db, monkeypatch, caplog):
     _execution(db)
     _add_jobs(db, 2)

@@ -20,7 +20,7 @@ from sqlalchemy.exc import DBAPIError
 
 from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
-from reflowfy.reflow_manager.dispatcher import BaseDispatcher
+from reflowfy.reflow_manager.dispatcher import BaseDispatcher, DispatchUnavailable
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Job
@@ -271,6 +271,24 @@ class DriveLoop:
                         self.job_manager.db.rollback()
                     except Exception:
                         pass  # the connection is gone; the next query reconnects
+                    await asyncio.sleep(db_backoff)
+                    continue
+                except DispatchUnavailable as e:
+                    # Kafka down: the jobs wait in Postgres, as for a database error. Ending
+                    # the loop failed the run with every job still pending, for good.
+                    # Within half the lease, so no other manager takes the run over meanwhile.
+                    cap = max(min(30.0, DRIVER_LEASE_SECONDS / 2), 1.0)
+                    db_backoff = min(max(db_backoff * 2, 5.0), cap)
+                    logger.warning(
+                        "%s; dispatch retrying in %.0fs",
+                        e,
+                        db_backoff,
+                        extra={"event": "dispatch_queue_unavailable", "retry_in_s": db_backoff},
+                    )
+                    try:
+                        self.job_manager.db.commit()  # don't hold a connection while waiting
+                    except Exception:
+                        pass  # the next pass's query reconnects, or retries as a DB error
                     await asyncio.sleep(db_backoff)
                     continue
                 db_backoff = 0.0
