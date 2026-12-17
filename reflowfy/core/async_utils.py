@@ -25,7 +25,12 @@ def run_coroutine_sync(coro: Coroutine[Any, Any, T]) -> T:
     """
     try:
         asyncio.get_running_loop()
+        running = True
     except RuntimeError:
+        running = False
+    if not running:
+        # Outside the except block: an error from the job would otherwise be chained to
+        # "RuntimeError: no running event loop", which read like a framework bug.
         return asyncio.run(coro)
     context = contextvars.copy_context()
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:

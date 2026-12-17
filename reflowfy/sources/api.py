@@ -6,14 +6,21 @@ import httpx
 
 from reflowfy.core.http_errors import describe_response, log_response_body
 from reflowfy.core.types import Records, wrap_as_record
-from reflowfy.http_auth import build_auth_headers
+from reflowfy.http_auth import build_auth_headers, check_auth_type
 from reflowfy.observability.logging import get_logger
-from reflowfy.sources.base import BaseSource
+from reflowfy.sources.base import BaseSource, SourceContractError
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
 
 logger = get_logger(__name__)
+
+
+def _key_names(mapping: Dict[str, Any], limit: int = 10) -> str:
+    """The first ``limit`` keys of a response object, for an error message."""
+    names = [str(k) for k in list(mapping)[:limit]]
+    more = f", … +{len(mapping) - limit}" if len(mapping) > limit else ""
+    return (", ".join(names) or "none") + more
 
 
 class IDBasedAPISource(BaseSource):
@@ -85,6 +92,7 @@ class IDBasedAPISource(BaseSource):
             params: Extra query-string parameters appended to every request.
             health_check_enabled: Enable/disable source health check.
         """
+        check_auth_type(auth_type)
         config = {
             "base_url": base_url,
             "endpoint_template": endpoint_template,
@@ -138,17 +146,38 @@ class IDBasedAPISource(BaseSource):
         return cast(List[Union[str, int]], ids)
 
     def _extract_records(self, data: Any) -> List[Any]:
-        """Extract records list from a response using ``response_key``."""
+        """Extract records list from a response using ``response_key``.
+
+        A JSON object with no ``response_key``, or one that does not hold the key, raises
+        :class:`SourceContractError` naming the keys it has (never a value): both used to
+        give 0 records and a job that completed with nothing.
+        """
         response_key = self.config.get("response_key")
         if not response_key:
+            if isinstance(data, dict):
+                raise SourceContractError(
+                    "id_based_api: the response is a JSON object, not a list; set "
+                    "response_key to the key that holds the records "
+                    f"(keys: {_key_names(cast(Dict[str, Any], data))})"
+                )
             return cast(List[Any], data) if isinstance(data, list) else []
-        keys = response_key.split(".")
         result: Any = data
-        for key in keys:
-            if isinstance(result, dict):
-                result = cast(Dict[str, Any], result).get(key, [])
-            else:
-                return []
+        for depth, key in enumerate(response_key.split(".")):
+            where = ".".join(response_key.split(".")[:depth]) or "the response"
+            if not isinstance(result, dict):
+                raise SourceContractError(
+                    f"id_based_api: response_key {response_key!r}: {where} is "
+                    f"{type(result).__name__}, not a JSON object"
+                )
+            mapping = cast(Dict[str, Any], result)
+            if key not in mapping:
+                raise SourceContractError(
+                    f"id_based_api: response_key {response_key!r}: {where} has no key "
+                    f"{key!r} (keys: {_key_names(mapping)})"
+                )
+            result = mapping[key]
+        if result is None:
+            return []
         return cast(List[Any], result) if isinstance(result, list) else [result]
 
     def _fetch_by_id(self, id_value: Union[str, int]) -> Optional[Any]:
@@ -192,7 +221,8 @@ class IDBasedAPISource(BaseSource):
                 "id_based_api", f"{describe_response(e.response)} for id {id_value}", e
             )
         except httpx.RequestError as e:
-            raise SourceError("id_based_api", f"Request failed for id {id_value}: {e}", e)
+            error = SourceError("id_based_api", f"Request failed for id {id_value}: {_what(e)}", e)
+            raise error from (None if _withheld(e) else e)
 
     def _fetch_batch(self, ids_batch: List[Union[str, int]]) -> Records:
         """Send the batch request and return the extracted records.
@@ -220,7 +250,8 @@ class IDBasedAPISource(BaseSource):
             log_response_body(logger, e.response, "id_based_api")  # never in the message
             raise SourceError("id_based_api", describe_response(e.response), e)
         except httpx.RequestError as e:
-            raise SourceError("id_based_api", f"Request failed: {e}", e)
+            error = SourceError("id_based_api", f"Request failed: {_what(e)}", e)
+            raise error from (None if _withheld(e) else e)
 
     # ------------------------------------------------------------------
     # Public interface
@@ -237,10 +268,26 @@ class IDBasedAPISource(BaseSource):
             return self._fetch_batch(ids)
 
         records: Records = []
+        not_found = 0
         for id_value in ids:
             record = self._fetch_by_id(id_value)
-            if record:
+            if record is None:
+                not_found += 1
+            elif record:
                 records.append(wrap_as_record(record))
+        if not_found:
+            # A 404 is skipped by design, but the job used to complete one record short
+            # with nothing saying why. A count only: the ids are record values.
+            logger.info(
+                "id_based_api: %d of %d id(s) not found (HTTP 404), skipped",
+                not_found,
+                len(ids),
+                extra={
+                    "event": "ids_not_found",
+                    "ids_not_found": not_found,
+                    "ids_requested": len(ids),
+                },
+            )
         return records
 
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["IDBasedAPISource"]:
@@ -323,3 +370,17 @@ def id_based_api_source(
         params=params,
         health_check_enabled=health_check_enabled,
     ).with_retry(retry)
+
+
+def _withheld(error: httpx.RequestError) -> bool:
+    """httpx refused to build the request: its text quotes the header value (the auth
+    token). Not in the message, nor in the stored traceback (``raise … from None``)."""
+    return isinstance(error, (httpx.LocalProtocolError, httpx.UnsupportedProtocol))
+
+
+def _what(error: httpx.RequestError) -> str:
+    """``ConnectError: ...``; the type alone when httpx refused to build the request
+    (:func:`_withheld`) or said nothing."""
+    if _withheld(error) or not str(error):
+        return type(error).__name__
+    return f"{type(error).__name__}: {error}"

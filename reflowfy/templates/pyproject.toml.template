@@ -20,3 +20,8 @@ dependencies = [
 [tool.uv]
 # Your code lives under src/ and is loaded via PYTHONPATH; it is not a package.
 package = false
+
+[tool.pytest.ini_options]
+# reflowfy[test] brings pytest-asyncio: an `async def` test runs with no marker.
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

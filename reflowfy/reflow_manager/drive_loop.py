@@ -20,12 +20,13 @@ from sqlalchemy.exc import DBAPIError
 
 from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
-from reflowfy.reflow_manager.dispatcher import BaseDispatcher
+from reflowfy.reflow_manager.dispatcher import BaseDispatcher, DispatchUnavailable
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Job
 from reflowfy.reflow_manager.rate_limiter import execution_bucket_key
 from reflowfy.store.leases import JobLeases
+from reflowfy.store.token_bucket import RECORDS_SUFFIX, record_bucket_key
 from reflowfy.store.states import JobState, ExecutionState
 
 logger = logging.getLogger(__name__)
@@ -89,8 +90,13 @@ def _run_async(coro: Any) -> Any:
     """Run async code in sync context, handling nested event loops."""
     try:
         asyncio.get_running_loop()
+        running = True
     except RuntimeError:
-        # No running loop — safe to call asyncio.run directly.
+        running = False
+    if not running:
+        # No running loop — safe to call asyncio.run directly. Outside the except
+        # block: inside it, every error the coroutine raised carried "no running event
+        # loop" as its context, at the top of each stored job traceback.
         return asyncio.run(coro)
     else:
         # A loop is already running (e.g. Jupyter, pytest-asyncio).
@@ -227,6 +233,9 @@ class DriveLoop:
             return self._sync_counts_from_db(execution_id)
         # Execution-scoped key: concurrent executions of one pipeline don't share a bucket.
         rate_limit_key = execution_bucket_key(pipeline_name, execution_id)
+        effective_rate_limit = self._rate_now(execution_id, effective_rate_limit)
+        self._set_job_bucket(rate_limit_key, effective_rate_limit)
+        self._ensure_record_bucket(execution_id, pipeline_name)
         started = time.time()
         # Loop bookkeeping carried between steps.
         track: Dict[str, float] = {
@@ -264,6 +273,24 @@ class DriveLoop:
                         pass  # the connection is gone; the next query reconnects
                     await asyncio.sleep(db_backoff)
                     continue
+                except DispatchUnavailable as e:
+                    # Kafka down: the jobs wait in Postgres, as for a database error. Ending
+                    # the loop failed the run with every job still pending, for good.
+                    # Within half the lease, so no other manager takes the run over meanwhile.
+                    cap = max(min(30.0, DRIVER_LEASE_SECONDS / 2), 1.0)
+                    db_backoff = min(max(db_backoff * 2, 5.0), cap)
+                    logger.warning(
+                        "%s; dispatch retrying in %.0fs",
+                        e,
+                        db_backoff,
+                        extra={"event": "dispatch_queue_unavailable", "retry_in_s": db_backoff},
+                    )
+                    try:
+                        self.job_manager.db.commit()  # don't hold a connection while waiting
+                    except Exception:
+                        pass  # the next pass's query reconnects, or retries as a DB error
+                    await asyncio.sleep(db_backoff)
+                    continue
                 db_backoff = 0.0
                 if result is not None:
                     return result
@@ -278,17 +305,47 @@ class DriveLoop:
                 )
             self._drop_rate_bucket(execution_id, rate_limit_key)
 
-    def _drop_rate_bucket(self, execution_id: str, rate_limit_key: str) -> None:
-        """Delete the execution's token bucket once it has ended (best effort).
+    def _rate_now(self, execution_id: str, planned: Optional[float]) -> Optional[float]:
+        """The job rate to dispatch at: the planned one, until a ``PATCH …/rate-limit``
+        changes it (then the execution's, read again about once a second)."""
+        changed, rate = self.execution_manager.changed_rate_limit(execution_id)
+        return rate if changed else (planned or None)
 
-        A paused execution keeps it: its resumed loop goes on at the same rate.
+    def _set_job_bucket(self, key: str, rate: Optional[float]) -> None:
+        """Start the job bucket at this loop's rate (a resume may bring a new override):
+        the dispatcher only takes from it, and never changes the rate of one that exists."""
+        limiter = getattr(self.dispatcher, "rate_limiter", None)
+        if limiter is not None and rate is not None:
+            limiter.set_bucket_rate(key, rate)
+
+    def _ensure_record_bucket(self, execution_id: str, pipeline_name: str) -> None:
+        """Create the run's record bucket (records/min) before any of its jobs is sent.
+
+        Workers only take from it: one they find missing means the run ended. Made by
+        every loop that starts (the first, a resume, a /retry-failed after the end
+        deleted it), so it is there whenever jobs are dispatched.
+        """
+        limiter = getattr(self.dispatcher, "rate_limiter", None)
+        rate = self.execution_manager.get_record_rate_limit(execution_id)
+        # 0: lifted mid-run. Its bucket is made (at 0, granting anything) all the same: the
+        # jobs planned with a limit read a missing one as the run having ended.
+        if limiter is None or rate is None:
+            return
+        limiter.ensure_bucket(record_bucket_key(pipeline_name, execution_id), rate)
+
+    def _drop_rate_bucket(self, execution_id: str, rate_limit_key: str) -> None:
+        """Delete the execution's token buckets once it has ended (best effort).
+
+        A paused execution keeps them: its resumed loop goes on at the same rate. The
+        record bucket goes too, so a job still sending when the run was cancelled stops.
         """
         limiter = getattr(self.dispatcher, "rate_limiter", None)
         if limiter is None:
             return
         try:
-            if self._execution_state(execution_id) in ExecutionManager.TERMINAL_STATES:
-                limiter.delete_bucket(rate_limit_key)
+            limiter.delete_buckets_if_ended(
+                execution_id, [rate_limit_key, rate_limit_key + RECORDS_SUFFIX]
+            )
         except Exception:
             logger.warning(
                 "Could not delete the rate-limit bucket",
@@ -323,6 +380,8 @@ class DriveLoop:
                 extra={"event": "dispatch_stopped", "state": state},
             )
             return self._sync_counts_from_db(execution_id)
+        # A PATCH …/rate-limit may have changed it since the last pass.
+        effective_rate_limit = self._rate_now(execution_id, effective_rate_limit)
 
         now = time.time()
         if now - track["lease_checked_at"] >= LEASE_CHECK_INTERVAL:
@@ -399,6 +458,7 @@ class DriveLoop:
         sent_after = datetime.now(timezone.utc).replace(tzinfo=None)
         last_check = 0.0
         stop = False
+        rate_changed = False
         unmarked: List[str] = []
         marked_at = time.time()
 
@@ -412,7 +472,7 @@ class DriveLoop:
         def should_stop(chunk: bool = True) -> bool:
             # chunk=False: a token is already spent, so only a pause or a lost lease
             # may stop the send; the chunk running out must not drop the job.
-            nonlocal last_check, stop
+            nonlocal last_check, stop, rate_changed
             now = time.time()
             if chunk and now - started >= DISPATCH_CHUNK_SECONDS:
                 return True
@@ -423,7 +483,11 @@ class DriveLoop:
                     not self.execution_manager.heartbeat_driver(execution_id, driver_id)
                     or self._execution_state(execution_id) != ExecutionState.RUNNING
                 )
-            return stop
+                # A rate changed mid-run ends the chunk: the next pass sends at the new one.
+                rate_changed = (
+                    self._rate_now(execution_id, effective_rate_limit) != effective_rate_limit
+                )
+            return stop or (chunk and rate_changed)
 
         def on_sent(payload: Dict[str, Any]) -> None:
             unmarked.append(payload["job_id"])
@@ -530,10 +594,22 @@ class DriveLoop:
             # completed from the loop already includes any deduplicated jobs.
             total_finished = completed + failed
 
+        error_message: Optional[str] = None
         if total_finished == expected_total:
             final_state = ExecutionState.COMPLETED if failed == 0 else ExecutionState.FAILED
+            if failed:
+                # Says why on the execution itself: it used to end `failed` with no
+                # message, the cause only in /executions/{id}/errors.
+                error_message = (
+                    f"{failed} of {expected_total} jobs failed; "
+                    f"see /executions/{execution_id}/errors"
+                )
         else:
             final_state = ExecutionState.FAILED
+            error_message = (
+                f"Only {total_finished} of {expected_total} jobs finished; "
+                f"see /executions/{execution_id}/stats"
+            )
             logger.warning(
                 "Only %d of %d jobs finished",
                 total_finished,
@@ -545,11 +621,22 @@ class DriveLoop:
                 },
             )
 
+        # A run that completes having fetched nothing says so (no_data), instead of
+        # looking like any other success. No jobs at all only gets here on a resume or a
+        # recovery: a fresh plan with none never starts the loop (_finish_empty_plan).
+        no_data = final_state == ExecutionState.COMPLETED and (
+            expected_total == 0 or not self._any_records_fetched(execution_id)
+        )
+
         # Compare-and-set, and only while no job is unfinished: a /cancel or a force-fail
         # since the caller saw `running`, or jobs /retry-failed requeued since it counted
         # them, win over this. It used to overwrite them.
         settled = self.execution_manager.update_execution_state(
-            execution_id, final_state, unless_jobs_unfinished=True
+            execution_id,
+            final_state,
+            error_message=error_message,
+            unless_jobs_unfinished=True,
+            no_data=no_data,
         )
         if settled is None:
             # Logged by update_execution_state (execution_transition_refused).
@@ -568,9 +655,99 @@ class DriveLoop:
                 "jobs_total": expected_total,
                 "jobs_completed": completed,
                 "jobs_failed": failed,
+                "no_data": no_data,
             },
         )
+        if no_data:
+            self._report_no_data(settled.pipeline_name, expected_total)
         return dispatched, completed, failed
+
+    def _any_records_fetched(self, execution_id: str) -> bool:
+        """``JobManager.any_records_fetched``, but an error there must not stop the
+        execution from settling: it then counts as having fetched (not ``no_data``)."""
+        try:
+            return self.job_manager.any_records_fetched(execution_id)
+        except Exception:
+            logger.warning(
+                "Could not tell whether any job fetched records; not marking it no_data",
+                exc_info=True,
+                extra={"event": "no_data_check_error"},
+            )
+            self.job_manager.db.rollback()
+            return True
+
+    @bind_log_context("execution_id", "pipeline_name")
+    def _finish_empty_plan(self, execution_id: str, pipeline_name: str) -> bool:
+        """The plan has no jobs: complete the execution now, marked ``no_data``.
+
+        No dispatch loop is started (no lease, no polling). Compare-and-set like any end:
+        a cancel or force-fail that landed first wins, and a paused execution stays
+        paused (its ``/resume`` loop finds no jobs and finishes it the same way).
+
+        Returns False when the write hit a database error: the caller then runs the
+        dispatch loop, which retries database errors with backoff and settles a run of
+        no jobs the same way, instead of failing an empty run on a Postgres blip.
+        """
+        try:
+            settled = self.execution_manager.update_execution_state(
+                execution_id, ExecutionState.COMPLETED, unless_jobs_unfinished=True, no_data=True
+            )
+        except DBAPIError:
+            logger.warning(
+                "Could not complete the empty execution; the dispatch loop will retry",
+                exc_info=True,
+                extra={"event": "empty_plan_settle_deferred"},
+            )
+            self.execution_manager.db.rollback()
+            return False
+        if settled is None:
+            return True  # logged by update_execution_state (execution_transition_refused)
+        # The same end line as every other run, so a query for finished runs finds it.
+        logger.info(
+            "Execution completed: no jobs",
+            extra={
+                "event": "execution_finished",
+                "state": ExecutionState.COMPLETED,
+                "jobs_total": 0,
+                "jobs_completed": 0,
+                "jobs_failed": 0,
+                "no_data": True,
+            },
+        )
+        self._report_no_data(pipeline_name, 0)
+        return True
+
+    def _report_no_data(self, pipeline_name: str, jobs_total: int) -> None:
+        """Log and count an execution that completed with nothing from its source.
+
+        ``pipeline_name`` is passed in ``extra`` because the finalize path binds only
+        the execution id (a bound value is replaced, not an error)."""
+        if jobs_total == 0:
+            reason = "no_jobs"
+            logger.info(
+                "Source returned no data: 0 jobs planned, nothing dispatched; "
+                "execution completed with no data",
+                extra={
+                    "event": "execution_no_data",
+                    "pipeline_name": pipeline_name,
+                    "reason": reason,
+                    "jobs_total": 0,
+                },
+            )
+        else:
+            reason = "no_records"
+            logger.info(
+                "Source returned no data: %d job(s) ran and fetched 0 records; "
+                "execution completed with no data",
+                jobs_total,
+                extra={
+                    "event": "execution_no_records",
+                    "pipeline_name": pipeline_name,
+                    "reason": reason,
+                    "jobs_total": jobs_total,
+                },
+            )
+        metrics.executions_no_data_total.labels(pipeline=pipeline_name, reason=reason).inc()
 
     def _set_total_jobs(self, execution_id: str, total: int) -> None:
         self.execution_manager.set_total_jobs(execution_id, total)

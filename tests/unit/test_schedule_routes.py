@@ -221,6 +221,14 @@ def test_pause_without_a_body_has_no_reason(client, scheduled):
     assert schedule["paused"] is True and schedule["paused_reason"] is None
 
 
+@pytest.mark.parametrize("path", ["/schedules/nightly/pause", "/schedules/nightly/hourly/pause"])
+def test_a_pause_with_a_misspelt_field_is_422_and_pauses_nothing(client, scheduled, path):
+    response = client.post(path, json={"reasn": "db migration"})
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["type"] == "extra_forbidden"
+    assert _row(scheduled, "nightly", "hourly").paused is False
+
+
 def test_pause_one_named_schedule(client, scheduled):
     body = client.post("/schedules/nightly/hourly/pause", json={}).json()
 

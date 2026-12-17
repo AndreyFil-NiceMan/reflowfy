@@ -37,9 +37,17 @@ def test_auth_type_is_case_insensitive():
     assert build_auth_headers({}, "Bearer", "tok") == {"Authorization": "Bearer tok"}
 
 
-def test_missing_token_leaves_headers_unchanged():
-    out = build_auth_headers({}, "bearer", None)
-    assert out == {}
+@pytest.mark.parametrize("token", [None, ""])
+def test_an_auth_type_with_no_token_is_refused(token):
+    # It sent the requests with no credentials (e.g. secret() of an empty variable).
+    with pytest.raises(ValueError, match="auth_token is empty"):
+        build_auth_headers({}, "bearer", token)
+
+
+def test_basic_needs_user_colon_password_and_the_message_hides_the_token():
+    with pytest.raises(ValueError, match="'username:password'") as info:
+        build_auth_headers({}, "basic", "justapassword")
+    assert "justapassword" not in str(info.value)
 
 
 def test_input_dict_not_mutated():

@@ -185,6 +185,24 @@ def test_start_pipeline_outside_a_job_raises() -> None:
         (PLAIN, {"params": {"region": object()}}, r"param 1 of 1 is not JSON \(object"),
         (PUSH, {"records": [1, {2}], "params": {"region": "eu"}}, "record 2 of 2 is not JSON"),
         (PUSH, {"records": [], "params": {"region": "eu"}}, "records is empty"),
+        # list() of a dict is its keys and of a string its characters: refused instead.
+        (PUSH, {"records": {"a": 1}, "params": {"region": "eu"}}, r"got dict \(wrap one"),
+        (
+            PUSH,
+            {"records": "abc", "params": {"region": "eu"}},
+            "must be a list of records, got str",
+        ),
+        (PUSH, {"records": 5, "params": {"region": "eu"}}, "got int"),
+        # A typo of a declared param used to run the child on the default, silently.
+        (
+            PLAIN,
+            {"params": {"region": "eu", "mdoe": "slow"}},
+            r"not declared by starts_plain_target: 'mdoe' \(did you mean 'mode'\?\)",
+        ),
+        (PUSH, {"records": [1], "params": {"region": "eu", "zone": 1}}, "not declared"),
+        # /run refuses a negative rate; the start row kept it and the child ran unlimited.
+        (PLAIN, {"params": {"region": "eu"}, "rate_limit": -5}, "rate_limit must be >= 0"),
+        (PLAIN, {"params": {"region": "eu"}, "rate_limit": float("nan")}, "got nan"),
     ],
 )
 def test_a_request_that_can_never_run_fails_at_the_call(
@@ -220,6 +238,14 @@ def test_a_target_not_loaded_yet_is_found_by_discovering_the_project(monkeypatch
         check_target("starts_still_missing", records=None, params={})
 
     assert calls == ["discover"]  # once per process, not per missing name
+
+
+def test_reserved_and_internal_keys_are_not_undeclared() -> None:
+    given = {"region": "eu", "execution_id": "x", "_internal": 1}
+    assert check_target(PLAIN, records=None, params=given) == given
+    with collect_starts():
+        start_pipeline(PLAIN, params={"region": "eu"}, rate_limit=0)
+        assert _requests()[0].rate_limit == 0
 
 
 def test_the_error_is_a_value_error_so_no_retry_retries_it() -> None:

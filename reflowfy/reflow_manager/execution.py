@@ -1,6 +1,7 @@
 """Execution management for ReflowManager."""
 
 import logging
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Any, List, Mapping, Optional, Tuple, cast
 from sqlalchemy import and_, exists, or_
@@ -58,6 +59,39 @@ def split_pushed_records(
     return params, len(pushed), pushed if defines_end_hook(pipeline) else None
 
 
+def count_columns(counts: Mapping[str, int]) -> Dict[str, int]:
+    """The execution row's job counters from a count per job state (deduplicated jobs
+    count as completed)."""
+    deduplicated = counts.get(JobState.DEDUPLICATED, 0)
+    return {
+        "jobs_dispatched": jobs_dispatched(counts),
+        "jobs_completed": counts.get(JobState.COMPLETED, 0) + deduplicated,
+        "jobs_failed": counts.get(JobState.FAILED, 0),
+        "deduplicated_jobs": deduplicated,
+    }
+
+
+def with_live_counts(row: Dict[str, Any], counts: Mapping[str, int]) -> Dict[str, Any]:
+    """``row`` (an execution's dict) with its job counters read from the jobs table.
+
+    The row's own counters are written only at checkpoints of the drive loop (a pause,
+    the end), so a running execution listed 0 jobs completed while its jobs finished.
+    """
+    return {**row, **count_columns(counts)}
+
+
+@dataclass(frozen=True)
+class ExecutionPage:
+    """What ``GET /executions`` asks for: filters (all optional) and a keyset cursor."""
+
+    pipeline: Optional[str] = None
+    states: List[str] = field(default_factory=lambda: [])
+    since: Optional[datetime] = None  # naive UTC, as created_at is stored
+    until: Optional[datetime] = None
+    #: The last execution id of the previous page: rows listed after it.
+    before: Optional[str] = None
+
+
 class ExecutionManager:
     """Manages pipeline execution records."""
 
@@ -73,6 +107,7 @@ class ExecutionManager:
         parent_execution_id: Optional[str] = None,
         commit: bool = True,
         depth: int = 0,
+        record_rate_limit: Optional[float] = None,
     ) -> Execution:
         """
         Create new execution record.
@@ -89,6 +124,7 @@ class ExecutionManager:
             parent_execution_id: The execution whose hook started this one, if any
             commit: Commit now (default) or leave it to the caller
             depth: How many pipelines deep a ``start_pipeline`` chain this run is
+            record_rate_limit: The request's record_rate_limit override (records/min)
 
         Returns:
             Created Execution object
@@ -104,6 +140,7 @@ class ExecutionManager:
             records_count=records_count,
             pushed_records=pushed_records,
             rate_limit=rate_limit,
+            record_rate_limit=record_rate_limit,
             plan_complete=False,
             parent_execution_id=parent_execution_id,
             depth=depth,
@@ -136,22 +173,14 @@ class ExecutionManager:
     ) -> Tuple[int, int, int]:
         """Write a count per job state onto the execution row; returns (dispatched,
         finished, failed), deduplicated jobs counting as finished."""
-        dispatched = jobs_dispatched(counts)
-        failed = counts.get(JobState.FAILED, 0)
-        deduplicated = counts.get(JobState.DEDUPLICATED, 0)
-        finished = counts.get(JobState.COMPLETED, 0) + deduplicated
+        columns = count_columns(counts)
         # One UPDATE, no read: the drive loop calls this every pass.
         self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
-            {
-                "jobs_dispatched": dispatched,
-                "jobs_completed": finished,
-                "jobs_failed": failed,
-                "deduplicated_jobs": deduplicated,
-            },
+            {getattr(Execution, name): value for name, value in columns.items()},
             synchronize_session=False,
         )
         self.db.commit()
-        return dispatched, finished, failed
+        return columns["jobs_dispatched"], columns["jobs_completed"], columns["jobs_failed"]
 
     def get_state(self, execution_id: str) -> Optional[str]:
         """The execution's state, read fresh from the database (None if it does not exist).
@@ -180,6 +209,43 @@ class ExecutionManager:
             query = query.with_for_update()
         return query.first()
 
+    def list_executions(
+        self, page: "ExecutionPage", limit: int = 50, offset: int = 0
+    ) -> List[Execution]:
+        """Executions, newest first, filtered by ``page``.
+
+        Raises ``LookupError`` when ``page.before`` names no execution.
+        """
+        query = self.db.query(Execution)
+        if page.pipeline is not None:
+            query = query.filter(Execution.pipeline_name == page.pipeline)
+        if page.states:
+            query = query.filter(Execution.state.in_(page.states))
+        if page.since is not None:
+            query = query.filter(Execution.created_at >= page.since)
+        if page.until is not None:
+            query = query.filter(Execution.created_at < page.until)
+        if page.before is not None:
+            cursor = (
+                self.db.query(Execution.created_at)
+                .filter(Execution.execution_id == page.before)
+                .scalar()
+            )
+            if cursor is None:
+                raise LookupError("before names no execution")
+            query = query.filter(
+                or_(
+                    Execution.created_at < cursor,
+                    and_(Execution.created_at == cursor, Execution.execution_id > page.before),
+                )
+            )
+        return (
+            query.order_by(Execution.created_at.desc(), Execution.execution_id)
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+
     def update_execution_state(
         self,
         execution_id: str,
@@ -188,6 +254,7 @@ class ExecutionManager:
         notify: bool = True,
         unless_jobs_unfinished: bool = False,
         from_states: Optional[Tuple[str, ...]] = None,
+        no_data: bool = False,
     ) -> Optional[Execution]:
         """Move an execution to ``state`` if it may get there from where it is now.
 
@@ -211,6 +278,8 @@ class ExecutionManager:
             from_states: Narrow the states it may come from (within
                 ``ExecutionState.FROM[state]``): the planner moves ``pending -> running``
                 only, so a pause that landed first is not taken for a /resume.
+            no_data: Whether the execution had nothing to move (``no_data``), written
+                with any terminal state in the same write, so the end hooks see it.
 
         Returns:
             The updated Execution, or None if it does not exist or the transition was
@@ -227,6 +296,9 @@ class ExecutionManager:
             values["error_message"] = error_message
         if state in self.TERMINAL_STATES:
             values["completed_at"] = now
+            # Written on every end, so the flag always describes the latest one (a run
+            # reopened by /retry-failed that then fetches records is no longer no_data).
+            values["no_data"] = no_data
 
         query = self.db.query(Execution).filter(
             Execution.execution_id == execution_id, Execution.state.in_(allowed)
@@ -277,11 +349,47 @@ class ExecutionManager:
                 )
 
     def set_rate_limit(self, execution_id: str, rate_limit: Optional[float]) -> None:
-        """Persist the rate limit the execution runs at, so a resume reuses it."""
-        self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
-            {"rate_limit": rate_limit}, synchronize_session=False
-        )
+        """Persist the rate limit the execution runs at, so a resume reuses it.
+
+        Not over a rate changed mid-run (``PATCH …/rate-limit`` landing while it planned).
+        """
+        self._set_planned_rate(execution_id, "rate_limit", rate_limit)
+
+    def set_record_rate_limit(self, execution_id: str, rate: Optional[float]) -> None:
+        """Persist the record rate limit (records/min) the run's workers send at."""
+        self._set_planned_rate(execution_id, "record_rate_limit", rate)
+
+    def _set_planned_rate(self, execution_id: str, column: str, rate: Optional[float]) -> None:
+        # Planning writes a rate unless a PATCH changed that one. A changed rate is never
+        # NULL (a lifted one is saved as 0), so a NULL column after a change is one the
+        # PATCH left out: planning still fills it.
+        current = getattr(Execution, column)
+        self.db.query(Execution).filter(
+            Execution.execution_id == execution_id,
+            or_(Execution.rate_limit_changed_at.is_(None), current.is_(None)),
+        ).update({column: rate}, synchronize_session=False)
         self.db.commit()
+
+    def changed_rate_limit(self, execution_id: str) -> Tuple[bool, Optional[float]]:
+        """Whether the job rate was changed mid-run, and the rate (jobs/min; None: none)."""
+        row = (
+            self.db.query(Execution.rate_limit_changed_at, Execution.rate_limit)
+            .filter(Execution.execution_id == execution_id)
+            .first()
+        )
+        if row is None or row[0] is None:
+            return False, None
+        rate: Optional[float] = row[1]
+        return True, rate or None
+
+    def get_record_rate_limit(self, execution_id: str) -> Optional[float]:
+        """The record rate limit the execution was planned with (None: none)."""
+        rate: Optional[float] = (
+            self.db.query(Execution.record_rate_limit)
+            .filter(Execution.execution_id == execution_id)
+            .scalar()
+        )
+        return rate
 
     def claim_hooks(self, execution_id: str) -> bool:
         """Claim the right to fire this execution's lifecycle hooks. True exactly once.
@@ -378,6 +486,8 @@ class ExecutionManager:
                     "hooks_fired_at": None,
                     "hooks_finished_at": None,
                     "hook_error": None,
+                    # Its next end decides again whether it had any data.
+                    "no_data": False,
                     "updated_at": now,
                 },
                 synchronize_session=False,

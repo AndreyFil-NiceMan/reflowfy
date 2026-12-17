@@ -11,7 +11,7 @@ import typer
 
 from reflowfy.agent import AGENT_CHOICES
 from reflowfy.cli.commands.new_cmd import check_name
-from reflowfy.cli.commands.skill_cmd import report_install
+from reflowfy.cli.commands.skill_cmd import DOCS_URL_HELP, report_install, shown_mcp_url
 from reflowfy.cli.project import template_path as project_template
 from reflowfy.cli.utils import console, get_dockerfiles_path, get_package_path
 
@@ -43,7 +43,7 @@ def _project_name(target_dir: Path) -> str:
 
 
 def _write_uv_project(target_dir: Path) -> None:
-    """Scaffold pyproject.toml and .dockerignore; existing files are left alone."""
+    """Scaffold pyproject.toml, .dockerignore and .gitignore; existing files are left alone."""
     import reflowfy
 
     templates = get_package_path() / "templates"
@@ -57,11 +57,13 @@ def _write_uv_project(target_dir: Path) -> None:
         )
         console.print("  ✅ Created pyproject.toml", style="green")
 
-    dockerignore = target_dir / ".dockerignore"
-    dockerignore_template = templates / "dockerignore.template"
-    if not dockerignore.exists() and dockerignore_template.exists():
-        dockerignore.write_text(dockerignore_template.read_text())
-        console.print("  ✅ Created .dockerignore", style="green")
+    # .gitignore keeps .env (the Kafka password, registry settings) out of the repository.
+    for name in (".dockerignore", ".gitignore"):
+        ignore = target_dir / name
+        ignore_template = templates / f"{name[1:]}.template"
+        if not ignore.exists() and ignore_template.exists():
+            ignore.write_text(ignore_template.read_text())
+            console.print(f"  ✅ Created {name}", style="green")
 
 
 def _lock(target_dir: Path) -> None:
@@ -105,6 +107,7 @@ def register(app: typer.Typer) -> None:
             help="Write the coding-agent context (AGENTS.md and the reflowfy skill) for: "
             "claude, opencode or both. 'none' skips it.",
         ),
+        docs_url: Optional[str] = typer.Option(None, "--docs-url", help=DOCS_URL_HELP),
     ) -> None:
         """
         Initialize a new Reflowfy project with sources, destinations,
@@ -129,12 +132,16 @@ def register(app: typer.Typer) -> None:
         # Create all 4 component directories
         for folder in ["pipelines", "sources", "destinations", "transformations", "queries"]:
             folder_dir = target_dir / "src" / folder
+            existed = folder_dir.is_dir()
             folder_dir.mkdir(parents=True, exist_ok=True)
             # Create __init__.py for Python package recognition
             init_file = folder_dir / "__init__.py"
             if not init_file.exists():
                 init_file.write_text("")
-            console.print(f"  ✅ Created src/{folder}/", style="green")
+            if existed:
+                console.print(f"  ✔ Exists src/{folder}/")
+            else:
+                console.print(f"  ✅ Created src/{folder}/", style="green")
 
         # Create sample pipeline
         pipelines_dir = target_dir / "src" / "pipelines"
@@ -274,8 +281,22 @@ class {class_name}(AbstractPipeline):
         except Exception as e:
             console.print(f"  ⚠️ Could not create .env: {e}", style="yellow")
 
-        if agent != "none":
-            report_install(target_dir, agent, force=False)
+        # Say what was really written: with --agent none nothing, and without a docs
+        # address no MCP entry (the panel used to claim both regardless).
+        if agent == "none":
+            agents_note = "Coding agents: none set up (reflowfy skill install adds them)."
+        else:
+            installed = report_install(target_dir, agent, False, docs_url)
+            if installed.docs_mcp:
+                agents_note = (
+                    "Coding agents: AGENTS.md and the reflowfy skill were written; they read\n"
+                    f"the docs over MCP from {shown_mcp_url(installed.docs_url)}."
+                )
+            else:
+                agents_note = (
+                    "Coding agents: AGENTS.md and the reflowfy skill were written, but no docs\n"
+                    "server is configured: reflowfy skill install --docs-url <address>."
+                )
 
         console.print(
             Panel(
@@ -301,7 +322,7 @@ Next steps:
   8. reflowfy run --build    (run the full stack locally)
   9. reflowfy deploy        (deploy to OpenShift - reads from .env)
 
-Coding agents: AGENTS.md and the reflowfy skill were written (reflowfy docs lists the same text).
+{agents_note}
 """,
                 style="bold green",
             )

@@ -14,13 +14,15 @@ from reflowfy.core.http_errors import (
     log_response_body,
     retry_after_seconds,
 )
+from reflowfy.core.record_rate import pay_once
+from reflowfy.destinations.delivered import mark_written, still_to_send
 from reflowfy.core.record_templates import fill, fill_value, has_placeholders
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
-from reflowfy.http_auth import build_auth_headers
+from reflowfy.http_auth import build_auth_headers, check_auth_type
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.record_steps import default_record_concurrency
-from reflowfy.core.health import log_unhealthy
+from reflowfy.core.health import log_unhealthy, note_unhealthy
 
 logger = get_logger(__name__)
 
@@ -39,6 +41,30 @@ class _Request(NamedTuple):
     payload: Any
     params: Optional[Dict[str, Any]]
     headers: Optional[Dict[str, str]]
+
+
+def wire_headers(headers: Mapping[str, str]) -> Dict[bytes, bytes]:
+    """Headers as the bytes httpx sends, a value encoded as UTF-8.
+
+    httpx encodes a ``str`` value as ASCII, so ``"café"`` raised ``UnicodeEncodeError``
+    before the request left — failing the health check, and (as an "unexpected error")
+    being retried. HTTP header values are bytes; UTF-8 is what servers expect, and it
+    leaves an ASCII value as it was.
+    """
+    return {name.encode("utf-8"): value.encode("utf-8") for name, value in headers.items()}
+
+
+def origin(url: str) -> str:
+    """``scheme://host[:port]`` of ``url``: no credentials, path or query (they can hold
+    tokens and record values). A URL that cannot be parsed shows as ``(invalid URL)``."""
+    try:
+        parsed = httpx.URL(url.split("{", 1)[0])
+    except Exception:
+        return "(invalid URL)"
+    if not parsed.host:
+        return "(invalid URL)"
+    port = f":{parsed.port}" if parsed.port is not None else ""
+    return f"{parsed.scheme}://{parsed.host}{port}"
 
 
 class ApiDestination(BaseDestination):
@@ -147,6 +173,14 @@ class ApiDestination(BaseDestination):
             raise ValueError("api_destination: params_field= requires per_record=True")
         if params_field is not None and params_field == body_field:
             raise ValueError("api_destination: params_field= and body_field= must differ")
+        if body is not None and method.upper() in ("GET", "HEAD"):
+            # Many servers drop or refuse it, so it was a silent mistake.
+            raise ValueError(
+                f"api_destination: method={method.upper()} sends no body; pass the values "
+                "as params= or use POST/PUT/PATCH"
+            )
+        check_auth_type(auth_type)
+        _check_timeout(timeout)
         config = {
             "url": url,
             "method": method.upper(),
@@ -162,6 +196,8 @@ class ApiDestination(BaseDestination):
             "params_field": params_field,
         }
         super().__init__(config, retry_config)
+        # A record rate limit: one token per request; a single batch request cannot follow one.
+        self.record_pacing = "per_request" if per_record else "refuse"
         # A function is not config: its repr is an address (like Kafka's headers=).
         self._headers_fn = headers_fn
         self._client: Optional[httpx.AsyncClient] = None
@@ -201,7 +237,7 @@ class ApiDestination(BaseDestination):
         # by default, and above that each request opens (and drops) a connection.
         size = max(self._concurrency(), 20)
         return httpx.AsyncClient(
-            headers=self._client_headers(),
+            headers=wire_headers(self._client_headers()),
             timeout=self.config["timeout"],
             limits=httpx.Limits(max_connections=max(size, 100), max_keepalive_connections=size),
         )
@@ -245,6 +281,9 @@ class ApiDestination(BaseDestination):
 
         Every request is built first, so a record whose URL, params or headers cannot
         be filled fails the job (a ValueError, not retried) before anything is sent.
+        After a failure no new request starts, but the ones in flight are let finish
+        (cancelling one the server already got would leave it unmarked, and a retry
+        would send it again); then the first failure is raised.
         """
         requests = self._build_requests(records)
         total = len(requests)
@@ -252,7 +291,17 @@ class ApiDestination(BaseDestination):
 
         budget = self.connection_pool.requests if self.connection_pool is not None else None
 
-        async def send_one(index: int, request: _Request) -> None:
+        # On a retry, only the requests the failed attempt did not complete.
+        pending = still_to_send(self, total, "api_destination")
+
+        failures: List[DestinationError] = []
+
+        async def send_one(_: int, index: int) -> None:
+            if failures:
+                return
+            request = requests[index]
+            # The record rate limit, if any: one token per request, its first attempt only.
+            await pay_once(index)
             try:
                 if budget is None:
                     await self._request(
@@ -267,14 +316,20 @@ class ApiDestination(BaseDestination):
             except DestinationError as e:
                 # Say which record, not what it held (URL and body are record data).
                 # Same class and Retry-After: a 404 stays permanent.
-                raise type(e)(
+                failure = type(e)(
                     "api",
                     f"record {index + 1} of {total}: {e.reason}",
                     e.original_error,
                     retry_after=e.retry_after,
-                ) from e
+                )
+                failure.__cause__ = e
+                failures.append(failure)
+                return
+            mark_written(self, index)
 
-        await for_each_concurrently(requests, concurrency, send_one)
+        await for_each_concurrently(pending, concurrency, send_one)
+        if failures:
+            raise failures[0]
         logger.debug(
             "Sent %d per-record requests (concurrency %d)",
             total,
@@ -285,6 +340,12 @@ class ApiDestination(BaseDestination):
                 "concurrency": concurrency,
             },
         )
+
+    def check_messages(self, records: List[Any]) -> None:
+        # A batch request's body is the pipeline's own value: only per-record mode fills
+        # templates from the records.
+        if self.config.get("per_record"):
+            self._build_requests(records)
 
     def _build_requests(self, records: List[Any]) -> List[_Request]:
         body_field = self.config.get("body_field")
@@ -315,6 +376,20 @@ class ApiDestination(BaseDestination):
                     params=self._record_params(record, index, total),
                     headers=self._record_headers(record, index, total),
                 )
+            )
+        if (
+            params_field
+            and records
+            and not any(isinstance(r, dict) and params_field in r for r in records)
+        ):
+            # A params_field is a top-level key: one nested under "data" (mock_source,
+            # TypedRecord) was ignored without a word.
+            logger.warning(
+                "api_destination: params_field %r is on none of the %d records; no "
+                "query params were taken from them (it is a top-level key, not a path)",
+                params_field,
+                total,
+                extra={"event": "api_params_field_unmatched", "records": total},
             )
         return requests
 
@@ -373,6 +448,8 @@ class ApiDestination(BaseDestination):
                 )
                 for name, value in static.items()
             }
+            for name, value in params.items():
+                _check_query_value(name, value, index, total)
 
         params_field: Optional[str] = self.config.get("params_field")
         if params_field and params_field in fields:
@@ -412,7 +489,8 @@ class ApiDestination(BaseDestination):
 
         extra: Dict[str, Any] = {"params": params}
         if headers:
-            extra["headers"] = headers  # only this request's own; the client has the rest
+            # Only this request's own; the client has the rest.
+            extra["headers"] = wire_headers(headers)
         try:
             if body is None:
                 response = await client.request(method, url, **extra)
@@ -435,11 +513,27 @@ class ApiDestination(BaseDestination):
                     e,
                 )
             raise DestinationError("api", message, e, retry_after=retry_after_seconds(response))
+        except (httpx.LocalProtocolError, httpx.UnsupportedProtocol, httpx.InvalidURL) as e:
+            # A request httpx refuses to send (a header value with a newline, a URL with
+            # no or a wrong scheme) fails the same way every time: not retried, and the
+            # type only — httpx quotes the header value, a token or a record value.
+            # `from None`: the stored traceback printed httpx's error (and the value) too.
+            raise PermanentDestinationError(
+                "api", f"Invalid request: {type(e).__name__}", e
+            ) from None
         except httpx.RequestError as e:
             if isinstance(e, httpx.TransportError) and self._used_pool is not None:
                 # The connection may be what broke: the next attempt gets a new client.
                 await self._used_pool.evict(self._connection_key(), client)
-            raise DestinationError("api", f"Request failed: {e}", e)
+            # The type always: a timeout's message is empty ("Request failed: ").
+            detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+            # The host, never the path or query (record values, tokens).
+            raise DestinationError("api", f"Request failed: {detail} (to {origin(url)})", e)
+        except (ValueError, TypeError) as e:
+            # A request httpx cannot build (a header it cannot encode, a bad URL) fails the
+            # same way every time: not retried. The type only — the message can hold record
+            # values.
+            raise PermanentDestinationError("api", f"Invalid request: {type(e).__name__}", e)
         except Exception as e:
             raise DestinationError("api", f"Unexpected error: {e}", e)
 
@@ -472,13 +566,34 @@ class ApiDestination(BaseDestination):
             url = self.config["url"].split("{", 1)[0]
             try:
                 response = await client.head(url, timeout=5.0)
-                return response.status_code < 500
             except Exception:
                 # Some servers refuse HEAD outright; OPTIONS is the second probe.
                 response = await client.request("OPTIONS", url, timeout=5.0)
-                return response.status_code < 500
+            # 501: the server is up and does not implement the probe's method (a stub
+            # sink with no HEAD/OPTIONS handler); it used to fail every job.
+            if response.status_code < 500 or response.status_code == 501:
+                return True
+            # A 5xx used to fail the job with "destination health check failed" alone.
+            logger.warning(
+                "API destination health check failed: %s %s answered HTTP %d "
+                "(a status below 500, or 501, is healthy)",
+                response.request.method,
+                f"{response.request.url.scheme}://{response.request.url.netloc.decode()}",
+                response.status_code,
+                extra={
+                    "event": "health_check_failed",
+                    "status_code": response.status_code,
+                    "probe": response.request.method,
+                },
+            )
+            note_unhealthy(
+                f"API destination: {response.request.method} "
+                f"{response.request.url.scheme}://{response.request.url.netloc.decode()} "
+                f"answered HTTP {response.status_code}"
+            )
+            return False
         except Exception as exc:
-            return log_unhealthy(logger, "API destination", exc)
+            return log_unhealthy(logger, f"API destination {origin(self.config['url'])}", exc)
 
     def health_key(self) -> Optional[str]:
         """One probe per host (and client settings) per job."""
@@ -490,6 +605,38 @@ class ApiDestination(BaseDestination):
         if self._client:
             await self._client.aclose()
             self._client = None
+
+
+def _check_query_value(name: str, value: Any, index: int, total: int) -> None:
+    """``ValueError`` for a filled ``params`` value httpx would send as a Python repr.
+
+    ``params={"v": "{version}"}`` with a dict ``version`` sent ``v={'a': 1}``.
+    """
+    items: List[object] = (
+        list(cast(List[object], value)) if isinstance(value, (list, tuple)) else [value]
+    )
+    kinds = [k.__name__ for k in map(type, items) if issubclass(k, (dict, list, tuple))]
+    bad = kinds[0] if kinds else None
+    if bad is not None:
+        raise ValueError(
+            f"api_destination: params[{name!r}] on record {index + 1} of {total} is a "
+            f"{bad}; a query parameter is a scalar or a list of scalars "
+            "(send it in the body, or JSON-encode it in a transformation)"
+        )
+
+
+def _check_timeout(timeout: object) -> None:
+    """``ValueError`` now, in ``define_destination``, for a timeout httpx would refuse.
+
+    It used to be found at the first request, as ``Invalid request: TypeError`` naming
+    no option, and that error is permanent: the job failed, never retried.
+    """
+    number = isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+    if not (timeout is None or (number and cast(float, timeout) > 0)):
+        raise ValueError(
+            f"api_destination: timeout= must be a number of seconds > 0 (or None for "
+            f"none); got {type(timeout).__name__} {timeout!r}"
+        )
 
 
 def api_destination(

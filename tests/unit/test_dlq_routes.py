@@ -10,6 +10,8 @@ from typing import Any, Dict, List
 import logging
 
 import pytest
+from types import SimpleNamespace
+from typing_extensions import Annotated, NotRequired
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -23,6 +25,8 @@ from reflowfy.reflow_manager.dlq_scheduler import (
     DLQ_MAX_RETRIES,
     DLQScheduler,
 )
+from reflowfy.core.abstract_pipeline import AbstractPipeline
+from reflowfy.core.runtime_params import Param, RuntimeParams
 from reflowfy.store.models import Base, DLQJob
 
 
@@ -56,7 +60,13 @@ def _registered_pipelines():
     names = ["p", "q", "a", "b", "other"]
     added = [n for n in names if pipeline_registry.get(n) is None]
     for name in added:
-        pipeline_registry._pipelines[name] = object()
+        # Only what the schedule's check_runnable calls: every params valid.
+        pipeline_registry._pipelines[name] = SimpleNamespace(
+            name=name,
+            apply_defaults=lambda params: params,
+            validate_parameters=lambda p: [],
+            undeclared_params=lambda p: None,
+        )
     yield
     for name in added:
         pipeline_registry._pipelines.pop(name, None)
@@ -165,6 +175,43 @@ def test_schedule_with_a_negative_delay_is_due_at_once(client):
 def test_schedule_rejects_an_invalid_request(client, db, payload):
     assert client.post("/dlq/schedule", json=payload).status_code == 422
     assert db.query(DLQJob).count() == 0
+
+
+def test_schedule_with_a_misspelt_field_is_422_and_stores_nothing(client, db):
+    # `scheduled_at` is not a field (the delay is `delay_minutes`): it used to be dropped
+    # and the job ran at the default delay.
+    response = client.post(
+        "/dlq/schedule",
+        json={"pipeline_name": "p", "job_payload": {}, "scheduled_at": "2030-01-01T00:00:00"},
+    )
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert (error["type"], error["loc"]) == ("extra_forbidden", ["body", "scheduled_at"])
+    assert db.query(DLQJob).count() == 0
+
+
+def test_schedule_rejects_params_the_pipeline_would_refuse(client, db, logs):
+    # They were accepted, failed at dispatch and were retried until archived.
+    from reflowfy.core.registry import pipeline_registry
+
+    pipeline_registry._pipelines["typed_p"] = SimpleNamespace(
+        name="typed_p",
+        apply_defaults=lambda params: params,
+        validate_parameters=lambda p: ["Parameter 'jobs' must be integer, got str"],
+    )
+    try:
+        response = client.post(
+            "/dlq/schedule", json={"pipeline_name": "typed_p", "job_payload": {"jobs": "abc"}}
+        )
+    finally:
+        pipeline_registry._pipelines.pop("typed_p", None)
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "Invalid parameters: Parameter 'jobs' must be integer, got str"
+    )
+    assert db.query(DLQJob).count() == 0
+    (rec,) = logs.events("dlq_schedule_rejected")
+    assert rec.reason == "invalid_parameters"
 
 
 def test_schedule_rejects_an_unknown_pipeline(client):
@@ -278,6 +325,7 @@ def test_dispatch_one_runs_the_pipeline_with_its_payload(client, db, runner):
     assert response.status_code == 200
     body = response.json()
     assert body["dispatched_count"] == 1 and body["execution_id"].startswith("dlq-")
+    assert body["execution_ids"] == [body["execution_id"]]  # as the pipeline route answers
     assert len(runner.calls) == 1
     call = runner.calls[0]
     assert call["pipeline_name"] == "p" and call["execution_id"] == body["execution_id"]
@@ -399,6 +447,38 @@ def test_schedule_is_logged_with_a_count_and_never_the_payload(client, logs):
     assert rec.delay_minutes == 30 and rec.param_count == 2
     assert all("hunter2" not in r.getMessage() for r in logs.records)
     assert all("hunter2" not in str(r.__dict__) for r in logs.records)
+
+
+class _SentParams(RuntimeParams, total=False):
+    sent: Annotated[NotRequired[int], Param("Rows sent", default=0)]
+
+
+class _TypedDLQPipeline(AbstractPipeline[_SentParams]):
+    name = "dlq_routes_typed"
+
+    def define_source(self, runtime_params: Any) -> Any:
+        return []
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        return None
+
+
+def test_an_undeclared_key_is_warned_about_in_the_answer_and_the_log(client, logs):
+    # The run comes later: a typo it would ignore used to be said nowhere.
+    body = {"sent": 1, "sentt": 2}
+    job = _schedule(client, _TypedDLQPipeline.name, job_payload=body)
+
+    assert job["warnings"] == [
+        "parameters ignored, not declared by dlq_routes_typed: 'sentt' (did you mean "
+        "'sent'?); it declares sent"
+    ]
+    (rec,) = logs.events("dlq_undeclared_params")
+    assert rec.dlq_job_id == job["id"] and rec.pipeline_name == _TypedDLQPipeline.name
+    assert client.get(f"/dlq/jobs/{job['id']}").json()["warnings"] is None  # the answer only
+    assert _schedule(client, _TypedDLQPipeline.name, job_payload={"sent": 1})["warnings"] is None
 
 
 def test_rejected_schedule_is_logged(client, logs):

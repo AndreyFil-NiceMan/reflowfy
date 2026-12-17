@@ -28,6 +28,9 @@ from tests.e2e_distributed.helpers import (
 API_URL = os.getenv("E2E_DIST_API_URL", "http://localhost:8000")
 RESTART_API_CMD = os.getenv("E2E_DIST_RESTART_API_CMD", "")
 API_RESTART_BUDGET_S = float(os.getenv("E2E_DIST_API_RESTART_BUDGET_S", "5.0"))
+# Where the manager ships its logs (LOG_DESTINATION=elastic), as the test runner sees it:
+# the local stack ships them to its Elasticsearch, index reflowfy-logs-*.
+LOGS_ES_URL = os.getenv("E2E_DIST_LOGS_ES_URL", "http://localhost:9201")
 
 
 def restart_api(chaos: Any) -> float:
@@ -345,7 +348,7 @@ class TestCancelAndStateControl:
 
         assert manager.post(f"/executions/{execution}/cancel").status_code == 409
         assert manager.post(f"/executions/{execution}/pause").status_code == 409
-        assert manager.post(f"/executions/{execution}/resume").status_code == 400
+        assert manager.post(f"/executions/{execution}/resume").status_code == 409
         assert manager.post(f"/executions/{execution}/retry-failed").json()["requeued"] == 0
         assert manager.stats(execution)["state"] == "cancelled"
 
@@ -541,6 +544,53 @@ class TestElasticsearchSource:
         assert stats["state"] == "completed" and stats["total_jobs"] >= 40, stats
         assert_exactly_once(sink, channel, ids(20000))
         assert job_states(manager, execution) == {"completed": stats["total_jobs"]}
+
+    @staticmethod
+    def _range_plan(execution_id: str) -> Dict[str, Any]:
+        """The manager's range_windows_planned log line for the execution: which planner
+        ran (histogram counts or the scan of every sort key) and how many requests."""
+        query = {
+            "bool": {
+                "filter": [
+                    {"match_phrase": {"event.action": "range_windows_planned"}},
+                    {"match_phrase": {"execution_id": execution_id}},
+                ]
+            }
+        }
+        deadline = time.time() + 30  # the log handler ships in batches
+        while True:
+            httpx.post(f"{LOGS_ES_URL}/reflowfy-logs-*/_refresh", timeout=10)
+            body = {"query": query, "size": 1}
+            hits = httpx.post(
+                f"{LOGS_ES_URL}/reflowfy-logs-*/_search", json=body, timeout=10
+            ).json()["hits"]["hits"]
+            if hits or time.time() > deadline:
+                break
+            time.sleep(1)
+        assert hits, f"no range_windows_planned log for {execution_id} at {LOGS_ES_URL}"
+        return hits[0]["_source"]
+
+    @pytest.mark.parametrize("order", ["asc", "desc"])
+    def test_range_windows_cut_from_counts_hold_exactly_docs_per_job(
+        self, manager: Manager, sink: Sink, channel: str, es_params: Params, order: str
+    ):
+        """seq is a long: the manager cuts the windows from histogram counts (no scan of the
+        20 000 sort keys), and integer windows hold exactly their buckets, so 20 000 docs at
+        500 per job are exactly 40 jobs, in either sort order."""
+        execution = manager.run(
+            "dist_abstract_es",
+            es_params(min_seq=1, max_seq=20000, docs_per_job=500, window_mode="range", order=order),
+        )
+
+        stats = manager.wait(execution, timeout=600)
+
+        assert stats["state"] == "completed" and stats["total_jobs"] == 40, stats
+        assert_exactly_once(sink, channel, ids(20000))
+        plan = self._range_plan(execution)
+        # field_caps, min/max, one histogram and the count of docs without seq: not the
+        # 40 search_after pages of a scan
+        assert (plan["method"], plan["requests"], plan["windows"]) == ("histogram", 4, 40), plan
+        assert plan["missing_docs"] == 0, plan
 
 
 @pytest.mark.chaos

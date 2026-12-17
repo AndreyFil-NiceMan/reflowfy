@@ -9,9 +9,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from tests.cli import conftest as cli_harness
 from tests.cli import pipelines as P
-from tests.e2e_distributed.conftest import SINK_URL
+from tests.e2e_distributed.conftest import MANAGER_URL, SINK_URL
 from tests.e2e_distributed.helpers import Sink, assert_exactly_once
 
 # The CLI harness's fixtures, shared rather than copied.
@@ -70,6 +72,117 @@ def test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink
     children = [child for batch in report["batches"] for child in batch["children"]]
     assert [c["pipeline"] for c in children] == ["dist_start_child"] * 2, children
     assert all(c["ok"] and c["depth"] == 1 for c in children), children
+    # records_sent counts the parent's records that reached the sink; sent_count its sends.
+    assert sum(b["records_sent"] for b in report["batches"]) == 40, report["batches"]
+    assert sum(b["sent_count"] for b in report["batches"]) == 2, report["batches"]
+    assert all(b["tree_ok"] for b in report["batches"]), report["batches"]
+    # How a followed run is timed is said once (on stderr: --json keeps stdout for the
+    # report), though two runs were followed.
+    assert " ".join(result.err.split()).count("Pipelines it starts run at the call;") == 1
     assert_exactly_once(sink, channel, range(1, 41))
     assert_exactly_once(sink, f"{channel}.parent", range(1, 41))
     sink.reset(f"{channel}.parent")
+
+
+def test_reflowfy_test_on_a_source_with_no_data_says_so_and_sends_nothing(
+    project: Any, sink: Sink, channel: str
+) -> None:
+    """`reflowfy test dist_no_data` (an empty plan): the CLI says the source had no data,
+    as the manager does for the same run, and nothing reaches the live sink."""
+    project.write_pipeline(
+        "dist_no_data",
+        (Path(__file__).parent / "pipelines" / "dist_no_data_pipelines.py").read_text(),
+    )
+    env = {"NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost"}
+    args = [
+        "test",
+        "dist_no_data",
+        "--no-input",
+        "-p",
+        f"run={channel}",
+        "-p",
+        f"sink_url={SINK_URL}",
+    ]
+
+    result = project.cli(*args, env=env)
+    assert result.code == 0, str(result)
+    assert "Source returned no data: 0 records fetched, nothing was sent" in result.out
+
+    as_json = project.cli(*args, "--json", env=env)
+    assert as_json.code == 0, str(as_json)
+    assert json.loads(as_json.out)["no_data"] is True
+    assert sink.ids(channel) == []
+
+
+LOCAL = {"NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost"}
+
+
+def _dist_project(project: Any) -> None:
+    project.write_pipeline("dist_start", PIPELINES.read_text())
+    project.write_pipeline(
+        "dist_no_data",
+        (Path(__file__).parent / "pipelines" / "dist_no_data_pipelines.py").read_text(),
+    )
+
+
+def test_reflowfy_validate_loads_what_the_deployment_runs(project: Any) -> None:
+    """`reflowfy validate` on a project holding the distributed suite's pipelines lists
+    each one, and they are the names the deployed manager serves; a file that does not
+    import fails validate and every `reflowfy test` of the project."""
+    _dist_project(project)
+    deployed = {p["name"] for p in httpx.get(f"{MANAGER_URL}/pipelines", timeout=10).json()}
+
+    clean = project.cli("validate")
+    assert clean.code == 0, str(clean)
+    listed = {line[2:].strip() for line in clean.out.splitlines() if line.startswith("✓ ")}
+    ours = {"dist_start_parent", "dist_start_child", "dist_no_data"}
+    assert ours <= listed, listed
+    assert ours <= deployed, deployed
+    assert "pipeline(s) load cleanly" in clean.out
+
+    project.write_pipeline("dist_cli_broken", "import dist_no_such_module\n")
+    broken = project.cli("validate")
+    assert broken.code == 1, str(broken)
+    out = " ".join(broken.out.split())
+    assert "dist_cli_broken.py: ModuleNotFoundError" in out and "1 problem(s) found" in out
+    refused = project.cli("test", "dist_start_parent", "--no-input", "-p", "run=x", env=LOCAL)
+    assert refused.code == 1, str(refused)
+    assert "dist_cli_broken.py failed to load" in " ".join(refused.out.split())
+
+
+def test_reflowfy_test_checks_the_parameters_of_a_distributed_pipeline(
+    project: Any, sink: Sink, channel: str
+) -> None:
+    """A mistyped `-p` key, `records` for a pipeline that is not a PushPipeline and a
+    `--limit` below 1 exit 2 before anything is sent to the live sink."""
+    _dist_project(project)
+    base = ["test", "dist_start_parent", "--no-input", "-p", f"run={channel}"]
+    base += ["-p", f"sink_url={SINK_URL}", "-p", "total=4", "-p", "per_job=2"]
+
+    typo = project.cli(*base, "-p", "per_jobs=3", env=LOCAL)
+    assert typo.code == 2, str(typo)
+    assert "did you mean 'per_job'?" in " ".join(typo.out.split())
+
+    pushed = project.cli(*base, "-p", "records=1,2", env=LOCAL)
+    assert pushed.code == 2, str(pushed)
+    assert "dist_start_parent is not a PushPipeline" in " ".join(pushed.out.split())
+
+    assert project.cli(*base, "--limit", "0", env=LOCAL).code == 2
+    assert sink.ids(f"{channel}.parent") == []
+
+
+def test_scaffolding_in_the_distributed_project(project: Any) -> None:
+    """`reflowfy new pipeline` says what is left to write, and `init` again over the project
+    holding the distributed pipelines keeps every folder and says so."""
+    _dist_project(project)
+    made = project.cli("new", "pipeline", "dist_cli_new")
+    assert made.code == 0, str(made)
+    assert "Next: implement define_source and define_destination" in " ".join(made.out.split())
+    listed = project.cli("validate")
+    assert listed.code == 0 and "✓ dist_cli_new" in listed.out, str(listed)
+
+    again = project.cli("init", ".", "--no-lock", "--agent", "none")
+    assert again.code == 0, str(again)
+    out = " ".join(again.out.split())
+    assert "✔ Exists src/pipelines/" in out and "Created src/pipelines/" not in out
+    assert "Coding agents: none set up" in out

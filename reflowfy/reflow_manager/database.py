@@ -85,6 +85,10 @@ def _apply_column_migrations() -> None:
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS deduplicated_jobs INTEGER DEFAULT 0",
         # Persist the /run rate_limit override so resume_execution can reuse it
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS rate_limit DOUBLE PRECISION",
+        # Records per minute (record_rate_limit): the /run override or what planning resolved
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS record_rate_limit DOUBLE PRECISION",
+        # When PATCH /executions/{id}/rate-limit last changed a rate mid-run
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS rate_limit_changed_at TIMESTAMP",
         # Worker claims per job; bounds re-dispatch of jobs whose worker was lost
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0",
         # Dispatch-loop ownership lease (one loop per execution, takeover when stale)
@@ -93,6 +97,8 @@ def _apply_column_migrations() -> None:
         # Planning finished: False while the manager saves the jobs, True once all are saved
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS plan_complete BOOLEAN NOT NULL "
         "DEFAULT FALSE",
+        # Completed with nothing to move (no jobs planned, or no record fetched)
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS no_data BOOLEAN NOT NULL DEFAULT FALSE",
         # The delivery that owns a running job (fences a worker whose lease expired)
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS claimed_by VARCHAR(64)",
         # job_retry: a retried job is pending but not dispatched before this time

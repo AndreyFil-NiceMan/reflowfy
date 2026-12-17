@@ -12,6 +12,7 @@ Usage:
 """
 
 import asyncio
+import time
 import json
 from collections import Counter
 from datetime import datetime, timezone
@@ -188,7 +189,21 @@ async def receive_item(
         body: Any = json.loads(raw) if raw else None
     except ValueError:
         body = raw.decode("utf-8", "replace")
-    state.received.append({"item_id": item_id, "method": request.method, "job": job, "body": body})
+    state.received.append(
+        {
+            "item_id": item_id,
+            "method": request.method,
+            "job": job,
+            "body": body,
+            "at": time.time(),  # when it arrived: record rate tests check the pacing
+            # The x-* headers as sent, read as UTF-8 (Starlette reads them as Latin-1).
+            "headers": {
+                name.decode("latin-1").lower(): value.decode("utf-8", "replace")
+                for name, value in request.headers.raw
+                if name.lower().startswith(b"x-")
+            },
+        }
+    )
     return {"status": "received", "item_id": item_id}
 
 
@@ -254,9 +269,13 @@ async def gap_endpoint(
 
 
 @app.head("/gaps/{run}/{name}")
-async def gap_head(run: str, name: str):
-    """Health probe: always healthy, so only the send itself is under test."""
-    return None
+async def gap_head(run: str, name: str, head_status: int = 200):
+    """Health probe: healthy unless ``head_status`` says otherwise (a 501 for a server that
+    does not implement HEAD, a 503 for one that is down), so by default only the send
+    itself is under test."""
+    from fastapi.responses import Response
+
+    return Response(status_code=head_status)
 
 
 @app.get("/gaps/{run}/{name}")

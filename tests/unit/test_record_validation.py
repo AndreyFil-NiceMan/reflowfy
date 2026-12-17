@@ -516,3 +516,112 @@ async def test_worker_fails_the_job_naming_the_record(monkeypatch: pytest.Monkey
     (stats,) = saved
     assert stats.error_type == "RecordValidationError"
     assert stats.error == "record 1 of 1 does not match TypedRecord[Order]: data.amount: missing"
+
+
+# --- a TypedRecord subclass is checked as its generic base says -----------------
+#
+# ``class TaxedOrder(TypedRecord[Order])`` keeps ``data: T`` in its runtime annotations,
+# so pydantic used to read ``data`` as Any and every record passed.
+
+
+class AuditedOrder(TaxedOrder):
+    audited_by: str
+
+
+def test_a_typed_record_subclass_checks_the_data_type():
+    bad = {"data": {"order_id": 5, "amount": 1.0}}
+    assert find_invalid_records(TaxedOrder, [_order(1), bad]) == {1: "data.order_id: string_type"}
+    assert find_invalid_records(TaxedOrder, [{"data": {"order_id": "5"}}]) == {
+        0: "data.amount: missing"
+    }
+
+
+def test_a_subclass_keeps_its_own_keys_required_and_optional_as_declared():
+    # tax is NotRequired: absent is fine, present must be a float.
+    assert find_invalid_records(TaxedOrder, [_order(1)]) == {}
+    assert find_invalid_records(TaxedOrder, [{**_order(1), "tax": 0.2}]) == {}
+    assert find_invalid_records(TaxedOrder, [{**_order(1), "tax": "x"}]) == {0: "tax: float_type"}
+    # data stays required.
+    assert find_invalid_records(TaxedOrder, [{"tax": 0.2}]) == {0: "data: missing"}
+
+
+def test_a_grandchild_inherits_the_type_argument():
+    ok = {**_order(1), "audited_by": "ann"}
+    assert find_invalid_records(AuditedOrder, [ok]) == {}
+    assert find_invalid_records(AuditedOrder, [{"data": {"order_id": 5, "amount": 1.0}}]) == {
+        0: "data.order_id: string_type"
+    }
+    assert find_invalid_records(AuditedOrder, [_order(1)]) == {0: "audited_by: missing"}
+
+
+def test_concrete_typeddict_fills_the_type_variable_and_leaves_other_types_alone():
+    from reflowfy.core.record_validation import concrete_typeddict
+
+    concrete = concrete_typeddict(TaxedOrder)
+    assert concrete.__name__ == "TaxedOrder"
+    assert concrete.__required_keys__ == frozenset({"data"})
+    assert concrete.__optional_keys__ == frozenset({"tax"})
+    assert concrete.__annotations__["data"].__args__ == (Order,)
+    for unchanged in (Order, TypedRecord[Order], int, List[Order]):
+        assert concrete_typeddict(unchanged) is unchanged
+
+
+def test_type_label_still_names_the_subclass():
+    assert type_label(TaxedOrder) == "TaxedOrder"
+
+
+def test_record_type_a_subclass_fails_the_job_on_a_wrong_data_type():
+    pipeline = _Pipeline()
+    pipeline.record_type = TaxedOrder
+    with pytest.raises(RecordValidationError) as info:
+        run_job_records(
+            _Source([_order(1), {"data": {"order_id": 5, "amount": 1.0}}]), pipeline, {}
+        )
+    assert str(info.value) == (
+        "record 2 of 2 does not match TaxedOrder: data.order_id: string_type"
+    )
+
+
+def test_record_type_a_subclass_with_skip_drops_the_record_with_its_reason():
+    pipeline = _Pipeline()
+    pipeline.record_type = TaxedOrder
+    pipeline.on_invalid_record = "skip"
+    bad = {"data": {"order_id": 5, "amount": 1.0}}
+    _, transformed, applied, _ = run_job_records(_Source([_order(1), bad, _order(3)]), pipeline, {})
+    assert transformed == [_order(1), _order(3)]
+    (check,) = applied
+    assert check.skip_reasons == {"invalid data.order_id: string_type": 1}
+
+
+@transformation("rv_subclass_int_order_id")
+def subclass_int_order_id(
+    records: List[TaxedOrder], runtime_params: RuntimeParams
+) -> List[TaxedOrder]:
+    broken: List[Any] = [{"data": {"order_id": 7, "amount": 1.0}} for _ in records]
+    return broken
+
+
+def test_validate_steps_checks_a_subclass_return_type_against_its_data():
+    pipeline = _Pipeline([subclass_int_order_id()])
+    pipeline.validate_steps = True
+    with pytest.raises(StepOutputError) as info:
+        run_job_records(_Source([_order(1)]), pipeline, {})
+    assert info.value.transformation_name == "rv_subclass_int_order_id"
+    assert "returned record 1 of 1 does not match TaxedOrder: data.order_id: string_type" in str(
+        info.value
+    )
+
+
+@pytest.mark.parametrize("declared", [List[Order], list, Tuple[Order, ...], list[Order]])
+def test_a_list_output_type_is_refused_when_the_class_is_defined(declared: Any):
+    with pytest.raises(TypeError, match="type of ONE record the step returns, not a list"):
+        type(
+            "ListOutput",
+            (BaseTransformation,),
+            {"name": "rv_list_output", "output_type": declared, "apply": Explicit.apply},
+        )
+
+
+def test_a_record_or_dict_output_type_is_still_accepted():
+    assert step_output_type(Explicit()) is Order
+    assert ExplicitDict.output_type == Dict[str, Any]

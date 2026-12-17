@@ -95,8 +95,7 @@ def test_job_size_two_puts_the_right_records_in_each_job():
     payloads = list(_payloads_over_the_wire(chunk(RECORDS, size=2)))
 
     fetched = [
-        SourceFactory.create(p["source"]["type"], p["source"]["config"]).fetch({})
-        for p in payloads
+        SourceFactory.create(p["source"]["type"], p["source"]["config"]).fetch({}) for p in payloads
     ]
     assert fetched == [RECORDS[:2], RECORDS[2:]]
 
@@ -129,9 +128,7 @@ async def test_consumer_processes_wire_payload_end_to_end(monkeypatch, job_size,
     assert len(payloads) == expected_jobs
 
     for payload in payloads:
-        await consumer._process_message(
-            SimpleNamespace(value=json.dumps(payload).encode("utf-8"))
-        )
+        await consumer._process_message(SimpleNamespace(value=json.dumps(payload).encode("utf-8")))
 
     # Every record arrives exactly once, and every offset is committed.
     assert sink == RECORDS
@@ -176,7 +173,9 @@ def _push_payloads_over_the_wire(ids):
     from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 
     runner = PipelineRunner(
-        execution_manager=MagicMock(), job_manager=MagicMock(), dispatcher=MagicMock()
+        execution_manager=MagicMock(**{"get_record_rate_limit.return_value": None}),
+        job_manager=MagicMock(),
+        dispatcher=MagicMock(),
     )
     with patch.object(PipelineRunner, "_drive_execution", return_value=(0, 0, 0)):
         runner.run_pipeline_jobs(
@@ -203,9 +202,9 @@ def test_push_plan_survives_the_wire_with_only_its_own_records():
         params = payload["metadata"]["runtime_params"]
         assert "pushed_records" not in payload["metadata"]  # once, inside runtime_params
         assert params["pushed_records"] == expected_ids
-        assert params["batch_tag"] == f"tag-{expected_ids[0]}"   # this batch's enrichment
-        assert params["env"] == "prod"                           # other params still travel
-        assert "records" not in params                               # not all 6
+        assert params["batch_tag"] == f"tag-{expected_ids[0]}"  # this batch's enrichment
+        assert params["env"] == "prod"  # other params still travel
+        assert "records" not in params  # not all 6
 
     # job_params is a planning-time attribute; it must not ride on the wire.
     assert all("job_params" not in p["source"]["config"] for p in payloads)
@@ -229,9 +228,7 @@ async def test_worker_processes_a_push_job_end_to_end(monkeypatch):
     consumer.consumer = _StubKafka()
 
     for payload in _push_payloads_over_the_wire(range(6)):
-        await consumer._process_message(
-            SimpleNamespace(value=json.dumps(payload).encode("utf-8"))
-        )
+        await consumer._process_message(SimpleNamespace(value=json.dumps(payload).encode("utf-8")))
 
     # Every ID delivered exactly once, in order.
     assert _IdSyncPipeline.sink == [{"id": i} for i in range(6)]

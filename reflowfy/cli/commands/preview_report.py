@@ -3,6 +3,8 @@
 Everything here is presentation; running the batch is ``commands.test``.
 """
 
+import inspect
+import sysconfig
 import json
 import traceback
 from dataclasses import dataclass, field
@@ -15,8 +17,9 @@ from rich.markup import escape
 
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     pass
-from reflowfy.cli.utils import console
-from reflowfy.core.exceptions import PipelineError
+from reflowfy.cli.utils import console, masked
+from reflowfy.core.exceptions import DestinationError, PipelineError, SkipRecord
+from reflowfy.destinations.record import RecordDestinationError
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.execution.transformation_runner import SKIPPED_MODE, AppliedStep
 from reflowfy.core.exceptions import TransformationError
@@ -33,6 +36,23 @@ SAMPLE_SIZE = {0: 3, 1: 10}
 
 # Where the framework lives, so its frames can be dropped from tracebacks.
 FRAMEWORK_ROOT = str(Path(reflowfy.__file__).resolve().parent)
+
+# The standard library (asyncio's to_thread, the thread pool) runs every hook too: its
+# frames came before the user's line. Installed packages are kept (a library the
+# user's code called can be the place to look), though they may live under it.
+_STDLIB_ROOTS = tuple(
+    {str(Path(sysconfig.get_paths()[key]).resolve()) for key in ("stdlib", "platstdlib")}
+)
+_PACKAGE_ROOTS = tuple(
+    {str(Path(sysconfig.get_paths()[key]).resolve()) for key in ("purelib", "platlib")}
+)
+
+
+def _is_hidden(filename: str) -> bool:
+    path = str(Path(filename).resolve())
+    if path.startswith(FRAMEWORK_ROOT):
+        return True
+    return path.startswith(_STDLIB_ROOTS) and not path.startswith(_PACKAGE_ROOTS)
 
 
 @dataclass
@@ -61,6 +81,10 @@ class BatchReport:
     error: Optional[BaseException] = None
     sent: bool = False
     sent_count: int = 0
+    """Sends: one per job that reached its destination (not a record count)."""
+    records_sent: int = 0
+    failed_optional: List[str] = field(default_factory=lambda: [])
+    """Optional destinations (``fan_out(..., optional=[...])``) that failed, one per failure."""
     jobs_dropped: List[str] = field(default_factory=lambda: [])
     """``SkipJob`` reasons, one per job the pipeline dropped."""
     started_pipelines: List[StartRequest] = field(default_factory=lambda: [])
@@ -69,6 +93,8 @@ class BatchReport:
     """The started pipelines this batch ran at the call (``--follow-starts``)."""
     start_notes: List[str] = field(default_factory=lambda: [])
     """Where what ran at the call differs from what production would start."""
+    jobs_not_run: bool = False
+    """A job failed and the plan had more, which this preview did not run."""
 
     @property
     def ok(self) -> bool:
@@ -81,7 +107,7 @@ class BatchReport:
 
     @property
     def skipped(self) -> int:
-        """Records the batch's per-record steps dropped with ``SkipRecord``."""
+        """Records the batch's steps skipped (SkipRecord, a record_type check, a route)."""
         return sum(s.records_skipped for s in self.applied)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -93,12 +119,15 @@ class BatchReport:
             "records_skipped": self.skipped,
             "sent": self.sent,
             "sent_count": self.sent_count,
+            "records_sent": self.records_sent,
+            "destinations_failed_optional": len(self.failed_optional),
             "jobs_dropped": list(self.jobs_dropped),
+            **({"jobs_not_run": True} if self.jobs_not_run else {}),
             "started_pipelines": [
                 {
                     "pipeline": r.pipeline,
                     "records": r.record_count,
-                    "params": r.params,
+                    "params": masked(r.params),
                     "rate_limit": r.rate_limit,
                 }
                 for r in self.started_pipelines
@@ -116,6 +145,9 @@ class BatchReport:
                 for s in self.applied
             ],
             "ok": self.ok,
+            # ok is this batch alone; tree_ok also counts the pipelines it started,
+            # which is what the command's exit status and top-level "ok" follow.
+            "tree_ok": self.tree_ok,
         }
         if self.children:
             out["children"] = [child.to_dict() for child in self.children]
@@ -144,7 +176,7 @@ class ChildRun:
             "depth": self.depth,
             "origin": self.request.origin,
             "records": self.request.record_count,
-            "params": self.request.params,
+            "params": masked(self.request.params),
             "rate_limit": self.request.rate_limit,
             "batches": [report.to_dict() for report in self.reports],
             "ok": self.ok,
@@ -169,13 +201,21 @@ def describe_error(exc: BaseException) -> Dict[str, Any]:
 
 
 def root_cause(exc: BaseException) -> BaseException:
-    """The user's actual exception, unwrapping the framework's wrapper."""
+    """The user's actual exception, unwrapping the framework's wrapper.
+
+    A ``DestinationError`` is kept: its message is written to name the record's
+    position and never its values, while the library error under it (httpx's
+    ``HTTPStatusError``) carries the request URL, and a per-record URL is filled
+    from the record.
+    """
+    if isinstance(exc, DestinationError):
+        return exc
     original = getattr(exc, "original_error", None)
     return original if isinstance(original, BaseException) else exc
 
 
 def user_frames(exc: BaseException) -> List[traceback.FrameSummary]:
-    """Traceback frames belonging to the user's code, framework frames dropped.
+    """Traceback frames belonging to the user's code, framework and stdlib frames dropped.
 
     The framework sits between the CLI and the user's ``apply``, so an
     unfiltered traceback is mostly reflowfy internals. If filtering leaves
@@ -186,16 +226,24 @@ def user_frames(exc: BaseException) -> List[traceback.FrameSummary]:
     if tb is None:
         return []
     frames = traceback.extract_tb(tb)
-    user = [f for f in frames if not str(Path(f.filename).resolve()).startswith(FRAMEWORK_ROOT)]
+    user = [f for f in frames if not _is_hidden(f.filename)]
     return user or list(frames)
 
 
 def summarize(value: Any, verbose: int) -> str:
-    """Repr of a source/destination, truncated unless the user asked for more."""
+    """Repr of a source/destination (as Rich markup), truncated below ``-vv``.
+
+    ``-vv`` is the level that prints records; a source's config can hold every one
+    (``mock_source``), so ``-v`` printing it in full dumped them all.
+    """
+    if inspect.isgenerator(value):
+        # define_jobs written as a generator: its repr is an address.
+        return escape(f"jobs planned by {value.__qualname__}")
     text = repr(value)
-    if verbose >= 1 or len(text) <= REPR_BUDGET:
-        return text
-    return f"{text[:REPR_BUDGET]}… [dim](+{len(text) - REPR_BUDGET} chars, -v for full)[/dim]"
+    if verbose >= 2 or len(text) <= REPR_BUDGET:
+        return escape(text)
+    cut = escape(text[:REPR_BUDGET])
+    return f"{cut}… [dim](+{len(text) - REPR_BUDGET} chars, -vv for full)[/dim]"
 
 
 def render_steps(report: BatchReport, opts: TestOptions, indent: str = "") -> None:
@@ -260,14 +308,25 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
             f"\n{indent}[bold red]❌ Transformation {position}failed:[/bold red] "
             f"[bold]{exc.transformation_name}[/bold]"
         )
+    elif isinstance(exc, RecordDestinationError):
+        # Its message names the destination, the record's position and the type; the
+        # function's own exception follows, as the cause.
+        console.print(f"\n{indent}[bold red]❌ Destination route failed[/bold red]")
+        console.print(f"{indent}   [red]{escape(f'{type(exc).__name__}: {exc}')}[/red]")
+        if cause is not exc:
+            console.print(f"{indent}   [dim]caused by[/dim]")
     elif isinstance(exc, PipelineError):
         console.print(f"\n{indent}[bold red]❌ Pipeline step failed[/bold red]")
     else:
         console.print(f"\n{indent}[bold red]❌ Failed[/bold red]")
 
-    console.print(f"{indent}   [red]{type(cause).__name__}: {cause}[/red]")
+    # escape: a message holding [brackets] (e.g. "return [records]") lost them as markup.
+    console.print(f"{indent}   [red]{escape(f'{type(cause).__name__}: {cause}')}[/red]")
 
     if isinstance(exc, TransformationError):
+        if isinstance(cause, SkipRecord):
+            # The cause is the user's own text; the framework's message says what to do.
+            console.print(f"{indent}   [yellow]{escape(str(exc))}[/yellow]")
         if exc.records_in is not None:
             console.print(f"{indent}   [dim]received {exc.records_in} records[/dim]")
 
@@ -280,7 +339,7 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
             if opts.verbose == 0 and len(rendered) > 600:
                 rendered = rendered[:600] + "\n… (-v for the full record)"
             for line in rendered.splitlines():
-                console.print(f"{indent}     [dim]{line}[/dim]")
+                console.print(f"{indent}     [dim]{escape(line)}[/dim]")
         elif isinstance(cause, KeyError):
             console.print(
                 f"{indent}   [dim]no single record identified — the key may be "
@@ -293,17 +352,18 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
         shown = frames if opts.verbose >= 1 else frames[-3:]
         for frame in shown:
             console.print(
-                f"{indent}     [cyan]{frame.filename}:{frame.lineno}[/cyan] in {frame.name}"
+                f"{indent}     [cyan]{escape(frame.filename)}:{frame.lineno}[/cyan] in {escape(frame.name)}"
             )
             if frame.line:
-                console.print(f"{indent}       [dim]{frame.line.strip()}[/dim]")
+                console.print(f"{indent}       [dim]{escape(frame.line.strip())}[/dim]")
         if opts.verbose == 0 and len(frames) > len(shown):
             console.print(f"{indent}     [dim](-v for the full traceback)[/dim]")
 
     if opts.verbose >= 2:
         console.print(f"\n{indent}   [dim]--- full traceback ---[/dim]")
+        # escape: "No mapping found for [nope]" printed as "No mapping found for ".
         console.print(
-            "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
+            escape("".join(traceback.format_exception(type(exc), exc, exc.__traceback__))),
             style="dim",
         )
 
@@ -323,7 +383,7 @@ def render_records(report: BatchReport, opts: TestOptions, indent: str = "") -> 
         rendered = json.dumps(record, default=str, indent=2)[:budget]
         console.print(f"{indent}  [dim]Record {i}:[/dim]")
         for line in rendered.splitlines():
-            console.print(f"{indent}    {line}")
+            console.print(f"{indent}    {escape(line)}")
 
 
 def render_params(params: Dict[str, Any], opts: TestOptions, indent: str = "") -> None:
@@ -331,14 +391,27 @@ def render_params(params: Dict[str, Any], opts: TestOptions, indent: str = "") -
     if opts.verbose < 1:
         return
     console.print(f"\n{indent}[bold]🔧 runtime_params:[/bold]")
-    for key in sorted(params):
-        console.print(f"{indent}  [dim]{key}[/dim] = {params[key]!r}")
+    shown = masked(params)
+    for key in sorted(shown):
+        console.print(f"{indent}  [dim]{key}[/dim] = {escape(repr(shown[key]))}")
+
+
+def _render_failure_of(
+    error: BaseException, report: BatchReport, opts: TestOptions, indent: str
+) -> None:
+    render_failure(error, opts, indent)
+    if report.jobs_not_run:
+        # Nothing said that the rest of the plan was skipped; a worker runs every job.
+        console.print(
+            f"{indent}   [yellow]stopped at this job: the plan's later jobs were not run "
+            f"(production runs every job)[/yellow]"
+        )
 
 
 def report_batch(report: BatchReport, opts: TestOptions, indent: str = "") -> None:
     """Render one batch's outcome."""
     if report.error is not None and report.fetched == 0 and not report.applied:
-        render_failure(report.error, opts, indent)
+        _render_failure_of(report.error, report, opts, indent)
         return
 
     for reason in report.jobs_dropped:
@@ -353,10 +426,18 @@ def report_batch(report: BatchReport, opts: TestOptions, indent: str = "") -> No
 
     render_steps(report, opts, indent)
     if report.error is not None:
-        render_failure(report.error, opts, indent)
+        _render_failure_of(report.error, report, opts, indent)
         return
     render_records(report, opts, indent)
     render_starts(report, indent)
+    # The batch sent fine, but a run it started failed (printed above, at the call):
+    # say so here too, or "Successfully sent" was the batch's last word.
+    for child in report.children:
+        if not child.ok:
+            console.print(
+                f"{indent}[red]✗ started pipeline {escape(child.request.pipeline)} "
+                f"failed (depth {child.depth}); see above[/red]"
+            )
 
 
 def render_starts(report: BatchReport, indent: str = "") -> None:
@@ -368,7 +449,7 @@ def render_starts(report: BatchReport, indent: str = "") -> None:
     verb = "production would start" if report.children else "would start"
     for request in report.started_pipelines:
         what = f"{request.record_count} records" if request.records is not None else "no records"
-        params = f", params {request.params}" if request.params else ""
+        params = f", params {masked(request.params)}" if request.params else ""
         console.print(f"{indent}[cyan]→ {verb} {request.pipeline} ({what}{params})[/cyan]")
 
 

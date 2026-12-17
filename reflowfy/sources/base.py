@@ -9,6 +9,7 @@ from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple, Type, T
 
 from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.retry import RetryConfig
+from reflowfy.core.secrets import redact_config
 from reflowfy.core.types import Records
 
 logger = logging.getLogger(__name__)
@@ -175,7 +176,13 @@ class BaseSource(ABC):
         pass
 
     def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(config={self.config})"
+        # Shown by reflowfy test, in logs and in tracebacks: credentials (the
+        # secret_fields, credential-named keys, URL passwords) are hidden, as a
+        # destination's repr does.
+        return (
+            f"{self.__class__.__name__}"
+            f"(config={redact_config(self.config, self.secret_fields)})"
+        )
 
 
 class AsyncSource(BaseSource):

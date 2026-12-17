@@ -52,14 +52,12 @@ import pytest
 from reflowfy.testing import assert_ok, run_pipeline
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="{name} is not implemented yet. Remove this marker once define_destination "
-    "returns a destination, and assert what the pipeline should send.",
-)
 def test_{name}_on_sample_records():
     {how}
     result = run_pipeline("{name}", records=[{{"id": 1, "name": "example"}}])
+    # Only the stub's own error is expected; any other failure fails the test.
+    if result.error is not None and "is not implemented" in str(result.error):
+        pytest.xfail(f"{name} is not implemented yet: {{result.error}}")
 
     assert_ok(result)
     assert result.sent == {expected}
@@ -98,8 +96,7 @@ of records_per_job. Auto-registered — no need to call pipeline_registry.regist
 from typing import Any, List, Sequence
 
 from reflowfy import BaseTransformation, PushPipeline, RuntimeParams
-from reflowfy import PipelineError, get_logger
-from reflowfy.destinations.base import BaseDestination
+from reflowfy import BaseDestination, PipelineError, get_logger
 
 logger = get_logger(__name__)
 
@@ -117,13 +114,13 @@ class {class_name}(PushPipeline[{class_name}Params]):
 
     # The pushed records are each job's records: nothing is fetched. To use them
     # as keys instead, implement define_source; the job's share is
-    # runtime_params["pushed_records"]:
+    # runtime_params.get("pushed_records"):
     #
     # def define_source(self, runtime_params: {class_name}Params) -> BaseSource:
     #     from reflowfy import id_based_api_source
     #     return id_based_api_source(base_url="https://api.example.com",
     #                                endpoint_template="/users/{{id}}",
-    #                                ids=runtime_params["pushed_records"])
+    #                                ids=runtime_params.get("pushed_records", []))
 
     def define_transformations(
         self, records: List[Any], runtime_params: {class_name}Params
@@ -185,9 +182,7 @@ Auto-registered — no need to call pipeline_registry.register().
 from typing import Any, List, Sequence
 
 from reflowfy import AbstractPipeline, BaseTransformation, RuntimeParams
-from reflowfy import PipelineError, get_logger
-from reflowfy.destinations.base import BaseDestination
-from reflowfy.sources.base import BaseSource
+from reflowfy import BaseDestination, BaseSource, PipelineError, get_logger
 
 # Uncomment when you declare parameters on {class_name}Params:
 # from typing import Literal
@@ -259,6 +254,12 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
         return []
 ''')
         console.print(f"✅ Created pipeline: {target}", style="green")
+        console.print(
+            "   Next: implement "
+            + ("define_destination" if push else "define_source and define_destination")
+            + ": they raise 'is not implemented' until you do, so reflowfy test fails.",
+            markup=False,
+        )
 
         test_file = Path("tests") / f"test_{name}.py"
         if not test_file.exists():

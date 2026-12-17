@@ -102,6 +102,49 @@ def test_fetch_json_content_list_is_flattened_object_is_one_record(stubbed) -> N
     assert [r["data"]["n"] for r in records] == [1, 2, 3]
 
 
+def test_an_empty_json_object_is_no_records_not_a_failure(stubbed, caplog) -> None:
+    # A _SUCCESS-style marker failed the whole job with "Expecting value".
+    client, stub = stubbed
+    _list(stub, ["_SUCCESS", "a.json"])
+    _get(stub, "_SUCCESS", b"")
+    _get(stub, "a.json", b'{"n": 1}')
+
+    with caplog.at_level("INFO", logger="reflowfy.sources.s3"):
+        records = _source(client).fetch({})
+
+    assert [r["data"] for r in records] == [{"n": 1}]
+    (line,) = [r for r in caplog.records if r.__dict__.get("event") == "s3_object_empty"]
+    assert line.__dict__["key"] == "_SUCCESS"
+
+
+@pytest.mark.parametrize(
+    "content_type, payload, error",
+    [
+        ("json", b'{"secret": nope', "JSONDecodeError"),
+        ("text", b"\xff\xfe\x80", "UnicodeDecodeError"),
+    ],
+)
+def test_an_object_that_does_not_parse_fails_naming_its_key(
+    stubbed, content_type: str, payload: bytes, error: str
+) -> None:
+    # The job failed with a bare JSONDecodeError: which of the page's objects was it?
+    from reflowfy.core.job_retry import JobRetryConfig
+    from reflowfy.sources.s3 import S3ContentError
+
+    client, stub = stubbed
+    _list(stub, ["logs/bad.dat"])
+    _get(stub, "logs/bad.dat", payload)
+
+    with pytest.raises(S3ContentError) as caught:
+        _source(client, content_type=content_type).fetch({})
+
+    message = str(caught.value)
+    assert f"object logs/bad.dat is not valid {content_type}: {error}" in message
+    assert "nope" not in message  # names the key, never the content
+    assert isinstance(caught.value, SourceError) and isinstance(caught.value, ValueError)
+    assert not JobRetryConfig().should_retry(caught.value)  # bad data: never retried
+
+
 def test_fetch_limit_stops_reading_early(stubbed) -> None:
     client, stub = stubbed
     _list(stub, ["a.json", "b.json", "c.json"])

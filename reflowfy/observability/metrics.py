@@ -19,7 +19,13 @@ class JobOutcome(str, Enum):
     # It ran, but lost the job before saving its outcome: its lease expired and another
     # delivery claimed it, or the job was cancelled or failed by the lease sweep.
     SUPERSEDED = "superseded"
-    CANCELLED = "cancelled"  # its execution was cancelled before it ran
+    # Its execution was cancelled before it ran.
+    CANCELLED = "cancelled"
+    # Its execution was paused before it ran: handed back to pending, sent again on resume.
+    PAUSED = "paused"
+    # It was sending under a record rate limit when its execution ended (cancelled or
+    # failed): it stopped part way, and its row is cancelled.
+    RECORD_RATE_STOPPED = "record_rate_stopped"
     RETRY_SCHEDULED = "retry_scheduled"  # failed; job_retry runs it again later
     LEASE_EXPIRED = "lease_expired"  # its worker vanished too often (manager side)
     INVALID = "invalid"  # a Kafka message that is not a job
@@ -75,6 +81,14 @@ step_retries_total = Counter(
     ["pipeline", "step"],
 )
 
+# Seconds a job's sends waited for its pipeline's record rate limit (record_rate_limit):
+# tells a throttled run from a slow destination. Worker side, added once per job.
+record_rate_wait_seconds_total = Counter(
+    "reflowfy_record_rate_wait_seconds_total",
+    "Seconds sends waited for the pipeline's record rate limit (records per minute)",
+    ["pipeline"],
+)
+
 # Child runs asked for by start_pipeline / pipeline_destination. status: "requested" (a
 # job that asked for it completed; worker), "started" / "failed" (the manager's poller),
 # "dropped" (the job asked, then failed, was dropped or deduplicated; worker). pipeline is
@@ -103,6 +117,14 @@ pipeline_executions_total = Counter(
     "reflowfy_pipeline_executions_total",
     "Total number of pipeline executions",
     ["pipeline", "mode"],
+)
+
+# Executions that completed with nothing to move. reason: no_jobs (the source planned
+# none) or no_records (jobs ran, none fetched a record).
+executions_no_data_total = Counter(
+    "reflowfy_executions_no_data_total",
+    "Executions that completed with no data from their source",
+    ["pipeline", "reason"],
 )
 
 # Observability self-metrics

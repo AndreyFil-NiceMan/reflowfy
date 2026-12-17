@@ -101,6 +101,14 @@ def test_the_pause_reason_reaches_the_manager(client, monkeypatch, sent):
     ]
 
 
+def test_a_pause_with_a_misspelt_field_is_refused_before_the_manager(client, monkeypatch, sent):
+    _manager(monkeypatch, sent, _ok({}))
+    response = client.post("/schedules/nightly/pause", json={"reasn": "db migration"})
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["type"] == "extra_forbidden"
+    assert sent == []
+
+
 def test_names_are_encoded_into_the_managers_url(client, monkeypatch, sent):
     """A `?` or `#` in a name must not end the manager's path."""
     _manager(monkeypatch, sent, _ok({}))

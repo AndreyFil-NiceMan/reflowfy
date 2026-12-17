@@ -16,6 +16,7 @@ REPORT_KEYS = {
     "records_out",
     "records_skipped",
     "ok",
+    "no_data",
 }
 BATCH_KEYS = {
     "label",
@@ -29,6 +30,9 @@ BATCH_KEYS = {
     "started_pipelines",
     "steps",
     "ok",
+    "tree_ok",
+    "records_sent",
+    "destinations_failed_optional",
 }
 STEP_KEYS = {
     "name",
@@ -128,7 +132,7 @@ def test_a_failing_step_names_the_step_the_record_and_the_line(proj):
 def test_an_unhealthy_destination(proj):
     result = outcome(proj, "unhealthy")
     assert result.code == 1, str(result)
-    assert "destination health check failed" in result.out
+    assert "Destination health check failed" in result.out
     assert sent(proj) == []
 
 

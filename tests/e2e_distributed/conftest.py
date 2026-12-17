@@ -11,6 +11,9 @@ variables (defaults in parentheses):
     E2E_DIST_ES=1               also run the Elasticsearch tests (index "docs" with seq 1..N)
     E2E_DIST_KILL_WORKER_CMD    shell command that force-kills one worker   (enables @chaos worker tests)
     E2E_DIST_RESTART_MANAGER_CMD  shell command that force-kills the manager (enables @chaos manager tests)
+    E2E_DIST_STOP_KAFKA_CMD     shell command that stops the Kafka broker     (with the next: @chaos Kafka tests)
+    E2E_DIST_START_KAFKA_CMD    shell command that starts it again (local stack:
+                                ``docker stop reflofy-e2e-kafka`` / ``docker start reflofy-e2e-kafka``)
 
 The pipelines in ``pipelines/dist_pipelines.py`` must be built into the deployment's images.
 See README.md.
@@ -33,6 +36,8 @@ SINK_INTERNAL_URL = os.getenv("E2E_DIST_SINK_INTERNAL_URL", "http://e2e-sink:808
 ES_INTERNAL_URL = os.getenv("E2E_DIST_ES_INTERNAL_URL", "http://es:9200")
 KILL_WORKER_CMD = os.getenv("E2E_DIST_KILL_WORKER_CMD", "")
 RESTART_MANAGER_CMD = os.getenv("E2E_DIST_RESTART_MANAGER_CMD", "")
+STOP_KAFKA_CMD = os.getenv("E2E_DIST_STOP_KAFKA_CMD", "")
+START_KAFKA_CMD = os.getenv("E2E_DIST_START_KAFKA_CMD", "")
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -57,7 +62,9 @@ def _deployment_is_reachable() -> None:
         manager = httpx.get(f"{MANAGER_URL}/health", timeout=5)
         sink = httpx.get(f"{SINK_URL}/health", timeout=5)
     except httpx.HTTPError as exc:
-        pytest.skip(f"no distributed deployment reachable ({exc}); see tests/e2e_distributed/README.md")
+        pytest.skip(
+            f"no distributed deployment reachable ({exc}); see tests/e2e_distributed/README.md"
+        )
     if manager.status_code != 200 or sink.status_code != 200:
         pytest.skip(f"manager {manager.status_code} / sink {sink.status_code}: not healthy")
     names = {p["name"] for p in httpx.get(f"{MANAGER_URL}/pipelines", timeout=10).json()}
@@ -131,6 +138,16 @@ class Chaos:
                 pass
             time.sleep(2)
         raise AssertionError("manager did not come back within 180s")
+
+    def stop_kafka(self) -> None:
+        """Stop the broker. Both commands are checked first, so a test never leaves the
+        broker down for want of the command that starts it again."""
+        if not START_KAFKA_CMD:
+            self._run(START_KAFKA_CMD, "START_KAFKA")  # unset: as for the other commands
+        self._run(STOP_KAFKA_CMD, "STOP_KAFKA")
+
+    def start_kafka(self) -> None:
+        self._run(START_KAFKA_CMD, "START_KAFKA")
 
 
 @pytest.fixture

@@ -78,7 +78,7 @@ def cli_command() -> List[str]:
 
 
 @pytest.fixture(scope="session")
-def base_env(import_root: Path) -> Dict[str, str]:
+def base_env(import_root: Path, tmp_path_factory: pytest.TempPathFactory) -> Dict[str, str]:
     """A clean environment: none of the developer's reflowfy settings leak in."""
     keep = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "UV_CACHE_DIR")
     env = {k: os.environ[k] for k in keep if k in os.environ}
@@ -93,6 +93,7 @@ def base_env(import_root: Path) -> Dict[str, str]:
         TERM="dumb",
         COLUMNS="200",
         PYTHONDONTWRITEBYTECODE="1",
+        XDG_CACHE_HOME=str(tmp_path_factory.mktemp("xdg_cache")),
     )
     if _executable() is None:
         env["PYTHONPATH"] = str(import_root)

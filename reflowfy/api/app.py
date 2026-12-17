@@ -13,7 +13,8 @@ from reflowfy import __version__
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from reflowfy.core.api_auth import api_token, auth_headers, install_api_auth
 from reflowfy.core.registry import pipeline_registry
-from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
+from reflowfy.core.pipeline_discovery import discover_and_load_pipelines, project_problems
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability import (  # noqa: F401  (register families)
     metrics as _metrics,  # pyright: ignore[reportUnusedImport]
 )
@@ -21,6 +22,7 @@ from reflowfy.observability.logging import setup_logging
 from reflowfy.observability.tracing import init_tracing, instrument_fastapi
 from reflowfy.api.routes import create_pipeline_routes, pipeline_folder, pipeline_route_base
 from reflowfy.api.manager_proxy import router as manager_router
+from reflowfy.api.execution_routes import router as execution_router
 from reflowfy.api.schedule_routes import router as schedule_router
 from reflowfy.api.ui import mount_ui
 from reflowfy.core.push_pipeline import PushPipeline
@@ -68,7 +70,9 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
-        allow_credentials=True,
+        # Auth is a bearer header a caller sets itself, never a cookie: with credentials
+        # allowed, "*" made Starlette echo any origin back with allow-credentials.
+        allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -83,7 +87,10 @@ def create_app() -> FastAPI:
 
     # Read schedules and pause/resume cron runs (forwarded to the manager)
     app.include_router(schedule_router)
-    # Executions, stats and the DLQ, forwarded to the manager: the UI talks to the API only
+    # List executions, their errors, retries and rate limits (forwarded to the manager)
+    app.include_router(execution_router)
+    # The rest of executions, stats and the DLQ, forwarded to the manager: the UI talks to
+    # the API only
     app.include_router(manager_router)
     # The web UI's built files at /ui, when REFLOWFY_UI_DIR names them
     mount_ui(app)
@@ -107,7 +114,9 @@ def create_app() -> FastAPI:
                     "runtime_parameters": p.get_runtime_parameters(),
                 }
                 for p in pipelines
-            ]
+            ],
+            # A pipeline that failed to load or register used to just be missing here.
+            "problems": [mask_error_text(line) for line in project_problems()],
         }
 
     @app.get("/config")
@@ -152,7 +161,9 @@ def create_app() -> FastAPI:
             )
         stats: Dict[str, Any] = response.json()
         total = stats.get("total_jobs") or 0
-        completed = stats.get("jobs_completed", 0)
+        # A deduplicated job finished successfully (its records were already sent), as
+        # the execution row's jobs_completed counts it: a fully deduplicated run read 0%.
+        completed = (stats.get("jobs_completed") or 0) + (stats.get("deduplicated_jobs") or 0)
         return {
             "execution_id": stats.get("execution_id", execution_id),
             "pipeline_name": stats.get("pipeline_name"),
@@ -163,6 +174,8 @@ def create_app() -> FastAPI:
             "retry_count": stats.get("jobs_retry_scheduled", 0),
             "success_rate": completed / total if total else 0.0,
             "error_message": stats.get("error_message"),
+            # Completed with nothing from the source (no jobs, or 0 records fetched).
+            "no_data": bool(stats.get("no_data", False)),
             "metadata": cast(Dict[str, Any], {}),
         }
 
@@ -243,7 +256,10 @@ def main() -> None:
     )
 
     # Start server
-    uvicorn.run(app, host=host, port=port)
+    from reflowfy.observability.access_log import uvicorn_log_config
+
+    # The access log hides credentials passed as query parameters (pipeline params).
+    uvicorn.run(app, host=host, port=port, log_config=uvicorn_log_config())
 
 
 if __name__ == "__main__":

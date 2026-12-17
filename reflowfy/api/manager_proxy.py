@@ -27,14 +27,11 @@ router = APIRouter()
 #: (method, path template) of every manager route the API forwards.
 FORWARDED: Tuple[Tuple[str, str], ...] = (
     # Executions
-    ("GET", "/executions"),
     ("GET", "/executions/{execution_id}/stats"),
     ("GET", "/executions/{execution_id}/jobs"),
-    ("GET", "/executions/{execution_id}/errors"),
     ("POST", "/executions/{execution_id}/cancel"),
     ("POST", "/executions/{execution_id}/pause"),
     ("POST", "/executions/{execution_id}/resume"),
-    ("POST", "/executions/{execution_id}/retry-failed"),
     ("PATCH", "/executions/{execution_id}/state"),
     # Stats
     ("GET", "/stats/overview"),

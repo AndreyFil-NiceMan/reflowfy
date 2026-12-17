@@ -15,6 +15,11 @@ FAKE = """#!{python}
 import json, os, sys
 with open(os.path.join(os.getcwd(), "tools.jsonl"), "a") as out:
     out.write(json.dumps([os.path.basename(sys.argv[0]), *sys.argv[1:]]) + "\\n")
+# Keep what a values file passed with -f held: deploy deletes it once helm returns.
+for flag, value in zip(sys.argv[1:], sys.argv[2:]):
+    if flag == "-f" and os.path.isfile(value):
+        with open(os.path.join(os.getcwd(), "values_files.txt"), "a") as out:
+            out.write(open(value).read() + "\\n")
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 """
 
@@ -78,6 +83,7 @@ def test_run_build_rebuilds_first(project, bin_dir):
     result = project.cli("run", "--build", "-d", env=only(bin_dir))
     assert result.code == 0, str(result)
     assert calls(project) == [
+        ["docker", "image", "inspect", "reflowfy-base:latest"],
         ["docker", "compose", "build", "--no-cache"],
         ["docker", "compose", "up", "-d"],
     ]
@@ -148,10 +154,13 @@ def test_deploy_turns_flags_into_helm_values_and_masks_secrets(project, bin_dir)
     assert values["worker.replicaCount"] == "4"
     assert any(v == "broker:9092" for v in values.values())
     assert any("r.local" in v for v in values.values())
-    # The real values reach helm; the printed command hides them.
-    assert "pg-very-secret" in " ".join(helm)
+    # The real values reach helm in a values file, not on its command line, and the
+    # printed command hides them.
+    assert "pg-very-secret" not in " ".join(helm)
+    values_files = (project.path / "values_files.txt").read_text()
+    assert "pg-very-secret" in values_files
     assert "pg-very-secret" not in result.text and "kafka-secret" not in result.text
-    assert "****" in result.out
+    assert "<secret values file>" in result.out
     assert ["oc", "expose", "svc/reflowfy-api", "--name=reflowfy-api", "-n", "data-ns"] in calls(
         project
     )

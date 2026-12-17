@@ -122,11 +122,18 @@ def test_sql_id_range_windows_cover_each_row_once(ids: List[int], batch_size: in
     windows = [w for w, _ in planned]
     assert windows[0]["lo"] == ids[0]
     assert windows[-1]["lo"] <= ids[-1] < windows[-1]["hi"]
-    for w in windows:
-        assert w["hi"] - w["lo"] == batch_size
     for left, right in zip(windows, windows[1:]):
         assert left["hi"] == right["lo"]  # half-open [lo, hi): adjacent, no overlap
-    assert len(windows) == ceil((ids[-1] - ids[0] + 1) / batch_size)
+    stepped = ceil((ids[-1] - ids[0] + 1) / batch_size)
+    needed = ceil(len(ids) / batch_size)
+    if stepped <= 2 * needed + 10:  # dense: fixed steps of batch_size
+        for w in windows:
+            assert w["hi"] - w["lo"] == batch_size
+        assert len(windows) == stepped
+    else:  # sparse: windows cut at every batch_size-th id, none empty
+        assert len(windows) == needed
+        assert [len(got) for _, got in planned[:-1]] == [batch_size] * (needed - 1)
+        assert all(got for _, got in planned)
     for w, got in planned:  # each row lands in the window its id belongs to
         assert all(w["lo"] <= i < w["hi"] for i in got)
 
@@ -147,21 +154,34 @@ def _range_source(es: _FakeEs, docs_per_job: int, order: str, page: int) -> Elas
 
 @IO
 @given(
-    # a small value domain forces long runs of ties that straddle window edges
-    values=st.lists(st.integers(0, 8), min_size=1, max_size=60),
+    # a small value domain forces long runs of ties that straddle window edges; None is a
+    # document without the sort field, which no range matches
+    values=st.lists(st.one_of(st.none(), st.integers(0, 8)), min_size=1, max_size=60),
     docs_per_job=st.integers(1, 25),
     order=st.sampled_from(["asc", "desc"]),
     page=st.integers(1, 7),
+    field_type=st.sampled_from(["long", "keyword"]),  # histogram counts, or the scan
+    max_slices=st.integers(1, 12),  # a cap rounds window sizes up
 )
 def test_elastic_range_windows_read_every_doc_once(
-    values: List[int], docs_per_job: int, order: str, page: int
+    values: List[Any],
+    docs_per_job: int,
+    order: str,
+    page: int,
+    field_type: str,
+    max_slices: int,
 ):
-    es = _FakeEs(values, order)
+    es = _FakeEs(values, order, field_type=field_type)
     src = _range_source(es, docs_per_job, order, page)
+    src.config["max_slices"] = max_slices
+    valued = [v for v in values if v is not None]
+
+    def windows_for(n: int) -> int:
+        return min(ceil(n / docs_per_job), max_slices)
 
     with mock.patch.object(ElasticSource, "_get_client", lambda self: es):
         subs = list(src.split({}))
-        if ceil(len(values) / docs_per_job) <= 1:
+        if windows_for(len(values)) <= 1 or windows_for(len(valued)) <= 1:
             # one job: the source itself, unwindowed (it scrolls, which the fake lacks)
             assert subs == [src] and es.opened == 0
             return
@@ -170,11 +190,15 @@ def test_elastic_range_windows_read_every_doc_once(
     assert sorted(ids) == list(range(len(values)))  # none missing, none twice
     assert all(open_ is False for open_ in es.pits.values())  # every PIT closed
 
-    windows: List[Dict[str, Any]] = [s.config["window"] for s in subs]
+    missing = [s.config["window"] for s in subs if s.config["window"].get("missing")]
+    assert len(missing) == (1 if len(valued) < len(values) else 0)
+    windows: List[Dict[str, Any]] = [
+        s.config["window"] for s in subs if not s.config["window"].get("missing")
+    ]
     assert windows[0]["after"] is None and windows[-1]["upto"] is None
     for left, right in zip(windows, windows[1:]):
         assert left["upto"] == right["after"]  # (a, b] windows: adjacent, no overlap
     edges = [w["upto"] for w in windows[:-1]]
     assert edges == sorted(edges, reverse=(order == "desc"))
     assert len(set(edges)) == len(edges)  # strictly monotone: no empty duplicate window
-    assert len(subs) <= ceil(len(values) / docs_per_job)
+    assert len(windows) <= windows_for(len(valued))

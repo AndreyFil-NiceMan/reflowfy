@@ -88,7 +88,7 @@ TWO = P.PLAIN.replace('"plain"', '"first"') + '\n\nclass Second(Plain):\n    nam
 def test_two_pipelines_in_a_file_no_input_refuses(proj):
     proj.write_pipeline("two", TWO)
     result = proj.cli("test", "src/pipelines/two.py", "--no-input")
-    assert result.code == 1, str(result)
+    assert result.code == 2, str(result)  # a usage error, like a missing --no-input param
     assert "2 pipelines in that file" in result.out
     assert "second" in result.out
 

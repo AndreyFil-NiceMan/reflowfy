@@ -28,6 +28,7 @@ class PipelineRegistry:
 
     _pipelines: Dict[str, "AbstractPipeline"]
     _failures: Dict[str, str]
+    _conflicts: Dict[str, List[str]]
     _registry_lock: threading.RLock
 
     def __new__(cls) -> "PipelineRegistry":
@@ -38,6 +39,7 @@ class PipelineRegistry:
                     cls._instance = super().__new__(cls)
                     cls._instance._pipelines = {}
                     cls._instance._failures = {}
+                    cls._instance._conflicts = {}
                     cls._instance._registry_lock = threading.RLock()
         return cls._instance
 
@@ -55,12 +57,16 @@ class PipelineRegistry:
         """Explain why a pipeline is absent, as a message suffix.
 
         Returns:
-            e.g. " (it failed to register: KeyError: 'ES_URL')", or "" if the
-            name was never attempted — then it's a typo or an undiscovered module.
+            e.g. " (it failed to register: KeyError: 'ES_URL')". A name never attempted
+            is a typo, an undiscovered module, or in a file that failed to import:
+            those files are named, since that error was otherwise only in the
+            service's startup log; "" when every file imported.
         """
         with self._registry_lock:
             reason = self._failures.get(name)
-        return f" (it failed to register: {reason})" if reason else ""
+        if reason:
+            return f" (it failed to register: {reason})"
+        return _import_failures_hint()
 
     def register(self, pipeline: "AbstractPipeline") -> None:
         """
@@ -70,18 +76,54 @@ class PipelineRegistry:
             pipeline: AbstractPipeline instance to register
 
         Note:
-            If a pipeline with the same name is already registered,
-            registration is silently skipped (idempotent).
+            The same class registered again (its module imported twice) is a no-op.
+            A *different* class with a name already taken is a conflict: the first
+            stays registered, and the clash is logged as an error and kept
+            (:meth:`conflicts`), so ``reflowfy validate`` / ``reflowfy test`` fail on
+            it. It used to be skipped silently, and the other file's pipeline ran
+            under that name.
         """
         with self._registry_lock:
-            if pipeline.name in self._pipelines:
-                # Idempotent: skip duplicate registration silently
+            existing = self._pipelines.get(pipeline.name)
+            if existing is not None:
+                first, second = _location(existing), _location(pipeline)
+                if first != second:
+                    places = self._conflicts.setdefault(pipeline.name, [first])
+                    if second not in places:
+                        places.append(second)
+                    logger.error(
+                        "Two pipelines are named '%s' (%s); %s stays registered and %s "
+                        "is ignored. Pipeline names must be unique: rename one.",
+                        pipeline.name,
+                        ", ".join(places),
+                        first,
+                        second,
+                        extra={
+                            "event": "pipeline_name_conflict",
+                            "pipeline_name": pipeline.name,
+                            "classes": list(places),
+                        },
+                    )
                 return
 
             self._pipelines[pipeline.name] = pipeline
             logger.debug(
                 "Registered pipeline: %s", pipeline.name, extra={"event": "pipeline_registered"}
             )
+
+    def conflicts(self) -> Dict[str, List[str]]:
+        """Names claimed by more than one pipeline class: name -> the classes, first first."""
+        with self._registry_lock:
+            return {name: list(places) for name, places in self._conflicts.items()}
+
+    def failures(self) -> Dict[str, str]:
+        """Pipelines whose construction raised: name -> ``"Type: message"``."""
+        with self._registry_lock:
+            return {
+                name: reason
+                for name, reason in self._failures.items()
+                if name not in self._pipelines
+            }
 
     def get(self, name: str) -> Optional["AbstractPipeline"]:
         """
@@ -150,7 +192,27 @@ class PipelineRegistry:
         with self._registry_lock:
             self._pipelines.clear()
             self._failures.clear()
+            self._conflicts.clear()
+
+
+def _location(pipeline: "AbstractPipeline") -> str:
+    """Where a pipeline's class is defined: ``module.QualName``."""
+    cls = type(pipeline)
+    return f"{cls.__module__}.{cls.__qualname__}"
 
 
 # Global singleton instance
 pipeline_registry = PipelineRegistry()
+
+
+def _import_failures_hint(limit: int = 3) -> str:
+    """The files discovery could not import, as a message suffix ("" when none)."""
+    from reflowfy.core.pipeline_discovery import load_failures
+    from reflowfy.core.secrets import mask_error_text
+
+    failures = sorted(load_failures().items())
+    if not failures:
+        return ""
+    shown = "; ".join(f"{path}: {mask_error_text(reason)}" for path, reason in failures[:limit])
+    more = f"; and {len(failures) - limit} more" if len(failures) > limit else ""
+    return f" (it may be in a file that failed to import: {shown}{more})"

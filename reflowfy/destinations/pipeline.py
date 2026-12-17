@@ -20,13 +20,16 @@ target and params become one run).
 
 from typing import Any, Dict, List, Optional
 
-from reflowfy.core.pipeline_starts import check_target, request_start
+from reflowfy.core.pipeline_starts import check_rate_limit, check_target, request_start
 from reflowfy.core.start_buffer import ORIGIN_DESTINATION, StartRequest
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 
 
 class PipelineDestination(BaseDestination):
     """Hands the records it is sent to a run of a PushPipeline (see the module doc)."""
+
+    # Nothing leaves the system: the child run has its own limits.
+    record_pacing = "none"
 
     def __init__(
         self,
@@ -38,6 +41,7 @@ class PipelineDestination(BaseDestination):
         self.owner = f"pipeline_destination({pipeline!r})"
         # Checked here, inside define_destination, so a wrong target fails the job there
         # and not after the transformations ran. records=[] stands for "will be pushed".
+        check_rate_limit(self.owner, rate_limit)
         given = check_target(pipeline, records=[], params=params, owner=self.owner)
         super().__init__(
             {"pipeline": pipeline, "params": given, "rate_limit": rate_limit}, retry_config

@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 import reflowfy.reflow_manager.database as database
-from reflowfy.store.db_settings import async_connect_args, sync_connect_args
+from reflowfy.store.db_settings import async_connect_args, database_url, sync_connect_args
 
 PG = "postgresql://u:p@db:5432/reflowfy"
 PG_ASYNC = "postgresql+asyncpg://u:p@db:5432/reflowfy"
@@ -91,6 +91,8 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
             "execution_id",
             "deduplicated_jobs",
             "rate_limit",
+            "record_rate_limit",
+            "rate_limit_changed_at",
             "driver_id",
             "driver_heartbeat_at",
             "plan_complete",
@@ -106,6 +108,7 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
             "records_out",
             "records_skipped",
             "records_deduplicated",
+            "no_data",
         ],
         "pipeline_schedules": ["pipeline_name", "paused", "paused_at", "paused_reason"],
     }
@@ -159,6 +162,19 @@ def test_a_missing_schedule_paused_column_is_added(monkeypatch):
     ]
 
 
+def test_a_missing_execution_no_data_column_is_added(monkeypatch):
+    """An upgrade adds `no_data` (NOT NULL, default false: every earlier run had data)."""
+    engine = _FakeEngine()
+    _patch(monkeypatch, engine, missing="no_data")
+
+    database._apply_column_migrations()
+
+    adds = [s for s in engine.statements if "ADD COLUMN" in s]
+    assert adds == [
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS no_data BOOLEAN NOT NULL DEFAULT FALSE"
+    ]
+
+
 def test_adding_hooks_finished_at_backfills_it_in_the_same_transaction(monkeypatch):
     """Rows from before the column must not look like hooks cut short (F3 sweep)."""
     engine = _FakeEngine()
@@ -199,3 +215,26 @@ def test_a_missing_column_that_cannot_be_added_is_an_error(monkeypatch):
 
     with pytest.raises(OperationalError):
         database._apply_column_migrations()
+
+
+@pytest.mark.parametrize(
+    "password,expected",
+    [("p@ss", "p@ss"), ("a:b#c?d/e", "a:b#c?d/e"), ("plain", "plain"), ("p%40ss", "p@ss")],
+)
+def test_the_charts_raw_password_is_encoded_in_the_url(
+    monkeypatch: pytest.MonkeyPatch, password: str, expected: str
+) -> None:
+    # The chart writes $(DATABASE_PASSWORD) into the URL verbatim: "p@ss" made the host
+    # "ss@reflowfy-postgresql". One already percent-encoded is kept as it is.
+    from sqlalchemy.engine import make_url
+
+    monkeypatch.setenv("DATABASE_PASSWORD", password)
+    monkeypatch.setenv("DATABASE_URL", f"postgresql://u:{password}@reflowfy-postgresql:5432/db")
+    url = make_url(database_url())
+    assert (url.host, url.password, url.database) == ("reflowfy-postgresql", expected, "db")
+
+
+def test_a_url_without_the_password_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_PASSWORD", "p@ss")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:other@h:5432/db")
+    assert database_url() == "postgresql://u:other@h:5432/db"

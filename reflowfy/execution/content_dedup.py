@@ -85,6 +85,15 @@ CLAIM_CHUNK_SIZE = 1000
 DedupKey = Union[str, Callable[[Any, Any], Any]]
 
 
+class DedupKeyMissing(KeyError):
+    """A record has no ``dedup_key`` field. A ``KeyError`` (never retried) whose text is
+    the message itself: ``str(KeyError(msg))`` quotes it, and the job's error read
+    ``"dedup_key 'id': ..."`` in double quotes."""
+
+    def __str__(self) -> str:
+        return str(self.args[0]) if self.args else ""
+
+
 def record_identity(record: Any, dedup_key: Optional[DedupKey], runtime_params: Any) -> Any:
     """What identifies one record for dedup: the whole record, one field, or a key function.
 
@@ -94,8 +103,21 @@ def record_identity(record: Any, dedup_key: Optional[DedupKey], runtime_params: 
     if dedup_key is None:
         return to_json_safe(record)
     if isinstance(dedup_key, str):
-        return to_json_safe(record[dedup_key])
-    return to_json_safe(dedup_key(record, runtime_params))
+        try:
+            return to_json_safe(record[dedup_key])
+        except KeyError:
+            # The bare KeyError said only "'order_id'".
+            raise DedupKeyMissing(
+                f"dedup_key {dedup_key!r}: a record has no field {dedup_key!r}"
+            ) from None
+    try:
+        return to_json_safe(dedup_key(record, runtime_params))
+    except KeyError as e:
+        # The bare KeyError said only "'id'": name the key function and the missing key.
+        name = getattr(dedup_key, "__name__", type(dedup_key).__name__)
+        raise DedupKeyMissing(
+            f"dedup_key {name}: KeyError {e} (a record or the params lack that key)"
+        ) from e
 
 
 def compute_record_hash(

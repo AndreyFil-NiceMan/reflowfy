@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -22,6 +22,8 @@ router = APIRouter()
 
 class PauseScheduleRequest(BaseModel):
     """Optional body of a pause: why, shown on the schedule until it is resumed."""
+
+    model_config = ConfigDict(extra="forbid")
 
     reason: Optional[str] = Field(default=None, max_length=500)
 

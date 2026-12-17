@@ -106,3 +106,105 @@ def test_module_name_defaults_to_env(project_on_path, monkeypatch):
     monkeypatch.setenv("PIPELINE_MODULE", "my_pipes")
     assert discover_and_load_pipelines() >= 1
     assert sys.modules["my_pipes.p"].LOADED is True
+
+
+# --- load failures are kept, not only logged -------------------------------------
+
+
+@pytest.fixture
+def fresh_failures(monkeypatch):
+    """``_load_failures`` is process-wide: start each test with none."""
+    from reflowfy.core import pipeline_discovery
+
+    failures = {}
+    monkeypatch.setattr(pipeline_discovery, "_load_failures", failures)
+    return failures
+
+
+def test_a_file_that_fails_to_import_is_recorded_with_its_error(project_on_path, fresh_failures):
+    from reflowfy.core.pipeline_discovery import load_failures
+
+    pkg = project_on_path / "pipelines"
+    _write(pkg / "__init__.py", "")
+    _write(pkg / "broken.py", "raise ImportError('no module named nowhere')\n")
+    _write(pkg / "ok.py", "LOADED = True\n")
+
+    assert _scan_directory("pipelines", "pipeline") == 1
+
+    failures = load_failures()
+    assert list(failures) == [str(pkg / "broken.py")]
+    assert failures[str(pkg / "broken.py")] == "ImportError: no module named nowhere"
+    # A copy: changing it does not change what discovery recorded.
+    failures.clear()
+    assert len(load_failures()) == 1
+
+
+def test_a_file_fixed_before_the_next_scan_is_no_longer_a_failure(project_on_path, fresh_failures):
+    from reflowfy.core.pipeline_discovery import load_failures
+
+    pkg = project_on_path / "pipelines"
+    _write(pkg / "__init__.py", "")
+    _write(pkg / "flaky.py", "def broken(:\n")  # a SyntaxError
+    _scan_directory("pipelines", "pipeline")
+    assert load_failures()[str(pkg / "flaky.py")].startswith("SyntaxError: ")
+
+    _write(pkg / "flaky.py", "FIXED_AND_NOW_LOADING = True\n")
+    assert _scan_directory("pipelines", "pipeline") == 1
+    assert load_failures() == {}
+
+
+def test_discovery_done_counts_the_files_that_failed(project_on_path, fresh_failures, caplog):
+    import logging
+
+    for component in ("sources", "destinations", "transformations"):
+        _write(project_on_path / component / "__init__.py", "")
+    pkg = project_on_path / "pipes_with_one_broken"
+    _write(pkg / "__init__.py", "")
+    _write(pkg / "good.py", "LOADED = True\n")
+    _write(pkg / "bad.py", "raise RuntimeError('boom at import')\n")
+
+    with caplog.at_level(logging.INFO):
+        assert discover_and_load_pipelines("pipes_with_one_broken") == 1
+
+    (done,) = [r for r in caplog.records if getattr(r, "event", "") == "discovery_done"]
+    assert done.components_loaded == 1
+    assert done.components_failed == 1
+    assert done.getMessage() == "Loaded 1 component file(s) total, 1 failed to load"
+    assert not [r for r in caplog.records if getattr(r, "event", "") == "discovery_empty"]
+
+
+def test_only_failures_is_not_an_empty_project(project_on_path, fresh_failures, caplog):
+    import logging
+
+    for component in ("sources", "destinations", "transformations"):
+        _write(project_on_path / component / "__init__.py", "")
+    pkg = project_on_path / "pipes_all_broken"
+    _write(pkg / "__init__.py", "")
+    _write(pkg / "bad.py", "raise RuntimeError('boom at import')\n")
+
+    with caplog.at_level(logging.INFO):
+        assert discover_and_load_pipelines("pipes_all_broken") == 0
+
+    events = [getattr(r, "event", "") for r in caplog.records]
+    assert "discovery_empty" not in events
+    (done,) = [r for r in caplog.records if getattr(r, "event", "") == "discovery_done"]
+    assert (done.components_loaded, done.components_failed) == (0, 1)
+
+
+def test_a_clean_discovery_logs_no_failed_count_in_its_message(
+    project_on_path, fresh_failures, caplog
+):
+    import logging
+
+    for component in ("sources", "destinations", "transformations"):
+        _write(project_on_path / component / "__init__.py", "")
+    pkg = project_on_path / "pipes_all_good"
+    _write(pkg / "__init__.py", "")
+    _write(pkg / "good.py", "LOADED = True\n")
+
+    with caplog.at_level(logging.INFO):
+        discover_and_load_pipelines("pipes_all_good")
+
+    (done,) = [r for r in caplog.records if getattr(r, "event", "") == "discovery_done"]
+    assert done.components_failed == 0
+    assert done.getMessage() == "Loaded 1 component file(s) total"

@@ -18,6 +18,8 @@ from typer.testing import CliRunner
 import reflowfy
 from reflowfy import pipeline_registry
 from reflowfy.cli import utils
+from python_on_whales.exceptions import DockerException
+
 from reflowfy.cli.commands import build as build_mod
 from reflowfy.cli.commands import check as check_mod
 from reflowfy.cli.commands import init_cmd as init_mod
@@ -36,8 +38,12 @@ def _cwd(tmp_path, monkeypatch) -> None:
     (tmp_path / "pyproject.toml").write_text("[project]\nname = 'p'\n")
     (tmp_path / "uv.lock").write_text("version = 1\n")
     monkeypatch.setattr(console, "_width", 300)
-    for name in ("REGISTRY", "PROJECT", "REFLOWFY_BASE_IMAGE"):
+    for name in ("REGISTRY", "PROJECT", "REFLOWFY_BASE_IMAGE", "IMAGE_TAG"):
         monkeypatch.delenv(name, raising=False)
+    # The base image counts as loaded unless a test says otherwise (no real docker).
+    monkeypatch.setattr(
+        utils, "_run_quietly", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0)
+    )
 
 
 def cli(*args: str, **kwargs: Any) -> Any:
@@ -135,6 +141,38 @@ class TestBuild:
         result = cli("build", "--registry", "reg")
         assert result.exit_code == 1
         assert "unauthorized" in result.output
+
+    def test_image_tag_from_the_environment_is_the_tag_deploy_asks_for(self, docker, monkeypatch):
+        monkeypatch.setenv("IMAGE_TAG", "r4env")
+        result = cli("build", "--registry", "reg", "--no-push")
+        assert result.exit_code == 0, result.output
+        assert docker.build.call_args_list[0].kwargs["tags"] == ["reg/reflowfy/reflowfy-api:r4env"]
+
+    def test_a_blank_image_tag_keeps_the_version_tags(self, docker, monkeypatch):
+        monkeypatch.setenv("IMAGE_TAG", "")
+        result = cli("build", "--registry", "reg", "--no-push")
+        assert result.exit_code == 0, result.output
+        assert len(docker.build.call_args_list[0].kwargs["tags"]) == 2
+
+    def test_no_push_does_not_claim_a_push(self, docker):
+        result = cli("build", "--registry", "reg", "--no-push")
+        assert "Build Complete (not pushed)" in result.output
+        assert "Push Complete" not in result.output
+
+    def test_a_docker_failure_names_the_exit_code_not_a_missing_stack_trace(self, docker):
+        docker.push.side_effect = DockerException(["docker", "push", "x"], 1)
+        result = cli("build", "--registry", "reg")
+        assert result.exit_code == 1
+        assert "docker exited with code 1; its error is in the output above" in result.output
+        assert "registry reachable" in result.output
+        assert "stacktrace" not in result.output
+
+    def test_a_docker_build_failure_without_push_says_build(self, docker):
+        docker.build.side_effect = DockerException(["docker", "build", "."], 2)
+        result = cli("build", "--registry", "reg", "--no-push")
+        assert result.exit_code == 1
+        assert "Failed to build reflowfy-api: docker exited with code 2" in result.output
+        assert "registry reachable" not in result.output
 
 
 # ---------------------------------------------------------------------------
@@ -272,6 +310,11 @@ class TestNew:
         assert pipeline._params_type is not None
         assert pipeline._params_type.__name__ == "OrderSyncPipelineParams"
         assert pipeline.rate_limit == 3000
+        assert (
+            "Next: implement define_source and define_destination: they raise "
+            "'is not implemented' until you do, so reflowfy test fails."
+            in " ".join(result.output.split())  # Rich wraps at the terminal's width
+        )
         # The stub hooks fail loudly rather than silently doing nothing.
         with pytest.raises(reflowfy.PipelineError, match="define_source is not implemented"):
             pipeline.define_source({})
@@ -282,7 +325,9 @@ class TestNew:
         assert "Created test" in result.output
         text = test_file.read_text()
         assert 'run_pipeline("order_sync", records=[{"id": 1, "name": "example"}])' in text
-        assert "@pytest.mark.xfail(" in text and "strict=True" in text
+        # xfail only on the stub's own error: a bug in a step still fails the suite.
+        assert "@pytest.mark.xfail" not in text
+        assert 'if result.error is not None and "is not implemented" in str(result.error):' in text
         compile(text, "test_order_sync.py", "exec")
         test_file.write_text("# mine\n")
         (tmp_path / "src" / "pipelines" / "order_sync.py").unlink()
@@ -298,6 +343,8 @@ class TestNew:
         text = path.read_text()
         assert "class OrderPushPipeline(PushPipeline[OrderPushPipelineParams]):" in text
         assert "records_per_job = 100" in text
+        assert "Next: implement define_destination: they raise" in result.output
+        assert "define_source and" not in result.output
 
         _import(path, "generated_order_push")
         pipeline = pipeline_registry.get("order_push")
@@ -310,6 +357,16 @@ class TestNew:
         assert "`records` is the pushed input" in test_text
         assert 'assert result.sent == [{"id": 1, "name": "example"}]' in test_text
         compile(test_text, "test_order_push.py", "exec")
+
+    @pytest.mark.parametrize("extra", [[], ["--push"]])
+    def test_new_pipeline_imports_only_from_the_top_level(self, tmp_path, extra):
+        # An agent copies the scaffold's imports; deep ones taught it the wrong paths.
+        assert cli("new", "pipeline", "flat_imports", *extra).exit_code == 0
+        text = (tmp_path / "src" / "pipelines" / "flat_imports.py").read_text()
+        assert "from reflowfy." not in text
+        assert "from reflowfy import BaseDestination" in text
+        # The reserved keys are optional: the push comment reads one with .get().
+        assert 'runtime_params["pushed_records"]' not in text
 
     def test_pipeline_suffix_is_not_doubled(self, tmp_path):
         assert cli("new", "pipeline", "users_pipeline").exit_code == 0
@@ -480,6 +537,73 @@ class TestInit:
         assert not (tmp_path / "proj" / ".env").exists()
         assert "Could not create tests" in result.output
 
+    FOLDERS = ("pipelines", "sources", "destinations", "transformations", "queries")
+
+    def test_a_folder_already_there_says_exists(self, tmp_path):
+        (tmp_path / "proj" / "src" / "pipelines").mkdir(parents=True)
+
+        first = cli("init", "proj", "--agent", "none")
+
+        assert first.exit_code == 0, first.output
+        assert "✔ Exists src/pipelines/" in first.output
+        assert "Created src/pipelines/" not in first.output
+        for folder in self.FOLDERS[1:]:
+            assert f"✅ Created src/{folder}/" in first.output
+
+        again = cli("init", "proj", "--agent", "none")
+
+        assert again.exit_code == 0, again.output
+        for folder in self.FOLDERS:
+            assert f"✔ Exists src/{folder}/" in again.output
+            assert f"Created src/{folder}/" not in again.output
+
+    def test_the_agents_note_without_agents(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("REFLOWFY_DOCS_URL", raising=False)
+        result = cli("init", "proj", "--agent", "none")
+        assert result.exit_code == 0, result.output
+        assert "Coding agents: none set up (reflowfy skill install adds them)." in result.output
+        assert "AGENTS.md and the reflowfy skill were written" not in result.output
+        assert not (tmp_path / "proj" / "AGENTS.md").exists()
+
+    def test_the_agents_note_without_a_docs_server(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("REFLOWFY_DOCS_URL", raising=False)
+        result = cli("init", "proj", "--agent", "claude")
+        assert result.exit_code == 0, result.output
+        assert (
+            "Coding agents: AGENTS.md and the reflowfy skill were written, but no docs"
+            in result.output
+        )
+        assert "server is configured: reflowfy skill install --docs-url <address>." in result.output
+        assert "over MCP from" not in result.output
+        assert (tmp_path / "proj" / "AGENTS.md").exists()
+
+    @pytest.mark.parametrize("given", ["http://docs.local:8080", "http://docs.local:8080/mcp"])
+    def test_the_agents_note_names_the_docs_server(self, tmp_path, monkeypatch, given):
+        monkeypatch.delenv("REFLOWFY_DOCS_URL", raising=False)
+        result = cli("init", "proj", "--agent", "claude", "--docs-url", given)
+        assert result.exit_code == 0, result.output
+        assert "the docs over MCP from http://docs.local:8080/mcp." in result.output
+        assert "no docs" not in result.output
+        assert "/mcp/mcp" not in result.output
+
+
+class TestReportInstall:
+    def test_it_returns_what_it_did(self, tmp_path, monkeypatch):
+        from reflowfy.agent import InstallResult
+        from reflowfy.cli.commands.skill_cmd import report_install
+
+        monkeypatch.delenv("REFLOWFY_DOCS_URL", raising=False)
+        first = report_install(tmp_path, "claude", False, "http://docs.local:8080")
+
+        assert isinstance(first, InstallResult)
+        assert "AGENTS.md" in first.created and "CLAUDE.md" in first.created
+        assert (first.docs_url, first.docs_mcp) == ("http://docs.local:8080", True)
+
+        again = report_install(tmp_path, "claude", False)
+
+        assert "AGENTS.md" in again.kept
+        assert (again.docs_url, again.docs_mcp) == (None, False)
+
 
 # ---------------------------------------------------------------------------
 # cli/utils.py
@@ -520,3 +644,73 @@ class TestUtils:
 
     def test_dockerfiles_from_package_templates(self):
         assert utils.get_dockerfiles_path() == utils.get_package_path() / "templates"
+
+
+class TestBaseImage:
+    """`run --build` / `build` warn when the base image is not loaded: the build used to
+    fail with BuildKit's "pull access denied" and nothing about docker load."""
+
+    def test_the_environment_wins_then_dot_env_then_the_default(self, tmp_path, monkeypatch):
+        assert utils.base_image(tmp_path) == "reflowfy-base:latest"
+        (tmp_path / ".env").write_text("# c\nOTHER=1\nREFLOWFY_BASE_IMAGE='base:env-file'\n")
+        assert utils.base_image(tmp_path) == "base:env-file"
+        monkeypatch.setenv("REFLOWFY_BASE_IMAGE", "base:shell")
+        assert utils.base_image(tmp_path) == "base:shell"
+
+    @pytest.mark.parametrize(
+        "line,image",
+        [
+            ("REFLOWFY_BASE_IMAGE=base:scaffold  # Base image for the services", "base:scaffold"),
+            ('REFLOWFY_BASE_IMAGE="base:quoted#1"  # comment', "base:quoted#1"),
+            ("REFLOWFY_BASE_IMAGE=base:tag#not-a-comment", "base:tag#not-a-comment"),
+        ],
+    )
+    def test_a_dot_env_comment_is_not_part_of_the_image(self, tmp_path, monkeypatch, line, image):
+        # The scaffolded line carries a comment; with the variable set but blank in the
+        # shell, the whole line after "=" was taken as the image name.
+        monkeypatch.setenv("REFLOWFY_BASE_IMAGE", "")
+        (tmp_path / ".env").write_text(line + "\n")
+        assert utils.base_image(tmp_path) == image
+
+    def test_an_empty_value_in_dot_env_means_the_default(self, tmp_path):
+        (tmp_path / ".env").write_text("REFLOWFY_BASE_IMAGE=\n")
+        assert utils.base_image(tmp_path) == "reflowfy-base:latest"
+
+    def test_run_build_warns_when_the_image_is_not_loaded(self, commands, monkeypatch):
+        asked: List[List[str]] = []
+
+        def missing(cmd: List[str], **kwargs: Any) -> subprocess.CompletedProcess:
+            asked.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1)
+
+        monkeypatch.setattr(utils, "_run_quietly", missing)
+        result = cli("run", "--build", "-d")
+
+        assert result.exit_code == 0, result.output
+        assert asked == [["docker", "image", "inspect", "reflowfy-base:latest"]]
+        assert "Base image reflowfy-base:latest is not loaded" in result.output
+        assert "docker load" in result.output
+
+    def test_a_loaded_image_says_nothing(self, commands):
+        result = cli("run", "--build", "-d")
+        assert "is not loaded" not in result.output
+
+    def test_docker_that_cannot_run_is_left_to_the_build(self, commands, monkeypatch):
+        def cannot(cmd: List[str], **kwargs: Any) -> None:
+            raise FileNotFoundError("docker")
+
+        monkeypatch.setattr(utils, "_run_quietly", cannot)
+        result = cli("run", "--build", "-d")
+        assert result.exit_code == 0 and "is not loaded" not in result.output
+
+    def test_build_uses_the_image_from_dot_env(self, docker, tmp_path, monkeypatch):
+        (tmp_path / ".env").write_text("REFLOWFY_BASE_IMAGE=base:from-env-file\n")
+        monkeypatch.setattr(
+            utils, "_run_quietly", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1)
+        )
+        result = cli("build", "--registry", "reg", "--project", "p", "--no-push")
+
+        assert result.exit_code == 0, result.output
+        assert "Base image base:from-env-file is not loaded" in result.output
+        build_args = docker.build.call_args_list[0].kwargs["build_args"]
+        assert build_args == {"REFLOWFY_BASE_IMAGE": "base:from-env-file"}

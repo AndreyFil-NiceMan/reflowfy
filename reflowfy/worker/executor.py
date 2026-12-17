@@ -8,14 +8,18 @@ deduplicates and sends, then records the outcome. The row writes and dedup claim
 import asyncio
 import time
 import traceback
-from typing import Any, Dict, List, Optional, cast
+from functools import cached_property
+from typing import Any, Callable, Dict, List, Optional, cast
 
 
 from reflowfy.core.async_utils import call_hook
-from reflowfy.core.exceptions import pipeline_step
+from reflowfy.core.exceptions import failure_type, pipeline_step
+from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
+from reflowfy.core.record_rate import RecordRateStopped, record_rate_scope
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.retry import count_retries
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_DESTINATION,
     collect_starts,
@@ -27,6 +31,16 @@ from reflowfy.core.start_buffer import (
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
+from reflowfy.execution.record_rate import (
+    HeldTokens,
+    JobPacer,
+    RateOf,
+    cached_rate_of,
+    database_give_back,
+    database_rate_of,
+    database_take,
+    max_poll_seconds,
+)
 from reflowfy.execution.job_runner import (
     log_job_dropped,
     run_job_records_async,
@@ -37,9 +51,10 @@ from reflowfy.observability.context import log_context
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import extract_and_attach
 from reflowfy.store.states import JobState
+from reflowfy.store.token_bucket import record_bucket_key
 
 from reflowfy.worker.job_stats import JobStats, report_steps
-from reflowfy.worker.job_store import JobStore
+from reflowfy.worker.job_store import PAUSED_EXECUTION, JobStore
 
 logger = get_logger("worker.executor")
 
@@ -56,6 +71,27 @@ def _depth_of(metadata: Any) -> int:
         return 0
     depth: Any = cast(Dict[str, Any], metadata).get("pipeline_depth")
     return depth if isinstance(depth, int) and depth > 0 else 0
+
+
+def _record_rate_of(metadata: Any) -> Optional[float]:
+    """The pipeline's record rate limit the job carries (records/min; None: none)."""
+    if not isinstance(metadata, dict):
+        return None
+    rate: Any = cast(Dict[str, Any], metadata).get("record_rate_limit")
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate <= 0:
+        return None
+    return float(rate)
+
+
+def _tokens_for(destination: Any, records: List[Any]) -> int:
+    """Record-rate tokens a send takes: one per record per destination it goes to (a
+    ``pipeline_destination``, paced ``none``, takes none)."""
+    if isinstance(destination, RecordDestination):
+        return sum(
+            sum(1 for d in destination.destinations_for(record) if d.record_pacing != "none")
+            for record in records
+        )
+    return 0 if destination.record_pacing == "none" else len(records)
 
 
 class WorkerExecutor(JobStore):
@@ -89,6 +125,10 @@ class WorkerExecutor(JobStore):
         if stats.success and stats.records_deduplicated:
             metrics.records_deduplicated_total.labels(pipeline=pipeline).inc(
                 stats.records_deduplicated
+            )
+        if stats.record_rate_wait_seconds:
+            metrics.record_rate_wait_seconds_total.labels(pipeline=pipeline).inc(
+                stats.record_rate_wait_seconds
             )
         for step, retries in stats.step_retries.items():
             metrics.step_retries_total.labels(pipeline=pipeline, step=step).inc(retries)
@@ -185,6 +225,101 @@ class WorkerExecutor(JobStore):
         finally:
             self.record_job_metrics(pipeline_name, stats)
 
+    @cached_property
+    def _record_rates(self) -> RateOf:
+        """Each run's record rate, read at most once a second by this worker."""
+        return cached_rate_of(database_rate_of(self._async_session))
+
+    @cached_property
+    def _held_tokens(self) -> HeldTokens:
+        """Record tokens this worker's jobs left unused, kept for each run's next job."""
+        return HeldTokens(database_give_back(self._async_session))
+
+    async def close(self) -> None:
+        """Give back the record tokens still held, then close the database connections."""
+        if "_held_tokens" in self.__dict__:
+            await self._held_tokens.close()
+        await super().close()
+
+    async def _pacer_for(
+        self,
+        stats: JobStats,
+        pipeline_name: str,
+        execution_id: str,
+        metadata: Any,
+        tokens: Callable[[], int],
+    ) -> Optional[JobPacer]:
+        """The job's record-rate pacer; None when its run has no record rate limit.
+
+        The run's record bucket decides, read before every job (at most once a second per
+        run, :func:`cached_rate_of`): a limit set (or changed) with
+        ``PATCH /executions/{id}/rate-limit`` after the job was planned applies to it too.
+        A limit the job was planned with but no bucket means the run ended: the pacer's
+        first take stops the job. A bucket at rate 0 (the limit lifted mid-run) means no
+        limit: no pacer, so a destination that cannot be paced (a batch api_destination)
+        sends again. ``tokens()`` is what the send will take, counted only for a limited
+        job (it asks every record's destinations).
+        """
+        key = record_bucket_key(pipeline_name, execution_id)
+        planned = _record_rate_of(metadata)
+        try:
+            rate = await self._record_rates(key)
+        except Exception:
+            # Fails open like the claim: no job waits on a lookup of a limit it may not have.
+            logger.warning(
+                "Could not read the run's record rate limit; sending at the planned rate",
+                exc_info=True,
+                extra={"event": "record_rate_lookup_failed"},
+            )
+            rate = None
+        if (rate is None and planned is None) or rate == 0:
+            return None
+        stats.record_rate_limit = rate * 60.0 if rate is not None else planned
+        wanted = tokens()
+        pacer = JobPacer(
+            key,
+            stats.record_rate_limit or 0.0,
+            database_take(self._async_session),
+            wanted,
+            held=self._held_tokens,
+        )
+        expected, limit = pacer.expected_seconds(), max_poll_seconds()
+        if expected > 0.8 * limit:
+            logger.warning(
+                "Sending %d records (per destination) at %g/min takes about %.0fs, close to "
+                "the worker's %.0fs per message (KAFKA_MAX_POLL_INTERVAL_MS): plan smaller jobs",
+                wanted,
+                stats.record_rate_limit,
+                expected,
+                limit,
+                extra={
+                    "event": "record_rate_job_too_long",
+                    "expected_seconds": round(expected),
+                    "max_poll_seconds": round(limit),
+                },
+            )
+        return pacer
+
+    @staticmethod
+    def _report_pacing(stats: JobStats, pacer: JobPacer) -> None:
+        """Keep what the record rate limit cost the job; log it when the job waited."""
+        pacer.finish()  # what it did not use goes to the run's next job on this worker
+        stats.record_rate_tokens = pacer.tokens
+        stats.record_rate_sends = pacer.sends
+        stats.record_rate_carried = pacer.carried
+        stats.record_rate_wait_seconds = pacer.wait_seconds
+        if pacer.wait_seconds > 0:
+            logger.info(
+                "Job paced by its record rate limit: %d records, waited %.2fs",
+                pacer.tokens,
+                pacer.wait_seconds,
+                extra={
+                    "event": "record_rate_paced",
+                    "record_rate_tokens": pacer.tokens,
+                    "wait_seconds": round(pacer.wait_seconds, 3),
+                },
+            )
+
     async def _set_retry_params(
         self, job_id: str, stats: "JobStats", runtime_params: Dict[str, Any]
     ) -> None:
@@ -214,6 +349,7 @@ class WorkerExecutor(JobStore):
         # job_id/execution_id/pipeline_name are bound onto every record here by the
         # log_context() the caller entered — no need to pass them per call.
         claimed_record_hashes: List[bytes] = []
+        claimed_for: Dict[int, List[bytes]] = {}  # per destination group, for optional ones
         destination: Any = None
         heartbeat: Optional["asyncio.Task[None]"] = None
 
@@ -223,7 +359,13 @@ class WorkerExecutor(JobStore):
             # without the claim each delivery ran the job again and wrote it twice.
             blocking_state = await self._claim_job(job_id, stats)
             if blocking_state is not None:
-                if blocking_state == JobState.CANCELLED:
+                if blocking_state == PAUSED_EXECUTION:
+                    logger.info(
+                        "Execution is paused — job handed back unstarted; resume sends it",
+                        extra={"event": "job_paused"},
+                    )
+                    stats.paused = True
+                elif blocking_state == JobState.CANCELLED:
                     logger.info(
                         "Execution was cancelled — skipping job", extra={"event": "job_cancelled"}
                     )
@@ -310,6 +452,7 @@ class WorkerExecutor(JobStore):
                     job_params,
                     destination,
                     runtime_params,
+                    claimed_for,
                 )
                 stats.records_deduplicated = len(transformed_records) - len(kept)
                 if not kept:
@@ -359,44 +502,70 @@ class WorkerExecutor(JobStore):
             if isinstance(destination, RecordDestination):
                 stats.destinations = len(destination.destinations)
 
-            # Last check before anything is written: a worker that stalled past its lease
-            # (and whose job was requeued and claimed again, or cancelled) must not send
-            # the job a second time. Its dedup claims are left alone: they are held by
-            # job_id, which the delivery that owns the job now shares.
-            if not await self._still_owns(job_id, stats):
-                stats.end_time = time.time()
-                return True
-
-            if not await destination.health_check():
-                logger.error(
-                    "Destination health check failed", extra={"event": "destination_unhealthy"}
+            if not transformed_records:
+                # The transformations dropped every record (filters, on_error="skip"):
+                # nothing is sent, as reflowfy test and the docs say. A batch
+                # api_destination used to POST its body built from no records.
+                logger.info(
+                    "Nothing to send: the transformations dropped all %d records",
+                    stats.records_input,
+                    extra={"event": "job_sent_nothing", "records_in": stats.records_input},
                 )
-                stats.success = False
-                stats.error = "Destination health check failed"
-                stats.end_time = time.time()
-                if claimed_record_hashes:
-                    await self._release_claims(claimed_record_hashes, job_id)
-                self._drop_starts(pipeline_name, "the job failed")
-                await self._finish_failed_job(
-                    job_payload,
-                    execution_id,
-                    job_id,
+            else:
+                # Last check before anything is written: a worker that stalled past its lease
+                # (and whose job was requeued and claimed again, or cancelled) must not send
+                # the job a second time. Its dedup claims are left alone: they are held by
+                # job_id, which the delivery that owns the job now shares.
+                if not await self._still_owns(job_id, stats):
+                    stats.end_time = time.time()
+                    return True
+
+                with health_reasons() as reasons:
+                    healthy = await destination.health_check()
+                if not healthy:
+                    unhealthy = unhealthy_message(reasons)
+                    logger.error(unhealthy, extra={"event": "destination_unhealthy"})
+                    stats.success = False
+                    stats.error = mask_error_text(unhealthy)
+                    stats.end_time = time.time()
+                    if claimed_record_hashes:
+                        await self._release_claims(claimed_record_hashes, job_id)
+                    self._drop_starts(pipeline_name, "the job failed")
+                    await self._finish_failed_job(
+                        job_payload,
+                        execution_id,
+                        job_id,
+                        stats,
+                        DestinationError("health_check", unhealthy),
+                    )
+                    return False
+
+                logger.debug(
+                    "Sending %d records to destination",
+                    len(transformed_records),
+                    extra={"event": "destination_send"},
+                )
+                pacer = await self._pacer_for(
                     stats,
-                    DestinationError("health_check", "Destination health check failed"),
+                    pipeline_name,
+                    execution_id,
+                    job_payload.get("metadata"),
+                    lambda: _tokens_for(destination, transformed_records),
                 )
-                return False
-
-            logger.debug(
-                "Sending %d records to destination",
-                len(transformed_records),
-                extra={"event": "destination_send"},
-            )
-            dest_start = time.time()
-            await destination.send_with_retry(transformed_records, runtime_params)
-            stats.destination_write_time = time.time() - dest_start
-            if isinstance(destination, RecordDestination):
-                # Logged by the destination as each failed; kept on the job here.
-                stats.destinations_failed_optional = len(destination.failed_optional)
+                dest_start = time.time()
+                try:
+                    with record_rate_scope(pacer):
+                        await destination.send_with_retry(transformed_records, runtime_params)
+                finally:
+                    if pacer is not None:
+                        self._report_pacing(stats, pacer)
+                stats.destination_write_time = time.time() - dest_start
+                if isinstance(destination, RecordDestination):
+                    # Logged by the destination as each failed; kept on the job here.
+                    stats.destinations_failed_optional = len(destination.failed_optional)
+                    await self._release_failed_optional(
+                        destination, claimed_for, claimed_record_hashes, job_id
+                    )
 
             stats.success = True
             stats.end_time = time.time()
@@ -420,19 +589,42 @@ class WorkerExecutor(JobStore):
 
             return True
 
+        except RecordRateStopped as e:
+            # /cancel (or a force-fail) ended the execution while this job waited for
+            # record-rate tokens: its bucket is gone and nothing more may be sent.
+            logger.info(
+                "Execution ended while the job waited for its record rate limit; "
+                "stopped after %d records",
+                stats.record_rate_tokens,
+                extra={"event": "record_rate_stopped", "tokens_taken": stats.record_rate_tokens},
+            )
+            stats.record_rate_stopped = True
+            stats.error = mask_error_text(str(e))
+            stats.end_time = time.time()
+            if claimed_record_hashes:
+                await self._release_claims(claimed_record_hashes, job_id)
+            self._drop_starts(pipeline_name, "its execution ended")
+            await self._update_job_in_db(execution_id, job_id, stats)
+            return True
+
         except Exception as e:
-            tb_str = traceback.format_exc()
+            # Stored on the job and served by the API: a database error's traceback
+            # repeats the statement's bound values, which error_message leaves out.
+            tb_str = mask_error_text(traceback.format_exc())
+            # Served by /executions/{id}/jobs as stats.error and shipped with the log: an
+            # error quoting a database URL carried its password in clear in both.
+            error_text = mask_error_text(str(e))
             logger.error(
                 "Job failed: %s",
-                e,
+                error_text,
                 exc_info=True,
-                extra={"event": "job_failed", "error_type": type(e).__name__},
+                extra={"event": "job_failed", "error_type": failure_type(e)},
             )
 
             # Both the summary and the full traceback are kept on the job.
             stats.success = False
-            stats.error = str(e)
-            stats.error_type = type(e).__name__
+            stats.error = error_text
+            stats.error_type = failure_type(e)
             stats.error_traceback = tb_str
             stats.end_time = time.time()
 

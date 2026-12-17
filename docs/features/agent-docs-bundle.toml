@@ -1,0 +1,95 @@
+feature = "Agent docs from the reflowfy-docs server only: `reflowfy skill install` / `init` write the skill and the server's /mcp into the agents' MCP config; nothing in the package reads or serves the docs"
+
+[[cover]]
+what = """`reflowfy skill install` / `reflowfy init` write SKILL.md only (the skill folder is
+Reflowfy's: every other file in it, the old docs/ and references/ included, is removed and
+reported), AGENTS.md / CLAUDE.md when missing, and the `reflowfy-docs` entry pointing at
+`<--docs-url or REFLOWFY_DOCS_URL>/mcp` in .mcp.json and/or opencode.json: merged into an
+existing config, kept unless --force (so an old `reflowfy mcp` entry is replaced with --force), a
+config that is not JSON left alone with a warning. With no address no entry is written and the
+command says how to add one; init still succeeds. The docs bundle in the wheel, its cache,
+`reflowfy docs` and `reflowfy mcp` are removed: the commands exit 2. SKILL.md and AGENTS.md
+send agents to the MCP tools only. The install log's `docs_mcp` is true only when every config
+the install touched now holds this server's entry (not when one was kept or unreadable).
+`reflowfy init` also writes a .gitignore (when missing) that keeps .env, which holds the Kafka
+password, out of git, beside the .dockerignore it already wrote"""
+source = ["reflowfy/agent/__init__.py", "reflowfy/cli/commands/skill_cmd.py", "reflowfy/cli/commands/init_cmd.py", "reflowfy/cli/main.py", "reflowfy/agent/content/SKILL.md", "reflowfy/agent/content/AGENTS.md"]
+unit = [
+    "tests/unit/test_agent_context.py::TestContent::test_the_package_ships_the_skill_and_the_instructions_only",
+    "tests/unit/test_agent_context.py::TestContent::test_the_skill_names_itself_and_has_only_portable_frontmatter",
+    "tests/unit/test_agent_context.py::TestContent::test_the_version_placeholder_is_filled_everywhere",
+    "tests/unit/test_agent_context.py::TestContent::test_the_docs_are_read_only_through_the_mcp_server",
+    "tests/unit/test_agent_context.py::TestContent::test_the_skill_knows_init_writes_a_gitignore",
+    "tests/unit/test_agent_context.py::TestContent::test_every_name_imported_from_reflowfy_exists",
+    "tests/unit/test_agent_context.py::TestDocsUrl::test_the_argument_wins_over_the_environment_and_mcp_is_dropped",
+    "tests/unit/test_agent_context.py::TestInstall::test_both_writes_the_skill_the_instructions_and_both_mcp_configs",
+    "tests/unit/test_agent_context.py::TestInstall::test_the_address_comes_from_the_environment",
+    "tests/unit/test_agent_context.py::TestInstall::test_without_an_address_no_mcp_config_is_written",
+    "tests/unit/test_agent_context.py::TestInstall::test_an_old_local_entry_is_replaced_only_when_forced",
+    "tests/unit/test_agent_context.py::TestInstall::test_the_entry_joins_an_existing_config",
+    "tests/unit/test_agent_context.py::TestInstall::test_a_config_that_is_not_json_is_left_alone",
+    "tests/unit/test_agent_context.py::TestInstall::test_claude_writes_the_same_as_both",
+    "tests/unit/test_agent_context.py::TestInstall::test_opencode_writes_its_own_folder_and_no_claude_files",
+    "tests/unit/test_agent_context.py::TestInstall::test_an_unknown_agent_is_refused",
+    "tests/unit/test_init_env.py::test_init_scaffolds_a_uv_project_and_no_requirements_txt",
+    "tests/unit/test_init_env.py::test_init_keeps_existing_pyproject_and_ignore_files",
+    "tests/unit/test_agent_context.py::TestInstall::test_the_skill_is_refreshed_but_the_project_files_are_kept",
+    "tests/unit/test_agent_context.py::TestInstall::test_pages_an_older_version_copied_are_removed",
+    "tests/unit/test_agent_context.py::TestInstall::test_a_second_run_changes_nothing",
+    "tests/unit/test_agent_context.py::TestInstall::test_force_overwrites_the_project_files",
+    "tests/unit/test_agent_context.py::TestInstall::test_installing_logs_counts_under_names_logging_allows",
+    "tests/unit/test_agent_context.py::TestCommands::test_the_local_docs_commands_are_gone",
+    "tests/unit/test_agent_context.py::TestCommands::test_skill_install_writes_and_reports",
+    "tests/unit/test_agent_context.py::TestCommands::test_skill_install_without_an_address_says_how_to_add_one",
+    "tests/unit/test_agent_context.py::TestCommands::test_skill_install_takes_the_address_from_the_environment",
+    "tests/unit/test_agent_context.py::TestCommands::test_skill_install_says_what_it_refreshed",
+    "tests/unit/test_agent_context.py::TestCommands::test_skill_install_rejects_a_bad_agent_a_missing_folder_and_the_old_docs_option",
+    "tests/unit/test_agent_context.py::TestCommands::test_skill_install_reports_a_config_it_could_not_read",
+    "tests/unit/test_agent_context.py::TestCommands::test_skill_install_does_not_claim_a_server_it_did_not_write",
+    "tests/unit/test_agent_context.py::TestCommands::test_init_writes_the_agent_context_and_the_docs_server",
+    "tests/unit/test_agent_context.py::TestCommands::test_init_without_an_address_still_succeeds_and_says_so",
+    "tests/unit/test_agent_context.py::TestCommands::test_init_agent_none_skips_it_and_a_bad_value_is_refused",
+]
+e2e = ["tests/e2e/cli/test_agent_context.py::test_the_scaffolded_context_is_there_and_its_example_pipeline_runs"]
+# No distributed side: the agent context is files and CLI commands on the developer's machine.
+# The test mapped is the pipeline the docs' recipes page teaches, run on Kafka workers: what an
+# agent reading those pages over MCP writes must run there. It covers none of this code.
+e2e_dist = ["tests/e2e_distributed/test_agent_recipe.py::test_custom_source_step_router_and_dedup_on_workers"]
+
+[cover.observability]
+logs = ["agent_context_installed"]
+
+[[cover]]
+what = """`reflowfy new pipeline` (plain and --push) writes imports an agent can copy: only from the
+top-level `reflowfy` package, and the push comment reads the optional `pushed_records` with .get()"""
+source = ["reflowfy/cli/commands/new_cmd.py"]
+unit = [
+    "tests/unit/test_cli_build_run_new.py::TestNew::test_new_pipeline_imports_only_from_the_top_level",
+    "tests/unit/test_cli_build_run_new.py::TestNew::test_new_pipeline_writes_a_typed_registering_pipeline",
+    "tests/unit/test_cli_build_run_new.py::TestNew::test_new_push_pipeline_writes_a_registering_push_pipeline",
+]
+e2e = ["tests/e2e/cli/test_agent_context.py::test_the_scaffolded_context_is_there_and_its_example_pipeline_runs"]
+# A scaffold string: nothing of it runs on workers, so no distributed test can show it.
+# The feature's distributed test is mapped because the gate needs one per entry.
+e2e_dist = ["tests/e2e_distributed/test_agent_recipe.py::test_custom_source_step_router_and_dedup_on_workers"]
+
+[cover.observability]
+none = "a template string change: no decision, outcome or state at runtime"
+
+[[cover]]
+what = """`reflowfy test --json` (how an agent runs a pipeline) says why it failed when it fails before
+the report: the console writes to stderr like everything else but the report, instead of being
+muted, so a required parameter missing with --no-input or an unknown pipeline is no longer a
+silent exit 2; stdout still holds only the report"""
+source = ["reflowfy/cli/commands/test.py"]
+unit = [
+    "tests/unit/test_cli_test_command.py::TestParams::test_with_json_a_failure_before_the_report_is_said_on_stderr",
+    "tests/unit/test_cli_test_command.py::TestParams::test_flags_are_coerced_to_declared_types",
+]
+e2e = ["tests/e2e/cli/test_agent_context.py::test_the_scaffolded_context_is_there_and_its_example_pipeline_runs"]
+# A CLI command on the host: nothing of it runs on workers, so no distributed test can show it.
+# The feature's distributed test is mapped because the gate needs one per entry.
+e2e_dist = ["tests/e2e_distributed/test_agent_recipe.py::test_custom_source_step_router_and_dedup_on_workers"]
+
+[cover.observability]
+none = "the CLI's console output channel: the messages and exit codes are unchanged, they are no longer muted"

@@ -44,6 +44,7 @@ from typing import (
     Iterable,
     List,
     Literal,
+    Mapping,
     Optional,
     Set,
     Tuple,
@@ -55,13 +56,15 @@ from typing import (
 )
 
 import typing_extensions
+from datetime import datetime
+
 from croniter import croniter
 
 from reflowfy.core.async_utils import call_hook_sync
 from reflowfy.core.exceptions import pipeline_step
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.job_retry import JobRetryConfig
-from reflowfy.core.planning import ResolvedPlan
+from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.core.query_loader import QueryLoaderMixin
 from reflowfy.core.runtime_params import P, Param, RuntimeParams
 from reflowfy.core.registry import pipeline_registry
@@ -96,6 +99,7 @@ SYNC_ONLY_HOOKS: Tuple[str, ...] = (
     "define_jobs",
     "define_parameters",
     "define_rate_limit",
+    "define_record_rate_limit",
     "on_execution_complete",
     "on_execution_failed",
     "on_execution_cancelled",
@@ -124,12 +128,26 @@ def _validate_schedules(schedules: List["ScheduledRun"], pipeline_name: str) -> 
             )
         seen_names.add(run.name)
 
-        if not croniter.is_valid(run.cron):
+        fields = run.cron.split()
+        # croniter also takes 6 fields (seconds last): "0 0 1 * * *" ran every second.
+        five_fields = len(fields) == 5 or (len(fields) == 1 and fields[0].startswith("@"))
+        if not five_fields or not croniter.is_valid(run.cron):
             raise ValueError(
                 f"Pipeline '{pipeline_name}' schedule '{run.name}' has invalid cron "
                 f"expression: '{run.cron}'. "
-                f"(reflowfy uses 5-field cron: minute hour day month weekday)"
+                f"(reflowfy uses 5-field cron: minute hour day month weekday"
+                + (f"; this one has {len(fields)} fields" if not five_fields else "")
+                + ")"
             )
+        try:
+            croniter(run.cron, datetime(2000, 1, 1)).get_next(datetime)
+        except ValueError:
+            # "0 0 31 2 *" (February 31st) is valid syntax but never comes: it passed
+            # here and failed the manager's whole scheduler at startup.
+            raise ValueError(
+                f"Pipeline '{pipeline_name}' schedule '{run.name}' cron '{run.cron}' "
+                "never fires: no date matches it (a day the month does not have?)"
+            ) from None
 
 
 class PipelineMeta(ABCMeta):
@@ -208,8 +226,9 @@ def parse_object_list(value: str) -> Optional[List[Any]]:
     or a bracketed list, so it is a plain list (:func:`split_plain_list`).
 
     Raises:
-        ValueError: it starts with ``{`` but is not objects. Splitting it at its
-            commas would hand the pipeline fragments of the objects as records.
+        ValueError: it starts with ``{`` but is not objects, or with ``[`` but is
+            not a list (no closing ``]``, or a broken object inside). Splitting it
+            at its commas would hand the pipeline fragments of it as records.
     """
     import ast
     import json
@@ -229,6 +248,10 @@ def parse_object_list(value: str) -> Optional[List[Any]]:
         pass
     if text.startswith("{"):
         raise ValueError("not a JSON object or list of objects")
+    if not text.endswith("]") or "{" in text:
+        # `[1,2` or `[{"id": 1}, {"id": 2]`: broken JSON, not a plain list. Split at
+        # its commas it became `["[1", "2"]` and the run went on with those strings.
+        raise ValueError("not valid JSON (an unclosed bracket or a broken object?)")
     return None
 
 
@@ -310,6 +333,13 @@ class PipelineParameter:
                 return f"Missing required parameter: {self.name}"
             return None
 
+        # A listed choice is valid whatever the declared type (a mixed Literal["a", 1]
+        # is typed str). Same type too: 1 == True, but True is not the choice 1.
+        if self.choices and any(
+            type(choice) is type(value) and choice == value for choice in self.choices
+        ):
+            return None
+
         # Type validation
         if not self._check_type(value):
             return f"Parameter '{self.name}' must be {self.type_name}, got {type(value).__name__}"
@@ -351,6 +381,13 @@ class PipelineParameter:
         """
         if value is None:
             return self.default
+
+        if self.choices and isinstance(value, str) and value not in self.choices:
+            # Text naming a non-str choice: a mixed Literal["a", 1] is typed str, so
+            # "1" stayed "1" and was refused although 1 is a choice.
+            for choice in self.choices:
+                if not isinstance(choice, (str, bool)) and str(choice) == value:
+                    return choice
 
         # Already correct type
         if self._check_type(value):
@@ -438,6 +475,14 @@ _REQUIREDNESS_MARKERS = frozenset(
 )
 
 
+# What a parameter can be: a JSON value of one of these kinds.
+_PARAM_TYPES = frozenset({str, int, float, bool, list, dict})
+
+# Names the generated run route takes for itself (``?mode=``, ``?rate_limit=``, the
+# body): a parameter named like one leaves the pipeline with no route.
+RESERVED_ROUTE_PARAMS = frozenset({"mode", "rate_limit", "record_rate_limit", "body"})
+
+
 def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
     """Derive the runtime parameter declarations from a params TypedDict.
 
@@ -507,22 +552,41 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
             # isinstance() and the `param_type in (list, dict)` body/query split
             # both need a bare runtime type, so list[int] must collapse to list.
             param_type = get_origin(hint) or hint
-            # A real union has no single runtime type. On 3.14 `Union` is itself a class, so
-            # the isinstance(type) check below would let it through as the "type".
+            # A real union has no single runtime type: it is taken as a str (a CLI or
+            # query value). On 3.14 `Union` is itself a class.
             if param_type in _UNION_ORIGINS:
                 param_type = str
+            # date, tuple, set, Any...: no JSON or CLI value would ever
+            # pass the check, so the pipeline could never run. Say so where it is declared.
+            if param_type not in _PARAM_TYPES:
+                raise TypeError(
+                    f"{params_type.__name__}.{key} is annotated {_hint_name(hint)}: a "
+                    "parameter's type must be str, int, float, bool, list or dict (or a "
+                    "Literal of values, for choices). Take a str and parse it in the pipeline."
+                )
 
-        params.append(
-            PipelineParameter(
-                name=key,
-                description=marker.description,
-                required=key in required,
-                param_type=param_type if isinstance(param_type, type) else str,
-                default=marker.default,
-                choices=choices,
-            )
+        param = PipelineParameter(
+            name=key,
+            description=marker.description,
+            required=key in required,
+            param_type=param_type,
+            default=marker.default,
+            choices=choices,
         )
+        # The manager checks the defaults it applies, so a wrong one refused every run
+        # that did not override it, while `reflowfy test` ran with it.
+        problem = None if marker.default is None else param.validate(marker.default)
+        if problem:
+            raise ValueError(f"{params_type.__name__}.{key} has a default that fails: {problem}")
+        params.append(param)
     return params
+
+
+def _hint_name(hint: Any) -> str:
+    """``date``, ``Tuple[int, int]``, ``Any``: how the annotation reads in source."""
+    if isinstance(hint, type) and get_origin(hint) is None:
+        return hint.__name__
+    return str(hint).replace("typing.", "")
 
 
 class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
@@ -543,6 +607,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
       is split into jobs (e.g. call an API and chunk the response yourself)
     - Override `define_parameters()` to expose required runtime parameters
     - Override `define_rate_limit()` for dynamic rate limiting
+    - Set `record_rate_limit` (or override `define_record_rate_limit()`) to cap the
+      records sent per minute, across every worker
     - Override `should_apply_transformation()` for runtime condition checks
     - Set `job_retry` (a :class:`JobRetryConfig`) to retry jobs that fail transiently
     - Override `on_execution_complete()` / `on_execution_failed()` /
@@ -556,6 +622,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         name: Unique pipeline identifier (must be set by subclass)
         description: Optional description shown in the Swagger UI
         rate_limit: Optional rate limit in jobs per minute (e.g., 50)
+        record_rate_limit: Optional limit in records sent per minute, all workers together
         config: Additional pipeline-specific configuration
     """
 
@@ -567,6 +634,11 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
 
     # Optional rate limit in jobs per minute (overridable per-request via define_rate_limit)
     rate_limit: Optional[float] = None
+
+    # Optional limit in records sent per minute, every worker of a run together
+    # (overridable per-request via define_record_rate_limit and /run's record_rate_limit).
+    # Applied by the workers as they send: each record costs a token its first time.
+    record_rate_limit: Optional[float] = None
 
     # Additional configuration
     config: Dict[str, Any] = {}
@@ -623,6 +695,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         enable_duplicate_records: Optional[bool] = None,
         dedup_key: Optional[Union[str, Callable[[Any, Any], Any]]] = None,
         job_retry: Optional[JobRetryConfig] = None,
+        record_rate_limit: Optional[float] = None,
     ):
         """
         Initialize the abstract pipeline.
@@ -635,9 +708,12 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             dedup_key: What identifies a record for dedup — a field name or
                 ``fn(record, runtime_params)``; None hashes the whole record
             job_retry: Retry jobs that fail transiently (see :class:`JobRetryConfig`)
+            record_rate_limit: Records sent per minute, every worker together
         """
         if rate_limit is not None:
             self.rate_limit = rate_limit
+        if record_rate_limit is not None:
+            self.record_rate_limit = record_rate_limit
         if config is not None:
             self.config = config
         if enable_duplicate_records is not None:
@@ -679,6 +755,12 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                 f"Pipeline name '{self.name}' must contain only alphanumeric "
                 "characters, underscores, or hyphens"
             )
+
+        # A parameter no value can satisfy, or a default its own type refuses, is a
+        # declaration error: raised here, the pipeline is reported as failing to
+        # construct (`reflowfy validate`, GET /pipelines problems) instead of every run.
+        if self._params_type is not None:
+            params_from_typeddict(self._params_type)
 
         # Validate schedules (belt-and-suspenders: covers a subclass that sets
         # `schedules` dynamically rather than in the class namespace).
@@ -752,7 +834,19 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             ...     for tenant in params["tenants"]:
             ...         yield job(rows_for(tenant), tenant=tenant)
         """
-        return self.define_source(runtime_params)
+        source = self.define_source(runtime_params)
+        if isinstance(source, list):
+            # Read as a plan, each element one job: a list of record dicts used to fail
+            # with an error naming define_jobs, which the author never wrote.
+            for item in source:
+                if not (isinstance(item, (list, PlannedJob)) or hasattr(item, "split")):
+                    raise TypeError(
+                        f"{type(self).__name__}.define_source returned a list holding "
+                        f"{type(item).__name__}; return a source. For records you already "
+                        "have, return mock_source(data=records), or override define_jobs "
+                        "and return chunk(records, size=N)."
+                    )
+        return source
 
     @abstractmethod
     def define_destination(
@@ -878,6 +972,18 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         """
         return self.rate_limit
 
+    def define_record_rate_limit(self, runtime_params: P) -> Optional[float]:
+        """Records sent per minute for this run, every worker together (None: no limit).
+
+        Override to choose it from the parameters; the default is the
+        ``record_rate_limit`` attribute. Synchronous, like :meth:`define_rate_limit`.
+
+        Example:
+            >>> def define_record_rate_limit(self, params):
+            ...     return 120 if params.get("env") == "production" else None
+        """
+        return self.record_rate_limit
+
     # Lifecycle hooks. Called once by the manager when the execution ends — not per job,
     # and never by `reflowfy test` (there is no execution). Each runs in a thread with
     # HOOK_TIMEOUT_SECONDS (60) to finish; an error or a timeout is logged and stored on
@@ -934,6 +1040,33 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         read this, so an injected parameter behaves like a declared one.
         """
         return self.define_parameters()
+
+    def undeclared_params(self, params: Mapping[str, Any]) -> Optional[str]:
+        """What is wrong with the keys of ``params`` this pipeline does not declare, or None.
+
+        A pipeline that declares parameters never reads another, so such a key is a
+        typo that would run on the default: ``'regoin' (did you mean 'region'?)``. A
+        pipeline that declares none takes any (it reads what it likes); reserved
+        execution-context keys and ``_``-prefixed internal ones pass.
+        """
+        if not self.define_parameters():
+            return None
+        declared = {p.name for p in self.get_all_parameters()}  # a push's records too
+        allowed = declared | set(RuntimeParams.__annotations__)
+        unknown = sorted(k for k in params if k not in allowed and not k.startswith("_"))
+        if not unknown:
+            return None
+        import difflib
+
+        hints = [
+            f"{k!r} (did you mean {close[0]!r}?)" if close else repr(k)
+            for k in unknown
+            for close in [difflib.get_close_matches(k, sorted(declared), n=1)]
+        ]
+        return (
+            f"not declared by {self.name}: {', '.join(hints)}; "
+            f"it declares {', '.join(sorted(declared))}"
+        )
 
     def validate_parameters(self, runtime_params: P) -> List[str]:
         """
@@ -1041,6 +1174,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             "description": self.description or None,
             "parameters": [p.to_dict() for p in self.get_all_parameters()],
             "rate_limit": self.rate_limit,
+            "record_rate_limit": self.record_rate_limit,
             "config": redact_config(self.config),
             "transformations": self.get_transformation_names(),
             "enable_duplicate_records": self.enable_duplicate_records,
@@ -1050,6 +1184,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                 if self.dedup_key is None or isinstance(self.dedup_key, str)
                 else "<callable>"
             ),
+            # Served by GET /pipelines/{name}: /schedules masked these params, this did not.
             "schedules": [
                 {"name": r.name, "cron": r.cron, "params": redact_config(r.params)}
                 for r in self.schedules

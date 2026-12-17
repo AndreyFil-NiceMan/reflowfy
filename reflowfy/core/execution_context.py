@@ -5,7 +5,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, cast
 
-from jinja2 import BaseLoader, Environment, TemplateSyntaxError, UndefinedError
+from jinja2 import (
+    BaseLoader,
+    Environment,
+    TemplateSyntaxError,
+    Undefined,
+    UndefinedError,
+    select_autoescape,
+)
 
 
 def _empty_params() -> Dict[str, Any]:
@@ -133,6 +140,17 @@ def build_flat_runtime_params_from_metadata(metadata: Dict[str, Any]) -> Dict[st
     )
 
 
+class _FailsWhenRendered(Undefined):
+    """A name the params do not hold fails when written out, not before.
+
+    Jinja's default rendered it as "": an Elasticsearch ``{{ envx }}`` typo became a
+    term query for "" that matched nothing, and the run completed with no data. A
+    test (``{% if x %}``) and ``{{ x | default(...) }}`` still see it as undefined.
+    """
+
+    __str__ = Undefined._fail_with_undefined_error  # as jinja2's StrictUndefined does
+
+
 class ParameterResolver:
     """
     Resolves Jinja2 template parameters in source configurations.
@@ -146,7 +164,13 @@ class ParameterResolver:
     """
 
     def __init__(self) -> None:
-        self.env = Environment(loader=BaseLoader())
+        # No HTML escaping, said explicitly: these templates fill source queries and
+        # URLs, where escaping would change the value (``a&b`` → ``a&amp;b``).
+        self.env = Environment(
+            loader=BaseLoader(),
+            undefined=_FailsWhenRendered,
+            autoescape=select_autoescape(enabled_extensions=(), default_for_string=False),
+        )
 
     def resolve(self, obj: Any, params: Dict[str, Any]) -> Any:
         """
@@ -180,7 +204,7 @@ class ParameterResolver:
                 except TemplateSyntaxError as e:
                     raise ValueError(f"Invalid template syntax: {e}")
                 except UndefinedError as e:
-                    raise ValueError(f"Missing required parameter: {e}")
+                    raise ValueError(f"Missing required parameter: {e}") from None
 
         return obj
 

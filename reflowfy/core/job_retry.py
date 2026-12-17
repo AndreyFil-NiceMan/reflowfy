@@ -27,8 +27,10 @@ from reflowfy.core.exceptions import (
     PermanentDestinationError,
     RecordValidationError,
     SourceError,
+    failure_type,
     StepOutputError,
 )
+from reflowfy.core.secrets import mask_error_text
 
 ExceptionTypes = Tuple[Type[BaseException], ...]
 
@@ -44,14 +46,20 @@ def default_retry_on() -> ExceptionTypes:
     """
     import httpx
 
-    return (
-        SourceError,
-        DestinationError,
-        TimeoutError,
-        asyncio.TimeoutError,
-        ConnectionError,
-        socket.gaierror,
-        httpx.TransportError,
+    # dict.fromkeys: asyncio.TimeoutError is TimeoutError since 3.11, listed once, so a
+    # config read back from a job message equals the one that wrote it.
+    return tuple(
+        dict.fromkeys(
+            (
+                SourceError,
+                DestinationError,
+                TimeoutError,
+                asyncio.TimeoutError,
+                ConnectionError,
+                socket.gaierror,
+                httpx.TransportError,
+            )
+        )
     )
 
 
@@ -69,6 +77,16 @@ def default_never_retry() -> ExceptionTypes:
         TypeError,
         ValueError,
     )
+
+
+def unless_named(never_retry: ExceptionTypes, retry_on: ExceptionTypes) -> ExceptionTypes:
+    """The default ``never_retry`` minus the classes ``retry_on`` names exactly.
+
+    ``retry_on=(KeyError,)`` used to do nothing: ``KeyError`` is in the default
+    ``never_retry``, which wins. A class named on purpose is retried; a subclass of one
+    is not freed (``retry_on=(DestinationError,)`` still never retries an HTTP 4xx).
+    """
+    return tuple(t for t in never_retry if t not in retry_on)
 
 
 def _type_name(error_type: Type[BaseException]) -> str:
@@ -114,10 +132,11 @@ def error_chain(error: BaseException) -> List[BaseException]:
 
 def describe_error(error: BaseException) -> Dict[str, str]:
     """One ``error_history`` entry: the type and the start of the message."""
-    message = str(error)
+    # Masked before it is cut: a URL's password must not survive as its first half.
+    message = mask_error_text(str(error)) or ""
     if len(message) > ERROR_MESSAGE_MAX:
         message = message[: ERROR_MESSAGE_MAX - 1] + "…"
-    return {"type": type(error).__name__, "message": message}
+    return {"type": failure_type(error), "message": message}
 
 
 @dataclass(frozen=True)
@@ -132,7 +151,8 @@ class JobRetryConfig:
         retry_on: Errors that are retried (anywhere in the error's cause chain).
             Default: :func:`default_retry_on`.
         never_retry: Errors that are never retried, even when they match ``retry_on``
-            (wins). Default: :func:`default_never_retry`.
+            (wins). Default: :func:`default_never_retry`, minus any class ``retry_on``
+            names exactly.
 
     A retried job runs again from the start: records it had already sent are sent again,
     unless the pipeline uses ``enable_duplicate_records = False``.
@@ -165,6 +185,9 @@ class JobRetryConfig:
                 for t in value  # pyright: ignore[reportUnknownVariableType]
             ):
                 raise TypeError(f"JobRetryConfig.{name} must be a tuple of exception classes")
+        if self.never_retry == default_never_retry() and self.retry_on != default_retry_on():
+            # never_retry left at its default: what retry_on names exactly is retried.
+            object.__setattr__(self, "never_retry", unless_named(self.never_retry, self.retry_on))
 
     def should_retry(self, error: BaseException) -> bool:
         """Whether this error may be retried (retries left is the caller's check)."""
@@ -172,6 +195,22 @@ class JobRetryConfig:
         if any(isinstance(e, self.never_retry) for e in chain):
             return False
         return any(isinstance(e, self.retry_on) for e in chain)
+
+    def why_not_retried(self, error: BaseException) -> str:
+        """Which rule refuses ``error``: never_retry (naming the match) or retry_on.
+
+        The log used to say "error is not retried" either way, so it could not be told
+        whether to add the error to ``retry_on`` or take it out of ``never_retry``.
+        """
+        chain = error_chain(error)
+        for e in chain:
+            for cls in self.never_retry:
+                if isinstance(e, cls):
+                    name = type(e).__name__
+                    match = name if cls is type(e) else f"{name}, a {cls.__name__},"
+                    return f"{match} is in never_retry"
+        names = ", ".join(type(e).__name__ for e in chain)
+        return f"none of {names} is in retry_on"
 
     def delay_for(self, retry_number: int, error: Optional[BaseException] = None) -> float:
         """Seconds to wait before retry number ``retry_number`` (1 for the first).
@@ -196,8 +235,9 @@ class JobRetryConfig:
             "backoff_seconds": self.backoff_seconds,
             "multiplier": self.multiplier,
             "max_backoff_seconds": self.max_backoff_seconds,
-            "retry_on": [_type_name(t) for t in self.retry_on],
-            "never_retry": [_type_name(t) for t in self.never_retry],
+            # dict.fromkeys: asyncio.TimeoutError is TimeoutError since 3.11 (listed twice).
+            "retry_on": list(dict.fromkeys(_type_name(t) for t in self.retry_on)),
+            "never_retry": list(dict.fromkeys(_type_name(t) for t in self.never_retry)),
         }
 
     @classmethod

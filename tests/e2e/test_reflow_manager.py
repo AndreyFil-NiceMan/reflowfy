@@ -64,6 +64,10 @@ class TestRateLimiting:
         )
 
         assert response.status_code == 202
+        # Stop the run: left going, it kept posting e2e_api_dest_test records to the shared
+        # webhook for a while, and test_runtime_params_flow (next when the serial restart
+        # test is deselected) read them instead of its own.
+        client.post(f"/executions/{response.json()['execution_id']}/cancel")
 
 
 class TestErrorHandling:

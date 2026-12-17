@@ -69,6 +69,19 @@ services:
       retries: 5
 
   # ============================================================================
+  # S3-compatible server (moto) for the s3_source tests
+  # ============================================================================
+
+  e2e-s3:
+    # Any key pair is accepted; buckets live in memory.
+    image: motoserver/moto:5.1.4
+    container_name: reflofy-e2e-s3
+    ports:
+      - '5005:5000'
+    networks:
+      - reflowfy-network
+
+  # ============================================================================
   # Mock API Server for API Source Tests
   # ============================================================================
 

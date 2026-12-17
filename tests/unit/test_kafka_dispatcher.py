@@ -18,6 +18,7 @@ from aiokafka.errors import KafkaConnectionError, MessageSizeTooLargeError
 import reflowfy.reflow_manager.dispatcher as dispatcher_mod
 from reflowfy.reflow_manager.dispatcher import (
     TOKEN_WAIT_SECONDS,
+    DispatchUnavailable,
     KafkaDispatcher,
 )
 
@@ -331,3 +332,47 @@ class TestClose:
         await d.close()
         await d.dispatch_jobs_batch(_jobs(1), "p")
         assert len(fake_producer.instances) == 2
+
+
+class TestBrokerDownAtStart:
+    """Kafka down when the producer starts: it raised KafkaConnectionError out of the
+    drive loop, which failed the run with every job pending, for good."""
+
+    async def test_is_dispatch_unavailable_and_the_next_call_builds_a_new_producer(
+        self, fake_producer, monkeypatch
+    ):
+        down = True
+
+        async def start(self: FakeProducer) -> None:
+            if down:
+                raise KafkaConnectionError("Unable to bootstrap from [('kafka', 9092)]")
+
+        monkeypatch.setattr(FakeProducer, "start", start)
+        d = _dispatcher()
+
+        with pytest.raises(
+            DispatchUnavailable,
+            match="Kafka is unreachable: KafkaConnectionError: Unable to bootstrap",
+        ):
+            await d.dispatch_jobs_batch(_jobs(2), "p")
+        assert fake_producer.instances[0].stopped == 1  # the half-started one is released
+        assert fake_producer.instances[0].sent == []
+
+        down = False
+        assert await d.dispatch_jobs_batch(_jobs(2), "p") == 2
+        assert len(fake_producer.instances) == 2
+        assert _sent_ids(fake_producer.instances[1]) == ["j0", "j1"]
+
+    async def test_a_failing_stop_of_the_half_started_producer_is_ignored(
+        self, fake_producer, monkeypatch
+    ):
+        async def start(self: FakeProducer) -> None:
+            raise KafkaConnectionError("down")
+
+        async def stop(self: FakeProducer) -> None:
+            raise RuntimeError("not started")
+
+        monkeypatch.setattr(FakeProducer, "start", start)
+        monkeypatch.setattr(FakeProducer, "stop", stop)
+        with pytest.raises(DispatchUnavailable):
+            await _dispatcher().dispatch_jobs_batch(_jobs(1), "p")

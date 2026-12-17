@@ -1,10 +1,29 @@
 """Base destination interface with retry logic."""
 
 from abc import ABC, abstractmethod
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Type, TypeVar, Union
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Sequence,
+    Type,
+    TypeVar,
+    Union,
+    cast,
+)
 
+from reflowfy.core.record_rate import (
+    RecordRateNotSupported,
+    current_pacer,
+    first_attempts,
+)
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
+from reflowfy.destinations.delivered import one_send
 from reflowfy.destinations.pool import ConnectionPool, loop_pool
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 
@@ -18,6 +37,12 @@ __all__ = [
 
 T = TypeVar("T")
 
+# How a destination follows a pipeline's record rate limit (see send_with_retry):
+# "batch" takes a token per record, then sends them all; "slices" sends about a second's
+# worth of records per token request; "per_request" takes one per request itself (in
+# send, through core.record_rate.pay_once); "none" takes none; "refuse" cannot follow one.
+RecordPacing = Literal["batch", "slices", "per_request", "none", "refuse"]
+
 
 class BaseDestination(ABC):
     """
@@ -29,6 +54,8 @@ class BaseDestination(ABC):
     3. Retry logic with exponential backoff
     """
 
+    record_pacing: RecordPacing = "batch"
+
     def __init__(self, config: Dict[str, Any], retry_config: Optional[RetryConfig] = None):
         """
         Initialize destination with configuration.
@@ -37,6 +64,12 @@ class BaseDestination(ABC):
             config: Destination-specific configuration
             retry_config: Optional retry configuration
         """
+        if retry_config is not None and not isinstance(cast(object, retry_config), RetryConfig):
+            # It used to be taken and fail the first send with an AttributeError.
+            raise TypeError(
+                f"{type(self).__name__}: retry_config must be a RetryConfig (e.g. "
+                f"RetryConfig(max_attempts=3)) or None, got {type(retry_config).__name__}"
+            )
         self.config = config
         self.retry_config = retry_config or RetryConfig()
         # What identifies this destination for content dedup; None = the whole config.
@@ -106,6 +139,15 @@ class BaseDestination(ABC):
         """
         pass
 
+    def check_messages(self, records: List[Any]) -> None:
+        """Build what ``send`` would write for ``records``, sending nothing.
+
+        Raises the send's own errors (a ``{field}`` template with no field, a value
+        that is not JSON), so ``reflowfy test --dry-run`` fails where the real send
+        would. Nothing to build by default.
+        """
+        return None
+
     def health_key(self) -> Optional[str]:
         """Destinations with the same key share one health check per job; None: its own.
 
@@ -149,13 +191,46 @@ class BaseDestination(ABC):
         Args:
             records: Records to send
             metadata: Optional metadata
+
+        Under a pipeline's record rate limit (the worker's
+        :func:`~reflowfy.core.record_rate.record_rate_scope`), each record takes a token
+        the first time it is sent, as :attr:`record_pacing` says.
         """
-        await retry_async(
-            lambda: self.send(records, metadata),
-            self.retry_config,
-            step=f"destination:{type(self).__name__}",
-            defaults=destination_defaults,
-        )
+        pacer = current_pacer()
+        if pacer is None or self.record_pacing == "none" or not records:
+            await self._send_retrying(records, metadata)
+            return
+        if self.record_pacing == "refuse":
+            raise RecordRateNotSupported(
+                f"{type(self).__name__} sends a job's records in one request, so it cannot "
+                "follow a record rate limit (record_rate_limit): use "
+                "api_destination(per_record=True), or rate_limit (jobs per minute)"
+            )
+        # Only a record's first attempt costs a token: retries below take none.
+        if self.record_pacing == "per_request":
+            with first_attempts():
+                await self._send_retrying(records, metadata)
+            return
+        # Each slice has its own retries, so a failed slice does not re-send the earlier ones.
+        # Its size is read per slice: the rate (and so the lease) may change mid-run.
+        start = 0
+        while start < len(records):
+            size = pacer.slice_size if self.record_pacing == "slices" else len(records)
+            part = records[start : start + size]
+            await pacer.acquire(len(part))
+            await self._send_retrying(part, metadata)
+            start += len(part)
+
+    async def _send_retrying(self, records: List[Any], metadata: Optional[Dict[str, Any]]) -> None:
+        # A destination that writes record by record skips, on a retry, the records the
+        # failed attempt already wrote (reflowfy.destinations.delivered).
+        with one_send(self):
+            await retry_async(
+                lambda: self.send(records, metadata),
+                self.retry_config,
+                step=f"destination:{type(self).__name__}",
+                defaults=destination_defaults,
+            )
 
     def __repr__(self) -> str:
         # Shown in logs and tracebacks: credentials (sasl_password, auth_token,

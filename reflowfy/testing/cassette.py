@@ -31,6 +31,7 @@ import io
 import json as _json
 import threading
 from collections import deque
+from urllib.parse import urlsplit
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -46,15 +47,18 @@ from typing import (
     NamedTuple,
     Optional,
     Pattern,
+    Sequence,
     Set,
     Tuple,
     Union,
 )
 
 import httpx
+from aiokafka.client import AIOKafkaClient
 from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.response import HTTPResponse
 
+from reflowfy.core.secrets import REDACTED, mask_url_password
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.types import wrap_as_record
 from reflowfy.execution.content_dedup import without_secrets
@@ -231,6 +235,10 @@ class MockHttp:
         """Answer ``DELETE url``. Keywords as for :meth:`add`."""
         self.add("DELETE", url, **response)
 
+    def routes(self) -> List["_Route"]:
+        """The answers registered so far, oldest first."""
+        return list(self._routes)
+
     def find(self, method: str, url: str) -> Optional[RawResponse]:
         """The answer registered for this request; the latest registration wins."""
         for route in reversed(self._routes):
@@ -300,6 +308,27 @@ class MockSources:
         return None
 
 
+def stored_url(url: str, redact_query: Sequence[str] = ()) -> str:
+    """``url`` as a fixture keeps it: credential values masked.
+
+    A URL password and credential-named query values (``api_key``, ``token``,
+    ``key``…) are masked, and so are the query parameters named in
+    ``redact_query``. The same masking is applied to a live request before it is
+    looked up, so a fixture still replays. Fixture URLs used to be stored as sent,
+    with an ``?api_key=`` in the clear even under ``--redact api_key``.
+    """
+    masked = mask_url_password(url)
+    if not redact_query or "?" not in masked:
+        return masked
+    base, _, rest = masked.partition("?")
+    query, hash_sep, fragment = rest.partition("#")
+    pairs: List[str] = []
+    for pair in query.split("&"):
+        key, sep, _value = pair.partition("=")
+        pairs.append(f"{key}={REDACTED}" if sep and key in redact_query else pair)
+    return f"{base}?{'&'.join(pairs)}{hash_sep}{fragment}"
+
+
 class Session:
     """What answers for the outside world during one run (see the module docstring)."""
 
@@ -311,6 +340,7 @@ class Session:
         source_calls: Optional[List[Dict[str, Any]]] = None,
         strict_sources: bool = False,
         max_body_bytes: Optional[int] = None,
+        redact_query: Sequence[str] = (),
     ) -> None:
         if mode not in ("replay", "record", "passthrough"):
             raise ValueError(f"unknown mode {mode!r}")
@@ -319,6 +349,9 @@ class Session:
         self.sources = MockSources()
         self.strict_sources = strict_sources
         self.max_body_bytes = max_body_bytes
+        # Query parameters masked in stored URLs besides the credential-named ones
+        # (a fixture's ``--redact`` names), on recording and on lookup alike.
+        self.redact_query = [name.rsplit(".", 1)[-1] for name in redact_query]
         self.recorded_http: List[Dict[str, Any]] = []
         self.recorded_source_calls: List[Dict[str, Any]] = []
         # Set by the runner. ``in_job`` is true from the moment a job's records are
@@ -331,12 +364,19 @@ class Session:
         self.paused = False
         self.main_sources: Set[int] = set()
         self.main_fetches: Dict[int, List[Any]] = {}
+        # Refusals a library may swallow (a Kafka health check returns False), kept so
+        # the run still raises them to the test.
+        self.refused: List[UnmockedCallError] = []
         self._lock = threading.Lock()
         self._http_queue: Dict[RequestKey, Deque[Dict[str, Any]]] = {}
         self._source_queue: Dict[Tuple[str, str], Deque[List[Any]]] = {}
         for exchange in http or []:
             request = exchange["request"]
-            key = (str(request["method"]).upper(), str(request["url"]), request.get("body_sha256"))
+            key = (
+                str(request["method"]).upper(),
+                stored_url(str(request["url"]), self.redact_query),
+                request.get("body_sha256"),
+            )
             self._http_queue.setdefault(key, deque()).append(exchange["response"])
         for call in source_calls or []:
             source = call["source"]
@@ -356,9 +396,17 @@ class Session:
         finally:
             self.in_job, self.current_step = saved
 
-    def _unmocked(self, what: str, fix: str) -> UnmockedCallError:
+    def refuse(self, what: str, fix: str) -> UnmockedCallError:
+        """The error for ``what``, kept in ``refused`` so the run raises it even if swallowed.
+
+        A test setup problem, not an outcome of the pipeline: ``on_error="skip"``, an
+        optional destination, a health check or the pipeline's own ``try`` used to turn
+        it into a skip or a pass, and ``--update-fixture`` saved that as expected.
+        """
         who = f"step '{self.current_step}'" if self.current_step else "the pipeline"
-        return UnmockedCallError(f"{who} made {what}, which nothing in this test answers. {fix}")
+        refusal = UnmockedCallError(f"{who} made {what}, which nothing in this test answers. {fix}")
+        self.refused.append(refusal)
+        return refusal
 
     @staticmethod
     def _next(queue: Deque[Any]) -> Any:
@@ -375,7 +423,9 @@ class Session:
         if mocked is not None:
             return mocked
         with self._lock:
-            queue = self._http_queue.get((method, url, body_hash(body)))
+            queue = self._http_queue.get(
+                (method, stored_url(url, self.redact_query), body_hash(body))
+            )
             stored = self._next(queue) if queue else None
         if stored is not None:
             return RawResponse(
@@ -384,11 +434,39 @@ class Session:
                 decode_body(stored),
             )
         if self.mode == "replay":
-            raise self._unmocked(
-                f"{method} {url}",
-                "Mock it (mock_http), re-record the fixture, or pass allow_network=True.",
+            raise self.refuse(
+                f"{method} {stored_url(url, self.redact_query)}",
+                "Mock it (mock_http), re-record the fixture, or pass allow_network=True."
+                + self._near_misses(method, url),
             )
         return None
+
+    def _near_misses(self, method: str, url: str) -> str:
+        """What this test does answer that is close to ``url``: the same path with
+        another query, or the same path on another host (a base URL taken from the
+        environment that differs from when the fixture was recorded)."""
+        # Compared as stored: a recorded URL has its redacted query values masked.
+        wanted = urlsplit(stored_url(url, self.redact_query))
+        known = [(route.method, route.url, "mock_http answers") for route in self.http.routes()]
+        with self._lock:
+            known += [(m, u, "the fixture recorded") for m, u, _ in self._http_queue]
+        notes: List[str] = []
+        for known_method, known_url, who in known:
+            if known_method != method or not isinstance(known_url, str):
+                continue
+            seen = urlsplit(stored_url(known_url, self.redact_query))
+            if seen.path != wanted.path:
+                continue
+            if seen.netloc != wanted.netloc:
+                why = f"on {seen.scheme}://{seen.netloc}, not {wanted.scheme}://{wanted.netloc}"
+            elif seen.query != wanted.query:
+                why = "with another query string (a mock or a recording matches the whole URL)"
+            else:
+                why = "with another request body"
+            note = f"{who} {method} {stored_url(known_url, self.redact_query)} {why}"
+            if note not in notes:
+                notes.append(note)
+        return "".join(f" Close: {note}." for note in notes[:3])
 
     def records_http(self) -> bool:
         """Whether a response that came back just now belongs in the fixture."""
@@ -403,7 +481,7 @@ class Session:
         """Keep one real exchange; returns the response to hand back to the caller."""
         if self.max_body_bytes is not None and len(response.body) > self.max_body_bytes:
             raise FixtureError(
-                f"the response to {method} {url} is {len(response.body) // 1024} KB, over the "
+                f"the response to {method} {stored_url(url, self.redact_query)} is {len(response.body) // 1024} KB, over the "
                 f"{self.max_body_bytes // 1024} KB a fixture stores per response. Freeze the "
                 "step that makes this call (--freeze-step), or raise --max-body-kb."
             )
@@ -419,7 +497,11 @@ class Session:
         with self._lock:
             self.recorded_http.append(
                 {
-                    "request": {"method": method, "url": url, "body_sha256": body_hash(body)},
+                    "request": {
+                        "method": method,
+                        "url": stored_url(url, self.redact_query),
+                        "body_sha256": body_hash(body),
+                    },
                     "response": stored,
                 }
             )
@@ -445,7 +527,7 @@ class Session:
         if stored is not None:
             return stored
         if self.mode == "replay" and self.strict_sources and self.in_job:
-            raise self._unmocked(
+            raise self.refuse(
                 f"a fetch on {key[0]}",
                 "Re-record the fixture, or stub it (mock_source).",
             )
@@ -514,6 +596,25 @@ _MISSING = object()
 _httpx_sync = httpx.HTTPTransport.handle_request
 _httpx_async = httpx.AsyncHTTPTransport.handle_async_request
 _urllib3_urlopen = HTTPConnectionPool.urlopen
+_kafka_bootstrap = AIOKafkaClient.bootstrap
+
+
+async def _kafka_connect(self: Any, *args: Any, **kwargs: Any) -> Any:
+    """aiokafka's first connection (every producer, consumer and admin client makes it).
+
+    Kafka speaks its own protocol, not HTTP, so nothing mocks it: in replay mode a
+    connection is refused like an unmocked request, else a test of
+    ``destination="real"`` wrote to the real topic without ``allow_network=True``.
+    """
+    session = _active
+    if session is not None and session.mode == "replay":
+        servers = getattr(self, "_bootstrap_servers", "?")
+        raise session.refuse(
+            f"a Kafka connection to {servers}",
+            "Kafka is not mocked: leave the destination as the capture, or pass "
+            "allow_network=True to send to the real cluster.",
+        )
+    return await _kafka_bootstrap(self, *args, **kwargs)
 
 
 def current_session() -> Optional[Session]:
@@ -718,6 +819,7 @@ def activate(session: Session) -> Generator[Session, None, None]:
         setattr(httpx.HTTPTransport, "handle_request", _sync_handle)
         setattr(httpx.AsyncHTTPTransport, "handle_async_request", _async_handle)
         setattr(HTTPConnectionPool, "urlopen", _urlopen)
+        setattr(AIOKafkaClient, "bootstrap", _kafka_connect)
         _aiohttp_layer("install")
     patch_sources()
     try:
@@ -728,6 +830,7 @@ def activate(session: Session) -> Generator[Session, None, None]:
             setattr(httpx.HTTPTransport, "handle_request", _httpx_sync)
             setattr(httpx.AsyncHTTPTransport, "handle_async_request", _httpx_async)
             setattr(HTTPConnectionPool, "urlopen", _urllib3_urlopen)
+            setattr(AIOKafkaClient, "bootstrap", _kafka_bootstrap)
             _aiohttp_layer("uninstall")
             for (cls, attr), original in _patched_sources.items():
                 setattr(cls, attr, original)

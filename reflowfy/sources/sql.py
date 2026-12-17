@@ -10,7 +10,7 @@ it is spliced in with ``{{ name | ident }}``, which only accepts
 
 import inspect
 import re
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple, Union, cast
 
 from jinja2 import BaseLoader, Environment, TemplateSyntaxError, Undefined, UndefinedError
 from sqlalchemy import bindparam, create_engine, text
@@ -24,6 +24,7 @@ from reflowfy.sources.base import BaseSource
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability.logging import get_logger
 
 logger = get_logger(__name__)
@@ -42,6 +43,11 @@ _IDENT_HINT = (
 )
 
 
+def db_error_text(exc: BaseException) -> str:
+    """A database error's message without the values bound to the statement."""
+    return mask_error_text(str(exc)) or ""
+
+
 class SqlTemplateError(ValueError):
     """A ``sql_source`` query template cannot be turned into bound SQL."""
 
@@ -57,14 +63,21 @@ class _Missing:
         self.name = name
 
 
+#: The opening delimiter of a PostgreSQL dollar-quoted string: ``$$`` or ``$tag$``.
+_DOLLAR_QUOTE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
+
+
 def _ident_filter(value: Any) -> Any:
     if isinstance(value, Undefined):
         return value  # reported by finalize, unless it is in a comment
     name = str(value)
     if not _IDENT.fullmatch(name):
+        # The value itself is not shown: it comes from the run's params (docs: messages
+        # show the template as {{ … }}, never the value).
         raise SqlTemplateError(
-            f"{{{{ … | ident }}}} got {name!r}, which is not an identifier "
-            "([A-Za-z_][A-Za-z0-9_.]*); a value belongs in a plain {{ … }}, which is bound"
+            f"{{{{ … | ident }}}} got a {type(value).__name__} of {len(name)} characters "
+            "that is not an identifier ([A-Za-z_][A-Za-z0-9_.]*); a value belongs in a "
+            "plain {{ … }}, which is bound"
         )
     return _Ident(name)
 
@@ -76,12 +89,46 @@ def validate_identifier(name: Any, what: str) -> str:
     return name
 
 
+#: time_column values already warned about (sql_time_column_unused), once per process.
+_TIME_COLUMN_WARNED: Set[str] = set()
+
+
+def _line_comment_at(line: str) -> Optional[int]:
+    """Where a ``--`` comment starts on ``line``, outside a quoted string; None if none."""
+    quote: Optional[str] = None
+    for i, char in enumerate(line):
+        if quote is not None:
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif line.startswith("--", i):
+            return i
+    return None
+
+
+def _drop_trailing_comments(sql: str) -> str:
+    """``… ORDER BY id;  -- note`` → ``… ORDER BY id;``: the last lines' ``--`` comments."""
+    while True:
+        stripped = sql.rstrip()
+        head, newline, last = stripped.rpartition("\n")
+        cut = _line_comment_at(last)
+        if cut is None:
+            return stripped
+        sql = head + newline + last[:cut]
+
+
 def strip_trailing_semicolon(sql: str) -> str:
-    """Drop one trailing ``;`` (and surrounding whitespace) so the query can be wrapped."""
-    stripped = sql.rstrip()
+    """Drop one trailing ``;`` (and surrounding whitespace) so the query can be wrapped.
+
+    A ``--`` comment after it goes too: ``ORDER BY id; -- note`` kept the ``;`` inside
+    the wrapper and failed with a syntax error.
+    """
+    stripped = _drop_trailing_comments(sql)
     if stripped.endswith(";"):
-        stripped = stripped[:-1].rstrip()
-    return stripped
+        return stripped[:-1].rstrip()
+    # No `;`: the query keeps its comment, which the wrappers' own line breaks make safe.
+    return sql.rstrip()
 
 
 def _needs_space(sql: str, pos: int) -> bool:
@@ -95,6 +142,48 @@ def _word_before(sql: str) -> str:
     while j > 0 and (sql[j - 1].isalnum() or sql[j - 1] == "_"):
         j -= 1
     return sql[j:i]
+
+
+#: Functions whose arguments use FROM as a separator, not as the table clause:
+#: ``EXTRACT(YEAR FROM {{ ts }})``, ``SUBSTRING(x FROM {{ n }})``, ``TRIM(BOTH 'x' FROM …)``.
+_FROM_IN_FUNCTION = frozenset({"EXTRACT", "SUBSTRING", "SUBSTR", "TRIM", "OVERLAY", "POSITION"})
+
+
+def _from_takes_a_value(sql: str) -> bool:
+    """``sql`` ends with FROM: is what follows it a value rather than a table?
+
+    True after ``IS [NOT] DISTINCT FROM`` and inside one of :data:`_FROM_IN_FUNCTION`'s
+    parentheses. Those three used to be refused as "identifier position".
+    """
+    head = sql.rstrip()[: -len("FROM")]
+    if _word_before(head).upper() == "DISTINCT":
+        return True
+    depth = 0
+    for i in range(len(head) - 1, -1, -1):
+        ch = head[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            if depth == 0:
+                return _word_before(head[:i]).upper() in _FROM_IN_FUNCTION
+            depth -= 1
+    return False
+
+
+def _unbindable(value: Any) -> Optional[str]:
+    """Why ``value`` cannot be a bind parameter, or None when it can."""
+    if isinstance(value, (list, tuple)) and not value:
+        return (
+            "is an empty list: `IN ()` is not valid SQL, and an empty expanding bind "
+            "fails on most column types. Guard the clause: {% if ids %} … {% endif %}"
+        )
+    if isinstance(cast(object, value), (dict, set, frozenset)):
+        # It reached the driver and failed every attempt as a retryable SourceError.
+        return (
+            f"is a {type(cast(object, value)).__name__}, which no database binds as one value "
+            "(pass a scalar, a date, or a list of them)"
+        )
+    return None
 
 
 def _char_before(sql: str) -> str:
@@ -124,8 +213,10 @@ class _BindPlacer:
         self.values = values
         self.binds: Dict[str, Any] = {}
         self.out: List[str] = []
-        self.state = "code"  # code | quote | dquote | line_comment | block_comment
+        self.state = "code"  # code | quote | dquote | dollar | line_comment | block_comment
         self.literal_start = 0  # index in `out` of the open '…' literal's quote
+        self.dollar_tag = ""  # the open $tag$ … $tag$ literal's delimiter
+        self._at = 0  # where in `sql` the value being placed is (for error fragments)
 
     def _placeholder(self, index: int) -> str:
         value = self.values[index]
@@ -134,6 +225,10 @@ class _BindPlacer:
                 f"the query uses {{{{ {value.name} }}}} but no runtime parameter "
                 f"{value.name!r} is set"
             )
+        problem = _unbindable(value)
+        if problem is not None:
+            fragment = _described(self.sql[max(0, self._at - 30) : self._at + 30])
+            raise SqlTemplateError(f"{{{{ … }}}} in {fragment!r} {problem}")
         name = f"{BIND_PREFIX}p{index}"
         self.binds[name] = value
         return f":{name}"
@@ -144,6 +239,7 @@ class _BindPlacer:
             "code": self._code,
             "quote": self._quote,
             "dquote": self._dquote,
+            "dollar": self._dollar,
             "line_comment": self._comment,
             "block_comment": self._comment,
         }
@@ -163,6 +259,13 @@ class _BindPlacer:
             return i + 1, "quote"
         if ch == '"':
             return i + 1, "dquote"
+        dollar = _DOLLAR_QUOTE.match(sql, i)
+        if dollar and not (i and (sql[i - 1].isalnum() or sql[i - 1] in "_$")):
+            # PostgreSQL's $$ … $$ / $tag$ … $tag$ string: a value there was bound as a
+            # placeholder that PostgreSQL read as text, and the query matched nothing.
+            self.dollar_tag = dollar.group(0)
+            self.out.append(self.dollar_tag[1:])
+            return dollar.end(), "dollar"
         if sql.startswith("--", i):
             return i + 1, "line_comment"
         if sql.startswith("/*", i):
@@ -171,14 +274,19 @@ class _BindPlacer:
 
     def _value_in_code(self, i: int, match: "re.Match[str]") -> Tuple[int, str]:
         sql = self.sql
+        self._at = i
         index, end = int(match.group(1)), match.end()
         if isinstance(self.values[index], _Missing):
             self._placeholder(index)  # raises, naming the missing parameter
         so_far = "".join(self.out)
+        keyword = _word_before(so_far).upper()
         if (
             _char_before(so_far) == "."
             or _char_after(sql, end) == "."
-            or _word_before(so_far).upper() in _IDENTIFIER_KEYWORDS
+            or (
+                keyword in _IDENTIFIER_KEYWORDS
+                and not (keyword == "FROM" and _from_takes_a_value(so_far))
+            )
         ):
             fragment = _described(sql[max(0, i - 30) : end + 30])
             raise SqlTemplateError(
@@ -215,6 +323,18 @@ class _BindPlacer:
             )
         self.out.append(ch)
         return i + 1, "code"
+
+    def _dollar(self, i: int) -> Tuple[int, str]:
+        if _SENTINEL.match(self.sql, i):
+            raise SqlTemplateError(
+                f"{{{{ … }}}} inside a {self.dollar_tag}-quoted string: values are bound as "
+                "parameters, so they cannot be part of a literal. Write the value unquoted."
+            )
+        if self.sql.startswith(self.dollar_tag, i):
+            self.out.append(self.dollar_tag)
+            return i + len(self.dollar_tag), "code"
+        self.out.append(self.sql[i])
+        return i + 1, "dollar"
 
     def _dquote(self, i: int) -> Tuple[int, str]:
         if _SENTINEL.match(self.sql, i):
@@ -287,6 +407,73 @@ def _rows(result: Any) -> Records:
     ]
 
 
+def _check_batch_size(value: object) -> int:
+    """``batch_size`` as a positive int: 0 or less planned windows forever.
+
+    A templated one (``"{{ size }}"``) arrives rendered, as text: whole-number text is
+    read as its number.
+    """
+    if isinstance(value, str) and re.fullmatch(r"\s*-?\d+\s*", value):
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"sql_source: batch_size must be an int >= 1, got {value!r}")
+    return value
+
+
+def _int_id(id_column: str, value: Any) -> int:
+    """An ``id_column`` value as an int, or an error naming the column (not the value)."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"sql_source: id_column {id_column!r} must hold integers to be split into "
+            f"ranges; it holds {type(value).__name__}. Leave id_column off for one job."
+        ) from None
+
+
+def _windows(
+    engine: Engine,
+    id_column: str,
+    base_query: str,
+    binds: Dict[str, Any],
+    lo: int,
+    hi: int,
+    count: int,
+    batch_size: int,
+) -> List[Tuple[int, int]]:
+    """Every window ``[lo, hi)``, in order.
+
+    Steps of ``batch_size`` from ``lo``, unless the ids are sparse: ids 1 and 10**9
+    made a million windows, nearly all empty. Then the edges are every
+    ``batch_size``-th id, read with ``ROW_NUMBER()`` (ties share a window).
+    """
+    stepped = (hi - lo) // batch_size + 1
+    needed = -(-count // batch_size)
+    if stepped <= 2 * needed + 10:
+        windows = [(cur, cur + batch_size) for cur in range(lo, hi + 1, batch_size)]
+        method = "range"
+    else:
+        numbered = (
+            f"SELECT {id_column} AS edge FROM (SELECT {id_column}, ROW_NUMBER() OVER "
+            f"(ORDER BY {id_column}) AS rn FROM ({base_query}\n) AS sub "
+            f"WHERE {id_column} IS NOT NULL) AS numbered "
+            f"WHERE (rn - 1) % {batch_size} = 0 ORDER BY edge"
+        )
+        with engine.connect() as conn:
+            rows = conn.execute(_statement(numbered, binds), binds).fetchall()
+        edges = sorted({_int_id(id_column, r[0]) for r in rows} | {lo})
+        windows = list(zip(edges, edges[1:] + [hi + 1]))
+        method = "row_number"
+    logger.info(
+        "sql_source: %d windows of %s (%s)",
+        len(windows),
+        id_column,
+        method,
+        extra={"event": "sql_windows_planned", "windows": len(windows), "method": method},
+    )
+    return windows
+
+
 class SqlSource(BaseSource):
     """
     SQL database source connector.
@@ -308,7 +495,7 @@ class SqlSource(BaseSource):
         query: str,
         id_column: Optional[str] = None,
         time_column: Optional[str] = None,
-        batch_size: int = 1000,
+        batch_size: Union[int, str] = 1000,
         params: Optional[Dict[str, Any]] = None,
         template: bool = True,
         **engine_kwargs: Any,
@@ -322,14 +509,26 @@ class SqlSource(BaseSource):
             query: SQL query. A Jinja2 template whose ``{{ }}`` values are bound;
                 identifiers need ``{{ name | ident }}``.
             id_column: Column for ID range splitting
-            time_column: Column for time window splitting (unused)
-            batch_size: Records per job
+            time_column: Not used: kept so existing code still builds. Setting it
+                logs ``sql_time_column_unused`` (it splits nothing; use ``id_column``)
+            batch_size: Records per job, or a template (``"{{ size }}"``) rendering to one
             params: Values for hand-written ``:name`` binds in ``query``; a list or
                 tuple value is an expanding bind (``id IN :ids``)
             template: Whether ``query`` is a Jinja2 template. Planned slices carry the
                 rendered SQL and its binds with ``template=False``.
             **engine_kwargs: Additional SQLAlchemy engine parameters
         """
+        if not isinstance(batch_size, str):  # a template is checked once resolved
+            _check_batch_size(batch_size)
+        if time_column is not None and time_column not in _TIME_COLUMN_WARNED:
+            # Once per process and column: the source is rebuilt per job and per check.
+            _TIME_COLUMN_WARNED.add(time_column)
+            logger.warning(
+                "sql_source: time_column=%r is not used and splits nothing; "
+                "use id_column= to split, or a WHERE on the column in the query",
+                time_column,
+                extra={"event": "sql_time_column_unused"},
+            )
         config = {
             "connection_url": connection_url,
             "query": query,
@@ -381,7 +580,15 @@ class SqlSource(BaseSource):
         resolved["query"] = strip_trailing_semicolon(query)
         resolved["params"] = binds
         if resolved.get("id_column"):
-            validate_identifier(resolved["id_column"], "id_column")
+            id_column = validate_identifier(resolved["id_column"], "id_column")
+            if "." in id_column:
+                # The query is planned as a subquery, where only the bare column name
+                # exists: "o.id" passed here and failed at planning.
+                raise SqlTemplateError(
+                    f"id_column {id_column!r} must be the column's name as the query "
+                    f"returns it, without a table prefix (id_column="
+                    f"{id_column.rsplit('.', 1)[-1]!r}; alias it in the SELECT if needed)"
+                )
         self._resolved_config = resolved
         return resolved
 
@@ -407,9 +614,20 @@ class SqlSource(BaseSource):
                 rows = result.fetchmany(limit) if limit else result
                 return _rows(rows)
         except SQLAlchemyError as e:
-            raise SourceError("sql", f"Failed to fetch data: {e}", e)
+            raise SourceError("sql", f"Failed to fetch data: {db_error_text(e)}", e)
 
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["SqlSource"]:
+        """Plan the job windows (:meth:`_plan`); a database error is a ``SourceError``.
+
+        It used to escape as SQLAlchemy's own ``ProgrammingError``/``OperationalError``
+        (a missing table, a wrong password), unlike the same error in ``fetch``.
+        """
+        try:
+            yield from self._plan(runtime_params)
+        except SQLAlchemyError as e:
+            raise SourceError("sql", f"Failed to plan jobs: {db_error_text(e)}", e) from e
+
+    def _plan(self, runtime_params: Dict[str, Any]) -> Iterator["SqlSource"]:
         """Plan id-range windows using MIN/MAX only — no row fetch.
 
         Falls back to a single job (yield self) when no id_column is set,
@@ -433,37 +651,51 @@ class SqlSource(BaseSource):
                 yield self
             return
 
-        batch_size = resolved.get("batch_size", 1000)
-        min_max = (
-            f"SELECT MIN({id_column}) AS lo, MAX({id_column}) AS hi FROM ({base_query}\n) AS sub"
+        batch_size = _check_batch_size(resolved.get("batch_size", 1000))
+        counts = (
+            f"SELECT MIN({id_column}) AS lo, MAX({id_column}) AS hi, COUNT({id_column}) AS n, "
+            f"COUNT(*) - COUNT({id_column}) AS nulls FROM ({base_query}\n) AS sub"
         )
         with engine.connect() as conn:
-            row = conn.execute(_statement(min_max, binds), binds).fetchone()
-        if not row or row[0] is None:
-            return
-        lo, hi = int(row[0]), int(row[1])
+            row = conn.execute(_statement(counts, binds), binds).fetchone()
+        nulls = int(row[3] or 0) if row else 0
 
         lo_name, hi_name = f"{BIND_PREFIX}lo", f"{BIND_PREFIX}hi"
-        windowed = (
-            f"SELECT * FROM ({base_query}\n) AS sub "
-            f"WHERE {id_column} >= :{lo_name} AND {id_column} < :{hi_name}"
-        )
-        cur = lo
-        while cur <= hi:
-            nxt = cur + batch_size
+
+        def window(where: str, extra: Dict[str, Any], slice_: Dict[str, Any]) -> "SqlSource":
             sub = SqlSource(
                 connection_url=resolved["connection_url"],
-                query=windowed,
+                query=f"SELECT * FROM ({base_query}\n) AS sub WHERE {where}",
                 id_column=None,
                 time_column=resolved.get("time_column"),
                 batch_size=batch_size,
-                params={**binds, lo_name: cur, hi_name: nxt},
+                params={**binds, **extra},
                 template=False,
                 **self._engine_kwargs(),
             )
-            sub.config["slice"] = {"lo": cur, "hi": nxt}
-            yield sub
-            cur = nxt
+            sub.config["slice"] = slice_
+            return sub
+
+        if row and row[0] is not None:
+            lo, hi = _int_id(id_column, row[0]), _int_id(id_column, row[1])
+            windows = _windows(
+                engine, id_column, base_query, binds, lo, hi, int(row[2]), batch_size
+            )
+            for cur, nxt in windows:
+                yield window(
+                    f"{id_column} >= :{lo_name} AND {id_column} < :{hi_name}",
+                    {lo_name: cur, hi_name: nxt},
+                    {"lo": cur, "hi": nxt},
+                )
+        if nulls:
+            # A NULL id is in no range: those rows used to be read by no job.
+            logger.info(
+                "sql_source: %d rows have no %s; one job reads them",
+                nulls,
+                id_column,
+                extra={"event": "sql_null_ids_planned", "null_rows": nulls},
+            )
+            yield window(f"{id_column} IS NULL", {}, {"null": True})
 
     def health_check(self) -> bool:
         """Check database connectivity."""
@@ -481,7 +713,7 @@ def sql_source(
     query: str,
     id_column: Optional[str] = None,
     time_column: Optional[str] = None,
-    batch_size: int = 1000,
+    batch_size: Union[int, str] = 1000,
     params: Optional[Dict[str, Any]] = None,
     retry: Optional[RetryConfig] = None,
     **engine_kwargs: Any,

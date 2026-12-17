@@ -105,7 +105,7 @@ class MyPipeline(AbstractPipeline[MyParams]):
 ### Elasticsearch window modes
 
 - `window_mode="snapshot"` (default): all jobs read one point-in-time opened at planning, in exact `docs_per_job` windows. An Elasticsearch restart, or workers stopped longer than `pit_keep_alive` (30 minutes), fails every remaining job.
-- `window_mode="range"`: windows are value ranges of the first `sort` key, and each job opens its own 5-minute PIT. A restart fails only jobs in flight; re-run them with `retry-failed`. Window sizes are approximate and live changes may or may not appear. Use it for long runs.
+- `window_mode="range"`: windows are value ranges of the first `sort` key, and each job opens its own 5-minute PIT. A restart fails only jobs in flight; re-run them with `retry-failed`. Window sizes are approximate and live changes may or may not appear. Use it for long runs. On a numeric or date sort field the windows are cut from histogram counts (a few aggregation requests; 3M docs plan in ~1 s instead of ~1 min, also for 30 000 jobs); a keyword sort field falls back to the pre-scan. Documents without the sort field get one job of their own (a warning is logged when there are more than 2 × `docs_per_job` of them).
 
 ### Planning: how a run is cut into jobs
 
@@ -474,7 +474,7 @@ Install with `pip install "reflowfy[test]"`. Everything runs through the worker'
 
 - **Logs:** `get_logger(__name__)` from `reflowfy`. Inside a worker job the execution, job and pipeline names are already bound. Never log record contents or credentials. `LOG_DESTINATION=elastic` ships logs to Elasticsearch, including from `reflowfy test` (`service.name: cli`).
 - **Job stats** (JSON on the job row): records in, out, skipped (with reasons), deduplicated; `skip_reason`; per-step `transformation_times`; `step_retries`; `retry_count` and `error_history`; `destinations`; `destinations_failed_optional`; `started_pipelines`.
-- **Metrics** (Prometheus at `/metrics`): `reflowfy_jobs_processed_total` with status values such as `completed`, `skipped`, `deduplicated`, `redelivered`, `superseded`, `cancelled`, `retry_scheduled`, `lease_expired`; `reflowfy_jobs_failed_total` (by `error_type`); `reflowfy_records_processed_total`; `reflowfy_records_skipped_total`; `reflowfy_records_deduplicated_total`; `reflowfy_step_retries_total`; `reflowfy_pipeline_starts_total`.
+- **Metrics** (Prometheus at `/metrics`): `reflowfy_jobs_processed_total` with status values such as `completed`, `skipped`, `deduplicated`, `redelivered`, `superseded`, `cancelled`, `record_rate_stopped`, `retry_scheduled`, `lease_expired`; `reflowfy_jobs_failed_total` (by `error_type`); `reflowfy_records_processed_total`; `reflowfy_records_skipped_total`; `reflowfy_records_deduplicated_total`; `reflowfy_step_retries_total`; `reflowfy_pipeline_starts_total`.
 - **Execution stats:** `/executions/{id}/stats` reports checkpoints, `jobs_cancelled`, `jobs_retry_scheduled`, hooks, `parent_execution_id`, `depth`, `child_pipelines`.
 
 ### Deployment

@@ -8,7 +8,7 @@ import pytest
 
 from reflowfy.destinations.api import ApiDestination, api_destination
 from reflowfy.destinations.base import BaseDestination, RetryConfig
-from reflowfy.core.exceptions import DestinationError
+from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.destinations.console import console_destination
 from reflowfy.execution.content_dedup import destination_identity
 
@@ -127,7 +127,8 @@ async def test_api_retry_succeeds_after_a_transient_failure(transport) -> None:
 async def test_api_unserializable_body_is_a_destination_error(transport) -> None:
     seen = transport(lambda r: httpx.Response(200))
     dest = api_destination(url="https://sink.test/in", body={"tags": {"a", "b"}})
-    with pytest.raises(DestinationError, match="Unexpected error"):
+    # Not retried: the same body fails the same way every time.
+    with pytest.raises(PermanentDestinationError, match="Invalid request: TypeError"):
         await dest.send([])
     assert seen == []
 

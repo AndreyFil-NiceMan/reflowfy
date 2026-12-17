@@ -1,11 +1,16 @@
 """Rate limiter using token bucket algorithm for ReflowManager."""
 
 import time
-from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
+from sqlalchemy import delete, exists
 from sqlalchemy.orm import Session
 from reflowfy.core.exceptions import pipeline_step
-from reflowfy.store.models import RateLimitState
+from reflowfy.store.models import Execution, RateLimitState
+from reflowfy.store.states import ExecutionState
+from reflowfy.observability.logging import get_logger
+from reflowfy.store.token_bucket import record_bucket_key, refill, utc_now
+
+logger = get_logger(__name__)
 
 SECONDS_PER_MINUTE = 60.0
 
@@ -55,22 +60,90 @@ class RateLimiter:
         self.db.commit()
         return deleted
 
+    def delete_buckets_if_ended(self, execution_id: str, keys: Sequence[str]) -> int:
+        """Delete these buckets only while the execution is in a terminal state.
+
+        One statement, so a /retry-failed that reopens the execution (and whose new loop
+        recreates them) cannot fall between the check and the delete.
+        """
+        ended = exists().where(
+            Execution.execution_id == execution_id,
+            Execution.state.in_(ExecutionState.TERMINAL),
+        )
+        result: Any = self.db.execute(
+            delete(RateLimitState)
+            .where(RateLimitState.pipeline_name.in_(list(keys)), ended)
+            .execution_options(synchronize_session=False)
+        )
+        self.db.commit()
+        return int(result.rowcount or 0)
+
+    def ensure_bucket(self, key: str, rate_per_minute: float) -> None:
+        """Create the bucket ``key`` at this rate if it is missing, else set its rate.
+
+        The record bucket (records per minute) is made here, by the drive loop, before
+        any job of the run is dispatched: workers only take from it, so a bucket they
+        find missing means the run ended.
+        """
+        self.set_bucket_rate(key, rate_per_minute)
+
+    def set_bucket_rate(self, key: str, rate_per_minute: float, commit: bool = True) -> None:
+        """Set the bucket ``key`` to this rate, creating it if missing (0: no limit now).
+
+        A rate changed mid-run (``PATCH /executions/{id}/rate-limit``): the tokens it
+        accrued at the old rate are kept, capped at the new burst; takers follow the new
+        rate at once. A record bucket set to 0 grants whatever is asked, and stays so a
+        limit can be put back.
+        """
+        refill_rate = self._tokens_per_second(rate_per_minute)
+        state = (
+            self.db.query(RateLimitState)
+            .filter(RateLimitState.pipeline_name == key)
+            .with_for_update()
+            .first()
+        )
+        now = utc_now()
+        if state is None:
+            self.db.add(
+                RateLimitState(
+                    pipeline_name=key,
+                    tokens=1.0,  # no initial burst
+                    max_tokens=max(1.0, refill_rate),
+                    refill_rate=refill_rate,
+                    last_update=now,
+                )
+            )
+        else:
+            held = refill(state.tokens, state.last_update, now, state.refill_rate, state.max_tokens)
+            state.refill_rate = refill_rate
+            state.max_tokens = max(1.0, refill_rate)
+            state.tokens = min(held, state.max_tokens)
+            state.last_update = now
+        if commit:
+            self.db.commit()
+
     def _tokens_per_second(self, rate_per_minute: float) -> float:
         """Convert a jobs-per-minute rate limit into the bucket's tokens/second."""
         return rate_per_minute / SECONDS_PER_MINUTE
 
     def _get_or_create_state(self, pipeline_name: str, rate_limit: float) -> RateLimitState:
         """
-        Get or create rate limit state for a pipeline, updating rate if different.
+        Get or create rate limit state for a pipeline.
+
+        An existing bucket keeps its rate: a rate changes only through
+        :meth:`set_bucket_rate` (the drive loop when it starts, a mid-run change), so a
+        send still holding the old rate cannot undo a ``PATCH …/rate-limit``.
 
         Args:
             pipeline_name: Pipeline name
             rate_limit: Rate limit in jobs per minute
         """
         refill_rate = self._tokens_per_second(rate_limit)
-        state = self.db.query(RateLimitState).filter(
-            RateLimitState.pipeline_name == pipeline_name
-        ).first()
+        state = (
+            self.db.query(RateLimitState)
+            .filter(RateLimitState.pipeline_name == pipeline_name)
+            .first()
+        )
 
         if not state:
             # Start with 1 token for strict rate limiting from the beginning
@@ -80,17 +153,11 @@ class RateLimiter:
                 tokens=1.0,  # Start with minimal tokens - no burst allowed
                 max_tokens=max(1.0, refill_rate),
                 refill_rate=refill_rate,
-                last_update=datetime.now(timezone.utc).replace(tzinfo=None),
+                last_update=utc_now(),
             )
             self.db.add(state)
             self.db.commit()
             self.db.refresh(state)
-        elif state.refill_rate != refill_rate:
-            # Update the rate limit if it's different from what's stored
-            # This handles rate_limit overrides from API calls
-            state.refill_rate = refill_rate
-            state.max_tokens = max(1.0, refill_rate)
-            self.db.commit()
 
         return state
 
@@ -116,9 +183,12 @@ class RateLimiter:
         self._get_or_create_state(pipeline_name, rate_limit)
 
         # Now get it with a lock for atomic update
-        locked_state = self.db.query(RateLimitState).filter(
-            RateLimitState.pipeline_name == pipeline_name
-        ).with_for_update().first()
+        locked_state = (
+            self.db.query(RateLimitState)
+            .filter(RateLimitState.pipeline_name == pipeline_name)
+            .with_for_update()
+            .first()
+        )
         if locked_state is None:  # created just above; only a concurrent delete gets here
             raise RuntimeError(f"rate limit state for {pipeline_name!r} vanished")
 
@@ -152,10 +222,10 @@ class RateLimiter:
         state = self._get_state_with_lock(pipeline_name, effective_rate)
 
         # Calculate how many tokens should have been added
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        elapsed = (now - state.last_update).total_seconds()
-        new_tokens = state.tokens + (elapsed * state.refill_rate)
-        new_tokens = min(new_tokens, state.max_tokens)
+        now = utc_now()
+        new_tokens = refill(
+            state.tokens, state.last_update, now, state.refill_rate, state.max_tokens
+        )
 
         if new_tokens >= count:
             # Only update state when we actually consume a token
@@ -210,22 +280,53 @@ class RateLimiter:
             # Wait for approximately one token's worth of time before retrying
             # This ensures we're respecting the rate limit
             remaining_wait = max_wait - elapsed
-            sleep_time = min(wait_per_token, remaining_wait)
+            # At most a second: a rate changed mid-run is the bucket's at once.
+            sleep_time = min(wait_per_token, remaining_wait, 1.0)
             time.sleep(sleep_time)
 
 
 # ----- which rate an execution runs at ----------------------------------------------
 
 
-def _rate_value(value: Any, where: str) -> Optional[float]:
-    """A rate limit (jobs/min) as a float; None (or 0, as before) means unlimited."""
+def _rate_value(value: Any, where: str, unit: str = "jobs") -> Optional[float]:
+    """A rate limit (per minute) as a float; None (or 0, as before) means unlimited."""
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"{where} must be a number of jobs per minute or None, got {value!r}")
+        raise TypeError(f"{where} must be a number of {unit} per minute or None, got {value!r}")
     if value < 0:
-        raise ValueError(f"{where} must be positive (jobs per minute), got {value}")
+        raise ValueError(f"{where} must be positive ({unit} per minute), got {value}")
     return float(value) if value else None
+
+
+def _resolve(
+    pipeline: Any,
+    runtime_params: Dict[str, Any],
+    override: Optional[float],
+    persisted: Optional[float],
+    *,
+    attribute: str,
+    unit: str,
+) -> Optional[float]:
+    """The shared precedence of :func:`resolve_rate_limit` and :func:`resolve_record_rate_limit`.
+
+    The hook is ``define_<attribute>``.
+    """
+    if override is not None:
+        return _rate_value(override, f"The /run {attribute}", unit)
+    if persisted is not None:
+        return _rate_value(persisted, f"The execution's {attribute}", unit)
+    name = getattr(pipeline, "name", "?")
+    value: Any = None
+    hook = f"define_{attribute}"
+    define = getattr(pipeline, hook, None)
+    if callable(define):
+        with pipeline_step(hook, name):
+            value = define(runtime_params)
+    if value is None:
+        value = getattr(pipeline, attribute, None)
+    label = "rate limit" if attribute == "rate_limit" else "record rate limit"
+    return _rate_value(value, f"The {label} of pipeline '{name}'", unit)
 
 
 def resolve_rate_limit(
@@ -241,16 +342,116 @@ def resolve_rate_limit(
     > the ``rate_limit`` attribute. ``define_rate_limit`` returning None falls through to
     the attribute. There is no global default: nothing set means unlimited.
     """
-    if override is not None:
-        return _rate_value(override, "The /run rate_limit")
-    if persisted is not None:
-        return _rate_value(persisted, "The execution's rate_limit")
-    name = getattr(pipeline, "name", "?")
-    value: Any = None
-    define = getattr(pipeline, "define_rate_limit", None)
-    if callable(define):
-        with pipeline_step("define_rate_limit", name):
-            value = define(runtime_params)
-    if value is None:
-        value = getattr(pipeline, "rate_limit", None)
-    return _rate_value(value, f"The rate limit of pipeline '{name}'")
+    return _resolve(
+        pipeline, runtime_params, override, persisted, attribute="rate_limit", unit="jobs"
+    )
+
+
+def resolve_record_rate_limit(
+    pipeline: Any,
+    runtime_params: Dict[str, Any],
+    persisted: Optional[float] = None,
+) -> Optional[float]:
+    """The records per minute an execution's workers send at; None = no record limit.
+
+    Same precedence as :func:`resolve_rate_limit`. A ``/run`` ``record_rate_limit`` is
+    saved on the execution when it is created, so it arrives here as ``persisted``.
+    """
+    return _resolve(
+        pipeline,
+        runtime_params,
+        None,
+        persisted,
+        attribute="record_rate_limit",
+        unit="records",
+    )
+
+
+# ----- changing a running execution's rates -------------------------------------------
+
+RATE_FIELDS = ("rate_limit", "record_rate_limit")
+
+
+class RateChangeRefused(Exception):
+    """The execution has ended (or does not exist): its rates can no longer change."""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def change_rate_limits(
+    db: Session, execution_id: str, changes: Dict[str, Optional[float]]
+) -> Dict[str, Any]:
+    """Change a running (or paused, or still planning) execution's rates.
+
+    ``changes`` holds ``rate_limit`` (jobs/min) and/or ``record_rate_limit`` (records/min);
+    0 or None lifts that limit. Saved on the execution (0 for a lifted one, so a resume
+    does not fall back to the pipeline's rate) with ``rate_limit_changed_at``, and the
+    buckets follow in the same transaction: the drive loop reads the job rate about once a
+    second, and every job a worker sends from then on — those already queued in Kafka
+    included — takes from the record bucket at the new rate. The execution row is locked,
+    so the run cannot end (and its buckets be deleted) in between.
+    """
+    execution = (
+        db.query(Execution).filter(Execution.execution_id == execution_id).with_for_update().first()
+    )
+    if execution is None:
+        db.rollback()
+        raise RateChangeRefused(f"Execution '{execution_id}' not found", 404)
+    if execution.state in ExecutionState.TERMINAL:
+        db.rollback()
+        raise RateChangeRefused(f"Execution '{execution_id}' has already finished", 409)
+    old = {"rate_limit": execution.rate_limit, "record_rate_limit": execution.record_rate_limit}
+    new = dict(old)
+    for field, value in changes.items():
+        new[field] = float(value or 0)
+    execution.rate_limit = new["rate_limit"]
+    execution.record_rate_limit = new["record_rate_limit"]
+    execution.rate_limit_changed_at = utc_now()
+    name = execution.pipeline_name
+    limiter = RateLimiter(db)
+    if "rate_limit" in changes:
+        job_key = execution_bucket_key(name, execution_id)
+        if new["rate_limit"]:
+            limiter.set_bucket_rate(job_key, float(new["rate_limit"]), commit=False)
+        else:
+            db.query(RateLimitState).filter(RateLimitState.pipeline_name == job_key).delete(
+                synchronize_session=False
+            )
+    if "record_rate_limit" in changes:
+        record_key = record_bucket_key(name, execution_id)
+        exists_now = (
+            db.query(RateLimitState.pipeline_name)
+            .filter(RateLimitState.pipeline_name == record_key)
+            .first()
+            is not None
+        )
+        # Lifted: kept at 0 (grants anything), since a running job reads a missing bucket
+        # as the run having ended. Nothing to keep when there was never a limit.
+        if new["record_rate_limit"] or exists_now:
+            limiter.set_bucket_rate(record_key, float(new["record_rate_limit"] or 0), commit=False)
+    db.commit()
+    for field in sorted(changes):
+        logger.info(
+            "Changed %s from %s to %s (per minute; none = unlimited)",
+            field,
+            old[field] or "none",
+            new[field] or "none",
+            extra={
+                "event": "rate_limit_changed",
+                "execution_id": execution_id,
+                "pipeline_name": name,
+                "rate_field": field,
+                "old_rate": old[field] or None,
+                "new_rate": new[field] or None,
+            },
+        )
+    return {
+        "execution_id": execution_id,
+        "pipeline_name": name,
+        "state": execution.state,
+        "changed": sorted(changes),
+        "old": old,
+        "new": {k: v or None for k, v in new.items()},
+    }

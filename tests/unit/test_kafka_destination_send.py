@@ -5,10 +5,11 @@ Fake aiokafka producer/consumer/admin classes record every call; no broker.
 
 import asyncio
 import datetime as dt
+import json
 import logging
 from contextlib import contextmanager
 from types import SimpleNamespace
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, cast
 
 import aiokafka
 import aiokafka.admin
@@ -174,8 +175,11 @@ class TestProducer:
     async def test_failed_start_is_retried_with_a_new_producer(self, fake_producer):
         dest = _dest()
         fake_producer.fail_start = KafkaConnectionError("down")
-        with pytest.raises(KafkaConnectionError):
+        # A DestinationError, so retry_config and job_retry retry it: aiokafka's own
+        # error was retried by neither.
+        with pytest.raises(DestinationError, match="Could not start a producer") as info:
             await dest.send([{"a": 1}])
+        assert isinstance(info.value.__cause__, KafkaConnectionError)
 
         fake_producer.fail_start = None
         await dest.send([{"a": 1}])
@@ -271,7 +275,8 @@ class TestSend:
             await _dest().send([{"ok": 1}, {"when": dt.datetime(2026, 1, 1)}])
 
         assert str(excinfo.value) == (
-            "kafka_destination: record 2 of 2 is not JSON serializable: TypeError"
+            "kafka_destination: record 2 of 2 is not JSON serializable: "
+            "a datetime value (convert it to a str, number, list or dict)"
         )
         assert isinstance(excinfo.value.__cause__, TypeError)
         assert fake_producer.instances == []  # not even a producer: nothing was written
@@ -675,3 +680,93 @@ class TestHeaders:
     def test_bad_headers_rejected_at_construction(self, headers, match):
         with pytest.raises(TypeError, match=match):
             _dest(headers=headers)
+
+
+class TestProducerThatCannotStart:
+    async def test_it_is_stopped_and_the_start_error_raised(self) -> None:
+        stopped: List[str] = []
+
+        class Refused:
+            async def start(self) -> None:
+                raise KafkaConnectionError("broker down")
+
+            async def stop(self) -> None:
+                stopped.append("stop")
+                raise RuntimeError("stop failed too")  # the start's error still wins
+
+        with pytest.raises(KafkaConnectionError, match="broker down"):
+            await kafka_mod._started(cast(Any, Refused()))
+
+        assert stopped == ["stop"]
+
+
+class TestProducerStartIsRetried:
+    async def test_send_with_retry_retries_a_broker_down_at_start(self, fake_producer, monkeypatch):
+        attempts = {"n": 0}
+
+        async def flaky_start(self: FakeProducer) -> None:
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise KafkaConnectionError("down")
+            self.started = True
+
+        monkeypatch.setattr(FakeProducer, "start", flaky_start)
+        dest = _dest(retry_config=RetryConfig(max_attempts=2, min_wait_seconds=0))
+
+        await dest.send_with_retry([{"a": 1}])
+
+        assert attempts["n"] == 2
+        assert sum(len(p.sent) for p in fake_producer.instances) == 1
+
+
+class TestRetryResumes:
+    """A retry sends only the messages the failed attempt did not get acknowledged."""
+
+    async def test_a_retry_does_not_resend_acknowledged_messages(self, fake_producer):
+        fake_producer.fail_on_send = 3
+        dest = _dest(retry_config=RetryConfig(max_attempts=2, min_wait_seconds=0))
+        records = [{"n": n} for n in range(5)]
+
+        await dest.send_with_retry(records)
+
+        # The failed ack evicts the producer: the retry sends through a new one.
+        sent = [json.loads(m["value"])["n"] for p in fake_producer.instances for m in p.sent]
+        assert sorted(sent) == [0, 1, 2, 3, 4]
+        assert len(sent) == 5
+
+    async def test_a_plain_send_outside_a_retry_sends_everything(self, fake_producer):
+        dest = _dest()
+        await dest.send([{"n": 1}, {"n": 2}])
+        await dest.send([{"n": 1}, {"n": 2}])
+        assert sum(len(p.sent) for p in fake_producer.instances) == 4
+
+
+class TestSettingsCheckedWhenBuilt:
+    """A wrong retry_config or codec used to fail only at the first send."""
+
+    def test_a_retry_config_that_is_not_one_is_refused(self) -> None:
+        bad: Any = 3
+        with pytest.raises(
+            TypeError, match=r"KafkaDestination: retry_config must be a RetryConfig"
+        ):
+            kafka_destination(bootstrap_servers="k:9092", topic="t", retry_config=bad)
+
+    def test_the_api_destination_checks_it_too(self) -> None:
+        from reflowfy.destinations.api import api_destination
+
+        bad: Any = {"max_attempts": 2}
+        with pytest.raises(TypeError, match=r"ApiDestination: retry_config .* got dict"):
+            api_destination(url="https://sink.test/in", body={}, retry_config=bad)
+
+    def test_an_unknown_compression_type_is_refused(self) -> None:
+        with pytest.raises(
+            ValueError, match=r"one of gzip, snappy, lz4, zstd or None, got 'brotli'"
+        ):
+            kafka_destination(bootstrap_servers="k:9092", topic="t", compression_type="brotli")
+
+    @pytest.mark.parametrize("codec", ["gzip", "snappy", "lz4", "zstd", None])
+    def test_the_known_codecs_and_none_are_taken(self, codec: Any) -> None:
+        dest = kafka_destination(
+            bootstrap_servers="k:9092", topic="t", compression_type=codec, retry_config=None
+        )
+        assert dest.config["compression_type"] == codec

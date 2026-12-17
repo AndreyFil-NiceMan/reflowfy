@@ -141,10 +141,34 @@ def test_framework_fields_win_and_clashes_become_labels():
         "labels.private": 1,
         "labels.extra": 2,
         "ok": 3,
+        "_text_fields": (
+            "labels.event",
+            "labels.skip_reason",
+            "labels.name",
+            "labels.private",
+            "labels.extra",
+            "ok",
+        ),
         "event": "job_dropped",
         "skip_reason": "why",
     }
     assert skip_log_extra(None, {"event": "e"}) == {"event": "e"}
+
+
+def test_the_text_log_format_shows_the_user_fields():
+    import logging
+
+    from reflowfy.observability.logging import ECSJSONFormatter, TextFormatter
+
+    record = logging.LogRecord("reflowfy.x", logging.INFO, __file__, 1, "skipped", (), None)
+    for key, value in skip_log_extra({"order_id": "A-3"}, {"event": "record_skipped"}).items():
+        setattr(record, key, value)
+
+    text = TextFormatter().format(record)
+    assert text.endswith("[event=record_skipped order_id=A-3]")
+    assert "_text_fields" not in ECSJSONFormatter().format(record)
+    record._text_fields = "not a tuple"
+    assert TextFormatter().format(record).endswith("[event=record_skipped]")
 
 
 async def test_record_destination_skip_record_extra_is_logged(captured):

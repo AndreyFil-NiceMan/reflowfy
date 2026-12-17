@@ -121,7 +121,11 @@ class TestRecordAndReplay:
         assert result.ok and len(result.sent) == 2 and result.skip_reasons == {"no geo": 1}
         stored = json.loads(path.read_text())
         assert list(stored)[:5] == [
-            "reflowfy_fixture", "pipeline", "reflowfy_version", "recorded_at", "params",
+            "reflowfy_fixture",
+            "pipeline",
+            "reflowfy_version",
+            "recorded_at",
+            "params",
         ]
         assert stored["jobs"] == [
             [{"data": USERS[0]}, {"data": USERS[1]}],
@@ -356,7 +360,8 @@ class TestRedactingAnswers:
         fixture = record_fixture("fx_text", redact_fields=["email"])
         assert fixture.http[0]["response"]["body"] == "plain words"
         assert fixture.expected["sent"][0][0] == {
-            "data": {"id": 1, "email": REDACTED}, "words": "plain words",
+            "data": {"id": 1, "email": REDACTED},
+            "words": "plain words",
         }
 
 
@@ -364,7 +369,9 @@ class TestRunContext:
     def test_a_stamped_execution_id_is_the_same_on_every_replay(self):
         @transformation("fx_stamp_context")
         def stamp_context(records, params):
-            return [{**r, "run": params["execution_id"], "at": params["created_at"]} for r in records]
+            return [
+                {**r, "run": params["execution_id"], "at": params["created_at"]} for r in records
+            ]
 
         class Stamps(AbstractPipeline[RuntimeParams]):
             name = "fx_stamps"
@@ -419,7 +426,9 @@ class TestPushPipelineAndDroppedJobs:
         assert fixture.jobs[1] == [{"id": 2}]
         assert fixture.expected["jobs_dropped"] == ["id 2 is closed"]
         assert fixture.expected["sent"] == [
-            [{"id": 1, "for": 1, "mode": "full"}], [], [{"id": 3, "for": 3, "mode": "full"}],
+            [{"id": 1, "for": 1, "mode": "full"}],
+            [],
+            [{"id": 3, "for": 3, "mode": "full"}],
         ]
         assert fixture.expected["destinations"][1] is None
         assert diff_fixture(replay(fixture), fixture) == []
@@ -476,7 +485,10 @@ class TestDiffHelpers:
             "customer": {"email": "b", "name": "n"},
             "items": [{"price": 1, "meta": {"email": "c"}}],
         }
-        assert redact(value, ["customer.email"]) == {**value, "customer": {"email": REDACTED, "name": "n"}}
+        assert redact(value, ["customer.email"]) == {
+            **value,
+            "customer": {"email": REDACTED, "name": "n"},
+        }
         masked = redact(value, ["email"])
         assert masked["email"] == REDACTED and masked["items"][0]["meta"]["email"] == REDACTED
         assert redact(value, ["items.price"])["items"][0]["price"] == REDACTED
@@ -526,10 +538,15 @@ class TestCli:
         define_users(server)
         path = tmp_path / "fixtures" / "users.json"
 
-        saved = invoke("fx_users", "--no-input", "--save-fixture", str(path), "--redact", "email,geo.method")
+        saved = invoke(
+            "fx_users", "--no-input", "--save-fixture", str(path), "--redact", "email,geo.method"
+        )
         assert saved.exit_code == 0, saved.output
         assert "Fetched 3 records in 2 job(s)" in saved.output
-        assert "Recorded 3 HTTP call(s)" in saved.output and "Recorded 2 source call(s)" in saved.output
+        assert (
+            "Recorded 3 HTTP call(s)" in saved.output
+            and "Recorded 2 source call(s)" in saved.output
+        )
         assert "2 would be sent, 1 skipped ('no geo' x1)" in saved.output
         assert "contains real data" in saved.output
         assert load_fixture(path).redacted == ["email", "geo.method"]
@@ -572,14 +589,26 @@ class TestCli:
         define_users(server)
         path = tmp_path / "users.json"
         saved = invoke(
-            "fx_users", "--no-input", "--save-fixture", str(path), "--freeze-step", "fx_users_invoices"
+            "fx_users",
+            "--no-input",
+            "--save-fixture",
+            str(path),
+            "--freeze-step",
+            "fx_users_invoices",
         )
         assert saved.exit_code == 0 and "Frozen step(s): fx_users_invoices" in saved.output
         assert "source call" not in saved.output
 
     def test_recording_problems_exit_1(self, server, tmp_path):
         define_users(server)
-        failed = invoke("fx_users", "--no-input", "--save-fixture", str(tmp_path / "x.json"), "--freeze-step", "nope")
+        failed = invoke(
+            "fx_users",
+            "--no-input",
+            "--save-fixture",
+            str(tmp_path / "x.json"),
+            "--freeze-step",
+            "nope",
+        )
         assert failed.exit_code == 1 and "no step of that name ran" in failed.output
         assert not (tmp_path / "x.json").exists()
 
@@ -588,7 +617,10 @@ class TestCli:
         define_users(server, name="fx_other")
         path = record_fixture("fx_users").save(tmp_path / "users.json")
         wrong = invoke("fx_other", "--fixture", str(path))
-        assert wrong.exit_code == 1 and "recorded for pipeline 'fx_users', not 'fx_other'" in wrong.output
+        assert (
+            wrong.exit_code == 1
+            and "recorded for pipeline 'fx_users', not 'fx_other'" in wrong.output
+        )
         missing = invoke("fx_users", "--fixture", str(tmp_path / "absent.json"))
         assert missing.exit_code == 1 and "cannot read fixture" in missing.output
 
@@ -599,3 +631,63 @@ class TestCli:
 
     def test_split_fields(self):
         assert inputs_mod.split_fields(["a, b", "c", " ", ""]) == ["a", "b", "c"]
+
+
+class TestRedactingPushedRecords:
+    def test_redact_masks_the_pushed_records_in_params(self):
+        # A PushPipeline's input is params["records"]; --redact email left it in clear.
+        class Pushed(PushPipeline[RuntimeParams]):
+            name = "fx_pushed_redact"
+            records_per_job = 1
+
+            def define_transformations(self, records, runtime_params):
+                return []
+
+            def define_destination(self, records, runtime_params):
+                return kafka_destination(topic="t", bootstrap_servers="kafka:9092")
+
+        pushed = [{"id": 1, "email": "a@secret.io"}, {"id": 2, "email": "b@secret.io"}]
+        fixture = record_fixture(
+            "fx_pushed_redact", params={"records": pushed}, redact_fields=["email"]
+        )
+        text = json.dumps(fixture.to_dict())
+        assert "secret.io" not in text
+        assert fixture.params["records"][0] == {"id": 1, "email": REDACTED}
+        assert diff_fixture(replay(fixture), fixture) == []
+
+
+class TestCredentialsStayOutOfTheFile:
+    def test_a_credential_param_a_cookie_and_an_apikey_are_masked(self, tmp_path):
+        from typing_extensions import NotRequired
+
+        from reflowfy import api_destination
+
+        class LeakParams(RuntimeParams, total=False):
+            api_token: NotRequired[str]
+
+        class Leaky(AbstractPipeline[LeakParams]):
+            name = "fx_leaky"
+
+            def define_source(self, runtime_params):
+                return MockSource(data=[{"id": 1}])
+
+            def define_transformations(self, records, runtime_params):
+                return []
+
+            def define_destination(self, records, runtime_params):
+                return api_destination(
+                    url="http://h.test/ingest?apikey=QPCANARY1",
+                    headers={"Cookie": "sid=CKCANARY4", "X-Trace": "ok"},
+                )
+
+        fixture = record_fixture("fx_leaky", params={"api_token": "PCANARY-77"})
+        text = (fixture.save(tmp_path / "leaky.json")).read_text()
+
+        for canary in ("PCANARY-77", "QPCANARY1", "CKCANARY4"):
+            assert canary not in text
+        assert fixture.params["api_token"] == REDACTED
+        assert "api_token" in fixture.redacted
+        config = fixture.expected["destinations"][0]["config"]
+        assert config["url"] == "http://h.test/ingest?apikey=***"
+        assert config["headers"] == {"Cookie": "***", "X-Trace": "ok"}
+        assert diff_fixture(replay(fixture), fixture) == []

@@ -142,6 +142,40 @@ def test_api_service_is_guarded(monkeypatch: pytest.MonkeyPatch) -> None:
     assert authed.status_code == 200
 
 
+def _declares_bearer_auth(schema: Any) -> None:
+    assert schema["components"]["securitySchemes"]["bearerAuth"] == {
+        "type": "http",
+        "scheme": "bearer",
+        "description": f"Required when {API_TOKEN_ENV} is set on the service.",
+    }
+    assert schema["security"] == [{"bearerAuth": []}]
+
+
+def test_the_openapi_document_declares_the_bearer_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Swagger's Authorize button and generated clients need it; the spec used to say
+    nothing about auth. Declared whether or not the token is set (read per request)."""
+    from reflowfy.api.app import create_app
+
+    monkeypatch.delenv(API_TOKEN_ENV, raising=False)
+    api = create_app()
+    schema = api.openapi()
+    _declares_bearer_auth(schema)
+    assert api.openapi() is schema  # built once, then cached
+    assert "/pipelines" in schema["paths"]  # the routes are still documented
+
+    _declares_bearer_auth(app_module.app.openapi())
+    _declares_bearer_auth(_app().openapi())
+
+
+def test_the_openapi_document_is_served_with_the_scheme(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(API_TOKEN_ENV, TOKEN)
+    client = TestClient(_app())
+    assert client.get("/openapi.json").status_code == 401  # guarded like /docs
+    served = client.get("/openapi.json", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert served.status_code == 200
+    _declares_bearer_auth(served.json())
+
+
 # ----- manager routes ---------------------------------------------------------------
 
 
@@ -365,10 +399,13 @@ def test_free_text_fields_lose_url_passwords():
         {
             "error_message": "could not connect to postgresql://app:hunter2@db:5432/x",
             "hook_error": "callback to https://u:p4ss@hooks.example failed",
+            # GET /executions/{id}/jobs returned the job's traceback unmasked.
+            "error_traceback": "httpx.HTTPStatusError: for url 'https://h/x?api_key=k3y'",
             "state": "failed",
         }
     )
     assert "hunter2" not in row["error_message"] and "p4ss" not in row["hook_error"]
+    assert "k3y" not in row["error_traceback"] and "api_key=***" in row["error_traceback"]
     assert row["state"] == "failed"
 
 

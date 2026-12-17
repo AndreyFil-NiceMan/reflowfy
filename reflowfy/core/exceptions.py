@@ -10,7 +10,7 @@ Import from the package root::
 """
 
 from contextlib import contextmanager
-from typing import Any, Dict, Generator, List, Mapping, Optional
+from typing import Any, ClassVar, Dict, Generator, List, Mapping, Optional
 
 
 class PipelineError(Exception):
@@ -23,6 +23,9 @@ class PipelineError(Exception):
     Attributes:
         original_error: The wrapped exception, or None if raised directly.
     """
+
+    #: A wrapper: a failed job is counted under ``original_error`` (:func:`failure_type`).
+    counted_as_cause: ClassVar[bool] = True
 
     def __init__(self, message: str, original_error: Optional[Exception] = None) -> None:
         self.original_error = original_error
@@ -47,6 +50,27 @@ def pipeline_step(step: str, pipeline_name: str) -> Generator[None, None, None]:
             f"{step} of pipeline '{pipeline_name}' raised {type(exc).__name__}: {exc}",
             original_error=exc,
         ) from exc
+
+
+def failure_type(error: BaseException) -> str:
+    """The class a failed job is counted under: the cause a framework wrapper hid.
+
+    ``pipeline_step`` wraps what escapes a hook in a plain ``PipelineError`` naming the
+    step, the transformation runner wraps a step's error in a ``TransformationError``
+    and a per-record destination its function's in a ``RecordDestinationError``. So a
+    failing source was counted as ``PipelineError`` and a ``ValueError`` in a step as
+    ``TransformationError`` rather than what they were (stats ``error_type``,
+    ``error_history``, ``reflowfy_jobs_failed_total``). A wrapper is one whose class
+    sets ``counted_as_cause`` itself; a subclass (``StepOutputError``,
+    ``RecordValidationError``) is an error of its own and is kept as it is.
+    """
+    seen = 0
+    while "counted_as_cause" in type(error).__dict__ and seen < 10:
+        cause = getattr(error, "original_error", None)
+        if not isinstance(cause, BaseException):
+            break
+        error, seen = cause, seen + 1
+    return type(error).__name__
 
 
 class SkipJob(PipelineError):
@@ -164,7 +188,11 @@ class RecordValidationError(PipelineError):
 class SourceError(Exception):
     """Raised when a source operation fails."""
 
-    def __init__(self, source_type: str, message: str, original_error: Exception | None):
+    def __init__(
+        self, source_type: str, message: str, original_error: Exception | None = None
+    ) -> None:
+        # original_error had no default: SourceError("api", "HTTP 500") raised a
+        # TypeError, which job_retry never retries, in place of the SourceError.
         self.source_type = source_type
         self.original_error = original_error
         super().__init__(f"Source '{source_type}' error: {message}")
@@ -216,6 +244,9 @@ class TransformationError(Exception):
         culprit_record: The implicated record itself, or None.
         applied_steps: The steps that succeeded before this one, in order.
     """
+
+    #: A wrapper: a failed job is counted under ``original_error`` (:func:`failure_type`).
+    counted_as_cause: ClassVar[bool] = True
 
     def __init__(
         self,

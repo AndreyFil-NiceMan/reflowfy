@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from typer.testing import CliRunner
-from typing_extensions import Annotated, NotRequired, Required
+from typing_extensions import Annotated, NotRequired, Required, TypedDict
 
 from reflowfy import (
     AbstractPipeline,
@@ -27,6 +27,8 @@ from reflowfy.cli.commands import test as test_cmd
 from reflowfy.cli.commands import preview_report as report_mod
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
+from reflowfy.destinations.decorators import destination
+from reflowfy.sources.base import BaseSource
 from reflowfy.sources.mock import MockSource
 from reflowfy.transformations.base import BaseTransformation
 
@@ -68,6 +70,19 @@ def _destination() -> AsyncMock:
     destination = AsyncMock()
     destination.health_check.return_value = True
     return destination
+
+
+class SkipAtFetch(BaseSource):
+    """A source that drops its job (SkipJob from fetch): 0 records, but not an empty source."""
+
+    def __init__(self) -> None:
+        super().__init__({})
+
+    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> Any:
+        raise SkipJob("not today")
+
+    def health_check(self) -> bool:
+        return True
 
 
 class DropJob(BaseTransformation):
@@ -143,13 +158,18 @@ def _pipeline(
     source_error: Optional[BaseException] = None,
     batch_size: int = 10,
     declined: Tuple[str, ...] = (),
+    data: Optional[List[Dict[str, Any]]] = None,
+    source: Optional[BaseSource] = None,
 ) -> AbstractPipeline[Any]:
     dest = destination if destination is not None else _destination()
 
     def define_source(self, runtime_params):  # type: ignore[no-untyped-def]
         if source_error is not None:
             raise source_error
-        return MockSource(data=[dict(r) for r in RECORDS], batch_size=batch_size)
+        if source is not None:
+            return source
+        rows = RECORDS if data is None else data
+        return MockSource(data=[dict(r) for r in rows], batch_size=batch_size)
 
     def define_transformations(self, records, runtime_params):  # type: ignore[no-untyped-def]
         return list(transforms or [])
@@ -175,9 +195,13 @@ def _pipeline(
     return pipeline
 
 
-def _push_keys_pipeline(name: str, destination: AsyncMock, bad_id: Any = None) -> None:
+def _push_keys_pipeline(
+    name: str, destination: AsyncMock, bad_id: Any = None, all_bad: bool = False
+) -> None:
     def define_source(self, runtime_params):  # type: ignore[no-untyped-def]
         ids = runtime_params["pushed_records"]
+        if all_bad:
+            raise PipelineError(f"cannot resolve id {ids[0]}")
         if bad_id in ids:
             raise PipelineError(f"cannot resolve id {bad_id}")
         return MockSource(data=[{"id": i, "name": f"n{i}"} for i in ids], batch_size=10)
@@ -299,8 +323,9 @@ class TestResolvePipeline:
 
         assert calls == ["discover"]
         assert pipeline_registry.get("cli_path_child") is not None
-        # Only the file's own pipelines are offered, not the whole project's.
-        assert result.exit_code == 1, result.output
+        # Only the file's own pipelines are offered, not the whole project's. Not naming
+        # one with --no-input is a usage error.
+        assert result.exit_code == 2, result.output
         assert "Found: cli_path_parent, cli_path_other" in result.output
 
     def test_a_file_outside_the_project_is_loaded_once(self, tmp_path):
@@ -308,7 +333,7 @@ class TestResolvePipeline:
         path = tmp_path / "elsewhere.py"
         _two_pipelines_file(path, "cli_outside_one", "cli_outside_two")
         result = invoke(str(path), "--no-input")
-        assert result.exit_code == 1
+        assert result.exit_code == 2
         assert "Found: cli_outside_one, cli_outside_two" in result.output
 
     def test_missing_file(self):
@@ -333,7 +358,7 @@ class TestResolvePipeline:
     def test_several_pipelines_with_no_input_refuses_to_guess(self, tmp_path):
         _two_pipelines_file(tmp_path / "several.py", "cli_multi_one", "cli_multi_two")
         result = invoke("several.py", "--no-input")
-        assert result.exit_code == 1
+        assert result.exit_code == 2  # a usage error, like a missing parameter
         assert "2 pipelines in that file; name the one you want" in result.output
         assert "Found: cli_multi_one, cli_multi_two" in result.output
 
@@ -390,11 +415,62 @@ class TestParams:
         assert "limit_rows = 10 (default)" in result.output
         assert "env = 'dev' (--param)" in result.output
 
+    def test_credential_params_are_not_echoed(self):
+        class SecretParams(RuntimeParams, total=False):
+            api_token: NotRequired[str]
+            dsn: NotRequired[str]
+            region: NotRequired[str]
+
+        _pipeline("cli_secret_params", params_type=SecretParams)
+        args = ("cli_secret_params", "--no-input", "-p", "api_token=TOPSECRET-1")
+        args += ("-p", "dsn=postgresql://u:dsnpw@h/db", "-p", "region=us")
+        result = invoke(*args, "-v")
+        assert result.exit_code == 0, result.output
+        assert "TOPSECRET-1" not in result.output and "dsnpw" not in result.output
+        assert "api_token = '***' (--param)" in result.output
+        assert "'dsn': 'postgresql://u:***@h/db'" in result.output  # the Params line
+        assert "region = 'us'" in result.output
+
+        report = json.loads(invoke(*args, "--dry-run", "--json").stdout)
+        assert report["params"] == {
+            "api_token": "***",
+            "dsn": "postgresql://u:***@h/db",
+            "region": "us",
+        }
+
     def test_no_input_missing_required_fails_with_exit_2(self):
         _pipeline("cli_required", params_type=CliParams)
         result = invoke("cli_required", "--no-input")
         assert result.exit_code == 2
         assert "Required parameter 'env' not supplied" in result.output
+
+    def test_with_json_a_failure_before_the_report_is_said_on_stderr(self):
+        # It used to exit 2 with nothing on either stream: --json muted the console.
+        _pipeline("cli_required_json", params_type=CliParams)
+        result = invoke("cli_required_json", "--no-input", "--json")
+        assert result.exit_code == 2
+        assert result.stdout == ""  # stdout is for the report alone
+        assert "Required parameter 'env' not supplied" in result.stderr
+
+        unknown = invoke("cli_no_such_pipeline", "--no-input", "--json")
+        assert unknown.exit_code != 0
+        assert unknown.stdout == ""
+        assert "cli_no_such_pipeline" in unknown.stderr
+
+    def test_an_empty_value_for_a_typed_param_exits_2(self):
+        # It passed as "" and failed inside a step with a TypeError (exit 1).
+        _pipeline("cli_empty_int", params_type=CliParams)
+        for flag in ("limit_rows=", "flag=", "tags="):
+            result = invoke("cli_empty_int", "--no-input", "--dry-run", "-p", "env=x", "-p", flag)
+            assert result.exit_code == 2, result.output
+            assert "empty value for a" in result.output
+        result = invoke(
+            "cli_empty_int", "--no-input", "--dry-run", "-p", "env=x", "-p", "limit_rows="
+        )
+        assert "empty value for an integer parameter" in result.output  # was "a integer"
+        # A str parameter may be empty.
+        result = invoke("cli_empty_int", "--no-input", "--dry-run", "-p", "env=")
+        assert result.exit_code == 0, result.output
 
     def test_malformed_param_flag(self):
         _pipeline("cli_malformed", params_type=CliParams)
@@ -423,7 +499,47 @@ class TestParams:
         assert params["env"] == "staging"
         assert params["limit_rows"] == 10
         assert params["flag"] is True
-        assert params["tags"] == []
+        assert "tags" not in params  # Enter on an optional parameter leaves it unset
+
+    def test_prompting_from_a_pipe_says_so_once(self):
+        # An agent's or a script's shell keeps stdin open: the run waited at a prompt
+        # with no sign of why.
+        _pipeline("cli_pipe_hint", params_type=CliParams)
+        result = invoke("cli_pipe_hint", "--dry-run", input="staging\n\n\ny\n")
+        assert result.exit_code == 0, result.output
+        assert result.output.count("which is not a terminal") == 1
+        assert "--no-input" in result.output
+
+    def test_a_missing_or_closed_stdin_is_not_a_terminal(self, monkeypatch):
+        import io
+        import sys as sys_mod
+
+        from reflowfy.cli.commands.preview_inputs import stdin_is_terminal
+
+        monkeypatch.setattr(sys_mod, "stdin", None)
+        assert stdin_is_terminal() is False
+        closed = io.StringIO()
+        closed.close()
+        monkeypatch.setattr(sys_mod, "stdin", closed)
+        assert stdin_is_terminal() is False
+
+    def test_no_more_input_uses_defaults_as_no_input_does(self):
+        # stdin at its end (a script, </dev/null) aborted at the first prompt, exit 1.
+        _pipeline("cli_eof_defaults", params_type=CliParams)
+        result = invoke("cli_eof_defaults", "--dry-run", "--json", input="staging\n")
+        assert result.exit_code == 0, result.output
+        assert "No more input: using defaults" in result.output
+        params = json.loads(result.stdout[result.stdout.index("{") :])["params"]
+        assert params == {"env": "staging", "limit_rows": 10}
+
+    def test_no_input_at_all_and_a_required_parameter_exits_2(self):
+        _pipeline("cli_eof_required", params_type=CliParams)
+        result = invoke("cli_eof_required", "--dry-run", input="")
+        assert result.exit_code == 2, result.output
+        assert "Required parameter 'env' not supplied" in result.output
+        assert "there is no input to prompt for it" in result.output
+        # Not "using defaults" first: a required parameter has none.
+        assert "using defaults" not in result.output
 
     def test_a_value_of_the_wrong_type_is_asked_again(self):
         _pipeline("cli_reprompt", params_type=CliParams)
@@ -439,8 +555,18 @@ class TestParams:
         result = invoke("cli_bad_flag", "--no-input", "-p", "env=dev", "-p", "limit_rows=abc")
         assert result.exit_code == 2
         assert (
-            "--param limit_rows: Parameter 'limit_rows' must be integer, got str" in result.output
+            "--param limit_rows: Parameter 'limit_rows' must be integer, got 'abc'" in result.output
         )
+
+    def test_a_credential_of_the_wrong_type_is_not_echoed(self):
+        class TokenParams(RuntimeParams, total=False):
+            api_token: Annotated[NotRequired[int], Param("Token id", default=1)]
+
+        _pipeline("cli_bad_token", params_type=TokenParams)
+        result = invoke("cli_bad_token", "--no-input", "-p", "api_token=s3cr3t")
+        assert result.exit_code == 2
+        assert "Parameter 'api_token' must be integer" in result.output
+        assert "s3cr3t" not in result.output
 
     def _choices_pipeline(self):
         class ChoiceParams(RuntimeParams, total=False):
@@ -462,12 +588,47 @@ class TestParams:
         assert result.exit_code == 2
         assert "--param env: Invalid value for env: 'qa'" in result.output
 
-    def test_undeclared_flag_is_passed_through_with_a_warning(self):
+    def test_an_undeclared_flag_is_a_usage_error_with_a_suggestion(self):
+        """A pipeline that declares its parameters never reads another: a typo exits 2."""
         self._choices_pipeline()
         result = invoke("cli_choices", "--no-input", "--dry-run", "-p", "evn=qa")
+        assert result.exit_code == 2, result.output
+        assert "--param evn: not a parameter of cli_choices — did you mean 'env'?" in result.output
+        assert "Parameters: env" in result.output
+        assert "Fetched" not in result.output  # the source never ran
+
+    def test_an_undeclared_flag_with_nothing_close_has_no_suggestion(self):
+        self._choices_pipeline()
+        result = invoke("cli_choices", "--no-input", "--dry-run", "-p", "zzzz=1")
+        assert result.exit_code == 2, result.output
+        assert "--param zzzz: not a parameter of cli_choices" in result.output
+        assert "did you mean" not in result.output
+
+    def test_a_pipeline_that_declares_none_warns_and_passes_unknown_keys(self):
+        _pipeline("cli_no_params_warn")
+        result = invoke("cli_no_params_warn", "--no-input", "--dry-run", "-p", "anything=1")
         assert result.exit_code == 0, result.output
-        assert "--param evn not declared by cli_choices (declared: env)" in result.output
-        assert "'evn': 'qa'" in result.output
+        assert "Pipeline declares no parameters; passing anything through anyway" in result.output
+        assert "Fetched 3 records" in result.output
+
+    def test_records_for_a_pipeline_that_is_not_a_push_pipeline_exit_2(self):
+        """It pulls from its own source: the records were dropped and the source ran."""
+        dest = _destination()
+        _pipeline("cli_not_push", destination=dest)
+        result = invoke("cli_not_push", "--no-input", "-p", "records=1,2")
+        assert result.exit_code == 2, result.output
+        assert "--param records: cli_not_push is not a PushPipeline" in result.output
+        assert "Fetched" not in result.output
+        dest.send_with_retry.assert_not_called()
+
+    @pytest.mark.parametrize("flag", [["--limit", "0"], ["-l", "-5"]])
+    def test_a_limit_below_one_is_a_usage_error(self, flag):
+        dest = _destination()
+        _pipeline("cli_bad_limit", destination=dest)
+        result = invoke("cli_bad_limit", "--no-input", *flag)
+        assert result.exit_code == 2, result.output
+        assert "Testing cli_bad_limit" not in result.output
+        dest.send_with_retry.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -489,6 +650,7 @@ class TestRun:
             "batches",
             "records_out",
             "records_skipped",
+            "no_data",
             "ok",
         }
         assert payload["pipeline"] == "cli_json"
@@ -496,6 +658,7 @@ class TestRun:
         assert payload["dry_run"] is True
         assert payload["ok"] is True
         assert payload["records_out"] == 2
+        assert payload["no_data"] is False
         [batch] = payload["batches"]
         assert batch["records_fetched"] == 2
         assert batch["sent"] is False
@@ -503,15 +666,56 @@ class TestRun:
         assert batch["steps"][0]["records_in"] == 2
         assert "error" not in batch
 
+    def test_a_source_with_no_data_says_so_and_sends_nothing(self, skip_logs):
+        dest = _destination()
+        _pipeline("cli_no_data", destination=dest, data=[])
+        result = invoke("cli_no_data", "--no-input")
+        assert result.exit_code == 0, result.output
+        assert "Source returned no data: 0 records fetched, nothing was sent" in result.output
+        assert "Test complete" not in result.output
+        dest.send_with_retry.assert_not_called()
+        [rec] = [r for r in skip_logs if getattr(r, "event", None) == "preview_no_data"]
+        assert rec.getMessage() == "Source returned no data: 0 records fetched, nothing to run"
+
+    def test_a_job_dropped_at_fetch_is_not_no_data(self, skip_logs):
+        _pipeline("cli_skip_at_fetch", source=SkipAtFetch())
+        result = invoke("cli_skip_at_fetch", "--no-input", "--dry-run", "--json")
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["no_data"] is False
+        assert payload["batches"][0]["records_fetched"] == 0
+        assert not [r for r in skip_logs if getattr(r, "event", None) == "preview_no_data"]
+
+    def test_no_data_in_json(self):
+        _pipeline("cli_no_data_json", data=[])
+        result = invoke("cli_no_data_json", "--no-input", "--dry-run", "--json")
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["no_data"] is True
+        assert payload["ok"] is True
+        assert payload["records_out"] == 0
+
     def test_skip_record_reported(self):
         dest = _destination()
         _pipeline("cli_skip", transforms=[skip_odd()], destination=dest)
         result = invoke("cli_skip", "--no-input")
         assert result.exit_code == 0, result.output
         assert "skipped 2: odd id" in result.output
-        assert "1 records sent successfully, 2 skipped by SkipRecord" in result.output
+        assert "1 records sent successfully, 2 skipped (skip_odd: 2)" in result.output
+        assert "by SkipRecord" not in result.output
         sent = dest.send_with_retry.call_args.args[0]
         assert [r["data"]["id"] for r in sent] == [2]
+
+    def test_the_skip_summary_names_only_the_steps_that_skipped(self):
+        @transformation("cli_keep_all")
+        def keep_all(records: Any, runtime_params: Any) -> Any:
+            return records
+
+        _pipeline("cli_skip_two_steps", transforms=[skip_odd(), keep_all()])
+        result = invoke("cli_skip_two_steps", "--no-input")
+        assert result.exit_code == 0, result.output
+        assert "2 skipped (skip_odd: 2)" in result.output
+        assert "cli_keep_all:" not in result.output
 
     def test_skip_record_in_json(self):
         _pipeline("cli_skip_json", transforms=[skip_odd()])
@@ -564,6 +768,8 @@ class TestRun:
         assert result.exit_code == 0, result.output
         assert "Job dropped by pipeline (SkipJob): not this one" in result.output
         assert "No records returned from source" not in result.output
+        # The summary says so too, apart from the records skipped.
+        assert "Test complete: 0 records processed, 1 job(s) dropped by SkipJob" in result.output
         dest.send_with_retry.assert_not_called()
         [rec] = [r for r in skip_logs if getattr(r, "event", None) == "job_dropped"]
         assert rec.__dict__["skip_reason"] == "not this one"
@@ -615,7 +821,7 @@ class TestRun:
         assert result.exit_code == 1
         payload = json.loads(result.stdout)
         assert payload["ok"] is False
-        assert payload["batches"][0]["error"]["message"] == "destination health check failed"
+        assert payload["batches"][0]["error"]["message"] == "Destination health check failed"
         dest.send_with_retry.assert_not_called()
 
     def test_step_that_empties_the_batch_is_flagged(self):
@@ -654,6 +860,29 @@ class TestRun:
         assert result.exit_code == 1
         assert "ValueError: bad index" in result.output
         assert "Test failed" in result.output
+
+    def test_brackets_in_the_full_traceback_are_kept(self):
+        # Rich read "[nope]" as a style tag: "No mapping found for  in order to sort on".
+        _pipeline("cli_tb_brackets", source_error=ValueError("No mapping found for [nope]"))
+        result = invoke("cli_tb_brackets", "--no-input", "--dry-run", "-vv")
+        assert result.exit_code == 1
+        traceback_part = result.output.split("--- full traceback ---", 1)[1]
+        assert "No mapping found for [nope]" in traceback_part
+
+    def test_a_failed_job_says_the_rest_of_the_plan_was_not_run(self):
+        # bob's job (2 of 3) failed and carol's was silently never run.
+        _pipeline("cli_not_run", transforms=[Explode()], batch_size=1)
+        result = invoke("cli_not_run", "--no-input", "--dry-run")
+        assert result.exit_code == 1
+        assert "the plan's later jobs were not run" in " ".join(result.output.split())
+        as_json = invoke("cli_not_run", "--no-input", "--dry-run", "--json")
+        assert json.loads(as_json.stdout)["batches"][0]["jobs_not_run"] is True
+
+    def test_a_failed_last_job_has_no_such_note(self):
+        _pipeline("cli_last_fails", transforms=[Explode()], data=RECORDS[:2], batch_size=1)
+        result = invoke("cli_last_fails", "--no-input", "--dry-run", "--json")
+        assert result.exit_code == 1
+        assert "jobs_not_run" not in json.loads(result.stdout)["batches"][0]
 
     def test_verbose_shows_params_timings_and_full_traceback(self):
         _pipeline("cli_verbose", transforms=[Upper(), Explode()])
@@ -701,11 +930,78 @@ class TestPushBatches:
         assert payload["ok"] is False
         assert [b["ok"] for b in payload["batches"]] == [False, True]
 
+    def test_every_job_failing_exits_one_in_text_and_json(self):
+        # A push run whose every job failed processed nothing: not a partial success.
+        _push_keys_pipeline("cli_ids_all_bad", _destination(), all_bad=True)
+        result = invoke("cli_ids_all_bad", "--no-input", "-p", "records=1,2,3")
+        assert result.exit_code == 1, result.output
+        assert "Job 2/2" in result.output
+        as_json = invoke("cli_ids_all_bad", "--no-input", "--json", "-p", "records=1,2,3")
+        assert as_json.exit_code == 1, as_json.output
+        payload = json.loads(as_json.stdout)
+        assert payload["ok"] is False
+        assert [b["ok"] for b in payload["batches"]] == [False, False]
+
+    def test_a_limit_below_the_pushed_records_is_a_warning(self):
+        _push_keys_pipeline("cli_ids_limited", _destination())
+        result = invoke("cli_ids_limited", "--no-input", "-l", "2", "-p", "records=1,2,3,4,5")
+        assert result.exit_code == 0, result.output
+        assert "previewing the first 2 of 5 pushed records; production runs all 5" in (
+            " ".join(result.output.split())
+        )
+        assert "2 record(s) in 1 job(s)" in result.output
+
+    @pytest.mark.parametrize(
+        "text, reason, at",
+        [
+            ('[{"id":1},{"id"', "Expecting ':' delimiter", 16),
+            ('{"id":1', "Expecting ',' delimiter", 8),
+        ],
+    )
+    def test_broken_json_says_where_it_breaks(self, text, reason, at):
+        # It said "must be array, got str", which did not say the JSON was broken.
+        _push_keys_pipeline("cli_ids_broken", _destination())
+        result = invoke("cli_ids_broken", "--no-input", "-p", f"records={text}")
+        assert result.exit_code == 2
+        output = " ".join(result.output.split())
+        assert f"--param records: not valid JSON ({reason} at character {at})" in output
+
+    def test_one_json_object_is_refused_not_wrapped(self):
+        # It became a one-record list; /run and reflowfy.testing refuse a dict.
+        _push_keys_pipeline("cli_ids_object", _destination())
+        result = invoke("cli_ids_object", "--no-input", "--dry-run", "-p", 'records={"id": 1}')
+        assert result.exit_code == 2
+        assert "one JSON object, but records is a list" in " ".join(result.output.split())
+
+    @pytest.mark.parametrize(
+        "raw, problem",
+        [
+            (
+                "{bad",
+                "not valid JSON (Expecting property name enclosed in double quotes at character 2)",
+            ),
+            ('{"a": 1', "not valid JSON (Expecting ',' delimiter at character 8)"),
+            ('{"a": 1}', None),
+        ],
+    )
+    def test_a_broken_json_object_param_says_where_it_breaks(self, raw: str, problem: Any):
+        # It said "must be object, got '{bad'"; a list param already named the break.
+        from reflowfy.core.abstract_pipeline import PipelineParameter
+        from reflowfy.cli.commands.preview_inputs import _type_problem
+
+        param = PipelineParameter(name="opts", param_type=dict, required=True)
+        assert _type_problem(param, raw, param.coerce(raw)) == problem
+
+    def test_text_that_parses_is_not_called_broken(self):
+        from reflowfy.cli.commands.preview_inputs import _broken_list
+
+        assert _broken_list("[1]") == "not a list"
+
     def test_no_records(self):
         _push_keys_pipeline("cli_ids_none", _destination())
         result = invoke("cli_ids_none", "--no-input", "-p", "records=")
         assert result.exit_code == 2
-        assert "No records provided" in result.output
+        assert "--param records: empty value for an array parameter" in result.output
 
     def test_one_failed_job_of_one_fails_the_run(self):
         """Nothing partial about a run of one job: it fails without --fail-fast."""
@@ -772,12 +1068,50 @@ class TestOptionalBoolPrompt:
 
 
 class TestHelpers:
-    def test_summarize_truncates_unless_verbose(self):
+    def test_summarize_truncates_below_vv(self):
+        """-v does not print records, so it no longer dumps a mock source's config."""
         long = "x" * 500
         short = report_mod.summarize(long, verbose=0)
         assert len(short) < 300
-        assert "-v for full" in short
-        assert report_mod.summarize(long, verbose=1) == repr(long)
+        assert "-vv for full" in short
+        assert "-vv for full" in report_mod.summarize(long, verbose=1)
+        assert report_mod.summarize(long, verbose=2) == repr(long)
+
+    def test_summarize_escapes_markup(self):
+        from rich.markup import escape
+
+        assert report_mod.summarize("[bold]x[/bold]", verbose=0) == escape(repr("[bold]x[/bold]"))
+        cut = report_mod.summarize("[red]" * 100, verbose=0)
+        assert cut.startswith(escape(repr("[red]" * 100)[: report_mod.REPR_BUDGET]))
+        with console.capture() as captured:
+            console.print(report_mod.summarize("[bold]x[/bold]", verbose=2))
+        assert "'[bold]x[/bold]'" in captured.get()
+
+    def test_a_define_jobs_generator_is_named_not_shown_by_address(self):
+        class Plan:
+            def define_jobs(self):
+                yield 1
+
+        line = report_mod.summarize(Plan().define_jobs(), verbose=0)
+        assert line.startswith("jobs planned by ") and line.endswith("Plan.define_jobs")
+        assert "0x" not in line
+
+    def test_root_cause_keeps_a_destination_error(self):
+        """Its message names the record's position; httpx's error under it has the URL."""
+        import httpx
+
+        from reflowfy.core.exceptions import DestinationError
+
+        request = httpx.Request("GET", "https://api.example/users/user-42")
+        inner = httpx.HTTPStatusError(
+            "Client error for url 'https://api.example/users/user-42'",
+            request=request,
+            response=httpx.Response(404, request=request),
+        )
+        err = DestinationError("api", "record 2 of 3: HTTP 404 Not Found", original_error=inner)
+        assert report_mod.root_cause(err) is err
+        wrapped = PipelineError("send failed", original_error=err)
+        assert report_mod.root_cause(wrapped) is err
 
     def test_describe_error_includes_wrapped_cause(self):
         err = PipelineError("step failed", original_error=ValueError("root"))
@@ -788,6 +1122,20 @@ class TestHelpers:
 
     def test_user_frames_without_traceback_is_empty(self):
         assert report_mod.user_frames(ValueError("no tb")) == []
+
+    def test_user_frames_leave_out_the_standard_library(self):
+        import copy
+
+        class Boom:
+            def __deepcopy__(self, memo):
+                raise ValueError("in user code")
+
+        try:
+            copy.deepcopy(Boom())
+        except ValueError as exc:
+            names = [frame.name for frame in report_mod.user_frames(exc)]
+        # copy.deepcopy (stdlib) ran between this test and the user's method.
+        assert names == ["test_user_frames_leave_out_the_standard_library", "__deepcopy__"]
 
 
 # ---------------------------------------------------------------------------
@@ -905,3 +1253,338 @@ class TestTypedChoiceByNumber:
         result = invoke("cli_num_bools", "--dry-run", input="2\n")
         assert result.exit_code == 0, result.output
         assert "'env': 20" in result.output
+
+
+# ---------------------------------------------------------------------------
+# A broken project fails the command (preview_inputs.check_project)
+# ---------------------------------------------------------------------------
+
+
+class _Collect(logging.Handler):
+    """Keeps every record it is given."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: List[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+class _MarkupRecorder:
+    """Stands in for the console: keeps the markup each print was given."""
+
+    def __init__(self) -> None:
+        self.lines: List[str] = []
+
+    def print(self, *args: Any, **kwargs: Any) -> None:
+        self.lines.append(" ".join(str(a) for a in args))
+
+
+def _define_two_pipelines_named(name: str) -> None:
+    """Two classes, in one module, that both claim ``name``."""
+
+    class First(AbstractPipeline[RuntimeParams]):
+        def define_source(self, runtime_params: Any) -> Any:
+            return MockSource(data=[{"id": 1}])
+
+        def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+            return []
+
+        def define_destination(self, records: Any, runtime_params: Any) -> Any:
+            return _destination()
+
+    types.new_class("First", (First,), {}, lambda ns: ns.update({"name": name}))
+    types.new_class("Second", (First,), {}, lambda ns: ns.update({"name": name}))
+
+
+class TestProjectProblems:
+    def test_a_file_that_failed_to_import_fails_the_command(self, monkeypatch):
+        from reflowfy.core import pipeline_discovery
+
+        monkeypatch.setitem(
+            pipeline_discovery._load_failures,
+            "/proj/src/pipelines/broken.py",
+            "SyntaxError: invalid syntax (broken.py, line 3)",
+        )
+        dest = _destination()
+        _pipeline("cli_healthy_but_project_broken", destination=dest)
+        result = invoke("cli_healthy_but_project_broken", "--no-input")
+        assert result.exit_code == 1, result.output
+        assert (
+            "❌ /proj/src/pipelines/broken.py failed to load: "
+            "SyntaxError: invalid syntax (broken.py, line 3)" in result.output
+        )
+        assert "`reflowfy validate` lists every problem" in result.output
+        assert "Fetched" not in result.output
+        dest.send_with_retry.assert_not_called()
+
+    def test_a_file_path_target_is_checked_too(self, monkeypatch, tmp_path):
+        from reflowfy.core import pipeline_discovery
+
+        monkeypatch.setitem(
+            pipeline_discovery._load_failures, "/proj/src/sources/s.py", "ImportError: no x"
+        )
+        path = tmp_path / "one.py"
+        _two_pipelines_file(path, "cli_path_checked_a", "cli_path_checked_b")
+        result = invoke(str(path), "--no-input")
+        assert result.exit_code == 1, result.output
+        assert "/proj/src/sources/s.py failed to load: ImportError: no x" in result.output
+        assert "pipelines in that file" not in result.output
+
+    def test_two_classes_with_one_name_fail_the_command(self):
+        registry_log = logging.getLogger("reflowfy.core.registry")
+        handler = _Collect()
+        registry_log.addHandler(handler)
+        try:
+            _define_two_pipelines_named("cli_dup_name")
+        finally:
+            registry_log.removeHandler(handler)
+        [conflict] = [
+            r for r in handler.records if getattr(r, "event", None) == "pipeline_name_conflict"
+        ]
+        assert conflict.levelno == logging.ERROR
+        assert len(conflict.__dict__["classes"]) == 2
+
+        result = invoke("cli_dup_name", "--no-input", "--dry-run")
+        assert result.exit_code == 1, result.output
+        out = " ".join(result.output.split())
+        assert "❌ Pipeline name 'cli_dup_name' is used by 2 classes:" in out
+        assert "First, " in out and "Second — rename one" in out
+        assert "Fetched" not in out
+
+    def test_a_pipeline_that_failed_to_register_is_only_a_warning(self):
+        pipeline_registry.record_failure("cli_needs_es", ValueError("ES_URL is not set"))
+        _pipeline("cli_runs_anyway")
+        result = invoke("cli_runs_anyway", "--no-input", "--dry-run")
+        assert result.exit_code == 0, result.output
+        assert (
+            "⚠️  Pipeline 'cli_needs_es' failed to register: ValueError: ES_URL is not set"
+            in result.output
+        )
+        assert "Fetched 3 records" in result.output
+
+    def test_problems_are_red_and_a_registration_failure_yellow(self, monkeypatch):
+        import typer
+
+        from reflowfy.cli.commands import preview_inputs
+        from reflowfy.core import pipeline_discovery
+
+        recorder = _MarkupRecorder()
+        monkeypatch.setattr(preview_inputs, "console", recorder)
+        # Only this test's failure: other modules' test pipelines fail to register too.
+        monkeypatch.setattr(pipeline_registry, "_failures", {})
+        monkeypatch.setattr(pipeline_discovery, "_load_failures", {})
+        pipeline_registry.record_failure("cli_color_failure", ValueError("no URL"))
+
+        preview_inputs.check_project()  # a registration failure alone: no exit
+        assert recorder.lines == [
+            "[yellow]⚠️  Pipeline 'cli_color_failure' failed to register: "
+            "ValueError: no URL[/yellow]"
+        ]
+
+        recorder.lines.clear()
+        monkeypatch.setitem(pipeline_discovery._load_failures, "/p/x.py", "NameError: y")
+        with pytest.raises(typer.Exit) as exited:
+            preview_inputs.check_project()
+        assert exited.value.exit_code == 1
+        assert recorder.lines[0] == "[red]❌ /p/x.py failed to load: NameError: y[/red]"
+        assert recorder.lines[1].startswith("[yellow]⚠️  Pipeline 'cli_color_failure'")
+        assert recorder.lines[2].startswith("[red]Fix the project first")
+
+
+# ---------------------------------------------------------------------------
+# What the report says
+# ---------------------------------------------------------------------------
+
+
+class _Row(TypedDict):
+    id: int
+    name: str
+
+
+class BracketsInMessage(BaseTransformation):
+    name = "brackets_in_message"
+
+    def apply(self, records: Any, runtime_params: Dict[str, Any]) -> Any:
+        raise ValueError("return [records] from apply")
+
+
+@destination(per_record=True)
+def cli_route_fails(record: Any, runtime_params: Any) -> Any:
+    raise ValueError("no region for [eu-west]")
+
+
+class TestOutputAccuracy:
+    def test_discovery_progress_is_hidden_unless_verbose(self, monkeypatch):
+        discovery_log = logging.getLogger("reflowfy.core.pipeline_discovery")
+        before = discovery_log.level
+        logging.getLogger("reflowfy").setLevel(logging.DEBUG)  # restored by the conftest
+        handler = _Collect()
+
+        def discover(*args: Any, **kwargs: Any) -> int:
+            discovery_log.info("Discovering components...")
+            discovery_log.warning("Failed to load pipeline broken.py")
+            return 1
+
+        monkeypatch.setattr(
+            "reflowfy.core.pipeline_discovery.discover_and_load_pipelines", discover
+        )
+        _pipeline("cli_quiet_discovery")
+        discovery_log.addHandler(handler)
+        try:
+            quiet = invoke("cli_quiet_discovery", "--no-input", "--dry-run")
+            quiet_lines = [r.getMessage() for r in handler.records]
+            handler.records.clear()
+            loud = invoke("cli_quiet_discovery", "--no-input", "--dry-run", "-v")
+            loud_lines = [r.getMessage() for r in handler.records]
+        finally:
+            discovery_log.removeHandler(handler)
+
+        assert quiet.exit_code == 0, quiet.output
+        assert loud.exit_code == 0, loud.output
+        assert quiet_lines == ["Failed to load pipeline broken.py"]
+        assert loud_lines == ["Discovering components...", "Failed to load pipeline broken.py"]
+        assert discovery_log.level == before  # put back when the command closes
+
+    def test_the_summary_names_each_step_that_skipped(self):
+        from reflowfy.core.types import TypedRecord
+
+        def define_source(self: Any, runtime_params: Any) -> Any:
+            rows = [{"id": 1, "name": "a"}, {"id": "two", "name": "b"}, {"id": 4, "name": "d"}]
+            return MockSource(data=rows, batch_size=10)
+
+        def define_transformations(self: Any, records: Any, runtime_params: Any) -> Any:
+            return [skip_odd()]
+
+        def define_destination(self: Any, records: Any, runtime_params: Any) -> Any:
+            return _destination()
+
+        ns: Dict[str, Any] = {
+            "name": "cli_typed_skips",
+            "record_type": TypedRecord[_Row],
+            "on_invalid_record": "skip",
+            "define_source": define_source,
+            "define_transformations": define_transformations,
+            "define_destination": define_destination,
+        }
+        types.new_class("_Typed", (AbstractPipeline[RuntimeParams],), {}, lambda n: n.update(ns))
+
+        result = invoke("cli_typed_skips", "--no-input", "--dry-run")
+        assert result.exit_code == 0, result.output
+        assert (
+            "Test complete: 1 records processed, 2 skipped (record_type: 1, skip_odd: 1)"
+            in result.output
+        )
+        assert "SkipRecord" not in result.output
+
+    def test_json_batches_count_records_sent_and_say_tree_ok(self):
+        dest = _destination()
+        _pipeline("cli_json_sent", destination=dest, batch_size=2)
+        result = invoke("cli_json_sent", "--no-input", "--json")
+        assert result.exit_code == 0, result.output
+        [batch] = json.loads(result.stdout)["batches"]
+        assert batch["jobs"] == 2
+        assert batch["sent_count"] == 2  # sends, one per job
+        assert batch["records_sent"] == 3  # records
+        assert batch["ok"] is True and batch["tree_ok"] is True
+
+        dry = invoke("cli_json_sent", "--no-input", "--json", "--dry-run")
+        [dry_batch] = json.loads(dry.stdout)["batches"]
+        assert (dry_batch["sent_count"], dry_batch["records_sent"]) == (0, 0)
+
+    def test_a_failing_route_names_the_destination_and_its_cause(self):
+        _pipeline("cli_route_fail", destination=cli_route_fails)
+        result = invoke("cli_route_fail", "--no-input", "--dry-run")
+        assert result.exit_code == 1, result.output
+        out = result.output
+        header = out.index("❌ Destination route failed")
+        error = out.index(
+            "RecordDestinationError: record_destination 'cli_route_fails' failed on "
+            "record 1 of 3: ValueError"
+        )
+        caused = out.index("caused by")
+        cause = out.index("ValueError: no region for [eu-west]")  # brackets printed as is
+        assert header < error < caused < cause
+
+    def test_user_text_with_brackets_is_printed_literally(self):
+        _pipeline("cli_brackets", transforms=[BracketsInMessage()])
+        result = invoke("cli_brackets", "--no-input", "--dry-run")
+        assert result.exit_code == 1, result.output
+        assert "ValueError: return [records] from apply" in result.output
+        # The "Where" line of the user's code, brackets and all.
+        assert 'raise ValueError("return [records] from apply")' in result.output
+
+        _pipeline("cli_bracket_records", data=[{"id": 1, "name": "[bold]x[/bold]"}])
+        records = invoke("cli_bracket_records", "--no-input", "--dry-run")
+        assert records.exit_code == 0, records.output
+        assert '"name": "[bold]x[/bold]"' in records.output
+
+    def test_a_destination_error_is_shown_without_the_library_error_under_it(self):
+        import httpx
+
+        from reflowfy.core.exceptions import DestinationError
+
+        request = httpx.Request("GET", "https://api.example/users/user-42")
+        inner = httpx.HTTPStatusError(
+            "Client error for url 'https://api.example/users/user-42'",
+            request=request,
+            response=httpx.Response(404, request=request),
+        )
+        dest = _destination()
+        dest.send_with_retry.side_effect = DestinationError(
+            "api", "record 2 of 3: HTTP 404 Not Found", original_error=inner
+        )
+        _pipeline("cli_dest_error", destination=dest)
+        result = invoke("cli_dest_error", "--no-input")
+        assert result.exit_code == 1, result.output
+        assert "DestinationError: Destination 'api' error: record 2 of 3: HTTP 404" in result.output
+        assert "user-42" not in result.output
+
+    def test_a_long_source_is_shown_in_full_only_at_vv(self):
+        rows = [{"id": i, "name": f"name-{i}"} for i in range(30)]
+        _pipeline("cli_long_source", data=rows, batch_size=100)
+        v = invoke("cli_long_source", "--no-input", "--dry-run", "-v")
+        assert v.exit_code == 0, v.output
+        assert "-vv for full" in v.output
+        assert "name-29" not in v.output.split("Source:")[1].split("\n")[0]
+        vv = invoke("cli_long_source", "--no-input", "--dry-run", "-vv")
+        assert vv.exit_code == 0, vv.output
+        assert "-vv for full" not in vv.output
+
+
+class TestOptionalDestinationFailures:
+    """An optional fan_out destination that failed ended "sent successfully"."""
+
+    def test_the_report_says_which_optional_destination_failed(self):
+        from reflowfy.core.exceptions import PermanentDestinationError
+        from reflowfy.destinations.base import BaseDestination
+        from reflowfy.destinations.fan_out import fan_out
+
+        class _Down(BaseDestination):
+            async def send(self, records, metadata=None):
+                raise PermanentDestinationError("down", "HTTP 400 Bad Request")
+
+            async def health_check(self):
+                return True
+
+        class _Up(BaseDestination):
+            async def send(self, records, metadata=None):
+                return None
+
+            async def health_check(self):
+                return True
+
+        down = _Down({"name": "down"})
+        _pipeline(
+            "cli_optional_fail", destination=fan_out(_Up({"name": "up"}), down, optional=[down])
+        )
+
+        result = invoke("cli_optional_fail", "--no-input")
+        assert result.exit_code == 0, result.output
+        assert "1 optional destination(s) failed" in result.output
+        assert "sent successfully" not in result.output
+        assert "records sent, but 1 optional destination(s) failed" in result.output
+
+        payload = json.loads(invoke("cli_optional_fail", "--no-input", "--json").stdout)
+        assert payload["batches"][0]["destinations_failed_optional"] == 1

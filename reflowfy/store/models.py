@@ -68,6 +68,13 @@ class Execution(Base):
     # The rate limit the execution runs at (jobs/min; None = unlimited): the /run override,
     # else the pipeline's define_rate_limit / rate_limit. A resume reuses it.
     rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # Records per minute its workers send at, all together (None = no record limit): the
+    # /run override, saved at creation, else what planning resolved. A resume reuses it.
+    record_rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # When PATCH /executions/{id}/rate-limit last changed either rate (None: never). From
+    # then on the columns above are what the run follows (0 = lifted, unlimited) and
+    # planning no longer writes them.
+    rate_limit_changed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # Which dispatch loop owns this execution, and when it last proved it is alive.
     # A loop takes over only once the heartbeat is stale (see PipelineRunner).
     driver_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -75,6 +82,9 @@ class Execution(Base):
     # False while the manager is still planning (saving) the execution's jobs, True once
     # every job is saved.
     plan_complete: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Completed with nothing to move: the source planned no jobs, or every job fetched
+    # 0 records. Set with the terminal state, so an empty run is not an ordinary success.
+    no_data: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Lifecycle hooks: when they were fired (exactly once per terminal state, claimed by
     # setting this), and what went wrong in them. Never changes `state`.
     hooks_fired_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
@@ -126,6 +136,11 @@ class Execution(Base):
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary representation."""
+        return {**self.summary_dict(), "runtime_params": self.public_params()}
+
+    def summary_dict(self) -> Dict[str, Any]:
+        """:meth:`to_dict` without ``runtime_params``: a list of executions does not load
+        the deferred column (a push run's params can be large)."""
         return {
             "execution_id": self.execution_id,
             "pipeline_name": self.pipeline_name,
@@ -139,8 +154,12 @@ class Execution(Base):
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
             "error_message": self.error_message,
-            "runtime_params": self.public_params(),
             "rate_limit": self.rate_limit,
+            "record_rate_limit": self.record_rate_limit,
+            "rate_limit_changed_at": (
+                self.rate_limit_changed_at.isoformat() if self.rate_limit_changed_at else None
+            ),
+            "no_data": bool(self.no_data),
             "parent_execution_id": self.parent_execution_id,
             "depth": self.depth or 0,
             "mode": self.mode,

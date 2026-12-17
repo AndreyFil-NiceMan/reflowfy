@@ -508,6 +508,25 @@ def test_a_bad_concurrency_setting_is_rejected(
         default_record_concurrency()
 
 
+@pytest.mark.parametrize("concurrency", [0, -1, True, 2.5])
+def test_a_subclass_with_a_bad_concurrency_is_refused_when_defined(concurrency: Any):
+    # 0 started no worker: every record was dropped and the job completed.
+    with pytest.raises(ValueError, match="concurrency must be an integer >= 1"):
+        type("NoWorkers", (_Keep,), {"concurrency": concurrency})
+
+
+async def test_a_bad_concurrency_set_on_the_instance_fails_the_step():
+    step = _Keep()
+    step.concurrency = 0
+    with pytest.raises(ValueError, match="_Keep.concurrency: concurrency must be"):
+        await step.apply_records([{"id": 1}, {"id": 2}], {})
+
+
+class _Keep(RecordTransformation):
+    async def apply_record(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
+        return record
+
+
 # --------------------------------------------------------------------------------
 # The caller's event loop stays free
 # --------------------------------------------------------------------------------
@@ -584,6 +603,17 @@ def test_run_coroutine_sync_without_a_loop():
     assert run_coroutine_sync(answer()) == 42
 
 
+def test_run_coroutine_sync_does_not_chain_its_loop_probe_to_an_error():
+    # The job's error was raised inside the probe's `except RuntimeError`, so its
+    # traceback opened with "RuntimeError: no running event loop".
+    async def fail() -> int:
+        raise ValueError("the job's own error")
+
+    with pytest.raises(ValueError, match="the job's own error") as caught:
+        run_coroutine_sync(fail())
+    assert caught.value.__context__ is None
+
+
 # --------------------------------------------------------------------------------
 # Worker path
 # --------------------------------------------------------------------------------
@@ -654,7 +684,8 @@ async def test_a_failing_record_fails_the_worker_job_naming_it(monkeypatch: pyte
     ok, dest, stats = await _run_worker(monkeypatch, [{"id": 0}, {"id": 1, "fail": True}])
     assert ok is False
     assert dest.sent == []
-    assert stats.error_type == "TransformationError"
+    # Counted under what the step raised, not the wrapper.
+    assert stats.error_type == "RuntimeError"
     assert "record 1: RuntimeError: users API answered 500" in stats.error
 
 

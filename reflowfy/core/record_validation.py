@@ -24,6 +24,8 @@ from typing import (
     get_origin,
 )
 
+from typing_extensions import NotRequired, Required, TypedDict, TypeVar, is_typeddict
+
 MAX_INVALID_SHOWN = 3
 """Invalid records named in one failure message; the rest are counted."""
 
@@ -46,7 +48,64 @@ def _build_adapter(record_type: Any) -> Any:
     # Imported here: pydantic is heavy, and only pipelines that opt in pay for it.
     from pydantic import TypeAdapter
 
-    return TypeAdapter(List[record_type])
+    # Subscripted at run time: the item type is a value here, not an annotation.
+    list_of: Any = List
+    return TypeAdapter(list_of[concrete_typeddict(record_type)])
+
+
+def _type_arguments(typed_dict: Any) -> Dict[Any, Any]:
+    """The type variables a TypedDict class's generic bases were given, base first.
+
+    ``class TaxedOrder(TypedRecord[Order])`` gives ``{T: Order}``; a subclass of
+    ``TaxedOrder`` inherits it.
+    """
+    found: Dict[Any, Any] = {}
+    for base in getattr(typed_dict, "__orig_bases__", ()):
+        origin = get_origin(base)
+        if origin is None:
+            if is_typeddict(base):
+                found.update(_type_arguments(base))
+            continue
+        params = getattr(origin, "__parameters__", ())
+        args = get_args(base)
+        if len(params) == len(args):
+            found.update(zip(params, args))
+    return found
+
+
+def _substitute(annotation: Any, arguments: Dict[Any, Any]) -> Any:
+    if isinstance(annotation, TypeVar):
+        return arguments.get(annotation, annotation)
+    params = getattr(annotation, "__parameters__", ())
+    if params:
+        return annotation[tuple(arguments.get(p, p) for p in params)]
+    return annotation
+
+
+def concrete_typeddict(record_type: Any) -> Any:
+    """A TypedDict subclass of a generic TypedDict, with its type variables filled in.
+
+    ``class TaxedOrder(TypedRecord[Order])`` keeps ``data: T`` in its annotations at
+    runtime (Python does not substitute a generic base's variables into a subclass),
+    so pydantic read ``data`` as ``Any`` and every record passed. The class is
+    rebuilt here with ``data: Order``. Any other type is returned unchanged.
+    """
+    if not is_typeddict(record_type) or get_origin(record_type) is not None:
+        return record_type
+    arguments = _type_arguments(record_type)
+    if not arguments:
+        return record_type
+    annotations: Dict[str, Any] = dict(record_type.__annotations__)
+    filled: Dict[str, Any] = {}
+    for key, annotation in annotations.items():
+        if get_origin(annotation) in (Required, NotRequired):
+            annotation = get_args(annotation)[0]
+        value = _substitute(annotation, arguments)
+        required = key in record_type.__required_keys__
+        filled[key] = Required[value] if required else NotRequired[value]
+    # The functional form: the keys are only known at runtime.
+    make_typed_dict = cast(Any, TypedDict)
+    return make_typed_dict(record_type.__name__, filled)
 
 
 def type_label(record_type: Any) -> str:

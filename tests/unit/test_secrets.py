@@ -248,6 +248,40 @@ class TestRedaction:
         # a reference is only a variable name, wherever it sits
         assert redact_config({"opts": {"$secret": "E"}}, ()) == {"opts": {"$secret": "E"}}
 
+    def test_a_declared_mapping_hides_every_value_but_a_public_headers(self) -> None:
+        # Only credential-named keys used to be hidden: a literal X-Key header of an
+        # id_based_api_source was shown by every route returning the job.
+        headers = {
+            "X-Key": "hdr-888",
+            "Accept": "application/json",
+            "content_type": "text/plain",
+            "X-Ref": {"$secret": "E"},
+            "X-Count": 3,
+        }
+        assert redact_config({"headers": headers}, ("headers",)) == {
+            "headers": {
+                "X-Key": REDACTED,
+                "Accept": "application/json",
+                "content_type": "text/plain",
+                "X-Ref": {"$secret": "E"},
+                "X-Count": REDACTED,
+            }
+        }
+        # Not declared: only credential-named keys, as before.
+        assert redact_config({"headers": {"X-Key": "k"}}, ()) == {"headers": {"X-Key": "k"}}
+
+    def test_a_literal_header_warns_and_a_public_one_does_not(self) -> None:
+        assert literal_secret_fields({"headers": {"X-Key": "k"}}, ("headers",)) == ["headers"]
+        assert literal_secret_fields({"headers": {"Accept": "json"}}, ("headers",)) == []
+
+    def test_id_based_api_source_headers_are_hidden_in_a_job_row(self) -> None:
+        source = IDBasedAPISource(
+            base_url="http://h", endpoint_template="/u/{id}", headers={"X-Key": "hdr-888"}
+        )
+        row = {"job_payload": {"source": SourceFactory.serialize(source)}}
+        shown = redact_row(row)["job_payload"]["source"]["config"]["headers"]
+        assert shown == {"X-Key": REDACTED}
+
     def test_literal_secret_fields(self) -> None:
         config = {"password": "x", "url": "http://u:p@h", "ref": {"$secret": "E"}, "n": 1}
         assert literal_secret_fields(config, ("ref",)) == ["password", "url"]
@@ -285,3 +319,107 @@ class TestRedaction:
             "runtime_params": {"token": REDACTED},
         }
         assert redact_row({"id": 1}) == {"id": 1}
+
+
+class TestCredentialsInUrlQueries:
+    """``api_destination(url="…?key=K")`` showed K in reflowfy test and in reprs."""
+
+    @pytest.mark.parametrize(
+        "url, shown",
+        [
+            ("http://h/unauth/?key=Q999", "http://h/unauth/?key=***"),
+            ("https://u:p@h/x?token=t&n=1#f", "https://u:***@h/x?token=***&n=1#f"),
+            ("https://h/x?keyboard=1&sig=a%3D", "https://h/x?keyboard=1&sig=***"),
+            ("https://h/x?api_key=k&flag", "https://h/x?api_key=***&flag"),
+            ("https://h/x", "https://h/x"),
+            ("plain text ?key=1", "plain text ?key=1"),
+        ],
+    )
+    def test_mask_url_password_masks_query_credentials(self, url, shown):
+        from reflowfy.core.secrets import mask_url_password
+
+        assert mask_url_password(url) == shown
+
+    def test_a_destination_repr_hides_a_query_key(self):
+        from reflowfy.destinations.api import api_destination
+
+        dest = api_destination(url="https://api.example/in?key=QUERYKEY999&v=2")
+        assert "QUERYKEY999" not in repr(dest)
+        assert "v=2" in repr(dest)
+
+    def test_the_access_log_masks_short_query_keys_too(self):
+        from reflowfy.observability.access_log import redact_path
+
+        assert redact_path("/run?key=abc&n=1") == "/run?key=***&n=1"
+
+
+class TestQueryCredentialsInFreeText:
+    """An error message or traceback quoting a request URL (httpx does) hides the
+    query's credential values too, not only a URL password."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                "Client error '401' for url 'https://h/x?api_key=abc&page=2'\nnext",
+                "Client error '401' for url 'https://h/x?api_key=***&page=2'\nnext",
+            ),
+            (
+                "failed (https://u:pw@h/x?token=t#frag) done",
+                "failed (https://u:***@h/x?token=***#frag) done",
+            ),
+            ("http://h/x?q=1 ok", "http://h/x?q=1 ok"),
+            ("no url here ? key=1", "no url here ? key=1"),
+        ],
+    )
+    def test_masked(self, text: str, expected: str) -> None:
+        from reflowfy.core.secrets import mask_url_passwords_in_text
+
+        assert mask_url_passwords_in_text(text) == expected
+
+
+_PG_CAST_ERROR = (
+    "(psycopg2.errors.InvalidTextRepresentation) invalid input syntax for type integer: "
+    '"jane.doe-7731@example.com"\n'
+    "LINE 1: ...) AS nulls FROM (SELECT id FROM orders WHERE id = 'jane.doe-...\n"
+    "                                                             ^\n"
+    "\n"
+    "[SQL: SELECT id FROM orders WHERE id = %(reflowfy_p0)s::int]\n"
+    "[parameters: {'reflowfy_p0': 'jane.doe-7731@example.com'}]"
+)
+
+
+def test_error_text_drops_the_values_a_database_error_quotes():
+    # PostgreSQL's LINE context repeated the start of the bound value ("jane.doe-...").
+    from reflowfy.core.secrets import mask_error_text
+
+    text = mask_error_text(_PG_CAST_ERROR) or ""
+    assert "jane" not in text and "LINE 1" not in text and "^" not in text
+    assert "[SQL: SELECT id FROM orders WHERE id = %(reflowfy_p0)s::int]" in text
+    assert mask_error_text("see [x] and LINE of text") == "see [x] and LINE of text"
+
+
+def test_a_jobs_stats_error_and_error_history_are_served_masked():
+    # error_message was masked, but /executions/{id}/jobs served stats.error as stored.
+    from reflowfy.reflow_manager.redaction import redact_row
+
+    url = "postgresql://u:SEKRET1@db/x"
+    row = redact_row(
+        {"stats": {"error": url, "error_history": [{"type": "E", "message": url}, "x"], "n": 1}}
+    )
+    masked = "postgresql://u:***@db/x"
+    assert row["stats"] == {
+        "error": masked,
+        "error_history": [{"type": "E", "message": masked}, "x"],
+        "n": 1,
+    }
+
+
+def test_a_stored_traceback_is_served_without_bound_values():
+    # error_message was cleaned, but /errors and /jobs served error_traceback as stored.
+    from reflowfy.reflow_manager.redaction import redact_row
+
+    row = redact_row(
+        {"error_traceback": f"Traceback ...\n{_PG_CAST_ERROR}\npostgresql://u:pw@h/db"}
+    )
+    assert "jane" not in row["error_traceback"] and "pw@" not in row["error_traceback"]

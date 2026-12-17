@@ -13,7 +13,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import APIRouter, Body
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from reflowfy.core.api_auth import auth_headers
 
@@ -27,6 +27,8 @@ _PASSED_ON = {404, 422}
 
 class PauseScheduleRequest(BaseModel):
     """Optional body of a pause: why, shown on the schedule until it is resumed."""
+
+    model_config = ConfigDict(extra="forbid")
 
     reason: Optional[str] = Field(default=None, max_length=500)
 

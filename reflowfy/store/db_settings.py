@@ -10,13 +10,28 @@ client, so a dead peer is dropped in about ``idle + interval * count`` seconds.
 
 import os
 from typing import Dict
+from urllib.parse import quote
 
 DEFAULT_DATABASE_URL = "postgresql://reflowfy:reflowfy@localhost:5432/reflowfy"
 
 
 def database_url() -> str:
-    """``DATABASE_URL``, or the local default every service and the worker share."""
-    return os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
+    """``DATABASE_URL``, or the local default every service and the worker share.
+
+    The Helm chart builds it as ``postgresql://user:$(DATABASE_PASSWORD)@host…``, so
+    Kubernetes puts the secret's password in verbatim, and ``p@ss`` made the host
+    ``ss@host``. When that raw password is in the URL, the characters that end the
+    password field (``@ / : # ?``) are percent-encoded; one already encoded (``%40``)
+    has none left and is kept as it is.
+    """
+    url = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
+    password = os.getenv("DATABASE_PASSWORD", "")
+    raw = f":{password}@"
+    if password and raw in url:
+        encoded = quote(password, safe="!$&'()*+,;=%-._~ ")
+        if encoded != password:
+            url = url.replace(raw, f":{encoded}@", 1)
+    return url
 
 
 def _seconds(name: str, default: int) -> int:

@@ -13,12 +13,12 @@ from reflowfy.cli.commands import (
     build,
     check,
     deploy,
-    docs_cmd,
     init_cmd,
     new_cmd,
     run,
     skill_cmd,
     test,
+    validate,
 )
 from reflowfy import __version__
 
@@ -67,8 +67,8 @@ check.register(app)
 init_cmd.register(app)
 test.register(app)
 new_cmd.register(app)
-docs_cmd.register(app)
 skill_cmd.register(app)
+validate.register(app)
 
 
 if __name__ == "__main__":

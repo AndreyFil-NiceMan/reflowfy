@@ -13,7 +13,7 @@
 #   ./scripts/run_e2e_tests.sh schedule     # Run only pipeline schedule tests
 #   ./scripts/run_e2e_tests.sh --no-docker  # Skip services start (assume running)
 #   ./scripts/run_e2e_tests.sh --keep-docker # Keep Docker running after tests finish
-#   ./scripts/run_e2e_tests.sh --test-file tests/e2e/test_runtime_params_flow.py  # Run specific file
+#   ./scripts/run_e2e_tests.sh --test-file tests/e2e/test_runtime_params_flow.py  # Run specific file(s); repeat --test-file for more, one stack for all
 #
 # Prints how long each step took at the end; E2E_TIMINGS_FILE=<path> also appends
 # them as tab-separated lines. For the edit-and-rerun loop, see scripts/e2e_dev.sh
@@ -32,7 +32,7 @@ source "$PROJECT_ROOT/scripts/e2e_lib.sh"
 
 # Parse arguments
 TEST_SUITE="all"
-TEST_FILE=""
+TEST_FILES=()  # --test-file, once per file: all of them in one stack
 SKIP_DOCKER=false
 KEEP_DOCKER=false
 
@@ -67,7 +67,7 @@ for arg in "$@"; do
             ;;
         *)
             if [ "$prev_arg" = "--test-file" ]; then
-                TEST_FILE="$arg"
+                TEST_FILES+=("$arg")
             fi
             ;;
     esac
@@ -206,8 +206,8 @@ uv pip install --force-reinstall "$WHEEL_FILE" || {
     exit 1
 }
 log_info "Installing test dependencies..."
-uv pip install "pytest-asyncio>=0.21.0" || {
-    log_error "Failed to install pytest-asyncio"
+uv pip install "pytest-asyncio>=0.21.0" "pytest-xdist>=3.5.0" || {
+    log_error "Failed to install pytest-asyncio / pytest-xdist"
     exit 1
 }
 log_success "Reflowfy installed successfully"
@@ -247,6 +247,8 @@ uv export --project "$PROJECT_ROOT" --frozen --no-dev --no-emit-project --no-has
     log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
     exit 1
 }
+# s3_source's optional dependency: the S3 tests read from the e2e-s3 server.
+echo "boto3>=1.34.0" >> e2e-requirements.txt
 sed -i "s|^RUN \(.*\)uv pip install \"reflowfy.*|COPY e2e-requirements.txt /tmp/e2e-requirements.txt\nRUN \1uv pip install -r /tmp/e2e-requirements.txt\nCOPY $WHEEL_FILENAME /tmp/$WHEEL_FILENAME\nRUN \1uv pip install /tmp/$WHEEL_FILENAME|" Dockerfile.base
 grep -q "uv pip install /tmp/$WHEEL_FILENAME" Dockerfile.base || {
     log_error "Could not point Dockerfile.base at the local wheel (install line changed?)"
@@ -424,17 +426,71 @@ COVEOF
     export E2E_CLI_COVERAGE_RCFILE="$E2E_COVERAGE_DIR/cli.coveragerc"
 fi
 
-if [ -n "$TEST_FILE" ]; then
-    TEST_PATHS=("$TEST_FILE")
+if [ "${#TEST_FILES[@]}" -gt 0 ]; then
+    TEST_PATHS=("${TEST_FILES[@]}")
 else
     # cli: the reflowfy executable in a scaffolded project, against these services
     # (Kafka, the mock API, Elasticsearch, Postgres), plus build / run on
     # e2e_workspace. No-service CLI tests are tests/cli (run on every PR).
     read -r -a TEST_PATHS <<< "$(suite_paths "$TEST_SUITE")"
 fi
-pytest "${TEST_PATHS[@]}" -v --tb=short -ra
+# The e2e-s3 server (moto), as the tests reach it and as the services do.
+export E2E_S3_ENDPOINT="${E2E_S3_ENDPOINT:-http://localhost:5005}"
+export E2E_S3_INTERNAL_ENDPOINT="${E2E_S3_INTERNAL_ENDPOINT:-http://reflofy-e2e-s3:5000}"
+# In three phases, as `e2e_dev.sh test` (markers in tests/e2e/conftest.py): in parallel,
+# one xdist group per file or shared resource; then the tests that count the mock
+# /webhook, which everything else writes to; then the few that restart or replace a
+# service. Serially the tests took ~520 s of a ~590 s run.
+# One junit report and one coverage file per phase, so a phase does not overwrite the
+# one before; the reports are merged into the --junitxml PYTEST_ADDOPTS names (the
+# feature gate's), and coverage combines every .coverage.* in E2E_COVERAGE_DIR.
+JUNIT_TARGET=""
+if [[ "${PYTEST_ADDOPTS:-}" =~ --junitxml=([^[:space:]]+) ]]; then
+    JUNIT_TARGET="${BASH_REMATCH[1]}"
+fi
+PHASE_DIR=$(mktemp -d)
+TEST_EXIT_CODE=0
+run_phase() {  # run_phase <n> <pytest args...>; no test selected (exit 5) is not a failure
+    local n=$1 code=0
+    shift
+    local extra=()
+    [ -n "$JUNIT_TARGET" ] && extra+=("--junitxml=$PHASE_DIR/phase$n.xml")
+    if [ -n "${E2E_COVERAGE_DIR:-}" ]; then
+        COVERAGE_FILE="$E2E_COVERAGE_DIR/.coverage.host.phase$n" \
+            pytest "${TEST_PATHS[@]}" "$@" "${extra[@]}" -v --tb=short -ra || code=$?
+    else
+        pytest "${TEST_PATHS[@]}" "$@" "${extra[@]}" -v --tb=short -ra || code=$?
+    fi
+    if [ $code -ne 0 ] && [ $code -ne 5 ]; then
+        TEST_EXIT_CODE=$code
+    fi
+}
+run_phase 1 -m "not serial and not webhook_reader" -n "${E2E_XDIST:-6}" --dist loadgroup
+run_phase 2 -m webhook_reader
+run_phase 3 -m serial
+if [ -n "$JUNIT_TARGET" ]; then
+    python3 - "$JUNIT_TARGET" "$PHASE_DIR"/phase*.xml <<'PYEOF'
+import sys
+import xml.etree.ElementTree as ET
 
-TEST_EXIT_CODE=$?
+target, parts = sys.argv[1], sys.argv[2:]
+merged = ET.Element("testsuites")
+for part in parts:
+    try:
+        root = ET.parse(part).getroot()
+    except (OSError, ET.ParseError):  # a phase that selected no test may write none
+        continue
+    if part.endswith("phase1.xml"):
+        # --dist loadgroup appends the test's xdist group to its name
+        # ("test_x@test_file.py"); a group name holds no "@". Names as a serial run
+        # reports them, which is what the feature gate matches.
+        for case in root.iter("testcase"):
+            case.set("name", case.get("name", "").rsplit("@", 1)[0])
+    merged.extend(root if root.tag == "testsuites" else [root])
+ET.ElementTree(merged).write(target, encoding="utf-8", xml_declaration=True)
+PYEOF
+fi
+rm -rf "$PHASE_DIR"
 
 if [ $TEST_EXIT_CODE -eq 0 ]; then
     log_success "All E2E tests passed!"

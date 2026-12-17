@@ -28,7 +28,7 @@ from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.store.states import ExecutionState
 
 from reflowfy.reflow_manager import drive_loop
-from reflowfy.reflow_manager.rate_limiter import resolve_rate_limit
+from reflowfy.reflow_manager.rate_limiter import resolve_rate_limit, resolve_record_rate_limit
 from reflowfy.reflow_manager.recovery import Recovery
 
 logger = logging.getLogger(__name__)
@@ -306,6 +306,14 @@ class PipelineRunner(Recovery):
             pipeline, enriched_params, override=rate_limit_override
         )
         self.execution_manager.set_rate_limit(execution_id, effective_rate_limit)
+        # Records per minute, applied by the workers: every job carries it, and the drive
+        # loop creates the run's record bucket from the saved value before dispatching.
+        record_rate_limit = resolve_record_rate_limit(
+            pipeline,
+            enriched_params,
+            persisted=self.execution_manager.get_record_rate_limit(execution_id),
+        )
+        self.execution_manager.set_record_rate_limit(execution_id, record_rate_limit)
 
         # Automatic retries travel in each job's metadata: the worker that runs the job
         # decides, without reading the pipeline class again.
@@ -318,7 +326,11 @@ class PipelineRunner(Recovery):
         logger.info(
             "Splitting source data into jobs (rate: %s/min)",
             effective_rate_limit,
-            extra={"event": "plan_split", "rate_limit": effective_rate_limit},
+            extra={
+                "event": "plan_split",
+                "rate_limit": effective_rate_limit,
+                "record_rate_limit": record_rate_limit,
+            },
         )
 
         # Phase 1: Stream all jobs to database (not RAM)
@@ -359,6 +371,8 @@ class PipelineRunner(Recovery):
                 metadata["job_retry"] = job_retry_dict
             if pipeline_depth:
                 metadata["pipeline_depth"] = pipeline_depth
+            if record_rate_limit is not None:
+                metadata["record_rate_limit"] = record_rate_limit
 
             dedup_check = not enable_duplicate_records
             job_id = str(uuid.uuid4())
@@ -402,14 +416,18 @@ class PipelineRunner(Recovery):
         # The plan is whole: from here on a restarted manager may safely dispatch it.
         self.execution_manager.mark_plan_complete(execution_id)
         plan_lease.stop()
-        # Each job's message gets it when sent (drive_loop._with_total_batches).
-        self._total_batches[execution_id] = total_batches
         logger.info(
             "Saved %d jobs to database in %d batches",
             job_count,
             total_batches,
             extra={"event": "plan_complete", "jobs_total": job_count, "batches": total_batches},
         )
+        if job_count == 0 and self._finish_empty_plan(execution_id, pipeline_name):
+            # Nothing to move: ended here instead of driving a loop over no jobs. (If
+            # that write failed, the loop below settles it, retrying database errors.)
+            return
+        # Each job's message gets it when sent (drive_loop._with_total_batches).
+        self._total_batches[execution_id] = total_batches
 
         # Phase 2: keep the in-flight window full until every job has finished
         dispatched, completed, failed = self._drive_execution(

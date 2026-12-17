@@ -80,17 +80,28 @@ def test_a_required_param_given(proj):
     assert _params(proj)["day"] == "2026-01-01"
 
 
-def test_an_undeclared_param_is_passed_through_with_a_warning(proj):
-    """/run passes keys a pipeline does not declare through; so does the preview,
-    and it says so (a typo would otherwise vanish)."""
-    params = run_plain(proj, "-p", "cuont=5")
-    assert params["cuont"] == "5"
-    assert params["count"] == 3
-
-
-def test_an_undeclared_param_warning_text(proj):
+def test_an_undeclared_param_is_a_usage_error(proj):
+    """A pipeline that declares its parameters never reads another, so a key it does not
+    declare is a typo: exit 2, naming the closest one, before anything runs."""
     result = proj.cli("test", "plain", "--no-input", "--dry-run", "-p", "cuont=5")
-    assert "not declared by plain" in result.out and "cuont" in result.out
+    assert result.code == 2, str(result)
+    assert "--param cuont: not a parameter of plain — did you mean 'count'?" in result.out
+    assert "Parameters: count, items, loud, mode, ratio, tags" in result.out
+    assert proj.seen() == []
+
+
+def test_records_for_a_pipeline_that_is_not_a_push_pipeline(proj):
+    result = proj.cli("test", "plain", "--no-input", "--dry-run", "-p", "records=1,2")
+    assert result.code == 2, str(result)
+    assert "plain is not a PushPipeline" in " ".join(result.out.split())
+    assert proj.seen() == []
+
+
+@pytest.mark.parametrize("limit", ["0", "-5"])
+def test_a_limit_below_one_is_a_usage_error(proj, limit):
+    result = proj.cli("test", "plain", "--no-input", "--dry-run", "--limit", limit)
+    assert result.code == 2, str(result)
+    assert proj.seen() == []
 
 
 def test_a_value_outside_choices_is_refused_from_a_flag(proj):

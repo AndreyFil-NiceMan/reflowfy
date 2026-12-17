@@ -20,7 +20,7 @@ from reflowfy.cli.commands.preview_report import BatchReport
 from reflowfy.cli.commands.preview_report import TestOptions as Opts
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
-from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.exceptions import PipelineError, SkipRecord
 from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.runtime_params import RuntimeParams
@@ -203,6 +203,22 @@ class TestRenderFailure:
         assert "received" not in text  # records_in unknown
         assert "Failing record (index 0):" in text  # no "of N" without a count
         assert "… (-v for the full record)" in text
+
+    def test_a_skip_record_in_a_batch_step_shows_what_to_do_instead(self) -> None:
+        exc = _raised(
+            TransformationError(
+                "batch_skip",
+                "SkipRecord('no') raised from a batch transformation; it only works in a "
+                "per-record one. Filter the record out of the list instead, or raise SkipJob.",
+                SkipRecord("no"),
+                step_index=0,
+            )
+        )
+
+        text = _render(report_mod.render_failure, exc, Opts())
+
+        assert "SkipRecord: no" in text
+        assert "Filter the record out of the list instead" in text
 
     def test_a_key_error_without_a_culprit_hints_at_nested_values(self) -> None:
         exc = _raised(TransformationError("flatten", "boom", KeyError("city"), records_in=3))

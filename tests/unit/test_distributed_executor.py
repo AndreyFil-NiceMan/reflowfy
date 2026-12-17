@@ -57,8 +57,14 @@ class TestExecute:
             "runtime_params": {"env": "prod"},
             "execution_id": "exec-1",
             "rate_limit": 600.0,
+            "record_rate_limit": None,
             "mode": "local",
         }
+
+    def test_the_record_rate_limit_override_is_forwarded(self):
+        ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 1}))
+        ex.execute(PIPELINE, {}, record_rate_limit_override=120.0)
+        assert json.loads(requests[0].content)["record_rate_limit"] == 120.0
 
     def test_execution_id_is_generated_when_omitted(self):
         ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 0}))
@@ -68,7 +74,26 @@ class TestExecute:
         uuid.UUID(status.execution_id)  # a valid uuid
         assert json.loads(requests[0].content)["execution_id"] == status.execution_id
         assert json.loads(requests[0].content)["rate_limit"] is None
+        # No mode named, none by default: the manager's EXECUTION_MODE decides.
+        assert json.loads(requests[0].content)["mode"] is None
+
+    def test_the_mode_the_manager_answers_is_kept_on_the_status(self):
+        ex, requests = _executor(
+            lambda r: httpx.Response(200, json={"jobs_dispatched": 1, "mode": "local"})
+        )
+
+        status = ex.execute(PIPELINE, {})
+
+        assert status.metadata["mode"] == "local"
+        assert json.loads(requests[0].content)["mode"] is None
+
+    def test_a_named_mode_is_sent_and_an_answer_without_one_adds_none(self):
+        ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 1}))
+
+        status = ex.execute(PIPELINE, {}, mode="distributed")
+
         assert json.loads(requests[0].content)["mode"] == "distributed"
+        assert "mode" not in status.metadata
 
     def test_missing_jobs_dispatched_counts_as_zero(self):
         ex, _ = _executor(lambda r: httpx.Response(200, json={}))
@@ -76,7 +101,7 @@ class TestExecute:
         assert status.total_jobs == 0
         assert status.state == ExecutionState.RUNNING
 
-    @pytest.mark.parametrize("code", [400, 404, 422, 500, 503])
+    @pytest.mark.parametrize("code", [500, 503])
     def test_error_status_fails_the_execution(self, code):
         ex, _ = _executor(lambda r: httpx.Response(code, json={"detail": "nope"}))
 
@@ -87,6 +112,60 @@ class TestExecute:
         assert status.error_message.startswith("ReflowManager HTTP error:")
         assert str(code) in status.error_message
         assert status.total_jobs == 0
+
+    @pytest.mark.parametrize("code", [400, 404, 422])
+    def test_a_refusal_carries_the_managers_reason_not_its_address(self, code):
+        reason = "Invalid parameters: Parameter 'records' must not be empty"
+        ex, _ = _executor(lambda r: httpx.Response(code, json={"detail": reason}))
+
+        status = ex.execute(PIPELINE, {}, execution_id="e")
+
+        assert status.state == ExecutionState.FAILED
+        assert status.error_message == reason
+        assert status.metadata["rejected"] is True
+        assert "upstream_error" not in status.metadata
+
+    @pytest.mark.parametrize("code", [401, 403])
+    def test_the_manager_refusing_the_apis_token_is_an_upstream_error(self, code):
+        # It was a 422 telling a caller whose token the API had accepted to send one.
+        ex, requests = _executor(
+            lambda r: httpx.Response(code, json={"detail": "invalid bearer token"})
+        )
+
+        status = ex.execute(PIPELINE, {}, execution_id="e")
+
+        assert status.state == ExecutionState.FAILED
+        assert status.error_message == (
+            f"The manager refused the API's token (HTTP {code}): set the same "
+            "REFLOWFY_API_TOKEN on the API and the manager"
+        )
+        assert status.metadata["upstream_error"] is True  # the API answers 502
+        assert "rejected" not in status.metadata and "outcome_unknown" not in status.metadata
+        assert [r.method for r in requests] == ["POST"]  # nothing was created to ask about
+        assert status.metadata["not_created"] is True  # so the 502 names no execution_id
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ({"detail": [{"loc": ["body", "x"], "msg": "extra"}]}, '[{"loc": ["body", "x"]'),
+            ({"other": 1}, "ReflowManager HTTP error:"),
+            (["not", "a", "dict"], "ReflowManager HTTP error:"),
+        ],
+    )
+    def test_a_refusal_without_a_text_reason(self, body, expected):
+        ex, _ = _executor(lambda r: httpx.Response(422, json=body))
+
+        status = ex.execute(PIPELINE, {}, execution_id="e")
+
+        assert (status.error_message or "").startswith(expected)
+
+    def test_a_refusal_that_is_not_json_keeps_the_http_error(self):
+        ex, _ = _executor(lambda r: httpx.Response(400, text="<html>bad</html>"))
+
+        status = ex.execute(PIPELINE, {}, execution_id="e")
+
+        assert (status.error_message or "").startswith("ReflowManager HTTP error:")
+        assert "rejected" not in status.metadata
 
     def test_timeout_without_an_answer_from_the_manager_is_reported_as_unknown(self):
         def timeout(request: httpx.Request) -> httpx.Response:
@@ -211,7 +290,7 @@ class TestDefaults:
         assert (ex.reflow_manager_url, ex.timeout, ex.mode) == (
             "http://localhost:8001",
             30.0,
-            "distributed",
+            None,  # the manager's EXECUTION_MODE; it used to force "distributed"
         )
 
 
@@ -220,4 +299,11 @@ def test_status_payload_shape_is_stable() -> None:
     ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 1}))
     ex.execute(PIPELINE, {"a": 1}, execution_id="x")
     body: Dict[str, Any] = json.loads(requests[0].content)
-    assert set(body) == {"pipeline_name", "runtime_params", "execution_id", "rate_limit", "mode"}
+    assert set(body) == {
+        "pipeline_name",
+        "runtime_params",
+        "execution_id",
+        "rate_limit",
+        "record_rate_limit",
+        "mode",
+    }

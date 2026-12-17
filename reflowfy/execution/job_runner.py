@@ -218,8 +218,8 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
             raise TypeError(
                 "define_jobs returned an iterable, so each element must be one job: "
                 f"a list of records or a BaseSource, got {type(item).__name__}. "
-                "Wrap records with chunk(records, size=N), or return [records] "
-                "for a single job."
+                "Wrap records with chunk(records, size=N), or put them in a list "
+                "of one element for a single job."
             )
 
 

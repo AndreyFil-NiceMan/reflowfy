@@ -13,6 +13,7 @@
 import inspect
 
 import pytest
+from pydantic import ValidationError
 
 import reflowfy
 import reflowfy.reflow_manager as reflow_manager
@@ -28,9 +29,9 @@ from reflowfy.store import models
 class TestCallbackUrlIsGone:
     def test_run_request_has_no_callback_url(self) -> None:
         assert "callback_url" not in RunPipelineRequest.model_fields
-        # Sent anyway, it is not part of the request the manager acts on.
-        request = RunPipelineRequest(pipeline_name="p", callback_url="https://x")  # type: ignore[call-arg]
-        assert "callback_url" not in request.model_dump()
+        # Sent anyway, it is refused: a misspelt or removed field is a 422.
+        with pytest.raises(ValidationError, match="callback_url"):
+            RunPipelineRequest.model_validate({"pipeline_name": "p", "callback_url": "https://x"})
 
     @pytest.mark.parametrize(
         "function",

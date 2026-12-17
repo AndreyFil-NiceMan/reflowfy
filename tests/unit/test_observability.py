@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sys
 
 import pytest
 import time
@@ -10,7 +11,7 @@ import time
 from reflowfy.observability import metrics as m
 from reflowfy.observability.context import log_context
 from reflowfy.observability.elastic_handler import ElasticLogHandler
-from reflowfy.observability.logging import ECSJSONFormatter, setup_logging
+from reflowfy.observability.logging import ECSJSONFormatter, TextFormatter, setup_logging
 
 
 def _record(msg="hi"):
@@ -32,6 +33,21 @@ def test_ecs_formatter_emits_expected_fields():
     assert out["execution_id"] == "exec-1"
     assert out["pipeline_name"] == "p1"
     assert "@timestamp" in out
+
+
+def test_an_exception_quoting_a_url_is_logged_without_its_password():
+    # The worker's "Job failed" line shipped a database URL's password with exc_info.
+    try:
+        raise RuntimeError("refused postgresql://u:SEKRET1@db/x")
+    except RuntimeError:
+        rec = logging.LogRecord(
+            "reflowfy", logging.ERROR, __file__, 1, "failed", (), sys.exc_info()
+        )
+    out = json.loads(ECSJSONFormatter().format(rec))
+    assert out["error.message"] == "refused postgresql://u:***@db/x"
+    assert "SEKRET1" not in out["error.stack_trace"] and "u:***@db" in out["error.stack_trace"]
+    text = TextFormatter().format(rec)
+    assert "SEKRET1" not in text and "u:***@db" in text
 
 
 def test_ecs_formatter_keeps_a_scalar_named_like_an_ecs_object_as_a_label():

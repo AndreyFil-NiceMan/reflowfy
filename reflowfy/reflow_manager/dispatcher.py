@@ -23,6 +23,16 @@ ShouldStop = Callable[..., bool]  # should_stop(chunk=False) ignores the chunk t
 # would loop forever); the caller fails the job, the dispatcher moves on to the next.
 OnUnsendable = Callable[[Dict[str, Any], str], None]
 
+
+class DispatchUnavailable(Exception):
+    """The job queue cannot be reached (Kafka down when the producer starts).
+
+    The drive loop backs off and tries again, as for a database error: the jobs stay
+    pending in Postgres. It used to end the loop and fail the run with its jobs still
+    pending, which /retry-failed (failed jobs only) could not bring back.
+    """
+
+
 # Longest wait for one rate-limit token before handing back to the drive loop, which
 # simply calls again. Short so the loop keeps heartbeating its lease at low rates.
 TOKEN_WAIT_SECONDS = 30.0
@@ -146,7 +156,12 @@ class KafkaDispatcher(BaseDispatcher):
     ) -> int:
         """Dispatch jobs to Kafka in order; see :meth:`BaseDispatcher.dispatch_jobs_batch`."""
         dispatched = 0
-        producer = await self._get_producer()
+        try:
+            producer = await self._get_producer()
+        except KafkaError as e:
+            await self._discard_producer()
+            # aiokafka's text starts with its class name; an empty one gets it here.
+            raise DispatchUnavailable(f"Kafka is unreachable: {str(e) or type(e).__name__}") from e
 
         for job in jobs:
             if should_stop and should_stop():
@@ -208,6 +223,17 @@ class KafkaDispatcher(BaseDispatcher):
                 break
 
         return dispatched
+
+    async def _discard_producer(self) -> None:
+        """Drop a producer whose start failed, so the next call builds a new one."""
+        producer, self._producer, self._started = self._producer, None, False
+        self._producer_loop = None
+        if producer is not None:
+            try:
+                await producer.stop()
+            except Exception:
+                # It never started: nothing else to release.
+                pass
 
     async def close(self) -> None:
         """Close the producer connection."""

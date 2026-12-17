@@ -16,6 +16,7 @@ from typing import Any, Dict, Iterator, List, Union
 import pytest
 
 from reflowfy.core import pipeline_discovery
+from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.abstract_pipeline import (
     AbstractPipeline,
     PipelineParameter,
@@ -206,8 +207,12 @@ class TestResolve:
     def pipeline(self, isolated_registry: None) -> Any:
         return _pipeline_class("gaps_unresolved_pipeline")()
 
-    def test_resolve_plans_the_source(self, pipeline: Any) -> None:
-        assert pipeline.resolve({}).jobs == [{"id": 1}]
+    def test_a_define_source_that_returns_records_is_refused_with_the_fix(
+        self, pipeline: Any
+    ) -> None:
+        # It used to plan the list as the jobs themselves, one job per record.
+        with pytest.raises(PipelineError, match="returned a list holding dict; return a source"):
+            pipeline.resolve({})
 
 
 # ----- PushPipeline --------------------------------------------------------------
@@ -391,6 +396,21 @@ class TestParameterResolver:
         # Undefined attributes on a defined value raise UndefinedError.
         with pytest.raises(ValueError, match="Missing required parameter"):
             ParameterResolver().resolve("{{ day.missing.deeper }}", {"day": {}})
+
+    def test_a_name_the_params_lack_fails_instead_of_rendering_empty(self) -> None:
+        # It rendered "": an Elasticsearch term query for "" matched nothing, no error.
+        query = {"query": {"term": {"env": "{{ envx }}"}}}
+        with pytest.raises(ValueError, match="Missing required parameter: 'envx' is undefined"):
+            ParameterResolver().resolve(query, {"env": "dev"})
+
+    def test_an_optional_name_can_still_be_tested_or_defaulted(self) -> None:
+        resolver = ParameterResolver()
+        assert resolver.resolve("{% if opt %}a{% endif %}b", {}) == "b"
+        assert resolver.resolve("{{ opt | default('z') }}", {}) == "z"
+
+    def test_values_are_not_html_escaped(self) -> None:
+        value = '<a & "b">\''
+        assert ParameterResolver().resolve("q={{ v }}", {"v": value}) == f"q={value}"
 
     def test_extract_parameters_walks_dicts_and_lists(self) -> None:
         config = {

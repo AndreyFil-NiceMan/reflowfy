@@ -11,6 +11,7 @@
 import email.utils
 import logging
 import time
+import traceback
 from typing import Any, Callable, List
 
 import httpx
@@ -262,6 +263,36 @@ class TestHealth:
             assert await dest.health_check()  # now cached
         assert len(seen) == 3
 
+    async def test_a_5xx_probe_is_logged_with_its_status(self, transport, sleeps, caplog):
+        # The job failed with "destination health check failed" and nothing else.
+        transport(lambda r: httpx.Response(502))
+        with caplog.at_level(logging.WARNING, logger="reflowfy.destinations.api"):
+            assert not await api_destination(url="https://sink.test/in?k=1").health_check()
+        lines = [r for r in caplog.records if getattr(r, "event", None) == "health_check_failed"]
+        assert lines and lines[0].getMessage().startswith(
+            "API destination health check failed: HEAD https://sink.test answered HTTP 502"
+        )
+        assert getattr(lines[0], "status_code") == 502
+
+    async def test_a_server_that_does_not_implement_head_is_healthy(self, transport, sleeps):
+        # http.server answers 501 to HEAD/OPTIONS it has no handler for: it is up.
+        seen = transport(lambda r: httpx.Response(501))
+        assert await api_destination(url="https://sink.test/in").health_check()
+        assert [r.method for r in seen] == ["HEAD"]
+
+    async def test_the_options_probe_is_named_when_head_raised(self, transport, sleeps, caplog):
+        def answer(request: httpx.Request) -> httpx.Response:
+            if request.method == "HEAD":
+                raise httpx.RemoteProtocolError("HEAD refused")
+            return httpx.Response(503)
+
+        transport(answer)
+        with caplog.at_level(logging.WARNING, logger="reflowfy.destinations.api"):
+            assert not await api_destination(url="https://sink.test/in").health_check()
+        assert any(
+            "OPTIONS https://sink.test answered HTTP 503" in r.getMessage() for r in caplog.records
+        )
+
     async def test_different_hosts_are_probed_separately(self, transport):
         seen = transport(lambda r: httpx.Response(200))
         async with loop_pool_scope():
@@ -311,3 +342,129 @@ def test_source_errors_carry_no_body(monkeypatch: pytest.MonkeyPatch):
     assert str(exc.value).endswith("HTTP 500 Internal Server Error (text/plain, 33 bytes)")
     assert "hunter2" not in str(exc.value)
     assert any("hunter2" in m for m in logs)  # at debug level only
+
+
+class TestRequestsHttpxRefusesToBuild:
+    """httpx quotes a header value it refuses ("Illegal header value b'Bearer …'"):
+    the token or a record value went into the job's error, and it was retried."""
+
+    @staticmethod
+    def _failing(error: Exception) -> Any:
+        dest = api_destination(
+            url="http://h/x",
+            retry_config=RetryConfig(max_attempts=3, min_wait_seconds=0, max_wait_seconds=0),
+        )
+        calls: List[int] = []
+
+        async def request(*args: Any, **kwargs: Any) -> Any:
+            calls.append(1)
+            raise error
+
+        async def client() -> Any:
+            return type("C", (), {"request": staticmethod(request)})()
+
+        setattr(dest, "_get_client", client)
+        return dest, calls
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            httpx.LocalProtocolError("Illegal header value b'Bearer SECRET-\\nX'"),
+            httpx.UnsupportedProtocol("Request URL has an unsupported protocol 'ftp://'."),
+            httpx.InvalidURL("Invalid non-printable ASCII character in URL, 'SECRET\\n'"),
+        ],
+    )
+    async def test_it_fails_once_naming_only_the_type(self, error: Exception) -> None:
+        dest, calls = self._failing(error)
+
+        with pytest.raises(PermanentDestinationError) as info:
+            await dest.send_with_retry([{"id": 1}])
+
+        assert (
+            str(info.value) == f"Destination 'api' error: Invalid request: {type(error).__name__}"
+        )
+        assert "SECRET" not in str(info.value) and calls == [1]
+        # Nor in the traceback the worker stores: httpx's own error is not chained.
+        assert "SECRET" not in "".join(traceback.format_exception(info.value))
+
+    async def test_an_error_with_no_message_still_names_its_type(self) -> None:
+        dest, _ = self._failing(httpx.ReadTimeout(""))
+
+        with pytest.raises(DestinationError, match=r"Request failed: ReadTimeout \(to http://h\)$"):
+            await dest.send([{"id": 1}])
+
+    async def test_a_connection_error_names_the_host_not_the_path_or_credentials(self) -> None:
+        dest = api_destination(url="https://user:SECRET@api.example.com:8443/users/{id}?t=1")
+        dest._client = type(
+            "C", (), {"request": staticmethod(self._raise(httpx.ConnectError("refused")))}
+        )()
+
+        with pytest.raises(DestinationError) as info:
+            await dest.send([{"id": 1}])
+
+        assert str(info.value).endswith(
+            "Request failed: ConnectError: refused (to https://api.example.com:8443)"
+        )
+        assert "SECRET" not in str(info.value) and "users" not in str(info.value)
+
+    @staticmethod
+    def _raise(error: Exception) -> Any:
+        async def request(*args: Any, **kwargs: Any) -> Any:
+            raise error
+
+        return request
+
+    def test_origin_of_a_url_that_cannot_be_parsed(self) -> None:
+        from reflowfy.destinations.api import origin
+
+        assert origin("not a url") == "(invalid URL)"
+        assert origin("http://h.example/a?b=1") == "http://h.example"
+
+    def test_the_health_log_withholds_a_header_value(self, caplog) -> None:
+        from reflowfy.core.health import log_unhealthy
+
+        with caplog.at_level(logging.WARNING):
+            log_unhealthy(
+                logging.getLogger("t"),
+                "API destination",
+                httpx.LocalProtocolError("b'Bearer SECRET'"),
+            )
+
+        assert "SECRET" not in caplog.text and "message withheld" in caplog.text
+
+
+class TestTimeoutIsCheckedWhenBuilt:
+    """A bad timeout failed at the first request as ``Invalid request: TypeError``,
+    naming no option, and permanently (never retried)."""
+
+    @pytest.mark.parametrize("bad", ["bad", 0, -1, float("nan"), True, [5]])
+    def test_a_bad_timeout_is_refused_naming_the_option(self, bad: Any):
+        with pytest.raises(ValueError, match=r"timeout= must be a number of seconds > 0"):
+            api_destination(url="http://h", timeout=bad)
+
+    @pytest.mark.parametrize("good", [0.5, 30, None])
+    def test_a_good_timeout_is_kept(self, good: Any):
+        assert api_destination(url="http://h", timeout=good).config["timeout"] == good
+
+
+class TestQueryValuesAndGetBodies:
+    """A dict in a query param went out as a Python repr (``v={'a': 1}``); a GET body was
+    sent although many servers drop or refuse it."""
+
+    @pytest.mark.parametrize("bad", [{"a": 1}, [1, {"a": 1}], [[1, 2]]])
+    def test_a_dict_or_nested_list_query_value_fails_before_any_request(self, bad: Any):
+        dest = api_destination(url="http://h/u/{id}", per_record=True, params={"v": "{v}"})
+        records = [{"id": 1, "v": 1}, {"id": 2, "v": bad}]
+        with pytest.raises(ValueError, match=r"params\['v'\] on record 2 of 2 is a (dict|list)"):
+            dest.check_messages(records)
+
+    @pytest.mark.parametrize("good", [1, "x", None, True, [1, "a"]])
+    def test_scalars_and_flat_lists_pass(self, good: Any):
+        dest = api_destination(url="http://h/u", per_record=True, params={"v": "{v}"})
+        dest.check_messages([{"v": good}])
+
+    @pytest.mark.parametrize("method", ["GET", "head"])
+    def test_a_body_with_get_or_head_is_refused_when_built(self, method: str):
+        with pytest.raises(ValueError, match=f"method={method.upper()} sends no body"):
+            api_destination(url="http://h", method=method, body={"n": 1})
+        api_destination(url="http://h", method=method, params={"n": 1})
