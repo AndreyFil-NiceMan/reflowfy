@@ -43,7 +43,7 @@ def _run_and_wait(client: httpx.Client, mode: str) -> Dict[str, Any]:
     """Run ``mode`` to its end; the stats, plus the summary its end hook got (``summary``)."""
     run = f"nodata-{uuid.uuid4().hex[:8]}"
     resp = client.post(
-        "/run", json={"pipeline_name": "e2e_no_data", "runtime_params": {"mode": mode, "run": run}}
+        "/run", json={"pipeline_name": "e2e_no_data", "runtime_params": {"scenario": mode, "run": run}}
     )
     assert resp.status_code == 202, resp.text
     execution_id = resp.json()["execution_id"]

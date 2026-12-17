@@ -1,11 +1,11 @@
 """A pipeline whose source has no data, for ``tests/e2e/test_no_data.py``.
 
-``mode="no_jobs"``: the source plans no job (as an Elasticsearch count of 0 or an empty
+``scenario="no_jobs"``: the source plans no job (as an Elasticsearch count of 0 or an empty
 SQL table does): the manager completes the execution at once, marked ``no_data``,
-without a dispatch loop. ``mode="no_records"``: the source plans two jobs whose fetch
+without a dispatch loop. ``scenario="no_records"``: the source plans two jobs whose fetch
 returns nothing (as a custom source that plans its jobs without asking whether they
 hold data): they run, and the execution completes marked ``no_data`` too.
-``mode="with_data"``: the last of the two jobs fetches a record, so the run is an
+``scenario="with_data"``: the last of the two jobs fetches a record, so the run is an
 ordinary success (``no_data`` false).
 Writes to the console: nothing is sent unless a job fetched a record. With ``run`` set,
 ``on_execution_complete`` posts its ``ExecutionSummary`` to the mock server
@@ -51,7 +51,7 @@ class E2EEmptyPagesSource(BaseSource):
 
 
 class NoDataParams(RuntimeParams, total=False):
-    mode: Annotated[
+    scenario: Annotated[
         NotRequired[Literal["no_jobs", "no_records", "with_data"]],
         Param("What is empty", default="no_jobs"),
     ]
@@ -62,7 +62,7 @@ class E2ENoDataPipeline(AbstractPipeline[NoDataParams]):
     name = "e2e_no_data"
 
     def define_source(self, runtime_params: NoDataParams) -> BaseSource:
-        mode = runtime_params.get("mode", "no_jobs")
+        mode = runtime_params.get("scenario", "no_jobs")
         if mode == "no_jobs":
             return E2EEmptyPagesSource(0)
         return E2EEmptyPagesSource(2, record_on=1 if mode == "with_data" else -1)

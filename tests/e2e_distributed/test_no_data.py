@@ -48,7 +48,7 @@ def test_a_source_that_plans_no_job_completes_with_no_data_and_dispatches_nothin
 ) -> None:
     before = _no_data_metric(manager, "no_jobs")
 
-    execution_id = manager.run(PIPELINE, params(mode="no_jobs"))
+    execution_id = manager.run(PIPELINE, params(scenario="no_jobs"))
     stats = manager.wait(execution_id, states=("completed", "failed", "cancelled"), timeout=60)
 
     assert stats["state"] == "completed", stats
@@ -65,7 +65,7 @@ def test_jobs_that_fetch_no_record_on_the_workers_complete_with_no_data(
 ) -> None:
     before = _no_data_metric(manager, "no_records")
 
-    execution_id = manager.run(PIPELINE, params(mode="no_records", jobs=4))
+    execution_id = manager.run(PIPELINE, params(scenario="no_records", jobs=4))
     stats = manager.wait(execution_id, states=("completed", "failed", "cancelled"), timeout=120)
 
     assert stats["state"] == "completed", stats
@@ -82,7 +82,7 @@ def test_jobs_that_fetch_no_record_on_the_workers_complete_with_no_data(
 def test_a_run_where_one_worker_job_fetched_a_record_is_not_marked_no_data(
     manager: Manager, sink: Sink, params: Any, channel: str
 ) -> None:
-    execution_id = manager.run(PIPELINE, params(mode="with_data", jobs=3))
+    execution_id = manager.run(PIPELINE, params(scenario="with_data", jobs=3))
     stats = manager.wait(execution_id, states=("completed", "failed", "cancelled"), timeout=120)
 
     assert stats["state"] == "completed", stats
