@@ -15,7 +15,7 @@ from rich.markup import escape
 
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     pass
-from reflowfy.cli.utils import console
+from reflowfy.cli.utils import console, masked
 from reflowfy.core.exceptions import DestinationError, PipelineError, SkipRecord
 from reflowfy.destinations.record import RecordDestinationError
 from reflowfy.core.start_buffer import StartRequest
@@ -105,7 +105,7 @@ class BatchReport:
                 {
                     "pipeline": r.pipeline,
                     "records": r.record_count,
-                    "params": r.params,
+                    "params": masked(r.params),
                     "rate_limit": r.rate_limit,
                 }
                 for r in self.started_pipelines
@@ -154,7 +154,7 @@ class ChildRun:
             "depth": self.depth,
             "origin": self.request.origin,
             "records": self.request.record_count,
-            "params": self.request.params,
+            "params": masked(self.request.params),
             "rate_limit": self.request.rate_limit,
             "batches": [report.to_dict() for report in self.reports],
             "ok": self.ok,
@@ -365,8 +365,9 @@ def render_params(params: Dict[str, Any], opts: TestOptions, indent: str = "") -
     if opts.verbose < 1:
         return
     console.print(f"\n{indent}[bold]🔧 runtime_params:[/bold]")
-    for key in sorted(params):
-        console.print(f"{indent}  [dim]{key}[/dim] = {params[key]!r}")
+    shown = masked(params)
+    for key in sorted(shown):
+        console.print(f"{indent}  [dim]{key}[/dim] = {escape(repr(shown[key]))}")
 
 
 def report_batch(report: BatchReport, opts: TestOptions, indent: str = "") -> None:
@@ -410,7 +411,7 @@ def render_starts(report: BatchReport, indent: str = "") -> None:
     verb = "production would start" if report.children else "would start"
     for request in report.started_pipelines:
         what = f"{request.record_count} records" if request.records is not None else "no records"
-        params = f", params {request.params}" if request.params else ""
+        params = f", params {masked(request.params)}" if request.params else ""
         console.print(f"{indent}[cyan]→ {verb} {request.pipeline} ({what}{params})[/cyan]")
 
 

@@ -410,6 +410,29 @@ class TestParams:
         assert "limit_rows = 10 (default)" in result.output
         assert "env = 'dev' (--param)" in result.output
 
+    def test_credential_params_are_not_echoed(self):
+        class SecretParams(RuntimeParams, total=False):
+            api_token: NotRequired[str]
+            dsn: NotRequired[str]
+            region: NotRequired[str]
+
+        _pipeline("cli_secret_params", params_type=SecretParams)
+        args = ("cli_secret_params", "--no-input", "-p", "api_token=TOPSECRET-1")
+        args += ("-p", "dsn=postgresql://u:dsnpw@h/db", "-p", "region=us")
+        result = invoke(*args, "-v")
+        assert result.exit_code == 0, result.output
+        assert "TOPSECRET-1" not in result.output and "dsnpw" not in result.output
+        assert "api_token = '***' (--param)" in result.output
+        assert "'dsn': 'postgresql://u:***@h/db'" in result.output  # the Params line
+        assert "region = 'us'" in result.output
+
+        report = json.loads(invoke(*args, "--dry-run", "--json").stdout)
+        assert report["params"] == {
+            "api_token": "***",
+            "dsn": "postgresql://u:***@h/db",
+            "region": "us",
+        }
+
     def test_no_input_missing_required_fails_with_exit_2(self):
         _pipeline("cli_required", params_type=CliParams)
         result = invoke("cli_required", "--no-input")

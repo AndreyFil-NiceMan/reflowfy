@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any, Dict
 
 import typer
 from rich.console import Console
@@ -135,3 +136,19 @@ def warn_if_base_image_missing(image: str) -> None:
             "(from the release), or set REFLOWFY_BASE_IMAGE.",
             style="yellow",
         )
+
+
+def masked(params: Dict[str, Any]) -> Dict[str, Any]:
+    """``params`` as the CLI may print them: credential-named values and URL passwords hidden.
+
+    ``reflowfy test -p api_token=…`` used to echo the token on the Params line, the
+    ``--param`` line, the -v ``runtime_params`` dump and ``--json`` (CI logs keep them).
+    """
+    from reflowfy.core.secrets import redact_config
+
+    return dict(redact_config(params))
+
+
+def masked_value(name: str, value: Any) -> Any:
+    """One parameter's value as the CLI may print it (see :func:`masked`)."""
+    return masked({name: value})[name]

@@ -11,7 +11,7 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.cli.select import UNSET, interactive, label, select
-from reflowfy.cli.utils import console
+from reflowfy.cli.utils import console, masked_value
 from reflowfy.execution.job_runner import preview_runtime_params
 
 
@@ -237,7 +237,7 @@ def collect_params(
                 console.print(f"[red]❌ --param {escape(param.name)}: {escape(problem)}[/red]")
                 raise typer.Exit(2)
             console.print(
-                f"  [dim]{param.name}[/dim] = {escape(repr(params[param.name]))} [dim](--param)[/dim]"
+                f"  [dim]{param.name}[/dim] = {escape(repr(masked_value(param.name, params[param.name])))} [dim](--param)[/dim]"
             )
             continue
 
@@ -332,7 +332,7 @@ def _use_default(param: Any, params: Dict[str, Any], why: str) -> None:
     if param.default is not None:
         params[param.name] = param.default
         console.print(
-            f"  [dim]{param.name}[/dim] = {escape(repr(param.default))} [dim](default)[/dim]"
+            f"  [dim]{param.name}[/dim] = {escape(repr(masked_value(param.name, param.default)))} [dim](default)[/dim]"
         )
 
 

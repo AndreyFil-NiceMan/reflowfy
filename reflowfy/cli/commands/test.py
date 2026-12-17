@@ -27,7 +27,7 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
     from reflowfy.core.push_pipeline import PushPipeline
-from reflowfy.cli.utils import console
+from reflowfy.cli.utils import console, masked
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
@@ -512,7 +512,7 @@ def register(app: typer.Typer) -> None:
                 max_body_kb=max_body_kb,
             )
             return
-        console.print(f"\n[bold]⚙️  Params:[/bold] {escape(str(params))}")
+        console.print(f"\n[bold]⚙️  Params:[/bold] {escape(str(masked(params)))}")
         console.print(f"[bold]📊 Record limit:[/bold] {opts.limit}")
 
         reports = run_pipeline_test(resolved, params, opts)
@@ -546,7 +546,7 @@ def register(app: typer.Typer) -> None:
         if opts.as_json:
             payload = {
                 "pipeline": resolved.name,
-                "params": {k: v for k, v in params.items()},
+                "params": masked(params),
                 "limit": opts.limit,
                 "dry_run": opts.dry_run,
                 "batches": [r.to_dict() for r in reports],
