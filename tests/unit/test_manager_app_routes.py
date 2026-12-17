@@ -166,6 +166,20 @@ def _execution_row(db: Session, eid: str = "e") -> Execution:
 # ----- health, metrics, registry ----------------------------------------------------
 
 
+def test_cors_never_echoes_an_origin_with_credentials(client):
+    # allow_credentials=True with "*" echoed any site back as trusted with credentials.
+    resp = client.options(
+        "/executions",
+        headers={
+            "Origin": "http://evil.example",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization",
+        },
+    )
+    assert resp.headers["access-control-allow-origin"] == "*"
+    assert "access-control-allow-credentials" not in resp.headers
+
+
 def test_health_is_503_until_the_database_is_ready(client, monkeypatch):
     monkeypatch.setattr(app_module, "_db_ready", False)
     response = client.get("/health")

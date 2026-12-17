@@ -1655,3 +1655,18 @@ e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_a_failed_jobs_sta
 
 [cover.observability]
 none = "masks text in an existing log line and stored error; adds no outcome"
+
+[[cover]]
+what = """CORS on the API and the manager no longer allows credentials: with "*" and
+allow_credentials=True Starlette echoed any origin back as trusted with credentials. Auth is a
+bearer header the caller sets, never a cookie, so nothing needed it."""
+source = ["reflowfy/api/app.py", "reflowfy/reflow_manager/app.py"]
+unit = [
+    "tests/unit/test_api_app.py::TestBuiltinEndpoints::test_cors_never_echoes_an_origin_with_credentials",
+    "tests/unit/test_manager_app_routes.py::test_cors_never_echoes_an_origin_with_credentials",
+]
+e2e = ["tests/e2e/test_round10_fixes.py::test_cors_never_echoes_an_origin_with_credentials"]
+e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_cors_never_echoes_an_origin_with_credentials"]
+
+[cover.observability]
+none = "response headers only; no outcome to log or count"

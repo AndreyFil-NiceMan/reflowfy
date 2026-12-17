@@ -278,6 +278,19 @@ class TestBuiltinEndpoints:
         assert resp.status_code == 200
         assert resp.headers["access-control-allow-origin"] in ("*", "http://example.com")
 
+    def test_cors_never_echoes_an_origin_with_credentials(self, client):
+        # allow_credentials=True with "*" echoed any site back as trusted with credentials.
+        resp = client.options(
+            "/health",
+            headers={
+                "Origin": "http://evil.example",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+        assert resp.headers["access-control-allow-origin"] == "*"
+        assert "access-control-allow-credentials" not in resp.headers
+
 
 class TestMain:
     def test_main_discovers_wires_and_serves_on_configured_host_port(
