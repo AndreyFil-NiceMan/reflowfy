@@ -180,6 +180,35 @@ def test_schedules_in_to_dict():
     assert d["is_scheduled"] is True
 
 
+class _SecretScheduledPipeline(AbstractPipeline):
+    name = "test_secret_scheduled_pipeline_unit"
+    schedules = [
+        ScheduledRun(
+            name="nightly",
+            cron="0 3 * * *",
+            params={"api_token": "SEKRET1", "dsn": "postgresql://u:SEKRET1@db/x", "scope": "full"},
+        )
+    ]
+
+    def define_source(self, runtime_params):
+        return MagicMock()
+
+    def define_destination(self, records, runtime_params):
+        return MagicMock()
+
+    def define_transformations(self, records, runtime_params):
+        return []
+
+
+def test_schedule_params_are_masked_in_to_dict_but_run_as_declared():
+    # GET /pipelines/{name} showed them in clear while /schedules masked them.
+    p = pipeline_registry.get("test_secret_scheduled_pipeline_unit")
+    (shown,) = p.to_dict()["schedules"]
+    assert "SEKRET1" not in str(shown)
+    assert shown["params"]["scope"] == "full" and "u:***@db" in shown["params"]["dsn"]
+    assert p.schedules[0].params["api_token"] == "SEKRET1"  # the scheduler's copy
+
+
 def test_schedules_empty_in_to_dict_for_unscheduled():
     p = pipeline_registry.get("test_unscheduled_pipeline_unit")
     d = p.to_dict()

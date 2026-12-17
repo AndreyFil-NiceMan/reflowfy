@@ -68,6 +68,7 @@ from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.core.query_loader import QueryLoaderMixin
 from reflowfy.core.runtime_params import P, Param, RuntimeParams
 from reflowfy.core.registry import pipeline_registry
+from reflowfy.core.secrets import redact_config
 
 if TYPE_CHECKING:
     from reflowfy.destinations.base import Destinations
@@ -1177,8 +1178,10 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                 if self.dedup_key is None or isinstance(self.dedup_key, str)
                 else "<callable>"
             ),
+            # Served by GET /pipelines/{name}: /schedules masked these params, this did not.
             "schedules": [
-                {"name": r.name, "cron": r.cron, "params": r.params} for r in self.schedules
+                {"name": r.name, "cron": r.cron, "params": redact_config(r.params)}
+                for r in self.schedules
             ],
             "is_scheduled": self.is_scheduled,
         }

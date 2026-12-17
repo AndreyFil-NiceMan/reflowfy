@@ -1686,3 +1686,15 @@ e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_an_s3_object_that
 
 [cover.observability]
 logs = ["s3_object_empty"]
+
+[[cover]]
+what = """GET /pipelines/{name} masks a declared schedule's params (credential-named keys, URL
+passwords) as /schedules does; it showed them in clear. The scheduler still runs with the
+params as declared."""
+source = ["reflowfy/core/abstract_pipeline.py"]
+unit = ["tests/unit/test_abstract_pipeline_schedule.py::test_schedule_params_are_masked_in_to_dict_but_run_as_declared"]
+e2e = ["tests/e2e/test_round10_fixes.py::test_a_pipelines_schedule_params_are_masked_on_its_detail_route"]
+e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_a_pipelines_schedule_params_are_masked_on_its_detail_route"]
+
+[cover.observability]
+none = "response masking only; no outcome to log or count"
