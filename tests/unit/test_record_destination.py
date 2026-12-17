@@ -684,9 +684,7 @@ class TestWorker:
         )
         assert Sink.ledger == {}
 
-    async def test_an_unhealthy_destination_fails_the_job(
-        self, register, stub_worker
-    ):  # noqa: F811
+    async def test_an_unhealthy_destination_fails_the_job(self, register, stub_worker):  # noqa: F811
         Sink.unhealthy = {"dev.b"}
         register(_Pipeline("rd-worker-unhealthy", by_topic))
         ok = await stub_worker.execute_job(

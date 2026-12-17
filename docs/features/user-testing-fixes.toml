@@ -1,0 +1,1561 @@
+feature = "Fixes from overnight user testing (rounds 1-9)"
+
+# One entry per fix, or per group of closely related fixes. The round test files hold one
+# class or test per fix: tests/e2e/test_round{2,3,5,6,7,8,9}_fixes.py (local mode),
+# tests/e2e/cli/test_round{6,7,8,9}_*.py (the `reflowfy` executable in a scaffolded
+# project), tests/e2e_distributed/test_round*_fixes.py (Kafka + workers), plus
+# test_core_fixes.py and test_service_surface.py for round 1.
+
+# --------------------------------------------------------------------------- secrets
+
+[[cover]]
+what = """The access logs of the API and the manager mask credential-named query values
+(?token=, ?api_key=, short keys too) and URL passwords; both services serve uvicorn with
+the redacting log config."""
+source = [
+    "reflowfy/observability/access_log.py",
+    "reflowfy/api/app.py",
+    "reflowfy/reflow_manager/app.py",
+]
+unit = [
+    "tests/unit/test_access_log.py::TestRedactPath::test_credentials_in_the_query_are_masked",
+    "tests/unit/test_access_log.py::TestRedactQueryFilter::test_the_path_argument_of_an_access_record_is_rewritten",
+    "tests/unit/test_access_log.py::TestUvicornLogConfig::test_a_handler_built_from_it_writes_no_credential",
+    "tests/unit/test_access_log.py::test_the_manager_serves_with_the_redacting_log_config",
+    "tests/unit/test_access_log.py::test_the_api_serves_with_the_redacting_log_config",
+    "tests/unit/test_secrets.py::TestCredentialsInUrlQueries::test_the_access_log_masks_short_query_keys_too",
+    "tests/unit/test_reflow_manager_lifecycle_gaps.py::test_main_serves_the_app_on_the_configured_address",
+    "tests/unit/test_api_app.py::TestMain::test_main_discovers_wires_and_serves_on_configured_host_port",
+]
+e2e = [
+    "tests/e2e/test_service_surface.py::test_a_token_in_the_query_stays_out_of_the_api_access_log",
+    "tests/e2e/test_service_surface.py::test_a_token_in_the_query_stays_out_of_the_manager_access_log",
+    "tests/e2e/test_round2_fixes.py::TestQueryCredentialsMasked::test_query_credentials_stay_out_of_the_managers_access_log",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_service_surface.py::test_a_token_in_the_query_stays_out_of_the_managers_access_log",
+    "tests/e2e_distributed/test_round2_fixes.py::test_query_credentials_stay_out_of_the_managers_access_log",
+]
+
+[cover.observability]
+none = "masking only: the access line is still written, the credential value replaced by ***"
+
+[[cover]]
+what = """Credentials stay out of what the framework shows: a source's repr hides its secret
+fields and URL passwords, console_destination hides credentials in its metadata, credential
+query values are masked in reprs, stored rows, job error messages and tracebacks (/errors and
+/jobs), and a header value httpx refused is not chained into the stored traceback. Error
+text the services show and the traceback a worker stores drop database-quoted bound values
+(SQLAlchemy's [parameters: ...], PostgreSQL's quoted input and LINE context)."""
+source = [
+    "reflowfy/core/secrets.py",
+    "reflowfy/reflow_manager/stats_routes.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/api/app.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/sources/sql.py",
+    "reflowfy/sources/base.py",
+    "reflowfy/destinations/console.py",
+    "reflowfy/reflow_manager/redaction.py",
+    "reflowfy/sources/api.py",
+    "reflowfy/destinations/api.py",
+]
+unit = [
+    "tests/unit/test_secrets.py::TestCredentialsInUrlQueries::test_mask_url_password_masks_query_credentials",
+    "tests/unit/test_secrets.py::TestCredentialsInUrlQueries::test_a_destination_repr_hides_a_query_key",
+    "tests/unit/test_secrets.py::TestQueryCredentialsInFreeText::test_masked",
+    "tests/unit/test_secrets.py::test_error_text_drops_the_values_a_database_error_quotes",
+    "tests/unit/test_secrets.py::test_a_stored_traceback_is_served_without_bound_values",
+    "tests/unit/test_connector_fixes.py::TestRedaction::test_a_sql_source_repr_hides_the_url_password",
+    "tests/unit/test_connector_fixes.py::TestRedaction::test_a_custom_sources_declared_secret_field_is_hidden",
+    "tests/unit/test_connector_fixes.py::TestRedaction::test_console_destination_hides_credentials_in_metadata",
+    "tests/unit/test_api_auth_and_redaction.py::test_free_text_fields_lose_url_passwords",
+    "tests/unit/sources/test_api_source_paging.py::test_a_refused_header_is_not_in_the_stored_traceback",
+]
+e2e = [
+    "tests/e2e/test_round2_fixes.py::TestQueryCredentialsMasked::test_stored_rows_hide_query_credentials",
+    "tests/e2e/test_round3_fixes.py::TestQueryCredentialsInErrors::test_a_url_in_the_job_error_message_has_its_credential_masked",
+    "tests/e2e/test_round3_fixes.py::TestQueryCredentialsInErrors::test_a_url_in_the_stored_traceback_has_its_credential_masked",
+    "tests/e2e/test_round5_fixes.py::TestTracebacks::test_the_jobs_route_masks_a_url_password_in_the_traceback",
+    "tests/e2e/test_round5_fixes.py::TestTracebacks::test_a_header_value_with_a_newline_is_not_in_the_stored_traceback",
+    "tests/e2e/test_round7_fixes.py::TestSqlSource::test_a_database_error_at_planning_does_not_show_the_bound_value",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round2_fixes.py::test_rows_the_manager_returns_hide_query_credentials",
+    "tests/e2e_distributed/test_round3_fixes.py::test_a_url_in_a_workers_error_message_has_its_credential_masked",
+    "tests/e2e_distributed/test_round3_fixes.py::test_a_url_in_a_workers_stored_traceback_has_its_credential_masked",
+    "tests/e2e_distributed/test_round5_fixes.py::test_the_jobs_route_masks_a_url_password_in_a_workers_traceback",
+    "tests/e2e_distributed/test_round5_fixes.py::test_a_header_value_with_a_newline_is_not_in_a_workers_traceback",
+    "tests/e2e_distributed/test_round7_fixes.py::test_an_sql_error_at_planning_does_not_show_the_bound_value",
+]
+
+[cover.observability]
+none = "masking only: the same rows, errors and reprs are returned, with the credential replaced by ***"
+
+[[cover]]
+what = """A declared secret mapping (an API source's or destination's headers) hides every
+value but known-public headers in stored job rows, and a literal one is warned about."""
+source = ["reflowfy/core/secrets.py"]
+unit = [
+    "tests/unit/test_secrets.py::TestRedaction::test_a_declared_mapping_hides_every_value_but_a_public_headers",
+    "tests/unit/test_secrets.py::TestRedaction::test_a_literal_header_warns_and_a_public_one_does_not",
+    "tests/unit/test_secrets.py::TestRedaction::test_id_based_api_source_headers_are_hidden_in_a_job_row",
+]
+e2e = ["tests/e2e/test_round9_fixes.py::TestSecretHeaders::test_a_literal_header_is_hidden_in_the_job_rows_and_logged"]
+e2e_dist = ["tests/e2e_distributed/test_round9_fixes.py::test_a_literal_source_header_is_hidden_in_the_job_rows"]
+
+[cover.observability]
+none = "the existing literal_secret_serialized warning now also fires for a literal header; the rows are masked, no new outcome"
+
+# --------------------------------------------------------------------------- API connectors
+
+[[cover]]
+what = """A request httpx refuses to build (a newline in a header, an ftp:// URL) is a
+PermanentDestinationError naming the error type only, sent once; the API source names the
+type only; the health log withholds the value; an error with no message names its type."""
+source = ["reflowfy/core/health.py", "reflowfy/destinations/api.py", "reflowfy/sources/api.py"]
+unit = [
+    "tests/unit/test_api_destination_errors.py::TestRequestsHttpxRefusesToBuild::test_it_fails_once_naming_only_the_type",
+    "tests/unit/test_api_destination_errors.py::TestRequestsHttpxRefusesToBuild::test_an_error_with_no_message_still_names_its_type",
+    "tests/unit/test_api_destination_errors.py::TestRequestsHttpxRefusesToBuild::test_the_health_log_withholds_a_header_value",
+    "tests/unit/sources/test_api_source_paging.py::test_a_header_httpx_refuses_is_named_by_type_only",
+    "tests/unit/sources/test_api_source_paging.py::test_other_request_errors_keep_their_cause",
+    "tests/unit/test_connector_fixes.py::TestInvalidRequest::test_is_permanent_names_only_the_type_and_is_sent_once",
+    "tests/unit/test_connector_fixes.py::TestInvalidRequest::test_any_other_unexpected_error_is_still_retried",
+]
+e2e = ["tests/e2e/test_round3_fixes.py::TestRequestsHttpxRefuses::test_it_fails_once_naming_only_the_error_type"]
+e2e_dist = ["tests/e2e_distributed/test_round3_fixes.py::test_a_request_httpx_refuses_fails_once_naming_only_the_type"]
+
+[cover.observability]
+none = "an ordinary failed job (error_type PermanentDestinationError, not retried); the change is what its message leaves out"
+
+[[cover]]
+what = """An unreachable api_destination fails naming scheme://host:port only (never the
+URL's credentials, path or query), in the send error and in the health check's."""
+source = ["reflowfy/destinations/api.py"]
+unit = [
+    "tests/unit/test_api_destination_errors.py::TestRequestsHttpxRefusesToBuild::test_a_connection_error_names_the_host_not_the_path_or_credentials",
+    "tests/unit/test_api_destination_errors.py::TestRequestsHttpxRefusesToBuild::test_origin_of_a_url_that_cannot_be_parsed",
+]
+e2e = [
+    "tests/e2e/test_round7_fixes.py::TestUnreachableDestination::test_the_send_error_names_scheme_host_and_port_only",
+    "tests/e2e/test_round7_fixes.py::TestUnreachableDestination::test_the_health_check_names_scheme_host_and_port_only",
+]
+e2e_dist = ["tests/e2e_distributed/test_round7_fixes.py::test_an_unreachable_destination_names_its_host_only"]
+
+[cover.observability]
+none = "an ordinary failed job; only the text of its error changed"
+
+[[cover]]
+what = """api_destination sends non-ASCII header values (static, templated, from a function)
+as UTF-8 instead of failing on httpx's ASCII encoding."""
+source = ["reflowfy/destinations/api.py"]
+unit = [
+    "tests/unit/test_connector_fixes.py::TestUtf8Headers::test_wire_headers_encodes_names_and_values_as_utf8",
+    "tests/unit/test_connector_fixes.py::TestUtf8Headers::test_a_static_header_with_a_non_ascii_value_is_sent",
+    "tests/unit/test_connector_fixes.py::TestUtf8Headers::test_templated_and_static_headers_per_record",
+    "tests/unit/test_connector_fixes.py::TestUtf8Headers::test_a_headers_function_value_is_sent_as_utf8",
+]
+e2e = [
+    "tests/e2e/test_core_fixes.py::TestApiDestinationHeaders::test_static_and_templated_non_ascii_headers_arrive_as_utf8",
+    "tests/e2e/test_core_fixes.py::TestApiDestinationHeaders::test_a_headers_function_value_arrives_as_utf8",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_core_fixes.py::test_static_and_templated_non_ascii_headers_arrive_as_utf8",
+    "tests/e2e_distributed/test_core_fixes.py::test_a_headers_function_value_arrives_as_utf8",
+]
+
+[cover.observability]
+none = "a send that used to fail now succeeds; the job's ordinary outcome and counts show it"
+
+[[cover]]
+what = """auth_type is checked when the API source or destination is built: an unknown type,
+an auth_type whose token is empty (an unset variable), or basic without 'user:password'
+fails before any request instead of sending without credentials."""
+source = ["reflowfy/http_auth.py", "reflowfy/sources/api.py", "reflowfy/destinations/api.py"]
+unit = [
+    "tests/unit/test_connector_fixes.py::TestAuthType::test_api_destination_refuses_an_unknown_auth_type_when_built",
+    "tests/unit/test_connector_fixes.py::TestAuthType::test_id_based_api_source_refuses_an_unknown_auth_type_when_built",
+    "tests/unit/test_connector_fixes.py::TestAuthType::test_an_unknown_auth_type_fails_even_with_no_token_set_yet",
+    "tests/unit/test_connector_fixes.py::TestAuthType::test_known_auth_types_in_any_case_and_none_are_accepted",
+    "tests/unit/test_http_auth.py::test_an_auth_type_with_no_token_is_refused",
+    "tests/unit/test_http_auth.py::test_basic_needs_user_colon_password_and_the_message_hides_the_token",
+]
+e2e = [
+    "tests/e2e/test_core_fixes.py::TestApiDestinationHeaders::test_an_unknown_auth_type_fails_the_job_before_any_request",
+    "tests/e2e/test_round2_fixes.py::TestAuthWithoutToken::test_the_job_fails_before_any_request",
+    "tests/e2e/test_round2_fixes.py::TestAuthWithoutToken::test_an_api_source_with_an_empty_token_fails_its_job",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_core_fixes.py::test_an_unknown_auth_type_fails_the_jobs_before_any_request",
+    "tests/e2e_distributed/test_round2_fixes.py::test_an_auth_type_without_a_usable_token_fails_every_job",
+]
+
+[cover.observability]
+none = "build-time validation: the job fails as an ordinary failure (ValueError) naming auth_type"
+
+[[cover]]
+what = """api_destination params_field that no record of the job has (e.g. nested under data)
+is reported once per job instead of silently sending no query parameters."""
+source = ["reflowfy/destinations/api.py"]
+unit = [
+    "tests/unit/test_connector_fixes.py::TestParamsFieldUnmatched::test_a_params_field_nested_under_data_is_reported",
+    "tests/unit/test_connector_fixes.py::TestParamsFieldUnmatched::test_no_warning_when_one_record_has_it",
+    "tests/unit/test_connector_fixes.py::TestParamsFieldUnmatched::test_no_warning_without_a_params_field_or_without_records",
+]
+e2e = ["tests/e2e/test_round9_fixes.py::TestApiDestinationQueryValues::test_a_scalar_query_value_sends"]
+e2e_dist = ["tests/e2e_distributed/test_round9_fixes.py::TestApiDestinationQueryValues::test_a_scalar_query_value_is_sent"]
+
+[cover.observability]
+logs = ["api_params_field_unmatched"]
+
+[[cover]]
+what = """api_destination: timeout= is checked when built (a number > 0, or None) and named;
+a dict or nested list as a query value fails the job before any request, unretried; a body
+with GET or HEAD is refused when built."""
+source = ["reflowfy/destinations/api.py"]
+unit = [
+    "tests/unit/test_api_destination_errors.py::TestTimeoutIsCheckedWhenBuilt::test_a_bad_timeout_is_refused_naming_the_option",
+    "tests/unit/test_api_destination_errors.py::TestTimeoutIsCheckedWhenBuilt::test_a_good_timeout_is_kept",
+    "tests/unit/test_api_destination_errors.py::TestQueryValuesAndGetBodies::test_a_dict_or_nested_list_query_value_fails_before_any_request",
+    "tests/unit/test_api_destination_errors.py::TestQueryValuesAndGetBodies::test_scalars_and_flat_lists_pass",
+    "tests/unit/test_api_destination_errors.py::TestQueryValuesAndGetBodies::test_a_body_with_get_or_head_is_refused_when_built",
+]
+e2e = [
+    "tests/e2e/test_round8_fixes.py::TestApiDestinationTimeout::test_a_bad_timeout_fails_the_job_naming_the_option",
+    "tests/e2e/test_round8_fixes.py::TestApiDestinationTimeout::test_a_number_sends",
+    "tests/e2e/test_round9_fixes.py::TestApiDestinationQueryValues::test_a_container_query_value_fails_the_job_unretried",
+    "tests/e2e/test_round9_fixes.py::TestApiDestinationQueryValues::test_a_get_with_a_body_fails_when_built",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round8_fixes.py::test_a_bad_api_timeout_fails_the_workers_job_naming_the_option",
+    "tests/e2e_distributed/test_round8_fixes.py::test_a_numeric_api_timeout_delivers",
+    "tests/e2e_distributed/test_round9_fixes.py::TestApiDestinationQueryValues::test_a_container_query_value_fails_the_workers_job_unretried",
+    "tests/e2e_distributed/test_round9_fixes.py::TestApiDestinationQueryValues::test_a_get_with_a_body_fails_when_built",
+]
+
+[cover.observability]
+none = "build-time validation: the job fails as an ordinary failure (ValueError/TypeError) naming the option"
+
+[[cover]]
+what = """API destination health probe: a 501 to HEAD (method not implemented) means the server
+is up; a failed probe logs its status and which probe; the job's error names the probe's
+cause (health_reasons scope, in the worker and reflowfy test). kafka_destination refuses a
+topic name Kafka does not accept when built, and a record that is not JSON names its type."""
+source = [
+    "reflowfy/destinations/api.py",
+    "reflowfy/core/health.py",
+    "reflowfy/destinations/kafka.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/cli/commands/test.py",
+]
+unit = [
+    "tests/unit/test_api_destination_errors.py::TestHealth::test_a_5xx_probe_is_logged_with_its_status",
+    "tests/unit/test_api_destination_errors.py::TestHealth::test_a_server_that_does_not_implement_head_is_healthy",
+    "tests/unit/test_api_destination_errors.py::TestHealth::test_the_options_probe_is_named_when_head_raised",
+    "tests/unit/test_health_logging.py::TestHealthReasons::test_a_failed_probe_inside_the_scope_is_collected",
+    "tests/unit/test_health_logging.py::TestHealthReasons::test_outside_a_scope_nothing_is_kept_and_the_message_is_the_old_one",
+    "tests/unit/test_health_logging.py::TestHealthReasons::test_probes_in_tasks_of_their_own_report_to_the_scope",
+    "tests/unit/test_kafka_destination.py::TestTopicName::test_an_invalid_topic_name_is_refused",
+    "tests/unit/test_kafka_destination.py::TestTopicName::test_a_valid_topic_name_is_kept",
+    "tests/unit/test_kafka_destination.py::test_a_record_that_is_not_json_names_the_type_not_the_value",
+    "tests/unit/test_cli_test_command.py::TestRun::test_failed_health_check_fails_the_run",
+]
+e2e = [
+    "tests/e2e/test_round5_fixes.py::TestApiHealthProbe::test_a_501_to_head_is_healthy_and_the_records_arrive",
+    "tests/e2e/test_round5_fixes.py::TestApiHealthProbe::test_a_503_to_head_fails_the_job_and_logs_the_status",
+    "tests/e2e/test_round6_fixes.py::TestDestinationErrors::test_a_failed_health_check_names_the_probes_answer",
+    "tests/e2e/test_round6_fixes.py::TestDestinationErrors::test_an_invalid_kafka_topic_fails_the_job_at_once",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round6_fixes.py::test_a_healthy_destination_delivers",
+    "tests/e2e_distributed/test_round6_fixes.py::test_a_failed_health_check_names_the_probes_answer",
+    "tests/e2e_distributed/test_round6_fixes.py::test_an_invalid_kafka_topic_fails_the_workers_job_at_once",
+]
+
+[cover.observability]
+logs = ["health_check_failed", "destination_unhealthy"]
+
+# --------------------------------------------------------------------------- id_based_api_source
+
+[[cover]]
+what = """id_based_api_source: an answer response_key does not fit (a JSON object with no or a
+wrong key) fails the job naming the keys it has; ids answered 404 are logged as a count."""
+source = ["reflowfy/sources/api.py"]
+unit = [
+    "tests/unit/sources/test_api_source_paging.py::test_extract_records_shapes",
+    "tests/unit/sources/test_api_source_paging.py::test_a_response_the_key_does_not_fit_is_an_error",
+    "tests/unit/sources/test_api_source_paging.py::test_the_key_list_is_cut_at_ten",
+    "tests/unit/sources/test_api_source_paging.py::test_ids_not_found_are_logged_as_a_count",
+    "tests/unit/sources/test_api_source_paging.py::test_no_line_when_every_id_was_found",
+]
+e2e = [
+    "tests/e2e/test_round2_fixes.py::TestApiSourceResponseKey::test_the_right_response_key_reads_the_records",
+    "tests/e2e/test_round2_fixes.py::TestApiSourceResponseKey::test_a_response_key_that_does_not_fit_fails_the_job_naming_the_keys",
+    "tests/e2e/test_round3_fixes.py::test_an_id_that_answers_404_is_skipped_and_logged",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round2_fixes.py::test_an_api_source_with_the_right_response_key_delivers",
+    "tests/e2e_distributed/test_round2_fixes.py::test_an_api_source_whose_answer_does_not_fit_fails_on_the_worker",
+    "tests/e2e_distributed/test_round3_fixes.py::test_an_id_that_answers_404_is_skipped_and_logged_on_the_worker",
+]
+
+[cover.observability]
+logs = ["ids_not_found"]
+
+[[cover]]
+what = """A source template naming a parameter the run lacks fails (an elastic query at
+planning, an API source parameter at fetch) with "Missing required parameter" instead of
+rendering '' and completing with no data."""
+source = ["reflowfy/core/execution_context.py"]
+unit = [
+    "tests/unit/test_core_gaps.py::TestParameterResolver::test_a_name_the_params_lack_fails_instead_of_rendering_empty",
+    "tests/unit/test_core_gaps.py::TestParameterResolver::test_an_optional_name_can_still_be_tested_or_defaulted",
+]
+e2e = [
+    "tests/e2e/test_round6_fixes.py::TestUndefinedTemplateParameter::test_an_elastic_query_naming_a_missing_param_fails_planning",
+    "tests/e2e/test_round6_fixes.py::TestUndefinedTemplateParameter::test_the_same_elastic_query_runs_when_the_param_is_given",
+    "tests/e2e/test_round6_fixes.py::TestUndefinedTemplateParameter::test_an_api_source_param_naming_a_missing_param_fails_the_job",
+    "tests/e2e/test_round6_fixes.py::TestUndefinedTemplateParameter::test_the_api_source_runs_when_the_param_is_given",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round6_fixes.py::test_a_template_naming_a_missing_param_fails_the_workers_job",
+    "tests/e2e_distributed/test_round6_fixes.py::test_the_template_renders_on_the_worker_when_the_param_is_given",
+    "tests/e2e_distributed/test_round6_fixes.py::test_an_elastic_query_naming_a_missing_param_fails_planning",
+    "tests/e2e_distributed/test_round6_fixes.py::test_the_elastic_query_runs_when_the_param_is_given",
+]
+
+[cover.observability]
+none = "an ordinary failed run or job whose error names the missing parameter"
+
+# --------------------------------------------------------------------------- SQL
+
+[[cover]]
+what = """sql_source split by id_column: batch_size must be an int >= 1; rows with a NULL id
+get a job of their own; sparse ids are windowed with ROW_NUMBER(); a text id_column names
+the column, not the value. A trailing comment after the ';' goes with it; time_column (not
+used) warns once."""
+source = ["reflowfy/sources/sql.py"]
+unit = [
+    "tests/unit/test_connector_fixes.py::TestSqlSplitWindows::test_a_batch_size_below_one_is_refused",
+    "tests/unit/test_connector_fixes.py::TestSqlSplitWindows::test_a_templated_batch_size_is_checked_once_resolved",
+    "tests/unit/test_connector_fixes.py::TestSqlSplitWindows::test_rows_with_a_null_id_get_a_job_of_their_own",
+    "tests/unit/test_connector_fixes.py::TestSqlSplitWindows::test_only_null_ids_is_one_job",
+    "tests/unit/test_connector_fixes.py::TestSqlSplitWindows::test_sparse_ids_are_windowed_from_the_data",
+    "tests/unit/test_connector_fixes.py::TestSqlSplitWindows::test_tied_ids_at_an_edge_share_a_window",
+    "tests/unit/test_connector_fixes.py::TestSqlSplitWindows::test_a_text_id_column_names_the_column_not_the_value",
+    "tests/unit/test_connector_fixes.py::TestSqlTrailingComments::test_a_comment_after_the_semicolon_goes_with_it",
+    "tests/unit/test_connector_fixes.py::TestSqlTrailingComments::test_a_query_with_a_trailing_comment_is_wrapped_and_runs",
+    "tests/unit/test_connector_fixes.py::TestSqlTimeColumn::test_time_column_logs_that_it_is_unused",
+    "tests/unit/test_connector_fixes.py::TestSqlTimeColumn::test_it_warns_once_however_often_the_source_is_rebuilt",
+    "tests/unit/test_source_split.py::test_sql_split_id_range",
+    "tests/unit/test_split_properties.py::test_sql_id_range_windows_cover_each_row_once",
+]
+e2e = [
+    "tests/e2e/test_round2_fixes.py::TestSqlSplit::test_every_row_arrives_once_null_ids_included_in_few_jobs",
+    "tests/e2e/test_round2_fixes.py::TestSqlSplit::test_a_bad_split_fails_the_run_at_planning",
+    "tests/e2e/test_core_fixes.py::TestSqlTrailingComment::test_a_comment_after_the_semicolon_plans_and_runs",
+    "tests/e2e/test_core_fixes.py::TestSqlTrailingComment::test_id_column_windows_wrap_a_query_ending_in_a_comment",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round2_fixes.py::test_sql_rows_with_null_and_sparse_ids_arrive_once_in_few_jobs",
+    "tests/e2e_distributed/test_round2_fixes.py::test_a_bad_sql_split_fails_the_run_at_planning",
+    "tests/e2e_distributed/test_core_fixes.py::test_a_query_ending_in_a_comment_is_read_once_split_or_whole",
+]
+
+[cover.observability]
+logs = ["sql_windows_planned", "sql_null_ids_planned", "sql_time_column_unused"]
+
+[[cover]]
+what = """sql_source template binding: a value in a dollar-quoted string is refused; the
+| ident error hides the value; FROM inside EXTRACT/SUBSTRING/TRIM and IS DISTINCT FROM take
+a value; an empty list or a dict is a SqlTemplateError; a dotted id_column is refused;
+split()'s database errors are SourceError without the bound values; a bytea value is its
+bytes."""
+source = ["reflowfy/sources/sql.py", "reflowfy/core/serialization.py"]
+unit = [
+    "tests/unit/sources/test_sql_binds.py::TestDollarQuotes::test_a_value_in_a_dollar_quoted_string_is_refused",
+    "tests/unit/sources/test_sql_binds.py::TestDollarQuotes::test_a_value_after_a_closed_dollar_string_is_bound",
+    "tests/unit/sources/test_sql_binds.py::test_the_ident_error_does_not_show_the_value",
+    "tests/unit/sources/test_sql_binds.py::TestRound7::test_from_inside_a_function_or_distinct_takes_a_value",
+    "tests/unit/sources/test_sql_binds.py::TestRound7::test_an_empty_list_is_refused_with_a_guard_hint",
+    "tests/unit/sources/test_sql_binds.py::TestRound7::test_a_dict_value_is_refused",
+    "tests/unit/sources/test_sql_binds.py::TestRound7::test_a_dotted_id_column_is_refused_when_resolved",
+    "tests/unit/sources/test_sql_binds.py::TestRound7::test_a_database_error_while_planning_is_a_source_error",
+    "tests/unit/sources/test_sql_binds.py::TestRound7::test_database_errors_do_not_show_bound_values",
+    "tests/unit/sources/test_sql_binds.py::test_a_bytea_value_is_its_bytes_not_an_address",
+]
+e2e = [
+    "tests/e2e/test_round2_fixes.py::TestSqlSplit::test_the_ident_error_does_not_show_the_value",
+    "tests/e2e/test_round7_fixes.py::TestSqlSource::test_an_empty_list_is_refused_at_planning",
+    "tests/e2e/test_round7_fixes.py::TestSqlSource::test_a_database_error_at_planning_does_not_show_the_bound_value",
+    "tests/e2e/test_round7_fixes.py::TestSqlSource::test_from_inside_extract_and_is_distinct_from_take_a_value",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round7_fixes.py::test_an_sql_empty_list_is_refused_at_planning",
+    "tests/e2e_distributed/test_round7_fixes.py::test_an_sql_error_at_planning_does_not_show_the_bound_value",
+    "tests/e2e_distributed/test_round7_fixes.py::test_sql_from_inside_extract_takes_a_value_and_the_rows_arrive_once",
+]
+
+[cover.observability]
+none = "template validation: the run fails at planning as before (SqlTemplateError/SourceError); messages changed, no new outcome"
+
+# --------------------------------------------------------------------------- Elasticsearch
+
+[[cover]]
+what = """elastic_source planning: an unknown window_mode is refused; an Elasticsearch error
+while planning is a SourceError; docs_per_job < 1 is refused; range on an unmapped sort field
+fails at planning; no empty job is planned; a max_slices cap is logged; size and max_slices
+below 1 are refused like docs_per_job."""
+source = ["reflowfy/sources/elastic.py"]
+unit = [
+    "tests/unit/test_connector_fixes.py::TestElasticWindowMode::test_an_unknown_mode_is_refused",
+    "tests/unit/test_connector_fixes.py::TestElasticWindowMode::test_a_template_is_checked_once_resolved",
+    "tests/unit/test_elastic_source_gaps.py::test_a_planning_error_is_a_source_error",
+    "tests/unit/test_elastic_range_windows.py::test_max_slices_plans_no_empty_job_and_says_it_capped",
+    "tests/unit/test_elastic_range_windows.py::test_docs_per_job_below_one_is_refused",
+    "tests/unit/test_elastic_range_windows.py::test_size_and_max_slices_below_one_are_refused",
+    "tests/unit/test_elastic_range_windows.py::test_a_templated_size_is_checked_once_resolved",
+    "tests/unit/test_elastic_range_windows.py::test_range_on_an_unmapped_sort_field_fails_at_planning",
+    "tests/unit/test_elastic_range_windows.py::test_the_scan_plans_no_empty_last_window",
+]
+e2e = [
+    "tests/e2e/test_round3_fixes.py::TestElasticPlanningErrors::test_a_misspelt_window_mode_fails_the_run",
+    "tests/e2e/test_round3_fixes.py::TestElasticPlanningErrors::test_a_missing_index_fails_planning_with_a_source_error",
+    "tests/e2e/test_round6_fixes.py::TestElasticPlanning::test_docs_per_job_zero_fails_the_run",
+    "tests/e2e/test_round6_fixes.py::TestElasticPlanning::test_a_max_slices_cap_plans_no_empty_job_and_is_logged",
+    "tests/e2e/test_round6_fixes.py::TestElasticPlanning::test_range_on_an_unmapped_sort_field_fails_at_planning",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round3_fixes.py::test_a_misspelt_window_mode_fails_the_run",
+    "tests/e2e_distributed/test_round3_fixes.py::test_a_missing_index_fails_planning_with_a_source_error",
+    "tests/e2e_distributed/test_round6_fixes.py::TestElasticPlanning::test_docs_per_job_zero_fails_the_run",
+    "tests/e2e_distributed/test_round6_fixes.py::TestElasticPlanning::test_a_max_slices_cap_plans_no_empty_job_and_is_logged",
+    "tests/e2e_distributed/test_round6_fixes.py::TestElasticPlanning::test_range_on_an_unmapped_sort_field_fails_at_planning",
+]
+
+[cover.observability]
+logs = ["max_slices_capped"]
+
+# --------------------------------------------------------------------------- retries and failures
+
+[[cover]]
+what = """job_retry / step retry: a class named in retry_on is no longer overridden by the
+default never_retry; TimeoutError is listed once in the job message; the 'not retried' log
+names the rule (a never_retry match, or not in retry_on)."""
+source = ["reflowfy/core/job_retry.py", "reflowfy/core/retry.py", "reflowfy/worker/job_store.py"]
+unit = [
+    "tests/unit/test_job_retry.py::TestRetryOnNamesAClassTheDefaultsNeverRetry::test_job_retry_retries_what_retry_on_names",
+    "tests/unit/test_job_retry.py::TestRetryOnNamesAClassTheDefaultsNeverRetry::test_an_explicit_never_retry_still_wins",
+    "tests/unit/test_job_retry.py::TestRetryOnNamesAClassTheDefaultsNeverRetry::test_step_retry_retries_what_retry_on_names",
+    "tests/unit/test_job_retry.py::test_the_job_message_names_each_exception_class_once",
+    "tests/unit/test_job_retry.py::test_why_an_error_is_not_retried_names_the_rule",
+    "tests/unit/test_job_retry_worker.py::test_an_error_that_is_not_retried_fails_at_once",
+]
+e2e = [
+    "tests/e2e/test_round2_fixes.py::TestRetryOnKeyError::test_a_step_retry_named_for_key_error_retries_it",
+    "tests/e2e/test_round2_fixes.py::TestRetryOnKeyError::test_a_job_retry_named_for_key_error_retries_the_job",
+    "tests/e2e/test_round3_fixes.py::test_the_job_message_lists_timeout_error_once",
+    "tests/e2e/test_round7_fixes.py::TestJobRetryRule::test_the_not_retried_log_names_the_rule",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round2_fixes.py::test_a_step_retry_named_for_key_error_retries_it_on_the_worker",
+    "tests/e2e_distributed/test_round2_fixes.py::test_a_job_retry_named_for_key_error_retries_the_job",
+    "tests/e2e_distributed/test_round3_fixes.py::test_the_kafka_job_message_lists_timeout_error_once",
+    "tests/e2e_distributed/test_round7_fixes.py::test_an_error_job_retry_refuses_fails_at_once",
+]
+
+[cover.observability]
+logs = ["job_retry_exhausted"]
+
+[[cover]]
+what = """A failed job is counted under the error a framework wrapper hid (the cause of a
+PipelineError raised by define_destination etc., of a step's TransformationError, of a
+per-record destination's RecordDestinationError), not the wrapper: stats error_type,
+error_history, the job_failed / job_retry_exhausted logs and jobs_failed_total."""
+source = [
+    "reflowfy/core/exceptions.py",
+    "reflowfy/core/job_retry.py",
+    "reflowfy/destinations/record.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_store.py",
+]
+unit = [
+    "tests/unit/test_job_retry_worker.py::test_a_hook_error_is_counted_under_its_own_type_not_pipeline_error",
+    "tests/unit/test_job_retry.py::test_a_failed_job_is_counted_under_what_its_wrappers_hold",
+    "tests/unit/test_job_retry.py::test_a_per_record_destination_failure_is_counted_under_its_function_error",
+    "tests/unit/test_worker_executor_paths.py::TestOutcomes::test_transformation_failure_never_reaches_the_destination",
+]
+e2e = ["tests/e2e/test_round9_fixes.py::TestFailureType::test_a_define_destination_error_is_counted_under_its_own_type"]
+e2e_dist = ["tests/e2e_distributed/test_round9_fixes.py::test_a_define_destination_error_is_the_jobs_error_type"]
+
+[cover.observability]
+logs = ["job_failed", "job_retry_exhausted"]
+metrics = ["reflowfy_jobs_failed_total"]
+
+[[cover]]
+what = """Kafka destination: a producer whose start() fails is stopped (not left open), and a
+broker down at producer start is a DestinationError, so send_with_retry and job_retry retry
+it with a new producer."""
+source = ["reflowfy/destinations/kafka.py"]
+unit = [
+    "tests/unit/test_kafka_destination_send.py::TestProducer::test_failed_start_is_retried_with_a_new_producer",
+    "tests/unit/test_kafka_destination_send.py::TestProducerThatCannotStart::test_it_is_stopped_and_the_start_error_raised",
+    "tests/unit/test_kafka_destination_send.py::TestProducerStartIsRetried::test_send_with_retry_retries_a_broker_down_at_start",
+]
+e2e = ["tests/e2e/test_round8_fixes.py::TestKafkaBrokerDownAtStart::test_job_retry_retries_a_producer_that_cannot_start"]
+e2e_dist = ["tests/e2e_distributed/test_round8_fixes.py::test_job_retry_retries_a_producer_that_cannot_start_on_a_worker"]
+
+[cover.observability]
+none = "the existing retry paths count it (step_retries, retry_scheduled, step_retry log); no new outcome"
+
+[[cover]]
+what = """Destinations: a retry does not re-send records the failed attempt wrote. A per-record
+api_destination and kafka_destination share the acknowledged positions with their retries;
+a per-record API send lets requests in flight finish after a failure and starts no new
+ones."""
+source = [
+    "reflowfy/destinations/delivered.py",
+    "reflowfy/destinations/api.py",
+    "reflowfy/destinations/base.py",
+    "reflowfy/destinations/kafka.py",
+]
+unit = [
+    "tests/unit/test_api_destination.py::TestPerRecordRetryResumes::test_a_retry_sends_only_the_failed_record",
+    "tests/unit/test_kafka_destination_send.py::TestRetryResumes::test_a_retry_does_not_resend_acknowledged_messages",
+    "tests/unit/test_kafka_destination_send.py::TestRetryResumes::test_a_plain_send_outside_a_retry_sends_everything",
+    "tests/unit/test_destination_concurrency.py::TestApiRequestsInFlight::test_failure_names_the_record_and_starts_no_more_requests",
+]
+e2e = ["tests/e2e/test_round7_fixes.py::TestDestinationRetryResumes::test_a_per_record_api_retry_sends_each_record_once"]
+e2e_dist = ["tests/e2e_distributed/test_round7_fixes.py::test_a_per_record_retry_on_a_worker_delivers_each_record_once"]
+
+[cover.observability]
+logs = ["destination_retry_resumed"]
+
+[[cover]]
+what = """Destinations refuse, when built, a retry_config that is not a RetryConfig, and Kafka
+an unknown compression codec, instead of failing at the first send."""
+source = ["reflowfy/destinations/base.py", "reflowfy/destinations/kafka.py"]
+unit = [
+    "tests/unit/test_kafka_destination_send.py::TestSettingsCheckedWhenBuilt::test_a_retry_config_that_is_not_one_is_refused",
+    "tests/unit/test_kafka_destination_send.py::TestSettingsCheckedWhenBuilt::test_the_api_destination_checks_it_too",
+    "tests/unit/test_kafka_destination_send.py::TestSettingsCheckedWhenBuilt::test_an_unknown_compression_type_is_refused",
+    "tests/unit/test_kafka_destination_send.py::TestSettingsCheckedWhenBuilt::test_the_known_codecs_and_none_are_taken",
+]
+e2e = [
+    "tests/e2e/test_round9_fixes.py::TestDestinationBuildChecks::test_a_bad_option_fails_the_job_in_define_destination",
+    "tests/e2e/test_round9_fixes.py::TestDestinationBuildChecks::test_valid_options_send",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round9_fixes.py::test_a_bad_destination_option_fails_the_workers_job_when_built",
+    "tests/e2e_distributed/test_round9_fixes.py::test_valid_destination_options_deliver",
+]
+
+[cover.observability]
+none = "build-time validation: the job fails as an ordinary failure (TypeError/ValueError) in define_destination"
+
+[[cover]]
+what = """An optional destination (fan_out optional=) that failed its health check is not sent
+to: it is reported as a failed optional destination and the job completes."""
+source = ["reflowfy/destinations/record.py"]
+unit = [
+    "tests/unit/test_fan_out.py::TestFanOut::test_an_unhealthy_optional_destination_is_not_sent_to",
+    "tests/unit/test_fan_out.py::TestFanOut::test_a_destination_healthy_again_is_sent_to",
+]
+e2e = ["tests/e2e/test_round9_fixes.py::TestOptionalUnhealthy::test_it_is_skipped_counted_and_logged_and_the_job_completes"]
+e2e_dist = ["tests/e2e_distributed/test_round9_fixes.py::test_an_unhealthy_optional_destination_is_not_sent_to"]
+
+[cover.observability]
+stats = ["destinations_failed_optional"]
+
+[[cover]]
+what = """A job whose transformations dropped every record sends nothing: no request (a batch
+api_destination used to POST a body built from no records) and no health probe; the job
+completes as before."""
+source = ["reflowfy/worker/executor.py"]
+unit = ["tests/unit/test_record_dedup_worker.py::test_a_job_whose_transformations_drop_everything_sends_nothing"]
+e2e = [
+    "tests/e2e/test_round7_fixes.py::TestNothingLeftToSend::test_a_job_with_every_record_dropped_sends_and_probes_nothing",
+    "tests/e2e/test_round7_fixes.py::TestNothingLeftToSend::test_the_same_job_with_records_left_does_probe_the_destination",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round7_fixes.py::test_a_job_with_every_record_dropped_sends_and_probes_nothing",
+    "tests/e2e_distributed/test_round7_fixes.py::test_the_same_job_with_records_left_is_delivered",
+]
+
+[cover.observability]
+logs = ["job_sent_nothing"]
+
+# --------------------------------------------------------------------------- authoring
+
+[[cover]]
+what = """A TypedRecord subclass used as record_type (or a step's return type) checks its data
+type: the record whose data breaks it is skipped (or fails the job) as declared. A
+BaseTransformation's output_type that is a list is refused at class definition (it is one
+record's type)."""
+source = ["reflowfy/core/record_validation.py", "reflowfy/transformations/base.py"]
+unit = [
+    "tests/unit/test_record_validation.py::test_a_typed_record_subclass_checks_the_data_type",
+    "tests/unit/test_record_validation.py::test_a_subclass_keeps_its_own_keys_required_and_optional_as_declared",
+    "tests/unit/test_record_validation.py::test_a_grandchild_inherits_the_type_argument",
+    "tests/unit/test_record_validation.py::test_record_type_a_subclass_fails_the_job_on_a_wrong_data_type",
+    "tests/unit/test_record_validation.py::test_record_type_a_subclass_with_skip_drops_the_record_with_its_reason",
+    "tests/unit/test_record_validation.py::test_validate_steps_checks_a_subclass_return_type_against_its_data",
+    "tests/unit/test_record_validation.py::test_a_list_output_type_is_refused_when_the_class_is_defined",
+    "tests/unit/test_record_validation.py::test_a_record_or_dict_output_type_is_still_accepted",
+]
+e2e = ["tests/e2e/test_core_fixes.py::TestTypedRecordSubclass::test_the_record_whose_data_breaks_the_type_is_skipped_and_counted"]
+e2e_dist = ["tests/e2e_distributed/test_core_fixes.py::test_a_typed_record_subclass_skips_the_orders_whose_data_breaks_it"]
+
+[cover.observability]
+none = "goes through the existing record-skip path (records_skipped, record_skip_reasons, reflowfy_records_skipped_total)"
+
+[[cover]]
+what = """Planning and authoring errors say what to do: a list parameter given as broken JSON is
+refused (422); records returned by define_source fail the run naming define_source and
+mock_source; an option typo says 'did you mean' (the function named only when it differs);
+a step function without runtime_params is refused at decoration; records_per_job must be
+a whole number >= 1; a duplicate transformation name names both modules."""
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/options.py",
+    "reflowfy/core/push_pipeline.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/transformations/registry.py",
+]
+unit = [
+    "tests/unit/test_params_and_planning_errors.py::TestBrokenListParameter::test_parse_object_list_refuses_broken_json",
+    "tests/unit/test_params_and_planning_errors.py::TestBrokenListParameter::test_coerce_keeps_broken_json_as_the_string_and_validation_refuses_it",
+    "tests/unit/test_params_and_planning_errors.py::TestRecordsPerJob::test_a_value_that_is_not_a_whole_number_of_one_or_more_fails_the_class",
+    "tests/unit/test_params_and_planning_errors.py::TestOptionHints::test_a_typo_names_the_option_it_was_meant_to_be",
+    "tests/unit/test_params_and_planning_errors.py::TestOptionHints::test_a_step_named_apart_from_its_function_names_both",
+    "tests/unit/test_params_and_planning_errors.py::TestOptionHints::test_a_function_without_runtime_params_is_refused_at_decoration",
+    "tests/unit/test_params_and_planning_errors.py::TestOptionHints::test_a_destination_without_runtime_params_is_refused_too",
+    "tests/unit/test_params_and_planning_errors.py::TestDefineSourceReturningRecords::test_a_list_of_record_dicts_names_define_source_and_mock_source",
+    "tests/unit/test_params_and_planning_errors.py::test_plan_slices_says_how_to_make_one_job_without_rich_markup",
+    "tests/unit/test_transformation_registry.py::test_re_registering_a_name_is_rejected_and_keeps_the_first",
+]
+e2e = [
+    "tests/e2e/test_core_fixes.py::TestParamsAndPlanningErrors::test_run_refuses_a_list_parameter_given_as_broken_json",
+    "tests/e2e/test_core_fixes.py::TestParamsAndPlanningErrors::test_run_accepts_the_same_parameter_as_a_list",
+    "tests/e2e/test_core_fixes.py::TestParamsAndPlanningErrors::test_records_returned_by_define_source_fail_the_run_naming_it",
+    "tests/e2e/test_core_fixes.py::TestParamsAndPlanningErrors::test_an_option_typo_fails_the_job_saying_what_was_meant",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_core_fixes.py::test_run_refuses_a_list_parameter_given_as_broken_json",
+    "tests/e2e_distributed/test_core_fixes.py::test_the_same_parameter_as_a_list_runs",
+    "tests/e2e_distributed/test_core_fixes.py::test_records_from_define_source_fail_the_run_at_planning",
+    "tests/e2e_distributed/test_core_fixes.py::test_an_option_typo_fails_every_job_on_the_workers_saying_what_was_meant",
+]
+
+[cover.observability]
+none = "validation: the run is refused (422) or fails as an ordinary failure, with a message saying what to do"
+
+[[cover]]
+what = """Declarations no run can satisfy are refused when the pipeline is constructed (a params
+key typed date/tuple/set/Any, a Param default its own type or choices refuse) so validate
+and GET /pipelines report them; a schedule cron without five fields is refused; reflowfy
+test shows what to do for SkipRecord raised in a batch step; the scaffolded pipeline points
+at the real transformation file."""
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/templates/pipeline_template.py",
+    "reflowfy/cli/commands/preview_report.py",
+]
+unit = [
+    "tests/unit/test_typed_runtime_params.py::TestDeclarationsNoValueCanSatisfy::test_an_unsupported_type_is_refused",
+    "tests/unit/test_typed_runtime_params.py::TestDeclarationsNoValueCanSatisfy::test_a_default_of_the_wrong_type_is_refused",
+    "tests/unit/test_typed_runtime_params.py::TestDeclarationsNoValueCanSatisfy::test_a_default_outside_its_choices_is_refused",
+    "tests/unit/test_typed_runtime_params.py::TestDeclarationsNoValueCanSatisfy::test_the_pipeline_fails_to_construct_so_validate_reports_it",
+    "tests/unit/test_abstract_pipeline_schedule.py::test_a_cron_without_five_fields_is_refused",
+    "tests/unit/test_abstract_pipeline_schedule.py::test_a_cron_alias_is_accepted",
+    "tests/unit/test_cli_gaps.py::TestRenderFailure::test_a_skip_record_in_a_batch_step_shows_what_to_do_instead",
+]
+e2e = ["tests/e2e/test_round3_fixes.py::test_this_rounds_pipelines_load_with_no_problem"]
+e2e_dist = ["tests/e2e_distributed/test_round3_fixes.py::test_this_rounds_pipelines_load_with_no_problem"]
+
+[cover.observability]
+none = "a declaration error at class or construct time, reported by validate and GET /pipelines problems; no runtime outcome"
+
+[[cover]]
+what = """A batch step that returns something other than a list fails naming the step (and the
+forgotten 'return records'); an append-only violation in define_transformations names the
+step that already ran and the pipeline's hook."""
+source = ["reflowfy/execution/transformation_runner.py"]
+unit = [
+    "tests/unit/test_transformation_diagnostics.py::test_a_batch_step_that_returns_no_list_is_named",
+    "tests/unit/test_transformation_runner.py::test_a_changed_step_that_already_ran_fails_the_job",
+    "tests/unit/test_transformation_runner.py::test_a_list_that_shrinks_below_the_steps_run_fails_the_job",
+]
+e2e = [
+    "tests/e2e/test_round5_fixes.py::TestBatchStepReturnsNone::test_the_job_fails_naming_the_step",
+    "tests/e2e/test_round5_fixes.py::TestAppendOnlyViolation::test_the_error_names_the_step_and_the_pipelines_hook",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round5_fixes.py::test_a_batch_step_that_returns_none_fails_naming_it",
+    "tests/e2e_distributed/test_round5_fixes.py::test_an_append_only_violation_names_the_step_and_the_hook",
+]
+
+[cover.observability]
+none = "an ordinary failed job (TransformationError); only its message changed"
+
+[[cover]]
+what = """A @transformation declared inside define_transformations registers again on the next
+call (the same declaration; the newest wins) instead of failing as a duplicate name; another
+function under that name is still refused."""
+source = ["reflowfy/transformations/registry.py"]
+unit = [
+    "tests/unit/test_transformation_registry.py::test_the_same_declaration_in_a_hook_registers_again_and_the_newest_wins",
+    "tests/unit/test_transformation_registry.py::test_another_function_under_the_name_of_a_hook_declared_one_is_refused",
+]
+e2e = ["tests/e2e/test_round9_fixes.py::TestLocalTransformations::test_steps_declared_in_the_hook_run_again_with_this_runs_values"]
+e2e_dist = ["tests/e2e_distributed/test_round9_fixes.py::test_steps_declared_in_the_hook_run_on_a_worker"]
+
+[cover.observability]
+none = "a registration fix: the job's outcome is an ordinary success"
+
+[[cover]]
+what = """Content dedup: a record missing its dedup_key field fails naming the field once
+(not KeyError's extra quotes); a key function raising KeyError names the function and the
+key; the API's /executions/{id}/status counts deduplicated jobs as completed."""
+source = [
+    "reflowfy/execution/content_dedup.py",
+    "reflowfy/api/app.py",
+    "reflowfy/reflow_manager/manager.py",
+]
+unit = [
+    "tests/unit/test_content_dedup.py::test_a_missing_key_field_raises_naming_it",
+    "tests/unit/test_content_dedup.py::test_a_key_function_missing_a_key_names_the_function_and_the_key",
+    "tests/unit/test_api_app.py::TestBuiltinEndpoints::test_a_deduplicated_job_counts_as_completed",
+]
+e2e = [
+    "tests/e2e/test_round3_fixes.py::TestDedupStatus::test_a_fully_deduplicated_run_reads_as_all_jobs_completed",
+    "tests/e2e/test_round3_fixes.py::TestDedupStatus::test_a_record_without_its_dedup_key_field_fails_naming_it",
+    "tests/e2e/test_round5_fixes.py::TestDedupKeyMissing::test_the_error_names_the_field_without_extra_quotes",
+    "tests/e2e/test_round7_fixes.py::TestDedupKeyFunction::test_a_key_function_missing_a_key_names_the_function_and_the_key",
+    "tests/e2e/test_round7_fixes.py::TestDedupKeyFunction::test_records_with_the_key_are_sent",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round3_fixes.py::test_a_fully_deduplicated_run_reads_as_all_jobs_completed",
+    "tests/e2e_distributed/test_round3_fixes.py::test_a_record_without_its_dedup_key_field_fails_naming_it",
+    "tests/e2e_distributed/test_round5_fixes.py::test_a_missing_dedup_key_field_is_named_without_extra_quotes",
+    "tests/e2e_distributed/test_round7_fixes.py::test_a_dedup_key_function_missing_a_key_names_it",
+    "tests/e2e_distributed/test_round7_fixes.py::test_records_with_the_dedup_key_are_delivered",
+]
+
+[cover.observability]
+none = "a count and message fix: deduplicated jobs already have their own status and counter"
+
+[[cover]]
+what = """Job errors carry no unrelated context: _run_async no longer runs the coroutine inside
+its except RuntimeError block (every stored traceback began with 'no running event loop'),
+nor does run_coroutine_sync chain its loop probe."""
+source = ["reflowfy/reflow_manager/drive_loop.py", "reflowfy/core/async_utils.py"]
+unit = [
+    "tests/unit/test_pipeline_runner_drive.py::test_run_async_errors_carry_no_unrelated_context",
+    "tests/unit/test_async_transformations.py::test_run_coroutine_sync_does_not_chain_its_loop_probe_to_an_error",
+]
+e2e = ["tests/e2e/test_round3_fixes.py::TestDedupStatus::test_a_record_without_its_dedup_key_field_fails_naming_it"]
+e2e_dist = ["tests/e2e_distributed/test_round3_fixes.py::test_a_record_without_its_dedup_key_field_fails_naming_it"]
+
+[cover.observability]
+none = "traceback hygiene: the same failure, without a misleading chained exception"
+
+# --------------------------------------------------------------------------- start_pipeline / chaining
+
+[[cover]]
+what = """start_pipeline refuses a dict, str or scalar as records (they became keys or
+characters); a /run the manager refuses (4xx), or never gets (it refused the API's token:
+a 502 naming REFLOWFY_API_TOKEN), answers with the manager's reason and no execution_id."""
+source = [
+    "reflowfy/core/pipeline_starts.py",
+    "reflowfy/api/routes.py",
+    "reflowfy/execution/distributed_executor.py",
+]
+unit = [
+    "tests/unit/test_pipeline_starts.py::test_a_request_that_can_never_run_fails_at_the_call",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_a_run_the_manager_refused_names_no_execution",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_a_run_the_manager_never_got_names_no_execution",
+    "tests/unit/test_api_routes_unit.py::TestForwardingToManager::test_manager_error_response_fails_the_run",
+    "tests/unit/test_distributed_executor.py::TestExecute::test_a_refusal_carries_the_managers_reason_not_its_address",
+    "tests/unit/test_distributed_executor.py::TestExecute::test_the_manager_refusing_the_apis_token_is_an_upstream_error",
+    "tests/unit/test_distributed_executor.py::TestExecute::test_a_refusal_without_a_text_reason",
+    "tests/unit/test_distributed_executor.py::TestExecute::test_a_refusal_that_is_not_json_keeps_the_http_error",
+]
+e2e = [
+    "tests/e2e/test_round3_fixes.py::TestStartPipelineRecords::test_records_that_are_not_a_list_fail_the_job_that_asked",
+    "tests/e2e/test_round3_fixes.py::TestApiRunRefusedByTheManager::test_the_managers_reason_comes_back_with_no_execution_id",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round3_fixes.py::test_start_pipeline_records_that_are_not_a_list_fail_the_job",
+    "tests/e2e_distributed/test_round3_fixes.py::test_a_run_the_manager_refuses_answers_its_reason_with_no_execution_id",
+]
+e2e_exempt = { "reflowfy/execution/distributed_executor.py:248-253" = "the manager refusing the API's own token: both stacks give the API and the manager one REFLOWFY_API_TOKEN, unit-tested" }
+
+[cover.observability]
+none = "a refusal: the API answers 422/502 with the manager's reason; the job fails as an ordinary PipelineStartError"
+
+[[cover]]
+what = """start_pipeline, pipeline_destination and run_pipeline (from a hook) refuse params
+the target does not declare and a negative rate_limit at the call, so the job (or hook)
+fails and nothing starts; reserved and internal keys are not undeclared."""
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/pipeline_starts.py",
+    "reflowfy/destinations/pipeline.py",
+    "reflowfy/reflow_manager/lifecycle.py",
+    "reflowfy/testing/runner.py",
+]
+unit = [
+    "tests/unit/test_pipeline_starts.py::test_a_request_that_can_never_run_fails_at_the_call",
+    "tests/unit/test_pipeline_starts.py::test_reserved_and_internal_keys_are_not_undeclared",
+    "tests/unit/test_pipeline_destination.py::test_it_is_checked_when_it_is_built",
+    "tests/unit/test_lifecycle_hooks.py::test_run_pipeline_refuses_an_undeclared_param_and_a_negative_rate",
+    "tests/unit/test_testing_toolkit.py::TestRunPipeline::test_an_undeclared_param_raises_naming_the_close_one",
+    "tests/unit/test_testing_toolkit.py::TestRunPipeline::test_reserved_and_internal_keys_are_not_undeclared",
+]
+e2e = [
+    "tests/e2e/test_round8_fixes.py::TestStartPipelineChecksParams::test_declared_params_start_the_child",
+    "tests/e2e/test_round8_fixes.py::TestStartPipelineChecksParams::test_an_undeclared_param_fails_the_job_and_starts_nothing",
+    "tests/e2e/test_round8_fixes.py::TestStartPipelineChecksParams::test_a_negative_rate_limit_fails_the_job_and_starts_nothing",
+    "tests/e2e/test_round8_fixes.py::TestStartPipelineChecksParams::test_run_pipeline_from_a_hook_refuses_and_starts_nothing",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round8_fixes.py::TestStartChecks::test_declared_params_start_the_child_on_the_workers",
+    "tests/e2e_distributed/test_round8_fixes.py::TestStartChecks::test_an_undeclared_param_fails_the_job_and_starts_nothing",
+    "tests/e2e_distributed/test_round8_fixes.py::TestStartChecks::test_a_negative_rate_limit_fails_the_job_and_starts_nothing",
+    "tests/e2e_distributed/test_round8_fixes.py::TestStartChecks::test_run_pipeline_from_a_hook_refuses_an_undeclared_param",
+]
+
+[cover.observability]
+none = "validation at the call: a PipelineStartError fails the job (or the hook's hook_error), the existing pipeline_starts dropped/failed paths"
+
+[[cover]]
+what = """run_pipeline from a hook: a chained run is one deeper than its parent, capped by
+PIPELINE_START_MAX_DEPTH (a hook re-running its own pipeline looped forever)."""
+source = ["reflowfy/reflow_manager/lifecycle.py"]
+unit = [
+    "tests/unit/test_lifecycle_hooks.py::test_a_chained_run_is_one_deeper_than_its_parent",
+    "tests/unit/test_lifecycle_hooks.py::test_a_chain_past_the_depth_limit_is_refused",
+]
+e2e = ["tests/e2e/test_round6_fixes.py::TestChainedRunDepth::test_a_hook_that_runs_its_own_pipeline_stops_at_the_depth_limit"]
+e2e_dist = ["tests/e2e_distributed/test_round6_fixes.py::test_a_hook_that_runs_its_own_pipeline_stops_at_the_depth_limit"]
+
+[cover.observability]
+none = "the refusal is the existing hook_failed log and the execution's hook_error; depth is in /executions/{id}/stats"
+
+# --------------------------------------------------------------------------- manager and API routes
+
+[[cover]]
+what = """GET /executions (newest first, filtered by pipeline and state, paged, without the
+deferred runtime_params) on the manager and forwarded by the API; the API also forwards
+/executions/{id}/errors and /retry-failed, passing 404/409/422 on and 502 the rest."""
+source = [
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/store/models.py",
+    "reflowfy/api/execution_routes.py",
+]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_executions_are_listed_newest_first",
+    "tests/unit/test_manager_app_routes.py::test_executions_filter_by_pipeline_and_state",
+    "tests/unit/test_manager_app_routes.py::test_executions_are_paged",
+    "tests/unit/test_manager_app_routes.py::test_executions_out_of_range_or_unknown_state_is_422",
+    "tests/unit/test_manager_app_routes.py::test_listed_executions_leave_out_params_and_hide_url_passwords",
+    "tests/unit/test_manager_app_routes.py::test_an_executions_to_dict_still_has_its_params",
+    "tests/unit/test_api_execution_routes.py::test_the_list_is_forwarded_with_its_filters_and_paging",
+    "tests/unit/test_api_execution_routes.py::test_an_unreachable_manager_for_the_list_is_a_502",
+    "tests/unit/test_api_execution_routes.py::test_errors_are_forwarded",
+    "tests/unit/test_api_execution_routes.py::test_retry_failed_is_forwarded_with_its_filter",
+    "tests/unit/test_api_execution_routes.py::test_errors_and_retry_pass_their_refusals_on_and_502_the_rest",
+]
+e2e = [
+    "tests/e2e/test_service_surface.py::test_executions_are_listed_newest_first_with_filters",
+    "tests/e2e/test_round9_fixes.py::TestApiForwardsErrorsAndRetry::test_errors_are_served_by_the_api_as_by_the_manager",
+    "tests/e2e/test_round9_fixes.py::TestApiForwardsErrorsAndRetry::test_the_managers_404_is_passed_on",
+    "tests/e2e/test_round9_fixes.py::TestApiForwardsErrorsAndRetry::test_retry_failed_through_the_api_requeues_and_completes_the_run",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_service_surface.py::test_executions_are_listed_newest_first_on_both_services",
+    "tests/e2e_distributed/test_round9_fixes.py::TestApiForwardsErrorsAndRetry::test_a_failed_run_is_read_and_retried_through_the_api",
+    "tests/e2e_distributed/test_round9_fixes.py::TestApiForwardsErrorsAndRetry::test_the_managers_404_is_passed_on",
+]
+
+[cover.observability]
+logs = ["execution_manager_unreachable"]
+
+[[cover]]
+what = """Execution answers carry live job counters: GET /executions and the pause, resume,
+cancel and state answers read the counts from the jobs table (a running execution listed 0
+jobs completed)."""
+source = [
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/dlq_scheduler.py",
+]
+unit = ["tests/unit/test_manager_app_routes.py::test_listed_and_paused_executions_count_their_jobs_as_they_are_now"]
+e2e = ["tests/e2e/test_round2_fixes.py::TestLiveCounters::test_listing_pause_resume_and_cancel_answer_with_live_counts"]
+e2e_dist = ["tests/e2e_distributed/test_round2_fixes.py::test_listing_pause_resume_and_cancel_answer_with_live_counts"]
+
+[cover.observability]
+none = "the answers' counts are now read live; no new outcome"
+
+[[cover]]
+what = """/resume answers 404 for an unknown execution and 409 for one not paused, as /pause
+does; the API logs a run it handed on as 'accepted' (not 'completed'); reflowfy's loggers are
+named reflowfy.<module>, not reflowfy.reflowfy.<module>."""
+source = [
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/api/routes.py",
+    "reflowfy/observability/logging.py",
+]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_resume_from_every_state",
+    "tests/unit/test_manager_app_routes.py::test_resume_unknown_is_404",
+    "tests/unit/test_observability_gaps.py::test_get_logger_of_a_module_name_is_not_doubled",
+]
+e2e = [
+    "tests/e2e/test_round2_fixes.py::TestLiveCounters::test_resume_answers_404_for_an_unknown_execution",
+    "tests/e2e/test_round2_fixes.py::TestLiveCounters::test_resume_answers_409_for_a_finished_execution",
+    "tests/e2e/test_round2_fixes.py::test_the_api_logs_a_run_as_accepted_under_its_module_logger",
+    "tests/e2e/test_cov_b_manager_routes.py::TestFinishedExecution::test_resume_is_a_400",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round2_fixes.py::test_resume_answers_404_unknown_and_409_finished",
+    "tests/e2e_distributed/test_round2_fixes.py::test_the_api_logs_a_run_as_accepted_under_its_module_logger",
+    "tests/e2e_distributed/test_abstract_pipelines.py::TestCancelAndStateControl::test_a_cancelled_run_cannot_be_resumed_retried_paused_or_cancelled_again",
+]
+
+[cover.observability]
+none = "status codes and logger names only; the existing log lines keep their events"
+
+[[cover]]
+what = """Request bodies with a misspelt field are a 422 and change nothing: /run, DLQ
+schedule, state override, rate change and schedule pause, on the manager and the API."""
+source = [
+    "reflowfy/reflow_manager/schemas.py",
+    "reflowfy/reflow_manager/dlq_schemas.py",
+    "reflowfy/reflow_manager/schedule_routes.py",
+    "reflowfy/api/schedule_routes.py",
+    "reflowfy/api/execution_routes.py",
+]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_run_with_a_misspelt_field_is_422_and_creates_nothing",
+    "tests/unit/test_manager_app_routes.py::test_a_state_override_with_a_misspelt_field_is_422_and_changes_nothing",
+    "tests/unit/test_manager_app_routes.py::test_a_rate_change_with_a_misspelt_field_is_422_and_changes_nothing",
+    "tests/unit/test_dlq_routes.py::test_schedule_with_a_misspelt_field_is_422_and_stores_nothing",
+    "tests/unit/test_schedule_routes.py::test_a_pause_with_a_misspelt_field_is_422_and_pauses_nothing",
+    "tests/unit/test_api_schedule_routes.py::test_a_pause_with_a_misspelt_field_is_refused_before_the_manager",
+    "tests/unit/test_api_execution_routes.py::test_a_misspelt_rate_is_refused_before_the_manager",
+]
+e2e = [
+    "tests/e2e/test_service_surface.py::test_a_run_with_a_misspelt_field_is_a_422_and_starts_nothing",
+    "tests/e2e/test_service_surface.py::test_a_dlq_job_with_a_misspelt_field_is_a_422",
+    "tests/e2e/test_service_surface.py::test_misspelt_rate_and_pause_fields_are_422_on_both_services",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_service_surface.py::test_a_misspelt_run_field_is_a_422_and_nothing_reaches_the_workers",
+    "tests/e2e_distributed/test_service_surface.py::test_misspelt_dlq_and_rate_fields_are_422",
+]
+
+[cover.observability]
+none = "request validation: a 422 naming the field, nothing created or changed"
+
+[[cover]]
+what = """An execution that ends failed says why on the row: error_message 'N of M jobs failed;
+see /executions/<id>/errors' (or 'Only X of M jobs finished')."""
+source = ["reflowfy/reflow_manager/drive_loop.py"]
+unit = [
+    "tests/unit/test_pipeline_runner_drive.py::test_a_failed_run_says_why_on_the_execution",
+    "tests/unit/test_pipeline_runner_drive.py::test_the_reason_comes_from_the_in_memory_counts_when_the_sync_fails",
+]
+e2e = ["tests/e2e/test_service_surface.py::test_a_failed_run_says_why_on_the_execution"]
+e2e_dist = ["tests/e2e_distributed/test_service_surface.py::test_a_run_with_a_failed_job_says_why"]
+
+[cover.observability]
+none = "the reason is stored on the execution (error_message), shown by every route that returns it"
+
+[[cover]]
+what = """A run through the API without ?mode uses the manager's EXECUTION_MODE and the 202
+says which (it forced distributed, which failed on the local stack)."""
+source = [
+    "reflowfy/api/routes.py",
+    "reflowfy/execution/distributed_executor.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/schemas.py",
+]
+unit = [
+    "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_no_mode_leaves_it_to_the_manager_and_rate_limit_is_forwarded",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_the_answer_names_the_mode_the_manager_runs",
+    "tests/unit/test_api_routes_unit.py::TestForwardingToManager::test_a_run_without_mode_sends_none_and_answers_with_the_managers_mode",
+    "tests/unit/test_distributed_executor.py::TestExecute::test_the_mode_the_manager_answers_is_kept_on_the_status",
+    "tests/unit/test_distributed_executor.py::TestExecute::test_a_named_mode_is_sent_and_an_answer_without_one_adds_none",
+    "tests/unit/test_manager_app_routes.py::test_run_answers_with_the_managers_mode_when_the_request_names_none",
+    "tests/unit/test_manager_app_routes.py::test_run_answers_with_the_requests_mode_when_it_names_one",
+]
+e2e = [
+    "tests/e2e/test_service_surface.py::test_a_run_through_the_api_without_mode_uses_the_managers",
+    "tests/e2e/test_service_surface.py::test_an_explicit_local_mode_through_the_api_still_runs_locally",
+]
+e2e_dist = ["tests/e2e_distributed/test_service_surface.py::test_a_run_through_the_api_without_mode_runs_in_the_managers_mode"]
+
+[cover.observability]
+none = "the 202 names the mode the manager runs; no new outcome"
+
+[[cover]]
+what = """Both OpenAPI documents declare the bearer scheme (/health and /metrics need no
+token); the API's GET /pipelines lists the project's problems with URL passwords hidden."""
+source = ["reflowfy/core/api_auth.py", "reflowfy/api/app.py"]
+unit = [
+    "tests/unit/test_api_auth_and_redaction.py::test_the_openapi_document_declares_the_bearer_token",
+    "tests/unit/test_api_auth_and_redaction.py::test_the_openapi_document_is_served_with_the_scheme",
+    "tests/unit/test_api_app.py::TestLifespan::test_pipelines_lists_the_projects_problems_with_url_passwords_hidden",
+    "tests/unit/test_api_app.py::TestLifespan::test_startup_with_no_pipelines_adds_no_routes",
+]
+e2e = [
+    "tests/e2e/test_service_surface.py::test_the_api_lists_problems_and_both_services_declare_the_bearer_scheme",
+    "tests/e2e/test_core_fixes.py::TestPipelineProblems::test_the_api_lists_no_problems_for_a_healthy_project",
+]
+e2e_dist = ["tests/e2e_distributed/test_core_fixes.py::test_the_public_api_lists_no_problems_beside_the_pipelines"]
+
+[cover.observability]
+none = "documentation and listing: problems were already logged at discovery"
+
+[[cover]]
+what = """The API's run route refuses an undeclared query parameter, a JSON body to a
+query-only pipeline and a misspelt body field (422, nothing runs); a list or object
+parameter sent in the query string says it goes in the JSON body. Int and bool choices
+(Literal[1, 2], Literal[True, False]) are taken from the query string, and a mixed Literal
+takes its non-str choices on the CLI and the manager too."""
+source = ["reflowfy/api/routes.py", "reflowfy/core/abstract_pipeline.py"]
+unit = [
+    "tests/unit/test_api_routes_unit.py::TestRunRouteSchema::test_scalar_params_are_typed_query_params",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_an_undeclared_query_parameter_is_refused",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_a_body_sent_to_a_query_only_pipeline_is_refused",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_an_undeclared_body_field_is_refused",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_a_body_parameter_sent_in_the_query_string_says_where_it_goes",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_an_empty_body_is_fine",
+    "tests/unit/test_api_routes_unit.py::TestNonStringChoices::test_a_listed_value_is_taken_as_its_choice",
+    "tests/unit/test_api_routes_unit.py::TestNonStringChoices::test_a_value_not_listed_or_missing_is_a_422",
+    "tests/unit/test_api_routes_unit.py::TestNonStringChoices::test_swagger_still_offers_the_choices",
+    "tests/unit/test_param_coercion.py::test_text_naming_a_non_str_choice_becomes_that_choice",
+    "tests/unit/test_param_coercion.py::test_a_value_not_listed_is_still_refused",
+    "tests/unit/test_param_coercion.py::test_a_choice_of_another_type_that_compares_equal_is_not_the_choice",
+]
+e2e = [
+    "tests/e2e/test_round3_fixes.py::TestApiRunRouteRefusesUndeclared::test_declared_query_parameters_run",
+    "tests/e2e/test_round3_fixes.py::TestApiRunRouteRefusesUndeclared::test_an_undeclared_query_parameter_is_422_naming_it",
+    "tests/e2e/test_round3_fixes.py::TestApiRunRouteRefusesUndeclared::test_a_json_body_to_a_query_only_pipeline_is_422",
+    "tests/e2e/test_round3_fixes.py::TestApiRunRouteRefusesUndeclared::test_a_misspelt_body_field_is_422",
+    "tests/e2e/test_round7_fixes.py::TestBodyParameterInTheQueryString::test_a_list_parameter_in_the_query_string_says_it_goes_in_the_body",
+    "tests/e2e/test_round7_fixes.py::TestBodyParameterInTheQueryString::test_the_same_parameter_in_the_body_runs",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round3_fixes.py::test_declared_query_parameters_run_on_the_workers",
+    "tests/e2e_distributed/test_round3_fixes.py::test_an_undeclared_query_parameter_is_422_naming_it",
+    "tests/e2e_distributed/test_round3_fixes.py::test_a_json_body_to_a_query_only_pipeline_is_422",
+    "tests/e2e_distributed/test_round3_fixes.py::test_a_misspelt_body_field_is_422",
+    "tests/e2e_distributed/test_round7_fixes.py::test_a_list_parameter_in_the_query_string_says_it_goes_in_the_body",
+    "tests/e2e_distributed/test_round7_fixes.py::test_the_same_list_parameter_in_the_body_runs_on_the_workers",
+]
+
+[cover.observability]
+none = "request validation: a 422 naming the parameter, nothing runs"
+
+[[cover]]
+what = """The manager's /run of a PushPipeline that declares a parameter does not warn that
+'records' is undeclared; a misspelt parameter is still named."""
+source = ["reflowfy/reflow_manager/app.py"]
+unit = ["tests/unit/test_manager_app_routes.py::test_a_push_run_is_not_told_its_records_are_undeclared"]
+e2e = [
+    "tests/e2e/test_round5_fixes.py::TestPushRunWarnings::test_a_push_run_with_a_declared_parameter_has_no_warning",
+    "tests/e2e/test_round5_fixes.py::TestPushRunWarnings::test_a_misspelt_parameter_is_still_named_and_records_are_not",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round5_fixes.py::test_a_push_run_with_a_declared_parameter_has_no_warning",
+    "tests/e2e_distributed/test_round5_fixes.py::test_a_misspelt_push_parameter_is_still_named_and_records_are_not",
+]
+
+[cover.observability]
+none = "removes a wrong warning from the 202 answer; no new outcome"
+
+[[cover]]
+what = """GET /executions/{id}/jobs with an unknown state is a 422 naming the states (it
+answered an empty list)."""
+source = ["reflowfy/reflow_manager/app.py"]
+unit = ["tests/unit/test_manager_app_routes.py::test_jobs_with_an_unknown_state_is_422_naming_the_states"]
+e2e = ["tests/e2e/test_round7_fixes.py::TestJobsStateFilter::test_an_unknown_state_is_422_naming_the_states"]
+e2e_dist = ["tests/e2e_distributed/test_round7_fixes.py::test_an_unknown_job_state_is_422_naming_the_states"]
+
+[cover.observability]
+none = "request validation: a 422 naming the states"
+
+[[cover]]
+what = """PATCH /executions/{id}/state to failed cancels the jobs no worker started, as /cancel
+does: none is left pending or dispatched."""
+source = ["reflowfy/reflow_manager/app.py", "reflowfy/reflow_manager/manager.py"]
+unit = ["tests/unit/test_cancel_execution.py::test_patch_failed_cancels_the_jobs_no_worker_started"]
+e2e = ["tests/e2e/test_round6_fixes.py::TestForceFail::test_force_failing_leaves_no_job_pending_or_dispatched"]
+e2e_dist = ["tests/e2e_distributed/test_round6_fixes.py::test_force_failing_leaves_no_job_pending_or_dispatched"]
+
+[cover.observability]
+none = "the jobs end in the existing cancelled state (jobs_cancelled in stats, status=cancelled on a worker that gets one)"
+
+[[cover]]
+what = """A run with mode=distributed on a stack whose KAFKA_BOOTSTRAP_SERVERS is the local
+scaffold's placeholder is refused at /run (422 saying to use mode=local or set Kafka)
+instead of accepted and failed with a bare KafkaConnectionError."""
+source = ["reflowfy/reflow_manager/app.py", "reflowfy/reflow_manager/factory.py"]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_a_distributed_run_on_a_stack_without_kafka_is_422",
+    "tests/unit/test_manager_app_routes.py::test_a_local_run_on_a_stack_without_kafka_is_accepted",
+]
+e2e = ["tests/e2e/test_service_surface.py::test_an_explicit_local_mode_through_the_api_still_runs_locally"]
+e2e_dist = ["tests/e2e_distributed/test_service_surface.py::test_a_run_through_the_api_without_mode_runs_in_the_managers_mode"]
+e2e_exempt = { "reflowfy/reflow_manager/factory.py:45-56" = "the e2e stack is rewritten to a real Kafka, so no run sees the placeholder host; unit-tested", "reflowfy/reflow_manager/app.py:532-538" = "the refusal needs a manager whose Kafka is the scaffold placeholder, which the e2e stack never has; unit-tested" }
+
+[cover.observability]
+logs = ["run_refused_no_kafka"]
+
+[[cover]]
+what = """DLQ: dispatching one job lists its execution in execution_ids; /dlq/schedule refuses
+params the pipeline would refuse (422, as /run) and answers a warning (and logs it) for
+job_payload keys the pipeline does not declare."""
+source = ["reflowfy/reflow_manager/dlq_routes.py", "reflowfy/reflow_manager/dlq_schemas.py"]
+unit = [
+    "tests/unit/test_dlq_routes.py::test_dispatch_one_runs_the_pipeline_with_its_payload",
+    "tests/unit/test_dlq_routes.py::test_schedule_rejects_params_the_pipeline_would_refuse",
+    "tests/unit/test_dlq_routes.py::test_an_undeclared_key_is_warned_about_in_the_answer_and_the_log",
+]
+e2e = [
+    "tests/e2e/test_round3_fixes.py::test_dispatching_one_dlq_job_lists_its_execution",
+    "tests/e2e/test_round6_fixes.py::TestDlqScheduleParams::test_params_the_pipeline_refuses_answer_422",
+    "tests/e2e/test_round6_fixes.py::TestDlqScheduleParams::test_an_unknown_pipeline_is_still_404",
+    "tests/e2e/test_round8_fixes.py::TestDlqScheduleWarnings::test_an_undeclared_key_is_answered_as_a_warning",
+    "tests/e2e/test_round8_fixes.py::TestDlqScheduleWarnings::test_declared_keys_have_no_warning",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round3_fixes.py::test_dispatching_one_dlq_job_lists_its_execution",
+    "tests/e2e_distributed/test_round6_fixes.py::test_dlq_schedule_refuses_params_the_pipeline_refuses",
+    "tests/e2e_distributed/test_round6_fixes.py::test_dlq_schedule_still_stores_valid_params",
+    "tests/e2e_distributed/test_round8_fixes.py::test_dlq_schedule_warns_about_an_undeclared_key",
+]
+
+[cover.observability]
+logs = ["dlq_undeclared_params"]
+
+# --------------------------------------------------------------------------- dispatch and workers
+
+[[cover]]
+what = """Dispatch loop: Kafka down when a run starts backs off (within half the driver lease)
+and keeps the run, instead of failing it with every job pending; the half-started producer
+is discarded so the next call builds a new one."""
+source = ["reflowfy/reflow_manager/dispatcher.py", "reflowfy/reflow_manager/drive_loop.py"]
+unit = [
+    "tests/unit/test_kafka_dispatcher.py::TestBrokerDownAtStart::test_is_dispatch_unavailable_and_the_next_call_builds_a_new_producer",
+    "tests/unit/test_kafka_dispatcher.py::TestBrokerDownAtStart::test_a_failing_stop_of_the_half_started_producer_is_ignored",
+    "tests/unit/test_pipeline_runner_drive.py::test_kafka_down_backs_off_within_half_the_lease_and_keeps_the_run",
+]
+e2e = ["tests/e2e/test_service_surface.py::test_a_run_through_the_api_without_mode_uses_the_managers"]
+e2e_dist = ["tests/e2e_distributed/test_round8_fixes.py::test_a_run_started_while_kafka_is_down_completes_once_kafka_is_back"]
+e2e_exempt = { "reflowfy/reflow_manager/dispatcher.py:159-164" = "KafkaDispatcher only: tests/e2e runs local mode (LocalDispatcher), the distributed chaos test covers it", "reflowfy/reflow_manager/dispatcher.py:227-237" = "KafkaDispatcher only: tests/e2e runs local mode (LocalDispatcher), the distributed chaos test covers it", "reflowfy/reflow_manager/drive_loop.py:276-293" = "DispatchUnavailable is raised by the Kafka dispatcher only; local mode never raises it, covered by the distributed chaos test" }
+
+[cover.observability]
+logs = ["dispatch_queue_unavailable"]
+
+[[cover]]
+what = """Pause pauses the backlog on the workers too: a job of a paused execution delivered to a
+worker is handed back to pending unstarted (resume sends it again), skipped, committed and
+counted as paused; a running execution still claims."""
+source = [
+    "reflowfy/observability/metrics.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/worker/job_store.py",
+]
+unit = [
+    "tests/unit/test_pause_backlog.py::test_a_job_of_a_paused_execution_is_handed_back_unstarted",
+    "tests/unit/test_pause_backlog.py::test_a_running_execution_still_claims",
+    "tests/unit/test_pause_backlog.py::test_a_finished_job_of_a_paused_execution_is_a_redelivery",
+    "tests/unit/test_pause_backlog.py::test_the_message_is_skipped_counted_and_commits",
+]
+e2e = ["tests/e2e/test_round2_fixes.py::TestLiveCounters::test_listing_pause_resume_and_cancel_answer_with_live_counts"]
+e2e_dist = ["tests/e2e_distributed/test_round8_fixes.py::test_a_pause_stops_the_backlog_on_the_workers_and_resume_delivers_the_rest_once"]
+e2e_exempt = { "reflowfy/worker/job_store.py:135-150" = "a worker receiving an already-dispatched message of a paused execution: local mode has no Kafka backlog; distributed test covers it", "reflowfy/worker/executor.py:362-366" = "the paused hand-back on a worker: local mode has no Kafka backlog; distributed test covers it", "reflowfy/worker/job_stats.py:105" = "outcome of the paused hand-back, reached only on a Kafka worker; distributed test covers it" }
+
+[cover.observability]
+logs = ["job_paused"]
+stats = ["paused"]
+metrics = ['reflowfy_jobs_processed_total{status="paused"}']
+
+# --------------------------------------------------------------------------- project loading
+
+[[cover]]
+what = """Project problems are not silent: two classes claiming one pipeline name are refused
+and listed, files that failed to import are recorded (reset per scan) and named when a
+pipeline is missing, `reflowfy validate` lists every pipeline and problem (exit 1), and
+`reflowfy test` refuses to run until they are fixed."""
+source = [
+    "reflowfy/core/registry.py",
+    "reflowfy/core/pipeline_discovery.py",
+    "reflowfy/cli/commands/validate.py",
+    "reflowfy/cli/main.py",
+    "reflowfy/cli/commands/test.py",
+]
+unit = [
+    "tests/unit/test_registry_conflicts.py::TestNameConflicts::test_a_second_class_with_the_same_name_is_refused_and_the_first_kept",
+    "tests/unit/test_registry_conflicts.py::TestNameConflicts::test_every_class_claiming_the_name_is_listed_once",
+    "tests/unit/test_registry_conflicts.py::TestFailures::test_failures_lists_pipelines_that_did_not_register",
+    "tests/unit/test_registry_conflicts.py::TestProjectProblems::test_load_failures_register_failures_and_conflicts_one_line_each",
+    "tests/unit/test_pipeline_discovery.py::test_a_file_that_fails_to_import_is_recorded_with_its_error",
+    "tests/unit/test_pipeline_discovery.py::test_a_file_fixed_before_the_next_scan_is_no_longer_a_failure",
+    "tests/unit/test_pipeline_discovery.py::test_discovery_done_counts_the_files_that_failed",
+    "tests/unit/test_cli_validate.py::test_a_clean_project_lists_its_pipelines_and_exits_0",
+    "tests/unit/test_cli_validate.py::test_every_problem_is_listed_and_exits_1",
+    "tests/unit/test_cli_validate.py::test_validate_is_a_registered_command",
+    "tests/unit/test_cli_test_command.py::TestProjectProblems::test_a_file_that_failed_to_import_fails_the_command",
+    "tests/unit/test_cli_test_command.py::TestProjectProblems::test_two_classes_with_one_name_fail_the_command",
+    "tests/unit/test_user_dx.py::test_a_missing_pipeline_names_the_files_that_failed_to_import",
+]
+e2e = [
+    "tests/e2e/cli/test_cli_against_services.py::test_a_project_that_does_not_load_is_reported",
+    "tests/e2e/cli/test_cli_against_services.py::test_discovery_progress_shows_only_with_v",
+    "tests/e2e/cli/test_round8_cli.py::test_a_missing_pipeline_names_the_file_that_failed_to_import",
+    "tests/e2e/test_core_fixes.py::TestPipelineProblems::test_the_api_lists_no_problems_for_a_healthy_project",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_validate_loads_what_the_deployment_runs",
+    "tests/e2e_distributed/test_core_fixes.py::test_the_public_api_lists_no_problems_beside_the_pipelines",
+]
+
+[cover.observability]
+logs = ["pipeline_name_conflict", "discovery_done", "project_validated"]
+
+[[cover]]
+what = """validate and GET /pipelines problems report a parameter named like the run route's
+own (mode, rate_limit, ...) and a schedule whose params the pipeline refuses."""
+source = [
+    "reflowfy/core/pipeline_discovery.py",
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/api/routes.py",
+]
+unit = [
+    "tests/unit/test_registry_conflicts.py::TestProjectProblems::test_a_parameter_named_like_the_run_routes_own_is_a_problem",
+    "tests/unit/test_registry_conflicts.py::TestProjectProblems::test_a_schedule_whose_params_the_pipeline_refuses_is_a_problem",
+]
+e2e = ["tests/e2e/cli/test_round6_validate.py::test_validate_reports_a_reserved_parameter_and_refused_schedule_params"]
+e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_validate_loads_what_the_deployment_runs"]
+
+[cover.observability]
+none = "reported as project problems (validate's list, GET /pipelines problems, discovery_done's count)"
+
+# --------------------------------------------------------------------------- reflowfy test (CLI)
+
+[[cover]]
+what = """reflowfy test parameters: an empty -p value for a typed parameter exits 2 (and says
+'an integer'); end of input uses defaults and Enter leaves an optional parameter unset;
+prompting from a pipe says so once; a list parameter's broken JSON says where it breaks;
+one JSON object as records is refused, not wrapped; a dict param's broken JSON says where
+it breaks; a wrong-typed -p value is shown (masked
+for credentials); credential params are masked in everything it prints; records for a
+pipeline that is not a PushPipeline, a limit below one and an ambiguous file with
+--no-input exit 2."""
+source = [
+    "reflowfy/cli/commands/preview_inputs.py",
+    "reflowfy/cli/commands/preview_report.py",
+    "reflowfy/cli/commands/test.py",
+    "reflowfy/cli/utils.py",
+    "reflowfy/core/pipeline_discovery.py",
+]
+unit = [
+    "tests/unit/test_cli_test_command.py::TestParams::test_credential_params_are_not_echoed",
+    "tests/unit/test_cli_test_command.py::TestParams::test_an_empty_value_for_a_typed_param_exits_2",
+    "tests/unit/test_cli_test_command.py::TestParams::test_interactive_prompts",
+    "tests/unit/test_cli_test_command.py::TestParams::test_prompting_from_a_pipe_says_so_once",
+    "tests/unit/test_cli_test_command.py::TestParams::test_no_more_input_uses_defaults_as_no_input_does",
+    "tests/unit/test_cli_test_command.py::TestParams::test_no_input_at_all_and_a_required_parameter_exits_2",
+    "tests/unit/test_cli_test_command.py::TestParams::test_a_flag_of_the_wrong_type_fails_with_exit_2",
+    "tests/unit/test_cli_test_command.py::TestParams::test_a_credential_of_the_wrong_type_is_not_echoed",
+    "tests/unit/test_cli_test_command.py::TestParams::test_records_for_a_pipeline_that_is_not_a_push_pipeline_exit_2",
+    "tests/unit/test_cli_test_command.py::TestParams::test_a_limit_below_one_is_a_usage_error",
+    "tests/unit/test_cli_test_command.py::TestPushBatches::test_broken_json_says_where_it_breaks",
+    "tests/unit/test_cli_test_command.py::TestPushBatches::test_one_json_object_is_refused_not_wrapped",
+    "tests/unit/test_cli_test_command.py::TestPushBatches::test_text_that_parses_is_not_called_broken",
+    "tests/unit/test_cli_test_command.py::TestPushBatches::test_a_broken_json_object_param_says_where_it_breaks",
+]
+e2e = [
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_parameter_flags_and_errors",
+    "tests/e2e/cli/test_round7_cli.py::test_prompting_from_a_pipe_says_so_once",
+    "tests/e2e/cli/test_round9_cli.py::test_one_json_object_as_records_is_refused",
+    "tests/e2e/cli/test_round9_cli.py::test_an_empty_integer_param_says_an_integer",
+]
+e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_checks_the_parameters_of_a_distributed_pipeline"]
+
+[cover.observability]
+none = "CLI input handling: usage errors exit 2 with a message; no service outcome"
+
+[[cover]]
+what = """reflowfy test output tells the truth: an optional destination that failed is
+reported (line, summary, destinations_failed_optional in --json); the summary counts jobs
+dropped by SkipJob; -l below the pushed records warns; the Where list leaves out
+standard-library frames; a define_jobs generator is named, not shown by address; a
+PushPipeline's Source line shows StaticSource(N records); -v shows each job's params;
+all jobs failing exits 1; every source is serialized as the manager does (round-trip
+check, literal credential warning); -vv keeps brackets in the full traceback."""
+source = [
+    "reflowfy/cli/commands/preview_report.py",
+    "reflowfy/cli/commands/test.py",
+    "reflowfy/sources/static.py",
+    "reflowfy/testing/runner.py",
+]
+unit = [
+    "tests/unit/test_cli_test_command.py::TestOptionalDestinationFailures::test_the_report_says_which_optional_destination_failed",
+    "tests/unit/test_cli_test_command.py::TestRun::test_skip_job_is_logged_and_reported",
+    "tests/unit/test_cli_test_command.py::TestRun::test_skip_record_reported",
+    "tests/unit/test_cli_test_command.py::TestPushBatches::test_a_limit_below_the_pushed_records_is_a_warning",
+    "tests/unit/test_cli_test_command.py::TestHelpers::test_user_frames_leave_out_the_standard_library",
+    "tests/unit/test_cli_test_command.py::TestHelpers::test_a_define_jobs_generator_is_named_not_shown_by_address",
+    "tests/unit/test_cli_test_command.py::TestOutputAccuracy::test_json_batches_count_records_sent_and_say_tree_ok",
+    "tests/unit/sources/test_static_source.py::TestStaticSourceRepr::test_repr_shows_the_count_not_the_records",
+    "tests/unit/test_connector_fixes.py::TestTestingSerializesSources::test_a_source_a_worker_could_not_rebuild_fails_the_run",
+    "tests/unit/test_connector_fixes.py::TestTestingSerializesSources::test_a_literal_credential_in_a_source_is_warned_about",
+    "tests/unit/test_cli_follow_starts.py::test_report_batch_names_a_started_pipeline_that_failed",
+    "tests/unit/test_cli_test_command.py::TestRun::test_brackets_in_the_full_traceback_are_kept",
+]
+e2e = [
+    "tests/e2e/cli/test_cli_against_services.py::test_sends_to_the_api",
+    "tests/e2e/cli/test_cli_against_services.py::test_a_started_pipeline_that_fails_fails_the_command",
+    "tests/e2e/cli/test_round7_cli.py::test_the_where_list_leaves_out_standard_library_frames",
+    "tests/e2e/cli/test_round7_cli.py::test_a_push_pipelines_source_line_shows_the_count_not_the_records",
+    "tests/e2e/cli/test_round8_cli.py::test_skip_extra_fields_show_in_text_logs_and_drops_in_the_summary",
+]
+e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink"]
+
+[cover.observability]
+stats = ["destinations_failed_optional"]
+
+[[cover]]
+what = """A dry run (reflowfy test --dry-run, run_pipeline(send=False)) builds what the send
+would (Kafka keys, headers and values; per-record API requests; each routed group of a
+record destination) and fails where the send would."""
+source = [
+    "reflowfy/destinations/base.py",
+    "reflowfy/destinations/kafka.py",
+    "reflowfy/destinations/api.py",
+    "reflowfy/destinations/record.py",
+    "reflowfy/testing/runner.py",
+]
+unit = [
+    "tests/unit/test_check_messages.py::TestDestinations::test_kafka_builds_keys_headers_and_values",
+    "tests/unit/test_check_messages.py::TestDestinations::test_a_per_record_api_builds_its_urls",
+    "tests/unit/test_check_messages.py::TestDestinations::test_a_batch_api_and_others_build_nothing",
+    "tests/unit/test_check_messages.py::test_a_run_that_does_not_send_fails_where_the_send_would",
+]
+e2e = [
+    "tests/e2e/cli/test_cli_against_services.py::test_discovery_progress_shows_only_with_v",
+    "tests/e2e/cli/test_cli_against_services.py::test_a_project_that_does_not_load_is_reported",
+]
+e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink"]
+
+[cover.observability]
+none = "a preview check: the dry run now fails with the send's own error; no service outcome"
+
+[[cover]]
+what = """A SkipRecord's or SkipJob's extra= fields show in the text log format too (they were
+only in the JSON/ECS output)."""
+source = ["reflowfy/core/record_steps.py", "reflowfy/observability/logging.py"]
+unit = [
+    "tests/unit/test_skip_extra_logging.py::test_the_text_log_format_shows_the_user_fields",
+    "tests/unit/test_skip_extra_logging.py::test_framework_fields_win_and_clashes_become_labels",
+]
+e2e = ["tests/e2e/cli/test_round8_cli.py::test_skip_extra_fields_show_in_text_logs_and_drops_in_the_summary"]
+e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink"]
+
+[cover.observability]
+none = "formatting of the existing record_skipped / job_dropped lines; no new event"
+
+# --------------------------------------------------------------------------- reflowfy.testing
+
+[[cover]]
+what = """reflowfy.testing never reaches the outside by accident: apply_transformation outside
+mock_http replays (an unmocked request raises); run_pipeline(destination='real') refuses
+Kafka in replay mode; an unanswered call is raised even when the pipeline swallowed it;
+destination= typos are refused; an unanswered request names the close recording (other
+host, other query)."""
+source = [
+    "reflowfy/testing/transforms.py",
+    "reflowfy/testing/cassette.py",
+    "reflowfy/testing/runner.py",
+    "reflowfy/testing/aiohttp_layer.py",
+]
+unit = [
+    "tests/unit/test_testing_toolkit.py::TestApplyTransformation::test_an_unmocked_call_is_refused_not_sent",
+    "tests/unit/test_testing_toolkit.py::TestApplyTransformation::test_inside_mock_http_the_mock_answers",
+    "tests/unit/test_testing_toolkit.py::TestRunPipeline::test_destination_real_to_kafka_without_allow_network_is_refused",
+    "tests/unit/test_testing_toolkit.py::TestRunPipeline::test_an_unknown_destination_name_is_refused",
+    "tests/unit/test_testing_toolkit.py::TestUnansweredCallsAreNotSkipped::test_apply_transformation_raises_it",
+    "tests/unit/test_testing_toolkit.py::TestUnansweredCallsAreNotSkipped::test_run_pipeline_raises_it",
+    "tests/unit/test_testing_cassette.py::TestKafka::test_replay_refuses_a_kafka_connection_and_keeps_the_refusal",
+    "tests/unit/test_testing_cassette.py::TestKafka::test_passthrough_connects_as_aiokafka_does",
+    "tests/unit/test_testing_cassette.py::TestNearMisses::test_another_host_and_another_query_are_named",
+]
+e2e = ["tests/e2e/cli/test_round7_cli.py::test_a_fixture_replayed_on_another_base_url_names_the_recording"]
+e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink"]
+
+[cover.observability]
+none = "test-toolkit behaviour in the user's test process: UnmockedCallError raised to the test; no service runs it"
+
+[[cover]]
+what = """Fixtures keep credentials out of the file: --redact masks params (a PushPipeline's
+pushed records) and per-job params; stored request URLs mask passwords, credential-named
+query values and the --redact names (old fixtures still replay); credential params, cookies
+and URL keys are masked; a .json fixture that does not parse fails instead of vanishing."""
+source = [
+    "reflowfy/testing/fixtures.py",
+    "reflowfy/testing/cassette.py",
+    "reflowfy_pytest/__init__.py",
+]
+unit = [
+    "tests/unit/test_testing_fixtures.py::TestRedactingPushedRecords::test_redact_masks_the_pushed_records_in_params",
+    "tests/unit/test_testing_fixtures.py::TestCredentialsStayOutOfTheFile::test_a_credential_param_a_cookie_and_an_apikey_are_masked",
+    "tests/unit/test_testing_cassette.py::TestStoredUrls::test_credential_named_query_values_and_redacted_names_are_masked",
+    "tests/unit/test_testing_cassette.py::TestStoredUrls::test_recording_stores_the_masked_url_and_replay_still_matches",
+    "tests/unit/test_testing_cassette.py::TestStoredUrls::test_an_old_fixture_with_the_secret_in_the_clear_still_replays",
+    "tests/unit/test_testing_pytest_plugin.py::test_a_fixture_file_that_does_not_parse_fails_instead_of_vanishing",
+    "tests/unit/test_testing_pytest_plugin.py::test_is_broken_json",
+]
+e2e = [
+    "tests/e2e/cli/test_round7_cli.py::test_a_saved_fixture_masks_the_api_key_and_still_replays",
+    "tests/e2e/cli/test_round8_cli.py::test_a_saved_fixture_holds_no_credential_and_still_replays",
+]
+e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink"]
+
+[cover.observability]
+none = "masking in a fixture file the CLI writes; no service outcome"
+
+[[cover]]
+what = """reflowfy.testing input checks: run_pipeline refuses an undeclared param naming the
+close one; a dict or a string as records is refused instead of split (any iterable of
+records works); count asserts say when the run failed."""
+source = ["reflowfy/testing/runner.py", "reflowfy/testing/assertions.py"]
+unit = [
+    "tests/unit/test_testing_toolkit.py::TestRunPipeline::test_an_undeclared_param_raises_naming_the_close_one",
+    "tests/unit/test_testing_toolkit.py::TestRunPipeline::test_count_asserts_say_when_the_run_failed",
+    "tests/unit/test_testing_toolkit.py::TestPushPipeline::test_a_dict_or_string_of_records_is_refused_not_split",
+    "tests/unit/test_testing_toolkit.py::TestPushPipeline::test_a_dict_among_supplied_jobs_is_refused",
+    "tests/unit/test_testing_toolkit.py::TestPushPipeline::test_a_dict_of_records_is_refused_on_a_pulling_pipeline_too",
+    "tests/unit/test_testing_toolkit.py::TestPushPipeline::test_records_may_be_any_iterable_of_records",
+]
+e2e = ["tests/e2e/cli/test_round9_cli.py::test_reflowfy_testing_refuses_a_dict_and_names_a_failed_run"]
+e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_checks_the_parameters_of_a_distributed_pipeline"]
+
+[cover.observability]
+none = "test-toolkit validation in the user's test process (TypeError/ValueError/AssertionError); no service runs it"
+
+# --------------------------------------------------------------------------- scaffolding, build, deploy
+
+[[cover]]
+what = """Scaffolding: the compose file gives the manager and the API host.docker.internal;
+the starter pipeline names the real run route; `new pipeline` says what is left to write;
+the starter test xfails only on the stub's 'not implemented'; the scaffolded pyproject sets
+asyncio_mode; init's agents note; skill install keeps a docs address's query after /mcp and
+masks a credential in it."""
+source = [
+    "reflowfy/cli/commands/init_cmd.py",
+    "reflowfy/cli/commands/new_cmd.py",
+    "reflowfy/cli/commands/skill_cmd.py",
+    "reflowfy/agent/__init__.py",
+    "reflowfy/templates/pipeline_template.py",
+]
+unit = [
+    "tests/unit/test_cli_scaffolding.py::test_the_scaffold_compose_reaches_services_on_the_host",
+    "tests/unit/test_cli_build_run_new.py::TestNew::test_new_pipeline_writes_a_typed_registering_pipeline",
+    "tests/unit/test_cli_build_run_new.py::TestNew::test_new_push_pipeline_writes_a_registering_push_pipeline",
+    "tests/unit/test_cli_build_run_new.py::TestInit::test_the_agents_note_names_the_docs_server",
+    "tests/unit/test_cli_build_run_new.py::TestReportInstall::test_it_returns_what_it_did",
+    "tests/unit/test_init_env.py::test_init_scaffolds_a_uv_project_and_no_requirements_txt",
+    "tests/unit/test_agent_context.py::TestDocsUrl::test_a_query_stays_after_the_mcp_path",
+    "tests/unit/test_agent_context.py::TestDocsUrl::test_the_cli_masks_a_credential_in_the_address_and_warns",
+]
+e2e = [
+    "tests/e2e/cli/test_round7_cli.py::test_the_scaffold_compose_reaches_services_on_the_host",
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_new_writes_every_component_and_its_tests_run",
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_init_again_keeps_the_users_files",
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_docs_and_skill",
+    "tests/e2e/cli/test_round8_cli.py::test_a_docs_url_with_a_credential_query_gets_mcp_on_its_path",
+    "tests/e2e/cli/test_round8_cli.py::test_a_docs_url_already_ending_in_mcp_keeps_its_query",
+]
+e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_scaffolding_in_the_distributed_project"]
+
+[cover.observability]
+none = "files written by the CLI; agent_context_installed already reports the install"
+
+[[cover]]
+what = """build, run and deploy: build and run --build check that the base image is loaded
+(environment, then .env) and say to docker load it; build honours IMAGE_TAG and says when
+nothing was pushed; a missing uv.lock only needs uv lock; deploy hands helm the secrets
+(password/token leaves, the API token from --api-token / REFLOWFY_API_TOKEN or
+--api-token-secret) in a private values file and warns when the Routes are open."""
+source = [
+    "reflowfy/cli/commands/build.py",
+    "reflowfy/cli/commands/run.py",
+    "reflowfy/cli/utils.py",
+    "reflowfy/cli/commands/deploy.py",
+]
+unit = [
+    "tests/unit/test_cli_build_run_new.py::TestBaseImage::test_the_environment_wins_then_dot_env_then_the_default",
+    "tests/unit/test_cli_build_run_new.py::TestBaseImage::test_run_build_warns_when_the_image_is_not_loaded",
+    "tests/unit/test_cli_build_run_new.py::TestBaseImage::test_build_uses_the_image_from_dot_env",
+    "tests/unit/test_cli_build_run_new.py::TestBuild::test_image_tag_from_the_environment_is_the_tag_deploy_asks_for",
+    "tests/unit/test_cli_build_run_new.py::TestBuild::test_no_push_does_not_claim_a_push",
+    "tests/unit/test_init_env.py::test_the_fix_for_a_missing_lock_names_only_uv_lock",
+    "tests/unit/test_cli_deploy_unit.py::TestSecretValuesFile::test_split_secrets_moves_only_secret_set_pairs",
+    "tests/unit/test_cli_deploy_unit.py::TestSecretValuesFile::test_helm_reads_the_secrets_from_a_private_file_removed_afterwards",
+    "tests/unit/test_cli_deploy_unit.py::TestSecretValuesFile::test_the_shown_command_names_the_file_not_the_password",
+    "tests/unit/test_cli_deploy_unit.py::TestApiToken::test_the_token_from_the_env_goes_in_the_secret_values_file",
+    "tests/unit/test_cli_deploy_unit.py::TestApiToken::test_an_existing_secret_is_named_instead",
+    "tests/unit/test_cli_deploy_unit.py::TestApiToken::test_no_token_is_a_warning_naming_the_open_routes",
+]
+e2e = ["tests/e2e/cli/test_cov_a_cli_commands.py::test_deploy_builds_the_helm_command"]
+e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_scaffolding_in_the_distributed_project"]
+
+[cover.observability]
+none = "CLI messages and the helm invocation; no service outcome"
+
+[[cover]]
+what = """DATABASE_URL built from the chart's raw DATABASE_PASSWORD percent-encodes it (a '@'
+in the password moved the host)."""
+source = ["reflowfy/store/db_settings.py"]
+unit = [
+    "tests/unit/test_db_hardening.py::test_the_charts_raw_password_is_encoded_in_the_url",
+    "tests/unit/test_db_hardening.py::test_a_url_without_the_password_is_left_alone",
+]
+e2e = ["tests/e2e/test_service_surface.py::test_executions_are_listed_newest_first_with_filters"]
+e2e_dist = ["tests/e2e_distributed/test_service_surface.py::test_executions_are_listed_newest_first_on_both_services"]
+
+[cover.observability]
+none = "connection-string building: the services connect, or fail to start as before"
+
+[[cover]]
+what = """reflowfy test / reflowfy.testing say when a failed job stopped the plan short: the
+plan's later jobs were not run (production runs every job). PipelineResult.jobs_not_run,
+a note under the failure, jobs_not_run in --json."""
+source = [
+    "reflowfy/testing/result.py",
+    "reflowfy/testing/runner.py",
+    "reflowfy/cli/commands/preview_report.py",
+    "reflowfy/cli/commands/test.py",
+]
+unit = [
+    "tests/unit/test_testing_toolkit.py::TestStoppingAtAFailedJob::test_more_planned_jobs_are_reported_as_not_run",
+    "tests/unit/test_testing_toolkit.py::TestStoppingAtAFailedJob::test_the_last_job_failing_leaves_nothing_not_run",
+    "tests/unit/test_testing_toolkit.py::TestStoppingAtAFailedJob::test_a_plan_that_breaks_after_the_failure_counts_as_more",
+    "tests/unit/test_cli_test_command.py::TestRun::test_a_failed_job_says_the_rest_of_the_plan_was_not_run",
+    "tests/unit/test_cli_test_command.py::TestRun::test_a_failed_last_job_has_no_such_note",
+]
+e2e = ["tests/e2e/cli/test_round10_cli.py::TODO_jobs_not_run"]
+e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::TODO_jobs_not_run"]
+
+[cover.observability]
+none = "a CLI/testing report line and a --json key; no service, job state or metric changes"
