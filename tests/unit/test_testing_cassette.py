@@ -524,3 +524,37 @@ class TestStoredUrls:
             }
         ]
         assert Session("replay", http=old).http_lookup("GET", "http://h/x?api_key=K", None)
+
+
+class TestNearMisses:
+    """An unanswered request names what is close: a fixture recorded on another base
+    URL (one taken from the environment), or a mock with another query string."""
+
+    def test_another_host_and_another_query_are_named(self):
+        from reflowfy.testing import UnmockedCallError
+        from reflowfy.testing.cassette import Session
+
+        recorded = [
+            {
+                "request": {"method": "GET", "url": "http://a:1/rate?api_key=K"},
+                "response": {"status": 200, "headers": {}, "body": {}},
+            }
+        ]
+        session = Session("replay", http=recorded)
+        session.http.get("http://h/customers/7?x=1", json={})
+
+        with pytest.raises(UnmockedCallError) as host:
+            session.http_lookup("GET", "http://b:2/rate?api_key=K", None)
+        assert "Close: the fixture recorded GET http://a:1/rate?api_key=*** on http://a:1" in str(
+            host.value
+        )
+
+        with pytest.raises(UnmockedCallError) as query:
+            session.http_lookup("GET", "http://h/customers/7", None)
+        assert "mock_http answers GET http://h/customers/7?x=1 with another query" in str(
+            query.value
+        )
+
+        with pytest.raises(UnmockedCallError) as unrelated:
+            session.http_lookup("GET", "http://zzz/none", None)
+        assert "Close:" not in str(unrelated.value)

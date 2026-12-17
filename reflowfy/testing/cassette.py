@@ -31,6 +31,7 @@ import io
 import json as _json
 import threading
 from collections import deque
+from urllib.parse import urlsplit
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -234,6 +235,10 @@ class MockHttp:
         """Answer ``DELETE url``. Keywords as for :meth:`add`."""
         self.add("DELETE", url, **response)
 
+    def routes(self) -> List["_Route"]:
+        """The answers registered so far, oldest first."""
+        return list(self._routes)
+
     def find(self, method: str, url: str) -> Optional[RawResponse]:
         """The answer registered for this request; the latest registration wins."""
         for route in reversed(self._routes):
@@ -431,9 +436,36 @@ class Session:
         if self.mode == "replay":
             raise self.refuse(
                 f"{method} {stored_url(url, self.redact_query)}",
-                "Mock it (mock_http), re-record the fixture, or pass allow_network=True.",
+                "Mock it (mock_http), re-record the fixture, or pass allow_network=True."
+                + self._near_misses(method, url),
             )
         return None
+
+    def _near_misses(self, method: str, url: str) -> str:
+        """What this test does answer that is close to ``url``: the same path with
+        another query, or the same path on another host (a base URL taken from the
+        environment that differs from when the fixture was recorded)."""
+        wanted = urlsplit(url)
+        known = [(route.method, route.url, "mock_http answers") for route in self.http.routes()]
+        with self._lock:
+            known += [(m, u, "the fixture recorded") for m, u, _ in self._http_queue]
+        notes: List[str] = []
+        for known_method, known_url, who in known:
+            if known_method != method or not isinstance(known_url, str):
+                continue
+            seen = urlsplit(known_url)
+            if seen.path != wanted.path:
+                continue
+            if seen.netloc != wanted.netloc:
+                why = f"on {seen.scheme}://{seen.netloc}, not {wanted.scheme}://{wanted.netloc}"
+            elif seen.query != wanted.query:
+                why = "with another query string (a mock or a recording matches the whole URL)"
+            else:
+                why = "with another request body"
+            note = f"{who} {method} {stored_url(known_url, self.redact_query)} {why}"
+            if note not in notes:
+                notes.append(note)
+        return "".join(f" Close: {note}." for note in notes[:3])
 
     def records_http(self) -> bool:
         """Whether a response that came back just now belongs in the fixture."""
