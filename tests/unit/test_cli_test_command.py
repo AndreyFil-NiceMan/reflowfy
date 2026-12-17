@@ -467,7 +467,23 @@ class TestParams:
         assert params["env"] == "staging"
         assert params["limit_rows"] == 10
         assert params["flag"] is True
-        assert params["tags"] == []
+        assert "tags" not in params  # Enter on an optional parameter leaves it unset
+
+    def test_no_more_input_uses_defaults_as_no_input_does(self):
+        # stdin at its end (a script, </dev/null) aborted at the first prompt, exit 1.
+        _pipeline("cli_eof_defaults", params_type=CliParams)
+        result = invoke("cli_eof_defaults", "--dry-run", "--json", input="staging\n")
+        assert result.exit_code == 0, result.output
+        assert "No more input: using defaults" in result.output
+        params = json.loads(result.stdout[result.stdout.index("{") :])["params"]
+        assert params == {"env": "staging", "limit_rows": 10}
+
+    def test_no_input_at_all_and_a_required_parameter_exits_2(self):
+        _pipeline("cli_eof_required", params_type=CliParams)
+        result = invoke("cli_eof_required", "--dry-run", input="")
+        assert result.exit_code == 2, result.output
+        assert "Required parameter 'env' not supplied" in result.output
+        assert "there is no input to prompt for it" in result.output
 
     def test_a_value_of_the_wrong_type_is_asked_again(self):
         _pipeline("cli_reprompt", params_type=CliParams)

@@ -254,66 +254,86 @@ def collect_params(
 
         # 2. Non-interactive: default, or fail.
         if no_input:
-            if param.required and param.default is None:
-                console.print(
-                    f"[red]❌ Required parameter '{param.name}' not supplied "
-                    f"(--param {param.name}=...) and --no-input is set[/red]"
-                )
-                raise typer.Exit(2)
-            if param.default is not None:
-                params[param.name] = param.default
-                console.print(
-                    f"  [dim]{param.name}[/dim] = {escape(repr(param.default))} [dim](default)[/dim]"
-                )
+            _use_default(param, params, "--no-input is set")
             continue
 
-        # 3. Prompt.
-        console.print(f"{heading}  [dim]{escape(', '.join(hints))}[/dim]")
-        default_val = param.default
-        if param.choices and interactive():
-            picked = select(
-                param.name,
-                param.choices,
-                default=UNSET if default_val is None else default_val,
-                allow_unset=not param.required and default_val is None,
-                console=console,
-            )
-            if picked is UNSET:
-                continue
-            console.print(f"    [dim]{param.name}[/dim] = {escape(repr(picked))}")
-            value = picked
-        elif param.param_type is bool and (default_val is not None or param.required):
-            value = (
-                Confirm.ask(f"    → {param.name}", default=bool(default_val))
-                if default_val is not None
-                else Confirm.ask(f"    → {param.name}")
-            )
-        elif param.param_type is bool:
-            # Optional, no default: Enter leaves it unset (Confirm would insist on y/n).
-            maybe = _ask_optional_bool(param.name)
-            if maybe is None:
-                continue
-            value = maybe
-        else:
-            if default_val is not None:
-                default_str: Any = str(default_val)
-            elif not param.required:
-                default_str = ""
-            else:
-                default_str = ...
-            while True:
-                raw = _choice_by_number(
-                    param, Prompt.ask(f"    → {param.name}", default=default_str)
+        # 3. Prompt. End of input (stdin is a file or /dev/null) used to abort the
+        # run with exit 1 at the first prompt, defaults or not: it is taken as
+        # --no-input from here on.
+        try:
+            console.print(f"{heading}  [dim]{escape(', '.join(hints))}[/dim]")
+            default_val = param.default
+            if param.choices and interactive():
+                picked = select(
+                    param.name,
+                    param.choices,
+                    default=UNSET if default_val is None else default_val,
+                    allow_unset=not param.required and default_val is None,
+                    console=console,
                 )
-                value = param.coerce(raw)
-                problem = _type_problem(param, raw, value)
-                if not problem:
-                    break
-                console.print(f"    [red]{escape(problem)} — try again[/red]")
+                if picked is UNSET:
+                    continue
+                console.print(f"    [dim]{param.name}[/dim] = {escape(repr(picked))}")
+                value = picked
+            elif param.param_type is bool and (default_val is not None or param.required):
+                value = (
+                    Confirm.ask(f"    → {param.name}", default=bool(default_val))
+                    if default_val is not None
+                    else Confirm.ask(f"    → {param.name}")
+                )
+            elif param.param_type is bool:
+                # Optional, no default: Enter leaves it unset (Confirm would insist on y/n).
+                maybe = _ask_optional_bool(param.name)
+                if maybe is None:
+                    continue
+                value = maybe
+            else:
+                if default_val is not None:
+                    default_str: Any = str(default_val)
+                elif not param.required:
+                    default_str = ""  # Enter leaves it unset
+                else:
+                    default_str = ...
+                while True:
+                    raw = _choice_by_number(
+                        param, Prompt.ask(f"    → {param.name}", default=default_str)
+                    )
+                    if raw == "" and default_str == "":
+                        value = UNSET  # optional, no default: left unset (it was set to "")
+                        break
+                    value = param.coerce(raw)
+                    problem = _type_problem(param, raw, value)
+                    if not problem:
+                        break
+                    console.print(f"    [red]{escape(problem)} — try again[/red]")
 
-        params[param.name] = value
+            if value is not UNSET:
+                params[param.name] = value
+        except EOFError:
+            console.print(
+                "\n[yellow]No more input: using defaults, as --no-input does "
+                "(pass --no-input or -p key=value in scripts)[/yellow]"
+            )
+            no_input = True
+            _use_default(param, params, "there is no input to prompt for it")
+            continue
 
     return params
+
+
+def _use_default(param: Any, params: Dict[str, Any], why: str) -> None:
+    """Without a prompt: the parameter's default, or exit 2 when it is required."""
+    if param.required and param.default is None:
+        console.print(
+            f"[red]❌ Required parameter '{param.name}' not supplied "
+            f"(--param {param.name}=...) and {why}[/red]"
+        )
+        raise typer.Exit(2)
+    if param.default is not None:
+        params[param.name] = param.default
+        console.print(
+            f"  [dim]{param.name}[/dim] = {escape(repr(param.default))} [dim](default)[/dim]"
+        )
 
 
 _YES = ("y", "yes", "true", "1")
