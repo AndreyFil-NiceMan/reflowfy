@@ -156,9 +156,10 @@ class TestUnknownExecution:
         response = client.request(method.upper(), path.format(id=f"cov-b-none-{uuid.uuid4()}"))
         assert response.status_code == 404, response.text
 
-    def test_resume_is_a_400(self, client: httpx.Client):
+    def test_resume_is_a_404(self, client: httpx.Client):
+        # As /pause answers: it was one 400 "not found or not paused" for both.
         response = client.post(f"/executions/cov-b-none-{uuid.uuid4()}/resume")
-        assert response.status_code == 400, response.text
+        assert response.status_code == 404, response.text
 
     def test_force_failing_it_is_a_404(self, client: httpx.Client):
         response = client.patch(
@@ -310,15 +311,42 @@ def _cancel_pending(client: httpx.Client, pipeline: str) -> None:
 
 
 @pytest.fixture
-def dlq(client: httpx.Client) -> Iterator[Any]:
+def dlq(client: httpx.Client, db: Any) -> Iterator[Any]:
     """``schedule(payload, delay=FAR, pipeline=REQUIRED)``; what it scheduled is
     cancelled afterwards if still pending (only this test's own jobs: tests of this file
-    may run side by side)."""
+    may run side by side).
+
+    A payload without ``needed`` cannot start. /dlq/schedule refuses it (422), so it is
+    written straight into the table: a job queued before its pipeline's parameters
+    changed, which is what the retry and archive path is for."""
     created: List[int] = []
 
     def schedule(
         payload: Dict[str, Any], delay: int = FAR, pipeline: str = REQUIRED
     ) -> Dict[str, Any]:
+        if "needed" not in payload:
+            refused = client.post(
+                "/dlq/schedule",
+                json={"pipeline_name": pipeline, "job_payload": payload, "delay_minutes": delay},
+            )
+            assert refused.status_code == 422, refused.text
+            assert "needed" in refused.json()["detail"]
+            from reflowfy.store.models import DLQJob
+
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            row = DLQJob(
+                job_payload=payload,
+                pipeline_name=pipeline,
+                scheduled_at=now + timedelta(minutes=delay),
+                delay_minutes=delay,
+                status="pending",
+                retry_count=0,
+                max_retries=5,
+            )
+            db.add(row)
+            db.commit()
+            created.append(row.id)
+            return {"id": row.id, "max_retries": row.max_retries}
         response = client.post(
             "/dlq/schedule",
             json={"pipeline_name": pipeline, "job_payload": payload, "delay_minutes": delay},
