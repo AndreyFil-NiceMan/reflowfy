@@ -266,10 +266,26 @@ class IDBasedAPISource(BaseSource):
             return self._fetch_batch(ids)
 
         records: Records = []
+        not_found = 0
         for id_value in ids:
             record = self._fetch_by_id(id_value)
-            if record:
+            if record is None:
+                not_found += 1
+            elif record:
                 records.append(wrap_as_record(record))
+        if not_found:
+            # A 404 is skipped by design, but the job used to complete one record short
+            # with nothing saying why. A count only: the ids are record values.
+            logger.info(
+                "id_based_api: %d of %d id(s) not found (HTTP 404), skipped",
+                not_found,
+                len(ids),
+                extra={
+                    "event": "ids_not_found",
+                    "ids_not_found": not_found,
+                    "ids_requested": len(ids),
+                },
+            )
         return records
 
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["IDBasedAPISource"]:

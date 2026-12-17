@@ -6,6 +6,7 @@
 
 import base64
 import json
+import logging
 from typing import Callable, List
 
 import httpx
@@ -60,6 +61,25 @@ def test_fetch_per_id_one_request_per_id_and_404_is_skipped(transport) -> None:
         "https://api.test/users/404",
         "https://api.test/users/3",
     ]
+
+
+def test_ids_not_found_are_logged_as_a_count(transport, caplog) -> None:
+    transport(_users)
+    src = id_based_api_source("https://api.test", "/users/{id}", ids=[1, 404, 3])
+
+    with caplog.at_level(logging.INFO, logger="reflowfy.sources.api"):
+        src.fetch({})
+
+    [line] = [r for r in caplog.records if getattr(r, "event", None) == "ids_not_found"]
+    assert line.getMessage() == "id_based_api: 1 of 3 id(s) not found (HTTP 404), skipped"
+    assert (getattr(line, "ids_not_found"), getattr(line, "ids_requested")) == (1, 3)
+
+
+def test_no_line_when_every_id_was_found(transport, caplog) -> None:
+    transport(_users)
+    with caplog.at_level(logging.INFO, logger="reflowfy.sources.api"):
+        id_based_api_source("https://api.test", "/users/{id}", ids=[1, 3]).fetch({})
+    assert not [r for r in caplog.records if getattr(r, "event", None) == "ids_not_found"]
 
 
 def test_fetch_per_id_ids_from_runtime_params_and_limit(transport) -> None:
