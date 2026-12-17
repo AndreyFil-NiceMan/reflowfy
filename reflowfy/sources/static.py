@@ -31,6 +31,11 @@ class StaticSource(BaseSource):
         """
         super().__init__(config={"records": list(records)})
 
+    def __repr__(self) -> str:
+        # The count, not the records: reflowfy test prints the source of every job, and a
+        # pushed list printed whole (and its values) on that line.
+        return f"StaticSource({len(self.config['records'])} records)"
+
     def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> List[Any]:
         """Return the in-memory records (honoring ``limit`` if given)."""
         records: List[Any] = self.config["records"]

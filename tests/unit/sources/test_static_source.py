@@ -24,3 +24,9 @@ class TestStaticSourceMisc:
 
     def test_health_check_true(self):
         assert StaticSource([]).health_check() is True
+
+
+class TestStaticSourceRepr:
+    def test_repr_shows_the_count_not_the_records(self):
+        source = StaticSource([{"name": "SECRET-VALUE"}, {"id": 2}])
+        assert repr(source) == "StaticSource(2 records)"

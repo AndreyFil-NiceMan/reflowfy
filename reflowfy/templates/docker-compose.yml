@@ -43,6 +43,10 @@ services:
       args:
         REFLOWFY_BASE_IMAGE: ${REFLOWFY_BASE_IMAGE:-reflowfy-base:latest}
     container_name: reflowfy-reflow-manager
+    # A source or destination on this machine is http://host.docker.internal:<port>
+    # (Docker Desktop has the name; on Linux this line adds it).
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
     depends_on:
       postgres:
         condition: service_healthy
@@ -96,6 +100,10 @@ services:
       args:
         REFLOWFY_BASE_IMAGE: ${REFLOWFY_BASE_IMAGE:-reflowfy-base:latest}
     container_name: reflowfy-api
+    # A source or destination on this machine is http://host.docker.internal:<port>
+    # (Docker Desktop has the name; on Linux this line adds it).
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
     depends_on:
       reflow-manager:
         condition: service_healthy

@@ -10,7 +10,8 @@ Perfect for testing the Reflowfy framework locally:
 - Uses mock data source
 - Prints to console
 
-Just run the API and call the /test endpoint!
+Try it with `reflowfy test simple_test_pipeline`, or start the stack (`reflowfy run --build`)
+and call `POST /pipelines/simple_test_pipeline/run` on the API (http://localhost:8000).
 """
 
 from typing import Any, Dict

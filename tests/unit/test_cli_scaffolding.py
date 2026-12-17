@@ -55,6 +55,21 @@ def test_reflowfy_init_creates_directories_and_files(temp_workspace):
     assert os.path.isfile("docker-compose.yml")
 
 
+def test_the_scaffold_compose_reaches_services_on_the_host(temp_workspace):
+    """A source on the developer's machine is host.docker.internal, on Linux too."""
+    import yaml
+
+    assert runner.invoke(app, ["init", ".", "--name", "test_project"]).exit_code == 0
+    with open("docker-compose.yml") as handle:
+        services = yaml.safe_load(handle)["services"]
+    for name in ("reflow-manager", "api"):
+        assert services[name]["extra_hosts"] == ["host.docker.internal:host-gateway"]
+    with open("src/pipelines/test_project.py") as handle:
+        starter = handle.read()
+    assert "/test endpoint" not in starter
+    assert "POST /pipelines/test_project/run" in starter
+
+
 def test_reflowfy_new_pipeline(temp_workspace):
     """Verify 'new pipeline' command."""
     os.makedirs("src/pipelines")
