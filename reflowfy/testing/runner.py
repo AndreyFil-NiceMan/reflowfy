@@ -229,7 +229,7 @@ def _instrument(
 # ---------------------------------------------------------------------------
 
 
-def _setup_problem(exc: Optional[BaseException]) -> Optional[BaseException]:
+def setup_problem(exc: Optional[BaseException]) -> Optional[BaseException]:
     """The test-setup error inside a failure, if that is what it is.
 
     An unanswered request is a problem with the test, not a result of the
@@ -396,7 +396,7 @@ def execute(
                 session.main_fetches.pop(id(sub), None)
     except Exception as exc:  # noqa: BLE001 - a failure while planning
         result.error = exc
-    problem = _setup_problem(result.error)
+    problem = setup_problem(result.error)
     if problem is not None:
         raise problem
     return result

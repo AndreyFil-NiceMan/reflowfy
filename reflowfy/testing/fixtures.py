@@ -398,16 +398,20 @@ def record_fixture(
 
     fixture = PipelineFixture(
         pipeline=fork.name,
-        params=to_json_safe(dict(fork.apply_defaults(dict(params or {})))),
+        # A PushPipeline's input is params["records"]: it was saved unmasked.
+        params=redact(to_json_safe(dict(fork.apply_defaults(dict(params or {})))), redact_fields),
         context={key: flat[key] for key in _CONTEXT_KEYS},
         jobs=[redact(recorded.fetched, redact_fields) for recorded in kept],
         job_params=[
-            to_json_safe(
-                {
-                    key: value
-                    for key, value in recorded.job_params.items()
-                    if key not in _RESERVED_PARAMS and flat.get(key, _RESERVED_PARAMS) != value
-                }
+            redact(
+                to_json_safe(
+                    {
+                        key: value
+                        for key, value in recorded.job_params.items()
+                        if key not in _RESERVED_PARAMS and flat.get(key, _RESERVED_PARAMS) != value
+                    }
+                ),
+                redact_fields,
             )
             for recorded in kept
         ],

@@ -85,7 +85,11 @@ class TestRunPipeline:
         result = run_pipeline(
             "tk_orders",
             params={"region": "us"},
-            records=[{"id": 1, "amount": 10.0}, {"id": 2, "amount": 0.5}, {"id": 3, "amount": 5000}],
+            records=[
+                {"id": 1, "amount": 10.0},
+                {"id": 2, "amount": 0.5},
+                {"id": 3, "amount": 5000},
+            ],
         )
         assert result.ok
         assert result.sent == [{"data": {"id": 1, "amount": 10.0}, "tax": 1.0}]
@@ -379,7 +383,9 @@ class TestNetwork:
     def test_allow_network_lets_requests_through(self, monkeypatch):
         @transformation("tk_real_call")
         def real_call(records, params):
-            return [{**r, "status": httpx.get("https://crm.internal/x").status_code} for r in records]
+            return [
+                {**r, "status": httpx.get("https://crm.internal/x").status_code} for r in records
+            ]
 
         monkeypatch.setattr(
             "reflowfy.testing.cassette._httpx_sync",
@@ -395,7 +401,10 @@ class TestApplyTransformation:
             add_tax, make_records([{"amount": 10.0}]), params={"region": "eu"}
         )
         assert out == [{"data": {"amount": 10.0}, "tax": 2.0}] and skips == {}
-        assert apply_transformation(add_tax(), make_records([{"amount": 1.0}])).records[0]["tax"] == 0.2
+        assert (
+            apply_transformation(add_tax(), make_records([{"amount": 1.0}])).records[0]["tax"]
+            == 0.2
+        )
 
     def test_a_per_record_step_reports_its_skips(self):
         result = apply_transformation(
@@ -408,6 +417,34 @@ class TestApplyTransformation:
         with pytest.raises(TransformationError) as excinfo:
             apply_transformation(add_tax, [{"data": {}}])
         assert isinstance(excinfo.value.original_error, KeyError)
+
+    def test_an_unmocked_call_is_refused_not_sent(self, monkeypatch):
+        # It went out to the real host when the test had no mock_http.
+        sent: List[str] = []
+        monkeypatch.setattr(
+            "reflowfy.testing.cassette._httpx_sync",
+            lambda transport, request: sent.append(str(request.url)) or httpx.Response(204),
+        )
+
+        @transformation("tk_apply_calls_out")
+        def calls_out(records, params):
+            httpx.get("https://crm.example/customers/1")
+            return records
+
+        with pytest.raises(UnmockedCallError, match="made GET https://crm.example"):
+            apply_transformation(calls_out, make_records([{"id": 1}]))
+        assert sent == []
+
+    def test_inside_mock_http_the_mock_answers(self, mock_http):
+        mock_http.get("https://crm.example/customers/1", json={"tier": "gold"})
+
+        @transformation("tk_apply_mocked")
+        def mocked(records, params):
+            tier = httpx.get("https://crm.example/customers/1").json()["tier"]
+            return [{**r, "tier": tier} for r in records]
+
+        out, _ = apply_transformation(mocked, make_records([{"id": 1}]))
+        assert out[0]["tier"] == "gold"
 
     def test_a_step_without_a_name(self):
         class Anonymous(BaseTransformation):
@@ -426,7 +463,9 @@ class TestApplyTransformation:
 
 class TestAssertions:
     def test_assert_sent(self):
-        result = run_pipeline(Orders, records=[{"id": 1, "amount": 10.0}, {"id": 2, "amount": 20.0}])
+        result = run_pipeline(
+            Orders, records=[{"id": 1, "amount": 10.0}, {"id": 2, "amount": 20.0}]
+        )
         first, second = record({"id": 1, "amount": 10.0}, tax=2.0), record(
             {"id": 2, "amount": 20.0}, tax=4.0
         )
