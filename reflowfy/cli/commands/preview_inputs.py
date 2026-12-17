@@ -379,6 +379,10 @@ def _type_problem(param: Any, raw: Any, value: Any) -> Optional[str]:
         # did not say the JSON was broken, let alone where.
         return _broken_list(raw)
     problem: Optional[str] = param.validate(value)
+    if problem and isinstance(raw, str) and isinstance(value, str) and param.param_type is not str:
+        # "got str" is the type of anything typed on the command line; say what it was.
+        shown = masked_value(param.name, raw)
+        problem = problem.replace(", got str", f", got {shown!r}" if shown == raw else "")
     return problem
 
 

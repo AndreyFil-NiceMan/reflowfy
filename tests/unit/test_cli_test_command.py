@@ -522,8 +522,18 @@ class TestParams:
         result = invoke("cli_bad_flag", "--no-input", "-p", "env=dev", "-p", "limit_rows=abc")
         assert result.exit_code == 2
         assert (
-            "--param limit_rows: Parameter 'limit_rows' must be integer, got str" in result.output
+            "--param limit_rows: Parameter 'limit_rows' must be integer, got 'abc'" in result.output
         )
+
+    def test_a_credential_of_the_wrong_type_is_not_echoed(self):
+        class TokenParams(RuntimeParams, total=False):
+            api_token: Annotated[NotRequired[int], Param("Token id", default=1)]
+
+        _pipeline("cli_bad_token", params_type=TokenParams)
+        result = invoke("cli_bad_token", "--no-input", "-p", "api_token=s3cr3t")
+        assert result.exit_code == 2
+        assert "Parameter 'api_token' must be integer" in result.output
+        assert "s3cr3t" not in result.output
 
     def _choices_pipeline(self):
         class ChoiceParams(RuntimeParams, total=False):
