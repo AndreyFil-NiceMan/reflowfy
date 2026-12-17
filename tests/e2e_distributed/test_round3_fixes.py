@@ -30,6 +30,7 @@ Pipelines: ``pipelines/dist_round3_fixes_pipelines.py``.
 """
 
 import os
+import subprocess
 import time
 import uuid
 from typing import Any, Callable, Dict, Iterator, List
@@ -41,6 +42,13 @@ from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once, jo
 
 API_URL = os.getenv("E2E_DIST_API_URL", "http://localhost:8003")
 LOGS_ES_URL = os.getenv("E2E_DIST_LOGS_ES_URL", "http://localhost:9201")
+# The workers' output (the stack's workers log to stdout, not Elasticsearch): every
+# reflofy-e2e-worker* container's by default.
+WORKER_LOGS_CMD = os.getenv(
+    "E2E_DIST_WORKER_LOGS_CMD",
+    "for c in $(docker ps --format '{{.Names}}' | grep reflofy-e2e-worker); "
+    'do docker logs --since 10m "$c" 2>&1; done',
+)
 TERMINAL = ("completed", "failed", "cancelled")
 R3_PIPELINES = (
     "dist_r3_start_child",
@@ -431,8 +439,22 @@ def test_an_id_that_answers_404_is_skipped_and_logged_on_the_worker(
     assert_exactly_once(sink, channel, [1, 2])
     (job,) = manager.jobs(execution)
     assert job["stats"]["records_input"] == 2, job  # one record fewer than ids asked
-    line = _log_line("ids_not_found", execution)
-    assert (line["ids_not_found"], line["ids_requested"]) == (1, 3), line
+    line = _worker_log_line("ids_not_found", execution)
+    assert "1 of 3 id(s) not found (HTTP 404), skipped" in line, line
+
+
+def _worker_log_line(event: str, execution_id: str, timeout: float = 30) -> str:
+    """The first worker output line of ``event`` for the execution."""
+    deadline = time.time() + timeout
+    while True:
+        output = subprocess.run(
+            WORKER_LOGS_CMD, shell=True, capture_output=True, text=True, timeout=60
+        ).stdout
+        for line in output.splitlines():
+            if f"event={event}" in line and f"execution_id={execution_id}" in line:
+                return line
+        assert time.time() < deadline, f"no {event} line for {execution_id} in the workers' output"
+        time.sleep(1)
 
 
 # --------------------------------------------------------------------------------

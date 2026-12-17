@@ -64,11 +64,15 @@ def _sink(params: Any) -> str:
     return str(params.get("sink_url", SINK))
 
 
-def _per_record(runtime_params: Any, run: str, /, **options: Any) -> Any:
-    """One ``PUT /record/<run>/<id>`` per record, the record as the body."""
+def _per_record(runtime_params: Any, run: str, /, key: str = "id", **options: Any) -> Any:
+    """One ``PUT /record/<run>/<id>`` per record, the record as the body. ``key`` is the
+    record's id field (``data.id`` for a source's rows, which come as ``{"data": row}``)."""
     options.setdefault("retry_config", QUICK_RETRY)
     return api_destination(
-        url=f"{_sink(runtime_params)}/record/{run}/{{id}}", method="PUT", per_record=True, **options
+        url=f"{_sink(runtime_params)}/record/{run}/{{{key}}}",
+        method="PUT",
+        per_record=True,
+        **options,
     )
 
 
@@ -144,7 +148,7 @@ class DistR9SecretHeaders(AbstractPipeline[DistR9Params]):
         return []
 
     def define_destination(self, records: List[Any], runtime_params: DistR9Params) -> Any:
-        return _per_record(runtime_params, runtime_params["run"])
+        return _per_record(runtime_params, runtime_params["run"], key="data.id")
 
 
 # --------------------------------------------------------------------------------

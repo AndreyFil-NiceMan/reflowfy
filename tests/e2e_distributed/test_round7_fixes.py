@@ -293,7 +293,9 @@ def test_an_sql_error_at_planning_does_not_show_the_bound_value(
     assert "Failed to plan jobs" in message, stats
     assert "invalid input syntax for type timestamp" in message, stats
     assert "[parameters:" not in message, stats
-    assert value not in str(stats), stats
+    # The run's own params are shown as given (runtime_params); the error is not.
+    assert value not in message, stats
+    assert value not in str(manager.jobs(stats["execution_id"]))
     assert sink.ids(channel) == []
 
 

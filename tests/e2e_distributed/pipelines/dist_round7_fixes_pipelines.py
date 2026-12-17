@@ -51,10 +51,11 @@ def _sink(params: Any) -> str:
     return str(params.get("sink_url", SINK))
 
 
-def _per_record(params: Any) -> Any:
-    """One ``PUT /record/<run>/<id>`` per record, the record as the body."""
+def _per_record(params: Any, key: str = "id") -> Any:
+    """One ``PUT /record/<run>/<id>`` per record, the record as the body. ``key`` is the
+    record's id field (``data.id`` for a source's rows, which come as ``{"data": row}``)."""
     return api_destination(
-        url=f"{_sink(params)}/record/{params['run']}/{{id}}",
+        url=f"{_sink(params)}/record/{params['run']}/{{{key}}}",
         method="PUT",
         per_record=True,
         retry_config=FAST_RETRY,
@@ -240,7 +241,7 @@ class DistR7Sql(AbstractPipeline[DistR7SqlParams]):
         return []
 
     def define_destination(self, records: List[Any], runtime_params: DistR7SqlParams) -> Any:
-        return _per_record(runtime_params)
+        return _per_record(runtime_params, key="data.id")
 
 
 # --------------------------------------------------------------------------------
