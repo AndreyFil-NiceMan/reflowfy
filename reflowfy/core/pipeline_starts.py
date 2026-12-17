@@ -105,7 +105,8 @@ def check_target(
 
     Raises:
         PipelineStartError: the pipeline is not registered, takes records and got none
-            (or the reverse), or its params fail its own validation.
+            (or the reverse), or its params fail its own validation or are not
+            declared by it.
     """
     from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
     from reflowfy.core.registry import pipeline_registry
@@ -131,6 +132,11 @@ def check_target(
     if RECORDS_PARAM in given and pushes:
         raise PipelineStartError(f"{owner}: pass the records as records=, not in params")
     _json_values(owner, "param", list(given.values()))
+    # /run only warns, as a request from outside; here it is code, and the child would
+    # run on the default with nothing said (`params={"regoin": "eu"}`).
+    undeclared = target.undeclared_params(given)
+    if undeclared:
+        raise PipelineStartError(f"{owner}: invalid params for {pipeline!r}: {undeclared}")
     applied: Dict[str, Any] = dict(target.apply_defaults(dict(given)))
     # Validated as /run validates them; the records' own check is "a non-empty list",
     # done by the caller, so a placeholder stands in for them here.
@@ -139,6 +145,18 @@ def check_target(
     if errors:
         raise PipelineStartError(f"{owner}: invalid params for {pipeline!r}: {'; '.join(errors)}")
     return given
+
+
+def check_rate_limit(owner: str, rate_limit: Optional[float]) -> None:
+    """``PipelineStartError`` for a rate ``/run`` refuses (it must be ``>= 0``).
+
+    A negative one was stored on the start row and then dropped: the child ran unlimited.
+    """
+    if rate_limit is not None and not rate_limit >= 0:
+        raise PipelineStartError(
+            f"{owner}: rate_limit must be >= 0 (jobs per minute), as /run "
+            f"requires; got {rate_limit!r}"
+        )
 
 
 def request_start(request: StartRequest, owner: str) -> None:
@@ -210,11 +228,13 @@ def start_pipeline(
 
     Raises:
         PipelineStartError: the request can never run (see :func:`check_target`), is
-            made outside a job, passes ``PIPELINE_START_MAX_RECORDS`` or
+            made outside a job, has a negative ``rate_limit``, passes
+            ``PIPELINE_START_MAX_RECORDS`` or
             ``PIPELINE_START_MAX_DEPTH``, or holds a value that is not JSON.
     """
     owner = f"start_pipeline({pipeline!r})"
     pushed = _as_record_list(records, owner)
+    check_rate_limit(owner, rate_limit)
     given = check_target(pipeline, records=pushed, params=params, owner=owner)
     request_start(
         StartRequest(

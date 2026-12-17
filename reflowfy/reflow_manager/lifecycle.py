@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 from sqlalchemy.orm import Session
 
 from reflowfy.core.execution_summary import ExecutionSummary
-from reflowfy.core.pipeline_starts import PipelineStartError, max_depth
+from reflowfy.core.pipeline_starts import PipelineStartError, check_rate_limit, max_depth
 from reflowfy.core.push_pipeline import RECORDS_PARAM
 from reflowfy.reflow_manager.execution import (
     ExecutionManager,
@@ -53,7 +53,11 @@ from reflowfy.store.models import Execution, Job
 from reflowfy.reflow_manager.rate_limiter import RateLimiter, execution_bucket_key
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.store.states import ExecutionState, JobState
-from reflowfy.reflow_manager.start import check_runnable, drive_execution
+from reflowfy.reflow_manager.start import (
+    InvalidParametersError,
+    check_runnable,
+    drive_execution,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -561,11 +565,17 @@ def run_pipeline(
     deeper than ``PIPELINE_START_MAX_DEPTH`` (10), as for ``start_pipeline``.
 
     Raises:
-        ValueError: the pipeline is not registered, the params are invalid, or the
-            chain would pass ``PIPELINE_START_MAX_DEPTH`` (``PipelineStartError``).
+        ValueError: the pipeline is not registered, the params are invalid or not
+            declared by it, ``rate_limit`` is negative, or the chain would pass
+            ``PIPELINE_START_MAX_DEPTH`` (``PipelineStartError``).
     """
     runtime_params: Dict[str, Any] = dict(params or {})
-    check_runnable(pipeline_name, runtime_params)
+    pipeline = check_runnable(pipeline_name, runtime_params)
+    # Code, not a request from outside (/run only warns): a typo would run on defaults.
+    undeclared = pipeline.undeclared_params(runtime_params)
+    if undeclared:
+        raise InvalidParametersError(f"Invalid parameters: {undeclared}")
+    check_rate_limit(f"run_pipeline({pipeline_name!r})", rate_limit)
 
     context = _hook_context.get()
     bind = context[0] if context is not None else None

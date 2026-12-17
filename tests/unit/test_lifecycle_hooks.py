@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import pytest
+from typing_extensions import Annotated, NotRequired
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -14,7 +15,7 @@ import reflowfy.reflow_manager.app as app_module
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.registry import pipeline_registry
-from reflowfy.core.runtime_params import RuntimeParams
+from reflowfy.core.runtime_params import Param, RuntimeParams
 from reflowfy.reflow_manager import lifecycle
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.manager import ReflowManager
@@ -457,6 +458,32 @@ def test_run_pipeline_rejects_unknown_pipelines_and_bad_params() -> None:
     pipeline_registry.get = lambda name: _Strict()  # type: ignore[method-assign]
     with pytest.raises(ValueError, match="Invalid parameters: day is required"):
         lifecycle.run_pipeline("strict")
+
+
+class _ModeParams(RuntimeParams, total=False):
+    mode: Annotated[NotRequired[str], Param("Mode", default="fast")]
+
+
+class _TypedPipeline(AbstractPipeline[_ModeParams]):
+    name = "lifecycle_typed_pipeline"
+
+    def define_source(self, runtime_params: Any) -> Any:
+        return StaticSource([{"id": 1}])
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        raise AssertionError("not sent")
+
+
+def test_run_pipeline_refuses_an_undeclared_param_and_a_negative_rate(monkeypatch) -> None:
+    target = _TypedPipeline()
+    monkeypatch.setattr(pipeline_registry, "get", lambda name: target)
+    with pytest.raises(ValueError, match=r"not declared by .*'mdoe' \(did you mean 'mode'"):
+        lifecycle.run_pipeline(target.name, {"mdoe": "slow"})
+    with pytest.raises(ValueError, match="rate_limit must be >= 0"):
+        lifecycle.run_pipeline(target.name, {"mode": "slow"}, rate_limit=-5)
 
 
 def test_run_pipeline_outside_a_hook_uses_the_manager_database(engine, monkeypatch) -> None:

@@ -15,7 +15,6 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
-from reflowfy.core.runtime_params import RuntimeParams
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.start_buffer import StartBuffer, collect_starts
 from reflowfy.core.planning import PlannedJob, ResolvedPlan
@@ -411,27 +410,10 @@ def execute(
 def _refuse_undeclared(pipeline: AbstractPipeline[Any], params: Dict[str, Any]) -> None:
     """``ValueError`` for a parameter the pipeline does not declare, as ``reflowfy test``
     and the run route refuse it: ``limt=5`` was dropped and the test ran on the default.
-
-    A pipeline that declares none takes any (it reads what it likes); reserved
-    execution-context keys and ``_``-prefixed internal ones pass.
     """
-    if not pipeline.define_parameters():
-        return
-    declared = {p.name for p in pipeline.get_all_parameters()}  # a push's records too
-    allowed = declared | set(RuntimeParams.__annotations__)
-    unknown = sorted(k for k in params if k not in allowed and not k.startswith("_"))
-    if unknown:
-        import difflib
-
-        hints = [
-            f"{k!r} (did you mean {close[0]!r}?)" if close else repr(k)
-            for k in unknown
-            for close in [difflib.get_close_matches(k, sorted(declared), n=1)]
-        ]
-        raise ValueError(
-            f"Invalid parameters: not declared by {pipeline.name}: {', '.join(hints)}; "
-            f"it declares {', '.join(sorted(declared))}"
-        )
+    problem = pipeline.undeclared_params(params)
+    if problem:
+        raise ValueError(f"Invalid parameters: {problem}")
 
 
 def run_pipeline(

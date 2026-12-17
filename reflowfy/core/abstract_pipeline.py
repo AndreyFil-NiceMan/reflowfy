@@ -44,6 +44,7 @@ from typing import (
     Iterable,
     List,
     Literal,
+    Mapping,
     Optional,
     Set,
     Tuple,
@@ -1013,6 +1014,33 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         read this, so an injected parameter behaves like a declared one.
         """
         return self.define_parameters()
+
+    def undeclared_params(self, params: Mapping[str, Any]) -> Optional[str]:
+        """What is wrong with the keys of ``params`` this pipeline does not declare, or None.
+
+        A pipeline that declares parameters never reads another, so such a key is a
+        typo that would run on the default: ``'regoin' (did you mean 'region'?)``. A
+        pipeline that declares none takes any (it reads what it likes); reserved
+        execution-context keys and ``_``-prefixed internal ones pass.
+        """
+        if not self.define_parameters():
+            return None
+        declared = {p.name for p in self.get_all_parameters()}  # a push's records too
+        allowed = declared | set(RuntimeParams.__annotations__)
+        unknown = sorted(k for k in params if k not in allowed and not k.startswith("_"))
+        if not unknown:
+            return None
+        import difflib
+
+        hints = [
+            f"{k!r} (did you mean {close[0]!r}?)" if close else repr(k)
+            for k in unknown
+            for close in [difflib.get_close_matches(k, sorted(declared), n=1)]
+        ]
+        return (
+            f"not declared by {self.name}: {', '.join(hints)}; "
+            f"it declares {', '.join(sorted(declared))}"
+        )
 
     def validate_parameters(self, runtime_params: P) -> List[str]:
         """
