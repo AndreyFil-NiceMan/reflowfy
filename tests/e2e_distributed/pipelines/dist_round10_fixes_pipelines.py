@@ -33,7 +33,7 @@ this file into a scaffolded project to run ``reflowfy test`` on it.
                         ``error_history`` is stored too
     dist_r10_s3_content ``s3_source`` over ``s3_endpoint`` / ``s3_bucket`` / ``s3_prefix``,
                         ``PUT /record/<run>/<data.id>``; boto3 is imported only when the
-                        run plans (the stack has no S3; the test needs E2E_S3_ENDPOINT)
+                        run plans (the test needs E2E_S3_ENDPOINT, e.g. the e2e-s3 server)
     dist_r10_secret_schedule a schedule (Jan 1, 00:00) whose params hold an ``api_token``
 
 Copy into a project with ``sync_pipelines.sh`` like the other ``dist_*.py`` files.

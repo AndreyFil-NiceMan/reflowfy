@@ -37,7 +37,7 @@ per-test ``run`` key (``/gaps/{run}/{name}``), so tests never see each other's r
   stored too (ac5130a). The URL is a runtime param, never in this file.
 - ``e2e_r10_s3_content``: ``s3_source`` over ``s3_endpoint`` / ``s3_bucket`` /
   ``s3_prefix`` (53d38cc). boto3 is imported only when the run plans, so this file loads
-  on a stack without it. The stack has no S3: its test runs only with E2E_S3_ENDPOINT.
+  on a stack without it. run_e2e_tests.sh runs its test against the stack's e2e-s3 (moto).
 - ``e2e_r10_secret_schedule``: a schedule (Jan 1, 00:00) whose params hold an
   ``api_token`` (ef09839: GET /pipelines/{name} showed it in clear).
 """

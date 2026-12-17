@@ -26,8 +26,8 @@ Pipelines: ``pipelines/dist_round10_fixes_pipelines.py``.
    database URL as ``u:***@db`` (ac5130a); CORS on the API and the manager answers ``*``
    without ``allow-credentials`` (d95cc6f); an S3 object that does not parse fails the
    worker's job with ``S3ContentError`` naming its key, an empty one is no records
-   (53d38cc; runs only with ``E2E_S3_ENDPOINT``: the stack has no S3 and its services no
-   boto3); a declared schedule's params are masked on the manager's
+   (53d38cc; runs with ``E2E_S3_ENDPOINT``, e.g. the e2e stack's ``e2e-s3`` (moto), whose
+   images have boto3); a declared schedule's params are masked on the manager's
    ``GET /pipelines/{name}`` (ef09839).
 
 Not here: ``reflowfy_jobs_failed_total{error_type}`` (3) — the stack exposes the metrics
@@ -83,8 +83,8 @@ NOT_RUN = "stopped at this job: the plan's later jobs were not run"
 #: A database URL a worker's error quotes: only ``u:***@db`` may be served.
 URL_SECRET = "SEKRET-r10dist"
 URL_DSN = f"postgresql://u:{URL_SECRET}@db/x"
-#: An S3-compatible server, as the test reaches it and as the services do. The stack has
-#: none (and its services no boto3): the S3 test runs only when this is set.
+#: An S3-compatible server, as the test reaches it and as the services do (on the local
+#: stack: the e2e infra's e2e-s3, moto). The S3 test runs only when this is set.
 S3_ENDPOINT = os.getenv("E2E_S3_ENDPOINT", "")
 S3_INTERNAL_ENDPOINT = os.getenv("E2E_S3_INTERNAL_ENDPOINT", S3_ENDPOINT)
 S3_BUCKET = os.getenv("E2E_S3_BUCKET", "reflowfy-e2e")

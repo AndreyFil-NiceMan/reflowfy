@@ -31,8 +31,8 @@ HTTP server's ``/gaps/{run}/{name}``, per-test keys, so no test here reads the s
    database URL as ``u:***@db`` (ac5130a); a CORS preflight from any origin is answered
    ``*`` without ``allow-credentials`` by the API and the manager (d95cc6f); an S3 object
    that does not parse fails the job with ``S3ContentError`` naming its key, and an empty
-   one is no records (53d38cc; runs only with ``E2E_S3_ENDPOINT``: the stack has no S3
-   and its services no boto3); a declared schedule's params are masked on the manager's
+   one is no records (53d38cc; against the stack's ``e2e-s3`` server (moto), which
+   run_e2e_tests.sh names in ``E2E_S3_ENDPOINT``); a declared schedule's params are masked on the manager's
    ``GET /pipelines/{name}`` (ef09839).
 
 The CLI fixes of this round (c441380, 59d200e, the ``-vv`` traceback of 0594fbb) are in
@@ -79,8 +79,9 @@ NOTE = "jane.doe@example.com"
 #: A database URL a job's error quotes: only ``u:***@db`` may be served.
 URL_SECRET = "SEKRET-r10e2e"
 URL_DSN = f"postgresql://u:{URL_SECRET}@db/x"
-#: An S3-compatible server, as the test reaches it and as the services do. The E2E stack
-#: has none (and its services no boto3): the S3 test runs only when this is set.
+#: An S3-compatible server, as the test reaches it and as the services do:
+#: run_e2e_tests.sh sets these to the stack's e2e-s3 (moto). Unset (e2e_dev.sh, whose
+#: images have no boto3), the S3 test does not run.
 S3_ENDPOINT = os.getenv("E2E_S3_ENDPOINT", "")
 S3_INTERNAL_ENDPOINT = os.getenv("E2E_S3_INTERNAL_ENDPOINT", S3_ENDPOINT)
 S3_BUCKET = os.getenv("E2E_S3_BUCKET", "reflowfy-e2e")

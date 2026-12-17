@@ -247,6 +247,8 @@ uv export --project "$PROJECT_ROOT" --frozen --no-dev --no-emit-project --no-has
     log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
     exit 1
 }
+# s3_source's optional dependency: the S3 tests read from the e2e-s3 server.
+echo "boto3>=1.34.0" >> e2e-requirements.txt
 sed -i "s|^RUN \(.*\)uv pip install \"reflowfy.*|COPY e2e-requirements.txt /tmp/e2e-requirements.txt\nRUN \1uv pip install -r /tmp/e2e-requirements.txt\nCOPY $WHEEL_FILENAME /tmp/$WHEEL_FILENAME\nRUN \1uv pip install /tmp/$WHEEL_FILENAME|" Dockerfile.base
 grep -q "uv pip install /tmp/$WHEEL_FILENAME" Dockerfile.base || {
     log_error "Could not point Dockerfile.base at the local wheel (install line changed?)"
@@ -432,6 +434,9 @@ else
     # e2e_workspace. No-service CLI tests are tests/cli (run on every PR).
     read -r -a TEST_PATHS <<< "$(suite_paths "$TEST_SUITE")"
 fi
+# The e2e-s3 server (moto), as the tests reach it and as the services do.
+export E2E_S3_ENDPOINT="${E2E_S3_ENDPOINT:-http://localhost:5005}"
+export E2E_S3_INTERNAL_ENDPOINT="${E2E_S3_INTERNAL_ENDPOINT:-http://reflofy-e2e-s3:5000}"
 pytest "${TEST_PATHS[@]}" -v --tb=short -ra
 
 TEST_EXIT_CODE=$?
