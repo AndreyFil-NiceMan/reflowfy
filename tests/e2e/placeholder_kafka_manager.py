@@ -33,6 +33,9 @@ class PlaceholderKafkaProbe(AbstractPipeline[RuntimeParams]):
     def define_source(self, params):
         return mock_source([{"id": 1}])
 
+    def define_transformations(self, records, params):
+        return []
+
     def define_destination(self, records, params):
         from reflowfy import console_destination
         return console_destination()
