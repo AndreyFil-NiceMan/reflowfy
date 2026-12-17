@@ -1028,7 +1028,8 @@ what = """The API's run route refuses an undeclared query parameter, a JSON body
 query-only pipeline and a misspelt body field (422, nothing runs); a list or object
 parameter sent in the query string says it goes in the JSON body. Int and bool choices
 (Literal[1, 2], Literal[True, False]) are taken from the query string, and a mixed Literal
-takes its non-str choices on the CLI and the manager too."""
+takes its non-str choices on the CLI and the manager too. With no JSON body, the body
+parameters' declared defaults apply (a Param(default=[...]) list was dropped)."""
 source = ["reflowfy/api/routes.py", "reflowfy/core/abstract_pipeline.py"]
 unit = [
     "tests/unit/test_api_routes_unit.py::TestRunRouteSchema::test_scalar_params_are_typed_query_params",
@@ -1037,6 +1038,8 @@ unit = [
     "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_an_undeclared_body_field_is_refused",
     "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_a_body_parameter_sent_in_the_query_string_says_where_it_goes",
     "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_an_empty_body_is_fine",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_a_list_default_applies_when_the_body_is_left_out",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_a_body_without_the_optional_list_keeps_what_it_sends",
     "tests/unit/test_api_routes_unit.py::TestNonStringChoices::test_a_listed_value_is_taken_as_its_choice",
     "tests/unit/test_api_routes_unit.py::TestNonStringChoices::test_a_value_not_listed_or_missing_is_a_422",
     "tests/unit/test_api_routes_unit.py::TestNonStringChoices::test_swagger_still_offers_the_choices",

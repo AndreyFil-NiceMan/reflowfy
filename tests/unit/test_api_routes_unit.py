@@ -40,6 +40,11 @@ class OptionalBodyParams(RuntimeParams, total=False):
     tags: NotRequired[List[str]]
 
 
+class BodyDefaultParams(RuntimeParams, total=False):
+    tags: Annotated[NotRequired[List[str]], Param(default=["a"])]
+    extra: NotRequired[Dict[str, Any]]
+
+
 def _define(name: str, params_type: Any, **attrs: Any) -> AbstractPipeline[Any]:
     """Define (and so register) a throwaway pipeline class; return its instance."""
 
@@ -399,6 +404,24 @@ class TestRunRouteRequests:
         client = TestClient(_app(pipeline))
         resp = client.post("/pipelines/routes_optional_body/run")
         assert resp.status_code == 200, resp.text
+
+    def test_a_list_default_applies_when_the_body_is_left_out(self, make_pipeline):
+        # It was dropped: the run saw no tags while reflowfy test saw ["a"].
+        manager = _executor()
+        pipeline = make_pipeline("routes_body_default", BodyDefaultParams)
+        resp = TestClient(_app(pipeline, manager)).post("/pipelines/routes_body_default/run")
+        assert resp.status_code == 200, resp.text
+        sent = manager.execute.call_args.kwargs["runtime_params"]
+        assert sent["tags"] == ["a"] and "extra" not in sent
+
+    def test_a_body_without_the_optional_list_keeps_what_it_sends(self, make_pipeline):
+        manager = _executor()
+        pipeline = make_pipeline("routes_body_given", BodyDefaultParams)
+        resp = TestClient(_app(pipeline, manager)).post(
+            "/pipelines/routes_body_given/run", json={"tags": ["b"]}
+        )
+        assert resp.status_code == 200, resp.text
+        assert manager.execute.call_args.kwargs["runtime_params"]["tags"] == ["b"]
 
     def test_an_undeclared_query_parameter_is_refused(self, make_pipeline):
         manager = _executor()
