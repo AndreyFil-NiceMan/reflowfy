@@ -454,7 +454,7 @@ class TestExecution:
         for secret in ("kpw", "pg-s3cret", "es-s3cret"):
             assert secret not in result.output
             assert not any(secret in arg for arg in calls[0]["cmd"])
-        assert "-f <secret values file>" in " ".join(result.output.split())
+        assert "-f <secret values file>" in " ".join(result.output.replace("\\", " ").split())
 
 
 class TestSecretValuesFile:
@@ -526,7 +526,7 @@ class TestSecretValuesFile:
 
     def test_the_shown_command_names_the_file_not_the_password(self, calls):
         result = deploy(*BASE)
-        shown = " ".join(result.output.split())
+        shown = " ".join(result.output.replace("\\", " ").split())
         assert "-f <secret values file>" in shown
         assert "kpw" not in shown and "kafka.sasl.password" not in shown
 

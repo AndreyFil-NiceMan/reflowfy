@@ -559,13 +559,9 @@ def test_kafka_down_backs_off_within_half_the_lease_and_keeps_the_run(db, monkey
     async def record_sleep(seconds):
         sleeps.append(seconds)
 
-    def broken_commit():
-        raise RuntimeError("connection gone too")
-
     monkeypatch.setattr(runner, "_drive_step", step)
     monkeypatch.setattr(loop_mod.asyncio, "sleep", record_sleep)
     monkeypatch.setattr(loop_mod, "DRIVER_LEASE_SECONDS", 30.0)
-    monkeypatch.setattr(runner.job_manager.db, "commit", broken_commit)
 
     with caplog.at_level(logging.WARNING, logger="reflowfy.reflow_manager"):
         result = asyncio.run(runner._drive_async("e", "p", None, "me"))

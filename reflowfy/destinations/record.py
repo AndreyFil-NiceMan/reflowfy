@@ -172,6 +172,12 @@ class RecordDestination(BaseDestination):
             # time, where on_error="skip" would quietly skip them all.
             bind_options(options)
         self.options = options
+        self._start_job()
+
+    def _start_job(self) -> None:
+        """Forget the last job's routing: one instance returned by every
+        ``define_destination`` (built once, in ``__init__``) used to carry its groups,
+        its routed records and its ``failed_optional`` into the next job."""
         self._groups: List[BaseDestination] = []
         self._group_by_key: Dict[str, int] = {}
         # A group is required as soon as one record chose it without optional=.
@@ -231,12 +237,16 @@ class RecordDestination(BaseDestination):
         ]
 
     async def route(self, records: List[Any], runtime_params: Any) -> RouteResult:
-        """Choose a destination for every record. Nothing is sent.
+        """Choose a destination for every record of a job. Nothing is sent.
 
         Every record is routed before the caller sends any, so a record that fails
-        the job (``on_error="fail"``) fails it with nothing written.
+        the job (``on_error="fail"``) fails it with nothing written. Starts the job:
+        what an earlier job routed through this instance is forgotten.
         """
+        self._start_job()
+        return await self._route(records, runtime_params)
 
+    async def _route(self, records: List[Any], runtime_params: Any) -> RouteResult:
         results = await self._targets_of(records, runtime_params)
         kept: List[Any] = []
         skip_reasons: Dict[str, int] = {}
@@ -482,7 +492,7 @@ class RecordDestination(BaseDestination):
         unrouted = [r for r in records if id(r) not in self._groups_of_record]
         if not unrouted:
             return records
-        result = await self.route(unrouted, metadata if metadata is not None else {})
+        result = await self._route(unrouted, metadata if metadata is not None else {})
         skipped = len(unrouted) - len(result.records)
         if skipped:
             logger.warning(

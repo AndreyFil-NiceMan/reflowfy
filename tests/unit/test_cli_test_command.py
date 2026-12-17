@@ -319,8 +319,9 @@ class TestResolvePipeline:
 
         assert calls == ["discover"]
         assert pipeline_registry.get("cli_path_child") is not None
-        # Only the file's own pipelines are offered, not the whole project's.
-        assert result.exit_code == 1, result.output
+        # Only the file's own pipelines are offered, not the whole project's. Not naming
+        # one with --no-input is a usage error.
+        assert result.exit_code == 2, result.output
         assert "Found: cli_path_parent, cli_path_other" in result.output
 
     def test_a_file_outside_the_project_is_loaded_once(self, tmp_path):
@@ -328,7 +329,7 @@ class TestResolvePipeline:
         path = tmp_path / "elsewhere.py"
         _two_pipelines_file(path, "cli_outside_one", "cli_outside_two")
         result = invoke(str(path), "--no-input")
-        assert result.exit_code == 1
+        assert result.exit_code == 2
         assert "Found: cli_outside_one, cli_outside_two" in result.output
 
     def test_missing_file(self):
@@ -353,7 +354,7 @@ class TestResolvePipeline:
     def test_several_pipelines_with_no_input_refuses_to_guess(self, tmp_path):
         _two_pipelines_file(tmp_path / "several.py", "cli_multi_one", "cli_multi_two")
         result = invoke("several.py", "--no-input")
-        assert result.exit_code == 1
+        assert result.exit_code == 2  # a usage error, like a missing parameter
         assert "2 pipelines in that file; name the one you want" in result.output
         assert "Found: cli_multi_one, cli_multi_two" in result.output
 
@@ -973,7 +974,7 @@ class TestPushBatches:
         _push_keys_pipeline("cli_ids_none", _destination())
         result = invoke("cli_ids_none", "--no-input", "-p", "records=")
         assert result.exit_code == 2
-        assert "No records provided" in result.output
+        assert "--param records: empty value for an array parameter" in result.output
 
     def test_one_failed_job_of_one_fails_the_run(self):
         """Nothing partial about a run of one job: it fails without --fail-fast."""
@@ -1344,6 +1345,9 @@ class TestProjectProblems:
 
         recorder = _MarkupRecorder()
         monkeypatch.setattr(preview_inputs, "console", recorder)
+        # Only this test's failure: other modules' test pipelines fail to register too.
+        monkeypatch.setattr(pipeline_registry, "_failures", {})
+        monkeypatch.setattr(pipeline_discovery, "_load_failures", {})
         pipeline_registry.record_failure("cli_color_failure", ValueError("no URL"))
 
         preview_inputs.check_project()  # a registration failure alone: no exit

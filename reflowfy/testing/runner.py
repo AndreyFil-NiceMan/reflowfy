@@ -367,8 +367,10 @@ def execute(
                 ):
                     # What the manager does to every job at planning: a source a worker
                     # could not rebuild (SourceRoundTripError) fails here too, and a
-                    # literal credential in its config is warned about.
-                    SourceFactory.serialize(sub, pipeline_name=fork.name)
+                    # literal credential in its config is warned about. A source that is
+                    # not a BaseSource (a test double) has no descriptor to check.
+                    if isinstance(sub, BaseSource):
+                        SourceFactory.serialize(sub, pipeline_name=fork.name)
                     fetched, job.records, job.steps, job.destination = run_job_records(
                         sub, fork, job_params, limit=remaining
                     )

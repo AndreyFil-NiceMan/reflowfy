@@ -124,8 +124,9 @@ class TestRetryConfig:
         config = RetryConfig(retry_on=(RuntimeError,), never_retry=(NotImplementedError,))
         assert config.should_retry(RuntimeError(), step_defaults())
         assert not config.should_retry(NotImplementedError(), step_defaults())
-        # never_retry left None keeps the step's: a KeyError is still never retried.
-        assert not RetryConfig(retry_on=(KeyError,)).should_retry(KeyError(), step_defaults())
+        # never_retry left None keeps the step's, minus what retry_on names exactly.
+        assert RetryConfig(retry_on=(KeyError,)).should_retry(KeyError(), step_defaults())
+        assert not RetryConfig(retry_on=(RuntimeError,)).should_retry(KeyError(), step_defaults())
 
     def test_cause_chain_matched(self):
         try:

@@ -129,10 +129,8 @@ def _cli_leaves_no_trace(request):
     """An in-process CLI run changes process-wide state a later test would see: the
     ``reflowfy`` logger (setup_logging; a handler that does not propagate hides records
     from caplog), os.environ (LOG_JSON/LOG_LEVEL), sys.path and the pipeline registry.
-    Restore them after every test_cli_* test."""
-    if not request.node.fspath.basename.startswith("test_cli_"):
-        yield
-        return
+    Restore them after every test_cli_* test; the loggers after every test (other
+    tests run the CLI or setup_logging too)."""
     import logging
     import sys
 
@@ -141,6 +139,15 @@ def _cli_leaves_no_trace(request):
 
     loggers = [logging.getLogger(), logging.getLogger("reflowfy")]
     saved_loggers = [(lg, list(lg.handlers), lg.level, lg.propagate) for lg in loggers]
+    if not request.node.fspath.basename.startswith("test_cli_"):
+        try:
+            yield
+        finally:
+            for lg, handlers, level, propagate in saved_loggers:
+                lg.handlers[:] = handlers
+                lg.setLevel(level)
+                lg.propagate = propagate
+        return
     saved_env = dict(os.environ)
     saved_path = list(sys.path)
     saved_pipelines = dict(pipeline_registry._pipelines)

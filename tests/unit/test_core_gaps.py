@@ -16,6 +16,7 @@ from typing import Any, Dict, Iterator, List, Union
 import pytest
 
 from reflowfy.core import pipeline_discovery
+from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.abstract_pipeline import (
     AbstractPipeline,
     PipelineParameter,
@@ -206,8 +207,12 @@ class TestResolve:
     def pipeline(self, isolated_registry: None) -> Any:
         return _pipeline_class("gaps_unresolved_pipeline")()
 
-    def test_resolve_plans_the_source(self, pipeline: Any) -> None:
-        assert pipeline.resolve({}).jobs == [{"id": 1}]
+    def test_a_define_source_that_returns_records_is_refused_with_the_fix(
+        self, pipeline: Any
+    ) -> None:
+        # It used to plan the list as the jobs themselves, one job per record.
+        with pytest.raises(PipelineError, match="returned a list holding dict; return a source"):
+            pipeline.resolve({})
 
 
 # ----- PushPipeline --------------------------------------------------------------

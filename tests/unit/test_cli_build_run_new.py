@@ -312,7 +312,8 @@ class TestNew:
         assert pipeline.rate_limit == 3000
         assert (
             "Next: implement define_source and define_destination: they raise "
-            "'is not implemented' until you do, so reflowfy test fails." in result.output
+            "'is not implemented' until you do, so reflowfy test fails."
+            in " ".join(result.output.split())  # Rich wraps at the terminal's width
         )
         # The stub hooks fail loudly rather than silently doing nothing.
         with pytest.raises(reflowfy.PipelineError, match="define_source is not implemented"):

@@ -63,7 +63,8 @@ def rendered(tmp_path, monkeypatch) -> Path:
     result = CliRunner().invoke(app, ["init", "proj", "--name", "first_pipe"])
     assert result.exit_code == 0, result.output
     path = tmp_path / "proj" / "src" / "pipelines" / "first_pipe.py"
-    expected = TEMPLATE.read_text().replace('"simple_test_pipeline"', '"first_pipe"')
+    # Every mention, the docstring's `reflowfy test <name>` included.
+    expected = TEMPLATE.read_text().replace("simple_test_pipeline", "first_pipe")
     assert path.read_text() == expected
     assert 'name = "first_pipe"' in expected  # what `reflowfy test first_pipe` finds
     return TEMPLATE

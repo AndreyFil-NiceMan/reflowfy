@@ -275,7 +275,8 @@ class TestSend:
             await _dest().send([{"ok": 1}, {"when": dt.datetime(2026, 1, 1)}])
 
         assert str(excinfo.value) == (
-            "kafka_destination: record 2 of 2 is not JSON serializable: TypeError"
+            "kafka_destination: record 2 of 2 is not JSON serializable: "
+            "a datetime value (convert it to a str, number, list or dict)"
         )
         assert isinstance(excinfo.value.__cause__, TypeError)
         assert fake_producer.instances == []  # not even a producer: nothing was written

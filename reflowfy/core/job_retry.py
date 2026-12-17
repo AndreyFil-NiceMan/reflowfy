@@ -46,14 +46,20 @@ def default_retry_on() -> ExceptionTypes:
     """
     import httpx
 
-    return (
-        SourceError,
-        DestinationError,
-        TimeoutError,
-        asyncio.TimeoutError,
-        ConnectionError,
-        socket.gaierror,
-        httpx.TransportError,
+    # dict.fromkeys: asyncio.TimeoutError is TimeoutError since 3.11, listed once, so a
+    # config read back from a job message equals the one that wrote it.
+    return tuple(
+        dict.fromkeys(
+            (
+                SourceError,
+                DestinationError,
+                TimeoutError,
+                asyncio.TimeoutError,
+                ConnectionError,
+                socket.gaierror,
+                httpx.TransportError,
+            )
+        )
     )
 
 

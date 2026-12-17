@@ -120,6 +120,21 @@ class TestFanOut:
             for m in logs
         )
 
+    async def test_one_instance_used_for_two_jobs_starts_each_job_afresh(self):
+        # A fan_out built once (in __init__) and returned by every define_destination:
+        # the second job used to report the first job's failure as well, and keep its
+        # records alive.
+        class Broken(Sink):
+            async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None):
+                raise RuntimeError("down")
+
+        b = Broken("b")
+        dest = fan_out(Sink("a"), b, optional=[b])
+        for job in ("x", "y"):
+            await _route_and_send(dest, _records(job))
+            assert dest.failed_optional == ["Broken"]
+            assert len(dest.destinations) == 2
+
     async def test_an_optional_failure_that_is_not_a_destination_error_logs_its_type(self):
         class Broken(Sink):
             async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None):
@@ -317,10 +332,9 @@ class TestWorkerDedup:
         assert len(Sink.ledger["a"]) == 2 and len(Sink.ledger["b"]) == 2
 
     async def test_a_failed_optional_destination_gets_the_records_on_the_next_run(
-        self, request: pytest.FixtureRequest
+        self, register: Any, dedup_worker: Any
     ):
-        add_pipeline = request.getfixturevalue("register")
-        worker = request.getfixturevalue("dedup_worker")
+        add_pipeline, worker = register, dedup_worker
         # Its claims were kept: once it recovered, the records were "deduplicated" and
         # never written there.
 

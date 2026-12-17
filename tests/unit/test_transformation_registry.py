@@ -164,3 +164,32 @@ def test_another_function_under_the_name_of_a_hook_declared_one_is_refused() -> 
 
             def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
                 return records
+
+
+def test_a_module_imported_a_second_time_registers_its_transformations_again(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Discovery importing a file whose module was dropped from sys.modules (a test, or
+    # `reflowfy test path.py` after discovery) used to fail it: "already registered".
+    import importlib
+    import sys
+
+    (tmp_path / "unit_reimported.py").write_text(
+        "from reflowfy import BaseTransformation, transformation\n"
+        "@transformation('unit_reimported_fn')\n"
+        "def fn(records, params):\n"
+        "    return records\n"
+        "class Cls(BaseTransformation):\n"
+        "    name = 'unit_reimported_cls'\n"
+        "    def apply(self, records, runtime_params):\n"
+        "        return records\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    first = importlib.import_module("unit_reimported")
+    del sys.modules["unit_reimported"]
+    second = importlib.import_module("unit_reimported")
+
+    assert first.Cls is not second.Cls
+    assert transformation_registry.get("unit_reimported_cls") is second.Cls
+    assert transformation_registry.get("unit_reimported_fn") is second.fn
+    monkeypatch.delitem(sys.modules, "unit_reimported")

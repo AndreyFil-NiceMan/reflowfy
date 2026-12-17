@@ -207,7 +207,7 @@ async def test_a_job_whose_transformations_drop_everything_is_not_a_duplicate(
 
 
 async def test_a_job_whose_transformations_drop_everything_sends_nothing(
-    request, caplog, monkeypatch
+    register, worker, caplog, monkeypatch
 ):
     """A batch api_destination used to POST its body built from no records; reflowfy
     test and the docs already said such a job sends nothing."""
@@ -220,9 +220,9 @@ async def test_a_job_whose_transformations_drop_everything_sends_nothing(
         async def send_with_retry(self, records: List[Any], params: Dict[str, Any]) -> None:
             self.calls += 1
 
-    # Taken by name: this module imports these fixtures, so a parameter would shadow them.
-    add = request.getfixturevalue("register")
-    executor = request.getfixturevalue("worker")
+    # Parameters, not request.getfixturevalue: an async fixture cannot be set up from
+    # inside a running test.
+    add, executor = register, worker
     dest = Counting()
     add(FakePipeline("rd-none-sent", dest, transformations=[DropAll()]))
     import logging
