@@ -11,6 +11,7 @@ import json
 from fastapi import FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS
 from reflowfy.store.states import ExecutionState
 
 logger = logging.getLogger(__name__)
@@ -190,7 +191,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
     body_params = [p for p in params if _is_body_param(p)]
     query_params = [p for p in params if not _is_body_param(p)]
 
-    reserved = {"mode", "rate_limit", "record_rate_limit", "body"} & {p.name for p in params}
+    reserved = RESERVED_ROUTE_PARAMS & {p.name for p in params}
     if reserved:
         raise ValueError(
             f"Pipeline '{pipeline_name}' declares parameter(s) {sorted(reserved)} that collide "

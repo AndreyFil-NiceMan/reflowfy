@@ -160,3 +160,32 @@ class TestProjectProblems:
             f"pipeline name 'rc_shared_name' is used by 2 classes: "
             f"{MODULE}._First, {MODULE}._Second",
         ]
+
+    def test_a_parameter_named_like_the_run_routes_own_is_a_problem(self) -> None:
+        # The API built no route for it and validate passed it.
+        from typing_extensions import NotRequired
+
+        from reflowfy import AbstractPipeline, RuntimeParams
+
+        class ModeParams(RuntimeParams, total=False):
+            mode: NotRequired[str]
+            region: NotRequired[str]
+
+        class _ModePipeline(AbstractPipeline[ModeParams]):
+            name = "rc_mode_param"
+
+            def define_source(self, runtime_params: Any) -> Any:
+                raise NotImplementedError
+
+            def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+                return []
+
+            def define_destination(self, records: Any, runtime_params: Any) -> Any:
+                raise NotImplementedError
+
+        assert pipeline_registry.get("rc_mode_param") is not None
+        assert project_problems() == [
+            "pipeline 'rc_mode_param' declares parameter(s) ['mode'], reserved by its run "
+            "route (body, mode, rate_limit, record_rate_limit): it gets no API route; "
+            "rename them"
+        ]

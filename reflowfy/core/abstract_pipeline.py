@@ -451,6 +451,10 @@ _REQUIREDNESS_MARKERS = frozenset(
 # What a parameter can be: a JSON value of one of these kinds.
 _PARAM_TYPES = frozenset({str, int, float, bool, list, dict})
 
+# Names the generated run route takes for itself (``?mode=``, ``?rate_limit=``, the
+# body): a parameter named like one leaves the pipeline with no route.
+RESERVED_ROUTE_PARAMS = frozenset({"mode", "rate_limit", "record_rate_limit", "body"})
+
 
 def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
     """Derive the runtime parameter declarations from a params TypedDict.

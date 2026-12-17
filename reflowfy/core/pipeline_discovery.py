@@ -16,7 +16,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, cast
 
 logger = logging.getLogger(__name__)
 
@@ -179,4 +179,28 @@ def project_problems() -> List[str]:
         f"pipeline name '{name}' is used by {len(places)} classes: {', '.join(places)}"
         for name, places in sorted(pipeline_registry.conflicts().items())
     ]
+    problems += _reserved_param_problems()
+    return problems
+
+
+def _reserved_param_problems() -> List[str]:
+    """Pipelines with a parameter named like the run route's own: the API built no
+    route for them, and only its log said so (``validate`` passed them).
+    """
+    from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS, AbstractPipeline
+    from reflowfy.core.registry import pipeline_registry
+
+    problems: List[str] = []
+    # Tests register stand-ins with only a name; a real pipeline has parameters.
+    pipelines = [
+        p for p in pipeline_registry.list_all() if isinstance(cast(object, p), AbstractPipeline)
+    ]
+    for pipeline in sorted(pipelines, key=lambda p: p.name):
+        clash = sorted(RESERVED_ROUTE_PARAMS & {p.name for p in pipeline.get_all_parameters()})
+        if clash:
+            problems.append(
+                f"pipeline '{pipeline.name}' declares parameter(s) {clash}, reserved by its run "
+                f"route ({', '.join(sorted(RESERVED_ROUTE_PARAMS))}): it gets no API route; "
+                "rename them"
+            )
     return problems
