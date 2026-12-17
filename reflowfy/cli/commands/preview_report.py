@@ -4,6 +4,7 @@ Everything here is presentation; running the batch is ``commands.test``.
 """
 
 import inspect
+import sysconfig
 import json
 import traceback
 from dataclasses import dataclass, field
@@ -35,6 +36,23 @@ SAMPLE_SIZE = {0: 3, 1: 10}
 
 # Where the framework lives, so its frames can be dropped from tracebacks.
 FRAMEWORK_ROOT = str(Path(reflowfy.__file__).resolve().parent)
+
+# The standard library (asyncio's to_thread, the thread pool) runs every hook too: its
+# frames came before the user's line. Installed packages are kept (a library the
+# user's code called can be the place to look), though they may live under it.
+_STDLIB_ROOTS = tuple(
+    {str(Path(sysconfig.get_paths()[key]).resolve()) for key in ("stdlib", "platstdlib")}
+)
+_PACKAGE_ROOTS = tuple(
+    {str(Path(sysconfig.get_paths()[key]).resolve()) for key in ("purelib", "platlib")}
+)
+
+
+def _is_hidden(filename: str) -> bool:
+    path = str(Path(filename).resolve())
+    if path.startswith(FRAMEWORK_ROOT):
+        return True
+    return path.startswith(_STDLIB_ROOTS) and not path.startswith(_PACKAGE_ROOTS)
 
 
 @dataclass
@@ -194,7 +212,7 @@ def root_cause(exc: BaseException) -> BaseException:
 
 
 def user_frames(exc: BaseException) -> List[traceback.FrameSummary]:
-    """Traceback frames belonging to the user's code, framework frames dropped.
+    """Traceback frames belonging to the user's code, framework and stdlib frames dropped.
 
     The framework sits between the CLI and the user's ``apply``, so an
     unfiltered traceback is mostly reflowfy internals. If filtering leaves
@@ -205,7 +223,7 @@ def user_frames(exc: BaseException) -> List[traceback.FrameSummary]:
     if tb is None:
         return []
     frames = traceback.extract_tb(tb)
-    user = [f for f in frames if not str(Path(f.filename).resolve()).startswith(FRAMEWORK_ROOT)]
+    user = [f for f in frames if not _is_hidden(f.filename)]
     return user or list(frames)
 
 

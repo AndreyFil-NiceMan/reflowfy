@@ -1016,6 +1016,20 @@ class TestHelpers:
     def test_user_frames_without_traceback_is_empty(self):
         assert report_mod.user_frames(ValueError("no tb")) == []
 
+    def test_user_frames_leave_out_the_standard_library(self):
+        import copy
+
+        class Boom:
+            def __deepcopy__(self, memo):
+                raise ValueError("in user code")
+
+        try:
+            copy.deepcopy(Boom())
+        except ValueError as exc:
+            names = [frame.name for frame in report_mod.user_frames(exc)]
+        # copy.deepcopy (stdlib) ran between this test and the user's method.
+        assert names == ["test_user_frames_leave_out_the_standard_library", "__deepcopy__"]
+
 
 # ---------------------------------------------------------------------------
 # The picker for choices (reflowfy/cli/select.py), wired into the prompts
