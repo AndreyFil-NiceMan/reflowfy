@@ -189,3 +189,38 @@ class TestProjectProblems:
             "route (body, mode, rate_limit, record_rate_limit): it gets no API route; "
             "rename them"
         ]
+
+    def test_a_schedule_whose_params_the_pipeline_refuses_is_a_problem(self) -> None:
+        # Each fire failed with only a log line, and validate passed it.
+        from typing_extensions import Literal, Required
+
+        from reflowfy import AbstractPipeline, RuntimeParams
+        from reflowfy.core.abstract_pipeline import ScheduledRun
+
+        class RegionParams(RuntimeParams, total=False):
+            region: Required[Literal["us", "eu"]]
+
+        class _Scheduled(AbstractPipeline[RegionParams]):
+            name = "rc_scheduled"
+            schedules = [
+                ScheduledRun(name="ok", cron="0 1 * * *", params={"region": "us"}),
+                ScheduledRun(name="typo", cron="0 2 * * *", params={"regoin": "us"}),
+                ScheduledRun(name="bad", cron="0 3 * * *", params={"region": "asia"}),
+            ]
+
+            def define_source(self, runtime_params: Any) -> Any:
+                raise NotImplementedError
+
+            def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+                return []
+
+            def define_destination(self, records: Any, runtime_params: Any) -> Any:
+                raise NotImplementedError
+
+        assert pipeline_registry.get("rc_scheduled") is not None
+        assert project_problems() == [
+            "pipeline 'rc_scheduled' schedule 'typo' cannot run: Missing required parameter: "
+            "region; undeclared parameter(s) ['regoin']",
+            "pipeline 'rc_scheduled' schedule 'bad' cannot run: Invalid value for region: "
+            "'asia'. Must be one of: ['us', 'eu']",
+        ]
