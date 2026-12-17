@@ -682,6 +682,14 @@ def test_jobs_paging_out_of_range_is_422(client, db, params):
     assert client.get("/executions/e/jobs", params=params).status_code == 422
 
 
+def test_jobs_with_an_unknown_state_is_422_naming_the_states(client, db):
+    _execution(db, "running")
+    response = client.get("/executions/e/jobs", params={"state": "bogus"})
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail.startswith("Unknown job state 'bogus'") and "dispatched" in detail
+
+
 def test_jobs_of_an_unknown_execution_is_404(client):
     assert client.get("/executions/nope/jobs").status_code == 404
 

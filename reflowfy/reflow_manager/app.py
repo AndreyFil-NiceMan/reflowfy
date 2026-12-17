@@ -448,6 +448,12 @@ async def get_jobs(
     Without ``limit`` every job is returned, as before: for a run of millions of jobs,
     page instead.
     """
+    if state is not None and state not in JobState.ALL:
+        # It answered 200 with [] for a typo, as if the execution had no such jobs.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unknown job state '{state}': one of {', '.join(sorted(JobState.ALL))}",
+        )
     jobs = manager.job_manager.get_jobs(execution_id, state, limit=limit, offset=offset)
     if not jobs and not manager.get_execution(execution_id):
         raise HTTPException(
