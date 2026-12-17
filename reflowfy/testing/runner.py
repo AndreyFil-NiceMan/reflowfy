@@ -493,6 +493,13 @@ def run_pipeline(
     ]
     if len(given) > 1:
         raise ValueError(f"pass only one of records, jobs and source (got {', '.join(given)})")
+    if not isinstance(destination, BaseDestination) and destination not in ("capture", "real"):
+        # Anything else was taken as "capture": a test meant to send for real
+        # ("reel") passed against memory.
+        raise ValueError(
+            f"destination must be 'capture', 'real' or a destination instance, "
+            f"got {destination!r}"
+        )
 
     fork = private_copy(resolve_pipeline(pipeline))
     pushed = isinstance(fork, PushPipeline)

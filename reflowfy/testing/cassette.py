@@ -46,6 +46,7 @@ from typing import (
     NamedTuple,
     Optional,
     Pattern,
+    Sequence,
     Set,
     Tuple,
     Union,
@@ -56,6 +57,7 @@ from aiokafka.client import AIOKafkaClient
 from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.response import HTTPResponse
 
+from reflowfy.core.secrets import REDACTED, mask_url_password
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.types import wrap_as_record
 from reflowfy.execution.content_dedup import without_secrets
@@ -301,6 +303,27 @@ class MockSources:
         return None
 
 
+def stored_url(url: str, redact_query: Sequence[str] = ()) -> str:
+    """``url`` as a fixture keeps it: credential values masked.
+
+    A URL password and credential-named query values (``api_key``, ``token``,
+    ``key``…) are masked, and so are the query parameters named in
+    ``redact_query``. The same masking is applied to a live request before it is
+    looked up, so a fixture still replays. Fixture URLs used to be stored as sent,
+    with an ``?api_key=`` in the clear even under ``--redact api_key``.
+    """
+    masked = mask_url_password(url)
+    if not redact_query or "?" not in masked:
+        return masked
+    base, _, rest = masked.partition("?")
+    query, hash_sep, fragment = rest.partition("#")
+    pairs: List[str] = []
+    for pair in query.split("&"):
+        key, sep, _value = pair.partition("=")
+        pairs.append(f"{key}={REDACTED}" if sep and key in redact_query else pair)
+    return f"{base}?{'&'.join(pairs)}{hash_sep}{fragment}"
+
+
 class Session:
     """What answers for the outside world during one run (see the module docstring)."""
 
@@ -312,6 +335,7 @@ class Session:
         source_calls: Optional[List[Dict[str, Any]]] = None,
         strict_sources: bool = False,
         max_body_bytes: Optional[int] = None,
+        redact_query: Sequence[str] = (),
     ) -> None:
         if mode not in ("replay", "record", "passthrough"):
             raise ValueError(f"unknown mode {mode!r}")
@@ -320,6 +344,9 @@ class Session:
         self.sources = MockSources()
         self.strict_sources = strict_sources
         self.max_body_bytes = max_body_bytes
+        # Query parameters masked in stored URLs besides the credential-named ones
+        # (a fixture's ``--redact`` names), on recording and on lookup alike.
+        self.redact_query = [name.rsplit(".", 1)[-1] for name in redact_query]
         self.recorded_http: List[Dict[str, Any]] = []
         self.recorded_source_calls: List[Dict[str, Any]] = []
         # Set by the runner. ``in_job`` is true from the moment a job's records are
@@ -340,7 +367,11 @@ class Session:
         self._source_queue: Dict[Tuple[str, str], Deque[List[Any]]] = {}
         for exchange in http or []:
             request = exchange["request"]
-            key = (str(request["method"]).upper(), str(request["url"]), request.get("body_sha256"))
+            key = (
+                str(request["method"]).upper(),
+                stored_url(str(request["url"]), self.redact_query),
+                request.get("body_sha256"),
+            )
             self._http_queue.setdefault(key, deque()).append(exchange["response"])
         for call in source_calls or []:
             source = call["source"]
@@ -387,7 +418,9 @@ class Session:
         if mocked is not None:
             return mocked
         with self._lock:
-            queue = self._http_queue.get((method, url, body_hash(body)))
+            queue = self._http_queue.get(
+                (method, stored_url(url, self.redact_query), body_hash(body))
+            )
             stored = self._next(queue) if queue else None
         if stored is not None:
             return RawResponse(
@@ -397,7 +430,7 @@ class Session:
             )
         if self.mode == "replay":
             raise self.refuse(
-                f"{method} {url}",
+                f"{method} {stored_url(url, self.redact_query)}",
                 "Mock it (mock_http), re-record the fixture, or pass allow_network=True.",
             )
         return None
@@ -415,7 +448,7 @@ class Session:
         """Keep one real exchange; returns the response to hand back to the caller."""
         if self.max_body_bytes is not None and len(response.body) > self.max_body_bytes:
             raise FixtureError(
-                f"the response to {method} {url} is {len(response.body) // 1024} KB, over the "
+                f"the response to {method} {stored_url(url, self.redact_query)} is {len(response.body) // 1024} KB, over the "
                 f"{self.max_body_bytes // 1024} KB a fixture stores per response. Freeze the "
                 "step that makes this call (--freeze-step), or raise --max-body-kb."
             )
@@ -431,7 +464,11 @@ class Session:
         with self._lock:
             self.recorded_http.append(
                 {
-                    "request": {"method": method, "url": url, "body_sha256": body_hash(body)},
+                    "request": {
+                        "method": method,
+                        "url": stored_url(url, self.redact_query),
+                        "body_sha256": body_hash(body),
+                    },
                     "response": stored,
                 }
             )

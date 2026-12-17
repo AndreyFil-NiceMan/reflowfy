@@ -59,14 +59,19 @@ def test_the_generated_tests_pass_in_a_fresh_project(project: Path):
 def test_a_recorded_fixture_is_a_test(project: Path):
     fixtures = project / "tests" / "fixtures"
     recorded = cli(
-        project, "test", "people", "--no-input", "--limit", "20",
-        "--save-fixture", "tests/fixtures/sample.json",
+        project,
+        "test",
+        "people",
+        "--no-input",
+        "--limit",
+        "20",
+        "--save-fixture",
+        "tests/fixtures/sample.json",
     )
     assert recorded.returncode == 0, recorded.stdout + recorded.stderr
     assert "Fixture written" in recorded.stdout
-    # Neither of these is a fixture; both are left alone.
+    # Test data kept beside the fixtures is not a fixture: left alone.
     (fixtures / "notes.json").write_text('{"just": "json"}')
-    (fixtures / "broken.json").write_text("{nope")
     (project / "tests" / "other.json").write_text(
         json.dumps({"reflowfy_fixture": 1, "pipeline": "simple_test_pipeline"})
     )
@@ -86,7 +91,11 @@ def test_a_recorded_fixture_is_a_test(project: Path):
     assert "Traceback" not in failing.stdout and "reflowfy/testing" not in failing.stdout
 
     updated = cli(
-        project, "test", "people", "--fixture", "tests/fixtures/sample.json",
+        project,
+        "test",
+        "people",
+        "--fixture",
+        "tests/fixtures/sample.json",
         "--update-fixture",
     )
     assert updated.returncode == 0, updated.stdout + updated.stderr
@@ -104,6 +113,31 @@ def test_fixture_directories_are_configurable_and_other_errors_keep_their_traceb
     assert result.returncode == 1
     assert "test_fixture[missing]" in result.stdout
     assert "LookupError" in result.stdout and "No pipeline named 'nope'" in result.stdout
+
+
+def test_a_fixture_file_that_does_not_parse_fails_instead_of_vanishing(project: Path):
+    """A fixture cut short (a bad merge) used to be skipped: its test disappeared and
+    the run stayed green."""
+    fixtures = project / "tests" / "fixtures"
+    fixtures.mkdir(parents=True, exist_ok=True)
+    (fixtures / "broken.json").write_text('{"reflowfy_fixture": 1, "pipel')
+
+    result = pytest_in(project, "-v", "tests/fixtures")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "test_fixture[broken] FAILED" in result.stdout
+    assert "is not valid JSON" in result.stdout
+
+
+def test_is_broken_json(tmp_path: Path):
+    def write(name: str, text: str) -> Path:
+        path = tmp_path / name
+        path.write_text(text)
+        return path
+
+    assert reflowfy_pytest.is_broken_json(write("a.json", "{nope")) is True
+    assert reflowfy_pytest.is_broken_json(write("b.json", '{"other": 1}')) is False
+    assert reflowfy_pytest.is_broken_json(tmp_path / "absent.json") is False
 
 
 def test_is_fixture_file(tmp_path: Path):

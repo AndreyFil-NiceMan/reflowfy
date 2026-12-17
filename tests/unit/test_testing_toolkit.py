@@ -223,6 +223,11 @@ class TestRunPipeline:
             assert_ok(result)
         assert "failed: RuntimeError" in repr(result)
 
+    def test_an_unknown_destination_name_is_refused(self):
+        """ "reel" was taken as the capture: a test meant to send for real passed."""
+        with pytest.raises(ValueError, match="'capture', 'real' or a destination instance"):
+            run_pipeline(Orders, records=[{"id": 1, "amount": 3.0}], destination="reel")
+
     def test_destination_real_sends_to_what_the_pipeline_defined(self, mock_http):
         mock_http.post("https://billing.internal/orders", json={"ok": True})
         result = run_pipeline(Orders, records=[{"id": 1, "amount": 3.0}], destination="real")

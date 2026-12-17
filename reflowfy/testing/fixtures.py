@@ -227,6 +227,7 @@ def replay(
         http=copy.deepcopy(fixture.http),
         source_calls=copy.deepcopy(fixture.source_calls),
         strict_sources=True,
+        redact_query=fixture.redacted,
     )
     hooks = StepHooks(frozen={name: fixture.step_outputs[name] for name in frozen})
     with activate(session):
@@ -366,7 +367,7 @@ def record_fixture(
         raise ValueError(f"Invalid parameters: {'; '.join(errors)}")
 
     hooks = StepHooks(capture=set(freeze_steps))
-    session = Session("record", max_body_bytes=max_body_kb * 1024)
+    session = Session("record", max_body_bytes=max_body_kb * 1024, redact_query=list(redact_fields))
     with activate(session):
         result = execute(
             fork,

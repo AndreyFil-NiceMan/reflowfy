@@ -482,3 +482,45 @@ class TestKafka:
             assert await client.bootstrap() == "connected"
 
         assert calls == [client] and session.refused == []
+
+
+class TestStoredUrls:
+    """A fixture keeps request URLs with their credentials masked. They used to be
+    stored as sent: ``?api_key=…`` in the clear even under ``--redact api_key``."""
+
+    def test_credential_named_query_values_and_redacted_names_are_masked(self):
+        from reflowfy.testing.cassette import stored_url
+
+        url = "http://h/rate?region=eu&api_key=SECRET&page=2#top"
+        assert stored_url(url) == "http://h/rate?region=eu&api_key=***&page=2#top"
+        assert stored_url(url, ["region"]) == "http://h/rate?region=***&api_key=***&page=2#top"
+        assert stored_url("http://u:pw@h/x") == "http://u:***@h/x"
+        assert stored_url("http://h/plain", ["region"]) == "http://h/plain"
+
+    def test_recording_stores_the_masked_url_and_replay_still_matches(self):
+        from reflowfy.testing.cassette import RawResponse, Session
+
+        recorder = Session("record", redact_query=["customer.region"])
+        recorder.http_record(
+            "GET",
+            "http://h/rate?region=eu&token=SECRET",
+            None,
+            RawResponse(200, {"content-type": "application/json"}, b'{"rate": 1}'),
+        )
+        (exchange,) = recorder.recorded_http
+        assert exchange["request"]["url"] == "http://h/rate?region=***&token=***"
+
+        replay = Session("replay", http=recorder.recorded_http, redact_query=["region"])
+        answer = replay.http_lookup("GET", "http://h/rate?region=eu&token=SECRET", None)
+        assert answer is not None and answer.body == b'{"rate": 1}'
+
+    def test_an_old_fixture_with_the_secret_in_the_clear_still_replays(self):
+        from reflowfy.testing.cassette import Session
+
+        old = [
+            {
+                "request": {"method": "GET", "url": "http://h/x?api_key=K", "body_sha256": None},
+                "response": {"status": 200, "headers": {}, "body": {"ok": True}},
+            }
+        ]
+        assert Session("replay", http=old).http_lookup("GET", "http://h/x?api_key=K", None)
