@@ -122,11 +122,18 @@ def test_sql_id_range_windows_cover_each_row_once(ids: List[int], batch_size: in
     windows = [w for w, _ in planned]
     assert windows[0]["lo"] == ids[0]
     assert windows[-1]["lo"] <= ids[-1] < windows[-1]["hi"]
-    for w in windows:
-        assert w["hi"] - w["lo"] == batch_size
     for left, right in zip(windows, windows[1:]):
         assert left["hi"] == right["lo"]  # half-open [lo, hi): adjacent, no overlap
-    assert len(windows) == ceil((ids[-1] - ids[0] + 1) / batch_size)
+    stepped = ceil((ids[-1] - ids[0] + 1) / batch_size)
+    needed = ceil(len(ids) / batch_size)
+    if stepped <= 2 * needed + 10:  # dense: fixed steps of batch_size
+        for w in windows:
+            assert w["hi"] - w["lo"] == batch_size
+        assert len(windows) == stepped
+    else:  # sparse: windows cut at every batch_size-th id, none empty
+        assert len(windows) == needed
+        assert [len(got) for _, got in planned[:-1]] == [batch_size] * (needed - 1)
+        assert all(got for _, got in planned)
     for w, got in planned:  # each row lands in the window its id belongs to
         assert all(w["lo"] <= i < w["hi"] for i in got)
 

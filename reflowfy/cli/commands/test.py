@@ -30,7 +30,7 @@ if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotation
 from reflowfy.cli.utils import console
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.async_utils import run_coroutine_sync
-from reflowfy.core.planning import chunk
+from reflowfy.core.planning import ResolvedPlan, chunk
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.sources.static import StaticSource
 from reflowfy.observability.logging import get_logger, setup_logging
@@ -525,7 +525,13 @@ def register(app: typer.Typer) -> None:
             )
         # A run of one job has nothing to be partial about, so any failure fails it.
         # Some failed jobs of several are tolerated unless --fail-fast.
-        strict = opts.fail_fast or not runs_push_batches(resolved) or len(reports) <= 1
+        # Not when every job failed: a run that processed nothing is no partial success.
+        strict = (
+            opts.fail_fast
+            or not runs_push_batches(resolved)
+            or len(reports) <= 1
+            or len(failed) == len(reports)
+        )
 
         if opts.as_json:
             payload = {
@@ -757,6 +763,14 @@ def run_push_batches(
         )
         raise typer.Exit(2)  # a usage error, as when the parameter is not given at all
 
+    if len(pushed) > opts.limit:
+        # --limit caps the records of the whole run, as it does for a source; each job
+        # used to get the limit of its own.
+        console.print(
+            f"{indent}[dim]--limit {opts.limit}: previewing the first {opts.limit} of "
+            f"{len(pushed)} pushed records[/dim]"
+        )
+        pushed = pushed[: opts.limit]
     per_job: int = pipeline.records_per_job
     batches = chunk(pushed, per_job)
     console.print(
@@ -788,7 +802,10 @@ def run_push_batches(
             source = StaticSource(cast(List[Any], source))
         flat = {**flat_base, **planned.params}
         console.print(f"{inner}[bold]🔌 Source:[/bold] {summarize(source, opts.verbose)}")
-        render_params(flat, opts, indent=inner)
+        # What the job runs with: the manager's merge (no whole `records` list), not the
+        # execution's params, which printed every pushed record once per job.
+        merge = ResolvedPlan(params=flat, jobs=None, execution_only=pipeline.execution_only_params)
+        render_params(merge.job_params(planned), opts, indent=inner)
 
         report = run_batch(pipeline, source, flat, opts, label=label, indent=inner, depth=depth)
         reports.append(report)

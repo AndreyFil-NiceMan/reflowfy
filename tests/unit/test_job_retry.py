@@ -249,3 +249,43 @@ def test_default_hooks_do_nothing() -> None:
     assert pipeline.on_execution_complete(None, {}) is None  # type: ignore[arg-type]
     assert pipeline.on_execution_failed(None, {}) is None  # type: ignore[arg-type]
     assert pipeline.on_execution_cancelled(None, {}) is None  # type: ignore[arg-type]
+
+
+class TestRetryOnNamesAClassTheDefaultsNeverRetry:
+    """``retry_on=(KeyError,)`` used to do nothing: the default never_retry won."""
+
+    def test_job_retry_retries_what_retry_on_names(self):
+        from reflowfy.core.job_retry import JobRetryConfig
+
+        config = JobRetryConfig(retry_on=(KeyError,))
+        assert config.should_retry(KeyError("x"))
+        assert not config.should_retry(TypeError("x"))  # the rest of the defaults hold
+        assert not config.should_retry(PermanentDestinationError("api", "HTTP 404"))
+
+    def test_an_explicit_never_retry_still_wins(self):
+        from reflowfy.core.job_retry import JobRetryConfig
+
+        config = JobRetryConfig(retry_on=(KeyError,), never_retry=(KeyError,))
+        assert not config.should_retry(KeyError("x"))
+
+    def test_a_subclass_of_what_retry_on_names_is_not_freed(self):
+        from reflowfy.core.job_retry import JobRetryConfig
+
+        config = JobRetryConfig(retry_on=(DestinationError,))
+        assert config.should_retry(DestinationError("api", "HTTP 503"))
+        assert not config.should_retry(PermanentDestinationError("api", "HTTP 404"))
+
+    def test_the_round_trip_keeps_it(self):
+        from reflowfy.core.job_retry import JobRetryConfig
+
+        config = JobRetryConfig.from_dict(JobRetryConfig(retry_on=(KeyError,)).to_dict())
+        assert config.should_retry(KeyError("x"))
+
+    def test_step_retry_retries_what_retry_on_names(self):
+        from reflowfy.core.retry import RetryConfig, step_defaults
+
+        assert RetryConfig(retry_on=(KeyError,)).should_retry(KeyError("x"), step_defaults())
+        assert not RetryConfig(retry_on=(KeyError,), never_retry=(KeyError,)).should_retry(
+            KeyError("x"), step_defaults()
+        )
+        assert not RetryConfig().should_retry(KeyError("x"), step_defaults())

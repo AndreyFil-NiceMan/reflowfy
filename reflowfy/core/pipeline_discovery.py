@@ -114,6 +114,9 @@ def discover_and_load_pipelines(module_name: Optional[str] = None) -> int:
     if module_name is None:
         module_name = os.getenv("PIPELINE_MODULE", "pipelines")
 
+    # A fresh scan: a file deleted or fixed since the last one is no longer a failure.
+    _load_failures.clear()
+
     # Ensure current directory is in sys.path
     cwd = os.getcwd()
     if cwd not in sys.path:

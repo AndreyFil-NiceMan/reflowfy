@@ -429,6 +429,17 @@ class TestParams:
         assert unknown.stdout == ""
         assert "cli_no_such_pipeline" in unknown.stderr
 
+    def test_an_empty_value_for_a_typed_param_exits_2(self):
+        # It passed as "" and failed inside a step with a TypeError (exit 1).
+        _pipeline("cli_empty_int", params_type=CliParams)
+        for flag in ("limit_rows=", "flag=", "tags="):
+            result = invoke("cli_empty_int", "--no-input", "--dry-run", "-p", "env=x", "-p", flag)
+            assert result.exit_code == 2, result.output
+            assert "empty value for a" in result.output
+        # A str parameter may be empty.
+        result = invoke("cli_empty_int", "--no-input", "--dry-run", "-p", "env=")
+        assert result.exit_code == 0, result.output
+
     def test_malformed_param_flag(self):
         _pipeline("cli_malformed", params_type=CliParams)
         result = invoke("cli_malformed", "--no-input", "-p", "env")

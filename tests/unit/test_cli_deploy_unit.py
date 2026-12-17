@@ -243,8 +243,9 @@ class TestHelmCommand:
         assert result.exit_code == 0, result.output
         values = set_map(calls[0]["cmd"])
         assert values["kafka.sasl.username"] == "svc"
-        # A key naming a secret goes in the values file (helm reads it the same).
-        assert secrets(calls[0]) == {"kafka.sasl.existingSecret": "kafka-creds"}
+        # The secret's *name* is no credential: it stays a --set argument.
+        assert values["kafka.sasl.existingSecret"] == "kafka-creds"
+        assert secrets(calls[0]) == {}
         assert "kafka.sasl.password" not in values
 
     def test_no_sasl(self, calls):

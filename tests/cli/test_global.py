@@ -4,7 +4,7 @@ import pytest
 
 import reflowfy
 
-COMMANDS = ["init", "new", "run", "build", "check", "deploy", "test"]
+COMMANDS = ["init", "new", "run", "build", "check", "deploy", "test", "validate"]
 
 
 @pytest.mark.parametrize("args", [["--version"], ["-v"], ["version"]])

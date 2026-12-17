@@ -71,6 +71,16 @@ def default_never_retry() -> ExceptionTypes:
     )
 
 
+def unless_named(never_retry: ExceptionTypes, retry_on: ExceptionTypes) -> ExceptionTypes:
+    """The default ``never_retry`` minus the classes ``retry_on`` names exactly.
+
+    ``retry_on=(KeyError,)`` used to do nothing: ``KeyError`` is in the default
+    ``never_retry``, which wins. A class named on purpose is retried; a subclass of one
+    is not freed (``retry_on=(DestinationError,)`` still never retries an HTTP 4xx).
+    """
+    return tuple(t for t in never_retry if t not in retry_on)
+
+
 def _type_name(error_type: Type[BaseException]) -> str:
     return f"{error_type.__module__}.{error_type.__qualname__}"
 
@@ -132,7 +142,8 @@ class JobRetryConfig:
         retry_on: Errors that are retried (anywhere in the error's cause chain).
             Default: :func:`default_retry_on`.
         never_retry: Errors that are never retried, even when they match ``retry_on``
-            (wins). Default: :func:`default_never_retry`.
+            (wins). Default: :func:`default_never_retry`, minus any class ``retry_on``
+            names exactly.
 
     A retried job runs again from the start: records it had already sent are sent again,
     unless the pipeline uses ``enable_duplicate_records = False``.
@@ -165,6 +176,9 @@ class JobRetryConfig:
                 for t in value  # pyright: ignore[reportUnknownVariableType]
             ):
                 raise TypeError(f"JobRetryConfig.{name} must be a tuple of exception classes")
+        if self.never_retry == default_never_retry() and self.retry_on != default_retry_on():
+            # never_retry left at its default: what retry_on names exactly is retried.
+            object.__setattr__(self, "never_retry", unless_named(self.never_retry, self.retry_on))
 
     def should_retry(self, error: BaseException) -> bool:
         """Whether this error may be retried (retries left is the caller's check)."""

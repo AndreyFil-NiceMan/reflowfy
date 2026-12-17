@@ -151,6 +151,28 @@ def test_sends_to_the_api(project):
     mine = [b for b in stats["batches"] if b["extra_body_fields"].get("cli_run") == run_id]
     assert [b["record_count"] for b in mine] == [7]
 
+    # --json counts what reached the API: records_sent is records, sent_count sends.
+    json_run = uuid.uuid4().hex
+    as_json = cli(
+        project,
+        "test",
+        "cli_sends",
+        "--no-input",
+        "--json",
+        "-p",
+        f"run={json_run}",
+        "-p",
+        "to=api",
+    )
+    assert as_json.code == 0, str(as_json)
+    batches = as_json.json["batches"]
+    assert sum(b["records_sent"] for b in batches) == 7
+    assert sum(b["sent_count"] for b in batches) == 1  # one request per job, one job
+    assert all(b["tree_ok"] and b["ok"] for b in batches)
+    stats = httpx.get(f"{WEBHOOK}/stats", timeout=10).json()
+    sent = [b for b in stats["batches"] if b["extra_body_fields"].get("cli_run") == json_run]
+    assert [b["record_count"] for b in sent] == [7]
+
 
 @pytest.mark.parametrize("source", ["elastic", "sql"])
 def test_reads_a_real_source(project, source):
@@ -171,6 +193,31 @@ def test_reads_a_real_source(project, source):
     (batch,) = result.json["batches"]
     assert batch["records_fetched"] == 25
 
+
+NEEDS_ENV = """
+import os
+from typing import Any, List
+
+from reflowfy import AbstractPipeline, RuntimeParams, console_destination, mock_source
+
+
+class NeedsEnv(AbstractPipeline[RuntimeParams]):
+    name = "cli_needs_env"
+
+    def __init__(self) -> None:
+        if not os.environ.get("CLI_NEEDS_ENV_URL"):
+            raise ValueError("set CLI_NEEDS_ENV_URL")
+        super().__init__()
+
+    def define_source(self, runtime_params: RuntimeParams) -> Any:
+        return mock_source([{"n": 1}])
+
+    def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return []
+
+    def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return console_destination()
+"""
 
 EMPTY_READS = """
 import os
@@ -337,6 +384,8 @@ def test_a_started_pipeline_runs_at_the_call_and_sends_for_real(project):
     assert result.code == 0, str(result)
     out = " ".join(result.out.split())  # the terminal width wraps long lines
     assert out.count("↳ start_pipeline → cli_follow_child (depth 1, 1 records)") == 3
+    # How a followed run is timed is said once, though three runs were followed.
+    assert out.count("Pipelines it starts run at the call;") == 1
     assert "production starts 1 run with 3 records" in out
     assert asyncio.run(_consume(run_id, 3)) == 3
 
@@ -345,6 +394,7 @@ def test_a_started_pipeline_runs_at_the_call_and_sends_for_real(project):
     (batch,) = as_json.json["batches"]
     assert [child["pipeline"] for child in batch["children"]] == ["cli_follow_child"] * 3
     assert all(child["ok"] and child["depth"] == 1 for child in batch["children"])
+    assert batch["tree_ok"] is True
     assert batch["start_notes"] and "production starts 1 run" in batch["start_notes"][0]
 
     listed = cli(project, "test", "cli_follow_parent", "--no-input", "--no-follow-starts")
@@ -359,6 +409,68 @@ def test_a_started_pipeline_that_fails_fails_the_command(project):
     assert result.code == 1, str(result)
     assert "child broke" in result.text
     assert "event=pipeline_start_follow_failed" in result.text
+    out = " ".join(result.out.split())
+    assert "✗ started pipeline cli_follow_broken_child failed (depth 1); see above" in out
+
+    as_json = cli(project, "test", "cli_follow_broken_parent", "--no-input", "--json")
+    assert as_json.code == 1, str(as_json)
+    (batch,) = as_json.json["batches"]
+    assert (batch["ok"], batch["tree_ok"], as_json.json["ok"]) == (True, False, False)
+
+
+def test_a_project_that_does_not_load_is_reported(project):
+    """`reflowfy validate` lists every pipeline and every problem the services would hit
+    loading this project; `reflowfy test` refuses to run any pipeline of it until fixed,
+    except for a pipeline that only failed to construct here, which is a warning."""
+    project.write_pipeline("cli_sends", SENDS)
+    clean = cli(project, "validate")
+    assert clean.code == 0, str(clean)
+    assert "✓ cli_sends" in clean.out and "✓ my_pipeline" in clean.out
+    assert "pipeline(s) load cleanly" in clean.out
+
+    broken = project.write_pipeline("cli_broken", "def oops(:\n    pass\n")
+    listed = cli(project, "validate")
+    assert listed.code == 1, str(listed)
+    out = " ".join(listed.out.split())
+    assert "✓ cli_sends" in out
+    assert "cli_broken.py: SyntaxError" in out and "1 problem(s) found" in out
+    refused = cli(project, "test", "cli_sends", "--no-input", "--dry-run")
+    assert refused.code == 1, str(refused)
+    assert "cli_broken.py failed to load: SyntaxError" in " ".join(refused.out.split())
+    assert "Fetched" not in refused.out
+    broken.unlink()
+
+    twice = SENDS.replace("class Sends(", "class SendsAgain(")
+    project.write_pipeline("cli_sends_again", twice)
+    clash = cli(project, "validate")
+    assert clash.code == 1, str(clash)
+    assert "pipeline name 'cli_sends' is used by 2 classes" in " ".join(clash.out.split())
+    named = cli(project, "test", "cli_sends", "--no-input", "--dry-run")
+    assert named.code == 1, str(named)
+    assert "rename one" in " ".join(named.out.split())
+    (project.path / "src/pipelines/cli_sends_again.py").unlink()
+
+    project.write_pipeline("cli_needs_env", NEEDS_ENV)
+    failing = cli(project, "validate")
+    assert failing.code == 1, str(failing)
+    assert (
+        "pipeline 'cli_needs_env' failed to register: ValueError: set CLI_NEEDS_ENV_URL"
+        in " ".join(failing.out.split())
+    )
+    warned = cli(project, "test", "cli_sends", "--no-input", "--dry-run")
+    assert warned.code == 0, str(warned)
+    assert "Pipeline 'cli_needs_env' failed to register" in " ".join(warned.out.split())
+
+
+def test_discovery_progress_shows_only_with_v(project):
+    project.write_pipeline("cli_sends", SENDS)
+    quiet = cli(project, "test", "cli_sends", "--no-input", "--dry-run")
+    assert quiet.code == 0, str(quiet)
+    assert "Discovering components" not in quiet.text
+    assert "component file(s) total" not in quiet.text
+    loud = cli(project, "test", "cli_sends", "--no-input", "--dry-run", "-v")
+    assert loud.code == 0, str(loud)
+    assert "Discovering components" in loud.text
 
 
 def test_a_push_preview_plans_the_jobs_production_runs():

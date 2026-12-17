@@ -272,6 +272,10 @@ class TestNew:
         assert pipeline._params_type is not None
         assert pipeline._params_type.__name__ == "OrderSyncPipelineParams"
         assert pipeline.rate_limit == 3000
+        assert (
+            "Next: implement define_source and define_destination: they raise "
+            "'is not implemented' until you do, so reflowfy test fails." in result.output
+        )
         # The stub hooks fail loudly rather than silently doing nothing.
         with pytest.raises(reflowfy.PipelineError, match="define_source is not implemented"):
             pipeline.define_source({})
@@ -298,6 +302,8 @@ class TestNew:
         text = path.read_text()
         assert "class OrderPushPipeline(PushPipeline[OrderPushPipelineParams]):" in text
         assert "records_per_job = 100" in text
+        assert "Next: implement define_destination: they raise" in result.output
+        assert "define_source and" not in result.output
 
         _import(path, "generated_order_push")
         pipeline = pipeline_registry.get("order_push")
@@ -489,6 +495,73 @@ class TestInit:
         compile(text, "fallback_pipe.py", "exec")
         assert not (tmp_path / "proj" / ".env").exists()
         assert "Could not create tests" in result.output
+
+    FOLDERS = ("pipelines", "sources", "destinations", "transformations", "queries")
+
+    def test_a_folder_already_there_says_exists(self, tmp_path):
+        (tmp_path / "proj" / "src" / "pipelines").mkdir(parents=True)
+
+        first = cli("init", "proj", "--agent", "none")
+
+        assert first.exit_code == 0, first.output
+        assert "✔ Exists src/pipelines/" in first.output
+        assert "Created src/pipelines/" not in first.output
+        for folder in self.FOLDERS[1:]:
+            assert f"✅ Created src/{folder}/" in first.output
+
+        again = cli("init", "proj", "--agent", "none")
+
+        assert again.exit_code == 0, again.output
+        for folder in self.FOLDERS:
+            assert f"✔ Exists src/{folder}/" in again.output
+            assert f"Created src/{folder}/" not in again.output
+
+    def test_the_agents_note_without_agents(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("REFLOWFY_DOCS_URL", raising=False)
+        result = cli("init", "proj", "--agent", "none")
+        assert result.exit_code == 0, result.output
+        assert "Coding agents: none set up (reflowfy skill install adds them)." in result.output
+        assert "AGENTS.md and the reflowfy skill were written" not in result.output
+        assert not (tmp_path / "proj" / "AGENTS.md").exists()
+
+    def test_the_agents_note_without_a_docs_server(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("REFLOWFY_DOCS_URL", raising=False)
+        result = cli("init", "proj", "--agent", "claude")
+        assert result.exit_code == 0, result.output
+        assert (
+            "Coding agents: AGENTS.md and the reflowfy skill were written, but no docs"
+            in result.output
+        )
+        assert "server is configured: reflowfy skill install --docs-url <address>." in result.output
+        assert "over MCP from" not in result.output
+        assert (tmp_path / "proj" / "AGENTS.md").exists()
+
+    @pytest.mark.parametrize("given", ["http://docs.local:8080", "http://docs.local:8080/mcp"])
+    def test_the_agents_note_names_the_docs_server(self, tmp_path, monkeypatch, given):
+        monkeypatch.delenv("REFLOWFY_DOCS_URL", raising=False)
+        result = cli("init", "proj", "--agent", "claude", "--docs-url", given)
+        assert result.exit_code == 0, result.output
+        assert "the docs over MCP from http://docs.local:8080/mcp." in result.output
+        assert "no docs" not in result.output
+        assert "/mcp/mcp" not in result.output
+
+
+class TestReportInstall:
+    def test_it_returns_what_it_did(self, tmp_path, monkeypatch):
+        from reflowfy.agent import InstallResult
+        from reflowfy.cli.commands.skill_cmd import report_install
+
+        monkeypatch.delenv("REFLOWFY_DOCS_URL", raising=False)
+        first = report_install(tmp_path, "claude", False, "http://docs.local:8080")
+
+        assert isinstance(first, InstallResult)
+        assert "AGENTS.md" in first.created and "CLAUDE.md" in first.created
+        assert (first.docs_url, first.docs_mcp) == ("http://docs.local:8080", True)
+
+        again = report_install(tmp_path, "claude", False)
+
+        assert "AGENTS.md" in again.kept
+        assert (again.docs_url, again.docs_mcp) == (None, False)
 
 
 # ---------------------------------------------------------------------------

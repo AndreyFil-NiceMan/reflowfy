@@ -10,7 +10,7 @@ it is spliced in with ``{{ name | ident }}``, which only accepts
 
 import inspect
 import re
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from jinja2 import BaseLoader, Environment, TemplateSyntaxError, Undefined, UndefinedError
 from sqlalchemy import bindparam, create_engine, text
@@ -74,6 +74,10 @@ def validate_identifier(name: Any, what: str) -> str:
     if not isinstance(name, str) or not _IDENT.fullmatch(name):
         raise SqlTemplateError(f"{what} {name!r} is not an identifier ([A-Za-z_][A-Za-z0-9_.]*)")
     return name
+
+
+#: time_column values already warned about (sql_time_column_unused), once per process.
+_TIME_COLUMN_WARNED: Set[str] = set()
 
 
 def _line_comment_at(line: str) -> Optional[int]:
@@ -317,6 +321,67 @@ def _rows(result: Any) -> Records:
     ]
 
 
+def _check_batch_size(value: object) -> int:
+    """``batch_size`` as a positive int: 0 or less planned windows forever."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"sql_source: batch_size must be an int >= 1, got {value!r}")
+    return value
+
+
+def _int_id(id_column: str, value: Any) -> int:
+    """An ``id_column`` value as an int, or an error naming the column (not the value)."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"sql_source: id_column {id_column!r} must hold integers to be split into "
+            f"ranges; it holds {type(value).__name__}. Leave id_column off for one job."
+        ) from None
+
+
+def _windows(
+    engine: Engine,
+    id_column: str,
+    base_query: str,
+    binds: Dict[str, Any],
+    lo: int,
+    hi: int,
+    count: int,
+    batch_size: int,
+) -> List[Tuple[int, int]]:
+    """Every window ``[lo, hi)``, in order.
+
+    Steps of ``batch_size`` from ``lo``, unless the ids are sparse: ids 1 and 10**9
+    made a million windows, nearly all empty. Then the edges are every
+    ``batch_size``-th id, read with ``ROW_NUMBER()`` (ties share a window).
+    """
+    stepped = (hi - lo) // batch_size + 1
+    needed = -(-count // batch_size)
+    if stepped <= 2 * needed + 10:
+        windows = [(cur, cur + batch_size) for cur in range(lo, hi + 1, batch_size)]
+        method = "range"
+    else:
+        numbered = (
+            f"SELECT {id_column} AS edge FROM (SELECT {id_column}, ROW_NUMBER() OVER "
+            f"(ORDER BY {id_column}) AS rn FROM ({base_query}\n) AS sub "
+            f"WHERE {id_column} IS NOT NULL) AS numbered "
+            f"WHERE (rn - 1) % {batch_size} = 0 ORDER BY edge"
+        )
+        with engine.connect() as conn:
+            rows = conn.execute(_statement(numbered, binds), binds).fetchall()
+        edges = sorted({_int_id(id_column, r[0]) for r in rows} | {lo})
+        windows = list(zip(edges, edges[1:] + [hi + 1]))
+        method = "row_number"
+    logger.info(
+        "sql_source: %d windows of %s (%s)",
+        len(windows),
+        id_column,
+        method,
+        extra={"event": "sql_windows_planned", "windows": len(windows), "method": method},
+    )
+    return windows
+
+
 class SqlSource(BaseSource):
     """
     SQL database source connector.
@@ -361,8 +426,11 @@ class SqlSource(BaseSource):
                 rendered SQL and its binds with ``template=False``.
             **engine_kwargs: Additional SQLAlchemy engine parameters
         """
-        if time_column is not None and template:
-            # Only where the user wrote it: planned slices are rebuilt with template=False.
+        if not isinstance(batch_size, str):  # a template is checked once resolved
+            _check_batch_size(batch_size)
+        if time_column is not None and time_column not in _TIME_COLUMN_WARNED:
+            # Once per process and column: the source is rebuilt per job and per check.
+            _TIME_COLUMN_WARNED.add(time_column)
             logger.warning(
                 "sql_source: time_column=%r is not used and splits nothing; "
                 "use id_column= to split, or a WHERE on the column in the query",
@@ -472,37 +540,51 @@ class SqlSource(BaseSource):
                 yield self
             return
 
-        batch_size = resolved.get("batch_size", 1000)
-        min_max = (
-            f"SELECT MIN({id_column}) AS lo, MAX({id_column}) AS hi FROM ({base_query}\n) AS sub"
+        batch_size = _check_batch_size(resolved.get("batch_size", 1000))
+        counts = (
+            f"SELECT MIN({id_column}) AS lo, MAX({id_column}) AS hi, COUNT({id_column}) AS n, "
+            f"COUNT(*) - COUNT({id_column}) AS nulls FROM ({base_query}\n) AS sub"
         )
         with engine.connect() as conn:
-            row = conn.execute(_statement(min_max, binds), binds).fetchone()
-        if not row or row[0] is None:
-            return
-        lo, hi = int(row[0]), int(row[1])
+            row = conn.execute(_statement(counts, binds), binds).fetchone()
+        nulls = int(row[3] or 0) if row else 0
 
         lo_name, hi_name = f"{BIND_PREFIX}lo", f"{BIND_PREFIX}hi"
-        windowed = (
-            f"SELECT * FROM ({base_query}\n) AS sub "
-            f"WHERE {id_column} >= :{lo_name} AND {id_column} < :{hi_name}"
-        )
-        cur = lo
-        while cur <= hi:
-            nxt = cur + batch_size
+
+        def window(where: str, extra: Dict[str, Any], slice_: Dict[str, Any]) -> "SqlSource":
             sub = SqlSource(
                 connection_url=resolved["connection_url"],
-                query=windowed,
+                query=f"SELECT * FROM ({base_query}\n) AS sub WHERE {where}",
                 id_column=None,
                 time_column=resolved.get("time_column"),
                 batch_size=batch_size,
-                params={**binds, lo_name: cur, hi_name: nxt},
+                params={**binds, **extra},
                 template=False,
                 **self._engine_kwargs(),
             )
-            sub.config["slice"] = {"lo": cur, "hi": nxt}
-            yield sub
-            cur = nxt
+            sub.config["slice"] = slice_
+            return sub
+
+        if row and row[0] is not None:
+            lo, hi = _int_id(id_column, row[0]), _int_id(id_column, row[1])
+            windows = _windows(
+                engine, id_column, base_query, binds, lo, hi, int(row[2]), batch_size
+            )
+            for cur, nxt in windows:
+                yield window(
+                    f"{id_column} >= :{lo_name} AND {id_column} < :{hi_name}",
+                    {lo_name: cur, hi_name: nxt},
+                    {"lo": cur, "hi": nxt},
+                )
+        if nulls:
+            # A NULL id is in no range: those rows used to be read by no job.
+            logger.info(
+                "sql_source: %d rows have no %s; one job reads them",
+                nulls,
+                id_column,
+                extra={"event": "sql_null_ids_planned", "null_rows": nulls},
+            )
+            yield window(f"{id_column} IS NULL", {}, {"null": True})
 
     def health_check(self) -> bool:
         """Check database connectivity."""

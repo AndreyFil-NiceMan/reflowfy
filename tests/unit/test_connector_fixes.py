@@ -332,6 +332,16 @@ class TestSqlTrailingComments:
 
 
 class TestSqlTimeColumn:
+    @pytest.fixture(autouse=True)
+    def _fresh(self) -> Iterator[None]:
+        from reflowfy.sources import sql
+
+        saved = set(sql._TIME_COLUMN_WARNED)
+        sql._TIME_COLUMN_WARNED.clear()
+        yield
+        sql._TIME_COLUMN_WARNED.clear()
+        sql._TIME_COLUMN_WARNED.update(saved)
+
     def test_time_column_logs_that_it_is_unused(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING):
             sql_source("sqlite://", "SELECT 1", time_column="created_at")
@@ -340,14 +350,15 @@ class TestSqlTimeColumn:
         assert "time_column='created_at' is not used" in warning["message"]
         assert "use id_column=" in warning["message"]
 
-    def test_no_warning_without_time_column_or_for_a_planned_slice(
+    def test_it_warns_once_however_often_the_source_is_rebuilt(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.WARNING):
             sql_source("sqlite://", "SELECT 1")
-            # Planned slices are rebuilt with template=False: the user was warned once.
+            for _ in range(3):  # a round-trip check and every job rebuild the source
+                SqlSource("sqlite://", "SELECT 1", time_column="created_at")
             SqlSource("sqlite://", "SELECT 1", time_column="created_at", template=False)
-        assert _events(caplog, "sql_time_column_unused") == []
+        assert len(_events(caplog, "sql_time_column_unused")) == 1
 
 
 # --- credentials hidden in reprs and console output --------------------------------------
@@ -469,3 +480,88 @@ class TestTestingSerializesSources:
         warnings = _events(caplog, "literal_secret_serialized")
         assert [(w["pipeline_name"], w["field"]) for w in warnings] == [(name, "token")]
         assert all("tok-literal" not in w["message"] for w in warnings)
+
+
+class TestSqlSplitWindows:
+    """Round-2 findings on ``sql_source(id_column=...)`` planning."""
+
+    @staticmethod
+    def _db(tmp_path: Path, rows: List[Tuple[Any, str]], kind: str = "INTEGER") -> str:
+        import sqlite3
+
+        path = tmp_path / "w.db"
+        conn = sqlite3.connect(path)
+        conn.execute(f"CREATE TABLE t (id {kind}, v TEXT)")
+        conn.executemany("INSERT INTO t VALUES (?, ?)", rows)
+        conn.commit()
+        conn.close()
+        return f"sqlite:///{path}"
+
+    @staticmethod
+    def _read(url: str, batch_size: int) -> Tuple[List[Dict[str, Any]], List[str]]:
+        from reflowfy.sources.sql import SqlSource
+
+        source = SqlSource(url, "SELECT * FROM t", id_column="id", batch_size=batch_size)
+        subs = list(source.split({}))
+        values = sorted(r["data"]["v"] for s in subs for r in s.fetch({}))
+        for s in [source, *subs]:
+            if s._engine is not None:  # pyright: ignore[reportPrivateUsage]
+                s._engine.dispose()  # pyright: ignore[reportPrivateUsage]
+        return [s.config["slice"] for s in subs], values
+
+    @pytest.mark.parametrize("bad", [0, -5, True, 2.5])
+    def test_a_batch_size_below_one_is_refused(self, bad: Any) -> None:
+        # 0 or less planned windows forever.
+        from reflowfy.sources.sql import SqlSource
+
+        with pytest.raises(ValueError, match="batch_size must be an int >= 1"):
+            SqlSource("sqlite://", "SELECT 1", batch_size=bad)
+
+    def test_a_templated_batch_size_is_checked_once_resolved(self, tmp_path: Path) -> None:
+        from reflowfy.sources.sql import SqlSource
+
+        url = self._db(tmp_path, [(1, "a")])
+        source = SqlSource(url, "SELECT * FROM t", id_column="id", batch_size="{{ size }}")
+        with pytest.raises(ValueError, match="batch_size must be an int >= 1"):
+            list(source.split({"size": 0}))
+
+    def test_rows_with_a_null_id_get_a_job_of_their_own(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # They matched no range and were read by no job.
+        url = self._db(tmp_path, [(1, "a"), (None, "b"), (3, "c"), (None, "d")])
+        with caplog.at_level(logging.INFO):
+            slices, values = self._read(url, 2)
+        assert values == ["a", "b", "c", "d"]
+        assert slices[-1] == {"null": True}
+        events = [getattr(r, "event", None) for r in caplog.records]
+        assert "sql_null_ids_planned" in events
+
+    def test_only_null_ids_is_one_job(self, tmp_path: Path) -> None:
+        url = self._db(tmp_path, [(None, "a"), (None, "b")])
+        slices, values = self._read(url, 10)
+        assert slices == [{"null": True}] and values == ["a", "b"]
+
+    def test_sparse_ids_are_windowed_from_the_data(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # Ids 1 and 10**9 at batch_size=1000 planned a million windows.
+        url = self._db(tmp_path, [(1, "a"), (5, "b"), (10**9, "c")])
+        with caplog.at_level(logging.INFO):
+            slices, values = self._read(url, 2)
+        assert values == ["a", "b", "c"]
+        assert slices == [{"lo": 1, "hi": 10**9}, {"lo": 10**9, "hi": 10**9 + 1}]
+        planned = [r for r in caplog.records if getattr(r, "event", None) == "sql_windows_planned"]
+        assert getattr(planned[-1], "method") == "row_number"
+
+    def test_tied_ids_at_an_edge_share_a_window(self, tmp_path: Path) -> None:
+        rows = [(1, "a"), (7, "b"), (7, "c"), (7, "d"), (10**6, "e")]
+        slices, values = self._read(self._db(tmp_path, rows), 2)
+        assert values == ["a", "b", "c", "d", "e"]
+        assert len(slices) == 3  # edges 1, 7, 10**6: the three 7s in one window
+
+    def test_a_text_id_column_names_the_column_not_the_value(self, tmp_path: Path) -> None:
+        url = self._db(tmp_path, [("secret-ish", "a")], kind="TEXT")
+        with pytest.raises(ValueError, match="id_column 'id' must hold integers") as info:
+            self._read(url, 10)
+        assert "secret-ish" not in str(info.value)

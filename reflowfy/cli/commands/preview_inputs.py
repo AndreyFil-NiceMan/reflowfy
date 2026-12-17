@@ -138,7 +138,7 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
             f"[red]❌ {len(pipelines)} pipelines in that file; name the one you want.[/red]"
         )
         console.print(f"[dim]Found: {', '.join(p.name for p in pipelines)}[/dim]")
-        raise typer.Exit(1)
+        raise typer.Exit(2)  # a usage error, like a missing parameter with --no-input
 
     from rich.prompt import Prompt
 
@@ -222,6 +222,15 @@ def collect_params(
     for param in parameters:
         # 1. Given on the command line.
         if param.name in supplied:
+            if supplied[param.name] == "" and param.param_type is not str:
+                # An empty value is not a number, a bool or a list; it used to pass as
+                # "" and fail inside a step with a TypeError (exit 1).
+                console.print(
+                    f"[red]❌ --param {escape(param.name)}: empty value for a "
+                    f"{escape(param.type_name)} parameter; leave the --param out to use "
+                    "the default[/red]"
+                )
+                raise typer.Exit(2)
             params[param.name] = param.coerce(supplied[param.name])
             problem = _type_problem(param, supplied[param.name], params[param.name])
             if problem:

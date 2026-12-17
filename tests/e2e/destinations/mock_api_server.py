@@ -196,6 +196,12 @@ async def receive_item(
             "job": job,
             "body": body,
             "at": time.time(),  # when it arrived: record rate tests check the pacing
+            # The x-* headers as sent, read as UTF-8 (Starlette reads them as Latin-1).
+            "headers": {
+                name.decode("latin-1").lower(): value.decode("utf-8", "replace")
+                for name, value in request.headers.raw
+                if name.lower().startswith(b"x-")
+            },
         }
     )
     return {"status": "received", "item_id": item_id}

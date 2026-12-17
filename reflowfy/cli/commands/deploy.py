@@ -34,7 +34,11 @@ def _masked(cmd: List[str]) -> List[str]:
 
 
 def _is_secret_key(key: str) -> bool:
-    return any(m in key.lower() for m in _SECRET_KEY_MARKERS)
+    """A key whose value is a credential: judged by its last part, so the *name* of a
+    secret (``existingSecret``, ``imagePullSecrets[0].name``) stays an argument —
+    a ``[0]`` index in a values file would not be a list index."""
+    leaf = key.rsplit(".", 1)[-1].lower()
+    return "password" in leaf or "token" in leaf
 
 
 def split_secrets(cmd: List[str]) -> Tuple[List[str], Dict[str, Any]]:
