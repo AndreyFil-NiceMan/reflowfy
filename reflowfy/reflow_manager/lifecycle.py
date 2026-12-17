@@ -40,6 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 from sqlalchemy.orm import Session
 
 from reflowfy.core.execution_summary import ExecutionSummary
+from reflowfy.core.pipeline_starts import PipelineStartError, max_depth
 from reflowfy.core.push_pipeline import RECORDS_PARAM
 from reflowfy.reflow_manager.execution import (
     ExecutionManager,
@@ -510,6 +511,30 @@ def _drive_child(
     )
 
 
+def _chained_depth(db: Session, pipeline_name: str, parent_execution_id: Optional[str]) -> int:
+    """The depth of a run chained from ``parent_execution_id``: its parent's + 1.
+
+    Bounded like ``start_pipeline`` by ``PIPELINE_START_MAX_DEPTH``. A hook that runs
+    its own pipeline again used to start one execution per completion for ever, each
+    recorded at depth 0.
+    """
+    if parent_execution_id is None:
+        return 0
+    parent_depth = (
+        db.query(Execution.depth).filter(Execution.execution_id == parent_execution_id).scalar()
+    )
+    depth = int(parent_depth or 0) + 1
+    limit = max_depth()
+    if depth > limit:
+        raise PipelineStartError(
+            f"run_pipeline({pipeline_name!r}): execution {parent_execution_id} is already "
+            f"{depth - 1} pipelines deep; chaining another would pass "
+            f"PIPELINE_START_MAX_DEPTH ({limit}). A hook that runs its own pipeline "
+            "again never ends."
+        )
+    return depth
+
+
 def run_pipeline(
     pipeline_name: str,
     params: Optional[Dict[str, Any]] = None,
@@ -532,8 +557,12 @@ def run_pipeline(
     created, so the hook is not held up by it. Runs on the manager (hooks do); from
     elsewhere it needs the manager's ``DATABASE_URL``.
 
+    The new execution is one deeper than its parent (``depth``), and a chain may go no
+    deeper than ``PIPELINE_START_MAX_DEPTH`` (10), as for ``start_pipeline``.
+
     Raises:
-        ValueError: the pipeline is not registered, or the params are invalid.
+        ValueError: the pipeline is not registered, the params are invalid, or the
+            chain would pass ``PIPELINE_START_MAX_DEPTH`` (``PipelineStartError``).
     """
     runtime_params: Dict[str, Any] = dict(params or {})
     check_runnable(pipeline_name, runtime_params)
@@ -546,12 +575,14 @@ def run_pipeline(
 
     db = _open_session(bind)
     try:
+        depth = _chained_depth(db, pipeline_name, parent_execution_id)
         ExecutionManager(db).create_execution(
             execution_id=execution_id,
             pipeline_name=pipeline_name,
             runtime_params=runtime_params,
             rate_limit=rate_limit,
             parent_execution_id=parent_execution_id,
+            depth=depth,
         )
         bind = bind if bind is not None else db.get_bind()
     finally:
@@ -566,6 +597,7 @@ def run_pipeline(
             "execution_id": execution_id,
             "pipeline_name": pipeline_name,
             "parent_execution_id": parent_execution_id,
+            "depth": depth,
         },
     )
     threading.Thread(

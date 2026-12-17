@@ -411,6 +411,38 @@ def test_run_pipeline_from_a_hook_records_the_parent(db, engine, monkeypatch) ->
     assert driven[0][1:] == (child_id, PIPE, {"step": 2}, None, None)
 
 
+def test_a_chained_run_is_one_deeper_than_its_parent(engine, monkeypatch) -> None:
+    """It used to be recorded at depth 0, so nothing bounded a hook that chains itself."""
+    import reflowfy.reflow_manager.database as database
+
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    monkeypatch.setattr(lifecycle, "_drive_child", lambda *args: None)
+    with Session(bind=engine) as db:
+        _execution(db, "completed", eid="parent", depth=2)
+
+    lifecycle.run_pipeline(PIPE, {}, parent_execution_id="parent", execution_id="child")
+
+    with Session(bind=engine) as db:
+        assert _row(db, "child").depth == 3
+
+
+def test_a_chain_past_the_depth_limit_is_refused(engine, monkeypatch, caplog) -> None:
+    import reflowfy.reflow_manager.database as database
+    from reflowfy.core.pipeline_starts import PipelineStartError
+
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    monkeypatch.setattr(lifecycle, "_drive_child", lambda *args: None)
+    monkeypatch.setenv("PIPELINE_START_MAX_DEPTH", "3")
+    with Session(bind=engine) as db:
+        _execution(db, "completed", eid="deep", depth=3)
+
+    with pytest.raises(PipelineStartError, match=r"already 3 pipelines deep.*\(3\)"):
+        lifecycle.run_pipeline(PIPE, {}, parent_execution_id="deep", execution_id="next")
+
+    with Session(bind=engine) as db:
+        assert db.query(Execution).filter(Execution.execution_id == "next").first() is None
+
+
 def test_run_pipeline_rejects_unknown_pipelines_and_bad_params() -> None:
     with pytest.raises(ValueError, match="not found in registry"):
         lifecycle.run_pipeline("nope")
