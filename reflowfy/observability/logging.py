@@ -12,7 +12,7 @@ import os
 import socket
 import sys
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple, cast
 
 # Attributes every LogRecord has. Anything else on a record came from `extra=` or the
 # log_context() record factory, and is emitted — so a field passed to a log call can
@@ -122,6 +122,11 @@ class TextFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         line = super().format(record)
         tags = [f"{k}={getattr(record, k)}" for k in _TEXT_CONTEXT if getattr(record, k, None)]
+        # Fields a line asks to show (a SkipRecord/SkipJob's extra=): only in JSON before.
+        shown: object = getattr(record, "_text_fields", ())
+        if isinstance(shown, tuple):
+            for key in cast(Tuple[object, ...], shown):
+                tags.append(f"{key}={getattr(record, str(key), None)}")
         return f"{line} [{' '.join(tags)}]" if tags else line
 
 
