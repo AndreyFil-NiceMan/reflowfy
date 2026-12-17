@@ -18,6 +18,7 @@ from typing_extensions import Annotated, NotRequired, Required
 import reflowfy.reflow_manager.app as app_module
 from reflowfy import __version__
 from reflowfy.core.abstract_pipeline import AbstractPipeline, ScheduledRun
+from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.runtime_params import Param, RuntimeParams
 from reflowfy.reflow_manager.database import get_db
 from reflowfy.reflow_manager.manager import ReflowManager
@@ -51,6 +52,20 @@ class _ScheduledRoutesPipeline(AbstractPipeline[RuntimeParams]):
 
     def define_source(self, runtime_params: Any) -> Any:
         return StaticSource([{"id": 1}])
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        raise AssertionError("dispatch is stubbed out")
+
+
+class _TaggedPushParams(RuntimeParams, total=False):
+    tag: NotRequired[str]
+
+
+class _TaggedPushPipeline(PushPipeline[_TaggedPushParams]):
+    name = "phase1_app_routes_tagged_push"
 
     def define_transformations(self, records: Any, runtime_params: Any) -> Any:
         return []
@@ -373,6 +388,21 @@ def test_run_warns_about_undeclared_parameters(client):
     assert response.status_code == 202
     (warning,) = response.json()["warnings"]
     assert "szie" in warning and "_x" not in warning  # underscore keys are internal
+
+
+def test_a_push_run_is_not_told_its_records_are_undeclared(client):
+    # records is the PushPipeline's input, not in define_parameters(): every push run of
+    # one that declared any parameter was warned it was ignored.
+    response = client.post(
+        "/run",
+        json={
+            "pipeline_name": _TaggedPushPipeline.name,
+            "runtime_params": {"records": [{"id": 1}], "tag": "W", "tga": 1},
+        },
+    )
+    assert response.status_code == 202, response.text
+    (warning,) = response.json()["warnings"]
+    assert "records" not in warning and "tga" in warning
 
 
 def test_run_unexpected_error_is_500(client, monkeypatch):
