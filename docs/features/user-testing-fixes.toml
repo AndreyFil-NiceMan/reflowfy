@@ -484,6 +484,7 @@ unit = [
     "tests/unit/test_job_retry_worker.py::test_a_hook_error_is_counted_under_its_own_type_not_pipeline_error",
     "tests/unit/test_job_retry.py::test_a_failed_job_is_counted_under_what_its_wrappers_hold",
     "tests/unit/test_job_retry.py::test_a_per_record_destination_failure_is_counted_under_its_function_error",
+    "tests/unit/test_job_retry.py::test_a_source_error_needs_no_original_error",
     "tests/unit/test_worker_executor_paths.py::TestOutcomes::test_transformation_failure_never_reaches_the_destination",
 ]
 e2e = ["tests/e2e/test_round9_fixes.py::TestFailureType::test_a_define_destination_error_is_counted_under_its_own_type"]

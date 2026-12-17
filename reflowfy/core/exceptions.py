@@ -188,7 +188,11 @@ class RecordValidationError(PipelineError):
 class SourceError(Exception):
     """Raised when a source operation fails."""
 
-    def __init__(self, source_type: str, message: str, original_error: Exception | None):
+    def __init__(
+        self, source_type: str, message: str, original_error: Exception | None = None
+    ) -> None:
+        # original_error had no default: SourceError("api", "HTTP 500") raised a
+        # TypeError, which job_retry never retries, in place of the SourceError.
         self.source_type = source_type
         self.original_error = original_error
         super().__init__(f"Source '{source_type}' error: {message}")

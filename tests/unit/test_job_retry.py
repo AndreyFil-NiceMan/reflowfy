@@ -351,3 +351,9 @@ def test_a_per_record_destination_failure_is_counted_under_its_function_error():
     from reflowfy.destinations.record import RecordDestinationError
 
     assert failure_type(RecordDestinationError("route failed", KeyError("region"))) == "KeyError"
+
+
+def test_a_source_error_needs_no_original_error():
+    error = SourceError("api", "HTTP 500")
+    assert str(error) == "Source 'api' error: HTTP 500" and error.original_error is None
+    assert JobRetryConfig(max_retries=1).should_retry(error)
