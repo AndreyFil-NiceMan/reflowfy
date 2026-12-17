@@ -210,8 +210,12 @@ unit = [
     "tests/unit/test_connector_fixes.py::TestParamsFieldUnmatched::test_no_warning_when_one_record_has_it",
     "tests/unit/test_connector_fixes.py::TestParamsFieldUnmatched::test_no_warning_without_a_params_field_or_without_records",
 ]
-e2e = ["tests/e2e/test_round9_fixes.py::TestApiDestinationQueryValues::test_a_scalar_query_value_sends"]
-e2e_dist = ["tests/e2e_distributed/test_round9_fixes.py::TestApiDestinationQueryValues::test_a_scalar_query_value_is_sent"]
+e2e = [
+    "tests/e2e/test_review_fixes_a.py::TestParamsFieldUnmatched::test_a_params_field_nested_under_data_is_logged_once_for_the_job",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_review_fixes_a.py::TestParamsFieldUnmatched::test_a_params_field_nested_under_data_is_logged_on_the_worker",
+]
 
 [cover.observability]
 logs = ["api_params_field_unmatched"]
@@ -692,8 +696,15 @@ unit = [
     "tests/unit/test_abstract_pipeline_schedule.py::test_a_cron_alias_is_accepted",
     "tests/unit/test_cli_gaps.py::TestRenderFailure::test_a_skip_record_in_a_batch_step_shows_what_to_do_instead",
 ]
-e2e = ["tests/e2e/test_round3_fixes.py::test_this_rounds_pipelines_load_with_no_problem"]
-e2e_dist = ["tests/e2e_distributed/test_round3_fixes.py::test_this_rounds_pipelines_load_with_no_problem"]
+e2e = [
+    "tests/e2e/cli/test_review_cli_a.py::test_validate_reports_declarations_no_run_can_satisfy_and_a_six_field_cron",
+    "tests/e2e/cli/test_review_cli_a.py::test_skip_record_in_a_batch_step_says_what_to_do_instead",
+    "tests/e2e/cli/test_review_cli_a.py::test_the_scaffolded_pipeline_points_at_the_transformation_file_init_wrote",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_review_fixes_a.py::test_validate_in_the_distributed_project_reports_declarations_no_run_can_satisfy",
+    "tests/e2e_distributed/test_review_fixes_a.py::test_skip_record_in_a_batch_step_says_what_to_do_in_the_cli_and_on_the_worker",
+]
 
 [cover.observability]
 none = "a declaration error at class or construct time, reported by validate and GET /pipelines problems; no runtime outcome"
@@ -778,8 +789,13 @@ unit = [
     "tests/unit/test_pipeline_runner_drive.py::test_run_async_errors_carry_no_unrelated_context",
     "tests/unit/test_async_transformations.py::test_run_coroutine_sync_does_not_chain_its_loop_probe_to_an_error",
 ]
-e2e = ["tests/e2e/test_round3_fixes.py::TestDedupStatus::test_a_record_without_its_dedup_key_field_fails_naming_it"]
-e2e_dist = ["tests/e2e_distributed/test_round3_fixes.py::test_a_record_without_its_dedup_key_field_fails_naming_it"]
+e2e = [
+    "tests/e2e/test_round3_fixes.py::TestDedupStatus::test_a_record_without_its_dedup_key_field_fails_naming_it",
+    "tests/e2e/test_review_fixes_a.py::TestNoLoopProbeContext::test_an_error_through_run_coroutine_sync_has_no_loop_probe_in_its_traceback",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_review_fixes_a.py::test_an_error_through_run_coroutine_sync_on_a_worker_has_no_loop_probe_in_its_traceback",
+]
 
 [cover.observability]
 none = "traceback hygiene: the same failure, without a misleading chained exception"
@@ -1283,7 +1299,9 @@ unit = [
     "tests/unit/test_registry_conflicts.py::TestProjectProblems::test_a_schedule_whose_params_the_pipeline_refuses_is_a_problem",
 ]
 e2e = ["tests/e2e/cli/test_round6_validate.py::test_validate_reports_a_reserved_parameter_and_refused_schedule_params"]
-e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_validate_loads_what_the_deployment_runs"]
+e2e_dist = [
+    "tests/e2e_distributed/test_review_fixes_b.py::test_validate_and_the_api_report_a_reserved_parameter_and_refused_schedule_params",
+]
 
 [cover.observability]
 none = "reported as project problems (validate's list, GET /pipelines problems, discovery_done's count)"
@@ -1393,10 +1411,16 @@ unit = [
     "tests/unit/test_check_messages.py::test_a_run_that_does_not_send_fails_where_the_send_would",
 ]
 e2e = [
-    "tests/e2e/cli/test_cli_against_services.py::test_discovery_progress_shows_only_with_v",
-    "tests/e2e/cli/test_cli_against_services.py::test_a_project_that_does_not_load_is_reported",
+    "tests/e2e/cli/test_review_cli_a.py::test_an_api_dry_run_passes_and_sends_nothing_the_send_uses_each_records_url",
+    "tests/e2e/cli/test_review_cli_a.py::test_a_dry_run_fails_on_a_value_kafka_cannot_send",
+    "tests/e2e/test_review_fixes_a.py::TestSendFailsWhereTheDryRunDoes::test_each_record_is_sent_to_its_own_url",
 ]
-e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink"]
+e2e_dist = [
+    "tests/e2e_distributed/test_review_fixes_a.py::test_a_dry_run_sends_nothing_and_the_workers_send_to_each_records_url_api",
+    "tests/e2e_distributed/test_review_fixes_a.py::test_a_dry_run_sends_nothing_and_the_workers_send_to_each_records_url_routed",
+    "tests/e2e_distributed/test_review_fixes_a.py::test_a_dry_run_fails_where_the_workers_send_fails_api",
+    "tests/e2e_distributed/test_review_fixes_a.py::test_a_dry_run_fails_where_the_workers_send_fails_routed",
+]
 
 [cover.observability]
 none = "a preview check: the dry run now fails with the send's own error; no service outcome"
@@ -1410,7 +1434,10 @@ unit = [
     "tests/unit/test_skip_extra_logging.py::test_framework_fields_win_and_clashes_become_labels",
 ]
 e2e = ["tests/e2e/cli/test_round8_cli.py::test_skip_extra_fields_show_in_text_logs_and_drops_in_the_summary"]
-e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink"]
+e2e_dist = [
+    "tests/e2e_distributed/test_review_fixes_b.py::test_skip_extra_fields_show_in_the_workers_text_logs",
+    "tests/e2e_distributed/test_review_fixes_b.py::test_skip_extra_fields_show_in_reflowfy_tests_text_logs",
+]
 
 [cover.observability]
 none = "formatting of the existing record_skipped / job_dropped lines; no new event"
@@ -1441,7 +1468,9 @@ unit = [
     "tests/unit/test_testing_cassette.py::TestNearMisses::test_another_host_and_another_query_are_named",
 ]
 e2e = ["tests/e2e/cli/test_round7_cli.py::test_a_fixture_replayed_on_another_base_url_names_the_recording"]
-e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink"]
+e2e_dist = [
+    "tests/e2e_distributed/test_review_fixes_b.py::test_reflowfy_testing_never_reaches_the_live_sink_or_kafka",
+]
 
 [cover.observability]
 none = "test-toolkit behaviour in the user's test process: UnmockedCallError raised to the test; no service runs it"
@@ -1469,7 +1498,9 @@ e2e = [
     "tests/e2e/cli/test_round7_cli.py::test_a_saved_fixture_masks_the_api_key_and_still_replays",
     "tests/e2e/cli/test_round8_cli.py::test_a_saved_fixture_holds_no_credential_and_still_replays",
 ]
-e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink"]
+e2e_dist = [
+    "tests/e2e_distributed/test_review_fixes_b.py::test_a_saved_fixture_holds_no_credential_and_replays_without_the_sink",
+]
 
 [cover.observability]
 none = "masking in a fixture file the CLI writes; no service outcome"
@@ -1488,7 +1519,9 @@ unit = [
     "tests/unit/test_testing_toolkit.py::TestPushPipeline::test_records_may_be_any_iterable_of_records",
 ]
 e2e = ["tests/e2e/cli/test_round9_cli.py::test_reflowfy_testing_refuses_a_dict_and_names_a_failed_run"]
-e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_checks_the_parameters_of_a_distributed_pipeline"]
+e2e_dist = [
+    "tests/e2e_distributed/test_review_fixes_b.py::test_reflowfy_testing_checks_its_inputs_on_the_deployed_push_pipeline",
+]
 
 [cover.observability]
 none = "test-toolkit validation in the user's test process (TypeError/ValueError/AssertionError); no service runs it"
@@ -1559,8 +1592,15 @@ unit = [
     "tests/unit/test_cli_deploy_unit.py::TestApiToken::test_an_existing_secret_is_named_instead",
     "tests/unit/test_cli_deploy_unit.py::TestApiToken::test_no_token_is_a_warning_naming_the_open_routes",
 ]
-e2e = ["tests/e2e/cli/test_cov_a_cli_commands.py::test_deploy_builds_the_helm_command"]
-e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_scaffolding_in_the_distributed_project"]
+e2e = [
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_deploy_builds_the_helm_command",
+    "tests/e2e/cli/test_round9_cli.py::test_build_reads_the_base_image_from_the_project_env_file",
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_deploy_passes_the_api_token_to_the_chart",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_review_fixes_b.py::test_build_and_run_check_the_base_image_and_build_honours_image_tag",
+    "tests/e2e_distributed/test_review_fixes_b.py::test_deploy_hands_helm_the_secrets_in_a_private_file_and_warns_of_open_routes",
+]
 
 [cover.observability]
 none = "CLI messages and the helm invocation; no service outcome"
@@ -1573,8 +1613,12 @@ unit = [
     "tests/unit/test_db_hardening.py::test_the_charts_raw_password_is_encoded_in_the_url",
     "tests/unit/test_db_hardening.py::test_a_url_without_the_password_is_left_alone",
 ]
-e2e = ["tests/e2e/test_service_surface.py::test_executions_are_listed_newest_first_with_filters"]
-e2e_dist = ["tests/e2e_distributed/test_service_surface.py::test_executions_are_listed_newest_first_on_both_services"]
+e2e = [
+    "tests/e2e/test_review_fixes_a.py::TestDatabasePassword::test_the_charts_raw_password_in_the_url_connects",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_review_fixes_a.py::test_the_charts_raw_password_in_the_url_connects_the_workers_job_store",
+]
 
 [cover.observability]
 none = "connection-string building: the services connect, or fail to start as before"
