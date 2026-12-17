@@ -654,3 +654,40 @@ class TestRedactingPushedRecords:
         assert "secret.io" not in text
         assert fixture.params["records"][0] == {"id": 1, "email": REDACTED}
         assert diff_fixture(replay(fixture), fixture) == []
+
+
+class TestCredentialsStayOutOfTheFile:
+    def test_a_credential_param_a_cookie_and_an_apikey_are_masked(self, tmp_path):
+        from typing_extensions import NotRequired
+
+        from reflowfy import api_destination
+
+        class LeakParams(RuntimeParams, total=False):
+            api_token: NotRequired[str]
+
+        class Leaky(AbstractPipeline[LeakParams]):
+            name = "fx_leaky"
+
+            def define_source(self, runtime_params):
+                return MockSource(data=[{"id": 1}])
+
+            def define_transformations(self, records, runtime_params):
+                return []
+
+            def define_destination(self, records, runtime_params):
+                return api_destination(
+                    url="http://h.test/ingest?apikey=QPCANARY1",
+                    headers={"Cookie": "sid=CKCANARY4", "X-Trace": "ok"},
+                )
+
+        fixture = record_fixture("fx_leaky", params={"api_token": "PCANARY-77"})
+        text = (fixture.save(tmp_path / "leaky.json")).read_text()
+
+        for canary in ("PCANARY-77", "QPCANARY1", "CKCANARY4"):
+            assert canary not in text
+        assert fixture.params["api_token"] == REDACTED
+        assert "api_token" in fixture.redacted
+        config = fixture.expected["destinations"][0]["config"]
+        assert config["url"] == "http://h.test/ingest?apikey=***"
+        assert config["headers"] == {"Cookie": "***", "X-Trace": "ok"}
+        assert diff_fixture(replay(fixture), fixture) == []

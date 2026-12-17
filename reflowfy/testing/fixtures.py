@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import reflowfy
 from reflowfy.core.serialization import to_json_safe
+from reflowfy.core.secrets import is_sensitive_key, redact_config
 from reflowfy.execution.content_dedup import destination_identity
 from reflowfy.execution.job_runner import job, preview_runtime_params
 from reflowfy.testing.cassette import FixtureError, Session, UnmockedCallError, activate
@@ -164,10 +165,16 @@ def expected_from(result: PipelineResult) -> Dict[str, Any]:
         "records_skipped": result.records_skipped,
         "skip_reasons": dict(result.skip_reasons),
         "jobs_dropped": list(result.jobs_dropped),
-        # Class and config without credentials: what the dedup hash already uses.
+        # Class and config without credentials: what the dedup hash already uses, then
+        # masked as the CLI prints it. The dedup rule keeps a Cookie header and a URL's
+        # ?apikey= value (it drops by key name only), and a fixture is committed.
         "destinations": to_json_safe(
             [
-                destination_identity(job.destination) if job.destination is not None else None
+                (
+                    redact_config(destination_identity(job.destination))
+                    if job.destination is not None
+                    else None
+                )
                 for job in result.jobs
             ]
         ),
@@ -178,7 +185,7 @@ def expected_from(result: PipelineResult) -> Dict[str, Any]:
                 [
                     {
                         "pipeline": request.pipeline,
-                        "params": request.params,
+                        "params": redact_config(request.params),
                         "rate_limit": request.rate_limit,
                         "records": request.records,
                     }
@@ -365,6 +372,11 @@ def record_fixture(
     errors = fork.validate_parameters(user_params)
     if errors:
         raise ValueError(f"Invalid parameters: {'; '.join(errors)}")
+    # A credential-named parameter (api_token, password…) is masked in the file as
+    # --redact masks a field: reflowfy test printed it as *** and then saved it in clear.
+    redact_fields = list(redact_fields) + [
+        name for name in user_params if is_sensitive_key(name) and name not in redact_fields
+    ]
 
     hooks = StepHooks(capture=set(freeze_steps))
     session = Session("record", max_body_bytes=max_body_kb * 1024, redact_query=list(redact_fields))
