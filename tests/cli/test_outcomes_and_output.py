@@ -30,6 +30,9 @@ BATCH_KEYS = {
     "started_pipelines",
     "steps",
     "ok",
+    "tree_ok",
+    "records_sent",
+    "destinations_failed_optional",
 }
 STEP_KEYS = {
     "name",

@@ -9,6 +9,7 @@
 - ``plan_slices``'s message carries no ``[records]`` (Rich markup ate it in the CLI).
 """
 
+import re
 from typing import Any, Dict, List
 
 import pytest
@@ -123,10 +124,13 @@ class TestOptionHints:
     def test_a_typo_names_the_option_it_was_meant_to_be(self) -> None:
         with pytest.raises(TypeError) as info:
             pe_multiply(facotr=2)
-        assert str(info.value) == (
-            "transformation 'pe_multiply': missing a required keyword-only "
-            "argument: 'factor'; did you mean 'facotr' → 'factor'?"
-        )
+        # Python 3.10's inspect says "missing a required argument"; 3.11+ adds
+        # "keyword-only".
+        assert re.fullmatch(
+            r"transformation 'pe_multiply': missing a required (keyword-only )?"
+            r"argument: 'factor'; did you mean 'facotr' → 'factor'\?",
+            str(info.value),
+        ), str(info.value)
 
     def test_a_step_named_apart_from_its_function_names_both(self) -> None:
         @transformation("pe_renamed")
