@@ -39,6 +39,8 @@ _URL_WITH_PASSWORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://[^/@\s:]*:[^/@\s]*
 _URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://\S*$")
 #: The same ``user:password@`` part anywhere inside free text (an error message).
 _URL_PASSWORD_IN_TEXT = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://[^/@\s:]*:)[^/@\s]*@")
+#: A URL with a query inside free text: up to whitespace, a quote or a bracket.
+_URL_QUERY_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s'\"<>()\[\]]*\?[^\s'\"<>()\[\]]*")
 
 
 class SecretError(KeyError):
@@ -182,14 +184,17 @@ def mask_url_password(value: str) -> str:
 
 
 def mask_url_passwords_in_text(text: Optional[str]) -> Optional[str]:
-    """Hide the password of every ``scheme://user:password@`` URL inside ``text``.
+    """Hide the password of every ``scheme://user:password@`` URL inside ``text``, and
+    the credential values in each URL's query (``?api_key=***``).
 
     For free text such as an error message or traceback, where a driver may quote
     the connection URL it failed to reach.
     """
     if not text:
         return text
-    return _URL_PASSWORD_IN_TEXT.sub(lambda m: f"{m.group(1)}{REDACTED}@", text)
+    text = _URL_PASSWORD_IN_TEXT.sub(lambda m: f"{m.group(1)}{REDACTED}@", text)
+    # httpx's errors quote the request URL, query credentials included.
+    return _URL_QUERY_IN_TEXT.sub(lambda m: mask_url_password(m.group(0)), text)
 
 
 def _redact_secret_value(value: Any) -> Any:

@@ -317,3 +317,28 @@ class TestCredentialsInUrlQueries:
         from reflowfy.observability.access_log import redact_path
 
         assert redact_path("/run?key=abc&n=1") == "/run?key=***&n=1"
+
+
+class TestQueryCredentialsInFreeText:
+    """An error message or traceback quoting a request URL (httpx does) hides the
+    query's credential values too, not only a URL password."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                "Client error '401' for url 'https://h/x?api_key=abc&page=2'\nnext",
+                "Client error '401' for url 'https://h/x?api_key=***&page=2'\nnext",
+            ),
+            (
+                "failed (https://u:pw@h/x?token=t#frag) done",
+                "failed (https://u:***@h/x?token=***#frag) done",
+            ),
+            ("http://h/x?q=1 ok", "http://h/x?q=1 ok"),
+            ("no url here ? key=1", "no url here ? key=1"),
+        ],
+    )
+    def test_masked(self, text: str, expected: str) -> None:
+        from reflowfy.core.secrets import mask_url_passwords_in_text
+
+        assert mask_url_passwords_in_text(text) == expected
