@@ -26,8 +26,8 @@ Pipelines: ``pipelines/dist_round10_fixes_pipelines.py``.
    database URL as ``u:***@db`` (ac5130a); CORS on the API and the manager answers ``*``
    without ``allow-credentials`` (d95cc6f); an S3 object that does not parse fails the
    worker's job with ``S3ContentError`` naming its key, an empty one is no records
-   (53d38cc; runs with ``E2E_S3_ENDPOINT``, e.g. the e2e stack's ``e2e-s3`` (moto), whose
-   images have boto3); a declared schedule's params are masked on the manager's
+   (53d38cc; against the e2e stack's ``e2e-s3`` (moto), whose images have boto3,
+   or ``E2E_S3_ENDPOINT``); a declared schedule's params are masked on the manager's
    ``GET /pipelines/{name}`` (ef09839).
 
 Not here: ``reflowfy_jobs_failed_total{error_type}`` (3) — the stack exposes the metrics
@@ -85,8 +85,9 @@ URL_SECRET = "SEKRET-r10dist"
 URL_DSN = f"postgresql://u:{URL_SECRET}@db/x"
 #: An S3-compatible server, as the test reaches it and as the services do (on the local
 #: stack: the e2e infra's e2e-s3, moto). The S3 test runs only when this is set.
-S3_ENDPOINT = os.getenv("E2E_S3_ENDPOINT", "")
-S3_INTERNAL_ENDPOINT = os.getenv("E2E_S3_INTERNAL_ENDPOINT", S3_ENDPOINT)
+# The stack's e2e-s3 server (moto), as the tests reach it and as the services do.
+S3_ENDPOINT = os.getenv("E2E_S3_ENDPOINT", "http://localhost:5005")
+S3_INTERNAL_ENDPOINT = os.getenv("E2E_S3_INTERNAL_ENDPOINT", "http://reflofy-e2e-s3:5000")
 S3_BUCKET = os.getenv("E2E_S3_BUCKET", "reflowfy-e2e")
 S3_KEY_ID = os.getenv("E2E_S3_ACCESS_KEY_ID", "minioadmin")
 S3_SECRET = os.getenv("E2E_S3_SECRET_ACCESS_KEY", "minioadmin")
@@ -451,9 +452,6 @@ def s3_objects() -> Iterator[Any]:
         client.delete_object(Bucket=S3_BUCKET, Key=key)
 
 
-@pytest.mark.skipif(
-    not S3_ENDPOINT, reason="no S3 in the stack: set E2E_S3_ENDPOINT to an S3-compatible server"
-)
 def test_an_s3_object_that_does_not_parse_fails_naming_its_key(
     manager: Manager, sink: Sink, channel: str, params: Params, s3_objects: Any
 ) -> None:

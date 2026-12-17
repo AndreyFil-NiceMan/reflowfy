@@ -31,8 +31,8 @@ HTTP server's ``/gaps/{run}/{name}``, per-test keys, so no test here reads the s
    database URL as ``u:***@db`` (ac5130a); a CORS preflight from any origin is answered
    ``*`` without ``allow-credentials`` by the API and the manager (d95cc6f); an S3 object
    that does not parse fails the job with ``S3ContentError`` naming its key, and an empty
-   one is no records (53d38cc; against the stack's ``e2e-s3`` server (moto), which
-   run_e2e_tests.sh names in ``E2E_S3_ENDPOINT``); a declared schedule's params are masked on the manager's
+   one is no records (53d38cc; against the stack's ``e2e-s3`` server (moto), or
+   ``E2E_S3_ENDPOINT``); a declared schedule's params are masked on the manager's
    ``GET /pipelines/{name}`` (ef09839).
 
 The CLI fixes of this round (c441380, 59d200e, the ``-vv`` traceback of 0594fbb) are in
@@ -82,8 +82,9 @@ URL_DSN = f"postgresql://u:{URL_SECRET}@db/x"
 #: An S3-compatible server, as the test reaches it and as the services do:
 #: run_e2e_tests.sh sets these to the stack's e2e-s3 (moto). Unset (e2e_dev.sh, whose
 #: images have no boto3), the S3 test does not run.
-S3_ENDPOINT = os.getenv("E2E_S3_ENDPOINT", "")
-S3_INTERNAL_ENDPOINT = os.getenv("E2E_S3_INTERNAL_ENDPOINT", S3_ENDPOINT)
+# The stack's e2e-s3 server (moto), as the tests reach it and as the services do.
+S3_ENDPOINT = os.getenv("E2E_S3_ENDPOINT", "http://localhost:5005")
+S3_INTERNAL_ENDPOINT = os.getenv("E2E_S3_INTERNAL_ENDPOINT", "http://reflofy-e2e-s3:5000")
 S3_BUCKET = os.getenv("E2E_S3_BUCKET", "reflowfy-e2e")
 S3_KEY_ID = os.getenv("E2E_S3_ACCESS_KEY_ID", "minioadmin")
 S3_SECRET = os.getenv("E2E_S3_SECRET_ACCESS_KEY", "minioadmin")
@@ -607,9 +608,6 @@ def s3_objects() -> Iterator[Any]:
         client.delete_object(Bucket=S3_BUCKET, Key=key)
 
 
-@pytest.mark.skipif(
-    not S3_ENDPOINT, reason="no S3 in the E2E stack: set E2E_S3_ENDPOINT to an S3-compatible server"
-)
 def test_an_s3_object_that_does_not_parse_fails_naming_its_key(
     manager: httpx.Client, s3_objects: Any
 ) -> None:
