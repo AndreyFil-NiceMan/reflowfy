@@ -523,3 +523,45 @@ class TestAssertions:
         assert_valid_records(Typed, [{"data": {"id": 1}}])
         with pytest.raises(AssertionError, match="record 1 of 1 does not match.*data.id"):
             assert_valid_records(Typed, [{"data": {}}])
+
+
+@transformation("tk_lookup_or_skip", per_record=True, on_error="skip")
+def lookup_or_skip(record: Any, params: Any) -> Any:
+    httpx.get("http://crm.internal/customers/1")
+    return record
+
+
+class SkipsInPipeline(AbstractPipeline[RuntimeParams]):
+    name = "tk_skips_unmocked"
+
+    def define_source(self, runtime_params: RuntimeParams) -> Any:
+        return MockSource([{"id": 1}, {"id": 2}])
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return [lookup_or_skip]
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        return CaptureDestination()
+
+
+class TestUnansweredCallsAreNotSkipped:
+    """on_error="skip" turned UnmockedCallError into a skip: the test passed, and
+    --update-fixture saved {"UnmockedCallError": n} as the expected skips."""
+
+    def test_apply_transformation_raises_it(self):
+        with pytest.raises(UnmockedCallError, match="GET http://crm.internal/customers/1"):
+            apply_transformation(lookup_or_skip, make_records([{"id": 1}]))
+
+    def test_run_pipeline_raises_it(self):
+        with pytest.raises(UnmockedCallError):
+            run_pipeline(SkipsInPipeline)
+
+    def test_a_refusal_from_an_earlier_run_in_the_session_is_not_raised_again(self):
+        with mock_network() as net:
+            with pytest.raises(UnmockedCallError):
+                run_pipeline(SkipsInPipeline)
+            net.http.get("http://crm.internal/customers/1", json={})
+            assert run_pipeline(SkipsInPipeline).ok
+            assert (
+                apply_transformation(lookup_or_skip, make_records([{"id": 1}])).skip_reasons == {}
+            )

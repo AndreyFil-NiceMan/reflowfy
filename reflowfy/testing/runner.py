@@ -319,6 +319,7 @@ def execute(
     result = PipelineResult(pipeline=fork.name, params=flat)
     progress = _Progress()
     _instrument(fork, session, hooks or StepHooks(), progress)
+    refused_before = len(session.refused)  # one mock_http session can serve several runs
     capture = CaptureDestination()
     # The manager's merge, so a job sees what it would in production (a PushPipeline
     # job gets its own share, not the whole pushed `records` list).
@@ -400,7 +401,7 @@ def execute(
                 session.main_fetches.pop(id(sub), None)
     except Exception as exc:  # noqa: BLE001 - a failure while planning
         result.error = exc
-    problem = setup_problem(result.error) or next(iter(session.refused), None)
+    problem = setup_problem(result.error) or next(iter(session.refused[refused_before:]), None)
     if problem is not None:
         raise problem
     return result

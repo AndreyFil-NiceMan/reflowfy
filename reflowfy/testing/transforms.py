@@ -1,6 +1,6 @@
 """Testing one transformation on its own, and building its inputs."""
 
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.types import Record, Records, wrap_as_record
@@ -69,12 +69,16 @@ def apply_transformation(
     from reflowfy.testing.runner import setup_problem
 
     step = transformation() if isinstance(transformation, type) else transformation
+    session = current_session()
+    # Not inside mock_http (or run_pipeline): a replay session of its own, so a request
+    # no mock answers raises UnmockedCallError. It used to go out to the real host,
+    # which the docs say a test never does by accident.
+    own = Session("replay") if session is None else None
+    active = own if own is not None else cast(Session, session)
+    refused_before = len(active.refused)
     try:
-        if current_session() is None:
-            # Not inside mock_http (or run_pipeline): a replay session of its own, so
-            # a request no mock answers raises UnmockedCallError. It used to go out to
-            # the real host, which the docs say a test never does by accident.
-            with activate(Session("replay")):
+        if own is not None:
+            with activate(own):
                 out, applied = run_step(step, records, dict(params or {}))
         else:
             out, applied = run_step(step, records, dict(params or {}))
@@ -83,6 +87,9 @@ def apply_transformation(
         if problem is not None:  # a test-setup problem, raised as run_pipeline does
             raise problem from None
         raise
+    # One the step swallowed (on_error="skip", its own try) is still the test's problem.
+    for refusal in active.refused[refused_before:]:
+        raise refusal
     return StepResult(out, dict(applied.skip_reasons or {}))
 
 

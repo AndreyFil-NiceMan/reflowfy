@@ -361,14 +361,16 @@ class Session:
             self.in_job, self.current_step = saved
 
     def refuse(self, what: str, fix: str) -> UnmockedCallError:
-        """The error for ``what``, kept in ``refused`` so the run raises it even if swallowed."""
-        refusal = self._unmocked(what, fix)
+        """The error for ``what``, kept in ``refused`` so the run raises it even if swallowed.
+
+        A test setup problem, not an outcome of the pipeline: ``on_error="skip"``, an
+        optional destination, a health check or the pipeline's own ``try`` used to turn
+        it into a skip or a pass, and ``--update-fixture`` saved that as expected.
+        """
+        who = f"step '{self.current_step}'" if self.current_step else "the pipeline"
+        refusal = UnmockedCallError(f"{who} made {what}, which nothing in this test answers. {fix}")
         self.refused.append(refusal)
         return refusal
-
-    def _unmocked(self, what: str, fix: str) -> UnmockedCallError:
-        who = f"step '{self.current_step}'" if self.current_step else "the pipeline"
-        return UnmockedCallError(f"{who} made {what}, which nothing in this test answers. {fix}")
 
     @staticmethod
     def _next(queue: Deque[Any]) -> Any:
@@ -394,7 +396,7 @@ class Session:
                 decode_body(stored),
             )
         if self.mode == "replay":
-            raise self._unmocked(
+            raise self.refuse(
                 f"{method} {url}",
                 "Mock it (mock_http), re-record the fixture, or pass allow_network=True.",
             )
@@ -455,7 +457,7 @@ class Session:
         if stored is not None:
             return stored
         if self.mode == "replay" and self.strict_sources and self.in_job:
-            raise self._unmocked(
+            raise self.refuse(
                 f"a fetch on {key[0]}",
                 "Re-record the fixture, or stub it (mock_source).",
             )
