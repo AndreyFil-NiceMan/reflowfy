@@ -57,12 +57,16 @@ class PipelineRegistry:
         """Explain why a pipeline is absent, as a message suffix.
 
         Returns:
-            e.g. " (it failed to register: KeyError: 'ES_URL')", or "" if the
-            name was never attempted — then it's a typo or an undiscovered module.
+            e.g. " (it failed to register: KeyError: 'ES_URL')". A name never attempted
+            is a typo, an undiscovered module, or in a file that failed to import:
+            those files are named, since that error was otherwise only in the
+            service's startup log; "" when every file imported.
         """
         with self._registry_lock:
             reason = self._failures.get(name)
-        return f" (it failed to register: {reason})" if reason else ""
+        if reason:
+            return f" (it failed to register: {reason})"
+        return _import_failures_hint()
 
     def register(self, pipeline: "AbstractPipeline") -> None:
         """
@@ -199,3 +203,18 @@ def _location(pipeline: "AbstractPipeline") -> str:
 
 # Global singleton instance
 pipeline_registry = PipelineRegistry()
+
+
+def _import_failures_hint(limit: int = 3) -> str:
+    """The files discovery could not import, as a message suffix ("" when none)."""
+    from reflowfy.core.pipeline_discovery import load_failures
+    from reflowfy.core.secrets import mask_url_passwords_in_text
+
+    failures = sorted(load_failures().items())
+    if not failures:
+        return ""
+    shown = "; ".join(
+        f"{path}: {mask_url_passwords_in_text(reason)}" for path, reason in failures[:limit]
+    )
+    more = f"; and {len(failures) - limit} more" if len(failures) > limit else ""
+    return f" (it may be in a file that failed to import: {shown}{more})"
