@@ -10,7 +10,7 @@ in-memory capture, and the network is answered by mocks or a recorded fixture.
 import copy
 import inspect
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, cast, List, Mapping, Optional, Set, Tuple, Union
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
@@ -416,6 +416,23 @@ def _refuse_undeclared(pipeline: AbstractPipeline[Any], params: Dict[str, Any]) 
         raise ValueError(f"Invalid parameters: {problem}")
 
 
+def _refuse_split(value: object, what: str) -> None:
+    """Refuse a dict or a string where a list of records goes.
+
+    ``list()`` of a dict is its keys and of a string its characters: ``records={"id": 1}``
+    ran one job of the record ``"id"`` and the test passed against it.
+    """
+    if value is None:
+        return
+    if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Iterable):
+        hint = (
+            f" (wrap one record in a list: {what}=[record])" if isinstance(value, Mapping) else ""
+        )
+        raise ValueError(
+            f"{what} must be a list of records, got {type(cast(object, value)).__name__}{hint}"
+        )
+
+
 def run_pipeline(
     pipeline: PipelineRef,
     *,
@@ -483,6 +500,10 @@ def run_pipeline(
             f"got {destination!r}"
         )
 
+    _refuse_split(records, "records")
+    for position, items in enumerate(jobs or []):
+        if not isinstance(items, (BaseSource, PlannedJob)):
+            _refuse_split(items, f"jobs[{position}]")
     fork = private_copy(resolve_pipeline(pipeline))
     pushed = isinstance(fork, PushPipeline)
     if pushed and records is not None:
@@ -505,7 +526,8 @@ def run_pipeline(
         # A source, or a `reflowfy.job(...)`, is used as it is.
         if isinstance(items, (BaseSource, PlannedJob)) or not wrap:
             return items
-        return MockSource(data=list(items), batch_size=max(len(items), 1))
+        data = list(items)
+        return MockSource(data=data, batch_size=max(len(data), 1))
 
     def plan() -> Any:
         if records is not None:

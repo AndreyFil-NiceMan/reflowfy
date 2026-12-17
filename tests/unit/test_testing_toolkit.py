@@ -367,6 +367,33 @@ class TestPushPipeline:
         with pytest.raises(ValueError, match="records"):
             run_pipeline(self._pipeline())
 
+    @pytest.mark.parametrize(
+        ("records", "message"),
+        [
+            ({"user": 1}, r"records must be a list of records, got dict \(wrap one record"),
+            ("ab", "records must be a list of records, got str"),
+            (7, "records must be a list of records, got int"),
+        ],
+    )
+    def test_a_dict_or_string_of_records_is_refused_not_split(self, records: Any, message: str):
+        # list() of a dict is its keys and of a string its characters: the run went
+        # ahead on the record "user".
+        with pytest.raises(ValueError, match=message):
+            run_pipeline(self._pipeline(), records=records)
+
+    def test_a_dict_among_supplied_jobs_is_refused(self):
+        with pytest.raises(ValueError, match=r"jobs\[1\] must be a list of records, got dict"):
+            run_pipeline(Orders, jobs=[[{"id": 1}], {"id": 2}])
+
+    def test_a_dict_of_records_is_refused_on_a_pulling_pipeline_too(self):
+        with pytest.raises(ValueError, match="records must be a list of records, got dict"):
+            run_pipeline(Orders, records={"id": 1, "amount": 1.0})
+
+    def test_records_may_be_any_iterable_of_records(self):
+        rows: Any = ({"id": i, "amount": 100.0} for i in range(3))
+        result = run_pipeline(Orders, records=rows)
+        assert result.ok and len(result.sent) == 3
+
 
 class TestNetwork:
     def _pipeline(self, step: Any) -> Any:
