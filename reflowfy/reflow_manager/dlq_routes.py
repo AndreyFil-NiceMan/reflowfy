@@ -38,26 +38,37 @@ async def schedule_dlq_job(
 
     The job will be processed after the specified delay (or default delay).
     """
-    from reflowfy.core.registry import pipeline_registry
+    from reflowfy.reflow_manager.start import (
+        InvalidParametersError,
+        PipelineNotFoundError,
+        check_runnable,
+    )
 
-    # Reject now, as /run does, rather than failing every retry when the job comes due.
-    if not pipeline_registry.get(request.pipeline_name):
+    # Reject now, as /run does, rather than failing every retry when the job comes due:
+    # an unknown pipeline (404) and params it would refuse (422; they were accepted here
+    # and failed only at dispatch, retried until archived).
+    try:
+        check_runnable(request.pipeline_name, request.job_payload)
+    except (PipelineNotFoundError, InvalidParametersError) as exc:
+        not_found = isinstance(exc, PipelineNotFoundError)
         logger.warning(
-            "DLQ schedule rejected: pipeline '%s' is not registered",
+            "DLQ schedule rejected for pipeline '%s': %s",
             request.pipeline_name,
+            "not registered" if not_found else "invalid parameters",
             extra={
                 "event": "dlq_schedule_rejected",
                 "pipeline_name": request.pipeline_name,
-                "reason": "pipeline_not_found",
+                "reason": "pipeline_not_found" if not_found else "invalid_parameters",
             },
         )
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=(
-                f"Pipeline '{request.pipeline_name}' not found in registry"
-                f"{pipeline_registry.describe_missing(request.pipeline_name)}"
+            status_code=(
+                status.HTTP_404_NOT_FOUND
+                if not_found
+                else status.HTTP_422_UNPROCESSABLE_ENTITY  # Unprocessable Content
             ),
-        )
+            detail=str(exc),
+        ) from None
 
     delay_minutes = (
         request.delay_minutes if request.delay_minutes is not None else DLQ_DEFAULT_DELAY_MINUTES

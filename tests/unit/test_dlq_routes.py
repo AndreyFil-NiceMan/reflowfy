@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 import logging
 
 import pytest
+from types import SimpleNamespace
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -56,7 +57,10 @@ def _registered_pipelines():
     names = ["p", "q", "a", "b", "other"]
     added = [n for n in names if pipeline_registry.get(n) is None]
     for name in added:
-        pipeline_registry._pipelines[name] = object()
+        # Only what the schedule's check_runnable calls: every params valid.
+        pipeline_registry._pipelines[name] = SimpleNamespace(
+            name=name, apply_defaults=lambda params: params, validate_parameters=lambda p: []
+        )
     yield
     for name in added:
         pipeline_registry._pipelines.pop(name, None)
@@ -178,6 +182,30 @@ def test_schedule_with_a_misspelt_field_is_422_and_stores_nothing(client, db):
     (error,) = response.json()["detail"]
     assert (error["type"], error["loc"]) == ("extra_forbidden", ["body", "scheduled_at"])
     assert db.query(DLQJob).count() == 0
+
+
+def test_schedule_rejects_params_the_pipeline_would_refuse(client, db, logs):
+    # They were accepted, failed at dispatch and were retried until archived.
+    from reflowfy.core.registry import pipeline_registry
+
+    pipeline_registry._pipelines["typed_p"] = SimpleNamespace(
+        name="typed_p",
+        apply_defaults=lambda params: params,
+        validate_parameters=lambda p: ["Parameter 'jobs' must be integer, got str"],
+    )
+    try:
+        response = client.post(
+            "/dlq/schedule", json={"pipeline_name": "typed_p", "job_payload": {"jobs": "abc"}}
+        )
+    finally:
+        pipeline_registry._pipelines.pop("typed_p", None)
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "Invalid parameters: Parameter 'jobs' must be integer, got str"
+    )
+    assert db.query(DLQJob).count() == 0
+    (rec,) = logs.events("dlq_schedule_rejected")
+    assert rec.reason == "invalid_parameters"
 
 
 def test_schedule_rejects_an_unknown_pipeline(client):
