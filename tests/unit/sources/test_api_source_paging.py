@@ -303,3 +303,14 @@ def test_client_is_reused_across_requests(transport) -> None:
     client = src._client
     src.fetch({})
     assert client is not None and src._client is client
+
+
+def test_a_header_httpx_refuses_is_named_by_type_only() -> None:
+    from reflowfy.sources.api import _what
+
+    assert (
+        _what(httpx.LocalProtocolError("Illegal header value b'Bearer SECRET'"))
+        == "LocalProtocolError"
+    )
+    assert _what(httpx.ReadTimeout("")) == "ReadTimeout"
+    assert _what(httpx.ConnectError("refused")) == "ConnectError: refused"

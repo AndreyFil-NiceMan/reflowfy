@@ -311,3 +311,63 @@ def test_source_errors_carry_no_body(monkeypatch: pytest.MonkeyPatch):
     assert str(exc.value).endswith("HTTP 500 Internal Server Error (text/plain, 33 bytes)")
     assert "hunter2" not in str(exc.value)
     assert any("hunter2" in m for m in logs)  # at debug level only
+
+
+class TestRequestsHttpxRefusesToBuild:
+    """httpx quotes a header value it refuses ("Illegal header value b'Bearer …'"):
+    the token or a record value went into the job's error, and it was retried."""
+
+    @staticmethod
+    def _failing(error: Exception) -> Any:
+        dest = api_destination(
+            url="http://h/x",
+            retry_config=RetryConfig(max_attempts=3, min_wait_seconds=0, max_wait_seconds=0),
+        )
+        calls: List[int] = []
+
+        async def request(*args: Any, **kwargs: Any) -> Any:
+            calls.append(1)
+            raise error
+
+        async def client() -> Any:
+            return type("C", (), {"request": staticmethod(request)})()
+
+        setattr(dest, "_get_client", client)
+        return dest, calls
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            httpx.LocalProtocolError("Illegal header value b'Bearer SECRET-\\nX'"),
+            httpx.UnsupportedProtocol("Request URL has an unsupported protocol 'ftp://'."),
+            httpx.InvalidURL("Invalid non-printable ASCII character in URL, 'SECRET\\n'"),
+        ],
+    )
+    async def test_it_fails_once_naming_only_the_type(self, error: Exception) -> None:
+        dest, calls = self._failing(error)
+
+        with pytest.raises(PermanentDestinationError) as info:
+            await dest.send_with_retry([{"id": 1}])
+
+        assert (
+            str(info.value) == f"Destination 'api' error: Invalid request: {type(error).__name__}"
+        )
+        assert "SECRET" not in str(info.value) and calls == [1]
+
+    async def test_an_error_with_no_message_still_names_its_type(self) -> None:
+        dest, _ = self._failing(httpx.ReadTimeout(""))
+
+        with pytest.raises(DestinationError, match=r"Request failed: ReadTimeout$"):
+            await dest.send([{"id": 1}])
+
+    def test_the_health_log_withholds_a_header_value(self, caplog) -> None:
+        from reflowfy.core.health import log_unhealthy
+
+        with caplog.at_level(logging.WARNING):
+            log_unhealthy(
+                logging.getLogger("t"),
+                "API destination",
+                httpx.LocalProtocolError("b'Bearer SECRET'"),
+            )
+
+        assert "SECRET" not in caplog.text and "message withheld" in caplog.text

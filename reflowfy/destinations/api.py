@@ -473,11 +473,18 @@ class ApiDestination(BaseDestination):
                     e,
                 )
             raise DestinationError("api", message, e, retry_after=retry_after_seconds(response))
+        except (httpx.LocalProtocolError, httpx.UnsupportedProtocol, httpx.InvalidURL) as e:
+            # A request httpx refuses to send (a header value with a newline, a URL with
+            # no or a wrong scheme) fails the same way every time: not retried, and the
+            # type only — httpx quotes the header value, a token or a record value.
+            raise PermanentDestinationError("api", f"Invalid request: {type(e).__name__}", e)
         except httpx.RequestError as e:
             if isinstance(e, httpx.TransportError) and self._used_pool is not None:
                 # The connection may be what broke: the next attempt gets a new client.
                 await self._used_pool.evict(self._connection_key(), client)
-            raise DestinationError("api", f"Request failed: {e}", e)
+            # The type always: a timeout's message is empty ("Request failed: ").
+            detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+            raise DestinationError("api", f"Request failed: {detail}", e)
         except (ValueError, TypeError) as e:
             # A request httpx cannot build (a header it cannot encode, a bad URL) fails the
             # same way every time: not retried. The type only — the message can hold record

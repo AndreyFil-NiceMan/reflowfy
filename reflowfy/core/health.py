@@ -8,6 +8,8 @@ connection URL.
 
 from typing import Any
 
+import httpx
+
 from reflowfy.core.secrets import mask_url_passwords_in_text
 
 
@@ -17,7 +19,12 @@ def log_unhealthy(log: Any, what: str, exc: BaseException) -> bool:
         "%s health check failed: %s: %s",
         what,
         type(exc).__name__,
-        mask_url_passwords_in_text(str(exc)),
+        # httpx refusing a header quotes its value (an auth token, a record value).
+        (
+            "(message withheld: it can quote a header value)"
+            if isinstance(exc, httpx.LocalProtocolError)
+            else mask_url_passwords_in_text(str(exc))
+        ),
         extra={"event": "health_check_failed", "error_type": type(exc).__name__},
     )
     return False
