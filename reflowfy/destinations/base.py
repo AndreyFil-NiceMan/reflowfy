@@ -13,6 +13,7 @@ from typing import (
     Type,
     TypeVar,
     Union,
+    cast,
 )
 
 from reflowfy.core.record_rate import (
@@ -63,6 +64,12 @@ class BaseDestination(ABC):
             config: Destination-specific configuration
             retry_config: Optional retry configuration
         """
+        if retry_config is not None and not isinstance(cast(object, retry_config), RetryConfig):
+            # It used to be taken and fail the first send with an AttributeError.
+            raise TypeError(
+                f"{type(self).__name__}: retry_config must be a RetryConfig (e.g. "
+                f"RetryConfig(max_attempts=3)) or None, got {type(retry_config).__name__}"
+            )
         self.config = config
         self.retry_config = retry_config or RetryConfig()
         # What identifies this destination for content dedup; None = the whole config.

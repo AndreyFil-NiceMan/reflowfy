@@ -110,7 +110,7 @@ class KafkaDestination(BaseDestination):
         Args:
             bootstrap_servers: Kafka broker addresses (comma-separated)
             topic: Target topic
-            compression_type: Compression algorithm (gzip, snappy, lz4)
+            compression_type: Compression algorithm (gzip, snappy, lz4, zstd) or None
             retry_config: Optional retry configuration
             security_protocol: Security protocol (e.g., SASL_PLAINTEXT)
             sasl_mechanism: SASL mechanism (e.g., SCRAM-SHA-256)
@@ -139,6 +139,7 @@ class KafkaDestination(BaseDestination):
             **producer_config: Additional producer configuration
         """
         _check_topic(topic)
+        _check_compression(compression_type)
         headers_fn, static_headers = _check_headers(headers)
         key_fn, static_key = _check_key(key)
         config = {
@@ -594,6 +595,19 @@ class KafkaDestination(BaseDestination):
 # to wait out the metadata timeout, about a minute per attempt, and then fail as
 # UnknownTopicOrPartitionError, a retryable error.
 _TOPIC_NAME = re.compile(r"[A-Za-z0-9._-]{1,249}")
+
+
+#: What aiokafka's producer takes (None: uncompressed).
+COMPRESSION_TYPES = ("gzip", "snappy", "lz4", "zstd")
+
+
+def _check_compression(compression_type: Optional[str]) -> None:
+    """Refuse an unknown codec when the destination is built, not at the first send."""
+    if compression_type is not None and compression_type not in COMPRESSION_TYPES:
+        raise ValueError(
+            f"kafka_destination: compression_type must be one of {', '.join(COMPRESSION_TYPES)} "
+            f"or None, got {compression_type!r}"
+        )
 
 
 def _check_topic(topic: object) -> None:

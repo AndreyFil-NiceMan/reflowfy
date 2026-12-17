@@ -738,3 +738,34 @@ class TestRetryResumes:
         await dest.send([{"n": 1}, {"n": 2}])
         await dest.send([{"n": 1}, {"n": 2}])
         assert sum(len(p.sent) for p in fake_producer.instances) == 4
+
+
+class TestSettingsCheckedWhenBuilt:
+    """A wrong retry_config or codec used to fail only at the first send."""
+
+    def test_a_retry_config_that_is_not_one_is_refused(self) -> None:
+        bad: Any = 3
+        with pytest.raises(
+            TypeError, match=r"KafkaDestination: retry_config must be a RetryConfig"
+        ):
+            kafka_destination(bootstrap_servers="k:9092", topic="t", retry_config=bad)
+
+    def test_the_api_destination_checks_it_too(self) -> None:
+        from reflowfy.destinations.api import api_destination
+
+        bad: Any = {"max_attempts": 2}
+        with pytest.raises(TypeError, match=r"ApiDestination: retry_config .* got dict"):
+            api_destination(url="https://sink.test/in", body={}, retry_config=bad)
+
+    def test_an_unknown_compression_type_is_refused(self) -> None:
+        with pytest.raises(
+            ValueError, match=r"one of gzip, snappy, lz4, zstd or None, got 'brotli'"
+        ):
+            kafka_destination(bootstrap_servers="k:9092", topic="t", compression_type="brotli")
+
+    @pytest.mark.parametrize("codec", ["gzip", "snappy", "lz4", "zstd", None])
+    def test_the_known_codecs_and_none_are_taken(self, codec: Any) -> None:
+        dest = kafka_destination(
+            bootstrap_servers="k:9092", topic="t", compression_type=codec, retry_config=None
+        )
+        assert dest.config["compression_type"] == codec
