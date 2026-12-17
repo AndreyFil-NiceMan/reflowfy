@@ -18,6 +18,8 @@ from typer.testing import CliRunner
 import reflowfy
 from reflowfy import pipeline_registry
 from reflowfy.cli import utils
+from python_on_whales.exceptions import DockerException
+
 from reflowfy.cli.commands import build as build_mod
 from reflowfy.cli.commands import check as check_mod
 from reflowfy.cli.commands import init_cmd as init_mod
@@ -36,7 +38,7 @@ def _cwd(tmp_path, monkeypatch) -> None:
     (tmp_path / "pyproject.toml").write_text("[project]\nname = 'p'\n")
     (tmp_path / "uv.lock").write_text("version = 1\n")
     monkeypatch.setattr(console, "_width", 300)
-    for name in ("REGISTRY", "PROJECT", "REFLOWFY_BASE_IMAGE"):
+    for name in ("REGISTRY", "PROJECT", "REFLOWFY_BASE_IMAGE", "IMAGE_TAG"):
         monkeypatch.delenv(name, raising=False)
     # The base image counts as loaded unless a test says otherwise (no real docker).
     monkeypatch.setattr(
@@ -139,6 +141,38 @@ class TestBuild:
         result = cli("build", "--registry", "reg")
         assert result.exit_code == 1
         assert "unauthorized" in result.output
+
+    def test_image_tag_from_the_environment_is_the_tag_deploy_asks_for(self, docker, monkeypatch):
+        monkeypatch.setenv("IMAGE_TAG", "r4env")
+        result = cli("build", "--registry", "reg", "--no-push")
+        assert result.exit_code == 0, result.output
+        assert docker.build.call_args_list[0].kwargs["tags"] == ["reg/reflowfy/reflowfy-api:r4env"]
+
+    def test_a_blank_image_tag_keeps_the_version_tags(self, docker, monkeypatch):
+        monkeypatch.setenv("IMAGE_TAG", "")
+        result = cli("build", "--registry", "reg", "--no-push")
+        assert result.exit_code == 0, result.output
+        assert len(docker.build.call_args_list[0].kwargs["tags"]) == 2
+
+    def test_no_push_does_not_claim_a_push(self, docker):
+        result = cli("build", "--registry", "reg", "--no-push")
+        assert "Build Complete (not pushed)" in result.output
+        assert "Push Complete" not in result.output
+
+    def test_a_docker_failure_names_the_exit_code_not_a_missing_stack_trace(self, docker):
+        docker.push.side_effect = DockerException(["docker", "push", "x"], 1)
+        result = cli("build", "--registry", "reg")
+        assert result.exit_code == 1
+        assert "docker exited with code 1; its error is in the output above" in result.output
+        assert "registry reachable" in result.output
+        assert "stacktrace" not in result.output
+
+    def test_a_docker_build_failure_without_push_says_build(self, docker):
+        docker.build.side_effect = DockerException(["docker", "build", "."], 2)
+        result = cli("build", "--registry", "reg", "--no-push")
+        assert result.exit_code == 1
+        assert "Failed to build reflowfy-api: docker exited with code 2" in result.output
+        assert "registry reachable" not in result.output
 
 
 # ---------------------------------------------------------------------------

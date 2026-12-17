@@ -4,6 +4,7 @@ import typer
 from pathlib import Path
 from typing import Optional
 from python_on_whales import DockerClient
+from python_on_whales.exceptions import DockerException
 
 from reflowfy.cli.utils import (
     base_image as reflowfy_base_image,
@@ -91,11 +92,22 @@ def _build_images(
                     console.print(f"🚀 Pushing [bold]{tag}[/bold]...", style="blue")
                     docker.push(tag)
                     console.print(f"✅ Pushed [bold]{tag}[/bold]", style="green")
+        except DockerException as e:
+            # Its own message points at "the stacktrace", which is not printed: docker's
+            # output, with the real reason, is already on the terminal above.
+            console.print(
+                f"❌ Failed to {'build/push' if push else 'build'} {image_name}: docker exited "
+                f"with code {e.return_code}; its error is in the output above"
+                + (" (is the registry reachable, and are you logged in?)" if push else ""),
+                style="red",
+            )
+            raise typer.Exit(code=1)
         except Exception as e:
             console.print(f"❌ Failed to build/push {image_name}: {e}", style="red")
             raise typer.Exit(code=1)
 
-    console.print(Panel("🎉 Build & Push Complete!", style="bold green"))
+    done = "Build & Push Complete!" if push else "Build Complete (not pushed)"
+    console.print(Panel(f"🎉 {done}", style="bold green"))
 
 
 def register(app: typer.Typer) -> None:
@@ -115,7 +127,8 @@ def register(app: typer.Typer) -> None:
             None,
             "--tag",
             "-t",
-            help="Specific tag for the image (overrides default version tagging)",
+            envvar="IMAGE_TAG",  # what `reflowfy deploy` asks for: build the same tag
+            help="Specific tag for the image (or IMAGE_TAG; overrides default version tagging)",
         ),
     ) -> None:
         """
