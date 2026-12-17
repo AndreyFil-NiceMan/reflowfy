@@ -209,10 +209,18 @@ class DistributedExecutor:
             # input. But a timeout or a dropped connection can come after the manager
             # committed the execution, and a 5xx after it too: reporting `failed` then
             # made callers retry and run it twice. Ask the manager before saying so.
-            upstream = isinstance(e, httpx.TransportError) or (
-                isinstance(e, httpx.HTTPStatusError) and e.response.status_code >= 500
+            # The manager refusing the API's own token is the API's configuration, not
+            # the caller's input: it answered 422 "send 'Authorization: Bearer …'" to a
+            # caller whose token the API had just accepted. Nothing was created.
+            auth_refused = isinstance(e, httpx.HTTPStatusError) and (
+                e.response.status_code in (401, 403)
             )
-            never_sent = isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
+            upstream = (
+                isinstance(e, httpx.TransportError)
+                or auth_refused
+                or (isinstance(e, httpx.HTTPStatusError) and e.response.status_code >= 500)
+            )
+            never_sent = auth_refused or isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
             accepted = self._was_accepted(execution_id) if upstream and not never_sent else False
             if accepted:
                 logger.warning(
@@ -237,6 +245,12 @@ class DistributedExecutor:
                 # httpx's text naming the manager's internal address.
                 error_msg = rejection
                 status.metadata["rejected"] = True  # no execution was created
+            elif auth_refused:
+                error_msg = (
+                    "The manager refused the API's token (HTTP "
+                    f"{cast(httpx.HTTPStatusError, e).response.status_code}): set the same "
+                    "REFLOWFY_API_TOKEN on the API and the manager"
+                )
             else:
                 error_msg = f"ReflowManager HTTP error: {e}"
             if accepted is None:

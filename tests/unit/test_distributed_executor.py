@@ -125,6 +125,24 @@ class TestExecute:
         assert status.metadata["rejected"] is True
         assert "upstream_error" not in status.metadata
 
+    @pytest.mark.parametrize("code", [401, 403])
+    def test_the_manager_refusing_the_apis_token_is_an_upstream_error(self, code):
+        # It was a 422 telling a caller whose token the API had accepted to send one.
+        ex, requests = _executor(
+            lambda r: httpx.Response(code, json={"detail": "invalid bearer token"})
+        )
+
+        status = ex.execute(PIPELINE, {}, execution_id="e")
+
+        assert status.state == ExecutionState.FAILED
+        assert status.error_message == (
+            f"The manager refused the API's token (HTTP {code}): set the same "
+            "REFLOWFY_API_TOKEN on the API and the manager"
+        )
+        assert status.metadata["upstream_error"] is True  # the API answers 502
+        assert "rejected" not in status.metadata and "outcome_unknown" not in status.metadata
+        assert [r.method for r in requests] == ["POST"]  # nothing was created to ask about
+
     @pytest.mark.parametrize(
         ("body", "expected"),
         [
