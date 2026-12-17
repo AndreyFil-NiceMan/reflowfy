@@ -54,6 +54,19 @@ def wire_headers(headers: Mapping[str, str]) -> Dict[bytes, bytes]:
     return {name.encode("utf-8"): value.encode("utf-8") for name, value in headers.items()}
 
 
+def origin(url: str) -> str:
+    """``scheme://host[:port]`` of ``url``: no credentials, path or query (they can hold
+    tokens and record values). A URL that cannot be parsed shows as ``(invalid URL)``."""
+    try:
+        parsed = httpx.URL(url.split("{", 1)[0])
+    except Exception:
+        return "(invalid URL)"
+    if not parsed.host:
+        return "(invalid URL)"
+    port = f":{parsed.port}" if parsed.port is not None else ""
+    return f"{parsed.scheme}://{parsed.host}{port}"
+
+
 class ApiDestination(BaseDestination):
     """
     API destination for sending data to webhooks and REST endpoints.
@@ -505,7 +518,8 @@ class ApiDestination(BaseDestination):
                 await self._used_pool.evict(self._connection_key(), client)
             # The type always: a timeout's message is empty ("Request failed: ").
             detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-            raise DestinationError("api", f"Request failed: {detail}", e)
+            # The host, never the path or query (record values, tokens).
+            raise DestinationError("api", f"Request failed: {detail} (to {origin(url)})", e)
         except (ValueError, TypeError) as e:
             # A request httpx cannot build (a header it cannot encode, a bad URL) fails the
             # same way every time: not retried. The type only — the message can hold record
@@ -570,7 +584,7 @@ class ApiDestination(BaseDestination):
             )
             return False
         except Exception as exc:
-            return log_unhealthy(logger, "API destination", exc)
+            return log_unhealthy(logger, f"API destination {origin(self.config['url'])}", exc)
 
     def health_key(self) -> Optional[str]:
         """One probe per host (and client settings) per job."""

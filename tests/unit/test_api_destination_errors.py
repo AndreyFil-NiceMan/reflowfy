@@ -390,8 +390,35 @@ class TestRequestsHttpxRefusesToBuild:
     async def test_an_error_with_no_message_still_names_its_type(self) -> None:
         dest, _ = self._failing(httpx.ReadTimeout(""))
 
-        with pytest.raises(DestinationError, match=r"Request failed: ReadTimeout$"):
+        with pytest.raises(DestinationError, match=r"Request failed: ReadTimeout \(to http://h\)$"):
             await dest.send([{"id": 1}])
+
+    async def test_a_connection_error_names_the_host_not_the_path_or_credentials(self) -> None:
+        dest = api_destination(url="https://user:SECRET@api.example.com:8443/users/{id}?t=1")
+        dest._client = type(
+            "C", (), {"request": staticmethod(self._raise(httpx.ConnectError("refused")))}
+        )()
+
+        with pytest.raises(DestinationError) as info:
+            await dest.send([{"id": 1}])
+
+        assert str(info.value).endswith(
+            "Request failed: ConnectError: refused (to https://api.example.com:8443)"
+        )
+        assert "SECRET" not in str(info.value) and "users" not in str(info.value)
+
+    @staticmethod
+    def _raise(error: Exception) -> Any:
+        async def request(*args: Any, **kwargs: Any) -> Any:
+            raise error
+
+        return request
+
+    def test_origin_of_a_url_that_cannot_be_parsed(self) -> None:
+        from reflowfy.destinations.api import origin
+
+        assert origin("not a url") == "(invalid URL)"
+        assert origin("http://h.example/a?b=1") == "http://h.example"
 
     def test_the_health_log_withholds_a_header_value(self, caplog) -> None:
         from reflowfy.core.health import log_unhealthy
