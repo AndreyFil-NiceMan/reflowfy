@@ -19,6 +19,7 @@ from reflowfy import (
     TransformationError,
     TypedRecord,
     api_destination,
+    kafka_destination,
     job,
     pipeline_registry,
     transformation,
@@ -214,6 +215,25 @@ class TestRunPipeline:
         result = run_pipeline(Orders, records=[{"id": 1, "amount": 3.0}], destination="real")
         assert result.ok
         assert mock_http.calls[0].json()["data"]["id"] == 1
+
+    def test_destination_real_to_kafka_without_allow_network_is_refused(self):
+        # Kafka is not HTTP: the cassette used to let it through, and the test wrote
+        # to the real topic.
+        class ToKafka(AbstractPipeline[RuntimeParams]):
+            name = "tk_to_kafka"
+
+            def define_source(self, runtime_params: RuntimeParams) -> Any:
+                return MockSource({"data": [{"id": 1}]})
+
+            def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+                return []
+
+            def define_destination(self, records: Any, runtime_params: Any) -> Any:
+                return kafka_destination(topic="t", bootstrap_servers="localhost:1")
+
+        assert run_pipeline(ToKafka).ok  # the capture needs no cluster
+        with pytest.raises(UnmockedCallError, match="Kafka connection to localhost:1"):
+            run_pipeline(ToKafka, destination="real")
 
     def test_a_failing_step_is_on_the_result_with_the_steps_before_it(self):
         result = run_pipeline(Orders, records=[{"id": 1}])  # no amount

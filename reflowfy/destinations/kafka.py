@@ -4,6 +4,7 @@
 """Kafka destination connector using aiokafka."""
 
 import asyncio
+import contextlib
 import functools
 import inspect
 import json
@@ -233,9 +234,7 @@ class KafkaDestination(BaseDestination):
             producer_kwargs = self._producer_kwargs()
 
             async def create() -> AIOKafkaProducer:
-                producer = AIOKafkaProducer(**producer_kwargs)
-                await producer.start()
-                return producer
+                return await _started(AIOKafkaProducer(**producer_kwargs))
 
             async def stop(producer: AIOKafkaProducer) -> None:
                 await producer.stop()
@@ -243,8 +242,7 @@ class KafkaDestination(BaseDestination):
             return await self._pooled(pool, self._connection_key(), create, stop)
 
         if self._producer is None or not self._started:
-            self._producer = AIOKafkaProducer(**self._producer_kwargs())
-            await self._producer.start()
+            self._producer = await _started(AIOKafkaProducer(**self._producer_kwargs()))
             self._started = True
 
         return self._producer
@@ -692,3 +690,15 @@ def kafka_destination(
         headers=headers,
         **producer_config,
     )
+
+
+async def _started(producer: AIOKafkaProducer) -> AIOKafkaProducer:
+    """``producer``, started; stopped again when it cannot start (broker down, refused),
+    else it was left open and garbage-collected with an "Unclosed AIOKafkaProducer"."""
+    try:
+        await producer.start()
+    except BaseException:
+        with contextlib.suppress(Exception):  # the start's error is the one to report
+            await producer.stop()
+        raise
+    return producer

@@ -198,10 +198,20 @@ class TestRecordAndReplay:
             ]
 
         first, second, stored = self._round_trip(server, call)
-        assert first == second == [
-            "plain words", b"\xff\xfe\x00\x01", b"", {"zipped": True}, {"zipped": True},
-            "{not json", None, 404,
-        ]
+        assert (
+            first
+            == second
+            == [
+                "plain words",
+                b"\xff\xfe\x00\x01",
+                b"",
+                {"zipped": True},
+                {"zipped": True},
+                "{not json",
+                None,
+                404,
+            ]
+        )
         encodings = [e["response"].get("body_encoding", "json") for e in stored]
         assert encodings == ["text", "base64", "json", "json", "json", "text", "text", "json"]
         assert "content-encoding" not in stored[3]["response"]["headers"]
@@ -312,7 +322,9 @@ class TestSources:
 
     def test_a_stub_answers_by_class_name_or_predicate(self, mock_source):
         mock_source(Lookup, records=[{"id": 1}])
-        mock_source("Lookup", records=[{"raw": True}], where=lambda c: c["batch_size"] == 3, wrap=False)
+        mock_source(
+            "Lookup", records=[{"raw": True}], where=lambda c: c["batch_size"] == 3, wrap=False
+        )
         assert Lookup(data=[{"real": 1}]).fetch({}) == [{"data": {"id": 1}}]
         assert Lookup(data=[], batch_size=3).fetch({}) == [{"raw": True}]
         assert MockSource(data=[{"real": 1}]).fetch({}) == [{"data": {"real": 1}}]
@@ -339,8 +351,10 @@ class TestSources:
     def test_the_http_of_a_recorded_source_call_is_not_stored_twice(self, server):
         class HttpLookup(MockSource):
             def fetch(self, runtime_params, limit=None):
-                return [httpx.get(f"{server.url}/json/src").json(),
-                        requests.get(f"{server.url}/json/src2").json()]
+                return [
+                    httpx.get(f"{server.url}/json/src").json(),
+                    requests.get(f"{server.url}/json/src2").json(),
+                ]
 
         recorded = recording()
         with activate(recorded):
@@ -374,6 +388,7 @@ class TestSources:
 
     def test_a_source_class_defined_after_the_session_started(self):
         with mock_network() as net:
+
             class Late(MockSource):
                 def fetch(self, runtime_params, limit=None):
                     return ["real"]
@@ -417,7 +432,9 @@ async def test_a_request_in_flight_when_the_session_ends_goes_out_normally(monke
 def test_urllib3_with_an_absolute_url_and_a_default_port(mock_http):
     mock_http.get("http://a.test/abs", json=1)
     mock_http.get("https://b.test/tls", json=2)
-    assert urllib3.HTTPConnectionPool("ignored.test").urlopen("GET", "http://a.test/abs").json() == 1
+    assert (
+        urllib3.HTTPConnectionPool("ignored.test").urlopen("GET", "http://a.test/abs").json() == 1
+    )
     assert urllib3.HTTPSConnectionPool("b.test", 443).urlopen("GET", "/tls").json() == 2
 
 
@@ -434,3 +451,34 @@ def test_bodies_round_trip():
         else:
             assert decode_body(stored) == body
     assert RawResponse(200, {}, b"x").status == 200
+
+
+class TestKafka:
+    """Kafka is not HTTP, so nothing mocks it: replay refuses the connection."""
+
+    async def test_replay_refuses_a_kafka_connection_and_keeps_the_refusal(self) -> None:
+        from aiokafka.client import AIOKafkaClient
+
+        with activate(Session("replay")) as session:
+            with pytest.raises(UnmockedCallError, match="a Kafka connection to localhost:1"):
+                await AIOKafkaClient(bootstrap_servers="localhost:1").bootstrap()
+
+        assert len(session.refused) == 1
+        assert "allow_network=True" in str(session.refused[0])
+
+    async def test_passthrough_connects_as_aiokafka_does(self, monkeypatch) -> None:
+        import reflowfy.testing.cassette as cassette_mod
+        from aiokafka.client import AIOKafkaClient
+
+        calls: List[Any] = []
+
+        async def bootstrap(self: Any) -> str:
+            calls.append(self)
+            return "connected"
+
+        monkeypatch.setattr(cassette_mod, "_kafka_bootstrap", bootstrap)
+        client = AIOKafkaClient(bootstrap_servers="localhost:1")
+        with activate(Session("passthrough")) as session:
+            assert await client.bootstrap() == "connected"
+
+        assert calls == [client] and session.refused == []

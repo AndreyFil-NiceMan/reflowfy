@@ -8,7 +8,7 @@ import datetime as dt
 import logging
 from contextlib import contextmanager
 from types import SimpleNamespace
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, cast
 
 import aiokafka
 import aiokafka.admin
@@ -675,3 +675,21 @@ class TestHeaders:
     def test_bad_headers_rejected_at_construction(self, headers, match):
         with pytest.raises(TypeError, match=match):
             _dest(headers=headers)
+
+
+class TestProducerThatCannotStart:
+    async def test_it_is_stopped_and_the_start_error_raised(self) -> None:
+        stopped: List[str] = []
+
+        class Refused:
+            async def start(self) -> None:
+                raise KafkaConnectionError("broker down")
+
+            async def stop(self) -> None:
+                stopped.append("stop")
+                raise RuntimeError("stop failed too")  # the start's error still wins
+
+        with pytest.raises(KafkaConnectionError, match="broker down"):
+            await kafka_mod._started(cast(Any, Refused()))
+
+        assert stopped == ["stop"]

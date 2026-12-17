@@ -52,6 +52,7 @@ from typing import (
 )
 
 import httpx
+from aiokafka.client import AIOKafkaClient
 from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.response import HTTPResponse
 
@@ -331,6 +332,9 @@ class Session:
         self.paused = False
         self.main_sources: Set[int] = set()
         self.main_fetches: Dict[int, List[Any]] = {}
+        # Refusals a library may swallow (a Kafka health check returns False), kept so
+        # the run still raises them to the test.
+        self.refused: List[UnmockedCallError] = []
         self._lock = threading.Lock()
         self._http_queue: Dict[RequestKey, Deque[Dict[str, Any]]] = {}
         self._source_queue: Dict[Tuple[str, str], Deque[List[Any]]] = {}
@@ -355,6 +359,12 @@ class Session:
             yield
         finally:
             self.in_job, self.current_step = saved
+
+    def refuse(self, what: str, fix: str) -> UnmockedCallError:
+        """The error for ``what``, kept in ``refused`` so the run raises it even if swallowed."""
+        refusal = self._unmocked(what, fix)
+        self.refused.append(refusal)
+        return refusal
 
     def _unmocked(self, what: str, fix: str) -> UnmockedCallError:
         who = f"step '{self.current_step}'" if self.current_step else "the pipeline"
@@ -514,6 +524,25 @@ _MISSING = object()
 _httpx_sync = httpx.HTTPTransport.handle_request
 _httpx_async = httpx.AsyncHTTPTransport.handle_async_request
 _urllib3_urlopen = HTTPConnectionPool.urlopen
+_kafka_bootstrap = AIOKafkaClient.bootstrap
+
+
+async def _kafka_connect(self: Any, *args: Any, **kwargs: Any) -> Any:
+    """aiokafka's first connection (every producer, consumer and admin client makes it).
+
+    Kafka speaks its own protocol, not HTTP, so nothing mocks it: in replay mode a
+    connection is refused like an unmocked request, else a test of
+    ``destination="real"`` wrote to the real topic without ``allow_network=True``.
+    """
+    session = _active
+    if session is not None and session.mode == "replay":
+        servers = getattr(self, "_bootstrap_servers", "?")
+        raise session.refuse(
+            f"a Kafka connection to {servers}",
+            "Kafka is not mocked: leave the destination as the capture, or pass "
+            "allow_network=True to send to the real cluster.",
+        )
+    return await _kafka_bootstrap(self, *args, **kwargs)
 
 
 def current_session() -> Optional[Session]:
@@ -718,6 +747,7 @@ def activate(session: Session) -> Generator[Session, None, None]:
         setattr(httpx.HTTPTransport, "handle_request", _sync_handle)
         setattr(httpx.AsyncHTTPTransport, "handle_async_request", _async_handle)
         setattr(HTTPConnectionPool, "urlopen", _urlopen)
+        setattr(AIOKafkaClient, "bootstrap", _kafka_connect)
         _aiohttp_layer("install")
     patch_sources()
     try:
@@ -728,6 +758,7 @@ def activate(session: Session) -> Generator[Session, None, None]:
             setattr(httpx.HTTPTransport, "handle_request", _httpx_sync)
             setattr(httpx.AsyncHTTPTransport, "handle_async_request", _httpx_async)
             setattr(HTTPConnectionPool, "urlopen", _urllib3_urlopen)
+            setattr(AIOKafkaClient, "bootstrap", _kafka_bootstrap)
             _aiohttp_layer("uninstall")
             for (cls, attr), original in _patched_sources.items():
                 setattr(cls, attr, original)

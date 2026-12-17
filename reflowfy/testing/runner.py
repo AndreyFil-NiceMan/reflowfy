@@ -396,7 +396,7 @@ def execute(
                 session.main_fetches.pop(id(sub), None)
     except Exception as exc:  # noqa: BLE001 - a failure while planning
         result.error = exc
-    problem = setup_problem(result.error)
+    problem = setup_problem(result.error) or next(iter(session.refused), None)
     if problem is not None:
         raise problem
     return result
