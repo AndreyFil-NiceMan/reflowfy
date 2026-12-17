@@ -336,17 +336,7 @@ class KafkaDestination(BaseDestination):
 
         # Built for every record before the first send: a record that cannot get its
         # headers or key fails the job (a ValueError, not retried) with nothing written.
-        per_record = self._build_headers(records, base_headers)
-        keys = self._build_keys(records)
-        values: List[bytes] = []
-        for index, record in enumerate(records):
-            try:
-                values.append(json.dumps(self._payload(record)).encode("utf-8"))
-            except (TypeError, ValueError) as e:
-                raise ValueError(
-                    f"kafka_destination: record {index + 1} of {total} is not JSON "
-                    f"serializable: {type(e).__name__}"
-                ) from e
+        per_record, keys, values = self._build_messages(records, base_headers)
 
         producer = await self._get_producer()
         futures: List["asyncio.Future[Any]"] = []
@@ -404,6 +394,26 @@ class KafkaDestination(BaseDestination):
         if value_field and isinstance(record, dict) and value_field in record:
             return cast(Dict[str, Any], record)[value_field]
         return record
+
+    def check_messages(self, records: List[Any]) -> None:
+        self._build_messages(records, [])
+
+    def _build_messages(
+        self, records: List[Any], base_headers: _Headers
+    ) -> Tuple[Optional[List[_Headers]], Optional[List[Optional[bytes]]], List[bytes]]:
+        """Every record's headers, key and value, or the error the send fails with."""
+        per_record = self._build_headers(records, base_headers)
+        keys = self._build_keys(records)
+        values: List[bytes] = []
+        for index, record in enumerate(records):
+            try:
+                values.append(json.dumps(self._payload(record)).encode("utf-8"))
+            except (TypeError, ValueError) as e:
+                raise ValueError(
+                    f"kafka_destination: record {index + 1} of {len(records)} is not JSON "
+                    f"serializable: {type(e).__name__}"
+                ) from e
+        return per_record, keys, values
 
     def _build_keys(self, records: List[Any]) -> Optional[List[Optional[bytes]]]:
         """Each record's message key, or None when messages have no key."""

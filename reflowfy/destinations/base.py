@@ -131,6 +131,15 @@ class BaseDestination(ABC):
         """
         pass
 
+    def check_messages(self, records: List[Any]) -> None:
+        """Build what ``send`` would write for ``records``, sending nothing.
+
+        Raises the send's own errors (a ``{field}`` template with no field, a value
+        that is not JSON), so ``reflowfy test --dry-run`` fails where the real send
+        would. Nothing to build by default.
+        """
+        return None
+
     def health_key(self) -> Optional[str]:
         """Destinations with the same key share one health check per job; None: its own.
 

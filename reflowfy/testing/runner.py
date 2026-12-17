@@ -376,6 +376,10 @@ def execute(
                             run_coroutine_sync(_would_start(job.destination, job.records))
                         job.sent = True
                     elif job.records:  # not sent: what its pipeline destinations would ask
+                        # Keys, headers, URLs and JSON are built as the send would, so a
+                        # dry run fails where the real send would.
+                        if isinstance(job.destination, BaseDestination):
+                            job.destination.check_messages(job.records)
                         run_coroutine_sync(_would_start(job.destination, job.records))
                     if not job.skip_reason:
                         job.started_pipelines = starts.grouped()

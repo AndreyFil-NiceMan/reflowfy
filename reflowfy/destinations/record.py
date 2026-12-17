@@ -471,6 +471,12 @@ class RecordDestination(BaseDestination):
 
     # ------------------------------------------------------------------ destination API
 
+    def check_messages(self, records: List[Any]) -> None:
+        """Each group's messages for the records routed to it (routed by the job runner)."""
+        routed = [r for r in records if id(r) in self._groups_of_record]
+        for index, batch in self._buckets(routed):
+            self._groups[index].check_messages(batch)
+
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         """Send each record to its destination, ``concurrency`` destinations at a time."""
         records = await self._ensure_routed(records, metadata)

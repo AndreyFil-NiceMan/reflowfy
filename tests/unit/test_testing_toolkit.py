@@ -223,7 +223,7 @@ class TestRunPipeline:
             name = "tk_to_kafka"
 
             def define_source(self, runtime_params: RuntimeParams) -> Any:
-                return MockSource({"data": [{"id": 1}]})
+                return MockSource([{"id": 1}])
 
             def define_transformations(self, records: Any, runtime_params: Any) -> Any:
                 return []

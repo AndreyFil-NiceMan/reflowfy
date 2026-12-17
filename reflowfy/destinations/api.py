@@ -303,6 +303,12 @@ class ApiDestination(BaseDestination):
             },
         )
 
+    def check_messages(self, records: List[Any]) -> None:
+        # A batch request's body is the pipeline's own value: only per-record mode fills
+        # templates from the records.
+        if self.config.get("per_record"):
+            self._build_requests(records)
+
     def _build_requests(self, records: List[Any]) -> List[_Request]:
         body_field = self.config.get("body_field")
         params_field = self.config.get("params_field")
