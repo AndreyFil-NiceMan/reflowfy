@@ -210,8 +210,9 @@ class JobRetryConfig:
             "backoff_seconds": self.backoff_seconds,
             "multiplier": self.multiplier,
             "max_backoff_seconds": self.max_backoff_seconds,
-            "retry_on": [_type_name(t) for t in self.retry_on],
-            "never_retry": [_type_name(t) for t in self.never_retry],
+            # dict.fromkeys: asyncio.TimeoutError is TimeoutError since 3.11 (listed twice).
+            "retry_on": list(dict.fromkeys(_type_name(t) for t in self.retry_on)),
+            "never_retry": list(dict.fromkeys(_type_name(t) for t in self.never_retry)),
         }
 
     @classmethod

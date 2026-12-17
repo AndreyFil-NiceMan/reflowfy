@@ -59,9 +59,14 @@ def check_uv_project(project_dir: Path = Path(".")) -> None:
     """
     missing = [f for f in ("pyproject.toml", "uv.lock") if not (project_dir / f).exists()]
     if missing:
+        fix = (
+            "run `uv lock` here"  # a project that has its pyproject.toml needs only that
+            if missing == ["uv.lock"]
+            else "run `reflowfy init` for a pyproject.toml, then `uv lock`"
+        )
         console.print(
             f"❌ Missing {' and '.join(missing)}. The images install dependencies from uv.lock: "
-            "run `reflowfy init` for a pyproject.toml, then `uv lock`.",
+            f"{fix}.",
             style="red",
         )
         raise typer.Exit(code=1)

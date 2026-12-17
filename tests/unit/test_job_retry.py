@@ -289,3 +289,10 @@ class TestRetryOnNamesAClassTheDefaultsNeverRetry:
             KeyError("x"), step_defaults()
         )
         assert not RetryConfig().should_retry(KeyError("x"), step_defaults())
+
+
+def test_the_job_message_names_each_exception_class_once() -> None:
+    # asyncio.TimeoutError is TimeoutError since 3.11: it was listed twice.
+    data = JobRetryConfig().to_dict()
+    assert len(data["retry_on"]) == len(set(data["retry_on"]))
+    assert data["retry_on"].count("builtins.TimeoutError") == 1
