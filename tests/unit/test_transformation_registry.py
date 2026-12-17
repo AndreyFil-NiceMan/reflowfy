@@ -61,7 +61,9 @@ def test_re_registering_a_name_is_rejected_and_keeps_the_first() -> None:
         def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
             return records
 
-    with pytest.raises(ValueError, match="'unit_dup' is already registered by First"):
+    with pytest.raises(
+        ValueError, match=r"'unit_dup' is already registered by First \(in [\w.]+\)"
+    ):
 
         class Second(BaseTransformation):
             name = "unit_dup"

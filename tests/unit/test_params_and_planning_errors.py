@@ -124,9 +124,17 @@ class TestOptionHints:
         with pytest.raises(TypeError) as info:
             pe_multiply(facotr=2)
         assert str(info.value) == (
-            "transformation 'pe_multiply' (pe_multiply): missing a required keyword-only "
+            "transformation 'pe_multiply': missing a required keyword-only "
             "argument: 'factor'; did you mean 'facotr' → 'factor'?"
         )
+
+    def test_a_step_named_apart_from_its_function_names_both(self) -> None:
+        @transformation("pe_renamed")
+        def pe_renamed_fn(records: Any, runtime_params: Any, *, factor: int) -> Any:
+            return records
+
+        with pytest.raises(TypeError, match=r"^transformation 'pe_renamed' \(pe_renamed_fn\): "):
+            pe_renamed_fn(facotr=2)
 
     def test_a_missing_option_lists_what_the_step_takes(self) -> None:
         with pytest.raises(TypeError) as info:

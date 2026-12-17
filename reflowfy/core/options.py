@@ -19,13 +19,15 @@ def option_binder(func: Callable[..., Any], owner: str) -> Callable[[Dict[str, A
     positional parameters.
     """
     signature = inspect.signature(func)
+    # "transformation 'x' (x)" printed the name twice when the function names the step.
+    who = owner if repr(func.__name__) in owner else f"{owner} ({func.__name__})"
     params = list(signature.parameters.values())
     positional = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
     if len(positional) < 2 and not any(p.kind is p.VAR_POSITIONAL for p in params):
         # Called with (records, runtime_params): the failure used to come at the first
         # call, as "too many positional arguments; it takes no options".
         raise TypeError(
-            f"{owner} ({func.__name__}) must take the record(s) and runtime_params as its "
+            f"{who} must take the record(s) and runtime_params as its "
             f"first two parameters; it takes {len(positional)} positional parameter(s)"
         )
     names = [
@@ -39,7 +41,7 @@ def option_binder(func: Callable[..., Any], owner: str) -> Callable[[Dict[str, A
             signature.bind(None, None, **options)
         except TypeError as exc:
             hint = _suggestions(options, names)
-            raise TypeError(f"{owner} ({func.__name__}): {exc}{hint}") from None
+            raise TypeError(f"{who}: {exc}{hint}") from None
 
     return bind
 

@@ -322,10 +322,14 @@ def collect_params(
             if value is not UNSET:
                 params[param.name] = value
         except EOFError:
-            console.print(
-                "\n[yellow]No more input: using defaults, as --no-input does "
-                "(pass --no-input or -p key=value in scripts)[/yellow]"
-            )
+            # A required parameter with no default has nothing to fall back on: saying
+            # "using defaults" right before "Required parameter … not supplied" read as
+            # a contradiction.
+            if not (param.required and param.default is None):
+                console.print(
+                    "\n[yellow]No more input: using defaults, as --no-input does "
+                    "(pass --no-input or -p key=value in scripts)[/yellow]"
+                )
             no_input = True
             _use_default(param, params, "there is no input to prompt for it")
             continue

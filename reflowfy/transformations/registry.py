@@ -55,8 +55,9 @@ class TransformationRegistry:
                 existing = self._transformations[name]
                 raise ValueError(
                     f"Transformation '{name}' is already registered by "
-                    f"{existing.__name__}. Cannot register {transformation_class.__name__}"
-                    ' — give one of them another name (@transformation("...") or the '
+                    f"{existing.__name__} (in {existing.__module__}). Cannot register "
+                    f"{transformation_class.__name__} (in {transformation_class.__module__})"
+                    ' under the same name — give one of them another name (@transformation("...") or the '
                     "class's `name` attribute)."
                 )
 

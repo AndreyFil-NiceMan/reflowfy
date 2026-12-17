@@ -529,6 +529,8 @@ class TestParams:
         assert result.exit_code == 2, result.output
         assert "Required parameter 'env' not supplied" in result.output
         assert "there is no input to prompt for it" in result.output
+        # Not "using defaults" first: a required parameter has none.
+        assert "using defaults" not in result.output
 
     def test_a_value_of_the_wrong_type_is_asked_again(self):
         _pipeline("cli_reprompt", params_type=CliParams)
