@@ -851,6 +851,15 @@ class TestPushBatches:
         assert payload["ok"] is False
         assert [b["ok"] for b in payload["batches"]] == [False, True]
 
+    def test_a_limit_below_the_pushed_records_is_a_warning(self):
+        _push_keys_pipeline("cli_ids_limited", _destination())
+        result = invoke("cli_ids_limited", "--no-input", "-l", "2", "-p", "records=1,2,3,4,5")
+        assert result.exit_code == 0, result.output
+        assert "previewing the first 2 of 5 pushed records; production runs all 5" in (
+            " ".join(result.output.split())
+        )
+        assert "2 record(s) in 1 job(s)" in result.output
+
     def test_no_records(self):
         _push_keys_pipeline("cli_ids_none", _destination())
         result = invoke("cli_ids_none", "--no-input", "-p", "records=")

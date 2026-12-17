@@ -784,8 +784,11 @@ def run_push_batches(
         # --limit caps the records of the whole run, as it does for a source; each job
         # used to get the limit of its own.
         console.print(
-            f"{indent}[dim]--limit {opts.limit}: previewing the first {opts.limit} of "
-            f"{len(pushed)} pushed records[/dim]"
+            # Yellow, not dim: a preview of 100 of 250 records passing is easy to read as
+            # all of them passing (production runs every pushed record).
+            f"{indent}[yellow]⚠️  --limit {opts.limit}: previewing the first {opts.limit} of "
+            f"{len(pushed)} pushed records; production runs all {len(pushed)} "
+            f"(raise -l to preview them all)[/yellow]"
         )
         pushed = pushed[: opts.limit]
     per_job: int = pipeline.records_per_job
