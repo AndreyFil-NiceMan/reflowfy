@@ -349,12 +349,17 @@ async def resume_execution(
     winding down, the new one stands by on the execution's dispatch lease instead of
     doubling the rate.
     """
-    execution = manager.resume_execution(execution_id)
-
-    if not execution:
+    if not manager.get_execution(execution_id):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Execution '{execution_id}' not found or not paused",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Execution '{execution_id}' not found",
+        )
+    execution = manager.resume_execution(execution_id)
+    if not execution:
+        # 409 as /pause answers: it was one 400 "not found or not paused" for both.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Execution '{execution_id}' is not paused",
         )
 
     background_tasks.add_task(_resume_execution_sync, execution_id)

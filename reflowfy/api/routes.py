@@ -85,7 +85,7 @@ def _run_body(
     _check_status(status)
 
     logger.info(
-        "Execution %s completed (state=%s)",
+        "Execution %s accepted (state=%s)",  # the run goes on: "completed" misled
         status.execution_id,
         status.state,
         extra={

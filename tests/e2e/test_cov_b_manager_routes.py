@@ -212,7 +212,7 @@ class TestFinishedExecution:
         assert _stats(client, completed)["state"] == "completed"
 
     def test_resume_is_a_400(self, client: httpx.Client, completed: str):
-        assert client.post(f"/executions/{completed}/resume").status_code == 400
+        assert client.post(f"/executions/{completed}/resume").status_code == 409
 
     def test_retry_failed_requeues_nothing(self, client: httpx.Client, completed: str):
         response = client.post(f"/executions/{completed}/retry-failed")

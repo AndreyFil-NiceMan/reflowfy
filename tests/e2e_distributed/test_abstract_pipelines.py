@@ -348,7 +348,7 @@ class TestCancelAndStateControl:
 
         assert manager.post(f"/executions/{execution}/cancel").status_code == 409
         assert manager.post(f"/executions/{execution}/pause").status_code == 409
-        assert manager.post(f"/executions/{execution}/resume").status_code == 400
+        assert manager.post(f"/executions/{execution}/resume").status_code == 409
         assert manager.post(f"/executions/{execution}/retry-failed").json()["requeued"] == 0
         assert manager.stats(execution)["state"] == "cancelled"
 

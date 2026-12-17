@@ -505,11 +505,11 @@ def test_pause_unknown_is_404(client):
     "state, code",
     [
         ("paused", 200),
-        ("pending", 400),
-        ("running", 400),
-        ("completed", 400),
-        ("failed", 400),
-        ("cancelled", 400),
+        ("pending", 409),
+        ("running", 409),
+        ("completed", 409),
+        ("failed", 409),
+        ("cancelled", 409),
     ],
 )
 def test_resume_from_every_state(client, db, background, state, code):
@@ -526,8 +526,9 @@ def test_resume_from_every_state(client, db, background, state, code):
         assert background["resume"] == []
 
 
-def test_resume_unknown_is_400(client, background):
-    assert client.post("/executions/nope/resume").status_code == 400
+def test_resume_unknown_is_404(client, background):
+    # It was one 400 "not found or not paused"; now 404 / 409 as /pause answers.
+    assert client.post("/executions/nope/resume").status_code == 404
     assert background["resume"] == []
 
 
