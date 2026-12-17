@@ -10,7 +10,7 @@ Import from the package root::
 """
 
 from contextlib import contextmanager
-from typing import Any, Dict, Generator, List, Mapping, Optional
+from typing import Any, ClassVar, Dict, Generator, List, Mapping, Optional
 
 
 class PipelineError(Exception):
@@ -23,6 +23,9 @@ class PipelineError(Exception):
     Attributes:
         original_error: The wrapped exception, or None if raised directly.
     """
+
+    #: A wrapper: a failed job is counted under ``original_error`` (:func:`failure_type`).
+    counted_as_cause: ClassVar[bool] = True
 
     def __init__(self, message: str, original_error: Optional[Exception] = None) -> None:
         self.original_error = original_error
@@ -50,14 +53,23 @@ def pipeline_step(step: str, pipeline_name: str) -> Generator[None, None, None]:
 
 
 def failure_type(error: BaseException) -> str:
-    """The class a failed job is counted under: the cause a hook wrapper hid.
+    """The class a failed job is counted under: the cause a framework wrapper hid.
 
     ``pipeline_step`` wraps what escapes a hook in a plain ``PipelineError`` naming the
-    step, so a failing source was counted as ``PipelineError`` rather than ``SourceError``
-    (stats ``error_type``, ``reflowfy_jobs_failed_total``). A subclass is kept as it is.
+    step, the transformation runner wraps a step's error in a ``TransformationError``
+    and a per-record destination its function's in a ``RecordDestinationError``. So a
+    failing source was counted as ``PipelineError`` and a ``ValueError`` in a step as
+    ``TransformationError`` rather than what they were (stats ``error_type``,
+    ``error_history``, ``reflowfy_jobs_failed_total``). A wrapper is one whose class
+    sets ``counted_as_cause`` itself; a subclass (``StepOutputError``,
+    ``RecordValidationError``) is an error of its own and is kept as it is.
     """
-    if type(error) is PipelineError and error.original_error is not None:
-        return type(error.original_error).__name__
+    seen = 0
+    while "counted_as_cause" in type(error).__dict__ and seen < 10:
+        cause = getattr(error, "original_error", None)
+        if not isinstance(cause, BaseException):
+            break
+        error, seen = cause, seen + 1
     return type(error).__name__
 
 
@@ -228,6 +240,9 @@ class TransformationError(Exception):
         culprit_record: The implicated record itself, or None.
         applied_steps: The steps that succeeded before this one, in order.
     """
+
+    #: A wrapper: a failed job is counted under ``original_error`` (:func:`failure_type`).
+    counted_as_cause: ClassVar[bool] = True
 
     def __init__(
         self,

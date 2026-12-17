@@ -316,3 +316,38 @@ def test_why_an_error_is_not_retried_names_the_rule():
         pass
 
     assert config.why_not_retried(Bad()) == "Bad, a ValueError, is in never_retry"
+
+
+def _cycle() -> PipelineError:
+    a = PipelineError("a")
+    a.original_error = PipelineError("b", a)
+    return a
+
+
+@pytest.mark.parametrize(
+    "error, counted_as",
+    [
+        # A step's ValueError was counted as TransformationError; a source's 503 inside
+        # a per-record step's TransformationError the same.
+        (TransformationError("s", "m", original_error=ValueError()), "ValueError"),
+        (
+            PipelineError("x", TransformationError("s", "m", SourceError("api", "503", None))),
+            "SourceError",
+        ),
+        (TransformationError("s", "m"), "TransformationError"),  # nothing wrapped
+        (StepOutputError("s", "m", original_error=ValueError()), "StepOutputError"),
+        (_cycle(), "PipelineError"),  # a cycle of wrappers ends
+    ],
+)
+def test_a_failed_job_is_counted_under_what_its_wrappers_hold(error: Any, counted_as: str):
+    from reflowfy.core.exceptions import failure_type
+
+    assert failure_type(error) == counted_as
+    assert describe_error(error)["type"] == counted_as
+
+
+def test_a_per_record_destination_failure_is_counted_under_its_function_error():
+    from reflowfy.core.exceptions import failure_type
+    from reflowfy.destinations.record import RecordDestinationError
+
+    assert failure_type(RecordDestinationError("route failed", KeyError("region"))) == "KeyError"

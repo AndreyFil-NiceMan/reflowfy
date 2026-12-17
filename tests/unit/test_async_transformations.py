@@ -665,7 +665,8 @@ async def test_a_failing_record_fails_the_worker_job_naming_it(monkeypatch: pyte
     ok, dest, stats = await _run_worker(monkeypatch, [{"id": 0}, {"id": 1, "fail": True}])
     assert ok is False
     assert dest.sent == []
-    assert stats.error_type == "TransformationError"
+    # Counted under what the step raised, not the wrapper.
+    assert stats.error_type == "RuntimeError"
     assert "record 1: RuntimeError: users API answered 500" in stats.error
 
 

@@ -261,7 +261,8 @@ class TestOutcomes:
 
         assert ok is False
         (stats,) = stub_worker.updates
-        assert stats.error_type == "TransformationError"
+        # Counted under what the step raised, not the TransformationError wrapping it.
+        assert stats.error_type == "ValueError"
         assert "phase2_explode" in stats.error
         assert "bad record shape" in stats.error
         assert any(m.startswith("Job failed:") for m in logs)

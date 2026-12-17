@@ -677,11 +677,16 @@ class TestWorker:
         ok = await stub_worker.execute_job(_payload("rd-worker-fail", records=_records("a", "b")))
         assert not ok
         stats = stub_worker.updates[-1]
-        assert stats.error_type == "RecordDestinationError"
-        assert stats.error == "record_destination 'rd_worker_strict' failed on record 2 of 2: KeyError"
+        # Counted under what the function raised, not the wrapper.
+        assert stats.error_type == "KeyError"
+        assert (
+            stats.error == "record_destination 'rd_worker_strict' failed on record 2 of 2: KeyError"
+        )
         assert Sink.ledger == {}
 
-    async def test_an_unhealthy_destination_fails_the_job(self, register, stub_worker):  # noqa: F811
+    async def test_an_unhealthy_destination_fails_the_job(
+        self, register, stub_worker
+    ):  # noqa: F811
         Sink.unhealthy = {"dev.b"}
         register(_Pipeline("rd-worker-unhealthy", by_topic))
         ok = await stub_worker.execute_job(
@@ -724,7 +729,9 @@ async def dedup_worker(tmp_path):
 
 class TestWorkerDedup:
     async def _run(self, worker: Any, pipeline: str, job_id: str, records: List[Any]) -> JobStats:
-        await worker.execute_job(_payload(pipeline, job_id=job_id, records=records, dedup_check=True))
+        await worker.execute_job(
+            _payload(pipeline, job_id=job_id, records=records, dedup_check=True)
+        )
         return worker.updates[-1]
 
     async def test_a_record_already_sent_to_its_topic_is_dropped(

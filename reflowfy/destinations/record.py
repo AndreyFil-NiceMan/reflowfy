@@ -110,6 +110,9 @@ class RecordDestinationError(PipelineError):
     record's contents. ``original_error`` holds the exception the function raised.
     """
 
+    #: A wrapper: a failed job is counted under ``original_error`` (:func:`failure_type`).
+    counted_as_cause: ClassVar[bool] = True
+
 
 class RouteResult(NamedTuple):
     """What :meth:`RecordDestination.route` did with a job's records."""
