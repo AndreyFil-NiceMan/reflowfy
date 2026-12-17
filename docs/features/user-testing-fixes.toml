@@ -79,6 +79,8 @@ e2e = [
     "tests/e2e/test_round5_fixes.py::TestTracebacks::test_the_jobs_route_masks_a_url_password_in_the_traceback",
     "tests/e2e/test_round5_fixes.py::TestTracebacks::test_a_header_value_with_a_newline_is_not_in_the_stored_traceback",
     "tests/e2e/test_round7_fixes.py::TestSqlSource::test_a_database_error_at_planning_does_not_show_the_bound_value",
+    "tests/e2e/test_round10_fixes.py::TestErrorTextMasking::test_a_wrapped_error_quoting_a_password_and_bound_values_is_masked",
+    "tests/e2e/test_round10_fixes.py::TestErrorTextMasking::test_a_database_errors_bound_value_is_not_served",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round2_fixes.py::test_rows_the_manager_returns_hide_query_credentials",
@@ -87,6 +89,8 @@ e2e_dist = [
     "tests/e2e_distributed/test_round5_fixes.py::test_the_jobs_route_masks_a_url_password_in_a_workers_traceback",
     "tests/e2e_distributed/test_round5_fixes.py::test_a_header_value_with_a_newline_is_not_in_a_workers_traceback",
     "tests/e2e_distributed/test_round7_fixes.py::test_an_sql_error_at_planning_does_not_show_the_bound_value",
+    "tests/e2e_distributed/test_round10_fixes.py::test_a_wrapped_error_quoting_a_password_and_bound_values_is_masked",
+    "tests/e2e_distributed/test_round10_fixes.py::test_a_database_errors_bound_value_is_not_served",
 ]
 
 [cover.observability]
@@ -425,6 +429,7 @@ e2e = [
     "tests/e2e/test_round6_fixes.py::TestElasticPlanning::test_docs_per_job_zero_fails_the_run",
     "tests/e2e/test_round6_fixes.py::TestElasticPlanning::test_a_max_slices_cap_plans_no_empty_job_and_is_logged",
     "tests/e2e/test_round6_fixes.py::TestElasticPlanning::test_range_on_an_unmapped_sort_field_fails_at_planning",
+    "tests/e2e/test_round10_fixes.py::TestElasticSize::test_size_zero_fails_the_run_at_planning",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round3_fixes.py::test_a_misspelt_window_mode_fails_the_run",
@@ -487,8 +492,15 @@ unit = [
     "tests/unit/test_job_retry.py::test_a_source_error_needs_no_original_error",
     "tests/unit/test_worker_executor_paths.py::TestOutcomes::test_transformation_failure_never_reaches_the_destination",
 ]
-e2e = ["tests/e2e/test_round9_fixes.py::TestFailureType::test_a_define_destination_error_is_counted_under_its_own_type"]
-e2e_dist = ["tests/e2e_distributed/test_round9_fixes.py::test_a_define_destination_error_is_the_jobs_error_type"]
+e2e = [
+    "tests/e2e/test_round9_fixes.py::TestFailureType::test_a_define_destination_error_is_counted_under_its_own_type",
+    "tests/e2e/test_round10_fixes.py::TestFailureType::test_the_wrapped_error_is_the_jobs_error_type_and_metric_label",
+    "tests/e2e/test_round10_fixes.py::TestFailureType::test_no_failure_is_counted_as_the_wrapper",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round9_fixes.py::test_a_define_destination_error_is_the_jobs_error_type",
+    "tests/e2e_distributed/test_round10_fixes.py::test_the_wrapped_error_is_the_workers_job_error_type",
+]
 
 [cover.observability]
 logs = ["job_failed", "job_retry_exhausted"]
@@ -605,7 +617,10 @@ unit = [
     "tests/unit/test_record_validation.py::test_a_list_output_type_is_refused_when_the_class_is_defined",
     "tests/unit/test_record_validation.py::test_a_record_or_dict_output_type_is_still_accepted",
 ]
-e2e = ["tests/e2e/test_core_fixes.py::TestTypedRecordSubclass::test_the_record_whose_data_breaks_the_type_is_skipped_and_counted"]
+e2e = [
+    "tests/e2e/test_core_fixes.py::TestTypedRecordSubclass::test_the_record_whose_data_breaks_the_type_is_skipped_and_counted",
+    "tests/e2e/test_round10_fixes.py::TestOutputType::test_a_record_typed_output_type_is_checked_and_passes",
+]
 e2e_dist = ["tests/e2e_distributed/test_core_fixes.py::test_a_typed_record_subclass_skips_the_orders_whose_data_breaks_it"]
 
 [cover.observability]
@@ -641,6 +656,7 @@ e2e = [
     "tests/e2e/test_core_fixes.py::TestParamsAndPlanningErrors::test_run_accepts_the_same_parameter_as_a_list",
     "tests/e2e/test_core_fixes.py::TestParamsAndPlanningErrors::test_records_returned_by_define_source_fail_the_run_naming_it",
     "tests/e2e/test_core_fixes.py::TestParamsAndPlanningErrors::test_an_option_typo_fails_the_job_saying_what_was_meant",
+    "tests/e2e/cli/test_round10_cli.py::test_a_dict_param_with_broken_json_exits_2_saying_where",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_core_fixes.py::test_run_refuses_a_list_parameter_given_as_broken_json",
@@ -1054,6 +1070,8 @@ e2e = [
     "tests/e2e/test_round3_fixes.py::TestApiRunRouteRefusesUndeclared::test_a_misspelt_body_field_is_422",
     "tests/e2e/test_round7_fixes.py::TestBodyParameterInTheQueryString::test_a_list_parameter_in_the_query_string_says_it_goes_in_the_body",
     "tests/e2e/test_round7_fixes.py::TestBodyParameterInTheQueryString::test_the_same_parameter_in_the_body_runs",
+    "tests/e2e/test_round10_fixes.py::TestChoicesOnTheRunRoute::test_int_and_bool_choices_from_the_query_string_reach_the_run_typed",
+    "tests/e2e/test_round10_fixes.py::TestChoicesOnTheRunRoute::test_a_value_that_is_not_a_choice_is_a_422",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round3_fixes.py::test_declared_query_parameters_run_on_the_workers",
@@ -1062,6 +1080,8 @@ e2e_dist = [
     "tests/e2e_distributed/test_round3_fixes.py::test_a_misspelt_body_field_is_422",
     "tests/e2e_distributed/test_round7_fixes.py::test_a_list_parameter_in_the_query_string_says_it_goes_in_the_body",
     "tests/e2e_distributed/test_round7_fixes.py::test_the_same_list_parameter_in_the_body_runs_on_the_workers",
+    "tests/e2e_distributed/test_round10_fixes.py::test_int_and_bool_choices_from_the_query_string_reach_the_worker_typed",
+    "tests/e2e_distributed/test_round10_fixes.py::test_a_value_that_is_not_a_choice_is_a_422",
 ]
 
 [cover.observability]
@@ -1333,6 +1353,7 @@ e2e = [
     "tests/e2e/cli/test_round7_cli.py::test_the_where_list_leaves_out_standard_library_frames",
     "tests/e2e/cli/test_round7_cli.py::test_a_push_pipelines_source_line_shows_the_count_not_the_records",
     "tests/e2e/cli/test_round8_cli.py::test_skip_extra_fields_show_in_text_logs_and_drops_in_the_summary",
+    "tests/e2e/cli/test_round10_cli.py::test_the_full_traceback_keeps_brackets",
 ]
 e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink"]
 
@@ -1558,8 +1579,13 @@ unit = [
     "tests/unit/test_cli_test_command.py::TestRun::test_a_failed_job_says_the_rest_of_the_plan_was_not_run",
     "tests/unit/test_cli_test_command.py::TestRun::test_a_failed_last_job_has_no_such_note",
 ]
-e2e = ["tests/e2e/cli/test_round10_cli.py::TODO_jobs_not_run"]
-e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::TODO_jobs_not_run"]
+e2e = [
+    "tests/e2e/cli/test_round10_cli.py::test_a_failed_second_job_of_four_says_the_later_jobs_were_not_run",
+    "tests/e2e/cli/test_round10_cli.py::test_a_failed_last_job_says_nothing_was_left_out",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round10_fixes.py::test_reflowfy_test_says_the_plans_later_jobs_were_not_run",
+]
 
 [cover.observability]
 none = "a CLI/testing report line and a --json key; no service, job state or metric changes"
@@ -1575,8 +1601,12 @@ source = [
     "reflowfy/worker/job_store.py",
 ]
 unit = ["tests/unit/test_fan_out.py::TestWorkerDedup::test_a_failed_optional_destination_gets_the_records_on_the_next_run"]
-e2e = ["tests/e2e/test_round10_fixes.py::TODO_optional_dedup"]
-e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::TODO_optional_dedup"]
+e2e = [
+    "tests/e2e/test_round10_fixes.py::TestOptionalDestinationDedup::test_a_failed_optional_destination_gets_the_records_on_the_next_run",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round10_fixes.py::test_a_failed_optional_destination_gets_the_records_on_the_next_run",
+]
 
 [cover.observability]
 logs = ["dedup_optional_released"]
