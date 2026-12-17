@@ -3,6 +3,7 @@
 Everything here is presentation; running the batch is ``commands.test``.
 """
 
+import inspect
 import json
 import traceback
 from dataclasses import dataclass, field
@@ -214,6 +215,9 @@ def summarize(value: Any, verbose: int) -> str:
     ``-vv`` is the level that prints records; a source's config can hold every one
     (``mock_source``), so ``-v`` printing it in full dumped them all.
     """
+    if inspect.isgenerator(value):
+        # define_jobs written as a generator: its repr is an address.
+        return escape(f"jobs planned by {value.__qualname__}")
     text = repr(value)
     if verbose >= 2 or len(text) <= REPR_BUDGET:
         return escape(text)

@@ -980,6 +980,15 @@ class TestHelpers:
             console.print(report_mod.summarize("[bold]x[/bold]", verbose=2))
         assert "'[bold]x[/bold]'" in captured.get()
 
+    def test_a_define_jobs_generator_is_named_not_shown_by_address(self):
+        class Plan:
+            def define_jobs(self):
+                yield 1
+
+        line = report_mod.summarize(Plan().define_jobs(), verbose=0)
+        assert line.startswith("jobs planned by ") and line.endswith("Plan.define_jobs")
+        assert "0x" not in line
+
     def test_root_cause_keeps_a_destination_error(self):
         """Its message names the record's position; httpx's error under it has the URL."""
         import httpx
