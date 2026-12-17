@@ -15,7 +15,8 @@ Endpoints
                                   ``GET /record-stats/{channel}`` reports the requests
                                   open at once per job. Rules: ``record_slow_ms``,
                                   ``record_fail_ids`` (answer 503 while the run's flag is
-                                  not "fixed")
+                                  not "fixed"), ``record_fail_once_ids`` (answer 503 to
+                                  the first request for each of those ids, then accept)
     GET  /report/{channel}        counts, duplicates, batch timing
     GET  /ids/{channel}           every received id (repeats kept), in arrival order
     POST /config/{channel}        injection rules, see ``Rules`` (``fail_next``, ``fail_status``,
@@ -54,6 +55,7 @@ class Channel:
         self.api_calls: Counter = Counter()  # mock API: id -> times requested
         self.in_flight: Counter = Counter()  # mock API: "*" / job tag -> requests open now
         self.peak: Counter = Counter()  # mock API: "*" / job tag -> most open at once
+        self.failed_once: set = set()  # per-record ids already refused once
 
 
 CHANNELS: Dict[str, Channel] = {}
@@ -248,6 +250,13 @@ class Handler(BaseHTTPRequestHandler):
             failing = {str(i) for i in rules.get("record_fail_ids", [])}
             if rid in failing and ch.flag != "fixed":
                 return self._send(503, {"error": f"injected failure for {rid}"})
+            once = {str(i) for i in rules.get("record_fail_once_ids", [])}
+            with LOCK:
+                fail_now = rid in once and rid not in ch.failed_once
+                if fail_now:
+                    ch.failed_once.add(rid)
+            if fail_now:
+                return self._send(503, {"error": f"injected one-time failure for {rid}"})
             with LOCK:
                 # The body is the record (or the part body_field selected): its id must
                 # be the one in the URL, or the placeholder was filled from another record.
