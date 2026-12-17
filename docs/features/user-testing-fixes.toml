@@ -9,7 +9,6 @@ feature = "Fixes from overnight user testing (rounds 1-9)"
 # --------------------------------------------------------------------------- secrets
 
 [[cover]]
-e2e_exempt = { "reflowfy/reflow_manager/app.py:540-540" = "the e2e stack points KAFKA_BOOTSTRAP_SERVERS at its real broker (scripts/e2e_lib.sh), so the local-stack placeholder check never refuses a distributed run there, unit-tested" }
 what = """The access logs of the API and the manager mask credential-named query values
 (?token=, ?api_key=, short keys too) and URL passwords; both services serve uvicorn with
 the redacting log config."""
@@ -83,6 +82,9 @@ e2e = [
     "tests/e2e/test_round7_fixes.py::TestSqlSource::test_a_database_error_at_planning_does_not_show_the_bound_value",
     "tests/e2e/test_round10_fixes.py::TestErrorTextMasking::test_a_wrapped_error_quoting_a_password_and_bound_values_is_masked",
     "tests/e2e/test_round10_fixes.py::TestErrorTextMasking::test_a_database_errors_bound_value_is_not_served",
+    "tests/e2e/test_review32_b.py::test_console_destination_hides_the_runs_credentials_in_its_metadata",
+    "tests/e2e/cli/test_review32_b_cli.py::test_a_sql_sources_repr_hides_the_url_password",
+    "tests/e2e/cli/test_review32_b_cli.py::test_a_custom_sources_declared_secret_field_is_hidden",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round2_fixes.py::test_rows_the_manager_returns_hide_query_credentials",
@@ -93,6 +95,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_round7_fixes.py::test_an_sql_error_at_planning_does_not_show_the_bound_value",
     "tests/e2e_distributed/test_round10_fixes.py::test_a_wrapped_error_quoting_a_password_and_bound_values_is_masked",
     "tests/e2e_distributed/test_round10_fixes.py::test_a_database_errors_bound_value_is_not_served",
+    "tests/e2e_distributed/test_review32_b.py::test_console_destination_on_a_worker_hides_the_runs_credentials",
 ]
 
 [cover.observability]
@@ -107,8 +110,12 @@ unit = [
     "tests/unit/test_secrets.py::TestRedaction::test_a_literal_header_warns_and_a_public_one_does_not",
     "tests/unit/test_secrets.py::TestRedaction::test_id_based_api_source_headers_are_hidden_in_a_job_row",
 ]
-e2e = ["tests/e2e/test_round9_fixes.py::TestSecretHeaders::test_a_literal_header_is_hidden_in_the_job_rows_and_logged"]
-e2e_dist = ["tests/e2e_distributed/test_round9_fixes.py::test_a_literal_source_header_is_hidden_in_the_job_rows"]
+e2e = [
+    "tests/e2e/test_round9_fixes.py::TestSecretHeaders::test_a_literal_header_is_hidden_in_the_job_rows_and_logged",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round9_fixes.py::test_a_literal_source_header_is_hidden_in_the_job_rows",
+]
 
 [cover.observability]
 none = "the existing literal_secret_serialized warning now also fires for a literal header; the rows are masked, no new outcome"
@@ -129,8 +136,18 @@ unit = [
     "tests/unit/test_connector_fixes.py::TestInvalidRequest::test_is_permanent_names_only_the_type_and_is_sent_once",
     "tests/unit/test_connector_fixes.py::TestInvalidRequest::test_any_other_unexpected_error_is_still_retried",
 ]
-e2e = ["tests/e2e/test_round3_fixes.py::TestRequestsHttpxRefuses::test_it_fails_once_naming_only_the_error_type"]
-e2e_dist = ["tests/e2e_distributed/test_round3_fixes.py::test_a_request_httpx_refuses_fails_once_naming_only_the_type"]
+e2e = [
+    "tests/e2e/test_round3_fixes.py::TestRequestsHttpxRefuses::test_it_fails_once_naming_only_the_error_type",
+    "tests/e2e/test_review32_b.py::test_a_health_probe_httpx_refuses_withholds_the_header_value",
+    "tests/e2e/test_review32_b.py::test_a_timeout_with_no_message_names_its_type_and_host",
+    "tests/e2e/test_review32_b.py::test_an_api_sources_header_httpx_refuses_is_named_by_type_only",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round3_fixes.py::test_a_request_httpx_refuses_fails_once_naming_only_the_type",
+    "tests/e2e_distributed/test_review32_b.py::test_a_health_probe_httpx_refuses_withholds_the_header_value_on_a_worker",
+    "tests/e2e_distributed/test_review32_b.py::test_a_timeout_with_no_message_names_its_type_and_host_on_a_worker",
+    "tests/e2e_distributed/test_review32_b.py::test_an_api_sources_header_httpx_refuses_is_named_by_type_only_on_a_worker",
+]
 
 [cover.observability]
 none = "an ordinary failed job (error_type PermanentDestinationError, not retried); the change is what its message leaves out"
@@ -142,12 +159,15 @@ source = ["reflowfy/destinations/api.py"]
 unit = [
     "tests/unit/test_api_destination_errors.py::TestRequestsHttpxRefusesToBuild::test_a_connection_error_names_the_host_not_the_path_or_credentials",
     "tests/unit/test_api_destination_errors.py::TestRequestsHttpxRefusesToBuild::test_origin_of_a_url_that_cannot_be_parsed",
+    "tests/unit/test_review32_b.py::test_an_unreachable_destinations_health_log_names_scheme_host_and_port_only",
 ]
 e2e = [
     "tests/e2e/test_round7_fixes.py::TestUnreachableDestination::test_the_send_error_names_scheme_host_and_port_only",
     "tests/e2e/test_round7_fixes.py::TestUnreachableDestination::test_the_health_check_names_scheme_host_and_port_only",
 ]
-e2e_dist = ["tests/e2e_distributed/test_round7_fixes.py::test_an_unreachable_destination_names_its_host_only"]
+e2e_dist = [
+    "tests/e2e_distributed/test_round7_fixes.py::test_an_unreachable_destination_names_its_host_only",
+]
 
 [cover.observability]
 none = "an ordinary failed job; only the text of its error changed"
@@ -192,10 +212,12 @@ e2e = [
     "tests/e2e/test_core_fixes.py::TestApiDestinationHeaders::test_an_unknown_auth_type_fails_the_job_before_any_request",
     "tests/e2e/test_round2_fixes.py::TestAuthWithoutToken::test_the_job_fails_before_any_request",
     "tests/e2e/test_round2_fixes.py::TestAuthWithoutToken::test_an_api_source_with_an_empty_token_fails_its_job",
+    "tests/e2e/test_review32_b.py::test_an_unknown_auth_type_on_an_api_source_fails_the_run_at_planning",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_core_fixes.py::test_an_unknown_auth_type_fails_the_jobs_before_any_request",
     "tests/e2e_distributed/test_round2_fixes.py::test_an_auth_type_without_a_usable_token_fails_every_job",
+    "tests/e2e_distributed/test_review32_b.py::test_an_unknown_auth_type_on_an_api_source_fails_the_run_at_planning",
 ]
 
 [cover.observability]
@@ -271,17 +293,23 @@ unit = [
     "tests/unit/test_kafka_destination.py::TestTopicName::test_a_valid_topic_name_is_kept",
     "tests/unit/test_kafka_destination.py::test_a_record_that_is_not_json_names_the_type_not_the_value",
     "tests/unit/test_cli_test_command.py::TestRun::test_failed_health_check_fails_the_run",
+    "tests/unit/test_review32_b.py::test_kafka_lag_over_the_threshold_is_the_reason_the_job_gets",
+    "tests/unit/test_review32_b.py::test_the_workers_job_error_names_what_the_probe_saw",
+    "tests/unit/test_review32_b.py::test_reflowfy_tests_job_error_names_what_the_probe_saw",
 ]
 e2e = [
     "tests/e2e/test_round5_fixes.py::TestApiHealthProbe::test_a_501_to_head_is_healthy_and_the_records_arrive",
     "tests/e2e/test_round5_fixes.py::TestApiHealthProbe::test_a_503_to_head_fails_the_job_and_logs_the_status",
     "tests/e2e/test_round6_fixes.py::TestDestinationErrors::test_a_failed_health_check_names_the_probes_answer",
     "tests/e2e/test_round6_fixes.py::TestDestinationErrors::test_an_invalid_kafka_topic_fails_the_job_at_once",
+    "tests/e2e/test_review32_b.py::test_a_kafka_record_that_is_not_json_names_its_type_not_its_value",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round6_fixes.py::test_a_healthy_destination_delivers",
     "tests/e2e_distributed/test_round6_fixes.py::test_a_failed_health_check_names_the_probes_answer",
     "tests/e2e_distributed/test_round6_fixes.py::test_an_invalid_kafka_topic_fails_the_workers_job_at_once",
+    "tests/e2e_distributed/test_review32_b.py::test_a_server_answering_head_with_501_is_healthy_on_a_worker",
+    "tests/e2e_distributed/test_review32_b.py::test_a_kafka_record_that_is_not_json_names_its_type_on_a_worker",
 ]
 
 [cover.observability]
@@ -369,11 +397,13 @@ e2e = [
     "tests/e2e/test_core_fixes.py::TestSqlTrailingComment::test_a_comment_after_the_semicolon_plans_and_runs",
     "tests/e2e/test_core_fixes.py::TestSqlTrailingComment::test_id_column_windows_wrap_a_query_ending_in_a_comment",
     "tests/e2e/test_round7_fixes.py::TestSqlSource::test_a_templated_batch_size_plans_jobs_of_that_width",
+    "tests/e2e/test_review32_c.py::TestSqlTimeColumn::test_an_unused_time_column_is_logged_while_planning_and_the_rows_arrive",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round2_fixes.py::test_sql_rows_with_null_and_sparse_ids_arrive_once_in_few_jobs",
     "tests/e2e_distributed/test_round2_fixes.py::test_a_bad_sql_split_fails_the_run_at_planning",
     "tests/e2e_distributed/test_core_fixes.py::test_a_query_ending_in_a_comment_is_read_once_split_or_whole",
+    "tests/e2e_distributed/test_review32_c.py::test_an_unused_sql_time_column_is_logged_and_the_rows_arrive_once",
 ]
 
 [cover.observability]
@@ -403,11 +433,18 @@ e2e = [
     "tests/e2e/test_round7_fixes.py::TestSqlSource::test_an_empty_list_is_refused_at_planning",
     "tests/e2e/test_round7_fixes.py::TestSqlSource::test_a_database_error_at_planning_does_not_show_the_bound_value",
     "tests/e2e/test_round7_fixes.py::TestSqlSource::test_from_inside_extract_and_is_distinct_from_take_a_value",
+    "tests/e2e/test_round3_fixes.py::TestGbSqlSource::test_a_dict_value_is_refused_at_planning",
+    "tests/e2e/test_round3_fixes.py::TestGbSqlSource::test_an_id_column_with_a_table_prefix_is_refused_naming_the_bare_name",
+    "tests/e2e/test_core_fixes.py::TestByteaJobParam::test_a_bytea_job_param_arrives_as_its_bytes_not_an_address",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round7_fixes.py::test_an_sql_empty_list_is_refused_at_planning",
     "tests/e2e_distributed/test_round7_fixes.py::test_an_sql_error_at_planning_does_not_show_the_bound_value",
     "tests/e2e_distributed/test_round7_fixes.py::test_sql_from_inside_extract_takes_a_value_and_the_rows_arrive_once",
+    "tests/e2e_distributed/test_review32_c.py::test_an_sql_dict_value_is_refused_at_planning_without_showing_it",
+    "tests/e2e_distributed/test_review32_c.py::test_an_sql_id_column_with_a_table_prefix_is_refused_at_planning",
+    "tests/e2e_distributed/test_review32_c.py::test_the_sql_ident_error_does_not_show_the_value",
+    "tests/e2e_distributed/test_review32_c.py::test_a_bytea_job_param_reaches_the_worker_as_its_bytes",
 ]
 
 [cover.observability]
@@ -439,6 +476,8 @@ e2e = [
     "tests/e2e/test_round6_fixes.py::TestElasticPlanning::test_a_max_slices_cap_plans_no_empty_job_and_is_logged",
     "tests/e2e/test_round6_fixes.py::TestElasticPlanning::test_range_on_an_unmapped_sort_field_fails_at_planning",
     "tests/e2e/test_round10_fixes.py::TestElasticSize::test_size_zero_fails_the_run_at_planning",
+    "tests/e2e/test_review32_c.py::TestElasticPlanning::test_max_slices_zero_fails_the_run_at_planning",
+    "tests/e2e/test_review32_c.py::TestElasticPlanning::test_the_scan_plans_no_empty_job_after_the_last_value",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round3_fixes.py::test_a_misspelt_window_mode_fails_the_run",
@@ -446,6 +485,9 @@ e2e_dist = [
     "tests/e2e_distributed/test_round6_fixes.py::TestElasticPlanning::test_docs_per_job_zero_fails_the_run",
     "tests/e2e_distributed/test_round6_fixes.py::TestElasticPlanning::test_a_max_slices_cap_plans_no_empty_job_and_is_logged",
     "tests/e2e_distributed/test_round6_fixes.py::TestElasticPlanning::test_range_on_an_unmapped_sort_field_fails_at_planning",
+    "tests/e2e_distributed/test_review32_c.py::test_elastic_size_zero_fails_the_run_at_planning",
+    "tests/e2e_distributed/test_review32_c.py::test_elastic_max_slices_zero_fails_the_run_at_planning",
+    "tests/e2e_distributed/test_review32_c.py::test_the_elastic_scan_plans_no_empty_job_after_the_last_value",
 ]
 
 [cover.observability]
@@ -525,8 +567,12 @@ unit = [
     "tests/unit/test_kafka_destination_send.py::TestProducerThatCannotStart::test_it_is_stopped_and_the_start_error_raised",
     "tests/unit/test_kafka_destination_send.py::TestProducerStartIsRetried::test_send_with_retry_retries_a_broker_down_at_start",
 ]
-e2e = ["tests/e2e/test_round8_fixes.py::TestKafkaBrokerDownAtStart::test_job_retry_retries_a_producer_that_cannot_start"]
-e2e_dist = ["tests/e2e_distributed/test_round8_fixes.py::test_job_retry_retries_a_producer_that_cannot_start_on_a_worker"]
+e2e = [
+    "tests/e2e/test_round8_fixes.py::TestKafkaBrokerDownAtStart::test_job_retry_retries_a_producer_that_cannot_start",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round8_fixes.py::test_job_retry_retries_a_producer_that_cannot_start_on_a_worker",
+]
 
 [cover.observability]
 none = "the existing retry paths count it (step_retries, retry_scheduled, step_retry log); no new outcome"
@@ -549,8 +595,16 @@ unit = [
     "tests/unit/test_destination_concurrency.py::TestApiRequestsInFlight::test_failure_names_the_record_and_starts_no_more_requests",
     "tests/unit/test_api_destination.py::TestPerRecordRetryResumes::test_a_custom_destination_writing_through_two_others_sends_both",
 ]
-e2e = ["tests/e2e/test_round7_fixes.py::TestDestinationRetryResumes::test_a_per_record_api_retry_sends_each_record_once"]
-e2e_dist = ["tests/e2e_distributed/test_round7_fixes.py::test_a_per_record_retry_on_a_worker_delivers_each_record_once"]
+e2e = [
+    "tests/e2e/test_round7_fixes.py::TestDestinationRetryResumes::test_a_per_record_api_retry_sends_each_record_once",
+    "tests/e2e/test_review32_b.py::test_a_kafka_retry_sends_only_the_message_not_acknowledged",
+    "tests/e2e/test_review32_b.py::test_a_per_record_failure_lets_requests_in_flight_finish_and_starts_no_more",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round7_fixes.py::test_a_per_record_retry_on_a_worker_delivers_each_record_once",
+    "tests/e2e_distributed/test_review32_b.py::test_a_kafka_retry_on_a_worker_sends_only_the_message_not_acknowledged",
+    "tests/e2e_distributed/test_review32_b.py::test_a_per_record_failure_on_a_worker_lets_requests_in_flight_finish",
+]
 
 [cover.observability]
 logs = ["destination_retry_resumed"]
@@ -585,8 +639,12 @@ unit = [
     "tests/unit/test_fan_out.py::TestFanOut::test_an_unhealthy_optional_destination_is_not_sent_to",
     "tests/unit/test_fan_out.py::TestFanOut::test_a_destination_healthy_again_is_sent_to",
 ]
-e2e = ["tests/e2e/test_round9_fixes.py::TestOptionalUnhealthy::test_it_is_skipped_counted_and_logged_and_the_job_completes"]
-e2e_dist = ["tests/e2e_distributed/test_round9_fixes.py::test_an_unhealthy_optional_destination_is_not_sent_to"]
+e2e = [
+    "tests/e2e/test_round9_fixes.py::TestOptionalUnhealthy::test_it_is_skipped_counted_and_logged_and_the_job_completes",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round9_fixes.py::test_an_unhealthy_optional_destination_is_not_sent_to",
+]
 
 [cover.observability]
 stats = ["destinations_failed_optional"]
@@ -596,7 +654,9 @@ what = """A job whose transformations dropped every record sends nothing: no req
 api_destination used to POST a body built from no records) and no health probe; the job
 completes as before."""
 source = ["reflowfy/worker/executor.py"]
-unit = ["tests/unit/test_record_dedup_worker.py::test_a_job_whose_transformations_drop_everything_sends_nothing"]
+unit = [
+    "tests/unit/test_record_dedup_worker.py::test_a_job_whose_transformations_drop_everything_sends_nothing",
+]
 e2e = [
     "tests/e2e/test_round7_fixes.py::TestNothingLeftToSend::test_a_job_with_every_record_dropped_sends_and_probes_nothing",
     "tests/e2e/test_round7_fixes.py::TestNothingLeftToSend::test_the_same_job_with_records_left_does_probe_the_destination",
@@ -631,7 +691,9 @@ e2e = [
     "tests/e2e/test_core_fixes.py::TestTypedRecordSubclass::test_the_record_whose_data_breaks_the_type_is_skipped_and_counted",
     "tests/e2e/test_round10_fixes.py::TestOutputType::test_a_record_typed_output_type_is_checked_and_passes",
 ]
-e2e_dist = ["tests/e2e_distributed/test_core_fixes.py::test_a_typed_record_subclass_skips_the_orders_whose_data_breaks_it"]
+e2e_dist = [
+    "tests/e2e_distributed/test_core_fixes.py::test_a_typed_record_subclass_skips_the_orders_whose_data_breaks_it",
+]
 
 [cover.observability]
 none = "goes through the existing record-skip path (records_skipped, record_skip_reasons, reflowfy_records_skipped_total)"
@@ -743,8 +805,12 @@ unit = [
     "tests/unit/test_transformation_registry.py::test_the_same_declaration_in_a_hook_registers_again_and_the_newest_wins",
     "tests/unit/test_transformation_registry.py::test_another_function_under_the_name_of_a_hook_declared_one_is_refused",
 ]
-e2e = ["tests/e2e/test_round9_fixes.py::TestLocalTransformations::test_steps_declared_in_the_hook_run_again_with_this_runs_values"]
-e2e_dist = ["tests/e2e_distributed/test_round9_fixes.py::test_steps_declared_in_the_hook_run_on_a_worker"]
+e2e = [
+    "tests/e2e/test_round9_fixes.py::TestLocalTransformations::test_steps_declared_in_the_hook_run_again_with_this_runs_values",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round9_fixes.py::test_steps_declared_in_the_hook_run_on_a_worker",
+]
 
 [cover.observability]
 none = "a registration fix: the job's outcome is an ordinary success"
@@ -880,8 +946,12 @@ unit = [
     "tests/unit/test_lifecycle_hooks.py::test_a_chained_run_is_one_deeper_than_its_parent",
     "tests/unit/test_lifecycle_hooks.py::test_a_chain_past_the_depth_limit_is_refused",
 ]
-e2e = ["tests/e2e/test_round6_fixes.py::TestChainedRunDepth::test_a_hook_that_runs_its_own_pipeline_stops_at_the_depth_limit"]
-e2e_dist = ["tests/e2e_distributed/test_round6_fixes.py::test_a_hook_that_runs_its_own_pipeline_stops_at_the_depth_limit"]
+e2e = [
+    "tests/e2e/test_round6_fixes.py::TestChainedRunDepth::test_a_hook_that_runs_its_own_pipeline_stops_at_the_depth_limit",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round6_fixes.py::test_a_hook_that_runs_its_own_pipeline_stops_at_the_depth_limit",
+]
 
 [cover.observability]
 none = "the refusal is the existing hook_failed log and the execution's hook_error; depth is in /executions/{id}/stats"
@@ -936,9 +1006,21 @@ source = [
     "reflowfy/reflow_manager/job_manager.py",
     "reflowfy/reflow_manager/dlq_scheduler.py",
 ]
-unit = ["tests/unit/test_manager_app_routes.py::test_listed_and_paused_executions_count_their_jobs_as_they_are_now"]
-e2e = ["tests/e2e/test_round2_fixes.py::TestLiveCounters::test_listing_pause_resume_and_cancel_answer_with_live_counts"]
-e2e_dist = ["tests/e2e_distributed/test_round2_fixes.py::test_listing_pause_resume_and_cancel_answer_with_live_counts"]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_listed_and_paused_executions_count_their_jobs_as_they_are_now",
+    "tests/unit/test_review32_e.py::test_a_force_fail_answers_with_the_jobs_counted_as_they_are_now",
+    "tests/unit/test_review32_e.py::test_a_cancel_through_the_state_route_answers_with_the_jobs_counted_as_they_are_now",
+]
+e2e = [
+    "tests/e2e/test_round2_fixes.py::TestLiveCounters::test_listing_pause_resume_and_cancel_answer_with_live_counts",
+    "tests/e2e/test_review32_e.py::TestStateRouteLiveCounts::test_a_force_fail_answers_with_the_jobs_completed_so_far",
+    "tests/e2e/test_review32_e.py::TestStateRouteLiveCounts::test_a_cancel_through_the_state_route_answers_with_the_jobs_completed_so_far",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round2_fixes.py::test_listing_pause_resume_and_cancel_answer_with_live_counts",
+    "tests/e2e_distributed/test_review32_e.py::test_a_force_fail_answers_with_the_jobs_the_workers_completed",
+    "tests/e2e_distributed/test_review32_e.py::test_a_cancel_through_the_state_route_answers_with_the_jobs_the_workers_completed",
+]
 
 [cover.observability]
 none = "the answers' counts are now read live; no new outcome"
@@ -956,6 +1038,7 @@ unit = [
     "tests/unit/test_manager_app_routes.py::test_resume_from_every_state",
     "tests/unit/test_manager_app_routes.py::test_resume_unknown_is_404",
     "tests/unit/test_observability_gaps.py::test_get_logger_of_a_module_name_is_not_doubled",
+    "tests/unit/test_review32_e.py::test_the_api_logs_a_run_it_handed_to_the_manager_as_accepted",
 ]
 e2e = [
     "tests/e2e/test_round2_fixes.py::TestLiveCounters::test_resume_answers_404_for_an_unknown_execution",
@@ -1015,8 +1098,14 @@ unit = [
     "tests/unit/test_pipeline_runner_drive.py::test_a_failed_run_says_why_on_the_execution",
     "tests/unit/test_pipeline_runner_drive.py::test_the_reason_comes_from_the_in_memory_counts_when_the_sync_fails",
 ]
-e2e = ["tests/e2e/test_service_surface.py::test_a_failed_run_says_why_on_the_execution"]
-e2e_dist = ["tests/e2e_distributed/test_service_surface.py::test_a_run_with_a_failed_job_says_why"]
+e2e = [
+    "tests/e2e/test_service_surface.py::test_a_failed_run_says_why_on_the_execution",
+    "tests/e2e/test_review32_e.py::test_a_run_that_ends_with_a_job_neither_finished_nor_pending_says_only_x_of_m_finished",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_service_surface.py::test_a_run_with_a_failed_job_says_why",
+    "tests/e2e_distributed/test_review32_e.py::test_a_run_that_ends_with_a_job_neither_finished_nor_pending_says_only_x_of_m_finished",
+]
 
 [cover.observability]
 none = "the reason is stored on the execution (error_message), shown by every route that returns it"
@@ -1043,7 +1132,9 @@ e2e = [
     "tests/e2e/test_service_surface.py::test_a_run_through_the_api_without_mode_uses_the_managers",
     "tests/e2e/test_service_surface.py::test_an_explicit_local_mode_through_the_api_still_runs_locally",
 ]
-e2e_dist = ["tests/e2e_distributed/test_service_surface.py::test_a_run_through_the_api_without_mode_runs_in_the_managers_mode"]
+e2e_dist = [
+    "tests/e2e_distributed/test_service_surface.py::test_a_run_through_the_api_without_mode_runs_in_the_managers_mode",
+]
 
 [cover.observability]
 none = "the 202 names the mode the manager runs; no new outcome"
@@ -1057,12 +1148,18 @@ unit = [
     "tests/unit/test_api_auth_and_redaction.py::test_the_openapi_document_is_served_with_the_scheme",
     "tests/unit/test_api_app.py::TestLifespan::test_pipelines_lists_the_projects_problems_with_url_passwords_hidden",
     "tests/unit/test_api_app.py::TestLifespan::test_startup_with_no_pipelines_adds_no_routes",
+    "tests/unit/test_review32_e.py::test_health_and_metrics_need_no_token_in_both_openapi_documents",
 ]
 e2e = [
     "tests/e2e/test_service_surface.py::test_the_api_lists_problems_and_both_services_declare_the_bearer_scheme",
     "tests/e2e/test_core_fixes.py::TestPipelineProblems::test_the_api_lists_no_problems_for_a_healthy_project",
+    "tests/e2e/test_review32_e.py::test_health_and_metrics_need_no_token_in_both_served_openapi_documents",
+    "tests/e2e/test_review32_e.py::test_the_api_lists_a_file_that_failed_to_import_with_its_url_password_hidden",
 ]
-e2e_dist = ["tests/e2e_distributed/test_core_fixes.py::test_the_public_api_lists_no_problems_beside_the_pipelines"]
+e2e_dist = [
+    "tests/e2e_distributed/test_core_fixes.py::test_the_public_api_lists_no_problems_beside_the_pipelines",
+    "tests/e2e_distributed/test_review32_e.py::test_both_openapi_documents_declare_the_bearer_scheme_with_health_and_metrics_open",
+]
 
 [cover.observability]
 none = "documentation and listing: problems were already logged at discovery"
@@ -1101,6 +1198,12 @@ e2e = [
     "tests/e2e/test_round7_fixes.py::TestBodyParameterInTheQueryString::test_the_same_parameter_in_the_body_runs",
     "tests/e2e/test_round10_fixes.py::TestChoicesOnTheRunRoute::test_int_and_bool_choices_from_the_query_string_reach_the_run_typed",
     "tests/e2e/test_round10_fixes.py::TestChoicesOnTheRunRoute::test_a_value_that_is_not_a_choice_is_a_422",
+    "tests/e2e/test_service_surface.py::test_a_run_with_no_body_gets_the_list_defaults_through_the_api",
+    "tests/e2e/test_core_fixes.py::TestAuthoringChecks::test_a_mixed_literal_choice_typed_as_text_becomes_the_choice",
+    "tests/e2e/test_review32_e.py::TestMixedChoice::test_an_int_choice_typed_as_text_in_the_query_string_reaches_the_run_as_the_int",
+    "tests/e2e/test_review32_e.py::TestMixedChoice::test_the_text_choice_of_a_mixed_literal_stays_text",
+    "tests/e2e/test_review32_e.py::TestMixedChoice::test_the_manager_takes_an_int_choice_of_a_parameter_typed_str",
+    "tests/e2e/test_review32_e.py::TestMixedChoice::test_a_value_that_is_no_choice_is_a_422",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_round3_fixes.py::test_declared_query_parameters_run_on_the_workers",
@@ -1111,6 +1214,9 @@ e2e_dist = [
     "tests/e2e_distributed/test_round7_fixes.py::test_the_same_list_parameter_in_the_body_runs_on_the_workers",
     "tests/e2e_distributed/test_round10_fixes.py::test_int_and_bool_choices_from_the_query_string_reach_the_worker_typed",
     "tests/e2e_distributed/test_round10_fixes.py::test_a_value_that_is_not_a_choice_is_a_422",
+    "tests/e2e_distributed/test_review32_e.py::test_a_run_with_no_json_body_gets_the_list_default_on_the_worker",
+    "tests/e2e_distributed/test_review32_e.py::test_a_mixed_literal_int_choice_from_the_query_string_reaches_the_worker_as_the_int",
+    "tests/e2e_distributed/test_review32_e.py::test_a_value_that_is_no_mixed_choice_is_a_422_and_runs_nothing",
 ]
 
 [cover.observability]
@@ -1120,7 +1226,9 @@ none = "request validation: a 422 naming the parameter, nothing runs"
 what = """The manager's /run of a PushPipeline that declares a parameter does not warn that
 'records' is undeclared; a misspelt parameter is still named."""
 source = ["reflowfy/reflow_manager/app.py"]
-unit = ["tests/unit/test_manager_app_routes.py::test_a_push_run_is_not_told_its_records_are_undeclared"]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_a_push_run_is_not_told_its_records_are_undeclared",
+]
 e2e = [
     "tests/e2e/test_round5_fixes.py::TestPushRunWarnings::test_a_push_run_with_a_declared_parameter_has_no_warning",
     "tests/e2e/test_round5_fixes.py::TestPushRunWarnings::test_a_misspelt_parameter_is_still_named_and_records_are_not",
@@ -1137,9 +1245,15 @@ none = "removes a wrong warning from the 202 answer; no new outcome"
 what = """GET /executions/{id}/jobs with an unknown state is a 422 naming the states (it
 answered an empty list)."""
 source = ["reflowfy/reflow_manager/app.py"]
-unit = ["tests/unit/test_manager_app_routes.py::test_jobs_with_an_unknown_state_is_422_naming_the_states"]
-e2e = ["tests/e2e/test_round7_fixes.py::TestJobsStateFilter::test_an_unknown_state_is_422_naming_the_states"]
-e2e_dist = ["tests/e2e_distributed/test_round7_fixes.py::test_an_unknown_job_state_is_422_naming_the_states"]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_jobs_with_an_unknown_state_is_422_naming_the_states",
+]
+e2e = [
+    "tests/e2e/test_round7_fixes.py::TestJobsStateFilter::test_an_unknown_state_is_422_naming_the_states",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round7_fixes.py::test_an_unknown_job_state_is_422_naming_the_states",
+]
 
 [cover.observability]
 none = "request validation: a 422 naming the states"
@@ -1148,9 +1262,15 @@ none = "request validation: a 422 naming the states"
 what = """PATCH /executions/{id}/state to failed cancels the jobs no worker started, as /cancel
 does: none is left pending or dispatched."""
 source = ["reflowfy/reflow_manager/app.py", "reflowfy/reflow_manager/manager.py"]
-unit = ["tests/unit/test_cancel_execution.py::test_patch_failed_cancels_the_jobs_no_worker_started"]
-e2e = ["tests/e2e/test_round6_fixes.py::TestForceFail::test_force_failing_leaves_no_job_pending_or_dispatched"]
-e2e_dist = ["tests/e2e_distributed/test_round6_fixes.py::test_force_failing_leaves_no_job_pending_or_dispatched"]
+unit = [
+    "tests/unit/test_cancel_execution.py::test_patch_failed_cancels_the_jobs_no_worker_started",
+]
+e2e = [
+    "tests/e2e/test_round6_fixes.py::TestForceFail::test_force_failing_leaves_no_job_pending_or_dispatched",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round6_fixes.py::test_force_failing_leaves_no_job_pending_or_dispatched",
+]
 
 [cover.observability]
 none = "the jobs end in the existing cancelled state (jobs_cancelled in stats, status=cancelled on a worker that gets one)"
@@ -1168,8 +1288,9 @@ e2e = [
     "tests/e2e/test_kafka_placeholder.py::test_a_distributed_run_on_the_placeholder_kafka_is_refused_with_a_422_and_a_log",
     "tests/e2e/test_kafka_placeholder.py::test_the_managers_own_distributed_mode_on_the_placeholder_kafka_is_refused_too",
 ]
-e2e_dist = ["tests/e2e_distributed/test_kafka_placeholder.py::test_the_deployment_takes_a_distributed_run_a_placeholder_kafka_manager_refuses_it"]
-e2e_exempt = { "reflowfy/reflow_manager/factory.py:45-56" = "the stack's own manager has a real Kafka, so it never sees the placeholder; test_kafka_placeholder.py runs the manager's app on the placeholder in a subprocess against the stack's Postgres (measured only where the subprocess coverage hook is installed)", "reflowfy/reflow_manager/app.py:532-538" = "the stack's own manager has a real Kafka, so it never sees the placeholder; test_kafka_placeholder.py runs the manager's app on the placeholder in a subprocess against the stack's Postgres (measured only where the subprocess coverage hook is installed)" }
+e2e_dist = [
+    "tests/e2e_distributed/test_kafka_placeholder.py::test_the_deployment_takes_a_distributed_run_a_placeholder_kafka_manager_refuses_it",
+]
 
 [cover.observability]
 logs = ["run_refused_no_kafka"]
@@ -1213,8 +1334,12 @@ unit = [
     "tests/unit/test_kafka_dispatcher.py::TestBrokerDownAtStart::test_a_failing_stop_of_the_half_started_producer_is_ignored",
     "tests/unit/test_pipeline_runner_drive.py::test_kafka_down_backs_off_within_half_the_lease_and_keeps_the_run",
 ]
-e2e = ["tests/e2e/test_kafka_down_at_start.py::test_a_distributed_run_started_while_kafka_is_down_is_kept_and_sent_once_it_is_back"]
-e2e_dist = ["tests/e2e_distributed/test_round8_fixes.py::test_a_run_started_while_kafka_is_down_completes_once_kafka_is_back"]
+e2e = [
+    "tests/e2e/test_kafka_down_at_start.py::test_a_distributed_run_started_while_kafka_is_down_is_kept_and_sent_once_it_is_back",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round8_fixes.py::test_a_run_started_while_kafka_is_down_completes_once_kafka_is_back",
+]
 e2e_exempt = { "reflowfy/reflow_manager/dispatcher.py:159-164" = "KafkaDispatcher only: the stack's manager runs local mode by default; test_kafka_down_at_start.py reaches it with mode=distributed", "reflowfy/reflow_manager/dispatcher.py:227-237" = "KafkaDispatcher only: the stack's manager runs local mode by default; test_kafka_down_at_start.py reaches it with mode=distributed", "reflowfy/reflow_manager/drive_loop.py:276-293" = "DispatchUnavailable is raised by the Kafka dispatcher only; test_kafka_down_at_start.py reaches it with mode=distributed" }
 
 [cover.observability]
@@ -1244,7 +1369,9 @@ e2e = [
     "tests/e2e/test_round2_fixes.py::TestLiveCounters::test_listing_pause_resume_and_cancel_answer_with_live_counts",
     "tests/e2e/test_round2_fixes.py::TestLiveCounters::test_a_paused_run_keeps_its_backlog_pending_and_resume_delivers_it_once",
 ]
-e2e_dist = ["tests/e2e_distributed/test_round8_fixes.py::test_a_pause_stops_the_backlog_on_the_workers_and_resume_delivers_the_rest_once"]
+e2e_dist = [
+    "tests/e2e_distributed/test_round8_fixes.py::test_a_pause_stops_the_backlog_on_the_workers_and_resume_delivers_the_rest_once",
+]
 e2e_exempt = { "reflowfy/worker/job_store.py:135-153" = "a worker receiving an already-dispatched message of a paused execution: local mode has no Kafka backlog; distributed test covers it", "reflowfy/worker/executor.py:362-366" = "the paused hand-back on a worker: local mode has no Kafka backlog; distributed test covers it", "reflowfy/worker/job_stats.py:105" = "outcome of the paused hand-back, reached only on a Kafka worker; distributed test covers it" }
 
 [cover.observability]
@@ -1307,7 +1434,9 @@ unit = [
     "tests/unit/test_registry_conflicts.py::TestProjectProblems::test_a_parameter_named_like_the_run_routes_own_is_a_problem",
     "tests/unit/test_registry_conflicts.py::TestProjectProblems::test_a_schedule_whose_params_the_pipeline_refuses_is_a_problem",
 ]
-e2e = ["tests/e2e/cli/test_round6_validate.py::test_validate_reports_a_reserved_parameter_and_refused_schedule_params"]
+e2e = [
+    "tests/e2e/cli/test_round6_validate.py::test_validate_reports_a_reserved_parameter_and_refused_schedule_params",
+]
 e2e_dist = [
     "tests/e2e_distributed/test_review_fixes_b.py::test_validate_and_the_api_report_a_reserved_parameter_and_refused_schedule_params",
 ]
@@ -1355,8 +1484,20 @@ e2e = [
     "tests/e2e/cli/test_round7_cli.py::test_prompting_from_a_pipe_says_so_once",
     "tests/e2e/cli/test_round9_cli.py::test_one_json_object_as_records_is_refused",
     "tests/e2e/cli/test_round9_cli.py::test_an_empty_integer_param_says_an_integer",
+    "tests/e2e/cli/test_review32_a.py::test_credential_params_are_masked_in_everything_it_prints",
+    "tests/e2e/cli/test_review32_a.py::test_a_wrong_typed_param_is_shown_and_masked_for_a_credential",
+    "tests/e2e/cli/test_review32_a.py::test_a_list_params_broken_json_says_where_it_breaks",
+    "tests/e2e/cli/test_round10_cli.py::test_typed_answers_a_broken_list_enter_and_the_end_of_input",
+    "tests/e2e/cli/test_round10_cli.py::test_a_dict_param_with_broken_json_exits_2_saying_where",
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_pipeline_by_file",
 ]
-e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_checks_the_parameters_of_a_distributed_pipeline"]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_checks_the_parameters_of_a_distributed_pipeline",
+    "tests/e2e_distributed/test_review32_a.py::test_reflowfy_test_masks_credential_params_and_the_workers_get_the_same_run",
+    "tests/e2e_distributed/test_review32_a.py::test_reflowfy_test_refuses_wrong_typed_values_and_broken_json_before_sending",
+    "tests/e2e_distributed/test_review32_a.py::test_the_end_of_input_uses_defaults_and_enter_leaves_an_optional_unset",
+    "tests/e2e_distributed/test_review32_a.py::test_a_file_of_several_pipelines_with_no_input_exits_2",
+]
 
 [cover.observability]
 none = "CLI input handling: usage errors exit 2 with a message; no service outcome"
@@ -1398,10 +1539,23 @@ e2e = [
     "tests/e2e/cli/test_round8_cli.py::test_skip_extra_fields_show_in_text_logs_and_drops_in_the_summary",
     "tests/e2e/cli/test_round10_cli.py::test_the_full_traceback_keeps_brackets",
     "tests/e2e/cli/test_round7_cli.py::test_a_push_run_whose_every_job_fails_exits_one",
+    "tests/e2e/cli/test_round9_cli.py::test_a_failed_optional_destination_is_named_in_the_outcome",
+    "tests/e2e/cli/test_review32_a.py::test_a_failed_optional_destination_is_in_the_json_report",
+    "tests/e2e/cli/test_round9_cli.py::test_limit_caps_the_pushed_records_of_the_whole_run",
+    "tests/e2e/cli/test_review32_a.py::test_a_limit_below_the_pushed_records_warns",
+    "tests/e2e/cli/test_review32_a.py::test_a_define_jobs_generator_is_named_not_shown_by_address",
+    "tests/e2e/cli/test_review32_a.py::test_verbose_shows_each_jobs_own_params",
+    "tests/e2e/cli/test_review32_a.py::test_a_source_a_worker_could_not_rebuild_fails_the_run",
+    "tests/e2e/cli/test_review32_a.py::test_a_literal_credential_in_a_source_is_warned_about",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_cli_cancel.py::test_reflowfy_test_runs_each_started_child_at_the_call_and_sends_to_the_sink",
     "tests/e2e_distributed/test_review_fixes_a.py::test_reflowfy_test_of_a_push_run_whose_every_job_fails_exits_one",
+    "tests/e2e_distributed/test_review32_a.py::test_a_failed_optional_destination_is_reported_as_the_workers_count_it",
+    "tests/e2e_distributed/test_review32_a.py::test_a_limit_below_the_pushed_records_warns_and_sends_only_those",
+    "tests/e2e_distributed/test_review32_a.py::test_a_define_jobs_generator_is_named_and_the_workers_run_its_jobs",
+    "tests/e2e_distributed/test_review32_a.py::test_verbose_shows_each_jobs_own_share_as_each_worker_job_gets_it",
+    "tests/e2e_distributed/test_review32_a.py::test_sources_are_serialized_as_the_manager_does",
 ]
 
 [cover.observability]
@@ -1428,12 +1582,16 @@ e2e = [
     "tests/e2e/cli/test_review_cli_a.py::test_an_api_dry_run_passes_and_sends_nothing_the_send_uses_each_records_url",
     "tests/e2e/cli/test_review_cli_a.py::test_a_dry_run_fails_on_a_value_kafka_cannot_send",
     "tests/e2e/test_review_fixes_a.py::TestSendFailsWhereTheDryRunDoes::test_each_record_is_sent_to_its_own_url",
+    "tests/e2e/cli/test_review32_a.py::test_a_kafka_dry_run_builds_the_keys_and_sends_nothing",
+    "tests/e2e/cli/test_review32_a.py::test_a_kafka_dry_run_fails_on_a_header_the_send_cannot_fill",
+    "tests/e2e/cli/test_review32_a.py::test_run_pipeline_send_false_builds_what_the_send_would_and_sends_nothing",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_review_fixes_a.py::test_a_dry_run_sends_nothing_and_the_workers_send_to_each_records_url_api",
     "tests/e2e_distributed/test_review_fixes_a.py::test_a_dry_run_sends_nothing_and_the_workers_send_to_each_records_url_routed",
     "tests/e2e_distributed/test_review_fixes_a.py::test_a_dry_run_fails_where_the_workers_send_fails_api",
     "tests/e2e_distributed/test_review_fixes_a.py::test_a_dry_run_fails_where_the_workers_send_fails_routed",
+    "tests/e2e_distributed/test_review32_a.py::test_a_kafka_dry_run_fails_where_the_workers_send_fails",
 ]
 
 [cover.observability]
@@ -1447,7 +1605,9 @@ unit = [
     "tests/unit/test_skip_extra_logging.py::test_the_text_log_format_shows_the_user_fields",
     "tests/unit/test_skip_extra_logging.py::test_framework_fields_win_and_clashes_become_labels",
 ]
-e2e = ["tests/e2e/cli/test_round8_cli.py::test_skip_extra_fields_show_in_text_logs_and_drops_in_the_summary"]
+e2e = [
+    "tests/e2e/cli/test_round8_cli.py::test_skip_extra_fields_show_in_text_logs_and_drops_in_the_summary",
+]
 e2e_dist = [
     "tests/e2e_distributed/test_review_fixes_b.py::test_skip_extra_fields_show_in_the_workers_text_logs",
     "tests/e2e_distributed/test_review_fixes_b.py::test_skip_extra_fields_show_in_reflowfy_tests_text_logs",
@@ -1481,9 +1641,13 @@ unit = [
     "tests/unit/test_testing_cassette.py::TestKafka::test_passthrough_connects_as_aiokafka_does",
     "tests/unit/test_testing_cassette.py::TestNearMisses::test_another_host_and_another_query_are_named",
 ]
-e2e = ["tests/e2e/cli/test_round7_cli.py::test_a_fixture_replayed_on_another_base_url_names_the_recording"]
+e2e = [
+    "tests/e2e/cli/test_round7_cli.py::test_a_fixture_replayed_on_another_base_url_names_the_recording",
+    "tests/e2e/cli/test_review32_a.py::test_reflowfy_testing_never_reaches_the_mock_api_or_kafka",
+]
 e2e_dist = [
     "tests/e2e_distributed/test_review_fixes_b.py::test_reflowfy_testing_never_reaches_the_live_sink_or_kafka",
+    "tests/e2e_distributed/test_review32_a.py::test_reflowfy_testing_never_reaches_the_sink_the_workers_call",
 ]
 
 [cover.observability]
@@ -1511,9 +1675,14 @@ unit = [
 e2e = [
     "tests/e2e/cli/test_round7_cli.py::test_a_saved_fixture_masks_the_api_key_and_still_replays",
     "tests/e2e/cli/test_round8_cli.py::test_a_saved_fixture_holds_no_credential_and_still_replays",
+    "tests/e2e/cli/test_review32_a.py::test_redact_masks_a_push_pipelines_pushed_records",
+    "tests/e2e/cli/test_review32_a.py::test_redact_masks_per_job_params",
+    "tests/e2e/cli/test_review32_a.py::test_a_fixture_file_that_does_not_parse_fails_the_projects_pytest",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_review_fixes_b.py::test_a_saved_fixture_holds_no_credential_and_replays_without_the_sink",
+    "tests/e2e_distributed/test_review32_a.py::test_redact_masks_pushed_records_and_per_job_params_and_the_fixtures_replay",
+    "tests/e2e_distributed/test_review32_a.py::test_a_fixture_that_does_not_parse_fails_the_projects_pytest",
 ]
 
 [cover.observability]
@@ -1532,7 +1701,10 @@ unit = [
     "tests/unit/test_testing_toolkit.py::TestPushPipeline::test_a_dict_of_records_is_refused_on_a_pulling_pipeline_too",
     "tests/unit/test_testing_toolkit.py::TestPushPipeline::test_records_may_be_any_iterable_of_records",
 ]
-e2e = ["tests/e2e/cli/test_round9_cli.py::test_reflowfy_testing_refuses_a_dict_and_names_a_failed_run"]
+e2e = [
+    "tests/e2e/cli/test_round9_cli.py::test_reflowfy_testing_refuses_a_dict_and_names_a_failed_run",
+    "tests/e2e/cli/test_review32_a.py::test_reflowfy_testing_checks_its_inputs_and_sends_any_iterable",
+]
 e2e_dist = [
     "tests/e2e_distributed/test_review_fixes_b.py::test_reflowfy_testing_checks_its_inputs_on_the_deployed_push_pipeline",
 ]
@@ -1574,8 +1746,16 @@ e2e = [
     "tests/e2e/cli/test_cov_a_cli_commands.py::test_docs_and_skill",
     "tests/e2e/cli/test_round8_cli.py::test_a_docs_url_with_a_credential_query_gets_mcp_on_its_path",
     "tests/e2e/cli/test_round8_cli.py::test_a_docs_url_already_ending_in_mcp_keeps_its_query",
+    "tests/e2e/cli/test_review32_a.py::test_the_starter_test_xfails_only_on_the_stubs_own_error",
+    "tests/e2e/cli/test_review32_a.py::test_the_scaffolded_pyproject_runs_an_async_test_with_no_marker",
+    "tests/e2e/cli/test_round10_cli.py::test_init_with_a_docs_address_says_the_agents_read_it",
 ]
-e2e_dist = ["tests/e2e_distributed/test_cli_cancel.py::test_scaffolding_in_the_distributed_project"]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_cancel.py::test_scaffolding_in_the_distributed_project",
+    "tests/e2e_distributed/test_review32_a.py::test_the_scaffold_compose_and_starter_pipeline_in_the_distributed_project",
+    "tests/e2e_distributed/test_review32_a.py::test_the_starter_test_xfails_only_on_the_stubs_own_error",
+    "tests/e2e_distributed/test_review32_a.py::test_skill_install_keeps_a_docs_query_after_mcp_and_masks_a_credential",
+]
 
 [cover.observability]
 none = "files written by the CLI; agent_context_installed already reports the install"
@@ -1675,7 +1855,9 @@ source = [
     "reflowfy/worker/executor.py",
     "reflowfy/worker/job_store.py",
 ]
-unit = ["tests/unit/test_fan_out.py::TestWorkerDedup::test_a_failed_optional_destination_gets_the_records_on_the_next_run"]
+unit = [
+    "tests/unit/test_fan_out.py::TestWorkerDedup::test_a_failed_optional_destination_gets_the_records_on_the_next_run",
+]
 e2e = [
     "tests/e2e/test_round10_fixes.py::TestOptionalDestinationDedup::test_a_failed_optional_destination_gets_the_records_on_the_next_run",
 ]
@@ -1698,8 +1880,14 @@ unit = [
     "tests/unit/test_record_destination.py::TestDecorator::test_a_subclass_with_a_bad_concurrency_is_refused_when_defined",
     "tests/unit/test_record_destination.py::TestDecorator::test_a_bad_concurrency_set_on_the_instance_fails_when_built",
 ]
-e2e = ["tests/e2e/test_round10_fixes.py::test_a_step_with_no_concurrency_fails_the_job_instead_of_dropping_records"]
-e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_a_step_with_no_concurrency_fails_the_job"]
+e2e = [
+    "tests/e2e/test_round10_fixes.py::test_a_step_with_no_concurrency_fails_the_job_instead_of_dropping_records",
+    "tests/e2e/test_review32_b.py::test_a_record_destination_with_concurrency_zero_fails_the_job",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round10_fixes.py::test_a_step_with_no_concurrency_fails_the_job",
+    "tests/e2e_distributed/test_review32_b.py::test_a_record_destination_with_concurrency_zero_fails_the_workers_job",
+]
 
 [cover.observability]
 none = "a ValueError at class definition or a failed job (error_type ValueError) naming the class's concurrency"
@@ -1721,8 +1909,14 @@ unit = [
     "tests/unit/test_observability.py::test_an_exception_quoting_a_url_is_logged_without_its_password",
     "tests/unit/test_secrets.py::test_a_jobs_stats_error_and_error_history_are_served_masked",
 ]
-e2e = ["tests/e2e/test_round10_fixes.py::test_a_failed_jobs_stats_error_hides_the_url_password"]
-e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_a_failed_jobs_stats_error_hides_the_url_password"]
+e2e = [
+    "tests/e2e/test_round10_fixes.py::test_a_failed_jobs_stats_error_hides_the_url_password",
+    "tests/e2e/test_review32_b.py::test_the_job_failed_line_and_its_exception_hide_the_url_password",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round10_fixes.py::test_a_failed_jobs_stats_error_hides_the_url_password",
+    "tests/e2e_distributed/test_review32_b.py::test_the_workers_job_failed_line_and_exception_hide_the_url_password",
+]
 
 [cover.observability]
 none = "masks text in an existing log line and stored error; adds no outcome"
@@ -1736,8 +1930,12 @@ unit = [
     "tests/unit/test_api_app.py::TestBuiltinEndpoints::test_cors_never_echoes_an_origin_with_credentials",
     "tests/unit/test_manager_app_routes.py::test_cors_never_echoes_an_origin_with_credentials",
 ]
-e2e = ["tests/e2e/test_round10_fixes.py::test_cors_never_echoes_an_origin_with_credentials"]
-e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_cors_never_echoes_an_origin_with_credentials"]
+e2e = [
+    "tests/e2e/test_round10_fixes.py::test_cors_never_echoes_an_origin_with_credentials",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round10_fixes.py::test_cors_never_echoes_an_origin_with_credentials",
+]
 
 [cover.observability]
 none = "response headers only; no outcome to log or count"
@@ -1750,11 +1948,20 @@ json, an object whose body is empty or only whitespace (a _SUCCESS marker) is no
 logged, instead of failing the job; a `{}` body is still one record."""
 source = ["reflowfy/sources/s3.py"]
 unit = [
-    "tests/unit/sources/test_s3_source_stubbed.py::test_an_empty_json_object_is_no_records_not_a_failure",
     "tests/unit/sources/test_s3_source_stubbed.py::test_an_object_that_does_not_parse_fails_naming_its_key",
+    "tests/unit/test_review32_c.py::test_a_zero_byte_json_body_is_no_records",
+    "tests/unit/test_review32_c.py::test_a_whitespace_only_json_body_is_no_records",
+    "tests/unit/test_review32_c.py::test_an_empty_json_object_body_is_one_record",
+    "tests/unit/test_review32_c.py::test_the_explicit_keys_of_a_job_read_a_whitespace_body_as_no_records",
 ]
-e2e = ["tests/e2e/test_round10_fixes.py::test_an_s3_object_that_does_not_parse_fails_naming_its_key"]
-e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_an_s3_object_that_does_not_parse_fails_naming_its_key"]
+e2e = [
+    "tests/e2e/test_round10_fixes.py::test_an_s3_object_that_does_not_parse_fails_naming_its_key",
+    "tests/e2e/test_review32_c.py::test_an_s3_whitespace_body_is_no_records_and_an_empty_object_is_one",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round10_fixes.py::test_an_s3_object_that_does_not_parse_fails_naming_its_key",
+    "tests/e2e_distributed/test_review32_c.py::test_an_s3_whitespace_body_is_no_records_and_an_empty_object_is_one",
+]
 
 [cover.observability]
 logs = ["s3_object_empty"]
@@ -1764,9 +1971,15 @@ what = """GET /pipelines/{name} masks a declared schedule's params (credential-n
 passwords) as /schedules does; it showed them in clear. The scheduler still runs with the
 params as declared."""
 source = ["reflowfy/core/abstract_pipeline.py"]
-unit = ["tests/unit/test_abstract_pipeline_schedule.py::test_schedule_params_are_masked_in_to_dict_but_run_as_declared"]
-e2e = ["tests/e2e/test_round10_fixes.py::test_a_pipelines_schedule_params_are_masked_on_its_detail_route"]
-e2e_dist = ["tests/e2e_distributed/test_round10_fixes.py::test_a_pipelines_schedule_params_are_masked_on_its_detail_route"]
+unit = [
+    "tests/unit/test_abstract_pipeline_schedule.py::test_schedule_params_are_masked_in_to_dict_but_run_as_declared",
+]
+e2e = [
+    "tests/e2e/test_round10_fixes.py::test_a_pipelines_schedule_params_are_masked_on_its_detail_route",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_round10_fixes.py::test_a_pipelines_schedule_params_are_masked_on_its_detail_route",
+]
 
 [cover.observability]
 none = "response masking only; no outcome to log or count"
