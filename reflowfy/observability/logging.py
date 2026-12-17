@@ -12,7 +12,9 @@ import os
 import socket
 import sys
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple, cast
+
+from reflowfy.core.secrets import mask_url_passwords_in_text
 
 # Attributes every LogRecord has. Anything else on a record came from `extra=` or the
 # log_context() record factory, and is emitted — so a field passed to a log call can
@@ -107,8 +109,10 @@ class ECSJSONFormatter(logging.Formatter):
             if exc_type is not None:
                 data["error.type"] = exc_type.__name__
             if exc is not None:
-                data["error.message"] = str(exc)
-            data["error.stack_trace"] = self.formatException(record.exc_info)
+                data["error.message"] = mask_url_passwords_in_text(str(exc))
+            data["error.stack_trace"] = mask_url_passwords_in_text(
+                self.formatException(record.exc_info)
+            )
         # default=str: a stray non-serializable extra must not lose the whole line.
         return json.dumps(data, default=str)
 
@@ -119,9 +123,18 @@ class TextFormatter(logging.Formatter):
     def __init__(self) -> None:
         super().__init__("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 
+    def formatException(self, ei: Any) -> str:
+        # As in the JSON line: an exception quoting a database URL carries its password.
+        return mask_url_passwords_in_text(super().formatException(ei)) or ""
+
     def format(self, record: logging.LogRecord) -> str:
         line = super().format(record)
         tags = [f"{k}={getattr(record, k)}" for k in _TEXT_CONTEXT if getattr(record, k, None)]
+        # Fields a line asks to show (a SkipRecord/SkipJob's extra=): only in JSON before.
+        shown: object = getattr(record, "_text_fields", ())
+        if isinstance(shown, tuple):
+            for key in cast(Tuple[object, ...], shown):
+                tags.append(f"{key}={getattr(record, str(key), None)}")
         return f"{line} [{' '.join(tags)}]" if tags else line
 
 
@@ -193,5 +206,14 @@ def setup_logging(service_name: str = "reflowfy") -> logging.Logger:
 
 
 def get_logger(name: Optional[str] = None) -> logging.Logger:
-    """Return a child of the configured 'reflowfy' logger."""
-    return logging.getLogger(f"reflowfy.{name}" if name else "reflowfy")
+    """Return a child of the configured 'reflowfy' logger.
+
+    ``get_logger(__name__)`` in a reflowfy module (``reflowfy.destinations.api``) is that
+    name itself: it used to become ``reflowfy.reflowfy.destinations.api``, so a level or
+    filter set on ``reflowfy.destinations`` missed it.
+    """
+    if not name or name == "reflowfy":
+        return logging.getLogger("reflowfy")
+    if name.startswith("reflowfy."):
+        return logging.getLogger(name)
+    return logging.getLogger(f"reflowfy.{name}")

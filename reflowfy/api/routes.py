@@ -2,13 +2,16 @@
 
 import logging
 import os
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, cast
 from inspect import Parameter, Signature
 
 import pydantic
-from fastapi import FastAPI, HTTPException, Query
+import json
+
+from fastapi import FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS
 from reflowfy.store.states import ExecutionState
 
 logger = logging.getLogger(__name__)
@@ -30,7 +33,13 @@ def _check_status(status: Any) -> None:
     if status.state == ExecutionState.FAILED:
         raise HTTPException(
             status_code=502 if status.metadata.get("upstream_error") else 422,
-            detail={"error": status.error_message, "execution_id": status.execution_id},
+            detail=(
+                # The manager refused it, or never got it: no execution exists under the
+                # id we picked (a 502 used to name it, and its /status answered 404).
+                {"error": status.error_message}
+                if status.metadata.get("rejected") or status.metadata.get("not_created")
+                else {"error": status.error_message, "execution_id": status.execution_id}
+            ),
         )
 
 
@@ -38,13 +47,17 @@ def _run_body(
     pipeline: Any,
     client: Any,
     runtime_params_dict: Dict[str, Any],
-    mode: str,
+    mode: Optional[str],
     rate_limit: float | None,
     record_rate_limit: float | None = None,
 ) -> PipelineRunResponse:
-    """Forward one run to the manager and answer with what it said."""
+    """Forward one run to the manager and answer with what it said.
+
+    ``mode`` None leaves it to the manager's ``EXECUTION_MODE``: a run on the local
+    stack (no workers) used to default to `distributed` and fail on Kafka.
+    """
     pipeline_name = pipeline.name
-    mode_label = "local" if mode == "local" else "distributed"
+    mode_label = mode if mode in ("local", "distributed") else None
 
     logger.info(
         "Running pipeline %s (mode=%s, rate_limit=%s, %d params)",
@@ -81,7 +94,7 @@ def _run_body(
     _check_status(status)
 
     logger.info(
-        "Execution %s completed (state=%s)",
+        "Execution %s accepted (state=%s)",  # the run goes on: "completed" misled
         status.execution_id,
         status.state,
         extra={
@@ -95,7 +108,7 @@ def _run_body(
     return PipelineRunResponse(
         execution_id=status.execution_id,
         pipeline_name=pipeline_name,
-        mode=mode_label,
+        mode=status.metadata.get("mode") or mode_label or "distributed",
         rate_limit=rate_limit,
         record_rate_limit=record_rate_limit,
         status=status.to_dict(),
@@ -148,8 +161,51 @@ def _param_annotation(p: Any) -> Any:
     Swagger UI renders them as a dropdown.
     """
     if p.choices:
-        return Literal[tuple(p.choices)]
+        literal_form: Any = Literal  # built from the choices at run time, not a type to mypy
+        return literal_form[tuple(p.choices)]
     return p.param_type
+
+
+def _query_parameter(p: Any) -> Parameter:
+    """The run route's query parameter for a scalar (or choices) PipelineParameter."""
+    description = p.description or f"Runtime parameter: {p.name}"
+    default = Parameter.empty if p.required else p.default
+    annotation = _param_annotation(p)
+    if p.choices and not all(isinstance(c, str) for c in p.choices):
+        # A query string is text, and pydantic matches a Literal by value: "1" is not 1,
+        # so every int or bool choice the Swagger dropdown offered was refused. FastAPI
+        # applies a validator only with the Query inside the Annotated.
+        annotated: Any = Annotated
+        validator = pydantic.BeforeValidator(_choice_from_text(p.choices))
+        return Parameter(
+            p.name,
+            Parameter.KEYWORD_ONLY,
+            default=default,
+            annotation=annotated[annotation, validator, Query(description=description)],
+        )
+    query = Query(... if p.required else p.default, description=description)
+    return Parameter(p.name, Parameter.KEYWORD_ONLY, default=query, annotation=annotation)
+
+
+_TRUE_TEXT = ("true", "1", "yes", "on")
+_FALSE_TEXT = ("false", "0", "no", "off")
+
+
+def _choice_from_text(choices: List[Any]) -> Callable[[Any], Any]:
+    """The choice a query-string value names (``"1"`` → ``1``, ``"true"`` → ``True``)."""
+
+    def pick(value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        for choice in choices:
+            if isinstance(choice, bool):
+                if value.lower() in (_TRUE_TEXT if choice else _FALSE_TEXT):
+                    return choice
+            elif str(choice) == value:
+                return choice
+        return value  # pydantic refuses it, listing the choices
+
+    return pick
 
 
 # list/dict parameters are accepted in the JSON request body; scalar parameters
@@ -179,7 +235,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
     body_params = [p for p in params if _is_body_param(p)]
     query_params = [p for p in params if not _is_body_param(p)]
 
-    reserved = {"mode", "rate_limit", "record_rate_limit", "body"} & {p.name for p in params}
+    reserved = RESERVED_ROUTE_PARAMS & {p.name for p in params}
     if reserved:
         raise ValueError(
             f"Pipeline '{pipeline_name}' declares parameter(s) {sorted(reserved)} that collide "
@@ -190,8 +246,14 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
     mode_param = Parameter(
         "mode",
         Parameter.KEYWORD_ONLY,
-        default=Query("distributed", description="Execution mode: 'local' or 'distributed'"),
-        annotation=Literal["local", "distributed"],
+        default=Query(
+            None,
+            description=(
+                "Execution mode: 'local' or 'distributed'. Unset: the manager's "
+                "EXECUTION_MODE (the local Docker stack runs `local`, with no workers)."
+            ),
+        ),
+        annotation=Optional[Literal["local", "distributed"]],
     )
     rate_limit_param = Parameter(
         "rate_limit",
@@ -206,6 +268,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
         annotation=float,
     )
     sig_params = [mode_param, rate_limit_param, record_rate_limit_param]
+    body_model: Optional[type[pydantic.BaseModel]] = None
 
     if body_params:
         fields: Dict[str, Any] = {}
@@ -217,7 +280,13 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
                     default, description=p.description or f"Runtime parameter: {p.name}"
                 ),
             )
-        BodyModel = pydantic.create_model(f"{pipeline_name}_Body", **fields)
+        # A misspelt body field is a 422, not a run on the defaults.
+        BodyModel = pydantic.create_model(
+            f"{pipeline_name}_Body",
+            __config__=pydantic.ConfigDict(extra="forbid"),
+            **fields,
+        )
+        body_model = BodyModel
         sig_params.insert(
             0,
             Parameter(
@@ -229,29 +298,30 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
             ),
         )
 
-    sig_params += [
-        Parameter(
-            p.name,
-            Parameter.KEYWORD_ONLY,
-            default=Query(
-                p.default if not p.required else ...,
-                description=p.description or f"Runtime parameter: {p.name}",
-            ),
-            annotation=_param_annotation(p),
-        )
-        for p in query_params
-    ]
+    sig_params += [_query_parameter(p) for p in query_params]
+
+    sig_params.insert(0, Parameter("request", Parameter.KEYWORD_ONLY, annotation=Request))
+    known_query = {"mode", "rate_limit", "record_rate_limit"} | {p.name for p in query_params}
+    declared = sorted(p.name for p in params)
 
     async def run_pipeline(
-        mode: str = "distributed",
+        request: Request,
+        mode: Optional[str] = None,
         rate_limit: Optional[float] = None,
         record_rate_limit: Optional[float] = None,
         body: Any = None,
         **kwargs: Any,
     ) -> PipelineRunResponse:
         """Execute pipeline. List/dict params come from the JSON body; scalars from the query string."""
+        await _refuse_undeclared(request, known_query, declared, has_body=bool(body_params))
         runtime_params = dict(kwargs)
-        if body is not None:
+        if body is None and body_model is not None:
+            # No body at all: the defaults its parameters declare, as the query string's
+            # apply. A list default (Param(default=["a"])) was dropped, while reflowfy test
+            # used it. One with no default stays out, as before.
+            defaults = body_model().model_dump()
+            runtime_params.update({k: v for k, v in defaults.items() if v is not None})
+        elif body is not None:
             runtime_params.update(body.model_dump())
         return _run_body(
             pipeline=pipeline,
@@ -287,6 +357,62 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
         full_query,
         body_str,
         extra={"event": "route_registered"},
+    )
+
+
+async def _refuse_undeclared(
+    request: Request, known_query: set[str], declared: List[str], has_body: bool
+) -> None:
+    """422 for a query parameter the pipeline does not declare, or a body it does not take.
+
+    A misspelt ``?regoin=us`` used to be dropped and the run went ahead on the default
+    region; so did ``{"region": "us"}`` sent as JSON to a pipeline whose parameters are
+    all query parameters.
+    """
+    unknown = sorted(set(request.query_params) - known_query)
+    in_body = [name for name in unknown if name in declared]
+    if in_body:
+        # A declared list/dict parameter: it was called "unknown" while the answer
+        # listed it among the declared ones.
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": (
+                    f"parameter(s) {in_body} go in the JSON request body, not the query "
+                    'string (lists and objects): {"' + in_body[0] + '": [...]}'
+                ),
+                "declared_parameters": declared,
+            },
+        )
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": f"unknown query parameter(s) {unknown}",
+                "declared_parameters": declared,
+            },
+        )
+    if has_body:
+        return  # the body model forbids extra fields itself
+    raw = (await request.body()).strip()
+    if not raw:
+        return
+    try:
+        sent: object = json.loads(raw)
+    except ValueError:
+        sent = raw
+    if sent is None or sent == {}:
+        return
+    fields = [str(k) for k in cast(Dict[object, object], sent)] if isinstance(sent, dict) else []
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "error": (
+                "this pipeline takes no request body; pass its parameters in the query "
+                "string" + (f" (?{fields[0]}=...)" if fields else "")
+            ),
+            "declared_parameters": declared,
+        },
     )
 
 

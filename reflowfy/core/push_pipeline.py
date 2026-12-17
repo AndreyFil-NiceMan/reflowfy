@@ -102,6 +102,17 @@ class PushPipeline(AbstractPipeline[P]):
     records_per_job: int = 100
     execution_only_params = (RECORDS_PARAM,)
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        size: object = cls.__dict__.get("records_per_job", 1)
+        # A bool is an int; 0 or less used to fail every run at planning ("range() arg 3
+        # must not be zero") instead of at the class.
+        if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+            raise TypeError(
+                f"{cls.__name__}.records_per_job must be a whole number of 1 or more, "
+                f"got {size!r}"
+            )
+
     # =========================================================================
     # Hooks
     # =========================================================================

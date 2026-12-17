@@ -58,6 +58,7 @@ from reflowfy.core.job_retry import (
     default_never_retry,
     default_retry_on,
     error_chain,
+    unless_named,
 )
 
 __all__ = [
@@ -115,7 +116,7 @@ class RetryConfig:
         retry_on: Errors that are retried (anywhere in the error's cause chain).
             ``None``: the step's defaults (see the module docstring).
         never_retry: Errors never retried, even when they match ``retry_on`` (wins).
-            ``None``: the step's defaults.
+            ``None``: the step's defaults, minus any class ``retry_on`` names exactly.
 
     An error with a ``retry_after`` (seconds; an HTTP ``Retry-After``) waits that long
     instead, up to ``max_wait_seconds``.
@@ -145,6 +146,8 @@ class RetryConfig:
             return False
         retry_on = self.retry_on if self.retry_on is not None else defaults[0]
         never_retry = self.never_retry if self.never_retry is not None else defaults[1]
+        if self.never_retry is None and self.retry_on is not None:
+            never_retry = unless_named(never_retry, self.retry_on)
         chain = error_chain(error)
         if any(isinstance(e, never_retry) for e in chain):
             return False

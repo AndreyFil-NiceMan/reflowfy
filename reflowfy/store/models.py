@@ -112,6 +112,11 @@ class Execution(Base):
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary representation."""
+        return {**self.summary_dict(), "runtime_params": self.public_params()}
+
+    def summary_dict(self) -> Dict[str, Any]:
+        """:meth:`to_dict` without ``runtime_params``: a list of executions does not load
+        the deferred column (a push run's params can be large)."""
         return {
             "execution_id": self.execution_id,
             "pipeline_name": self.pipeline_name,
@@ -125,7 +130,6 @@ class Execution(Base):
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
             "error_message": self.error_message,
-            "runtime_params": self.public_params(),
             "rate_limit": self.rate_limit,
             "record_rate_limit": self.record_rate_limit,
             "rate_limit_changed_at": (

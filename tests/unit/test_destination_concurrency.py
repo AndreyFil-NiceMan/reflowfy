@@ -154,7 +154,7 @@ class TestApiRequestsInFlight:
         await asyncio.gather(*(d.send(records) for d in dests))
         assert seen.peak == 4  # not 8
 
-    async def test_failure_names_the_record_and_cancels_the_rest(self, monkeypatch):
+    async def test_failure_names_the_record_and_starts_no_more_requests(self, monkeypatch):
         monkeypatch.setenv("TRANSFORM_CONCURRENCY", "4")
         seen = InFlight()
         dest, urls = _api(seen, fail_url="https://api.example.com/users/5")

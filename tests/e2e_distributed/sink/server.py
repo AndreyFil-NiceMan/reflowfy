@@ -15,7 +15,8 @@ Endpoints
                                   ``GET /record-stats/{channel}`` reports the requests
                                   open at once per job. Rules: ``record_slow_ms``,
                                   ``record_fail_ids`` (answer 503 while the run's flag is
-                                  not "fixed")
+                                  not "fixed"), ``record_fail_once_ids`` (answer 503 to
+                                  the first request for each of those ids, then accept)
     GET  /report/{channel}        counts, duplicates, batch timing
     GET  /ids/{channel}           every received id (repeats kept), in arrival order
     POST /config/{channel}        injection rules, see ``Rules`` (``fail_next``, ``fail_status``,
@@ -26,7 +27,9 @@ Endpoints
     GET  /users/... via /api/{run}/users/{id} and POST /api/{run}/users/batch
     GET  /api/{run}/stats         mock API calls and the most in flight at once, for the
                                   whole run and per ``?job=`` tag the caller sent
-    GET  /health, GET /channels, HEAD/OPTIONS on any path (destination health checks)
+    GET  /health, GET /channels, HEAD/OPTIONS on any path (destination health checks);
+                                  HEAD answers ``?head_status=`` (default 200), so a
+                                  destination's health probe can see a 503
 """
 
 import json
@@ -52,6 +55,7 @@ class Channel:
         self.api_calls: Counter = Counter()  # mock API: id -> times requested
         self.in_flight: Counter = Counter()  # mock API: "*" / job tag -> requests open now
         self.peak: Counter = Counter()  # mock API: "*" / job tag -> most open at once
+        self.failed_once: set = set()  # per-record ids already refused once
 
 
 CHANNELS: Dict[str, Channel] = {}
@@ -118,7 +122,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- verbs ------------------------------------------------------------------
     def do_HEAD(self) -> None:
-        self._send(200)
+        # ``?head_status=503``: a destination whose health probe finds the server down.
+        wanted = parse_qs(urlparse(self.path).query).get("head_status", ["200"])[0]
+        self._send(int(wanted) if wanted.isdigit() else 200)
 
     def do_OPTIONS(self) -> None:
         self._send(200)
@@ -244,6 +250,13 @@ class Handler(BaseHTTPRequestHandler):
             failing = {str(i) for i in rules.get("record_fail_ids", [])}
             if rid in failing and ch.flag != "fixed":
                 return self._send(503, {"error": f"injected failure for {rid}"})
+            once = {str(i) for i in rules.get("record_fail_once_ids", [])}
+            with LOCK:
+                fail_now = rid in once and rid not in ch.failed_once
+                if fail_now:
+                    ch.failed_once.add(rid)
+            if fail_now:
+                return self._send(503, {"error": f"injected one-time failure for {rid}"})
             with LOCK:
                 # The body is the record (or the part body_field selected): its id must
                 # be the one in the URL, or the placeholder was filled from another record.
@@ -319,7 +332,11 @@ class Handler(BaseHTTPRequestHandler):
         if uid in fail_first and calls <= fail_first[uid]:
             self._pending_status = int(rules.get("fail_first_status", 500))
             return None
-        return {"id": int(uid) if uid.lstrip("-").isdigit() else uid, "name": f"user-{uid}", "run": run}
+        return {
+            "id": int(uid) if uid.lstrip("-").isdigit() else uid,
+            "name": f"user-{uid}",
+            "run": run,
+        }
 
     def _user(self, run: str, uid: str) -> None:
         ch = self._api_rules(run)

@@ -1,5 +1,8 @@
 """`reflowfy deploy`: the helm/oc command lines it builds. Nothing is executed."""
 
+import json
+import os
+import stat
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List
@@ -49,6 +52,8 @@ DEPLOY_ENV = [
     "ELASTIC_LOG_USERNAME",
     "ELASTIC_LOG_PASSWORD",
     "DATABASE_URL",
+    "REFLOWFY_API_TOKEN",
+    "REFLOWFY_API_TOKEN_SECRET",
 ]
 
 
@@ -63,7 +68,7 @@ def calls(monkeypatch, tmp_path) -> List[Dict[str, Any]]:
     recorded: List[Dict[str, Any]] = []
 
     def fake_run(cmd: List[str], **kwargs: Any) -> subprocess.CompletedProcess:
-        recorded.append({"cmd": list(cmd), **kwargs})
+        recorded.append({"cmd": list(cmd), **kwargs, **_values_file(cmd)})
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(deploy_mod.subprocess, "run", fake_run)
@@ -71,6 +76,33 @@ def calls(monkeypatch, tmp_path) -> List[Dict[str, Any]]:
 
 
 BASE = ["--registry", "reg.local", "--kafka", "k1:9092,k2:9092", "--kafka-password", "kpw"]
+
+
+def _values_file(cmd: List[str]) -> Dict[str, Any]:
+    """The secret values file helm is given (``-f``), read while helm "runs"."""
+    if not cmd or cmd[0] != "helm" or "-f" not in cmd:
+        return {}
+    path = cmd[cmd.index("-f") + 1]
+    return {
+        "values_path": path,
+        "values": json.loads(Path(path).read_text()),
+        "values_mode": stat.S_IMODE(os.stat(path).st_mode),
+    }
+
+
+def secrets(call: Dict[str, Any]) -> Dict[str, str]:
+    """The secret values file as flat ``a.b.c -> value`` pairs ({} when there was none)."""
+    flat: Dict[str, str] = {}
+
+    def walk(node: Dict[str, Any], prefix: str) -> None:
+        for key, value in node.items():
+            if isinstance(value, dict):
+                walk(value, f"{prefix}{key}.")
+            else:
+                flat[f"{prefix}{key}"] = value
+
+    walk(call.get("values", {}), "")
+    return flat
 
 
 def deploy(*args: str) -> Any:
@@ -151,7 +183,9 @@ class TestHelmCommand:
         assert values["kafka.topic"] == "reflow.jobs"
         assert values["kafka.groupId"] == "reflowfy-workers"
         assert values["kafka.sasl.enabled"] == "true"
-        assert values["kafka.sasl.password"] == "kpw"
+        assert "kafka.sasl.password" not in values  # not on the command line
+        assert secrets(helm) == {"kafka.sasl.password": "kpw"}
+        assert cmd[-2:] == ["-f", helm["values_path"]]
         assert values["busybox.image"] == "busybox:1.36"
         assert values["postgresql.enabled"] == "true"
         assert values["worker.keda.enabled"] == "false"
@@ -211,7 +245,9 @@ class TestHelmCommand:
         assert result.exit_code == 0, result.output
         values = set_map(calls[0]["cmd"])
         assert values["kafka.sasl.username"] == "svc"
+        # The secret's *name* is no credential: it stays a --set argument.
         assert values["kafka.sasl.existingSecret"] == "kafka-creds"
+        assert secrets(calls[0]) == {}
         assert "kafka.sasl.password" not in values
 
     def test_no_sasl(self, calls):
@@ -245,8 +281,9 @@ class TestHelmCommand:
         result = deploy(*BASE, "--postgres-password", "pgpw", "--pg-route")
         assert result.exit_code == 0, result.output
         values = set_map(calls[0]["cmd"])
-        assert values["postgresql.auth.password"] == "pgpw"
-        assert values["postgresql.auth.postgresPassword"] == "pgpw"
+        assert secrets(calls[0])["postgresql.auth.password"] == "pgpw"
+        assert secrets(calls[0])["postgresql.auth.postgresPassword"] == "pgpw"
+        assert "postgresql.auth.password" not in values
         assert values["postgresql.route.enabled"] == "true"
         assert values["postgresql.tls.enabled"] == "true"
 
@@ -267,7 +304,8 @@ class TestHelmCommand:
         assert values["postgresql.external.port"] == "6543"
         assert values["postgresql.external.database"] == "reflow"
         assert values["postgresql.external.username"] == "user"
-        assert values["postgresql.external.password"] == _DB_PW
+        assert secrets(calls[0])["postgresql.external.password"] == _DB_PW
+        assert "postgresql.external.password" not in values
 
     def test_external_database_default_port(self, calls, monkeypatch):
         monkeypatch.setenv("DATABASE_URL", "postgresql://user@db.example/reflow")
@@ -322,7 +360,8 @@ class TestHelmCommand:
         assert values["observability.logDestination"] == "both"
         assert values["observability.elasticLog.url"] == "https://es:9200"
         assert values["observability.elasticLog.username"] == "elastic"
-        assert values["observability.elasticLog.password"] == "espw"
+        assert secrets(calls[0])["observability.elasticLog.password"] == "espw"
+        assert "observability.elasticLog.password" not in values
 
     def test_reads_options_from_environment(self, calls, monkeypatch):
         monkeypatch.setenv("REGISTRY", "env.reg")
@@ -410,7 +449,120 @@ class TestExecution:
             "es-s3cret",
         )
         assert result.exit_code == 0, result.output
-        # The real command still carries them; only the echo must not.
-        assert set_map(calls[0]["cmd"])["postgresql.auth.password"] == "pg-s3cret"
+        # helm gets them in a values file; neither the echo nor the argv holds them.
+        assert secrets(calls[0])["postgresql.auth.password"] == "pg-s3cret"
         for secret in ("kpw", "pg-s3cret", "es-s3cret"):
-            assert f"={secret}" not in result.output
+            assert secret not in result.output
+            assert not any(secret in arg for arg in calls[0]["cmd"])
+        assert "-f <secret values file>" in " ".join(result.output.replace("\\", " ").split())
+
+
+class TestSecretValuesFile:
+    def test_split_secrets_moves_only_secret_set_pairs(self):
+        cmd = [
+            "helm",
+            "upgrade",
+            "--set",
+            "kafka.topic=t",
+            "--set",
+            "kafka.sasl.password=0123",
+            "--set",
+            "auth.ApiToken=tok",
+            "--set",
+            "observability.elasticLog.password=a=b,c",
+            "--set",
+            "postgresql.external.password=",
+            "--set-string",
+            "other.secret=kept",
+            "--set",
+        ]
+        public, values = deploy_mod.split_secrets(cmd)
+        assert public == [
+            "helm",
+            "upgrade",
+            "--set",
+            "kafka.topic=t",
+            "--set",
+            "postgresql.external.password=",  # empty: nothing to hide
+            "--set-string",
+            "other.secret=kept",
+            "--set",  # a trailing flag with nothing after it is left as it was
+        ]
+        assert values == {
+            "kafka": {"sasl": {"password": "0123"}},  # a string, as --set-string
+            "auth": {"ApiToken": "tok"},
+            "observability": {"elasticLog": {"password": "a=b,c"}},
+        }
+
+    def test_split_secrets_without_secrets(self):
+        cmd = ["helm", "--set", "a.b=1"]
+        assert deploy_mod.split_secrets(cmd) == (cmd, {})
+
+    def test_helm_reads_the_secrets_from_a_private_file_removed_afterwards(self, calls):
+        result = deploy(*BASE, "--postgres-password", "pg-pw")
+        assert result.exit_code == 0, result.output
+
+        helm = calls[0]
+        assert helm["values"] == {
+            "kafka": {"sasl": {"password": "kpw"}},
+            "postgresql": {"auth": {"password": "pg-pw", "postgresPassword": "pg-pw"}},
+        }
+        assert helm["values_mode"] == 0o600
+        assert helm["cmd"][-2:] == ["-f", helm["values_path"]]
+        assert not os.path.exists(helm["values_path"])  # deleted once helm returned
+        for secret in ("kpw", "pg-pw"):
+            assert not any(secret in arg for arg in helm["cmd"])
+
+    def test_the_file_is_removed_when_helm_fails(self, calls, monkeypatch):
+        def failing_run(cmd: List[str], **kwargs: Any) -> None:
+            calls.append({"cmd": list(cmd), **kwargs, **_values_file(cmd)})
+            raise subprocess.CalledProcessError(1, cmd)
+
+        monkeypatch.setattr(deploy_mod.subprocess, "run", failing_run)
+        result = deploy(*BASE)
+        assert result.exit_code == 1
+        assert calls[0]["values"] == {"kafka": {"sasl": {"password": "kpw"}}}
+        assert not os.path.exists(calls[0]["values_path"])
+
+    def test_the_shown_command_names_the_file_not_the_password(self, calls):
+        result = deploy(*BASE)
+        shown = " ".join(result.output.replace("\\", " ").split())
+        assert "-f <secret values file>" in shown
+        assert "kpw" not in shown and "kafka.sasl.password" not in shown
+
+    def test_no_secrets_no_file(self, calls):
+        result = deploy("--registry", "reg.local", "--kafka", "k:9092", "--no-kafka-sasl")
+        assert result.exit_code == 0, result.output
+        assert "-f" not in calls[0]["cmd"]
+        assert "values" not in calls[0]
+        assert "<secret values file>" not in result.output
+
+
+class TestApiToken:
+    """The token was not a deploy option: a token set on the release by hand was reset
+    by the next deploy, which also exposed the manager's Route with no word."""
+
+    def test_the_token_from_the_env_goes_in_the_secret_values_file(self, calls, monkeypatch):
+        monkeypatch.setenv("REFLOWFY_API_TOKEN", " t0ken-from-env ")
+        result = deploy(*BASE)
+        assert result.exit_code == 0, result.output
+        helm = calls[0]
+        assert secrets(helm)["auth.apiToken"] == "t0ken-from-env"
+        assert "t0ken-from-env" not in " ".join(helm["cmd"]) + result.output
+        assert "No API token" not in result.output
+
+    def test_an_existing_secret_is_named_instead(self, calls):
+        result = deploy(*BASE, "--api-token-secret", "my-token", "--api-token", "ignored")
+        assert result.exit_code == 0, result.output
+        assert set_map(calls[0]["cmd"])["auth.existingSecret"] == "my-token"
+        assert "auth.apiToken" not in secrets(calls[0])
+
+    @pytest.mark.parametrize("token", [None, "  "])
+    def test_no_token_is_a_warning_naming_the_open_routes(self, calls, token):
+        args = [*BASE, *(["--api-token", token] if token is not None else [])]
+        result = deploy(*args)
+        assert result.exit_code == 0, result.output
+        assert "No API token" in result.output and "OpenShift Routes" in " ".join(
+            result.output.split()
+        )
+        assert "auth.apiToken" not in secrets(calls[0])

@@ -4,19 +4,22 @@
 """Kafka destination connector using aiokafka."""
 
 import asyncio
+import contextlib
 import functools
 import inspect
 import json
 import logging
+import re
 import ssl
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Union, cast
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError
 from reflowfy.core.kafka_settings import connection_kwargs
 from reflowfy.core.record_templates import fill
+from reflowfy.destinations.delivered import mark_written, still_to_send
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.core.exceptions import DestinationError
-from reflowfy.core.health import log_unhealthy
+from reflowfy.core.health import log_unhealthy, note_unhealthy
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +110,7 @@ class KafkaDestination(BaseDestination):
         Args:
             bootstrap_servers: Kafka broker addresses (comma-separated)
             topic: Target topic
-            compression_type: Compression algorithm (gzip, snappy, lz4)
+            compression_type: Compression algorithm (gzip, snappy, lz4, zstd) or None
             retry_config: Optional retry configuration
             security_protocol: Security protocol (e.g., SASL_PLAINTEXT)
             sasl_mechanism: SASL mechanism (e.g., SCRAM-SHA-256)
@@ -135,6 +138,8 @@ class KafkaDestination(BaseDestination):
                 that raises, fails the job before anything is sent.
             **producer_config: Additional producer configuration
         """
+        _check_topic(topic)
+        _check_compression(compression_type)
         headers_fn, static_headers = _check_headers(headers)
         key_fn, static_key = _check_key(key)
         config = {
@@ -233,9 +238,7 @@ class KafkaDestination(BaseDestination):
             producer_kwargs = self._producer_kwargs()
 
             async def create() -> AIOKafkaProducer:
-                producer = AIOKafkaProducer(**producer_kwargs)
-                await producer.start()
-                return producer
+                return await _started(AIOKafkaProducer(**producer_kwargs))
 
             async def stop(producer: AIOKafkaProducer) -> None:
                 await producer.stop()
@@ -243,8 +246,7 @@ class KafkaDestination(BaseDestination):
             return await self._pooled(pool, self._connection_key(), create, stop)
 
         if self._producer is None or not self._started:
-            self._producer = AIOKafkaProducer(**self._producer_kwargs())
-            await self._producer.start()
+            self._producer = await _started(AIOKafkaProducer(**self._producer_kwargs()))
             self._started = True
 
         return self._producer
@@ -338,23 +340,24 @@ class KafkaDestination(BaseDestination):
 
         # Built for every record before the first send: a record that cannot get its
         # headers or key fails the job (a ValueError, not retried) with nothing written.
-        per_record = self._build_headers(records, base_headers)
-        keys = self._build_keys(records)
-        values: List[bytes] = []
-        for index, record in enumerate(records):
-            try:
-                values.append(json.dumps(self._payload(record)).encode("utf-8"))
-            except (TypeError, ValueError) as e:
-                raise ValueError(
-                    f"kafka_destination: record {index + 1} of {total} is not JSON "
-                    f"serializable: {type(e).__name__}"
-                ) from e
+        per_record, keys, values = self._build_messages(records, base_headers)
 
-        producer = await self._get_producer()
+        try:
+            producer = await self._get_producer()
+        except KafkaError as e:
+            # The broker unreachable at producer start raised aiokafka's own error, which
+            # is no DestinationError: retry_config and job_retry did not retry it, and
+            # one job of a run failed at once while the others were retried.
+            raise DestinationError(
+                "kafka", f"Could not start a producer for topic '{topic}': {e}", e
+            ) from e
+        # On a retry, only the messages the failed attempt did not get acknowledged.
+        pending = still_to_send(self, total, "kafka_destination")
         futures: List["asyncio.Future[Any]"] = []
         try:
             try:
-                for index, value in enumerate(values):
+                for index in pending:
+                    value = values[index]
                     headers = per_record[index] if per_record is not None else base_headers
                     futures.append(
                         await producer.send(
@@ -368,14 +371,18 @@ class KafkaDestination(BaseDestination):
                 await self._evict(producer)
                 raise DestinationError(
                     "kafka",
-                    f"Failed to send to topic '{topic}': record {len(futures) + 1} of {total}: {e}",
+                    f"Failed to send to topic '{topic}': record {pending[len(futures)] + 1} of "
+                    f"{total}: {e}",
                     e,
                 )
             finally:
                 # Every message handed over is awaited, even after a failure, so no
                 # ack is left unobserved.
                 results = await asyncio.gather(*futures, return_exceptions=True)
-            for index, result in enumerate(results):
+                for index, result in zip(pending, results):
+                    if not isinstance(result, BaseException):
+                        mark_written(self, index)
+            for index, result in zip(pending, results):
                 if isinstance(result, BaseException):
                     await self._evict(producer)
                     raise DestinationError(
@@ -406,6 +413,26 @@ class KafkaDestination(BaseDestination):
         if value_field and isinstance(record, dict) and value_field in record:
             return cast(Dict[str, Any], record)[value_field]
         return record
+
+    def check_messages(self, records: List[Any]) -> None:
+        self._build_messages(records, [])
+
+    def _build_messages(
+        self, records: List[Any], base_headers: _Headers
+    ) -> Tuple[Optional[List[_Headers]], Optional[List[Optional[bytes]]], List[bytes]]:
+        """Every record's headers, key and value, or the error the send fails with."""
+        per_record = self._build_headers(records, base_headers)
+        keys = self._build_keys(records)
+        values: List[bytes] = []
+        for index, record in enumerate(records):
+            try:
+                values.append(json.dumps(self._payload(record)).encode("utf-8"))
+            except (TypeError, ValueError) as e:
+                raise ValueError(
+                    f"kafka_destination: record {index + 1} of {len(records)} is not JSON "
+                    f"serializable: {_json_problem(e)}"
+                ) from e
+        return per_record, keys, values
 
     def _build_keys(self, records: List[Any]) -> Optional[List[Optional[bytes]]]:
         """Each record's message key, or None when messages have no key."""
@@ -548,6 +575,9 @@ class KafkaDestination(BaseDestination):
                 consumer_group_id,
                 extra={"event": "kafka_lag_high", "lag": lag, "lag_threshold": threshold},
             )
+            note_unhealthy(
+                f"Kafka destination: lag {lag} of group '{consumer_group_id}' exceeds {threshold}"
+            )
             return False
 
         return True
@@ -559,6 +589,47 @@ class KafkaDestination(BaseDestination):
             await self._producer.stop()
             self._producer = None
             self._started = False
+
+
+# Kafka's own rule (org.apache.kafka.common.internals.Topic). A name outside it used
+# to wait out the metadata timeout, about a minute per attempt, and then fail as
+# UnknownTopicOrPartitionError, a retryable error.
+_TOPIC_NAME = re.compile(r"[A-Za-z0-9._-]{1,249}")
+
+
+#: What aiokafka's producer takes (None: uncompressed).
+COMPRESSION_TYPES = ("gzip", "snappy", "lz4", "zstd")
+
+
+def _check_compression(compression_type: Optional[str]) -> None:
+    """Refuse an unknown codec when the destination is built, not at the first send."""
+    if compression_type is not None and compression_type not in COMPRESSION_TYPES:
+        raise ValueError(
+            f"kafka_destination: compression_type must be one of {', '.join(COMPRESSION_TYPES)} "
+            f"or None, got {compression_type!r}"
+        )
+
+
+def _check_topic(topic: object) -> None:
+    """Refuse a topic name no Kafka cluster accepts, when the destination is built."""
+    if not isinstance(topic, str) or not topic:
+        raise ValueError(f"kafka_destination: topic must be a non-empty str, got {topic!r}")
+    if topic in (".", "..") or not _TOPIC_NAME.fullmatch(topic):
+        raise ValueError(
+            f"kafka_destination: topic {topic!r} is not a valid Kafka topic name "
+            "(1-249 characters of letters, digits, '.', '_' and '-'; not '.' or '..')"
+        )
+
+
+_JSON_TYPE = re.compile(r"Object of type (\w+) is not JSON serializable")
+
+
+def _json_problem(exc: Exception) -> str:
+    """What json.dumps refused, by type name only (its other messages quote no value)."""
+    found = _JSON_TYPE.search(str(exc))
+    if found:
+        return f"a {found.group(1)} value (convert it to a str, number, list or dict)"
+    return type(exc).__name__
 
 
 def _check_headers(headers: object) -> Tuple[Optional[HeadersFn], Optional[Dict[str, str]]]:
@@ -692,3 +763,15 @@ def kafka_destination(
         headers=headers,
         **producer_config,
     )
+
+
+async def _started(producer: AIOKafkaProducer) -> AIOKafkaProducer:
+    """``producer``, started; stopped again when it cannot start (broker down, refused),
+    else it was left open and garbage-collected with an "Unclosed AIOKafkaProducer"."""
+    try:
+        await producer.start()
+    except BaseException:
+        with contextlib.suppress(Exception):  # the start's error is the one to report
+            await producer.stop()
+        raise
+    return producer

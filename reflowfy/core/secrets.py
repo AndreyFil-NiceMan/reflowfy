@@ -36,8 +36,11 @@ _SENSITIVE_EXACT = frozenset({"auth", "basic_auth", "http_auth"})
 
 # ``scheme://user:password@host`` — only the password is hidden.
 _URL_WITH_PASSWORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://[^/@\s:]*:[^/@\s]*@")
+_URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://\S*$")
 #: The same ``user:password@`` part anywhere inside free text (an error message).
 _URL_PASSWORD_IN_TEXT = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://[^/@\s:]*:)[^/@\s]*@")
+#: A URL with a query inside free text: up to whitespace, a quote or a bracket.
+_URL_QUERY_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s'\"<>()\[\]]*\?[^\s'\"<>()\[\]]*")
 
 
 class SecretError(KeyError):
@@ -143,25 +146,98 @@ def is_sensitive_key(key: Any) -> bool:
     return key.lower() in _SENSITIVE_EXACT or _SENSITIVE_KEY.search(key) is not None
 
 
+# Query keys that carry a credential in URLs although too short to match as a
+# substring of a config key (``?key=…`` on many APIs, a signed URL's ``sig``).
+_SENSITIVE_QUERY_EXACT = frozenset({"key", "sig", "signature", "code"})
+
+
+def is_sensitive_query_key(key: str) -> bool:
+    """True when a URL query parameter's value is a credential (``api_key``, ``key``…)."""
+    return is_sensitive_key(key) or key.lower() in _SENSITIVE_QUERY_EXACT
+
+
+def _mask_query(query: str) -> str:
+    """The query with credential values masked, the rest kept byte for byte."""
+    pairs = query.split("&")
+    masked: List[str] = []
+    for pair in pairs:
+        key, sep, _value = pair.partition("=")
+        masked.append(f"{key}={REDACTED}" if sep and is_sensitive_query_key(key) else pair)
+    return "&".join(masked)
+
+
 def mask_url_password(value: str) -> str:
-    """``postgresql://u:pw@h/db`` → ``postgresql://u:***@h/db``; other strings unchanged."""
-    if not _URL_WITH_PASSWORD.match(value):
+    """``postgresql://u:pw@h/db`` → ``postgresql://u:***@h/db``, and a credential in the
+    query (``https://h/x?api_key=k`` → ``?api_key=***``); other strings unchanged."""
+    if "://" not in value:
         return value
-    parts = urlsplit(value)
-    userinfo, _, hostinfo = parts.netloc.rpartition("@")
-    user = userinfo.split(":", 1)[0]
-    return urlunsplit(parts._replace(netloc=f"{user}:{REDACTED}@{hostinfo}"))
+    if _URL_WITH_PASSWORD.match(value):
+        parts = urlsplit(value)
+        userinfo, _, hostinfo = parts.netloc.rpartition("@")
+        user = userinfo.split(":", 1)[0]
+        value = urlunsplit(parts._replace(netloc=f"{user}:{REDACTED}@{hostinfo}"))
+    base, sep, rest = value.partition("?")
+    if not sep or not _URL_SCHEME.match(base):
+        return value
+    query, hash_sep, fragment = rest.partition("#")
+    return f"{base}?{_mask_query(query)}{hash_sep}{fragment}"
 
 
 def mask_url_passwords_in_text(text: Optional[str]) -> Optional[str]:
-    """Hide the password of every ``scheme://user:password@`` URL inside ``text``.
+    """Hide the password of every ``scheme://user:password@`` URL inside ``text``, and
+    the credential values in each URL's query (``?api_key=***``).
 
     For free text such as an error message or traceback, where a driver may quote
     the connection URL it failed to reach.
     """
     if not text:
         return text
-    return _URL_PASSWORD_IN_TEXT.sub(lambda m: f"{m.group(1)}{REDACTED}@", text)
+    text = _URL_PASSWORD_IN_TEXT.sub(lambda m: f"{m.group(1)}{REDACTED}@", text)
+    # httpx's errors quote the request URL, query credentials included.
+    return _URL_QUERY_IN_TEXT.sub(lambda m: mask_url_password(m.group(0)), text)
+
+
+# A database driver's error quotes the data of the statement: SQLAlchemy appends the
+# bound values, PostgreSQL quotes a value it could not parse and repeats the statement
+# (with psycopg2, the values inlined) on a "LINE n:" line with a caret under it. A bound
+# value is data (an id, an email in a WHERE clause), never shown (docs: "never the value").
+_BOUND_VALUES = re.compile(r"\n?\[parameters: .*?\](?=\n|$)", re.DOTALL)
+_QUOTED_INPUT = re.compile(
+    r"(invalid input (?:syntax|value) for (?:type|enum) [\w ]+?: )\"(?:[^\"]|\"\")*\"",
+    re.IGNORECASE,
+)
+_STATEMENT_CONTEXT = re.compile(r"\n?LINE \d+: [^\n]*(?:\n *\^ *(?=\n|$))?")
+
+
+def mask_error_text(text: Optional[str]) -> Optional[str]:
+    """``text`` (an error message or traceback) without the credentials of the URLs it
+    quotes (:func:`mask_url_passwords_in_text`) and without the values a database
+    error quotes from its statement: the run's data, not the cause."""
+    if not text:
+        return text
+    text = _BOUND_VALUES.sub("", text)
+    text = _QUOTED_INPUT.sub(lambda m: m.group(1) + '"…"', text)
+    text = _STATEMENT_CONTEXT.sub("", text)
+    return mask_url_passwords_in_text(text)
+
+
+#: Headers that describe the request, not who sends it: shown inside a secret field.
+_PUBLIC_HEADERS = frozenset(
+    {
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "cache-control",
+        "content-encoding",
+        "content-language",
+        "content-type",
+        "user-agent",
+    }
+)
+
+
+def _is_public_header(key: Any) -> bool:
+    return isinstance(key, str) and key.lower().replace("_", "-") in _PUBLIC_HEADERS
 
 
 def _redact_secret_value(value: Any) -> Any:
@@ -174,8 +250,13 @@ def _redact_secret_value(value: Any) -> Any:
             return masked  # a URL: only its password is secret
         return REDACTED
     if isinstance(value, dict):
-        # A mapping (headers, params): only its sensitive keys are secret.
-        return _redact(value, ())
+        # A mapping declared secret (headers): every value but a known-public header's.
+        # Only credential-named keys used to be hidden, so a literal X-Key was shown.
+        mapping = cast(Dict[Any, Any], value)
+        return {
+            k: _redact(v, ()) if _is_public_header(k) else _redact_secret_value(v)
+            for k, v in mapping.items()
+        }
     if isinstance(value, (list, tuple)):
         items: List[Any] = list(cast(Any, value))
         if len(items) == 2 and isinstance(items[0], str):  # (username, password)

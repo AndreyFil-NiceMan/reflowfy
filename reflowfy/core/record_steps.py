@@ -54,6 +54,10 @@ _LOG_RECORD_ATTRS = frozenset(logging.LogRecord("", 0, "", 0, "", (), None).__di
 }
 
 
+#: LogRecord attribute naming extra fields the text log format shows (see TextFormatter).
+TEXT_FIELDS = "_text_fields"
+
+
 def skip_log_extra(
     user_extra: Optional[Mapping[str, Any]], framework: Mapping[str, Any]
 ) -> Dict[str, Any]:
@@ -70,6 +74,10 @@ def skip_log_extra(
         if name in framework or name in _LOG_RECORD_ATTRS or name.startswith("_"):
             name = f"labels.{name.lstrip('_') or 'extra'}"
         merged[name] = value
+    # The text log format shows only a few context fields: it names these too, so a
+    # LOG_JSON=false line (reflowfy test's) shows the user's fields. JSON skips "_" keys.
+    if merged:
+        merged[TEXT_FIELDS] = tuple(merged)
     merged.update(framework)
     return merged
 

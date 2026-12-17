@@ -1,10 +1,10 @@
 """Pipelines for the no-data tests (``test_no_data.py``).
 
-dist_no_data   ``mode="no_jobs"``: plans no job (an empty source), so the manager
+dist_no_data   ``scenario="no_jobs"``: plans no job (an empty source), so the manager
                completes the run at once, marked ``no_data``, without dispatching.
-               ``mode="no_records"``: plans ``jobs`` jobs whose fetch returns nothing;
+               ``scenario="no_records"``: plans ``jobs`` jobs whose fetch returns nothing;
                the workers run them and the run completes marked ``no_data``.
-               ``mode="with_data"``: as no_records, but the last job fetches one record,
+               ``scenario="with_data"``: as no_records, but the last job fetches one record,
                delivered to the sink channel ``run``: an ordinary success.
                A custom source and not ``job([])``: an empty static slice plans no job.
                ``on_execution_complete`` posts its ``ExecutionSummary`` to the sink
@@ -52,7 +52,7 @@ class DistEmptyPagesSource(BaseSource):
 
 class DistNoDataParams(RuntimeParams, total=False):
     run: Required[str]
-    mode: Annotated[
+    scenario: Annotated[
         NotRequired[Literal["no_jobs", "no_records", "with_data"]],
         Param("What is empty", default="no_jobs"),
     ]
@@ -67,7 +67,7 @@ class DistNoData(AbstractPipeline[DistNoDataParams]):
     description = "Distributed E2E: a source with no data"
 
     def define_source(self, runtime_params: DistNoDataParams) -> BaseSource:
-        mode = runtime_params.get("mode", "no_jobs")
+        mode = runtime_params.get("scenario", "no_jobs")
         if mode == "no_jobs":
             return DistEmptyPagesSource(0)
         count = runtime_params.get("jobs", 3)

@@ -153,6 +153,22 @@ class ReflowManager:
         self.execution_manager.notify_terminal(execution_id, ExecutionState.CANCELLED)
         return CancelResult(execution=execution, cancelled_jobs=cancelled)
 
+    def force_fail_execution(
+        self, execution_id: str, error_message: Optional[str]
+    ) -> Optional["CancelResult"]:
+        """Fail an execution by hand, cancelling every job no worker has started, as
+        :meth:`cancel_execution` does. They stayed ``pending`` with no loop to run them:
+        ``/resume`` said "not paused", ``/retry-failed`` requeued none, ``/cancel`` said
+        "already finished". None if it is unknown or already finished."""
+        execution = self.execution_manager.update_execution_state(
+            execution_id, ExecutionState.FAILED, error_message, notify=False
+        )
+        if not execution:
+            return None
+        cancelled = self.job_manager.cancel_unstarted_jobs(execution_id)
+        self.execution_manager.notify_terminal(execution_id, ExecutionState.FAILED)
+        return CancelResult(execution=execution, cancelled_jobs=cancelled)
+
     # ===== Pipeline Execution (delegated) =====
 
     def change_rate_limits(
@@ -214,7 +230,9 @@ class ReflowManager:
             "jobs_cancelled": job_counts.get(JobState.CANCELLED, 0),
             "jobs_completed": job_counts.get(JobState.COMPLETED, 0),
             "jobs_failed": job_counts.get(JobState.FAILED, 0),
-            "deduplicated_jobs": execution.deduplicated_jobs or 0,
+            # From the jobs, like the counts above: the row's counter is written only
+            # when the drive loop stores its counts.
+            "deduplicated_jobs": job_counts.get(JobState.DEDUPLICATED, 0),
             "current_checkpoint": current_checkpoint,
             "created_at": execution.created_at.isoformat() if execution.created_at else None,
             "updated_at": execution.updated_at.isoformat() if execution.updated_at else None,

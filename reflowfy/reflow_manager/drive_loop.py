@@ -20,7 +20,7 @@ from sqlalchemy.exc import DBAPIError
 
 from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
-from reflowfy.reflow_manager.dispatcher import BaseDispatcher
+from reflowfy.reflow_manager.dispatcher import BaseDispatcher, DispatchUnavailable
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Job
@@ -90,8 +90,13 @@ def _run_async(coro: Any) -> Any:
     """Run async code in sync context, handling nested event loops."""
     try:
         asyncio.get_running_loop()
+        running = True
     except RuntimeError:
-        # No running loop — safe to call asyncio.run directly.
+        running = False
+    if not running:
+        # No running loop — safe to call asyncio.run directly. Outside the except
+        # block: inside it, every error the coroutine raised carried "no running event
+        # loop" as its context, at the top of each stored job traceback.
         return asyncio.run(coro)
     else:
         # A loop is already running (e.g. Jupyter, pytest-asyncio).
@@ -266,6 +271,24 @@ class DriveLoop:
                         self.job_manager.db.rollback()
                     except Exception:
                         pass  # the connection is gone; the next query reconnects
+                    await asyncio.sleep(db_backoff)
+                    continue
+                except DispatchUnavailable as e:
+                    # Kafka down: the jobs wait in Postgres, as for a database error. Ending
+                    # the loop failed the run with every job still pending, for good.
+                    # Within half the lease, so no other manager takes the run over meanwhile.
+                    cap = max(min(30.0, DRIVER_LEASE_SECONDS / 2), 1.0)
+                    db_backoff = min(max(db_backoff * 2, 5.0), cap)
+                    logger.warning(
+                        "%s; dispatch retrying in %.0fs",
+                        e,
+                        db_backoff,
+                        extra={"event": "dispatch_queue_unavailable", "retry_in_s": db_backoff},
+                    )
+                    try:
+                        self.job_manager.db.commit()  # don't hold a connection while waiting
+                    except Exception:
+                        pass  # the next pass's query reconnects, or retries as a DB error
                     await asyncio.sleep(db_backoff)
                     continue
                 db_backoff = 0.0
@@ -571,10 +594,22 @@ class DriveLoop:
             # completed from the loop already includes any deduplicated jobs.
             total_finished = completed + failed
 
+        error_message: Optional[str] = None
         if total_finished == expected_total:
             final_state = ExecutionState.COMPLETED if failed == 0 else ExecutionState.FAILED
+            if failed:
+                # Says why on the execution itself: it used to end `failed` with no
+                # message, the cause only in /executions/{id}/errors.
+                error_message = (
+                    f"{failed} of {expected_total} jobs failed; "
+                    f"see /executions/{execution_id}/errors"
+                )
         else:
             final_state = ExecutionState.FAILED
+            error_message = (
+                f"Only {total_finished} of {expected_total} jobs finished; "
+                f"see /executions/{execution_id}/stats"
+            )
             logger.warning(
                 "Only %d of %d jobs finished",
                 total_finished,
@@ -597,7 +632,11 @@ class DriveLoop:
         # since the caller saw `running`, or jobs /retry-failed requeued since it counted
         # them, win over this. It used to overwrite them.
         settled = self.execution_manager.update_execution_state(
-            execution_id, final_state, unless_jobs_unfinished=True, no_data=no_data
+            execution_id,
+            final_state,
+            error_message=error_message,
+            unless_jobs_unfinished=True,
+            no_data=no_data,
         )
         if settled is None:
             # Logged by update_execution_state (execution_transition_refused).

@@ -58,6 +58,27 @@ def split_pushed_records(
     return params, len(pushed), pushed if defines_end_hook(pipeline) else None
 
 
+def count_columns(counts: Mapping[str, int]) -> Dict[str, int]:
+    """The execution row's job counters from a count per job state (deduplicated jobs
+    count as completed)."""
+    deduplicated = counts.get(JobState.DEDUPLICATED, 0)
+    return {
+        "jobs_dispatched": jobs_dispatched(counts),
+        "jobs_completed": counts.get(JobState.COMPLETED, 0) + deduplicated,
+        "jobs_failed": counts.get(JobState.FAILED, 0),
+        "deduplicated_jobs": deduplicated,
+    }
+
+
+def with_live_counts(row: Dict[str, Any], counts: Mapping[str, int]) -> Dict[str, Any]:
+    """``row`` (an execution's dict) with its job counters read from the jobs table.
+
+    The row's own counters are written only at checkpoints of the drive loop (a pause,
+    the end), so a running execution listed 0 jobs completed while its jobs finished.
+    """
+    return {**row, **count_columns(counts)}
+
+
 class ExecutionManager:
     """Manages pipeline execution records."""
 
@@ -132,22 +153,14 @@ class ExecutionManager:
     ) -> Tuple[int, int, int]:
         """Write a count per job state onto the execution row; returns (dispatched,
         finished, failed), deduplicated jobs counting as finished."""
-        dispatched = jobs_dispatched(counts)
-        failed = counts.get(JobState.FAILED, 0)
-        deduplicated = counts.get(JobState.DEDUPLICATED, 0)
-        finished = counts.get(JobState.COMPLETED, 0) + deduplicated
+        columns = count_columns(counts)
         # One UPDATE, no read: the drive loop calls this every pass.
         self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
-            {
-                "jobs_dispatched": dispatched,
-                "jobs_completed": finished,
-                "jobs_failed": failed,
-                "deduplicated_jobs": deduplicated,
-            },
+            {getattr(Execution, name): value for name, value in columns.items()},
             synchronize_session=False,
         )
         self.db.commit()
-        return dispatched, finished, failed
+        return columns["jobs_dispatched"], columns["jobs_completed"], columns["jobs_failed"]
 
     def get_state(self, execution_id: str) -> Optional[str]:
         """The execution's state, read fresh from the database (None if it does not exist).
@@ -175,6 +188,26 @@ class ExecutionManager:
         if for_update:
             query = query.with_for_update()
         return query.first()
+
+    def list_executions(
+        self,
+        pipeline_name: Optional[str] = None,
+        state: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> List[Execution]:
+        """Executions, newest first, optionally of one pipeline and/or in one state."""
+        query = self.db.query(Execution)
+        if pipeline_name is not None:
+            query = query.filter(Execution.pipeline_name == pipeline_name)
+        if state is not None:
+            query = query.filter(Execution.state == state)
+        return (
+            query.order_by(Execution.created_at.desc(), Execution.execution_id)
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
 
     def update_execution_state(
         self,

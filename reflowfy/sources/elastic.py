@@ -89,10 +89,11 @@ def _first_sort_key(base_query: Dict[str, Any]) -> Tuple[str, str]:
         elif isinstance(opts, dict):
             order = str(cast(Dict[str, Any], opts).get("order", "asc"))
     if not field or field in ("_shard_doc", "_doc", "_score") or order not in ("asc", "desc"):
+        got = "no sort" if sort is None else f"got {first!r}"
         raise SourceError(
             "elasticsearch",
             'window_mode="range" needs base_query["sort"] to start with a field, e.g. '
-            '[{"@timestamp": "asc"}] — the windows are ranges of that field',
+            f'[{{"@timestamp": "asc"}}] — the windows are ranges of that field ({got})',
             None,
         )
     return field, order
@@ -106,6 +107,44 @@ def _range_clause(field: str, order: str, after: Any, upto: Any) -> Dict[str, An
     if upto is not None:
         bounds["lte" if order == "asc" else "gte"] = upto
     return {"range": {field: bounds}}
+
+
+def _windows(count: int, docs_per_job: int, max_slices: int) -> Tuple[int, int]:
+    """``(windows, window_size)`` for ``count`` documents.
+
+    The count is recomputed from the size: 5000 documents capped at 1024 windows are
+    1000 windows of 5, and the 1024-window count used to plan one empty job at the end.
+    A cap by ``max_slices`` is logged: it used to override ``docs_per_job`` silently.
+    """
+    wanted = ceil(count / docs_per_job)
+    windows = min(wanted, max_slices)
+    if windows <= 1:
+        return windows, count
+    size = ceil(count / windows)
+    windows = ceil(count / size)
+    if wanted > max_slices:
+        logger.info(
+            "docs_per_job=%d would plan %d jobs; max_slices=%d caps them at %d jobs of %d documents",
+            docs_per_job,
+            wanted,
+            max_slices,
+            windows,
+            size,
+            extra={"event": "max_slices_capped", "jobs_wanted": wanted, "jobs": windows},
+        )
+    return windows, size
+
+
+def _check_positive_int(name: str, value: Any) -> None:
+    """0 or a negative number used to plan one job for the whole query (docs_per_job,
+    max_slices) or to read nothing at all (size), silently."""
+    if value is None or (isinstance(value, str) and "{{" in value):
+        return  # unset, or a template checked once split() has resolved it
+    number: Any = value
+    if isinstance(value, str):  # a rendered template is text: "10"
+        number = int(value) if value.strip().isdigit() else None
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        raise ValueError(f"elastic_source: {name} must be an int >= 1, got {value!r}")
 
 
 class _Bucket:
@@ -272,6 +311,17 @@ def _prune_to_path(aggs: Dict[str, Any], path: Tuple[str, ...]) -> List[str]:
     return dropped
 
 
+def _check_window_mode(mode: Any) -> None:
+    """A mode other than snapshot or range (a typo: "rnage") used to plan snapshot jobs."""
+    if isinstance(mode, str) and "{{" in mode:
+        return  # a template: checked once split() has resolved it
+    if mode not in (WINDOW_SNAPSHOT, WINDOW_RANGE, None):
+        raise ValueError(
+            f"elastic_source: window_mode must be {WINDOW_SNAPSHOT!r} or {WINDOW_RANGE!r}, "
+            f"got {mode!r}"
+        )
+
+
 class ElasticSource(BaseSource):
     """
     Elasticsearch source connector.
@@ -325,6 +375,9 @@ class ElasticSource(BaseSource):
             "verify_certs": verify_certs,
             **kwargs,
         }
+        _check_window_mode(config.get("window_mode", WINDOW_SNAPSHOT))
+        for name in ("docs_per_job", "max_slices", "size"):
+            _check_positive_int(name, config.get(name))
         super().__init__(config)
         self._client: Optional[Elasticsearch] = None
 
@@ -742,17 +795,24 @@ class ElasticSource(BaseSource):
         started = time.monotonic()
         missing = self._count_missing(client, resolved, field)
         present = count - missing
-        num_windows = min(ceil(present / docs_per_job), max_slices)
+        if not present:
+            self._check_sort_field_mapped(client, resolved["index"], field)
+        num_windows, window_size = _windows(present, docs_per_job, max_slices)
         if num_windows <= 1:
             yield self
             return
-        window_size = ceil(present / num_windows)
         planned = self._histogram_boundaries(
             client, resolved, field, order, window_size, num_windows
         )
         if planned.boundaries is None:
             boundaries = self._scan_boundaries(client, resolved, field, window_size, num_windows)
             method, requests = "scan", planned.requests + ceil(present / int(resolved["size"]))
+            if boundaries and not self._count_window(
+                client, resolved, field, order, boundaries[-1]
+            ):
+                # The last edge was the field's last value: the window after it was empty.
+                boundaries.pop()
+            requests += 1
         else:
             boundaries, method, requests = planned.boundaries, "histogram", planned.requests
         requests += 1  # the count of documents without the field
@@ -802,6 +862,27 @@ class ElasticSource(BaseSource):
                 "missing": True,
             }
             yield sub
+
+    def _check_sort_field_mapped(self, client: Elasticsearch, index: str, field: str) -> None:
+        """No document has the sort field: if it is not mapped either, every job would
+        fail on its sort ("No mapping found"), so planning fails instead, as snapshot does.
+        """
+        if not _field_types(_body(client.field_caps(index=index, fields=field)), field):
+            raise SourceError(
+                "elasticsearch",
+                f'window_mode="range": the sort field {field!r} is not mapped in {index!r}',
+                None,
+            )
+
+    def _count_window(
+        self, client: Elasticsearch, resolved: Dict[str, Any], field: str, order: str, after: Any
+    ) -> int:
+        """How many of the query's documents sort after ``after`` (the last window)."""
+        user_query: Dict[str, Any] = resolved["base_query"].get("query") or {"match_all": {}}
+        query = {"bool": {"filter": [user_query, _range_clause(field, order, after, None)]}}
+        return int(
+            _body(client.count(index=resolved["index"], body={"query": query})).get("count", 0)
+        )
 
     def _count_missing(self, client: Elasticsearch, resolved: Dict[str, Any], field: str) -> int:
         """How many of the query's documents have no value for ``field``."""
@@ -925,6 +1006,17 @@ class ElasticSource(BaseSource):
         return planned
 
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["ElasticSource"]:
+        """:meth:`_split`, with an Elasticsearch error during planning a ``SourceError``.
+
+        It was the client's own exception (``NotFoundError(…, meta=ApiResponseMeta(…))``
+        for a missing index), which ``job_retry`` and step retries do not match.
+        """
+        try:
+            yield from self._split(runtime_params)
+        except (ApiError, TransportError) as e:
+            raise SourceError("elasticsearch", f"Failed to plan jobs: {e}", e) from e
+
+    def _split(self, runtime_params: Dict[str, Any]) -> Iterator["ElasticSource"]:
         """Open a PIT and yield one narrowed source per job.
 
         Two planning strategies:
@@ -961,17 +1053,20 @@ class ElasticSource(BaseSource):
         if count == 0:
             return
 
+        for name in ("docs_per_job", "max_slices", "size"):  # templates, resolved
+            _check_positive_int(name, resolved.get(name))
         docs_per_job = int(resolved.get("docs_per_job") or 0)
+        _check_window_mode(resolved.get("window_mode", WINDOW_SNAPSHOT))  # a template, resolved
         if docs_per_job and resolved.get("window_mode") == WINDOW_RANGE:
             yield from self._split_range_windows(client, resolved, count)
             return
         if docs_per_job:
-            max_slices = int(resolved.get("max_slices", 1024))
-            num_windows = min(ceil(count / int(docs_per_job)), max_slices)
+            num_windows, window_size = _windows(
+                count, docs_per_job, int(resolved.get("max_slices", 1024))
+            )
             if num_windows <= 1:
                 yield self
                 return
-            window_size = ceil(count / num_windows)
             pit = client.open_point_in_time(
                 index=resolved["index"], keep_alive=_pit_keep_alive(resolved)
             )

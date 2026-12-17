@@ -45,6 +45,9 @@ class JobStats:
         self.redelivered = False
         # The execution was cancelled before this job started; the message was skipped.
         self.cancelled = False
+        # The execution was paused before this job started: the job went back to pending
+        # unstarted (resume sends it again) and the message was skipped.
+        self.paused = False
         # Distinct destinations a @destination(per_record=True) (or fan_out) sent this job's
         # records to, and how many of its optional ones failed without failing the job.
         self.destinations: Optional[int] = None
@@ -98,6 +101,8 @@ class JobStats:
             return JobOutcome.RECORD_RATE_STOPPED
         if self.cancelled:
             return JobOutcome.CANCELLED
+        if self.paused:
+            return JobOutcome.PAUSED
         if self.claim_lost:
             return JobOutcome.SUPERSEDED
         if self.retry_scheduled:

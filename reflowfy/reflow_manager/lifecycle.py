@@ -40,6 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 from sqlalchemy.orm import Session
 
 from reflowfy.core.execution_summary import ExecutionSummary
+from reflowfy.core.pipeline_starts import PipelineStartError, check_rate_limit, max_depth
 from reflowfy.core.push_pipeline import RECORDS_PARAM
 from reflowfy.reflow_manager.execution import (
     ExecutionManager,
@@ -52,7 +53,11 @@ from reflowfy.store.models import Execution, Job
 from reflowfy.reflow_manager.rate_limiter import RateLimiter, execution_bucket_key
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.store.states import ExecutionState, JobState
-from reflowfy.reflow_manager.start import check_runnable, drive_execution
+from reflowfy.reflow_manager.start import (
+    InvalidParametersError,
+    check_runnable,
+    drive_execution,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -510,6 +515,30 @@ def _drive_child(
     )
 
 
+def _chained_depth(db: Session, pipeline_name: str, parent_execution_id: Optional[str]) -> int:
+    """The depth of a run chained from ``parent_execution_id``: its parent's + 1.
+
+    Bounded like ``start_pipeline`` by ``PIPELINE_START_MAX_DEPTH``. A hook that runs
+    its own pipeline again used to start one execution per completion for ever, each
+    recorded at depth 0.
+    """
+    if parent_execution_id is None:
+        return 0
+    parent_depth = (
+        db.query(Execution.depth).filter(Execution.execution_id == parent_execution_id).scalar()
+    )
+    depth = int(parent_depth or 0) + 1
+    limit = max_depth()
+    if depth > limit:
+        raise PipelineStartError(
+            f"run_pipeline({pipeline_name!r}): execution {parent_execution_id} is already "
+            f"{depth - 1} pipelines deep; chaining another would pass "
+            f"PIPELINE_START_MAX_DEPTH ({limit}). A hook that runs its own pipeline "
+            "again never ends."
+        )
+    return depth
+
+
 def run_pipeline(
     pipeline_name: str,
     params: Optional[Dict[str, Any]] = None,
@@ -532,11 +561,21 @@ def run_pipeline(
     created, so the hook is not held up by it. Runs on the manager (hooks do); from
     elsewhere it needs the manager's ``DATABASE_URL``.
 
+    The new execution is one deeper than its parent (``depth``), and a chain may go no
+    deeper than ``PIPELINE_START_MAX_DEPTH`` (10), as for ``start_pipeline``.
+
     Raises:
-        ValueError: the pipeline is not registered, or the params are invalid.
+        ValueError: the pipeline is not registered, the params are invalid or not
+            declared by it, ``rate_limit`` is negative, or the chain would pass
+            ``PIPELINE_START_MAX_DEPTH`` (``PipelineStartError``).
     """
     runtime_params: Dict[str, Any] = dict(params or {})
-    check_runnable(pipeline_name, runtime_params)
+    pipeline = check_runnable(pipeline_name, runtime_params)
+    # Code, not a request from outside (/run only warns): a typo would run on defaults.
+    undeclared = pipeline.undeclared_params(runtime_params)
+    if undeclared:
+        raise InvalidParametersError(f"Invalid parameters: {undeclared}")
+    check_rate_limit(f"run_pipeline({pipeline_name!r})", rate_limit)
 
     context = _hook_context.get()
     bind = context[0] if context is not None else None
@@ -546,12 +585,14 @@ def run_pipeline(
 
     db = _open_session(bind)
     try:
+        depth = _chained_depth(db, pipeline_name, parent_execution_id)
         ExecutionManager(db).create_execution(
             execution_id=execution_id,
             pipeline_name=pipeline_name,
             runtime_params=runtime_params,
             rate_limit=rate_limit,
             parent_execution_id=parent_execution_id,
+            depth=depth,
         )
         bind = bind if bind is not None else db.get_bind()
     finally:
@@ -566,6 +607,7 @@ def run_pipeline(
             "execution_id": execution_id,
             "pipeline_name": pipeline_name,
             "parent_execution_id": parent_execution_id,
+            "depth": depth,
         },
     )
     threading.Thread(

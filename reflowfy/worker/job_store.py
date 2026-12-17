@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple, cast
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
+from reflowfy.core.exceptions import failure_type
 from reflowfy.core.job_retry import ERROR_HISTORY_MAX, JobRetryConfig, describe_error
 from reflowfy.core.pipeline_starts import child_execution_id
 from reflowfy.execution.content_dedup import (
@@ -34,6 +35,9 @@ from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
 from reflowfy.worker.job_stats import JobStats
 
 logger = get_logger("worker.executor")
+
+# What _claim_job returns for a job of a paused execution (it is no job state).
+PAUSED_EXECUTION = "execution_paused"
 
 
 class JobStore:
@@ -86,27 +90,34 @@ class JobStore:
 
         Returns None when this delivery should run the job — it claimed it, or the
         job has no row (an untracked message). Otherwise returns the state that
-        blocks it (running elsewhere, or already finished).
+        blocks it (running elsewhere, or already finished), or ``PAUSED_EXECUTION``
+        when its execution is paused: the job was put back to ``pending`` unstarted.
 
         Fails open: if the database is unreachable the job runs anyway, which is
         the at-least-once behaviour from before claims existed.
         """
-        from sqlalchemy import select, update
+        from sqlalchemy import exists, select, update
 
         from sqlalchemy import or_
 
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         token = uuid.uuid4().hex
+        paused = exists().where(
+            Execution.execution_id == Job.execution_id,
+            Execution.state == ExecutionState.PAUSED,
+        )
         try:
             async with self._async_session() as db:
                 # A pending job whose job_retry backoff has not passed is not claimed: an
-                # old message delivered again must not cut the backoff short.
+                # old message delivered again must not cut the backoff short. Nor is a
+                # job of a paused execution (below).
                 result = await db.execute(
                     update(Job)
                     .where(
                         Job.job_id == job_id,
                         Job.state.in_(JobState.UNSTARTED),
                         or_(Job.next_attempt_at.is_(None), Job.next_attempt_at <= now),
+                        ~paused,
                     )
                     .values(
                         state=JobState.RUNNING,
@@ -121,9 +132,25 @@ class JobStore:
                     if stats is not None:
                         stats.claim_token = token
                     return None
+                # Paused: the whole backlog may already be in Kafka (up to
+                # MAX_IN_FLIGHT_JOBS), so a pause that only stopped the manager's sends
+                # let the workers carry on. The job goes back to pending, unstarted;
+                # /resume's loop sends it again. next_attempt_at = now: the loop marks
+                # its sends dispatched in groups, after the send, and leaves a pending job
+                # whose next_attempt_at is after the sends began (as for a job_retry
+                # retry); marked dispatched, it waited out the hour-long dispatch lease.
+                handed_back = await db.execute(
+                    update(Job)
+                    .where(Job.job_id == job_id, Job.state.in_(JobState.UNSTARTED), paused)
+                    .values(state=JobState.PENDING, updated_at=now, next_attempt_at=now)
+                )
                 state = (
-                    await db.execute(select(Job.state).where(Job.job_id == job_id))
-                ).scalar_one_or_none()
+                    PAUSED_EXECUTION
+                    if (getattr(handed_back, "rowcount", 0) or 0) == 1
+                    else (
+                        await db.execute(select(Job.state).where(Job.job_id == job_id))
+                    ).scalar_one_or_none()
+                )
                 await db.commit()
                 return state
         except Exception:
@@ -385,9 +412,9 @@ class JobStore:
             for request in stats.pipeline_starts
         ]
         await db.execute(
-            pg_insert(PipelineStart).values(rows).on_conflict_do_nothing(
-                index_elements=["execution_id"]
-            )
+            pg_insert(PipelineStart)
+            .values(rows)
+            .on_conflict_do_nothing(index_elements=["execution_id"])
         )
 
     async def _previous_retries(self, job_id: str) -> Optional[Tuple[int, List[Dict[str, str]]]]:
@@ -457,8 +484,8 @@ class JobStore:
         if previous is None:
             logger.warning(
                 "Job failed (%s), not retried: its earlier retries could not be read",
-                type(error).__name__,
-                extra={"event": "job_retry_exhausted", "error_type": type(error).__name__},
+                failure_type(error),
+                extra={"event": "job_retry_exhausted", "error_type": failure_type(error)},
             )
             stats.error_history = [describe_error(error)]
             await self._update_job_in_db(execution_id, job_id, stats)
@@ -466,7 +493,7 @@ class JobStore:
         previous_count, history = previous
         stats.retry_count = previous_count
         stats.error_history = (history + [describe_error(error)])[-ERROR_HISTORY_MAX:]
-        error_type = type(error).__name__
+        error_type = failure_type(error)
         if retry.should_retry(error) and previous_count < retry.max_retries:
             retry_number = previous_count + 1
             delay = retry.delay_for(retry_number, error)
@@ -499,7 +526,7 @@ class JobStore:
             reason = (
                 f"{previous_count} retr{'y' if previous_count == 1 else 'ies'} used"
                 if retry.should_retry(error)
-                else "error is not retried"
+                else retry.why_not_retried(error)
             )
             logger.info(
                 "Job failed (%s), not retried: %s",
@@ -522,8 +549,13 @@ class JobStore:
         job_params: Optional[Dict[str, Any]],
         destination: Any,
         runtime_params: Any,
+        claimed_for: Optional[Dict[int, List[bytes]]] = None,
     ) -> Tuple[List[Any], List[bytes]]:
         """Claim a hash per (record, destination) about to be sent.
+
+        ``claimed_for``, when given, is filled with the hashes won per destination
+        (``id()`` of what ``destinations_for`` returned), so the claims of one that
+        then fails can be given back alone.
 
         Returns (records to send, claimed). A pair whose hash another job holds was
         already written there and is dropped, as is a second record with the same
@@ -566,6 +598,11 @@ class JobStore:
         won = await claim_record_hashes(
             self._async_session, [h for _, pairs in hashed for _, h in pairs], job_id
         )
+        if claimed_for is not None:
+            for _, pairs in hashed:
+                for target, h in pairs:
+                    if h in won:
+                        claimed_for.setdefault(id(target), []).append(h)
         kept: List[Any] = []
         seen: Set[bytes] = set()
         for record, pairs in hashed:
@@ -577,6 +614,30 @@ class JobStore:
                 destination.keep_only(record, new_targets)
             kept.append(record)
         return kept, list(won)
+
+    async def _release_failed_optional(
+        self,
+        destination: Any,
+        claimed_for: Dict[int, List[bytes]],
+        claimed: List[bytes],
+        job_id: str,
+    ) -> None:
+        """Give back the claims of the optional destinations that failed (or were not
+        sent to as unhealthy): held, they made the next run drop those records as
+        already written there, so a destination that recovered never got them."""
+        released: List[bytes] = []
+        for failed in getattr(destination, "failed_optional_destinations", []):
+            released.extend(claimed_for.pop(id(failed), []))
+        if not released:
+            return
+        gone = set(released)
+        claimed[:] = [h for h in claimed if h not in gone]
+        await self._release_claims(released, job_id)
+        logger.info(
+            "Gave back %d content-dedup claims of failed optional destinations",
+            len(released),
+            extra={"event": "dedup_optional_released", "claims": len(released)},
+        )
 
     async def _release_claims(self, record_hashes: Any, job_id: str) -> None:
         """Give back this job's content-dedup claims; a failure is logged, not raised.

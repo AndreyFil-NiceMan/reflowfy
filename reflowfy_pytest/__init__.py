@@ -45,6 +45,22 @@ def is_fixture_file(path: Path) -> bool:
     return isinstance(content, dict) and "reflowfy_fixture" in content
 
 
+def is_broken_json(path: Path) -> bool:
+    """True for a ``.json`` file that does not parse (a fixture cut short, a bad merge).
+
+    Collected as a failing ``test_fixture[...]``: skipped, the fixture's test
+    disappeared and the run stayed green. A well-formed JSON file that is not a
+    fixture (test data kept beside them) is still not collected.
+    """
+    try:
+        json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> Optional[pytest.Collector]:
     if file_path.suffix != ".json":
         return None
@@ -57,7 +73,7 @@ def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> Optional[p
     resolved = file_path.resolve()
     if not any(directory in resolved.parents for directory in directories):
         return None
-    if not is_fixture_file(file_path):
+    if not is_fixture_file(file_path) and not is_broken_json(file_path):
         return None
     return FixtureFile.from_parent(  # pyright: ignore[reportUnknownMemberType]
         parent, path=file_path

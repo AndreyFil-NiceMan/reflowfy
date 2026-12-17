@@ -19,7 +19,7 @@ import sys
 import threading
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, TypeGuard, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, TypeGuard, cast
 
 import typer
 from rich.markup import escape
@@ -27,11 +27,13 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
     from reflowfy.core.push_pipeline import PushPipeline
-from reflowfy.cli.utils import console
+from reflowfy.cli.utils import console, masked
 from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.async_utils import run_coroutine_sync
-from reflowfy.core.planning import chunk
+from reflowfy.core.planning import ResolvedPlan, chunk
 from reflowfy.destinations.pool import loop_pool_scope
+from reflowfy.destinations.record import RecordDestination
 from reflowfy.sources.static import StaticSource
 from reflowfy.observability.logging import get_logger, setup_logging
 from reflowfy.core.exceptions import TransformationError
@@ -94,8 +96,10 @@ def _send_job(
         # is this job's too, closed when the scope ends.
         async with loop_pool_scope():
             try:
-                if not await destination.health_check():
-                    raise PipelineError("destination health check failed")
+                with health_reasons() as reasons:
+                    healthy = await destination.health_check()
+                if not healthy:
+                    raise PipelineError(unhealthy_message(reasons))
                 await destination.send_with_retry(records, job_params)
             finally:
                 # A duck-typed destination may have no close().
@@ -108,7 +112,17 @@ def _send_job(
     run_coroutine_sync(_send())
     report.sent = True
     report.sent_count += 1
+    report.records_sent += len(records)
     console.print(f"{indent}[green]✓ Sent {len(records)} records[/green]")
+    failed = list(destination.failed_optional) if isinstance(destination, RecordDestination) else []
+    if failed:
+        # The job completes, as on a worker, but a run that wrote nothing to one of
+        # its destinations used to end "sent successfully" with only a log line.
+        report.failed_optional.extend(failed)
+        console.print(
+            f"{indent}[yellow]⚠️  {len(failed)} optional destination(s) failed "
+            f"({escape(', '.join(failed))}): their records were not written there[/yellow]"
+        )
 
 
 def run_batch(
@@ -163,6 +177,7 @@ def run_batch(
         report.jobs_dropped = result.jobs_dropped
         report.started_pipelines = result.started_pipelines
         report.error = result.error
+        report.jobs_not_run = result.jobs_not_run
         for job in result.jobs:
             report.start_notes.extend(start_notes(job))
 
@@ -189,6 +204,8 @@ def run_batch(
     return report
 
 
+# Whether this command has said how a followed start is timed (a set: no `global`).
+_follow_noted: Set[bool] = set()
 #: The batch running in this context, and its indent: a pipeline started at a call
 #: reports under it.
 _batch: ContextVar[Optional[Tuple[BatchReport, str]]] = ContextVar(
@@ -221,6 +238,14 @@ def follow_start(request: StartRequest, depth: int, opts: TestOptions) -> None:
         parent = _batch.get()
         indent = (parent[1] if parent is not None else "") + "    "
         child = ChildRun(request=request, depth=depth)
+        if depth == 1 and not _follow_noted:
+            # Said once per command, and only to a run that starts a pipeline.
+            _follow_noted.add(True)
+            console.print(
+                f"\n{indent}[dim]Pipelines it starts run at the call; their time does not "
+                "count toward a per-record timeout (--no-follow-starts to only list "
+                "them).[/dim]"
+            )
         how = "pipeline_destination" if request.origin == ORIGIN_DESTINATION else "start_pipeline"
         what = f"{request.record_count} records" if request.records is not None else "no records"
         console.print(
@@ -327,10 +352,14 @@ def register(app: typer.Typer) -> None:
         ctx: typer.Context,
         pipeline: str = typer.Argument(
             ...,
-            help="Pipeline name (e.g. my_pipeline) or file path (pipelines/my_pipeline.py)",
+            help="Pipeline name (e.g. my_pipeline) or file path (src/pipelines/my_pipeline.py)",
         ),
         limit: int = typer.Option(
-            100, "--limit", "-l", help="Maximum number of records to process"
+            100,
+            "--limit",
+            "-l",
+            min=1,
+            help="Maximum number of records to process (1 or more)",
         ),
         dry_run: bool = typer.Option(
             False, "--dry-run", help="Print records instead of sending to destination"
@@ -429,6 +458,13 @@ def register(app: typer.Typer) -> None:
         if opts.verbose >= 1:
             os.environ["LOG_LEVEL"] = "DEBUG"
         setup_logging(service_name="cli")
+        if opts.verbose == 0:
+            # Discovery's progress lines are for the services' startup logs; a file that
+            # fails to load is a warning, still shown (and fails the command).
+            discovery_log = logging.getLogger("reflowfy.core.pipeline_discovery")
+            previous_level = discovery_log.level
+            discovery_log.setLevel(logging.WARNING)
+            ctx.call_on_close(lambda: discovery_log.setLevel(previous_level))
 
         # --json is a data channel; rich output would corrupt it, and so would log
         # lines on stdout (skips are logged), so those move to stderr.
@@ -480,7 +516,7 @@ def register(app: typer.Typer) -> None:
                 max_body_kb=max_body_kb,
             )
             return
-        console.print(f"\n[bold]⚙️  Params:[/bold] {escape(str(params))}")
+        console.print(f"\n[bold]⚙️  Params:[/bold] {escape(str(masked(params)))}")
         console.print(f"[bold]📊 Record limit:[/bold] {opts.limit}")
 
         reports = run_pipeline_test(resolved, params, opts)
@@ -503,12 +539,18 @@ def register(app: typer.Typer) -> None:
             )
         # A run of one job has nothing to be partial about, so any failure fails it.
         # Some failed jobs of several are tolerated unless --fail-fast.
-        strict = opts.fail_fast or not runs_push_batches(resolved) or len(reports) <= 1
+        # Not when every job failed: a run that processed nothing is no partial success.
+        strict = (
+            opts.fail_fast
+            or not runs_push_batches(resolved)
+            or len(reports) <= 1
+            or len(failed) == len(reports)
+        )
 
         if opts.as_json:
             payload = {
                 "pipeline": resolved.name,
-                "params": {k: v for k, v in params.items()},
+                "params": masked(params),
                 "limit": opts.limit,
                 "dry_run": opts.dry_run,
                 "batches": [r.to_dict() for r in reports],
@@ -524,9 +566,29 @@ def register(app: typer.Typer) -> None:
             console.print("\n[yellow]🏜️  Dry run — skipped destination send[/yellow]")
 
         sent = any(r.sent for r in reports)
-        outcome = "records sent successfully" if sent else "records processed"
+        failed_optional = sum(len(r.failed_optional) for r in reports)
+        if failed_optional:
+            outcome = f"records sent, but {failed_optional} optional destination(s) failed"
+        else:
+            outcome = "records sent successfully" if sent else "records processed"
         if total_skipped:
-            outcome += f", {total_skipped} skipped by SkipRecord"
+            # Name the steps that skipped: a record_type check or a destination's route
+            # skips too, so "by SkipRecord" was wrong for them.
+            by_step: Dict[str, int] = {}
+            for report in reports:
+                for step in report.applied:
+                    if step.records_skipped:
+                        by_step[step.name] = by_step.get(step.name, 0) + step.records_skipped
+            outcome += (
+                f", {total_skipped} skipped ("
+                + ", ".join(f"{name}: {n}" for name, n in by_step.items())
+                + ")"
+            )
+        # A dropped job was only in its own batch's line; "N skipped" beside it counts
+        # records, which read as if it counted the drops.
+        dropped = sum(len(r.jobs_dropped) for r in reports)
+        if dropped:
+            outcome += f", {dropped} job(s) dropped by SkipJob"
 
         if failed:
             console.print(
@@ -551,7 +613,10 @@ def register(app: typer.Typer) -> None:
                 "nothing was sent[/bold yellow]"
             )
             return
-        console.print(f"\n[bold green]✅ Test complete: {total_records} {outcome}[/bold green]")
+        colour = "yellow" if failed_optional else "green"
+        console.print(
+            f"\n[bold {colour}]✅ Test complete: {total_records} {outcome}[/bold {colour}]"
+        )
 
 
 def record_fixture_file(
@@ -581,7 +646,7 @@ def record_fixture_file(
             max_body_kb=max_body_kb,
         )
     except (FixtureError, ValueError) as exc:
-        console.print(f"[red]❌ {exc}[/red]")
+        console.print(f"[red]❌ {escape(str(exc))}[/red]")
         raise typer.Exit(1)
     recorded.save(path)
 
@@ -628,7 +693,7 @@ def replay_fixture_file(pipeline: "AbstractPipeline[Any]", path: Path, update: b
         else:
             changes = diff_fixture(replay(loaded), loaded)
     except (FixtureError, UnmockedCallError) as exc:
-        console.print(f"[red]❌ {exc}[/red]")
+        console.print(f"[red]❌ {escape(str(exc))}[/red]")
         raise typer.Exit(1)
 
     if update:
@@ -661,10 +726,7 @@ def run_pipeline_test(
     With ``opts.follow_starts`` a pipeline it starts runs at the call, nested here.
     """
     if opts.follow_starts and not following():
-        console.print(
-            "[dim]Pipelines it starts run at the call; their time does not count "
-            "toward a per-record timeout (--no-follow-starts to only list them).[/dim]"
-        )
+        _follow_noted.clear()
         with follow_starts(lambda request, at: follow_start(request, at, opts)):
             return run_pipeline_test(pipeline, params, opts, depth, indent)
     if runs_push_batches(pipeline):
@@ -727,6 +789,17 @@ def run_push_batches(
         )
         raise typer.Exit(2)  # a usage error, as when the parameter is not given at all
 
+    if len(pushed) > opts.limit:
+        # --limit caps the records of the whole run, as it does for a source; each job
+        # used to get the limit of its own.
+        console.print(
+            # Yellow, not dim: a preview of 100 of 250 records passing is easy to read as
+            # all of them passing (production runs every pushed record).
+            f"{indent}[yellow]⚠️  --limit {opts.limit}: previewing the first {opts.limit} of "
+            f"{len(pushed)} pushed records; production runs all {len(pushed)} "
+            f"(raise -l to preview them all)[/yellow]"
+        )
+        pushed = pushed[: opts.limit]
     per_job: int = pipeline.records_per_job
     batches = chunk(pushed, per_job)
     console.print(
@@ -758,7 +831,10 @@ def run_push_batches(
             source = StaticSource(cast(List[Any], source))
         flat = {**flat_base, **planned.params}
         console.print(f"{inner}[bold]🔌 Source:[/bold] {summarize(source, opts.verbose)}")
-        render_params(flat, opts, indent=inner)
+        # What the job runs with: the manager's merge (no whole `records` list), not the
+        # execution's params, which printed every pushed record once per job.
+        merge = ResolvedPlan(params=flat, jobs=None, execution_only=pipeline.execution_only_params)
+        render_params(merge.job_params(planned), opts, indent=inner)
 
         report = run_batch(pipeline, source, flat, opts, label=label, indent=inner, depth=depth)
         reports.append(report)

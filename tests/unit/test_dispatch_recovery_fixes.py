@@ -201,6 +201,7 @@ def test_paused_execution_stops_without_finalizing(db):
 
 def test_pause_mid_chunk_stops_sending(db):
     _add_jobs(db, 4)
+    dispatcher_sent: List[Any] = []
 
     class _PausingDispatcher(_FakeDispatcher):
         async def dispatch_jobs_batch(
@@ -217,6 +218,7 @@ def test_pause_mid_chunk_stops_sending(db):
                 if should_stop():
                     break
                 sent += 1
+                dispatcher_sent.append(payload)
                 on_sent(payload)
                 if sent == 1:
                     ExecutionManager(self.db).update_execution_state("e", "paused")
@@ -225,7 +227,11 @@ def test_pause_mid_chunk_stops_sending(db):
 
     _runner(db, _PausingDispatcher(db, complete=False))._drive_execution("e", "p", None)
 
-    assert sorted(_states(db).values()) == ["dispatched", "pending", "pending", "pending"]
+    # One send, then nothing more. The job sent before the pause is not marked dispatched
+    # while the run is paused (a worker hands such a job back as pending); its message is
+    # claimed from pending all the same, and resume re-sends it harmlessly.
+    assert sorted(_states(db).values()) == ["pending"] * 4
+    assert len(dispatcher_sent) == 1
 
 
 def test_reclaim_expired_leases(db):

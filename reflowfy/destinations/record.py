@@ -69,7 +69,7 @@ from reflowfy.core.record_rate import RecordRateNotSupported, RecordRateStopped
 from reflowfy.core.async_utils import for_each_concurrently, wait_for
 from reflowfy.core.options import option_binder
 from reflowfy.core.exceptions import PipelineError, SkipJob, SkipRecord
-from reflowfy.destinations.base import BaseDestination, ConnectionPool
+from reflowfy.destinations.base import BaseDestination, ConnectionPool, check_concurrency
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.record_steps import (
@@ -109,6 +109,9 @@ class RecordDestinationError(PipelineError):
     Names the destination, the record's position and the exception type — never the
     record's contents. ``original_error`` holds the exception the function raised.
     """
+
+    #: A wrapper: a failed job is counted under ``original_error`` (:func:`failure_type`).
+    counted_as_cause: ClassVar[bool] = True
 
 
 class RouteResult(NamedTuple):
@@ -154,6 +157,11 @@ class RecordDestination(BaseDestination):
     limit. A timeout is an error like any other: it fails the job, or with
     ``on_error="skip"`` skips the record with the reason ``TimeoutError``."""
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if isinstance(cls.concurrency, (int, float)):
+            check_concurrency(f"{cls.__name__}.concurrency", cls.concurrency)
+
     def __init__(self, **options: Any):
         # The routed destinations are what records are written to; this one's config
         # only names it.
@@ -164,6 +172,12 @@ class RecordDestination(BaseDestination):
             # time, where on_error="skip" would quietly skip them all.
             bind_options(options)
         self.options = options
+        self._start_job()
+
+    def _start_job(self) -> None:
+        """Forget the last job's routing: one instance returned by every
+        ``define_destination`` (built once, in ``__init__``) used to carry its groups,
+        its routed records and its ``failed_optional`` into the next job."""
         self._groups: List[BaseDestination] = []
         self._group_by_key: Dict[str, int] = {}
         # A group is required as soon as one record chose it without optional=.
@@ -171,6 +185,11 @@ class RecordDestination(BaseDestination):
         self._groups_of_record: Dict[int, List[int]] = {}
         self.failed_optional: List[str] = []
         """Optional destinations that failed this job (type names), in failure order."""
+        self.failed_optional_destinations: List[BaseDestination] = []
+        """The same, as the group destinations themselves (what ``destinations_for``
+        returns): the worker gives back their content-dedup claims."""
+        # Optional groups whose health check failed: not sent to (see health_check).
+        self._unhealthy_optional: Set[int] = set()
         # Keeps routed records alive, so their id() is not reused within the job.
         self._routed: List[Any] = []
         # Connections shared by every routed destination, and the job's request budget.
@@ -189,7 +208,11 @@ class RecordDestination(BaseDestination):
     def effective_concurrency(self) -> int:
         """The cap this destination runs with."""
 
-        return self.concurrency if self.concurrency is not None else default_record_concurrency()
+        if self.concurrency is None:
+            return default_record_concurrency()
+        # A subclass's class attribute is never seen by the decorator's check, and 0
+        # made the job's request budget a semaphore no request could ever acquire.
+        return check_concurrency(f"{type(self).__name__}.concurrency", self.concurrency)
 
     # ------------------------------------------------------------------ routing
 
@@ -214,12 +237,16 @@ class RecordDestination(BaseDestination):
         ]
 
     async def route(self, records: List[Any], runtime_params: Any) -> RouteResult:
-        """Choose a destination for every record. Nothing is sent.
+        """Choose a destination for every record of a job. Nothing is sent.
 
         Every record is routed before the caller sends any, so a record that fails
-        the job (``on_error="fail"``) fails it with nothing written.
+        the job (``on_error="fail"``) fails it with nothing written. Starts the job:
+        what an earlier job routed through this instance is forgotten.
         """
+        self._start_job()
+        return await self._route(records, runtime_params)
 
+    async def _route(self, records: List[Any], runtime_params: Any) -> RouteResult:
         results = await self._targets_of(records, runtime_params)
         kept: List[Any] = []
         skip_reasons: Dict[str, int] = {}
@@ -416,6 +443,12 @@ class RecordDestination(BaseDestination):
         async def send_one(_: int, bucket: Tuple[int, List[Any]]) -> None:
             index, batch = bucket
             destination = self._groups[index]
+            if index in self._unhealthy_optional and not self._group_required[index]:
+                unhealthy = DestinationError(
+                    type(destination).__name__, "its health check failed, so it was not sent to"
+                )
+                self._optional_failed(destination, unhealthy, len(batch))
+                return
             try:
                 if retry:
                     await destination.send_with_retry(batch, metadata)
@@ -433,6 +466,7 @@ class RecordDestination(BaseDestination):
     def _optional_failed(self, destination: BaseDestination, exc: Exception, records: int) -> None:
         kind = type(destination).__name__
         self.failed_optional.append(kind)
+        self.failed_optional_destinations.append(destination)
         # A destination error names a position, never a record; anything else: its type.
         detail = str(exc) if isinstance(exc, DestinationError) else type(exc).__name__
         logger.warning(
@@ -458,7 +492,7 @@ class RecordDestination(BaseDestination):
         unrouted = [r for r in records if id(r) not in self._groups_of_record]
         if not unrouted:
             return records
-        result = await self.route(unrouted, metadata if metadata is not None else {})
+        result = await self._route(unrouted, metadata if metadata is not None else {})
         skipped = len(unrouted) - len(result.records)
         if skipped:
             logger.warning(
@@ -470,6 +504,12 @@ class RecordDestination(BaseDestination):
         return [r for r in records if id(r) in self._groups_of_record]
 
     # ------------------------------------------------------------------ destination API
+
+    def check_messages(self, records: List[Any]) -> None:
+        """Each group's messages for the records routed to it (routed by the job runner)."""
+        routed = [r for r in records if id(r) in self._groups_of_record]
+        for index, batch in self._buckets(routed):
+            self._groups[index].check_messages(batch)
 
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         """Send each record to its destination, ``concurrency`` destinations at a time."""
@@ -492,15 +532,19 @@ class RecordDestination(BaseDestination):
 
         One check per :meth:`BaseDestination.health_key` — per cluster or host, not
         per routed destination — run concurrently. An unhealthy optional destination
-        does not fail the job: it is logged, and its send will fail on its own.
+        does not fail the job: it is logged, and not sent to (counted in
+        :attr:`failed_optional` when the send would have reached it).
         """
+        self._unhealthy_optional = set()  # this check's answer replaces the last one's
         checks: Dict[str, BaseDestination] = {}
         required: Dict[str, bool] = {}
+        groups_of_key: Dict[str, List[int]] = {}
         for index, destination in enumerate(self._groups):
             key = destination.health_key()
             key = key if key is not None else f"#{index}"
             checks.setdefault(key, destination)
             required[key] = required.get(key, False) or self._group_required[index]
+            groups_of_key.setdefault(key, []).append(index)
         keys = list(checks)
         healthy: List[bool] = [True] * len(keys)
 
@@ -510,8 +554,12 @@ class RecordDestination(BaseDestination):
         await for_each_concurrently(keys, self.effective_concurrency(), check)
         for key, ok in zip(keys, healthy):
             if not ok and not required[key]:
+                # Sending to it anyway cost every job its retries (seconds each) to
+                # reach the same failure.
+                self._unhealthy_optional.update(groups_of_key[key])
                 logger.warning(
-                    "%s: optional destination %s is unhealthy; sending to the others",
+                    "%s: optional destination %s is unhealthy; not sending to it, "
+                    "sending to the others",
                     self.name,
                     type(checks[key]).__name__,
                     extra={

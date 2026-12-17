@@ -160,3 +160,24 @@ def test_deliberate_pipeline_error_passes_through_unwrapped():
 
     assert str(exc_info.value) == "nothing worth sending"
     assert exc_info.value.original_error is None
+
+
+def test_a_missing_pipeline_names_the_files_that_failed_to_import(monkeypatch):
+    # A worker whose push_pipe.py failed to import (a duplicate transformation name)
+    # failed every job with "not found in worker registry"; the cause was only in its
+    # startup log.
+    from reflowfy.core import pipeline_discovery
+    from reflowfy.core.registry import pipeline_registry
+
+    failures = {
+        f"pipelines/f{i}.py": f"ValueError: broken {i} at postgresql://u:hunter2@db/x"
+        for i in range(5)
+    }
+    monkeypatch.setattr(pipeline_discovery, "_load_failures", failures)
+
+    hint = pipeline_registry.describe_missing("push_pipe")
+
+    assert hint.startswith(" (it may be in a file that failed to import: pipelines/f0.py: ")
+    assert "pipelines/f2.py" in hint and "pipelines/f3.py" not in hint
+    assert hint.endswith("; and 2 more)")
+    assert "hunter2" not in hint

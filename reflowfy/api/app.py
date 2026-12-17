@@ -13,7 +13,8 @@ from reflowfy import __version__
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from reflowfy.core.api_auth import auth_headers, install_api_auth
 from reflowfy.core.registry import pipeline_registry
-from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
+from reflowfy.core.pipeline_discovery import discover_and_load_pipelines, project_problems
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability import (  # noqa: F401  (register families)
     metrics as _metrics,  # pyright: ignore[reportUnusedImport]
 )
@@ -66,7 +67,9 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
-        allow_credentials=True,
+        # Auth is a bearer header a caller sets itself, never a cookie: with credentials
+        # allowed, "*" made Starlette echo any origin back with allow-credentials.
+        allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -105,7 +108,9 @@ def create_app() -> FastAPI:
                     "record_rate_limit": p.record_rate_limit,
                 }
                 for p in pipelines
-            ]
+            ],
+            # A pipeline that failed to load or register used to just be missing here.
+            "problems": [mask_error_text(line) for line in project_problems()],
         }
 
     @app.get("/executions/{execution_id}/status")
@@ -140,7 +145,9 @@ def create_app() -> FastAPI:
             )
         stats: Dict[str, Any] = response.json()
         total = stats.get("total_jobs") or 0
-        completed = stats.get("jobs_completed", 0)
+        # A deduplicated job finished successfully (its records were already sent), as
+        # the execution row's jobs_completed counts it: a fully deduplicated run read 0%.
+        completed = (stats.get("jobs_completed") or 0) + (stats.get("deduplicated_jobs") or 0)
         return {
             "execution_id": stats.get("execution_id", execution_id),
             "pipeline_name": stats.get("pipeline_name"),
@@ -233,7 +240,10 @@ def main() -> None:
     )
 
     # Start server
-    uvicorn.run(app, host=host, port=port)
+    from reflowfy.observability.access_log import uvicorn_log_config
+
+    # The access log hides credentials passed as query parameters (pipeline params).
+    uvicorn.run(app, host=host, port=port, log_config=uvicorn_log_config())
 
 
 if __name__ == "__main__":

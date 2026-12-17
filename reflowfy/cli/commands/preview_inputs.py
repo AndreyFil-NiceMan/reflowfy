@@ -1,5 +1,6 @@
 """``reflowfy test`` inputs: finding the pipeline and collecting its parameters."""
 
+import sys
 import importlib.util
 import json
 from pathlib import Path
@@ -11,8 +12,23 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.cli.select import UNSET, interactive, label, select
-from reflowfy.cli.utils import console
+from reflowfy.cli.utils import console, masked_value
 from reflowfy.execution.job_runner import preview_runtime_params
+
+
+def _is_json_object(text: object) -> bool:
+    """True for text that parses as one JSON object (``{"id": 1}``)."""
+    import json
+
+    try:
+        return isinstance(json.loads(str(text)), dict)
+    except ValueError:
+        return False
+
+
+def _article(word: str) -> str:
+    """'an' before a vowel ("an integer"), else 'a'."""
+    return "an" if word[:1].lower() in "aeiou" else "a"
 
 
 def build_flat_params(pipeline: "AbstractPipeline[Any]", params: Dict[str, Any]) -> Dict[str, Any]:
@@ -49,6 +65,39 @@ def _pipelines_in_file(path: Path) -> List["AbstractPipeline[Any]"]:
     return found
 
 
+def check_project() -> None:
+    """Fail on a project that would not load the same on the services.
+
+    A component file that did not import (a syntax error, a missing import) or one
+    pipeline name claimed by two classes exits 1, whichever pipeline is being
+    tested: the run would be green while the deployed project is broken, or the
+    name would run another file's pipeline. A pipeline whose construction raised is
+    only warned about here: it may need settings this machine lacks.
+    """
+    from reflowfy.core.pipeline_discovery import load_failures
+    from reflowfy.core.registry import pipeline_registry
+
+    broken = load_failures()
+    conflicts = pipeline_registry.conflicts()
+    for path, reason in sorted(broken.items()):
+        console.print(f"[red]❌ {escape(path)} failed to load: {escape(reason)}[/red]")
+    for name, places in sorted(conflicts.items()):
+        console.print(
+            f"[red]❌ Pipeline name '{escape(name)}' is used by {len(places)} classes: "
+            f"{escape(', '.join(places))} — rename one[/red]"
+        )
+    for name, reason in sorted(pipeline_registry.failures().items()):
+        console.print(
+            f"[yellow]⚠️  Pipeline '{escape(name)}' failed to register: {escape(reason)}[/yellow]"
+        )
+    if broken or conflicts:
+        console.print(
+            "[red]Fix the project first: the services would load it the same way "
+            "(`reflowfy validate` lists every problem).[/red]"
+        )
+        raise typer.Exit(1)
+
+
 def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     """Find the pipeline named (or filed at) ``target``.
 
@@ -67,6 +116,7 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
         # The whole project, not just this file: a pipeline it starts (start_pipeline,
         # pipeline_destination) or a shared transformation lives in another file.
         discover_and_load_pipelines()
+        check_project()
         pipelines = _pipelines_in_file(path.resolve())
         if not pipelines:
             # A file outside the project's pipeline folders. Imported on its own, once:
@@ -76,6 +126,7 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
             pipelines = [p for p in pipeline_registry.list_all() if p.name not in before]
     else:
         discover_and_load_pipelines()
+        check_project()
         pipeline = pipeline_registry.get(target)
         if pipeline is not None:
             return pipeline
@@ -103,7 +154,7 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
             f"[red]❌ {len(pipelines)} pipelines in that file; name the one you want.[/red]"
         )
         console.print(f"[dim]Found: {', '.join(p.name for p in pipelines)}[/dim]")
-        raise typer.Exit(1)
+        raise typer.Exit(2)  # a usage error, like a missing parameter with --no-input
 
     from rich.prompt import Prompt
 
@@ -140,8 +191,19 @@ def collect_params(
     """Resolve the pipeline's declared parameters from flags, defaults, prompts."""
     from rich.prompt import Confirm, Prompt
 
+    from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
+
     params: Dict[str, Any] = {}
     parameters = pipeline.get_all_parameters()
+
+    if RECORDS_PARAM in supplied and not isinstance(pipeline, PushPipeline):
+        # A pipeline pulls its records from its own source: these were dropped and the
+        # source ran, which looked like the records had been tested.
+        console.print(
+            f"[red]❌ --param records: {escape(pipeline.name)} is not a PushPipeline, so "
+            "it does not take pushed records; it reads them from its own source[/red]"
+        )
+        raise typer.Exit(2)
 
     if not parameters:
         if supplied:
@@ -154,29 +216,54 @@ def collect_params(
             console.print("\n[dim]No parameters needed for this pipeline.[/dim]")
         return params
 
-    # /run passes keys a pipeline does not declare through, so the preview does too;
-    # it says so, since a mistyped name would otherwise silently do nothing.
+    # A pipeline that declares its parameters never reads an undeclared one, so a
+    # key it does not declare is a typo: the run used to go on with a warning and
+    # the default, and exit 0. (A pipeline that declares none still gets them all.)
     declared = {param.name for param in parameters}
-    undeclared = {k: v for k, v in supplied.items() if k not in declared}
+    undeclared = [k for k in supplied if k not in declared]
     if undeclared:
-        console.print(
-            f"[yellow]⚠️  --param {escape(', '.join(undeclared))} not declared by "
-            f"{escape(pipeline.name)} (declared: {escape(', '.join(sorted(declared)))}); "
-            "passing through anyway[/yellow]"
-        )
-        params.update(undeclared)
+        import difflib
+
+        for key in undeclared:
+            close = difflib.get_close_matches(key, declared, n=1)
+            hint = f" — did you mean '{close[0]}'?" if close else ""
+            console.print(
+                f"[red]❌ --param {escape(key)}: not a parameter of "
+                f"{escape(pipeline.name)}{escape(hint)}[/red]"
+            )
+        console.print(f"[dim]Parameters: {escape(', '.join(sorted(declared)))}[/dim]")
+        raise typer.Exit(2)
 
     console.print("\n[bold]📝 Pipeline parameters:[/bold]")
+    told_not_a_terminal = False
     for param in parameters:
         # 1. Given on the command line.
         if param.name in supplied:
+            if supplied[param.name] == "" and param.param_type is not str:
+                # An empty value is not a number, a bool or a list; it used to pass as
+                # "" and fail inside a step with a TypeError (exit 1).
+                console.print(
+                    f"[red]❌ --param {escape(param.name)}: empty value for "
+                    f"{_article(param.type_name)} {escape(param.type_name)} parameter; "
+                    "leave the --param out to use "
+                    "the default[/red]"
+                )
+                raise typer.Exit(2)
+            if param.name == RECORDS_PARAM and _is_json_object(supplied[param.name]):
+                # One object was wrapped as a one-record list; /run and reflowfy.testing
+                # refuse it (records is a list), so a preview should too.
+                console.print(
+                    "[red]❌ --param records: one JSON object, but records is a list; "
+                    """wrap it: -p 'records=[{"id": 1}]'[/red]"""
+                )
+                raise typer.Exit(2)
             params[param.name] = param.coerce(supplied[param.name])
             problem = _type_problem(param, supplied[param.name], params[param.name])
             if problem:
                 console.print(f"[red]❌ --param {escape(param.name)}: {escape(problem)}[/red]")
                 raise typer.Exit(2)
             console.print(
-                f"  [dim]{param.name}[/dim] = {escape(repr(params[param.name]))} [dim](--param)[/dim]"
+                f"  [dim]{param.name}[/dim] = {escape(repr(masked_value(param.name, params[param.name])))} [dim](--param)[/dim]"
             )
             continue
 
@@ -193,64 +280,108 @@ def collect_params(
 
         # 2. Non-interactive: default, or fail.
         if no_input:
-            if param.required and param.default is None:
-                console.print(
-                    f"[red]❌ Required parameter '{param.name}' not supplied "
-                    f"(--param {param.name}=...) and --no-input is set[/red]"
-                )
-                raise typer.Exit(2)
-            if param.default is not None:
-                params[param.name] = param.default
-                console.print(
-                    f"  [dim]{param.name}[/dim] = {escape(repr(param.default))} [dim](default)[/dim]"
-                )
+            _use_default(param, params, "--no-input is set")
             continue
 
-        # 3. Prompt.
-        console.print(f"{heading}  [dim]{escape(', '.join(hints))}[/dim]")
-        default_val = param.default
-        if param.choices and interactive():
-            picked = select(
-                param.name,
-                param.choices,
-                default=UNSET if default_val is None else default_val,
-                allow_unset=not param.required and default_val is None,
-                console=console,
+        # stdin is a pipe (a script, an agent's shell, CI): the prompt reads from it, and a
+        # pipe left open made the run wait with no sign of why. Say so once.
+        if not told_not_a_terminal and not stdin_is_terminal():
+            console.print(
+                "  [yellow]Reading answers from stdin, which is not a terminal: "
+                "the run waits until it gets a line or end of input "
+                "(pass --no-input, or -p key=value, to not be asked)[/yellow]"
             )
-            if picked is UNSET:
-                continue
-            console.print(f"    [dim]{param.name}[/dim] = {escape(repr(picked))}")
-            value = picked
-        elif param.param_type is bool and (default_val is not None or param.required):
-            value = (
-                Confirm.ask(f"    → {param.name}", default=bool(default_val))
-                if default_val is not None
-                else Confirm.ask(f"    → {param.name}")
-            )
-        elif param.param_type is bool:
-            # Optional, no default: Enter leaves it unset (Confirm would insist on y/n).
-            maybe = _ask_optional_bool(param.name)
-            if maybe is None:
-                continue
-            value = maybe
-        else:
-            if default_val is not None:
-                default_str: Any = str(default_val)
-            elif not param.required:
-                default_str = ""
-            else:
-                default_str = ...
-            while True:
-                raw = _choice_by_number(param, Prompt.ask(f"    → {param.name}", default=default_str))
-                value = param.coerce(raw)
-                problem = _type_problem(param, raw, value)
-                if not problem:
-                    break
-                console.print(f"    [red]{escape(problem)} — try again[/red]")
+            told_not_a_terminal = True
 
-        params[param.name] = value
+        # 3. Prompt. End of input (stdin is a file or /dev/null) used to abort the
+        # run with exit 1 at the first prompt, defaults or not: it is taken as
+        # --no-input from here on.
+        try:
+            console.print(f"{heading}  [dim]{escape(', '.join(hints))}[/dim]")
+            default_val = param.default
+            if param.choices and interactive():
+                picked = select(
+                    param.name,
+                    param.choices,
+                    default=UNSET if default_val is None else default_val,
+                    allow_unset=not param.required and default_val is None,
+                    console=console,
+                )
+                if picked is UNSET:
+                    continue
+                console.print(f"    [dim]{param.name}[/dim] = {escape(repr(picked))}")
+                value = picked
+            elif param.param_type is bool and (default_val is not None or param.required):
+                value = (
+                    Confirm.ask(f"    → {param.name}", default=bool(default_val))
+                    if default_val is not None
+                    else Confirm.ask(f"    → {param.name}")
+                )
+            elif param.param_type is bool:
+                # Optional, no default: Enter leaves it unset (Confirm would insist on y/n).
+                maybe = _ask_optional_bool(param.name)
+                if maybe is None:
+                    continue
+                value = maybe
+            else:
+                if default_val is not None:
+                    default_str: Any = str(default_val)
+                elif not param.required:
+                    default_str = ""  # Enter leaves it unset
+                else:
+                    default_str = ...
+                while True:
+                    raw = _choice_by_number(
+                        param, Prompt.ask(f"    → {param.name}", default=default_str)
+                    )
+                    if raw == "" and default_str == "":
+                        value = UNSET  # optional, no default: left unset (it was set to "")
+                        break
+                    value = param.coerce(raw)
+                    problem = _type_problem(param, raw, value)
+                    if not problem:
+                        break
+                    console.print(f"    [red]{escape(problem)} — try again[/red]")
+
+            if value is not UNSET:
+                params[param.name] = value
+        except EOFError:
+            # A required parameter with no default has nothing to fall back on: saying
+            # "using defaults" right before "Required parameter … not supplied" read as
+            # a contradiction.
+            if not (param.required and param.default is None):
+                console.print(
+                    "\n[yellow]No more input: using defaults, as --no-input does "
+                    "(pass --no-input or -p key=value in scripts)[/yellow]"
+                )
+            no_input = True
+            _use_default(param, params, "there is no input to prompt for it")
+            continue
 
     return params
+
+
+def stdin_is_terminal() -> bool:
+    """True when stdin is a terminal (a person is there to answer a prompt)."""
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def _use_default(param: Any, params: Dict[str, Any], why: str) -> None:
+    """Without a prompt: the parameter's default, or exit 2 when it is required."""
+    if param.required and param.default is None:
+        console.print(
+            f"[red]❌ Required parameter '{param.name}' not supplied "
+            f"(--param {param.name}=...) and {why}[/red]"
+        )
+        raise typer.Exit(2)
+    if param.default is not None:
+        params[param.name] = param.default
+        console.print(
+            f"  [dim]{param.name}[/dim] = {escape(repr(masked_value(param.name, param.default)))} [dim](default)[/dim]"
+        )
 
 
 _YES = ("y", "yes", "true", "1")
@@ -291,8 +422,38 @@ def _type_problem(param: Any, raw: Any, value: Any) -> Optional[str]:
     """
     if raw == "" and not param.required:
         return None
+    if param.param_type is list and isinstance(raw, str) and isinstance(value, str):
+        # The list did not parse, and coercion kept the text: "must be array, got str"
+        # did not say the JSON was broken, let alone where.
+        return _broken_list(raw)
+    if param.param_type is dict and isinstance(value, str):
+        # "must be object, got '{bad'" did not say the JSON was broken, nor where.
+        try:
+            json.loads(value)
+        except json.JSONDecodeError as exc:
+            return f"not valid JSON ({exc.msg} at character {exc.pos + 1})"
     problem: Optional[str] = param.validate(value)
+    if problem and isinstance(raw, str) and isinstance(value, str) and param.param_type is not str:
+        # "got str" is the type of anything typed on the command line; say what it was.
+        shown = masked_value(param.name, raw)
+        problem = problem.replace(", got str", f", got {shown!r}" if shown == raw else "")
     return problem
+
+
+def _broken_list(raw: str) -> str:
+    """Why ``raw`` is not a list: where its JSON breaks.
+
+    Coercion keeps the text only when it starts like JSON (``[`` or ``{``) and does not
+    parse, as JSON or as a Python literal.
+    """
+    text = raw.strip()
+    bracketed = text.startswith("[")
+    try:
+        json.loads(text if bracketed else f"[{text}]")  # objects without their list
+    except json.JSONDecodeError as exc:
+        where = exc.pos - (0 if bracketed else 1)  # minus the bracket added above
+        return f"not valid JSON ({exc.msg} at character {max(where, 0) + 1})"
+    return "not a list"
 
 
 def split_fields(values: Sequence[str]) -> List[str]:

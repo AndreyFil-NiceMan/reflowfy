@@ -10,7 +10,8 @@ Perfect for testing the Reflowfy framework locally:
 - Uses mock data source
 - Prints to console
 
-Just run the API and call the /test endpoint!
+Try it with `reflowfy test simple_test_pipeline`, or start the stack (`reflowfy run --build`)
+and call `POST /pipelines/simple_test_pipeline/run` on the API (http://localhost:8000).
 """
 
 from typing import Any, Dict
@@ -154,7 +155,7 @@ class SimpleTestPipeline(AbstractPipeline[SimpleTestParams]):
     ) -> BaseDestination:
         """Return console destination."""
         # Raise PipelineError from any define_* hook to fail the job deliberately —
-        # see transformations/example_transformation.py. The message, type and
+        # see src/transformations/example_transform.py. The message, type and
         # traceback land on the job record, and the error names the failing step.
         logger.debug("Resolving destination for %d records", len(records))
         return console_destination(

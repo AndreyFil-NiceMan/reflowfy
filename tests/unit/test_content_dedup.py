@@ -38,10 +38,18 @@ def test_destination_identity_ignores_credentials():
     from reflowfy.destinations.api import api_destination
     from reflowfy.execution.content_dedup import destination_identity
 
-    a = api_destination(url="http://x/y", auth_type="bearer", auth_token="old",
-                        headers={"Authorization": "Bearer old", "X-Tenant": "t1"})
-    b = api_destination(url="http://x/y", auth_type="bearer", auth_token="new",
-                        headers={"Authorization": "Bearer new", "X-Tenant": "t1"})
+    a = api_destination(
+        url="http://x/y",
+        auth_type="bearer",
+        auth_token="old",
+        headers={"Authorization": "Bearer old", "X-Tenant": "t1"},
+    )
+    b = api_destination(
+        url="http://x/y",
+        auth_type="bearer",
+        auth_token="new",
+        headers={"Authorization": "Bearer new", "X-Tenant": "t1"},
+    )
     assert destination_identity(a) == destination_identity(b)
     ident = destination_identity(a)
     assert "auth_token" not in ident["config"]
@@ -125,9 +133,22 @@ def test_a_field_key_ignores_the_other_fields():
     assert a != _h({"order_id": 8, "processed_at": "10:00"}, key="order_id")
 
 
-def test_a_missing_key_field_raises():
-    with pytest.raises(KeyError):
+def test_a_missing_key_field_raises_naming_it():
+    with pytest.raises(KeyError, match="dedup_key 'order_id': a record has no field 'order_id'"):
         record_identity({"id": 1}, "order_id", {})
+
+
+def test_a_key_function_missing_a_key_names_the_function_and_the_key():
+    def by_order(record, params):
+        return record["order_id"]
+
+    with pytest.raises(KeyError) as exc_info:
+        record_identity({"id": 1}, by_order, {})
+    assert str(exc_info.value) == (
+        "dedup_key by_order: KeyError 'order_id' (a record or the params lack that key)"
+    )
+    with pytest.raises(KeyError, match="dedup_key <lambda>: KeyError 'x'"):
+        record_identity({}, lambda record, params: record["x"], {})
 
 
 def test_a_key_function_gets_the_record_and_runtime_params():
@@ -145,7 +166,9 @@ def test_job_params_count_but_slice_params_do_not():
     """The same rows for another tenant (reflowfy.job(rows, tenant=...)) are new work,
     but overlapping slices — the same record under different pushed_records — dedup."""
     assert _h({"id": 1}, job_params={"tenant": "a"}) != _h({"id": 1}, job_params={"tenant": "b"})
-    assert _h({"id": 1}, job_params={"pushed_records": [1, 2], "records": [1, 2, 3]}) == _h({"id": 1})
+    assert _h({"id": 1}, job_params={"pushed_records": [1, 2], "records": [1, 2, 3]}) == _h(
+        {"id": 1}
+    )
     assert _h({"id": 1}, job_params={}) == _h({"id": 1})
 
 

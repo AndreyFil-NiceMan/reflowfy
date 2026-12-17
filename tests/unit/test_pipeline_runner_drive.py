@@ -538,6 +538,55 @@ def test_database_errors_back_off_exponentially_and_reset_after_a_good_step(db, 
     assert sleeps == [5.0, 10.0, 5.0, 10.0, 20.0, 40.0, 60.0]
 
 
+def test_kafka_down_backs_off_within_half_the_lease_and_keeps_the_run(db, monkeypatch, caplog):
+    # It used to end the loop and fail the run with every job pending, for good:
+    # /retry-failed requeues failed jobs only.
+    from reflowfy.reflow_manager.dispatcher import DispatchUnavailable
+
+    _execution(db)
+    runner = _runner(db)
+    down = DispatchUnavailable("Kafka is unreachable: KafkaConnectionError: down")
+    script: List[Any] = [down] * 4 + [(1, 1, 0)]
+    # The database is gone too while Kafka is: the commit before the back-off fails,
+    # and the loop sleeps anyway.
+    database_down = False
+    real_commit = runner.job_manager.db.commit
+
+    async def step(*_args):
+        nonlocal database_down
+        item = script.pop(0)
+        if isinstance(item, Exception):
+            database_down = True
+            raise item
+        return item
+
+    sleeps: List[float] = []
+
+    async def record_sleep(seconds):
+        nonlocal database_down
+        database_down = False
+        sleeps.append(seconds)
+
+    def commit():
+        if database_down:
+            raise RuntimeError("connection gone too")
+        real_commit()
+
+    monkeypatch.setattr(runner, "_drive_step", step)
+    monkeypatch.setattr(loop_mod.asyncio, "sleep", record_sleep)
+    monkeypatch.setattr(loop_mod, "DRIVER_LEASE_SECONDS", 30.0)
+    monkeypatch.setattr(runner.job_manager.db, "commit", commit)
+
+    with caplog.at_level(logging.WARNING, logger="reflowfy.reflow_manager"):
+        result = asyncio.run(runner._drive_async("e", "p", None, "me"))
+
+    assert result == (1, 1, 0)
+    assert sleeps == [5.0, 10.0, 15.0, 15.0]  # capped at half the lease
+    events = [r for r in caplog.records if getattr(r, "event", "") == "dispatch_queue_unavailable"]
+    assert len(events) == 4 and events[0].__dict__["retry_in_s"] == 5.0
+    assert "Kafka is unreachable" in events[0].getMessage()
+
+
 def test_a_dispatcher_that_fails_to_close_does_not_lose_the_result(db, monkeypatch, caplog):
     _execution(db)
     _add_jobs(db, 2)
@@ -781,6 +830,54 @@ def test_finalize_fails_an_execution_with_jobs_missing(db, caplog):
 
     assert _exec(db).state == "failed"
     assert any("Only 2 of 3 jobs finished" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "jobs, expected_message",
+    [
+        ({"completed": 3}, None),
+        ({"completed": 2, "deduplicated": 1}, None),
+        ({"completed": 2, "failed": 1}, "1 of 3 jobs failed; see /executions/e/errors"),
+        ({"failed": 3}, "3 of 3 jobs failed; see /executions/e/errors"),
+        ({"completed": 2}, "Only 2 of 3 jobs finished; see /executions/e/stats"),
+        ({"cancelled": 3}, "Only 0 of 3 jobs finished; see /executions/e/stats"),
+    ],
+)
+def test_a_failed_run_says_why_on_the_execution(db, jobs, expected_message):
+    """It used to end `failed` with no message: the cause was only in /errors."""
+    _execution(db)
+    for state, n in jobs.items():
+        _add_jobs(db, n, state=state)
+
+    _runner(db)._finalize_execution_state("e", 3, (0, 0, 0))
+
+    execution = _exec(db)
+    assert execution.state == ("completed" if expected_message is None else "failed")
+    assert execution.error_message == expected_message
+
+
+@pytest.mark.parametrize(
+    "fallback, expected_message",
+    [
+        ((5, 5, 0), None),
+        ((5, 4, 1), "1 of 5 jobs failed; see /executions/e/errors"),
+        ((5, 3, 0), "Only 3 of 5 jobs finished; see /executions/e/stats"),
+    ],
+)
+def test_the_reason_comes_from_the_in_memory_counts_when_the_sync_fails(
+    db, monkeypatch, fallback, expected_message
+):
+    _execution(db)
+    runner = _runner(db)
+
+    def broken_sync(_execution_id):
+        raise _db_error()
+
+    monkeypatch.setattr(runner, "_sync_counts_from_db", broken_sync)
+
+    runner._finalize_execution_state("e", 5, fallback)
+
+    assert _exec(db).error_message == expected_message
 
 
 @pytest.mark.parametrize(
@@ -1212,6 +1309,17 @@ async def _answer() -> int:
 
 def test_run_async_without_a_running_loop():
     assert loop_mod._run_async(_answer()) == 42
+
+
+def test_run_async_errors_carry_no_unrelated_context():
+    # Run from inside `except RuntimeError`, every error carried "no running event
+    # loop" as its context, at the top of each stored job traceback.
+    async def fail() -> None:
+        raise ValueError("the real error")
+
+    with pytest.raises(ValueError, match="the real error") as info:
+        loop_mod._run_async(fail())
+    assert info.value.__context__ is None
 
 
 async def test_run_async_inside_a_running_loop_without_nest_asyncio(monkeypatch):

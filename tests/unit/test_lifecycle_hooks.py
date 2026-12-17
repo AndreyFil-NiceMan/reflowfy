@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import pytest
+from typing_extensions import Annotated, NotRequired
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -14,7 +15,7 @@ import reflowfy.reflow_manager.app as app_module
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.registry import pipeline_registry
-from reflowfy.core.runtime_params import RuntimeParams
+from reflowfy.core.runtime_params import Param, RuntimeParams
 from reflowfy.reflow_manager import lifecycle
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.manager import ReflowManager
@@ -411,6 +412,38 @@ def test_run_pipeline_from_a_hook_records_the_parent(db, engine, monkeypatch) ->
     assert driven[0][1:] == (child_id, PIPE, {"step": 2}, None, None)
 
 
+def test_a_chained_run_is_one_deeper_than_its_parent(engine, monkeypatch) -> None:
+    """It used to be recorded at depth 0, so nothing bounded a hook that chains itself."""
+    import reflowfy.reflow_manager.database as database
+
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    monkeypatch.setattr(lifecycle, "_drive_child", lambda *args: None)
+    with Session(bind=engine) as db:
+        _execution(db, "completed", eid="parent", depth=2)
+
+    lifecycle.run_pipeline(PIPE, {}, parent_execution_id="parent", execution_id="child")
+
+    with Session(bind=engine) as db:
+        assert _row(db, "child").depth == 3
+
+
+def test_a_chain_past_the_depth_limit_is_refused(engine, monkeypatch, caplog) -> None:
+    import reflowfy.reflow_manager.database as database
+    from reflowfy.core.pipeline_starts import PipelineStartError
+
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    monkeypatch.setattr(lifecycle, "_drive_child", lambda *args: None)
+    monkeypatch.setenv("PIPELINE_START_MAX_DEPTH", "3")
+    with Session(bind=engine) as db:
+        _execution(db, "completed", eid="deep", depth=3)
+
+    with pytest.raises(PipelineStartError, match=r"already 3 pipelines deep.*\(3\)"):
+        lifecycle.run_pipeline(PIPE, {}, parent_execution_id="deep", execution_id="next")
+
+    with Session(bind=engine) as db:
+        assert db.query(Execution).filter(Execution.execution_id == "next").first() is None
+
+
 def test_run_pipeline_rejects_unknown_pipelines_and_bad_params() -> None:
     with pytest.raises(ValueError, match="not found in registry"):
         lifecycle.run_pipeline("nope")
@@ -425,6 +458,32 @@ def test_run_pipeline_rejects_unknown_pipelines_and_bad_params() -> None:
     pipeline_registry.get = lambda name: _Strict()  # type: ignore[method-assign]
     with pytest.raises(ValueError, match="Invalid parameters: day is required"):
         lifecycle.run_pipeline("strict")
+
+
+class _ModeParams(RuntimeParams, total=False):
+    mode: Annotated[NotRequired[str], Param("Mode", default="fast")]
+
+
+class _TypedPipeline(AbstractPipeline[_ModeParams]):
+    name = "lifecycle_typed_pipeline"
+
+    def define_source(self, runtime_params: Any) -> Any:
+        return StaticSource([{"id": 1}])
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        raise AssertionError("not sent")
+
+
+def test_run_pipeline_refuses_an_undeclared_param_and_a_negative_rate(monkeypatch) -> None:
+    target = _TypedPipeline()
+    monkeypatch.setattr(pipeline_registry, "get", lambda name: target)
+    with pytest.raises(ValueError, match=r"not declared by .*'mdoe' \(did you mean 'mode'"):
+        lifecycle.run_pipeline(target.name, {"mdoe": "slow"})
+    with pytest.raises(ValueError, match="rate_limit must be >= 0"):
+        lifecycle.run_pipeline(target.name, {"mode": "slow"}, rate_limit=-5)
 
 
 def test_run_pipeline_outside_a_hook_uses_the_manager_database(engine, monkeypatch) -> None:

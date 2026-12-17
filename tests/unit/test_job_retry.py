@@ -107,6 +107,12 @@ def test_error_chain_follows_original_error_and_stops_on_cycles() -> None:
     assert error_chain(a) == [a, b]
 
 
+def test_error_history_holds_no_url_password() -> None:
+    # Masked before the cut: a long message must not keep the first half of a password.
+    entry = describe_error(SourceError("pg", "refused postgresql://u:SEKRET1@db/x"))
+    assert "SEKRET1" not in entry["message"] and "u:***@db" in entry["message"]
+
+
 def test_describe_error_keeps_the_type_and_a_short_message() -> None:
     entry = describe_error(SourceError("es", "x" * 500, None))
     assert entry["type"] == "SourceError"
@@ -249,3 +255,111 @@ def test_default_hooks_do_nothing() -> None:
     assert pipeline.on_execution_complete(None, {}) is None  # type: ignore[arg-type]
     assert pipeline.on_execution_failed(None, {}) is None  # type: ignore[arg-type]
     assert pipeline.on_execution_cancelled(None, {}) is None  # type: ignore[arg-type]
+
+
+class TestRetryOnNamesAClassTheDefaultsNeverRetry:
+    """``retry_on=(KeyError,)`` used to do nothing: the default never_retry won."""
+
+    def test_job_retry_retries_what_retry_on_names(self):
+        from reflowfy.core.job_retry import JobRetryConfig
+
+        config = JobRetryConfig(retry_on=(KeyError,))
+        assert config.should_retry(KeyError("x"))
+        assert not config.should_retry(TypeError("x"))  # the rest of the defaults hold
+        assert not config.should_retry(PermanentDestinationError("api", "HTTP 404"))
+
+    def test_an_explicit_never_retry_still_wins(self):
+        from reflowfy.core.job_retry import JobRetryConfig
+
+        config = JobRetryConfig(retry_on=(KeyError,), never_retry=(KeyError,))
+        assert not config.should_retry(KeyError("x"))
+
+    def test_a_subclass_of_what_retry_on_names_is_not_freed(self):
+        from reflowfy.core.job_retry import JobRetryConfig
+
+        config = JobRetryConfig(retry_on=(DestinationError,))
+        assert config.should_retry(DestinationError("api", "HTTP 503"))
+        assert not config.should_retry(PermanentDestinationError("api", "HTTP 404"))
+
+    def test_the_round_trip_keeps_it(self):
+        from reflowfy.core.job_retry import JobRetryConfig
+
+        config = JobRetryConfig.from_dict(JobRetryConfig(retry_on=(KeyError,)).to_dict())
+        assert config.should_retry(KeyError("x"))
+
+    def test_step_retry_retries_what_retry_on_names(self):
+        from reflowfy.core.retry import RetryConfig, step_defaults
+
+        assert RetryConfig(retry_on=(KeyError,)).should_retry(KeyError("x"), step_defaults())
+        assert not RetryConfig(retry_on=(KeyError,), never_retry=(KeyError,)).should_retry(
+            KeyError("x"), step_defaults()
+        )
+        assert not RetryConfig().should_retry(KeyError("x"), step_defaults())
+
+
+def test_the_job_message_names_each_exception_class_once() -> None:
+    # asyncio.TimeoutError is TimeoutError since 3.11: it was listed twice.
+    data = JobRetryConfig().to_dict()
+    assert len(data["retry_on"]) == len(set(data["retry_on"]))
+    assert data["retry_on"].count("builtins.TimeoutError") == 1
+
+
+def test_why_an_error_is_not_retried_names_the_rule():
+    """The log said "error is not retried" for both rules."""
+    config = JobRetryConfig()
+    assert config.why_not_retried(KeyError("k")) == "KeyError is in never_retry"
+    assert (
+        config.why_not_retried(PermanentDestinationError("api", "HTTP 404"))
+        == "PermanentDestinationError is in never_retry"
+    )
+
+    class Unlisted(Exception):
+        pass
+
+    assert config.why_not_retried(Unlisted()) == "none of Unlisted is in retry_on"
+
+    class Bad(ValueError):
+        pass
+
+    assert config.why_not_retried(Bad()) == "Bad, a ValueError, is in never_retry"
+
+
+def _cycle() -> PipelineError:
+    a = PipelineError("a")
+    a.original_error = PipelineError("b", a)
+    return a
+
+
+@pytest.mark.parametrize(
+    "error, counted_as",
+    [
+        # A step's ValueError was counted as TransformationError; a source's 503 inside
+        # a per-record step's TransformationError the same.
+        (TransformationError("s", "m", original_error=ValueError()), "ValueError"),
+        (
+            PipelineError("x", TransformationError("s", "m", SourceError("api", "503", None))),
+            "SourceError",
+        ),
+        (TransformationError("s", "m"), "TransformationError"),  # nothing wrapped
+        (StepOutputError("s", "m", original_error=ValueError()), "StepOutputError"),
+        (_cycle(), "PipelineError"),  # a cycle of wrappers ends
+    ],
+)
+def test_a_failed_job_is_counted_under_what_its_wrappers_hold(error: Any, counted_as: str):
+    from reflowfy.core.exceptions import failure_type
+
+    assert failure_type(error) == counted_as
+    assert describe_error(error)["type"] == counted_as
+
+
+def test_a_per_record_destination_failure_is_counted_under_its_function_error():
+    from reflowfy.core.exceptions import failure_type
+    from reflowfy.destinations.record import RecordDestinationError
+
+    assert failure_type(RecordDestinationError("route failed", KeyError("region"))) == "KeyError"
+
+
+def test_a_source_error_needs_no_original_error():
+    error = SourceError("api", "HTTP 500")
+    assert str(error) == "Source 'api' error: HTTP 500" and error.original_error is None
+    assert JobRetryConfig(max_retries=1).should_retry(error)

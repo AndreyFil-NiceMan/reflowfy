@@ -5,7 +5,8 @@ from typing import Optional
 
 import typer
 
-from reflowfy.agent import AGENT_CHOICES, ENV_URL, install
+from reflowfy.agent import AGENT_CHOICES, ENV_URL, InstallResult, install, mcp_url
+from reflowfy.core.secrets import mask_url_password
 from reflowfy.cli.utils import console
 
 DOCS_URL_HELP = (
@@ -61,9 +62,27 @@ def register(app: typer.Typer) -> None:
         report_install(target, agent, force, docs_url)
 
 
-def report_install(target: Path, agent: str, force: bool, docs_url: Optional[str] = None) -> None:
-    """Install the agent context and say what happened."""
+def shown_mcp_url(docs_url: Optional[str]) -> str:
+    """The MCP address as the terminal may show it: a password or query key masked."""
+    return mask_url_password(mcp_url(docs_url)) if docs_url else ""
+
+
+def report_install(
+    target: Path, agent: str, force: bool, docs_url: Optional[str] = None
+) -> InstallResult:
+    """Install the agent context, say what happened, and return what it did."""
     result = install(target, agent, force, docs_url=docs_url)
+    if result.docs_url and mask_url_password(result.docs_url) != result.docs_url:
+        # The address works only with its credential, so it is written as given; the
+        # terminal shows it masked.
+        console.print(
+            "  ⚠️ The docs address carries a credential (a password or a key in its query); "
+            "it is written as given to .mcp.json / opencode.json, which are usually "
+            "committed. Prefer an address without one.",
+            style="yellow",
+            markup=False,
+            soft_wrap=True,
+        )
     for name in result.created:
         console.print(f"  ✅ Created {name}", style="green", markup=False)
     for name in result.updated:
@@ -84,11 +103,12 @@ def report_install(target: Path, agent: str, force: bool, docs_url: Optional[str
             markup=False,
             soft_wrap=True,
         )
+    shown = shown_mcp_url(result.docs_url)
     if result.docs_mcp:
-        console.print(f"  📚 Docs: {result.docs_url}/mcp", markup=False, soft_wrap=True)
+        console.print(f"  📚 Docs: {shown}", markup=False, soft_wrap=True)
     elif result.docs_url:
         console.print(
-            f"  ⚠️ Not pointed at {result.docs_url}/mcp: a config above was kept or left "
+            f"  ⚠️ Not pointed at {shown}: a config above was kept or left "
             "alone, so agents may still read another server (--force replaces the entry).",
             style="yellow",
             markup=False,
@@ -102,3 +122,4 @@ def report_install(target: Path, agent: str, force: bool, docs_url: Optional[str
             markup=False,
             soft_wrap=True,
         )
+    return result

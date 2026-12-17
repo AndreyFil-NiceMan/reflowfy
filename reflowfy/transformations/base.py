@@ -16,6 +16,7 @@ from typing import (
     Type,
     Union,
     cast,
+    get_origin,
 )
 
 from reflowfy.core.exceptions import SkipJob, SkipRecord
@@ -49,6 +50,14 @@ class TransformationMeta(ABCMeta):
         if retry is not None and not isinstance(retry, RetryConfig):
             raise TypeError(
                 f"{name}.retry must be a RetryConfig or None, got {type(retry).__name__}"
+            )
+        output = namespace.get("output_type")
+        if get_origin(output) in (list, tuple) or output in (list, tuple):
+            # Checked per record, so List[X] made every correct output fail with
+            # "does not match list[X]: list_type".
+            raise TypeError(
+                f"{name}.output_type is the type of ONE record the step returns, not a "
+                f"list of them: write output_type = X, not {output!r}"
             )
 
         # Only register concrete transformations (not the base class)
@@ -229,6 +238,17 @@ OnError = Literal["fail", "skip"]
 ON_ERROR_CHOICES: Tuple[str, ...] = ("fail", "skip")
 
 
+def check_record_concurrency(owner: str, concurrency: object) -> int:
+    """Raise ``ValueError`` unless ``concurrency`` is an integer >= 1.
+
+    Takes ``object``: a subclass's class attribute is never seen by the decorator's
+    check, and 0 started no worker, so every record was dropped and the job completed.
+    """
+    if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
+        raise ValueError(f"{owner}: concurrency must be an integer >= 1, got {concurrency!r}")
+    return concurrency
+
+
 def check_on_error(owner: str, on_error: object) -> None:
     """Raise ``ValueError`` unless ``on_error`` is ``"fail"`` or ``"skip"``."""
     if on_error not in ON_ERROR_CHOICES:
@@ -322,6 +342,8 @@ class RecordTransformation(AsyncTransformation):
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         check_on_error(f"{cls.__name__}.on_error", cls.on_error)
+        if isinstance(cls.concurrency, (int, float)):
+            check_record_concurrency(f"{cls.__name__}.concurrency", cls.concurrency)
 
     @abstractmethod
     async def apply_record(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
@@ -336,7 +358,9 @@ class RecordTransformation(AsyncTransformation):
 
     def effective_concurrency(self) -> int:
         """The cap this step runs with."""
-        return self.concurrency if self.concurrency is not None else default_record_concurrency()
+        if self.concurrency is None:
+            return default_record_concurrency()
+        return check_record_concurrency(f"{type(self).__name__}.concurrency", self.concurrency)
 
     async def _call_one(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
         if self.timeout is None:

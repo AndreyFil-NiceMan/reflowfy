@@ -186,8 +186,8 @@ class TestRetryAfter:
         stats = _job_stats(manager, execution)[0]
         assert stats["retry_count"] == 1
         (error,) = stats["error_history"]
-        # The step's error wraps it; job_retry matched Flaky along the cause chain.
-        assert error["type"] == "TransformationError"
+        # The step's TransformationError wraps it; the history names what was raised.
+        assert error["type"] == "Flaky"
         assert "first attempt fails" in error["message"]
         assert len(error["message"]) <= 200
 

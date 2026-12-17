@@ -45,7 +45,7 @@ WORKSPACE="$PROJECT_ROOT/e2e_workspace"
 source "$PROJECT_ROOT/scripts/e2e_lib.sh"
 
 # Bump when the way the dependency image is built changes.
-DEPS_IMAGE_RECIPE=1
+DEPS_IMAGE_RECIPE=2
 DEV_COMPOSE=docker-compose.dev.yml
 DEV_INFRA_COMPOSE=docker-compose.dev-infra.yml
 DEV_DIST_COMPOSE=docker-compose.dev-dist.yml
@@ -170,6 +170,9 @@ _build_deps_image() {
         log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
         return 1
     }
+    # boto3 is an optional extra; the S3 tests (moto in the infra stack) need it, as in
+    # the full run's image.
+    echo "boto3>=1.34.0" >> "$ctx/e2e-requirements.txt"
     # Same edit as the full run's, minus the wheel.
     sed -i "s|^RUN \(.*\)uv pip install \"reflowfy.*|COPY e2e-requirements.txt /tmp/e2e-requirements.txt\nRUN \1uv pip install -r /tmp/e2e-requirements.txt|" "$ctx/Dockerfile.base"
     grep -q "uv pip install -r /tmp/e2e-requirements.txt" "$ctx/Dockerfile.base" || {
@@ -370,6 +373,9 @@ export_dist_env() {
     export E2E_DIST_RESTART_MANAGER_CMD="docker restart -t 0 reflofy-e2e-reflow-manager"
     export E2E_DIST_API_URL="$E2E_API_URL"
     export E2E_DIST_RESTART_API_CMD="docker restart -t 1 reflofy-e2e-api"
+    # The Kafka-down-at-start test skipped silently without these.
+    export E2E_DIST_STOP_KAFKA_CMD="docker stop reflofy-e2e-kafka"
+    export E2E_DIST_START_KAFKA_CMD="docker start reflofy-e2e-kafka"
     # The stack's scheduler polls every 2 s (configure_workspace); the tests assume 30
     # unless told, and wait that out twice.
     export E2E_DIST_SCHEDULER_POLL_SECONDS=2

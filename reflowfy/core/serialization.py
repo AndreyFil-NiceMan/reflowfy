@@ -23,6 +23,11 @@ def to_json_safe(obj: Any) -> Any:
     elif isinstance(obj, (list, tuple)):
         items = cast(Sequence[Any], obj)
         return [item if type(item) in _PLAIN else to_json_safe(item) for item in items]
+    elif isinstance(obj, memoryview):
+        # A PostgreSQL bytea column: str() gave "<memory at 0x…>", an address that
+        # differs every run (so the bytes were lost and every dedup hash changed).
+        # Shown as bytes are.
+        return to_json_safe(obj.tobytes())
     elif hasattr(obj, "to_dict"):
         return to_json_safe(obj.to_dict())
     elif hasattr(obj, "__dict__"):

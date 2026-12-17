@@ -128,6 +128,17 @@ def test_a_search_after_fetch_error_is_a_source_error() -> None:
         src.fetch({})
 
 
+def test_a_planning_error_is_a_source_error() -> None:
+    # A missing index raised the client's NotFoundError (and its response meta) at
+    # planning, which job_retry and step retries do not match.
+    src = _src({"query": {"match_all": {}}})
+    src._client.count.side_effect = _api_error(404)
+
+    with pytest.raises(SourceError, match="Failed to plan jobs") as err:
+        list(src.split({}))
+    assert isinstance(err.value.original_error, ApiError)
+
+
 COMPOSITE: Dict[str, Any] = {
     "aggs": {"by_v": {"composite": {"sources": [{"v": {"terms": {"field": "v"}}}]}}}
 }
@@ -259,7 +270,8 @@ def test_a_pit_that_cannot_be_closed_does_not_fail_the_job(logs: List[str]) -> N
 def test_a_planning_pit_that_cannot_be_closed_does_not_fail_planning(logs: List[str]) -> None:
     src = _src(RANGE_QUERY, size=10, docs_per_job=1, window_mode="range")
     client = src._client
-    client.count.side_effect = [{"count": 2}, {"count": 0}]  # all docs, docs without v
+    # all docs, docs without v, docs after the last scanned edge
+    client.count.side_effect = [{"count": 2}, {"count": 0}, {"count": 1}]
     client.open_point_in_time.return_value = {"id": "plan-pit"}
     client.search.side_effect = [{"hits": {"hits": [_hit(1), _hit(2)]}}]
     client.close_point_in_time.side_effect = TransportConnectionError("gone")

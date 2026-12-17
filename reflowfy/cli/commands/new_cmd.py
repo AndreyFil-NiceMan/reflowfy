@@ -52,14 +52,12 @@ import pytest
 from reflowfy.testing import assert_ok, run_pipeline
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="{name} is not implemented yet. Remove this marker once define_destination "
-    "returns a destination, and assert what the pipeline should send.",
-)
 def test_{name}_on_sample_records():
     {how}
     result = run_pipeline("{name}", records=[{{"id": 1, "name": "example"}}])
+    # Only the stub's own error is expected; any other failure fails the test.
+    if result.error is not None and "is not implemented" in str(result.error):
+        pytest.xfail(f"{name} is not implemented yet: {{result.error}}")
 
     assert_ok(result)
     assert result.sent == {expected}
@@ -256,6 +254,12 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
         return []
 ''')
         console.print(f"✅ Created pipeline: {target}", style="green")
+        console.print(
+            "   Next: implement "
+            + ("define_destination" if push else "define_source and define_destination")
+            + ": they raise 'is not implemented' until you do, so reflowfy test fails.",
+            markup=False,
+        )
 
         test_file = Path("tests") / f"test_{name}.py"
         if not test_file.exists():

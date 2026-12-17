@@ -198,10 +198,20 @@ class TestRecordAndReplay:
             ]
 
         first, second, stored = self._round_trip(server, call)
-        assert first == second == [
-            "plain words", b"\xff\xfe\x00\x01", b"", {"zipped": True}, {"zipped": True},
-            "{not json", None, 404,
-        ]
+        assert (
+            first
+            == second
+            == [
+                "plain words",
+                b"\xff\xfe\x00\x01",
+                b"",
+                {"zipped": True},
+                {"zipped": True},
+                "{not json",
+                None,
+                404,
+            ]
+        )
         encodings = [e["response"].get("body_encoding", "json") for e in stored]
         assert encodings == ["text", "base64", "json", "json", "json", "text", "text", "json"]
         assert "content-encoding" not in stored[3]["response"]["headers"]
@@ -312,7 +322,9 @@ class TestSources:
 
     def test_a_stub_answers_by_class_name_or_predicate(self, mock_source):
         mock_source(Lookup, records=[{"id": 1}])
-        mock_source("Lookup", records=[{"raw": True}], where=lambda c: c["batch_size"] == 3, wrap=False)
+        mock_source(
+            "Lookup", records=[{"raw": True}], where=lambda c: c["batch_size"] == 3, wrap=False
+        )
         assert Lookup(data=[{"real": 1}]).fetch({}) == [{"data": {"id": 1}}]
         assert Lookup(data=[], batch_size=3).fetch({}) == [{"raw": True}]
         assert MockSource(data=[{"real": 1}]).fetch({}) == [{"data": {"real": 1}}]
@@ -339,8 +351,10 @@ class TestSources:
     def test_the_http_of_a_recorded_source_call_is_not_stored_twice(self, server):
         class HttpLookup(MockSource):
             def fetch(self, runtime_params, limit=None):
-                return [httpx.get(f"{server.url}/json/src").json(),
-                        requests.get(f"{server.url}/json/src2").json()]
+                return [
+                    httpx.get(f"{server.url}/json/src").json(),
+                    requests.get(f"{server.url}/json/src2").json(),
+                ]
 
         recorded = recording()
         with activate(recorded):
@@ -374,6 +388,7 @@ class TestSources:
 
     def test_a_source_class_defined_after_the_session_started(self):
         with mock_network() as net:
+
             class Late(MockSource):
                 def fetch(self, runtime_params, limit=None):
                     return ["real"]
@@ -417,7 +432,9 @@ async def test_a_request_in_flight_when_the_session_ends_goes_out_normally(monke
 def test_urllib3_with_an_absolute_url_and_a_default_port(mock_http):
     mock_http.get("http://a.test/abs", json=1)
     mock_http.get("https://b.test/tls", json=2)
-    assert urllib3.HTTPConnectionPool("ignored.test").urlopen("GET", "http://a.test/abs").json() == 1
+    assert (
+        urllib3.HTTPConnectionPool("ignored.test").urlopen("GET", "http://a.test/abs").json() == 1
+    )
     assert urllib3.HTTPSConnectionPool("b.test", 443).urlopen("GET", "/tls").json() == 2
 
 
@@ -434,3 +451,133 @@ def test_bodies_round_trip():
         else:
             assert decode_body(stored) == body
     assert RawResponse(200, {}, b"x").status == 200
+
+
+class TestKafka:
+    """Kafka is not HTTP, so nothing mocks it: replay refuses the connection."""
+
+    async def test_replay_refuses_a_kafka_connection_and_keeps_the_refusal(self) -> None:
+        from aiokafka.client import AIOKafkaClient
+
+        with activate(Session("replay")) as session:
+            with pytest.raises(UnmockedCallError, match="a Kafka connection to localhost:1"):
+                await AIOKafkaClient(bootstrap_servers="localhost:1").bootstrap()
+
+        assert len(session.refused) == 1
+        assert "allow_network=True" in str(session.refused[0])
+
+    async def test_passthrough_connects_as_aiokafka_does(self, monkeypatch) -> None:
+        import reflowfy.testing.cassette as cassette_mod
+        from aiokafka.client import AIOKafkaClient
+
+        calls: List[Any] = []
+
+        async def bootstrap(self: Any) -> str:
+            calls.append(self)
+            return "connected"
+
+        monkeypatch.setattr(cassette_mod, "_kafka_bootstrap", bootstrap)
+        client = AIOKafkaClient(bootstrap_servers="localhost:1")
+        with activate(Session("passthrough")) as session:
+            assert await client.bootstrap() == "connected"
+
+        assert calls == [client] and session.refused == []
+
+
+class TestStoredUrls:
+    """A fixture keeps request URLs with their credentials masked. They used to be
+    stored as sent: ``?api_key=…`` in the clear even under ``--redact api_key``."""
+
+    def test_credential_named_query_values_and_redacted_names_are_masked(self):
+        from reflowfy.testing.cassette import stored_url
+
+        url = "http://h/rate?region=eu&api_key=SECRET&page=2#top"
+        assert stored_url(url) == "http://h/rate?region=eu&api_key=***&page=2#top"
+        assert stored_url(url, ["region"]) == "http://h/rate?region=***&api_key=***&page=2#top"
+        assert stored_url("http://u:pw@h/x") == "http://u:***@h/x"
+        assert stored_url("http://h/plain", ["region"]) == "http://h/plain"
+
+    def test_recording_stores_the_masked_url_and_replay_still_matches(self):
+        from reflowfy.testing.cassette import RawResponse, Session
+
+        recorder = Session("record", redact_query=["customer.region"])
+        recorder.http_record(
+            "GET",
+            "http://h/rate?region=eu&token=SECRET",
+            None,
+            RawResponse(200, {"content-type": "application/json"}, b'{"rate": 1}'),
+        )
+        (exchange,) = recorder.recorded_http
+        assert exchange["request"]["url"] == "http://h/rate?region=***&token=***"
+
+        replay = Session("replay", http=recorder.recorded_http, redact_query=["region"])
+        answer = replay.http_lookup("GET", "http://h/rate?region=eu&token=SECRET", None)
+        assert answer is not None and answer.body == b'{"rate": 1}'
+
+    def test_an_old_fixture_with_the_secret_in_the_clear_still_replays(self):
+        from reflowfy.testing.cassette import Session
+
+        old = [
+            {
+                "request": {"method": "GET", "url": "http://h/x?api_key=K", "body_sha256": None},
+                "response": {"status": 200, "headers": {}, "body": {"ok": True}},
+            }
+        ]
+        assert Session("replay", http=old).http_lookup("GET", "http://h/x?api_key=K", None)
+
+
+class TestNearMisses:
+    """An unanswered request names what is close: a fixture recorded on another base
+    URL (one taken from the environment), or a mock with another query string."""
+
+    def test_another_host_and_another_query_are_named(self):
+        from reflowfy.testing import UnmockedCallError
+        from reflowfy.testing.cassette import Session
+
+        recorded = [
+            {
+                "request": {"method": "GET", "url": "http://a:1/rate?api_key=K"},
+                "response": {"status": 200, "headers": {}, "body": {}},
+            }
+        ]
+        session = Session("replay", http=recorded)
+        session.http.get("http://h/customers/7?x=1", json={})
+
+        with pytest.raises(UnmockedCallError) as host:
+            session.http_lookup("GET", "http://b:2/rate?api_key=K", None)
+        assert "Close: the fixture recorded GET http://a:1/rate?api_key=*** on http://a:1" in str(
+            host.value
+        )
+
+        with pytest.raises(UnmockedCallError) as query:
+            session.http_lookup("GET", "http://h/customers/7", None)
+        assert "mock_http answers GET http://h/customers/7?x=1 with another query" in str(
+            query.value
+        )
+
+        with pytest.raises(UnmockedCallError) as unrelated:
+            session.http_lookup("GET", "http://zzz/none", None)
+        assert "Close:" not in str(unrelated.value)
+
+    def test_a_redacted_query_value_is_not_another_query(self):
+        # The fixture keeps "tenant=***"; compared with the live "tenant=acme", a request
+        # whose body had changed was said to have another query string.
+        from reflowfy.testing import UnmockedCallError
+        from reflowfy.testing.cassette import Session
+
+        recorded = [
+            {
+                "request": {
+                    "method": "POST",
+                    "url": "http://h/orders?tenant=***&page=1",
+                    "body_sha256": "0" * 64,
+                },
+                "response": {"status": 200, "headers": {}, "body": {}},
+            }
+        ]
+        session = Session("replay", http=recorded, redact_query=["tenant"])
+
+        with pytest.raises(UnmockedCallError) as body:
+            session.http_lookup("POST", "http://h/orders?tenant=acme&page=1", b"{}")
+        assert "with another request body" in str(body.value)
+        assert "acme" not in str(body.value)

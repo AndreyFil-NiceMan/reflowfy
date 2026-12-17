@@ -13,6 +13,7 @@ from typing import (
     Type,
     TypeVar,
     Union,
+    cast,
 )
 
 from reflowfy.core.record_rate import (
@@ -22,6 +23,7 @@ from reflowfy.core.record_rate import (
 )
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
+from reflowfy.destinations.delivered import one_send
 from reflowfy.destinations.pool import ConnectionPool, loop_pool
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 
@@ -62,6 +64,12 @@ class BaseDestination(ABC):
             config: Destination-specific configuration
             retry_config: Optional retry configuration
         """
+        if retry_config is not None and not isinstance(cast(object, retry_config), RetryConfig):
+            # It used to be taken and fail the first send with an AttributeError.
+            raise TypeError(
+                f"{type(self).__name__}: retry_config must be a RetryConfig (e.g. "
+                f"RetryConfig(max_attempts=3)) or None, got {type(retry_config).__name__}"
+            )
         self.config = config
         self.retry_config = retry_config or RetryConfig()
         # What identifies this destination for content dedup; None = the whole config.
@@ -130,6 +138,15 @@ class BaseDestination(ABC):
             True if healthy, False otherwise
         """
         pass
+
+    def check_messages(self, records: List[Any]) -> None:
+        """Build what ``send`` would write for ``records``, sending nothing.
+
+        Raises the send's own errors (a ``{field}`` template with no field, a value
+        that is not JSON), so ``reflowfy test --dry-run`` fails where the real send
+        would. Nothing to build by default.
+        """
+        return None
 
     def health_key(self) -> Optional[str]:
         """Destinations with the same key share one health check per job; None: its own.
@@ -205,12 +222,15 @@ class BaseDestination(ABC):
             start += len(part)
 
     async def _send_retrying(self, records: List[Any], metadata: Optional[Dict[str, Any]]) -> None:
-        await retry_async(
-            lambda: self.send(records, metadata),
-            self.retry_config,
-            step=f"destination:{type(self).__name__}",
-            defaults=destination_defaults,
-        )
+        # A destination that writes record by record skips, on a retry, the records the
+        # failed attempt already wrote (reflowfy.destinations.delivered).
+        with one_send(self):
+            await retry_async(
+                lambda: self.send(records, metadata),
+                self.retry_config,
+                step=f"destination:{type(self).__name__}",
+                defaults=destination_defaults,
+            )
 
     def __repr__(self) -> str:
         # Shown in logs and tracebacks: credentials (sasl_password, auth_token,

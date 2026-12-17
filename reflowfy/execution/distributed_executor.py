@@ -5,10 +5,11 @@ reports what the manager said. ``mode`` is per call (``local`` makes the manager
 its in-process dispatcher), so one client serves every route.
 """
 
+import json
 import logging
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, cast
 
 import httpx
 
@@ -74,7 +75,7 @@ class DistributedExecutor:
         self,
         reflow_manager_url: str = "http://localhost:8001",
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
-        mode: str = "distributed",
+        mode: Optional[str] = None,
     ):
         """
         Initialize distributed executor.
@@ -83,7 +84,7 @@ class DistributedExecutor:
             reflow_manager_url: ReflowManager service URL
             timeout: HTTP request timeout
             mode: Default execution mode ('local' or 'distributed'), when a call
-                does not name one
+                does not name one; None leaves it to the manager's EXECUTION_MODE
         """
         self.reflow_manager_url = reflow_manager_url.rstrip("/")
         self.timeout = timeout
@@ -197,6 +198,8 @@ class DistributedExecutor:
 
             status.total_jobs = total_jobs
             status.metadata["jobs_dispatched"] = total_jobs
+            if result.get("mode"):
+                status.metadata["mode"] = result["mode"]
             status.metadata["reflow_manager_url"] = self.reflow_manager_url
 
             return status
@@ -206,10 +209,18 @@ class DistributedExecutor:
             # input. But a timeout or a dropped connection can come after the manager
             # committed the execution, and a 5xx after it too: reporting `failed` then
             # made callers retry and run it twice. Ask the manager before saying so.
-            upstream = isinstance(e, httpx.TransportError) or (
-                isinstance(e, httpx.HTTPStatusError) and e.response.status_code >= 500
+            # The manager refusing the API's own token is the API's configuration, not
+            # the caller's input: it answered 422 "send 'Authorization: Bearer …'" to a
+            # caller whose token the API had just accepted. Nothing was created.
+            auth_refused = isinstance(e, httpx.HTTPStatusError) and (
+                e.response.status_code in (401, 403)
             )
-            never_sent = isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
+            upstream = (
+                isinstance(e, httpx.TransportError)
+                or auth_refused
+                or (isinstance(e, httpx.HTTPStatusError) and e.response.status_code >= 500)
+            )
+            never_sent = auth_refused or isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
             accepted = self._was_accepted(execution_id) if upstream and not never_sent else False
             if accepted:
                 logger.warning(
@@ -228,7 +239,20 @@ class DistributedExecutor:
                 status.metadata["confirmed_after_error"] = type(e).__name__
                 return status
 
-            error_msg = f"ReflowManager HTTP error: {e}"
+            rejection = None if upstream else _rejection(e)
+            if rejection is not None:
+                # The manager refused the request (4xx): its reason is the answer, not
+                # httpx's text naming the manager's internal address.
+                error_msg = rejection
+                status.metadata["rejected"] = True  # no execution was created
+            elif auth_refused:
+                error_msg = (
+                    "The manager refused the API's token (HTTP "
+                    f"{cast(httpx.HTTPStatusError, e).response.status_code}): set the same "
+                    "REFLOWFY_API_TOKEN on the API and the manager"
+                )
+            else:
+                error_msg = f"ReflowManager HTTP error: {e}"
             if accepted is None:
                 error_msg += (
                     f"; the manager could not be asked whether execution '{execution_id}' "
@@ -252,6 +276,10 @@ class DistributedExecutor:
                 status.metadata["upstream_error"] = True  # the API answers 502, not 422
             if accepted is None:
                 status.metadata["outcome_unknown"] = True
+            else:
+                # Never sent, or the manager says it has none (an accepted one returned
+                # above): the id names nothing.
+                status.metadata["not_created"] = True
 
             return status
 
@@ -291,3 +319,17 @@ class DistributedExecutor:
         if self._client:
             self._client.close()
             self._client = None
+
+
+def _rejection(error: Exception) -> Optional[str]:
+    """The manager's own reason for a 4xx (its ``detail``), or None."""
+    if not isinstance(error, httpx.HTTPStatusError):
+        return None
+    try:
+        body: object = error.response.json()
+    except ValueError:
+        return None
+    detail = cast(Dict[str, object], body).get("detail") if isinstance(body, dict) else None
+    if isinstance(detail, str):
+        return detail
+    return None if detail is None else json.dumps(detail, default=str)

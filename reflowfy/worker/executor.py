@@ -13,11 +13,13 @@ from typing import Any, Callable, Dict, List, Optional, cast
 
 
 from reflowfy.core.async_utils import call_hook
-from reflowfy.core.exceptions import pipeline_step
+from reflowfy.core.exceptions import failure_type, pipeline_step
+from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
 from reflowfy.core.record_rate import RecordRateStopped, record_rate_scope
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.retry import count_retries
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_DESTINATION,
     collect_starts,
@@ -52,7 +54,7 @@ from reflowfy.store.states import JobState
 from reflowfy.store.token_bucket import record_bucket_key
 
 from reflowfy.worker.job_stats import JobStats, report_steps
-from reflowfy.worker.job_store import JobStore
+from reflowfy.worker.job_store import PAUSED_EXECUTION, JobStore
 
 logger = get_logger("worker.executor")
 
@@ -347,6 +349,7 @@ class WorkerExecutor(JobStore):
         # job_id/execution_id/pipeline_name are bound onto every record here by the
         # log_context() the caller entered — no need to pass them per call.
         claimed_record_hashes: List[bytes] = []
+        claimed_for: Dict[int, List[bytes]] = {}  # per destination group, for optional ones
         destination: Any = None
         heartbeat: Optional["asyncio.Task[None]"] = None
 
@@ -356,7 +359,13 @@ class WorkerExecutor(JobStore):
             # without the claim each delivery ran the job again and wrote it twice.
             blocking_state = await self._claim_job(job_id, stats)
             if blocking_state is not None:
-                if blocking_state == JobState.CANCELLED:
+                if blocking_state == PAUSED_EXECUTION:
+                    logger.info(
+                        "Execution is paused — job handed back unstarted; resume sends it",
+                        extra={"event": "job_paused"},
+                    )
+                    stats.paused = True
+                elif blocking_state == JobState.CANCELLED:
                     logger.info(
                         "Execution was cancelled — skipping job", extra={"event": "job_cancelled"}
                     )
@@ -443,6 +452,7 @@ class WorkerExecutor(JobStore):
                     job_params,
                     destination,
                     runtime_params,
+                    claimed_for,
                 )
                 stats.records_deduplicated = len(transformed_records) - len(kept)
                 if not kept:
@@ -492,56 +502,70 @@ class WorkerExecutor(JobStore):
             if isinstance(destination, RecordDestination):
                 stats.destinations = len(destination.destinations)
 
-            # Last check before anything is written: a worker that stalled past its lease
-            # (and whose job was requeued and claimed again, or cancelled) must not send
-            # the job a second time. Its dedup claims are left alone: they are held by
-            # job_id, which the delivery that owns the job now shares.
-            if not await self._still_owns(job_id, stats):
-                stats.end_time = time.time()
-                return True
-
-            if not await destination.health_check():
-                logger.error(
-                    "Destination health check failed", extra={"event": "destination_unhealthy"}
+            if not transformed_records:
+                # The transformations dropped every record (filters, on_error="skip"):
+                # nothing is sent, as reflowfy test and the docs say. A batch
+                # api_destination used to POST its body built from no records.
+                logger.info(
+                    "Nothing to send: the transformations dropped all %d records",
+                    stats.records_input,
+                    extra={"event": "job_sent_nothing", "records_in": stats.records_input},
                 )
-                stats.success = False
-                stats.error = "Destination health check failed"
-                stats.end_time = time.time()
-                if claimed_record_hashes:
-                    await self._release_claims(claimed_record_hashes, job_id)
-                self._drop_starts(pipeline_name, "the job failed")
-                await self._finish_failed_job(
-                    job_payload,
-                    execution_id,
-                    job_id,
+            else:
+                # Last check before anything is written: a worker that stalled past its lease
+                # (and whose job was requeued and claimed again, or cancelled) must not send
+                # the job a second time. Its dedup claims are left alone: they are held by
+                # job_id, which the delivery that owns the job now shares.
+                if not await self._still_owns(job_id, stats):
+                    stats.end_time = time.time()
+                    return True
+
+                with health_reasons() as reasons:
+                    healthy = await destination.health_check()
+                if not healthy:
+                    unhealthy = unhealthy_message(reasons)
+                    logger.error(unhealthy, extra={"event": "destination_unhealthy"})
+                    stats.success = False
+                    stats.error = mask_error_text(unhealthy)
+                    stats.end_time = time.time()
+                    if claimed_record_hashes:
+                        await self._release_claims(claimed_record_hashes, job_id)
+                    self._drop_starts(pipeline_name, "the job failed")
+                    await self._finish_failed_job(
+                        job_payload,
+                        execution_id,
+                        job_id,
+                        stats,
+                        DestinationError("health_check", unhealthy),
+                    )
+                    return False
+
+                logger.debug(
+                    "Sending %d records to destination",
+                    len(transformed_records),
+                    extra={"event": "destination_send"},
+                )
+                pacer = await self._pacer_for(
                     stats,
-                    DestinationError("health_check", "Destination health check failed"),
+                    pipeline_name,
+                    execution_id,
+                    job_payload.get("metadata"),
+                    lambda: _tokens_for(destination, transformed_records),
                 )
-                return False
-
-            logger.debug(
-                "Sending %d records to destination",
-                len(transformed_records),
-                extra={"event": "destination_send"},
-            )
-            pacer = await self._pacer_for(
-                stats,
-                pipeline_name,
-                execution_id,
-                job_payload.get("metadata"),
-                lambda: _tokens_for(destination, transformed_records),
-            )
-            dest_start = time.time()
-            try:
-                with record_rate_scope(pacer):
-                    await destination.send_with_retry(transformed_records, runtime_params)
-            finally:
-                if pacer is not None:
-                    self._report_pacing(stats, pacer)
-            stats.destination_write_time = time.time() - dest_start
-            if isinstance(destination, RecordDestination):
-                # Logged by the destination as each failed; kept on the job here.
-                stats.destinations_failed_optional = len(destination.failed_optional)
+                dest_start = time.time()
+                try:
+                    with record_rate_scope(pacer):
+                        await destination.send_with_retry(transformed_records, runtime_params)
+                finally:
+                    if pacer is not None:
+                        self._report_pacing(stats, pacer)
+                stats.destination_write_time = time.time() - dest_start
+                if isinstance(destination, RecordDestination):
+                    # Logged by the destination as each failed; kept on the job here.
+                    stats.destinations_failed_optional = len(destination.failed_optional)
+                    await self._release_failed_optional(
+                        destination, claimed_for, claimed_record_hashes, job_id
+                    )
 
             stats.success = True
             stats.end_time = time.time()
@@ -575,7 +599,7 @@ class WorkerExecutor(JobStore):
                 extra={"event": "record_rate_stopped", "tokens_taken": stats.record_rate_tokens},
             )
             stats.record_rate_stopped = True
-            stats.error = str(e)
+            stats.error = mask_error_text(str(e))
             stats.end_time = time.time()
             if claimed_record_hashes:
                 await self._release_claims(claimed_record_hashes, job_id)
@@ -584,18 +608,23 @@ class WorkerExecutor(JobStore):
             return True
 
         except Exception as e:
-            tb_str = traceback.format_exc()
+            # Stored on the job and served by the API: a database error's traceback
+            # repeats the statement's bound values, which error_message leaves out.
+            tb_str = mask_error_text(traceback.format_exc())
+            # Served by /executions/{id}/jobs as stats.error and shipped with the log: an
+            # error quoting a database URL carried its password in clear in both.
+            error_text = mask_error_text(str(e))
             logger.error(
                 "Job failed: %s",
-                e,
+                error_text,
                 exc_info=True,
-                extra={"event": "job_failed", "error_type": type(e).__name__},
+                extra={"event": "job_failed", "error_type": failure_type(e)},
             )
 
             # Both the summary and the full traceback are kept on the job.
             stats.success = False
-            stats.error = str(e)
-            stats.error_type = type(e).__name__
+            stats.error = error_text
+            stats.error_type = failure_type(e)
             stats.error_traceback = tb_str
             stats.end_time = time.time()
 

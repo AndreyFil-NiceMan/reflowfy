@@ -6,6 +6,8 @@
 
 import base64
 import json
+import logging
+import traceback
 from typing import Callable, List
 
 import httpx
@@ -60,6 +62,25 @@ def test_fetch_per_id_one_request_per_id_and_404_is_skipped(transport) -> None:
         "https://api.test/users/404",
         "https://api.test/users/3",
     ]
+
+
+def test_ids_not_found_are_logged_as_a_count(transport, caplog) -> None:
+    transport(_users)
+    src = id_based_api_source("https://api.test", "/users/{id}", ids=[1, 404, 3])
+
+    with caplog.at_level(logging.INFO, logger="reflowfy.sources.api"):
+        src.fetch({})
+
+    [line] = [r for r in caplog.records if getattr(r, "event", None) == "ids_not_found"]
+    assert line.getMessage() == "id_based_api: 1 of 3 id(s) not found (HTTP 404), skipped"
+    assert (getattr(line, "ids_not_found"), getattr(line, "ids_requested")) == (1, 3)
+
+
+def test_no_line_when_every_id_was_found(transport, caplog) -> None:
+    transport(_users)
+    with caplog.at_level(logging.INFO, logger="reflowfy.sources.api"):
+        id_based_api_source("https://api.test", "/users/{id}", ids=[1, 3]).fetch({})
+    assert not [r for r in caplog.records if getattr(r, "event", None) == "ids_not_found"]
 
 
 def test_fetch_per_id_ids_from_runtime_params_and_limit(transport) -> None:
@@ -209,15 +230,39 @@ def test_batch_mode_http_error_and_connection_error(transport) -> None:
 @pytest.mark.parametrize(
     "response_key,payload,expected",
     [
-        (None, {"not": "a list"}, []),
-        ("a.b", {"a": [1]}, []),  # walks into a list → nothing
+        (None, [{"id": 1}], [{"id": 1}]),
         ("a", {"a": {"single": 1}}, [{"single": 1}]),  # a lone object becomes one record
-        ("missing", {"a": 1}, []),
+        ("a", {"a": None}, []),
+        ("a.b", {"a": {"b": [1, 2]}}, [1, 2]),
     ],
 )
 def test_extract_records_shapes(response_key, payload, expected) -> None:
     src = IDBasedAPISource("https://api.test", "/b", response_key=response_key)
     assert src._extract_records(payload) == expected
+
+
+@pytest.mark.parametrize(
+    "response_key,payload,message",
+    [
+        # These all gave 0 records and a job that completed with nothing.
+        (None, {"users": [1], "total": 1}, "not a list; set response_key .*keys: users, total"),
+        ("a.b", {"a": [1]}, "'a.b': a is list, not a JSON object"),
+        ("usres", {"users": [1]}, "'usres': the response has no key 'usres' \\(keys: users\\)"),
+    ],
+)
+def test_a_response_the_key_does_not_fit_is_an_error(response_key, payload, message) -> None:
+    from reflowfy.sources.base import SourceContractError
+
+    src = IDBasedAPISource("https://api.test", "/b", response_key=response_key)
+    with pytest.raises(SourceContractError, match=message):
+        src._extract_records(payload)
+
+
+def test_the_key_list_is_cut_at_ten() -> None:
+    from reflowfy.sources.api import _key_names
+
+    assert _key_names({str(n): n for n in range(12)}).endswith("9, … +2")
+    assert _key_names({}) == "none"
 
 
 # -- split (planning) ------------------------------------------------------------
@@ -279,3 +324,38 @@ def test_client_is_reused_across_requests(transport) -> None:
     client = src._client
     src.fetch({})
     assert client is not None and src._client is client
+
+
+def test_a_header_httpx_refuses_is_named_by_type_only() -> None:
+    from reflowfy.sources.api import _what
+
+    assert (
+        _what(httpx.LocalProtocolError("Illegal header value b'Bearer SECRET'"))
+        == "LocalProtocolError"
+    )
+    assert _what(httpx.ReadTimeout("")) == "ReadTimeout"
+    assert _what(httpx.ConnectError("refused")) == "ConnectError: refused"
+
+
+@pytest.mark.parametrize("template", ["/users/{id}", "/users"])  # per id, and one batch
+def test_a_refused_header_is_not_in_the_stored_traceback(transport, template) -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.LocalProtocolError("Illegal header value b'Bearer SECRET'")
+
+    transport(refuse)
+    src = id_based_api_source("https://api.test", template, ids=[1])
+
+    with pytest.raises(SourceError) as info:
+        src.fetch({})
+
+    assert "SECRET" not in "".join(traceback.format_exception(info.value))
+
+
+def test_other_request_errors_keep_their_cause(transport) -> None:
+    def refused(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    transport(refused)
+    with pytest.raises(SourceError) as info:
+        id_based_api_source("https://api.test", "/users/{id}", ids=[1]).fetch({})
+    assert isinstance(info.value.__cause__, httpx.ConnectError)

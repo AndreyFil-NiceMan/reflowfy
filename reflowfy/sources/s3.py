@@ -16,6 +16,13 @@ from reflowfy.observability.logging import get_logger
 
 logger = get_logger(__name__)
 
+
+class S3ContentError(SourceError, ValueError):
+    """An object whose content cannot be read as its ``content_type``. Names the key,
+    never the content. A ``ValueError`` too: bad data fails the same way every time,
+    so ``job_retry`` and step retries never retry it."""
+
+
 if TYPE_CHECKING:
     # boto3.client() is typed by overloads on a literal service name, so the
     # **kwargs call below resolves to Unknown. Name the client type instead.
@@ -118,7 +125,18 @@ class S3Source(BaseSource):
         try:
             response = client.get_object(Bucket=bucket, Key=key)
             body = response["Body"].read()
+        except ClientError as e:
+            raise SourceError("s3", f"Failed to read object {key}: {e}", e)
 
+        if content_type == "json" and not body.strip():
+            # A marker such as _SUCCESS, or a placeholder: no records, not a broken file.
+            logger.info(
+                "S3 object %s is empty: no records",
+                key,
+                extra={"event": "s3_object_empty", "key": key},
+            )
+            return []
+        try:
             if content_type == "json":
                 import json
 
@@ -133,9 +151,13 @@ class S3Source(BaseSource):
                 return body.decode("utf-8")
             else:
                 return body
-
-        except ClientError as e:
-            raise SourceError("s3", f"Failed to read object {key}: {e}", e)
+        except ValueError as e:
+            # JSONDecodeError and UnicodeDecodeError are ValueErrors; their messages hold
+            # positions and a byte value, never the content. They used to fail the job
+            # without naming the object, so one bad file among many was hard to find.
+            raise S3ContentError(
+                "s3", f"object {key} is not valid {content_type}: {type(e).__name__}: {e}", e
+            ) from e
 
     def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> Records:
         """

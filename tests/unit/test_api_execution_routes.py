@@ -71,6 +71,32 @@ def test_a_negative_rate_is_refused_before_the_manager(client, monkeypatch, sent
     assert sent == []
 
 
+@pytest.mark.parametrize(
+    "body", [{"rate_limit": True}, {"record_rate_limit": False}, {"rate_limit": "60"}]
+)
+def test_a_rate_that_is_not_a_number_is_refused_before_the_manager(client, monkeypatch, sent, body):
+    # pydantic's lax mode read `true` as 1.0 and "60" as 60.0: a bool became a rate.
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json={}))
+    assert client.patch("/executions/e/rate-limit", json=body).status_code == 422
+    assert sent == []
+
+
+def test_the_managers_request_models_take_numbers_only():
+    from pydantic import ValidationError
+
+    from reflowfy.reflow_manager.schemas import ChangeRateLimitsRequest, RunPipelineRequest
+
+    assert ChangeRateLimitsRequest(rate_limit=5, record_rate_limit=2.5).rate_limit == 5.0
+    assert RunPipelineRequest(pipeline_name="p", rate_limit=30).rate_limit == 30.0
+    for model, body in [
+        (ChangeRateLimitsRequest, '{"rate_limit": true}'),
+        (RunPipelineRequest, '{"pipeline_name": "p", "record_rate_limit": false}'),
+        (RunPipelineRequest, '{"pipeline_name": "p", "rate_limit": "30"}'),
+    ]:
+        with pytest.raises(ValidationError):
+            model.model_validate_json(body)
+
+
 def test_a_manager_that_fails_or_cannot_be_reached_is_a_502(client, monkeypatch, sent, caplog):
     _manager(monkeypatch, sent, lambda request: httpx.Response(500, json={}))
     assert client.patch("/executions/e/rate-limit", json={"rate_limit": 5}).status_code == 502
@@ -88,3 +114,160 @@ def test_a_manager_that_fails_or_cannot_be_reached_is_a_502(client, monkeypatch,
 def test_the_api_app_serves_the_route():
     paths = {getattr(route, "path", "") for route in api_app.create_app().routes}
     assert "/executions/{execution_id}/rate-limit" in paths
+
+
+def test_a_misspelt_rate_is_refused_before_the_manager(client, monkeypatch, sent):
+    # It used to be dropped: the manager got {} (or only the other rate) and changed nothing.
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json={}))
+    response = client.patch(
+        "/executions/e/rate-limit", json={"rate_limit": 5, "record_rate_limt": 60}
+    )
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert (error["type"], error["loc"]) == ("extra_forbidden", ["body", "record_rate_limt"])
+    assert sent == []
+
+
+# ----- GET /executions ----------------------------------------------------------------
+
+
+def test_the_list_is_forwarded_with_its_filters_and_paging(client, monkeypatch, sent):
+    rows: Any = [{"execution_id": "e2", "state": "failed"}, {"execution_id": "e1"}]
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=rows))
+
+    response = client.get(
+        "/executions", params={"pipeline": "orders", "state": "failed", "limit": 5, "offset": 10}
+    )
+
+    assert (response.status_code, response.json()) == (200, rows)
+    (request,) = sent
+    assert (request.method, request.url.path) == ("GET", "/executions")
+    assert dict(request.url.params) == {
+        "limit": "5",
+        "offset": "10",
+        "pipeline": "orders",
+        "state": "failed",
+    }
+    assert request.headers["authorization"] == "Bearer tok"
+
+
+def test_the_list_without_filters_sends_only_the_paging(client, monkeypatch, sent):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
+    assert client.get("/executions").json() == []
+    assert dict(sent[0].url.params) == {"limit": "50", "offset": "0"}
+
+
+@pytest.mark.parametrize("params", [{"limit": 0}, {"limit": 501}, {"offset": -1}])
+def test_list_paging_out_of_range_is_refused_before_the_manager(client, monkeypatch, sent, params):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
+    assert client.get("/executions", params=params).status_code == 422
+    assert sent == []
+
+
+def test_the_managers_422_on_the_list_is_passed_on(client, monkeypatch, sent):
+    detail = {"detail": "Unknown state 'done': one of cancelled, completed"}
+    _manager(monkeypatch, sent, lambda request: httpx.Response(422, json=detail))
+    response = client.get("/executions", params={"state": "done"})
+    assert (response.status_code, response.json()) == (422, detail)
+
+
+@pytest.mark.parametrize("status_code", [401, 404, 500, 503])
+def test_any_other_answer_to_the_list_is_a_502(client, monkeypatch, sent, caplog, status_code):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(status_code, json={}))
+
+    response = client.get("/executions")
+
+    assert (response.status_code, response.json()) == (502, {"error": "Executions are unavailable"})
+    (record,) = [
+        r for r in caplog.records if getattr(r, "event", None) == "execution_manager_unreachable"
+    ]
+    assert (getattr(record, "route"), getattr(record, "status_code")) == (
+        "/executions",
+        status_code,
+    )
+
+
+def test_an_unreachable_manager_for_the_list_is_a_502(client, monkeypatch, sent, caplog):
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    _manager(monkeypatch, sent, unreachable)
+
+    response = client.get("/executions")
+
+    assert (response.status_code, response.json()) == (502, {"error": "Executions are unavailable"})
+    (record,) = [
+        r for r in caplog.records if getattr(r, "event", None) == "execution_manager_unreachable"
+    ]
+    assert getattr(record, "route") == "/executions"
+    assert "ConnectError" in record.getMessage()
+
+
+def test_the_api_app_serves_the_list():
+    paths = {getattr(route, "path", "") for route in api_app.create_app().routes}
+    assert "/executions" in paths
+
+
+# ----- errors and retry-failed: a failed run's error_message points at /errors, which the
+# public API answered 404 (the manager served it alone).
+
+
+def test_errors_are_forwarded(client, monkeypatch, sent):
+    rows: Any = [{"job_id": "j", "error_message": "boom"}]
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=rows))
+
+    response = client.get("/executions/e%201/errors")
+
+    assert (response.status_code, response.json()) == (200, rows)
+    (request,) = sent
+    assert (request.method, request.url.raw_path) == ("GET", b"/executions/e%201/errors")
+    assert request.headers["authorization"] == "Bearer tok"
+
+
+def test_retry_failed_is_forwarded_with_its_filter(client, monkeypatch, sent):
+    answer: Any = {"requeued": 2}
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=answer))
+
+    response = client.post("/executions/e/retry-failed", params={"error_contains": "Time out"})
+    assert (response.status_code, response.json()) == (200, answer)
+    assert client.post("/executions/e/retry-failed").status_code == 200
+
+    first, second = sent
+    assert (first.method, first.url.path) == ("POST", "/executions/e/retry-failed")
+    assert first.url.params["error_contains"] == "Time out"
+    assert "error_contains" not in second.url.params
+
+
+@pytest.mark.parametrize(
+    "method, path, status_code, passed_on",
+    [
+        ("get", "/executions/e/errors", 404, True),
+        ("get", "/executions/e/errors", 409, False),
+        ("post", "/executions/e/retry-failed", 404, True),
+        ("post", "/executions/e/retry-failed", 409, True),
+        ("post", "/executions/e/retry-failed", 500, False),
+    ],
+)
+def test_errors_and_retry_pass_their_refusals_on_and_502_the_rest(
+    client, monkeypatch, sent, caplog, method, path, status_code, passed_on
+):
+    detail = {"detail": "nope"}
+    _manager(monkeypatch, sent, lambda request: httpx.Response(status_code, json=detail))
+
+    response = getattr(client, method)(path)
+
+    if passed_on:
+        assert (response.status_code, response.json()) == (status_code, detail)
+    else:
+        assert response.status_code == 502
+        (record,) = [
+            r
+            for r in caplog.records
+            if getattr(r, "event", None) == "execution_manager_unreachable"
+        ]
+        assert "{execution_id}" in getattr(record, "route")  # the template, not the id
+
+
+def test_the_api_app_serves_errors_and_retry_failed():
+    paths = {getattr(route, "path", "") for route in api_app.create_app().routes}
+    assert {"/executions/{execution_id}/errors", "/executions/{execution_id}/retry-failed"} <= paths

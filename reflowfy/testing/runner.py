@@ -10,7 +10,20 @@ in-memory capture, and the network is answered by mocks or a recorded fixture.
 import copy
 import inspect
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    cast,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+)
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
@@ -29,6 +42,7 @@ from reflowfy.execution.job_runner import (
     run_job_records,
 )
 from reflowfy.execution.transformation_runner import AppliedStep
+from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.observability.context import log_context
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.base import BaseSource
@@ -228,7 +242,7 @@ def _instrument(
 # ---------------------------------------------------------------------------
 
 
-def _setup_problem(exc: Optional[BaseException]) -> Optional[BaseException]:
+def setup_problem(exc: Optional[BaseException]) -> Optional[BaseException]:
     """The test-setup error inside a failure, if that is what it is.
 
     An unanswered request is a problem with the test, not a result of the
@@ -318,6 +332,7 @@ def execute(
     result = PipelineResult(pipeline=fork.name, params=flat)
     progress = _Progress()
     _instrument(fork, session, hooks or StepHooks(), progress)
+    refused_before = len(session.refused)  # one mock_http session can serve several runs
     capture = CaptureDestination()
     # The manager's merge, so a job sees what it would in production (a PushPipeline
     # job gets its own share, not the whole pushed `records` list).
@@ -325,7 +340,8 @@ def execute(
     session.in_job = False
     session.current_step = None
     try:
-        for planned in plan_slices(plan(), flat):
+        planned_jobs = iter(plan_slices(plan(), flat))
+        for planned in planned_jobs:
             remaining = None if limit is None else limit - result.fetched
             if remaining is not None and remaining <= 0:
                 break
@@ -349,6 +365,12 @@ def execute(
                     ),
                     collect_starts(buffer=starts),
                 ):
+                    # What the manager does to every job at planning: a source a worker
+                    # could not rebuild (SourceRoundTripError) fails here too, and a
+                    # literal credential in its config is warned about. A source that is
+                    # not a BaseSource (a test double) has no descriptor to check.
+                    if isinstance(sub, BaseSource):
+                        SourceFactory.serialize(sub, pipeline_name=fork.name)
                     fetched, job.records, job.steps, job.destination = run_job_records(
                         sub, fork, job_params, limit=remaining
                     )
@@ -371,6 +393,10 @@ def execute(
                             run_coroutine_sync(_would_start(job.destination, job.records))
                         job.sent = True
                     elif job.records:  # not sent: what its pipeline destinations would ask
+                        # Keys, headers, URLs and JSON are built as the send would, so a
+                        # dry run fails where the real send would.
+                        if isinstance(job.destination, BaseDestination):
+                            job.destination.check_messages(job.records)
                         run_coroutine_sync(_would_start(job.destination, job.records))
                     if not job.skip_reason:
                         job.started_pipelines = starts.grouped()
@@ -382,6 +408,7 @@ def execute(
                 if isinstance(exc, TransformationError):
                     job.steps = [s for s in exc.applied_steps if isinstance(s, AppliedStep)]
                 result.error = exc
+                result.jobs_not_run = _more_planned(planned_jobs)
                 break
             finally:
                 job.followed = list(starts.followed)
@@ -391,10 +418,45 @@ def execute(
                 session.main_fetches.pop(id(sub), None)
     except Exception as exc:  # noqa: BLE001 - a failure while planning
         result.error = exc
-    problem = _setup_problem(result.error)
+    problem = setup_problem(result.error) or next(iter(session.refused[refused_before:]), None)
     if problem is not None:
         raise problem
     return result
+
+
+def _more_planned(planned_jobs: Iterator[Any]) -> bool:
+    """Whether the plan holds another job after the one that failed. Planning only
+    (no fetch); a plan that fails there is reported as having more."""
+    try:
+        return next(planned_jobs, None) is not None
+    except Exception:  # its own error is not the run's
+        return True
+
+
+def _refuse_undeclared(pipeline: AbstractPipeline[Any], params: Dict[str, Any]) -> None:
+    """``ValueError`` for a parameter the pipeline does not declare, as ``reflowfy test``
+    and the run route refuse it: ``limt=5`` was dropped and the test ran on the default.
+    """
+    problem = pipeline.undeclared_params(params)
+    if problem:
+        raise ValueError(f"Invalid parameters: {problem}")
+
+
+def _refuse_split(value: object, what: str) -> None:
+    """Refuse a dict or a string where a list of records goes.
+
+    ``list()`` of a dict is its keys and of a string its characters: ``records={"id": 1}``
+    ran one job of the record ``"id"`` and the test passed against it.
+    """
+    if value is None:
+        return
+    if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Iterable):
+        hint = (
+            f" (wrap one record in a list: {what}=[record])" if isinstance(value, Mapping) else ""
+        )
+        raise ValueError(
+            f"{what} must be a list of records, got {type(cast(object, value)).__name__}{hint}"
+        )
 
 
 def run_pipeline(
@@ -456,7 +518,18 @@ def run_pipeline(
     ]
     if len(given) > 1:
         raise ValueError(f"pass only one of records, jobs and source (got {', '.join(given)})")
+    if not isinstance(destination, BaseDestination) and destination not in ("capture", "real"):
+        # Anything else was taken as "capture": a test meant to send for real
+        # ("reel") passed against memory.
+        raise ValueError(
+            f"destination must be 'capture', 'real' or a destination instance, "
+            f"got {destination!r}"
+        )
 
+    _refuse_split(records, "records")
+    for position, items in enumerate(jobs or []):
+        if not isinstance(items, (BaseSource, PlannedJob)):
+            _refuse_split(items, f"jobs[{position}]")
     fork = private_copy(resolve_pipeline(pipeline))
     pushed = isinstance(fork, PushPipeline)
     if pushed and records is not None:
@@ -464,6 +537,7 @@ def run_pipeline(
         params = {**(params or {}), RECORDS_PARAM: list(records)}
         records = None
         given = [name for name in given if name != "records"]
+    _refuse_undeclared(fork, params or {})
     user_params = dict(fork.apply_defaults(dict(params or {})))
     checked = user_params
     if given and pushed and RECORDS_PARAM not in user_params:
@@ -478,7 +552,8 @@ def run_pipeline(
         # A source, or a `reflowfy.job(...)`, is used as it is.
         if isinstance(items, (BaseSource, PlannedJob)) or not wrap:
             return items
-        return MockSource(data=list(items), batch_size=max(len(items), 1))
+        data = list(items)
+        return MockSource(data=data, batch_size=max(len(data), 1))
 
     def plan() -> Any:
         if records is not None:

@@ -21,6 +21,8 @@ class JobOutcome(str, Enum):
     SUPERSEDED = "superseded"
     # Its execution was cancelled before it ran.
     CANCELLED = "cancelled"
+    # Its execution was paused before it ran: handed back to pending, sent again on resume.
+    PAUSED = "paused"
     # It was sending under a record rate limit when its execution ended (cancelled or
     # failed): it stopped part way, and its row is cancelled.
     RECORD_RATE_STOPPED = "record_rate_stopped"

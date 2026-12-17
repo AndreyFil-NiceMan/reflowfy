@@ -4,8 +4,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import exists, func, insert, or_
-from reflowfy.store.models import Job
-from reflowfy.store.states import JobState
+from reflowfy.store.models import Execution, Job
+from reflowfy.store.states import ExecutionState, JobState
 
 
 class JobManager:
@@ -130,7 +130,18 @@ class JobManager:
         self.db.query(Job).filter(Job.job_id.in_(job_ids)).update(
             {"dispatched_at": now}, synchronize_session=False
         )
-        pending = self.db.query(Job).filter(Job.job_id.in_(job_ids), Job.state == JobState.PENDING)
+        pending = self.db.query(Job).filter(
+            Job.job_id.in_(job_ids),
+            Job.state == JobState.PENDING,
+            # A worker hands a paused execution's job back to pending; marked dispatched
+            # it would wait out the dispatch lease after /resume. A job of a paused run
+            # still in Kafka stays pending too: resume sends it again, and the claim
+            # makes the second message harmless.
+            ~exists().where(
+                Execution.execution_id == Job.execution_id,
+                Execution.state == ExecutionState.PAUSED,
+            ),
+        )
         if sent_after is not None:
             pending = pending.filter(
                 or_(Job.next_attempt_at.is_(None), Job.next_attempt_at < sent_after)
@@ -327,6 +338,23 @@ class JobManager:
             return None
 
         return self.get_job(job_id)
+
+    def counts_by_execution(self, execution_ids: List[str]) -> Dict[str, Dict[str, int]]:
+        """A count per job state for each execution, in one query (none: ``{}``)."""
+        if not execution_ids:
+            return {}
+        self.db.expire_all()
+        rows = (
+            self.db.query(Job.execution_id, Job.state, func.count(Job.job_id))
+            .filter(Job.execution_id.in_(execution_ids))
+            .group_by(Job.execution_id, Job.state)
+            .all()
+        )
+        counts: Dict[str, Dict[str, int]] = {}
+        for execution_id, state, count in rows:
+            per_state = counts.setdefault(execution_id, {})
+            per_state[state] = count
+        return counts
 
     def get_job_counts(self, execution_id: str) -> Dict[str, int]:
         """

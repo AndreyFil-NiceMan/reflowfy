@@ -19,7 +19,6 @@ load_dotenv()
 from reflowfy import __version__  # noqa: E402
 
 from reflowfy.core.api_auth import install_api_auth  # noqa: E402
-from reflowfy.core.secrets import mask_url_passwords_in_text  # noqa: E402
 from reflowfy.reflow_manager.redaction import public_row, redact_row  # noqa: E402
 from reflowfy.observability.context import bind_log_context  # noqa: E402
 from reflowfy.observability.logging import setup_logging  # noqa: E402
@@ -83,7 +82,9 @@ install_api_auth(app, service="reflow-manager")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    # Auth is a bearer header a caller sets itself, never a cookie: with credentials
+    # allowed, "*" made Starlette echo any origin back with allow-credentials.
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -235,15 +236,11 @@ async def update_execution_state(
         cancelled = manager.cancel_execution(execution_id)
         if cancelled is None:
             raise _already_finished(execution_id)
-        return public_row(cancelled.execution)
-    updated = manager.update_execution_state(
-        execution_id=execution_id,
-        state=ExecutionState.FAILED,
-        error_message=request.error_message,
-    )
-    if updated is None:
+        return _live_row(manager, cancelled.execution)
+    failed = manager.force_fail_execution(execution_id, request.error_message)
+    if failed is None:
         raise _already_finished(execution_id)
-    return public_row(updated)
+    return _live_row(manager, failed.execution)
 
 
 def _already_finished(execution_id: str) -> HTTPException:
@@ -280,7 +277,7 @@ async def cancel_execution(
     return {
         "message": "Execution cancelled",
         "cancelled_jobs": cancelled.cancelled_jobs,
-        "execution": public_row(cancelled.execution),
+        "execution": _live_row(manager, cancelled.execution),
     }
 
 
@@ -333,7 +330,7 @@ async def pause_execution(
             detail=f"Execution '{execution_id}' is not running",
         )
 
-    return {"message": "Execution paused", "execution": public_row(execution)}
+    return {"message": "Execution paused", "execution": _live_row(manager, execution)}
 
 
 @app.post("/executions/{execution_id}/resume")
@@ -349,16 +346,21 @@ async def resume_execution(
     winding down, the new one stands by on the execution's dispatch lease instead of
     doubling the rate.
     """
-    execution = manager.resume_execution(execution_id)
-
-    if not execution:
+    if not manager.get_execution(execution_id):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Execution '{execution_id}' not found or not paused",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Execution '{execution_id}' not found",
+        )
+    execution = manager.resume_execution(execution_id)
+    if not execution:
+        # 409 as /pause answers: it was one 400 "not found or not paused" for both.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Execution '{execution_id}' is not paused",
         )
 
     background_tasks.add_task(_resume_execution_sync, execution_id)
-    return {"message": "Execution resumed", "execution": public_row(execution)}
+    return {"message": "Execution resumed", "execution": _live_row(manager, execution)}
 
 
 @app.post("/executions/{execution_id}/retry-failed")
@@ -398,6 +400,43 @@ async def retry_failed_jobs(
     return {"execution_id": execution_id, "requeued": requeued}
 
 
+@app.get("/executions")
+async def list_executions(
+    pipeline: Optional[str] = None,
+    state: Optional[str] = None,
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    manager: ReflowManager = Depends(get_reflow_manager),
+) -> List[Dict[str, Any]]:
+    """Executions, newest first; ``pipeline`` and ``state`` filter, ``limit``/``offset`` page.
+
+    Without it an execution was reachable only by an id kept from its ``/run`` answer.
+    Rows leave out ``runtime_params`` (``/executions/{id}/stats`` has them).
+    """
+    if state is not None and state not in ExecutionState.ALL:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unknown state '{state}': one of {', '.join(sorted(ExecutionState.ALL))}",
+        )
+    from reflowfy.reflow_manager.execution import with_live_counts
+
+    rows = manager.execution_manager.list_executions(pipeline, state, limit=limit, offset=offset)
+    counts = manager.job_manager.counts_by_execution([row.execution_id for row in rows])
+    return [
+        redact_row(with_live_counts(row.summary_dict(), counts.get(row.execution_id, {})))
+        for row in rows
+    ]
+
+
+def _live_row(manager: ReflowManager, execution: Any) -> Dict[str, Any]:
+    """:func:`public_row` with the job counters read from the jobs table: the row's own
+    are written only at drive-loop checkpoints, so pause and cancel echoed stale ones."""
+    from reflowfy.reflow_manager.execution import with_live_counts
+
+    counts = manager.job_manager.counts_by_execution([execution.execution_id])
+    return with_live_counts(public_row(execution), counts.get(execution.execution_id, {}))
+
+
 # ===== Jobs =====
 
 
@@ -414,6 +453,12 @@ async def get_jobs(
     Without ``limit`` every job is returned, as before: for a run of millions of jobs,
     page instead.
     """
+    if state is not None and state not in JobState.ALL:
+        # It answered 200 with [] for a typo, as if the execution had no such jobs.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unknown job state '{state}': one of {', '.join(sorted(JobState.ALL))}",
+        )
     jobs = manager.job_manager.get_jobs(execution_id, state, limit=limit, offset=offset)
     if not jobs and not manager.get_execution(execution_id):
         raise HTTPException(
@@ -429,6 +474,8 @@ async def get_execution_errors(
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> List[Dict[str, Any]]:
     """Get all failed jobs with their error messages and tracebacks."""
+    from reflowfy.core.secrets import mask_error_text
+
     failed_jobs = manager.job_manager.get_jobs(execution_id, state=JobState.FAILED)
     if not failed_jobs:
         execution = manager.get_execution(execution_id)
@@ -441,8 +488,8 @@ async def get_execution_errors(
         {
             "job_id": job.job_id,
             "batch_number": job.batch_number,
-            "error_message": mask_url_passwords_in_text(job.error_message),
-            "error_traceback": mask_url_passwords_in_text(job.error_traceback),
+            "error_message": mask_error_text(job.error_message),
+            "error_traceback": mask_error_text(job.error_traceback),
             "failed_at": job.completed_at.isoformat() if job.completed_at else None,
         }
         for job in failed_jobs
@@ -481,6 +528,16 @@ async def run_pipeline(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
         except InvalidParametersError as exc:
             raise HTTPException(status_code=422, detail=str(exc))  # Unprocessable Content
+        from reflowfy.reflow_manager import factory
+
+        no_kafka = factory.distributed_unavailable(request.mode)
+        if no_kafka:
+            logger.info(
+                "Run refused: %s",
+                no_kafka,
+                extra={"event": "run_refused_no_kafka", "pipeline_name": request.pipeline_name},
+            )
+            raise HTTPException(status_code=422, detail=no_kafka)
 
         manager = make_manager(db)
         if manager.get_execution(execution_id):
@@ -492,7 +549,10 @@ async def run_pipeline(
         # A parameter the pipeline does not declare is ignored, which makes a typo
         # (`totl=5`) run silently on defaults. Say so in the response. Only for pipelines
         # that declare parameters at all: an untyped legacy pipeline reads whatever it likes.
+        # A PushPipeline's `records` is not in define_parameters() but is its input: every
+        # push run of one that declared any parameter was told `records` was ignored.
         declared = {p.name for p in pipeline.define_parameters()}
+        declared |= set(pipeline.execution_only_params) if declared else set()
         unknown = sorted(
             k for k in runtime_params if declared and k not in declared and not k.startswith("_")
         )
@@ -551,6 +611,8 @@ async def run_pipeline(
         accepted: Dict[str, Any] = {
             "execution_id": execution_id,
             "pipeline_name": request.pipeline_name,
+            # The mode the run uses: the request's, else this manager's EXECUTION_MODE.
+            "mode": request.mode or factory.manager_config_from_env()["execution_mode"],
             "state": ExecutionState.PENDING,  # "running" once the background task starts
             "message": "Pipeline execution accepted. Jobs are being dispatched in background.",
             "status_url": f"/executions/{execution_id}/stats",
@@ -820,7 +882,10 @@ def main() -> None:
         port,
         extra={"event": "service_listen"},
     )
-    uvicorn.run(app, host=host, port=port)
+    from reflowfy.observability.access_log import uvicorn_log_config
+
+    # The access log hides credentials passed as query parameters (pipeline params).
+    uvicorn.run(app, host=host, port=port, log_config=uvicorn_log_config())
 
 
 if __name__ == "__main__":

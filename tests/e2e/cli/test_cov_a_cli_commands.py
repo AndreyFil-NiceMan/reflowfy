@@ -6,6 +6,7 @@ with its options, `docs`, `skill install`, `build` and `run` with the real Docke
 it: there is no cluster here), and the interactive parameter prompts of `test`.
 """
 
+import json
 import shutil
 import stat
 import subprocess
@@ -27,6 +28,7 @@ def flat(result) -> str:
 
 
 def test_new_writes_every_component_and_its_tests_run(project):
+    hints = {}
     for args in (
         ("pipeline", "cov_a_orders"),
         ("pipeline", "cov_a_pushed", "--push"),
@@ -36,6 +38,13 @@ def test_new_writes_every_component_and_its_tests_run(project):
     ):
         made = project.cli("new", *args)
         assert made.code == 0, str(made)
+        hints[args[1]] = flat(made)
+    # `new pipeline` says what is left to write (a push pipeline has no source to write).
+    assert (
+        "Next: implement define_source and define_destination: they raise" in hints["cov_a_orders"]
+    ), hints["cov_a_orders"]
+    assert "Next: implement define_destination: they raise" in hints["cov_a_pushed"]
+    assert "Next: implement" not in hints["cov_a_src"]
 
     assert (project.path / "src/pipelines/cov_a_orders.py").exists()
     assert (project.path / "src/sources/cov_a_src.py").exists()
@@ -78,6 +87,10 @@ def test_init_again_keeps_the_users_files(project):
     again = project.cli("init", ".", "--no-lock", "--agent", "none")
     assert again.code == 0, str(again)
     assert "Kept existing pipeline" in flat(again) and ".env already exists" in flat(again)
+    for folder in ("pipelines", "sources", "destinations", "transformations", "queries"):
+        assert f"✔ Exists src/{folder}/" in flat(again), str(again)
+        assert f"Created src/{folder}/" not in flat(again), str(again)
+    assert "Coding agents: none set up (reflowfy skill install adds them)." in flat(again)
     assert pipeline.read_text().endswith("# mine\n")
 
 
@@ -109,13 +122,9 @@ def test_init_options(tmp_path, cli_command, base_env):
 
 
 def test_docs_and_skill(project):
-    listed = project.cli("docs")
-    assert listed.code == 0 and "Topics" in listed.out, str(listed)
-    topic = listed.out.split("\n")[2].split()[0]
-    one = project.cli("docs", topic)
-    assert one.code == 0 and len(one.out) > 100, str(one)
-    unknown = project.cli("docs", "cov_a_nope")
-    assert unknown.code == 2, str(unknown)
+    # `reflowfy docs` was removed (2026-12-14): the pages are served by the docs
+    # site's MCP server, so it is an unknown command like any other.
+    assert project.cli("docs").code == 2
 
     target = project.path / "agent"
     target.mkdir()
@@ -299,8 +308,13 @@ def test_deploy_builds_the_helm_command(project, tmp_path):
     work.mkdir()
     no_helm = project.cli(*args, cwd=work, env={"PATH": "/usr/bin:/bin"})
     assert no_helm.code == 1 and "'helm' was not found" in flat(no_helm), str(no_helm)
-    shown = flat(no_helm)
-    assert "kafka.sasl.password=****" in shown and "kafka-pw-cov-a" not in shown, shown
+    # One argument per line, with `\` continuations.
+    shown = " ".join(flat(no_helm).replace("\\", " ").split())
+    # The secrets go to helm in a values file; the command shown names the file.
+    assert "-f <secret values file>" in shown, shown
+    for secret in ("kafka-pw-cov-a", "pg-pw-cov-a", "es-pw-cov-a"):
+        assert secret not in shown, shown
+    assert "kafka.sasl.password" not in shown, shown
     assert "postgresql.image.repository=myrepo/postgres" in shown, shown
     assert "worker.keda.enabled=true" in shown and "postgresql.route.enabled=true" in shown
 
@@ -309,6 +323,29 @@ def test_deploy_builds_the_helm_command(project, tmp_path):
 
     no_oc = project.cli(*args, cwd=work, env=_tools(tmp_path / "b", helm="exit 0"))
     assert no_oc.code == 0 and "'oc' command not found" in flat(no_oc), str(no_oc)
+
+    # What helm itself is handed: the passwords in a file of its own, not in its argv.
+    seen = tmp_path / "seen"
+    seen.mkdir()
+    capture = (
+        f'echo "$@" > {seen}/argv; '
+        "while [ $# -gt 0 ]; do "
+        f'if [ "$1" = "-f" ]; then echo "$2" > {seen}/path; cat "$2" > {seen}/values; '
+        f'stat -c %a "$2" > {seen}/mode; fi; '
+        "shift; done; exit 0"
+    )
+    captured = project.cli(*args, cwd=work, env=_tools(tmp_path / "e", helm=capture, oc="exit 0"))
+    assert captured.code == 0, str(captured)
+    argv = (seen / "argv").read_text()
+    for secret in ("kafka-pw-cov-a", "pg-pw-cov-a", "es-pw-cov-a"):
+        assert secret not in argv, argv
+    values = json.loads((seen / "values").read_text())
+    assert values["kafka"]["sasl"]["password"] == "kafka-pw-cov-a"
+    assert values["postgresql"]["auth"]["password"] == "pg-pw-cov-a"
+    assert values["postgresql"]["auth"]["postgresPassword"] == "pg-pw-cov-a"
+    assert values["observability"]["elasticLog"]["password"] == "es-pw-cov-a"
+    assert (seen / "mode").read_text().strip() == "600"
+    assert not Path((seen / "path").read_text().strip()).exists()  # removed after helm ran
 
     oc = 'case "$2" in svc/reflowfy-api) echo AlreadyExists >&2; exit 1;; *) echo denied >&2; exit 1;; esac'
     routes = project.cli(
@@ -372,10 +409,16 @@ def test_parameter_flags_and_errors(project):
     assert bad_flag.code == 2 and "expects key=value" in flat(bad_flag), str(bad_flag)
     bad_type = test("cov_a_asks", "--no-input", "-p", "who=x", "-p", "count=many")
     assert bad_type.code == 2 and "--param count" in flat(bad_type), str(bad_type)
-    extra = test("cov_a_asks", "--no-input", "-p", "who=x", "-p", "colour=red", "-vv")
-    assert extra.code == 0 and "not declared by cov_a_asks" in flat(extra), str(extra)
+    extra = test("cov_a_asks", "--no-input", "-p", "who=x", "-p", "counts=5")
+    assert extra.code == 2, str(extra)
+    assert "--param counts: not a parameter of cov_a_asks — did you mean 'count'?" in flat(extra)
+    pushed = test("cov_a_asks", "--no-input", "-p", "who=x", "-p", "records=1,2")
+    assert pushed.code == 2 and "is not a PushPipeline" in flat(pushed), str(pushed)
+    for limit in ("0", "-5"):
+        assert test("cov_a_asks", "--no-input", "-p", "who=x", "--limit", limit).code == 2
     none_declared = test("cov_a_no_params", "-p", "x=1")
     assert none_declared.code == 0 and "declares no parameters" in flat(none_declared)
+    assert "passing x through anyway" in flat(none_declared), str(none_declared)
     unknown = test("cov_a_nobody", "--no-input")
     assert unknown.code == 1 and "No pipeline named 'cov_a_nobody'" in flat(unknown), str(unknown)
 
@@ -385,7 +428,8 @@ def test_pipeline_by_file(project):
     rel = str(path.relative_to(project.path))
 
     several = project.cli("test", rel, "--no-input", "--dry-run")
-    assert several.code == 1 and "2 pipelines in that file" in flat(several), str(several)
+    # Not naming one with --no-input is a usage error.
+    assert several.code == 2 and "2 pipelines in that file" in flat(several), str(several)
     picked = project.cli("test", rel, "--dry-run", input="2\n")
     assert picked.code == 0 and "cov_a_no_params" in flat(picked), str(picked)
     wrong = project.cli("test", rel, "--dry-run", input="7\n")
@@ -404,3 +448,25 @@ def test_pipeline_by_file(project):
     project.write("elsewhere/cov_a_outside.py", P.OUTSIDE)
     outside = project.cli("test", "elsewhere/cov_a_outside.py", "--no-input", "--json")
     assert outside.code == 0 and outside.json["pipeline"] == "cov_a_outside", str(outside)
+
+
+def test_deploy_passes_the_api_token_to_the_chart(project, tmp_path):
+    """--api-token-secret names a Secret; --api-token goes in the secret values file,
+    never in the command shown."""
+    work = tmp_path / "work"
+    work.mkdir()
+    env = {"PATH": "/usr/bin:/bin"}  # no helm: the command is shown, then it stops
+    deploy = [*DEPLOY, "--no-kafka-sasl"]
+
+    named = project.cli(*deploy, "--api-token-secret", "cov-a-token-secret", cwd=work, env=env)
+    shown = " ".join(flat(named).replace("\\", " ").split())
+    assert named.code == 1 and "'helm' was not found" in shown, str(named)
+    assert "--set auth.existingSecret=****" in shown, shown  # a credential-named key: masked
+    assert "No API token" not in shown, shown
+
+    literal = project.cli(*deploy, "--api-token", " cov-a-t0ken ", cwd=work, env=env)
+    shown = " ".join(flat(literal).replace("\\", " ").split())
+    assert literal.code == 1 and "'helm' was not found" in shown, str(literal)
+    assert "cov-a-t0ken" not in shown, shown
+    assert "-f <secret values file>" in shown, shown
+    assert "No API token" not in shown, shown

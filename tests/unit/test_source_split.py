@@ -46,7 +46,7 @@ def test_sql_split_id_range(monkeypatch):
 
     class _Row:
         def __getitem__(self, i):
-            return (0, 250)[i]
+            return (0, 250, 250, 0)[i]  # MIN, MAX, COUNT(id), NULL ids
 
     class _Result:
         def fetchone(self):

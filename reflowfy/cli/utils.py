@@ -1,7 +1,11 @@
 """Shared utilities for CLI commands."""
 
+import os
+import re
 import shutil
+import subprocess
 from pathlib import Path
+from typing import Any, Dict
 
 import typer
 from rich.console import Console
@@ -56,9 +60,14 @@ def check_uv_project(project_dir: Path = Path(".")) -> None:
     """
     missing = [f for f in ("pyproject.toml", "uv.lock") if not (project_dir / f).exists()]
     if missing:
+        fix = (
+            "run `uv lock` here"  # a project that has its pyproject.toml needs only that
+            if missing == ["uv.lock"]
+            else "run `reflowfy init` for a pyproject.toml, then `uv lock`"
+        )
         console.print(
             f"❌ Missing {' and '.join(missing)}. The images install dependencies from uv.lock: "
-            "run `reflowfy init` for a pyproject.toml, then `uv lock`.",
+            f"{fix}.",
             style="red",
         )
         raise typer.Exit(code=1)
@@ -86,3 +95,78 @@ def require_tool(name: str, purpose: str) -> str:
         )
         raise typer.Exit(code=1)
     return path
+
+
+#: subprocess.run, by its own name: the run command's tests replace subprocess.run and
+#: assert the docker commands it got, which this check is not one of.
+_run_quietly = subprocess.run
+
+DEFAULT_BASE_IMAGE = "reflowfy-base:latest"
+
+
+def base_image(project_dir: Path = Path(".")) -> str:
+    """The base image the service Dockerfiles build FROM, as Docker Compose resolves it:
+    ``REFLOWFY_BASE_IMAGE`` from the environment, else from the project's ``.env``."""
+    image = os.environ.get("REFLOWFY_BASE_IMAGE", "").strip()
+    if image:
+        return image
+    env_file = project_dir / ".env"
+    if env_file.is_file():
+        for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            key, sep, value = line.strip().partition("=")
+            image = _dotenv_value(value)
+            if sep and key.strip() == "REFLOWFY_BASE_IMAGE" and image:
+                return image
+    return DEFAULT_BASE_IMAGE
+
+
+def _dotenv_value(value: str) -> str:
+    """A ``.env`` value as Docker Compose reads it: a quoted one up to its closing quote,
+    an unquoted one up to a `` #`` comment. The scaffolded line carries a comment, which
+    was read as part of the image name."""
+    value = value.strip()
+    if value[:1] in ("'", '"'):
+        quote = value[0]
+        return value[1:].partition(quote)[0]
+    return re.split(r"\s#", value, maxsplit=1)[0].strip()
+
+
+def warn_if_base_image_missing(image: str) -> None:
+    """A yellow hint when ``image`` is not in the local Docker daemon.
+
+    Without it the build failed with BuildKit's "pull access denied" dump for
+    ``docker.io/library/reflowfy-base``, which says nothing about ``docker load``.
+    Only a warning: the image may be in a registry the build pulls from.
+    """
+    try:
+        found = (
+            _run_quietly(
+                ["docker", "image", "inspect", image], capture_output=True, check=False
+            ).returncode
+            == 0
+        )
+    except OSError:
+        return  # docker could not be run at all: the build reports that itself
+    if not found:
+        console.print(
+            f"⚠️  Base image {image} is not loaded in Docker. Unless it is in a registry the "
+            "build can pull from, load it first: docker load < reflowfy-base-<version>.tar.gz "
+            "(from the release), or set REFLOWFY_BASE_IMAGE.",
+            style="yellow",
+        )
+
+
+def masked(params: Dict[str, Any]) -> Dict[str, Any]:
+    """``params`` as the CLI may print them: credential-named values and URL passwords hidden.
+
+    ``reflowfy test -p api_token=…`` used to echo the token on the Params line, the
+    ``--param`` line, the -v ``runtime_params`` dump and ``--json`` (CI logs keep them).
+    """
+    from reflowfy.core.secrets import redact_config
+
+    return dict(redact_config(params))
+
+
+def masked_value(name: str, value: Any) -> Any:
+    """One parameter's value as the CLI may print it (see :func:`masked`)."""
+    return masked({name: value})[name]

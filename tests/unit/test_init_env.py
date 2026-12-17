@@ -76,6 +76,7 @@ def test_init_scaffolds_a_uv_project_and_no_requirements_txt(tmp_path: Path) -> 
     assert 'name = "my-orders"' in text
     assert f'"reflowfy>={reflowfy.__version__}",' in text
     assert "[tool.uv]" in text and "package = false" in text
+    assert 'asyncio_mode = "auto"' in text  # the starter's async tests run with no marker
     if sys.version_info >= (3, 11):  # tomllib; 3.10 still checks the text above
         import tomllib
 
@@ -185,3 +186,14 @@ def test_check_uv_project_passes(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text("")
     (tmp_path / "uv.lock").write_text("")
     utils.check_uv_project(tmp_path)
+
+
+def test_the_fix_for_a_missing_lock_names_only_uv_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pyproject.toml").write_text("")
+    result = CliRunner().invoke(app, ["build", "--registry", "reg"])
+    assert result.exit_code == 1
+    assert "run `uv lock`" in result.output
+    assert "reflowfy init" not in result.output

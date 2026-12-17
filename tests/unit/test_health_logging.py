@@ -27,6 +27,46 @@ def test_an_unreachable_sql_source_logs_why(caplog, monkeypatch):
     with caplog.at_level(logging.WARNING):
         assert source.health_check() is False
 
-    assert any(
-        getattr(r, "event", None) == "health_check_failed" for r in caplog.records
-    )
+    assert any(getattr(r, "event", None) == "health_check_failed" for r in caplog.records)
+
+
+class TestHealthReasons:
+    """The job's error carries what the failed probes saw (it used to say only
+    "destination health check failed", the cause being in a warning line)."""
+
+    def test_a_failed_probe_inside_the_scope_is_collected(self):
+        from reflowfy.core.health import health_reasons, unhealthy_message
+
+        with health_reasons() as reasons:
+            log_unhealthy(
+                logging.getLogger("t.health"),
+                "Kafka destination",
+                ConnectionError("Unable to bootstrap from kafka://u:pw@broker:9092"),
+            )
+
+        message = unhealthy_message(reasons)
+        assert message.startswith("Destination health check failed: Kafka destination: ")
+        assert "ConnectionError: Unable to bootstrap" in message
+        assert "pw@" not in message
+
+    def test_outside_a_scope_nothing_is_kept_and_the_message_is_the_old_one(self):
+        from reflowfy.core.health import health_reasons, note_unhealthy, unhealthy_message
+
+        note_unhealthy("nobody listens")
+        with health_reasons() as reasons:
+            pass
+        assert reasons == []
+        assert unhealthy_message(reasons) == "Destination health check failed"
+
+    async def test_probes_in_tasks_of_their_own_report_to_the_scope(self):
+        import asyncio
+
+        from reflowfy.core.health import health_reasons, note_unhealthy
+
+        async def probe(n: int) -> None:
+            note_unhealthy(f"group {n}")
+            note_unhealthy(f"group {n}")  # a reason is kept once
+
+        with health_reasons() as reasons:
+            await asyncio.gather(probe(1), probe(2))
+        assert sorted(reasons) == ["group 1", "group 2"]

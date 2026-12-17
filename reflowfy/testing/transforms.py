@@ -1,6 +1,6 @@
 """Testing one transformation on its own, and building its inputs."""
 
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.types import Record, Records, wrap_as_record
@@ -19,7 +19,9 @@ class _OneStep:
         self.name = str(getattr(step, "name", "") or "test")
         self._step = step
 
-    def define_transformations(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
+    def define_transformations(
+        self, records: List[Any], runtime_params: Dict[str, Any]
+    ) -> List[Any]:
         return [self._step]
 
 
@@ -51,6 +53,9 @@ def apply_transformation(
     async and per-record steps all work: a per-record step runs with its real
     concurrency, ``None`` drops a record and ``SkipRecord`` drops it with a reason.
 
+    Outside calls are answered by ``mock_http``; with none active, a request no mock
+    answers raises ``UnmockedCallError`` (the network is never reached).
+
     A failure raises ``TransformationError``, as it does in a job, with the cause
     on ``.original_error`` and the record on ``.culprit_record``. ``SkipJob`` is
     raised as it is.
@@ -60,8 +65,31 @@ def apply_transformation(
         ...                                   params={"region": "eu"})
         >>> assert out[0]["tax"] == 2.0
     """
+    from reflowfy.testing.cassette import Session, activate, current_session
+    from reflowfy.testing.runner import setup_problem
+
     step = transformation() if isinstance(transformation, type) else transformation
-    out, applied = run_step(step, records, dict(params or {}))
+    session = current_session()
+    # Not inside mock_http (or run_pipeline): a replay session of its own, so a request
+    # no mock answers raises UnmockedCallError. It used to go out to the real host,
+    # which the docs say a test never does by accident.
+    own = Session("replay") if session is None else None
+    active = own if own is not None else cast(Session, session)
+    refused_before = len(active.refused)
+    try:
+        if own is not None:
+            with activate(own):
+                out, applied = run_step(step, records, dict(params or {}))
+        else:
+            out, applied = run_step(step, records, dict(params or {}))
+    except Exception as exc:
+        problem = setup_problem(exc)
+        if problem is not None:  # a test-setup problem, raised as run_pipeline does
+            raise problem from None
+        raise
+    # One the step swallowed (on_error="skip", its own try) is still the test's problem.
+    for refusal in active.refused[refused_before:]:
+        raise refusal
     return StepResult(out, dict(applied.skip_reasons or {}))
 
 

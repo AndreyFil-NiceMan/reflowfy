@@ -562,15 +562,16 @@ def gate_e2e(files: list[str]) -> tuple[bool, str]:
     cov_dir = STAMPS / "e2e-coverage"
     shutil.rmtree(cov_dir, ignore_errors=True)
     test_files = sorted({n.partition("::")[0] for n in node_ids})
-    for i, test_file in enumerate(test_files):
-        report = STAMPS / f"e2e-{i}-junit.xml"
-        report.unlink(missing_ok=True)
-        run(["./scripts/run_e2e_tests.sh", "--test-file", test_file],
-            env={"PYTEST_ADDOPTS": f"--junitxml={report}", "E2E_COVERAGE_DIR": str(cov_dir)})
-        good, summary = check_listed(
-            report, [n for n in node_ids if n.startswith(test_file + "::")])
-        if not good:
-            return False, f"{test_file}: {summary}"
+    # One stack for every mapped file: building and tearing it down per file cost about
+    # 75 s each (18 files: ~25 min, of which ~5 were tests).
+    report = STAMPS / "e2e-junit.xml"
+    report.unlink(missing_ok=True)
+    args = [a for f in test_files for a in ("--test-file", f)]
+    run(["./scripts/run_e2e_tests.sh", *args],
+        env={"PYTEST_ADDOPTS": f"--junitxml={report}", "E2E_COVERAGE_DIR": str(cov_dir)})
+    good, summary = check_listed(report, node_ids)
+    if not good:
+        return False, summary
     xml = combine_coverage(cov_dir)
     if xml is None:
         return False, f"no e2e coverage data collected in {cov_dir}"

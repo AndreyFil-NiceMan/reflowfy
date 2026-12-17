@@ -18,6 +18,10 @@ def test_it_is_checked_when_it_is_built() -> None:
         pipeline_destination("nope_xyz")
     with pytest.raises(PipelineStartError, match=r"pipeline_destination\('.*'\): invalid params"):
         pipeline_destination(PUSH)  # region is required
+    with pytest.raises(PipelineStartError, match=r"'regoin' \(did you mean 'region'\?\)"):
+        pipeline_destination(PUSH, params={"regoin": "eu"})
+    with pytest.raises(PipelineStartError, match="rate_limit must be >= 0"):
+        pipeline_destination(PUSH, params={"region": "eu"}, rate_limit=-1)
 
 
 async def test_send_asks_for_one_run_with_the_records() -> None:

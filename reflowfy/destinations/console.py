@@ -2,6 +2,7 @@
 
 import json
 from typing import Any, Dict, List, Optional
+from reflowfy.core.secrets import redact_config
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 
 
@@ -51,6 +52,8 @@ class ConsoleDestination(BaseDestination):
         print(f"{'=' * 80}\n")
 
         if metadata:
+            # The job's runtime params: a credential passed as a parameter is hidden.
+            metadata = redact_config(metadata)
             print("📋 Metadata:")
             if pretty_print:
                 print(json.dumps(metadata, indent=2, default=str))

@@ -8,6 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field
 class ScheduleDLQJobRequest(BaseModel):
     """Request to schedule a job in the DLQ."""
 
+    # An unknown field is a 422, not ignored: a DLQ `scheduled_at` used to be
+    # dropped and the run went at the default delay.
+    model_config = ConfigDict(extra="forbid")
+
     job_payload: Dict[str, Any]
     pipeline_name: str
     delay_minutes: Optional[int] = None  # Uses DLQ_DEFAULT_DELAY_MINUTES if not provided
@@ -29,6 +33,9 @@ class DLQJobResponse(BaseModel):
     updated_at: Optional[datetime] = None
     processed_at: Optional[datetime] = None
     execution_id: Optional[str] = None
+    # Only in the answer to /dlq/schedule: keys the pipeline does not declare (a typo
+    # that the deferred run would ignore), as /run answers them.
+    warnings: Optional[List[str]] = None
 
     model_config = ConfigDict(from_attributes=True)
 

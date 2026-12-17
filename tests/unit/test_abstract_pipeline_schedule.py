@@ -93,6 +93,64 @@ def test_invalid_cron_raises_at_class_definition():
                 return []
 
 
+@pytest.mark.parametrize("cron, fields", [("0 0 1 * * *", 6), ("0 0 *", 3)])
+def test_a_cron_without_five_fields_is_refused(cron, fields):
+    # croniter takes "0 0 1 * * *" (6 fields, seconds last): it fired every second.
+    with pytest.raises(ValueError, match=f"invalid cron.*this one has {fields} fields"):
+
+        class _SixFieldPipeline(AbstractPipeline):
+            name = "six_field_cron_pipeline_unit"
+            schedules = [ScheduledRun(name="default", cron=cron)]
+
+            def define_source(self, runtime_params):
+                return MagicMock()
+
+            def define_destination(self, records, runtime_params):
+                return MagicMock()
+
+            def define_transformations(self, records, runtime_params):
+                return []
+
+
+def test_a_cron_that_never_fires_is_refused():
+    # February 31st is valid syntax; it passed here and failed the manager's scheduler
+    # at startup (CroniterBadDateError), so no schedule of the project was synced.
+    with pytest.raises(ValueError, match="cron '0 0 31 2 \\*' never fires"):
+
+        class _NeverPipeline(AbstractPipeline):
+            name = "never_cron_pipeline_unit"
+            schedules = [ScheduledRun(name="default", cron="0 0 31 2 *")]
+
+            def define_source(self, runtime_params):
+                return MagicMock()
+
+            def define_destination(self, records, runtime_params):
+                return MagicMock()
+
+            def define_transformations(self, records, runtime_params):
+                return []
+
+
+def test_a_cron_alias_is_accepted():
+    class _AliasPipeline(AbstractPipeline):
+        name = "alias_cron_pipeline_unit"
+        schedules = [ScheduledRun(name="default", cron="@daily")]
+
+        def define_source(self, runtime_params):
+            return MagicMock()
+
+        def define_destination(self, records, runtime_params):
+            return MagicMock()
+
+        def define_transformations(self, records, runtime_params):
+            return []
+
+    try:
+        assert pipeline_registry.get("alias_cron_pipeline_unit") is not None
+    finally:
+        pipeline_registry.unregister("alias_cron_pipeline_unit")
+
+
 def test_duplicate_schedule_name_raises_at_class_definition():
     with pytest.raises(ValueError, match="duplicate schedule name"):
 
@@ -120,6 +178,35 @@ def test_schedules_in_to_dict():
     assert "is_scheduled" in d
     assert d["schedules"] == [{"name": "default", "cron": "*/5 * * * *", "params": {}}]
     assert d["is_scheduled"] is True
+
+
+class _SecretScheduledPipeline(AbstractPipeline):
+    name = "test_secret_scheduled_pipeline_unit"
+    schedules = [
+        ScheduledRun(
+            name="nightly",
+            cron="0 3 * * *",
+            params={"api_token": "SEKRET1", "dsn": "postgresql://u:SEKRET1@db/x", "scope": "full"},
+        )
+    ]
+
+    def define_source(self, runtime_params):
+        return MagicMock()
+
+    def define_destination(self, records, runtime_params):
+        return MagicMock()
+
+    def define_transformations(self, records, runtime_params):
+        return []
+
+
+def test_schedule_params_are_masked_in_to_dict_but_run_as_declared():
+    # GET /pipelines/{name} showed them in clear while /schedules masked them.
+    p = pipeline_registry.get("test_secret_scheduled_pipeline_unit")
+    (shown,) = p.to_dict()["schedules"]
+    assert "SEKRET1" not in str(shown)
+    assert shown["params"]["scope"] == "full" and "u:***@db" in shown["params"]["dsn"]
+    assert p.schedules[0].params["api_token"] == "SEKRET1"  # the scheduler's copy
 
 
 def test_schedules_empty_in_to_dict_for_unscheduled():

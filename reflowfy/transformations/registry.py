@@ -53,10 +53,17 @@ class TransformationRegistry:
 
             if name in self._transformations:
                 existing = self._transformations[name]
+                if _same_declaration(existing, transformation_class):
+                    # Declared again: inside a hook (define_transformations runs before
+                    # every step) or by a module imported twice. The newest class wins
+                    # (its closure holds this call's values).
+                    self._transformations[name] = transformation_class
+                    return
                 raise ValueError(
                     f"Transformation '{name}' is already registered by "
-                    f"{existing.__name__}. Cannot register {transformation_class.__name__}"
-                    ' — give one of them another name (@transformation("...") or the '
+                    f"{existing.__name__} (in {existing.__module__}). Cannot register "
+                    f"{transformation_class.__name__} (in {transformation_class.__module__})"
+                    ' under the same name — give one of them another name (@transformation("...") or the '
                     "class's `name` attribute)."
                 )
 
@@ -109,3 +116,16 @@ class TransformationRegistry:
 
 # Global singleton instance
 transformation_registry = TransformationRegistry()
+
+
+def _same_declaration(existing: Type[Any], new: Type[Any]) -> bool:
+    """True when ``new`` is ``existing`` declared again by the same code.
+
+    The same module and qualified name — of the ``@transformation`` function, else of
+    the class — as the pipeline registry decides: a declaration inside a hook
+    (``define_transformations`` runs again before every step), or a module imported a
+    second time. Two different functions or classes taking one name are still refused.
+    """
+    old: Any = getattr(existing, "_transform_fn", None) or existing
+    fresh: Any = getattr(new, "_transform_fn", None) or new
+    return (old.__module__, old.__qualname__) == (fresh.__module__, fresh.__qualname__)

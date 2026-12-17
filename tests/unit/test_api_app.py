@@ -111,7 +111,8 @@ class TestLifespan:
         app = api_app.create_app()
         with caplog.at_level(logging.WARNING, logger="reflowfy.api.app"):
             with TestClient(app) as client:
-                assert client.get("/pipelines").json() == {"pipelines": []}
+                body = client.get("/pipelines").json()
+        assert body["pipelines"] == [] and isinstance(body["problems"], list)
         assert "No pipelines registered" in caplog.text
         assert executors == []
         assert not [p for p in app.openapi()["paths"] if p.startswith("/pipelines/")]
@@ -133,6 +134,30 @@ class TestLifespan:
         assert "/pipelines/app_fine_pipeline/run" in paths
         assert "/pipelines/app_reserved_param/run" not in paths
         assert "Pipeline 'app_reserved_param' has no API route" in caplog.text
+
+    def test_pipelines_lists_the_projects_problems_with_url_passwords_hidden(
+        self, monkeypatch, isolated_registry, executors, no_logging_setup
+    ):
+        # A pipeline that failed to load or register used to just be missing from the list.
+        monkeypatch.setattr(api_app, "discover_and_load_pipelines", lambda: None)
+        monkeypatch.setattr(
+            api_app,
+            "project_problems",
+            lambda: [
+                "pipelines/orders.py: OperationalError: could not connect to "
+                "postgresql://app:hunter2@db:5432/x",
+                "pipeline 'orders' failed to register: KeyError: 'region'",
+            ],
+        )
+        with TestClient(api_app.create_app()) as client:
+            body = client.get("/pipelines").json()
+
+        assert body["pipelines"] == []
+        assert body["problems"] == [
+            "pipelines/orders.py: OperationalError: could not connect to "
+            "postgresql://app:***@db:5432/x",
+            "pipeline 'orders' failed to register: KeyError: 'region'",
+        ]
 
     def test_default_manager_url(self, monkeypatch, isolated_registry, executors):
         monkeypatch.delenv("REFLOW_MANAGER_URL", raising=False)
@@ -209,6 +234,24 @@ class TestBuiltinEndpoints:
         assert body["success_rate"] == 0.75
         assert body["no_data"] is False
 
+    def test_a_deduplicated_job_counts_as_completed(self, client, monkeypatch):
+        def manager(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "execution_id": "dedup",
+                    "state": "completed",
+                    "total_jobs": 3,
+                    "jobs_completed": 0,
+                    "deduplicated_jobs": 3,
+                    "jobs_failed": 0,
+                },
+            )
+
+        self._manager(monkeypatch, manager)
+        body = client.get("/executions/dedup/status").json()
+        assert (body["completed_jobs"], body["success_rate"]) == (3, 1.0)
+
     def test_execution_status_says_when_the_run_had_no_data(self, client, monkeypatch):
         def manager(request: httpx.Request) -> httpx.Response:
             return httpx.Response(
@@ -235,6 +278,19 @@ class TestBuiltinEndpoints:
         assert resp.status_code == 200
         assert resp.headers["access-control-allow-origin"] in ("*", "http://example.com")
 
+    def test_cors_never_echoes_an_origin_with_credentials(self, client):
+        # allow_credentials=True with "*" echoed any site back as trusted with credentials.
+        resp = client.options(
+            "/health",
+            headers={
+                "Origin": "http://evil.example",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+        assert resp.headers["access-control-allow-origin"] == "*"
+        assert "access-control-allow-credentials" not in resp.headers
+
 
 class TestMain:
     def test_main_discovers_wires_and_serves_on_configured_host_port(
@@ -244,7 +300,11 @@ class TestMain:
 
         served: Dict[str, Any] = {}
         monkeypatch.setattr(
-            uvicorn, "run", lambda app, host, port: served.update(app=app, host=host, port=port)
+            uvicorn,
+            "run",
+            lambda app, host, port, log_config: served.update(
+                app=app, host=host, port=port, log_config=log_config
+            ),
         )
         monkeypatch.setattr(
             api_app, "discover_and_load_pipelines", lambda: _register("app_main_pipeline")
@@ -258,13 +318,15 @@ class TestMain:
         assert served["port"] == 8123
         assert isinstance(served["app"], FastAPI)
         assert "/pipelines/app_main_pipeline/run" in served["app"].openapi()["paths"]
+        # The access log hides credentials passed as query parameters.
+        assert served["log_config"]["handlers"]["access"]["filters"] == ["redact_query"]
 
     def test_main_defaults(self, monkeypatch, isolated_registry, executors, no_logging_setup):
         import uvicorn
 
         served: Dict[str, Any] = {}
         monkeypatch.setattr(
-            uvicorn, "run", lambda app, host, port: served.update(host=host, port=port)
+            uvicorn, "run", lambda app, host, port, **kw: served.update(host=host, port=port)
         )
         monkeypatch.setattr(api_app, "discover_and_load_pipelines", lambda: None)
         monkeypatch.delenv("API_HOST", raising=False)

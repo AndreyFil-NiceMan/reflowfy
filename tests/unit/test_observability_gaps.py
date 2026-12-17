@@ -232,3 +232,15 @@ def test_elastic_destination_ships_only_to_elastic(
     assert [type(h) for h in managed] == [ElasticLogHandler]
     assert isinstance(managed[0].formatter, ECSJSONFormatter)
     assert logger.propagate is False
+
+
+def test_get_logger_of_a_module_name_is_not_doubled():
+    # get_logger(__name__) in reflowfy.destinations.api was reflowfy.reflowfy.destinations.api,
+    # so a level set on reflowfy.destinations missed it.
+    from reflowfy.observability.logging import get_logger
+
+    assert get_logger("reflowfy.destinations.api").name == "reflowfy.destinations.api"
+    assert get_logger("destinations.record").name == "reflowfy.destinations.record"
+    assert get_logger("reflowfy").name == "reflowfy"
+    assert get_logger().name == "reflowfy"
+    assert get_logger("reflowfyx").name == "reflowfy.reflowfyx"

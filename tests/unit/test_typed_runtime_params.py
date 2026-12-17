@@ -6,10 +6,13 @@ that the derived declaration is equivalent to the hand-written list it replaces,
 and that pipelines which declare nothing keep working exactly as before.
 """
 
+import re
 import warnings
-from typing import Any, Dict, List, Literal, Optional
+from datetime import date
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
-from typing_extensions import Annotated, NotRequired, Required
+import pytest
+from typing_extensions import Annotated, NotRequired, Required, TypedDict
 
 from reflowfy import (
     AbstractPipeline,
@@ -90,6 +93,68 @@ class TestParamsFromTypedDict:
         names = {p.name for p in params_from_typeddict(SampleParams)}
         assert "written_at_runtime" not in names
         assert "limit" in names, "a normal Param() key is still derived"
+
+
+class TestDeclarationsNoValueCanSatisfy:
+    """A type no JSON or CLI value passes, or a default its own type refuses, is refused
+    where it is declared: the pipeline used to load and then refuse every run."""
+
+    @pytest.mark.parametrize(
+        ("annotation", "shown"),
+        [
+            (date, "date"),
+            (Tuple[int, int], "Tuple[int, int]"),
+            (Set[str], "Set[str]"),
+            (Any, "Any"),
+        ],
+    )
+    def test_an_unsupported_type_is_refused(self, annotation: Any, shown: str) -> None:
+        params_type = TypedDict("OddParams", {"when": annotation}, total=False)
+
+        with pytest.raises(TypeError, match=rf"OddParams.when is annotated {re.escape(shown)}"):
+            params_from_typeddict(params_type)
+
+    def test_a_default_of_the_wrong_type_is_refused(self) -> None:
+        class BadDefault(RuntimeParams, total=False):
+            level: Annotated[NotRequired[int], Param("level", default="high")]
+
+        with pytest.raises(ValueError, match="BadDefault.level has a default that fails"):
+            params_from_typeddict(BadDefault)
+
+    def test_a_default_outside_its_choices_is_refused(self) -> None:
+        class BadChoice(RuntimeParams, total=False):
+            mode: Annotated[NotRequired[Literal["a", "b"]], Param("mode", default="c")]
+
+        with pytest.raises(ValueError, match="Invalid value for mode: 'c'"):
+            params_from_typeddict(BadChoice)
+
+    def test_the_pipeline_fails_to_construct_so_validate_reports_it(self) -> None:
+        class BadDefaultParams(RuntimeParams, total=False):
+            level: Annotated[NotRequired[int], Param("level", default="high")]
+
+        saved_failures = dict(pipeline_registry._failures)
+        try:
+
+            class BadDefaultPipeline(AbstractPipeline[BadDefaultParams]):
+                name = "unit_bad_default_params"
+
+                def define_source(self, runtime_params: BadDefaultParams) -> List[Any]:
+                    return []
+
+                def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+                    return []
+
+                def define_destination(self, records: Any, runtime_params: Any) -> Any:
+                    return None
+
+            assert "unit_bad_default_params" not in pipeline_registry.list_names()
+            assert (
+                "has a default that fails"
+                in pipeline_registry.failures()["unit_bad_default_params"]
+            )
+        finally:
+            pipeline_registry._failures.clear()
+            pipeline_registry._failures.update(saved_failures)
 
 
 class TestDerivedDefineParameters:

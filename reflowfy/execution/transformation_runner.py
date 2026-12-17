@@ -270,11 +270,14 @@ def _check_append_only(pipeline: Any, current: List[Any], applied: List[AppliedS
     replaced an earlier step used to shift every later one silently: a step ran twice
     or never, depending on where the change was.
     """
+    # The error names the step that went missing or changed, not the pipeline: a
+    # reader took the pipeline's name for a transformation's.
+    owner = f"define_transformations of pipeline {getattr(pipeline, 'name', '<unknown>')!r}"
     if len(current) < len(applied):
         raise TransformationError(
-            transformation_name=getattr(pipeline, "name", "<unknown>"),
+            transformation_name=applied[len(current)].name,
             message=(
-                f"define_transformations returned {len(current)} step(s) after "
+                f"{owner} returned {len(current)} step(s) after "
                 f"{len(applied)} had run; the list may only grow (append steps, don't "
                 "remove them)"
             ),
@@ -283,13 +286,24 @@ def _check_append_only(pipeline: Any, current: List[Any], applied: List[AppliedS
         now = step_name(current[index])
         if now != step.name:
             raise TransformationError(
-                transformation_name=getattr(pipeline, "name", "<unknown>"),
+                transformation_name=step.name,
                 message=(
-                    f"define_transformations changed step {index + 1} from {step.name!r} to "
+                    f"{owner} changed step {index + 1} from {step.name!r} to "
                     f"{now!r} after it had run; the list may only grow (append steps, "
                     "don't replace or reorder them)"
                 ),
             )
+
+
+def _not_a_record_list(value: object) -> Optional[str]:
+    """Why a batch step's return is not a list of records, or None when it is."""
+    if isinstance(value, (list, tuple)):
+        return None
+    forgot = " (did it forget `return records`?)" if value is None else ""
+    return (
+        f"returned {type(value).__name__}; a batch transformation returns a list of "
+        f"records{forgot}"
+    )
 
 
 async def _apply_steps(
@@ -395,6 +409,17 @@ async def _apply_steps(
                     ),
                     retry,
                     step=step_name(transformation),
+                )
+            wrong = _not_a_record_list(transformed)
+            if wrong:
+                # It failed later with "object of type 'NoneType' has no len()", no step.
+                raise TransformationError(
+                    transformation_name=step_name(transformation),
+                    message=wrong,
+                    original_error=TypeError(wrong),
+                    step_index=applied_count,
+                    records_in=records_in,
+                    applied_steps=list(applied),
                 )
             if getattr(pipeline, "validate_steps", False):
                 await asyncio.to_thread(

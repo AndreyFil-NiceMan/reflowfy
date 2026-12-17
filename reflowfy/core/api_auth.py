@@ -10,7 +10,7 @@ import hmac
 import json
 import logging
 import os
-from typing import Any, Awaitable, Callable, Dict, MutableMapping, Optional
+from typing import Any, Awaitable, Callable, Dict, MutableMapping, Optional, cast
 
 logger = logging.getLogger(__name__)
 
@@ -101,9 +101,39 @@ class BearerTokenMiddleware:
 def install_api_auth(app: Any, service: str) -> None:
     """Add :class:`BearerTokenMiddleware` to a FastAPI app and log whether it is on."""
     app.add_middleware(BearerTokenMiddleware, service=service)
+    _declare_bearer_scheme(app)
     enabled = api_token() is not None
     logger.info(
         "API token authentication %s",
         f"on ({API_TOKEN_ENV} set; /health and /metrics stay open)" if enabled else "off",
         extra={"event": "auth_configured", "enabled": enabled},
     )
+
+
+def _declare_bearer_scheme(app: Any) -> None:
+    """Declare the bearer token in the OpenAPI document, so Swagger's Authorize works.
+
+    The middleware enforces it; without this the spec said nothing about auth and
+    generated clients sent no token. Declared whether or not the token is set (it is
+    read per request); the description says when it applies.
+    """
+    build = app.openapi
+
+    def openapi() -> Dict[str, Any]:
+        if app.openapi_schema:
+            return cast(Dict[str, Any], app.openapi_schema)
+        schema = cast(Dict[str, Any], build())
+        components = schema.setdefault("components", {})
+        components.setdefault("securitySchemes", {})["bearerAuth"] = {
+            "type": "http",
+            "scheme": "bearer",
+            "description": f"Required when {API_TOKEN_ENV} is set on the service.",
+        }
+        schema["security"] = [{"bearerAuth": []}]
+        for path in OPEN_PATHS:  # served without a token: say so per operation
+            for operation in schema.get("paths", {}).get(path, {}).values():
+                operation["security"] = []
+        app.openapi_schema = schema
+        return schema
+
+    app.openapi = openapi
