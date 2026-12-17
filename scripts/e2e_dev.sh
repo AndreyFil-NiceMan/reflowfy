@@ -45,7 +45,7 @@ WORKSPACE="$PROJECT_ROOT/e2e_workspace"
 source "$PROJECT_ROOT/scripts/e2e_lib.sh"
 
 # Bump when the way the dependency image is built changes.
-DEPS_IMAGE_RECIPE=1
+DEPS_IMAGE_RECIPE=2
 DEV_COMPOSE=docker-compose.dev.yml
 DEV_INFRA_COMPOSE=docker-compose.dev-infra.yml
 DEV_DIST_COMPOSE=docker-compose.dev-dist.yml
@@ -170,6 +170,9 @@ _build_deps_image() {
         log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
         return 1
     }
+    # boto3 is an optional extra; the S3 tests (moto in the infra stack) need it, as in
+    # the full run's image.
+    echo "boto3>=1.34.0" >> "$ctx/e2e-requirements.txt"
     # Same edit as the full run's, minus the wheel.
     sed -i "s|^RUN \(.*\)uv pip install \"reflowfy.*|COPY e2e-requirements.txt /tmp/e2e-requirements.txt\nRUN \1uv pip install -r /tmp/e2e-requirements.txt|" "$ctx/Dockerfile.base"
     grep -q "uv pip install -r /tmp/e2e-requirements.txt" "$ctx/Dockerfile.base" || {
