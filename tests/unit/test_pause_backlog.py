@@ -104,6 +104,12 @@ async def test_a_handed_back_job_is_not_marked_dispatched_by_the_sends_that_prec
         assert [job.job_id for job in JobManager(db).get_pending_jobs("e", 10)] == ["j"]
     engine.dispose()
 
+    # The same race with the message still in Kafka (no worker took it, no
+    # next_attempt_at): only the paused check keeps the job pending.
+    still_in_kafka = tmp_path / "still_in_kafka"
+    still_in_kafka.mkdir()
+    assert await _mark_paused_job(still_in_kafka, sent_after) == "pending"
+
 
 @pytest.mark.real_claim
 async def test_a_running_execution_still_claims(tmp_path):
@@ -163,3 +169,48 @@ async def test_the_message_is_skipped_counted_and_commits(monkeypatch):
         metrics.jobs_processed_total.labels(pipeline="p", status="paused")._value.get()
         == before + 1
     )
+
+
+async def _mark_paused_job(tmp_path: Any, sent_after: Any) -> str:
+    # /pause lands between the send and the loop's grouped mark, and no worker has taken
+    # the message yet: the job has no next_attempt_at, so only the paused check keeps it
+    # pending (marked dispatched it would wait out the dispatch lease after /resume).
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from reflowfy.reflow_manager.job_manager import JobManager
+
+    url = await _db(tmp_path, "paused", "pending")
+    engine = create_engine(url.replace("+aiosqlite", ""))
+    with sessionmaker(bind=engine)() as db:
+        assert db.query(Job.next_attempt_at).filter(Job.job_id == "j").scalar() is None
+        JobManager(db).mark_jobs_dispatched(["j"], sent_after=sent_after)
+    engine.dispose()
+    return str((await _job(url))["state"])
+
+
+@pytest.mark.real_claim
+async def test_a_paused_runs_job_still_in_kafka_is_not_marked_dispatched(tmp_path):
+    sent_after = datetime.now(timezone.utc).replace(tzinfo=None)
+    assert await _mark_paused_job(tmp_path, sent_after) == "pending"
+
+
+@pytest.mark.real_claim
+async def test_a_paused_runs_job_is_not_marked_dispatched_without_a_send_time(tmp_path):
+    assert await _mark_paused_job(tmp_path, None) == "pending"
+
+
+@pytest.mark.real_claim
+async def test_a_running_runs_sent_job_is_marked_dispatched(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from reflowfy.reflow_manager.job_manager import JobManager
+
+    url = await _db(tmp_path, "running", "pending")
+    sent_after = datetime.now(timezone.utc).replace(tzinfo=None)
+    engine = create_engine(url.replace("+aiosqlite", ""))
+    with sessionmaker(bind=engine)() as db:
+        JobManager(db).mark_jobs_dispatched(["j"], sent_after=sent_after)
+        assert (await _job(url))["state"] == "dispatched"
+    engine.dispose()
