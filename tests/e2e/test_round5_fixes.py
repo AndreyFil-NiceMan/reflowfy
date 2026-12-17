@@ -341,7 +341,9 @@ class TestApiHealthProbe:
 
         assert stats["state"] == "failed", stats
         (job,) = _jobs(manager, execution_id)
-        assert job["error_message"] == "Destination health check failed", job
+        # The job's error says what the probe saw, not only that it failed.
+        assert job["error_message"].startswith("Destination health check failed: "), job
+        assert "answered HTTP 503" in job["error_message"], job
         assert _gaps(run, "health") == []  # nothing sent
         line = _log_line("health_check_failed", execution_id)
         assert (line["status_code"], line["probe"]) == (503, "HEAD"), line

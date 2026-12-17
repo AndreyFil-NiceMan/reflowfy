@@ -2,7 +2,7 @@
 No real Kafka: a fake producer records every send."""
 
 import asyncio
-from typing import Any, Dict, List
+from typing import Any, Dict, List, cast
 from unittest.mock import patch
 
 import pytest
@@ -122,3 +122,31 @@ class TestMessageKey:
         assert "key" not in dest._producer_kwargs()
         assert "value_field" not in dest._producer_kwargs()
 
+
+class TestTopicName:
+    """A name no cluster accepts is refused when the destination is built. It used
+    to wait out the metadata timeout, about a minute per attempt, then fail as a
+    retryable UnknownTopicOrPartitionError."""
+
+    @pytest.mark.parametrize("topic", ["", "bad topic!", "a/b", ".", "..", "x" * 250])
+    def test_an_invalid_topic_name_is_refused(self, topic: str):
+        with pytest.raises(ValueError, match="topic"):
+            kafka_destination(bootstrap_servers="k:9092", topic=topic)
+
+    def test_a_topic_that_is_not_a_string_is_refused(self):
+        with pytest.raises(ValueError, match="non-empty str"):
+            kafka_destination(bootstrap_servers="k:9092", topic=cast(Any, None))
+
+    @pytest.mark.parametrize("topic", ["orders", "orders.eu-1_v2", "x" * 249])
+    def test_a_valid_topic_name_is_kept(self, topic: str):
+        assert kafka_destination(bootstrap_servers="k:9092", topic=topic).config["topic"] == topic
+
+
+def test_a_record_that_is_not_json_names_the_type_not_the_value():
+    import datetime
+
+    destination = kafka_destination(bootstrap_servers="k:9092", topic="t")
+    with pytest.raises(
+        ValueError, match="record 2 of 2 is not JSON serializable: a datetime value"
+    ):
+        destination.check_messages([{"a": 1}, {"at": datetime.datetime(2026, 1, 1)}])

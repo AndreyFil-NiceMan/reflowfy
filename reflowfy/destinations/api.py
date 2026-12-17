@@ -21,7 +21,7 @@ from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.http_auth import build_auth_headers, check_auth_type
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.record_steps import default_record_concurrency
-from reflowfy.core.health import log_unhealthy
+from reflowfy.core.health import log_unhealthy, note_unhealthy
 
 logger = get_logger(__name__)
 
@@ -544,6 +544,11 @@ class ApiDestination(BaseDestination):
                     "status_code": response.status_code,
                     "probe": response.request.method,
                 },
+            )
+            note_unhealthy(
+                f"API destination: {response.request.method} "
+                f"{response.request.url.scheme}://{response.request.url.netloc.decode()} "
+                f"answered HTTP {response.status_code}"
             )
             return False
         except Exception as exc:

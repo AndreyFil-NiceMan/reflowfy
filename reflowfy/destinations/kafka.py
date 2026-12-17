@@ -9,6 +9,7 @@ import functools
 import inspect
 import json
 import logging
+import re
 import ssl
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Union, cast
 from aiokafka import AIOKafkaProducer
@@ -17,7 +18,7 @@ from reflowfy.core.kafka_settings import connection_kwargs
 from reflowfy.core.record_templates import fill
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.core.exceptions import DestinationError
-from reflowfy.core.health import log_unhealthy
+from reflowfy.core.health import log_unhealthy, note_unhealthy
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,7 @@ class KafkaDestination(BaseDestination):
                 that raises, fails the job before anything is sent.
             **producer_config: Additional producer configuration
         """
+        _check_topic(topic)
         headers_fn, static_headers = _check_headers(headers)
         key_fn, static_key = _check_key(key)
         config = {
@@ -411,7 +413,7 @@ class KafkaDestination(BaseDestination):
             except (TypeError, ValueError) as e:
                 raise ValueError(
                     f"kafka_destination: record {index + 1} of {len(records)} is not JSON "
-                    f"serializable: {type(e).__name__}"
+                    f"serializable: {_json_problem(e)}"
                 ) from e
         return per_record, keys, values
 
@@ -556,6 +558,9 @@ class KafkaDestination(BaseDestination):
                 consumer_group_id,
                 extra={"event": "kafka_lag_high", "lag": lag, "lag_threshold": threshold},
             )
+            note_unhealthy(
+                f"Kafka destination: lag {lag} of group '{consumer_group_id}' exceeds {threshold}"
+            )
             return False
 
         return True
@@ -567,6 +572,34 @@ class KafkaDestination(BaseDestination):
             await self._producer.stop()
             self._producer = None
             self._started = False
+
+
+# Kafka's own rule (org.apache.kafka.common.internals.Topic). A name outside it used
+# to wait out the metadata timeout, about a minute per attempt, and then fail as
+# UnknownTopicOrPartitionError, a retryable error.
+_TOPIC_NAME = re.compile(r"[A-Za-z0-9._-]{1,249}")
+
+
+def _check_topic(topic: object) -> None:
+    """Refuse a topic name no Kafka cluster accepts, when the destination is built."""
+    if not isinstance(topic, str) or not topic:
+        raise ValueError(f"kafka_destination: topic must be a non-empty str, got {topic!r}")
+    if topic in (".", "..") or not _TOPIC_NAME.fullmatch(topic):
+        raise ValueError(
+            f"kafka_destination: topic {topic!r} is not a valid Kafka topic name "
+            "(1-249 characters of letters, digits, '.', '_' and '-'; not '.' or '..')"
+        )
+
+
+_JSON_TYPE = re.compile(r"Object of type (\w+) is not JSON serializable")
+
+
+def _json_problem(exc: Exception) -> str:
+    """What json.dumps refused, by type name only (its other messages quote no value)."""
+    found = _JSON_TYPE.search(str(exc))
+    if found:
+        return f"a {found.group(1)} value (convert it to a str, number, list or dict)"
+    return type(exc).__name__
 
 
 def _check_headers(headers: object) -> Tuple[Optional[HeadersFn], Optional[Dict[str, str]]]:

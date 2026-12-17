@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, cast
 
 from reflowfy.core.async_utils import call_hook
 from reflowfy.core.exceptions import pipeline_step
+from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
 from reflowfy.core.record_rate import RecordRateStopped, record_rate_scope
 from reflowfy.core.registry import pipeline_registry
@@ -500,12 +501,13 @@ class WorkerExecutor(JobStore):
                 stats.end_time = time.time()
                 return True
 
-            if not await destination.health_check():
-                logger.error(
-                    "Destination health check failed", extra={"event": "destination_unhealthy"}
-                )
+            with health_reasons() as reasons:
+                healthy = await destination.health_check()
+            if not healthy:
+                unhealthy = unhealthy_message(reasons)
+                logger.error(unhealthy, extra={"event": "destination_unhealthy"})
                 stats.success = False
-                stats.error = "Destination health check failed"
+                stats.error = unhealthy
                 stats.end_time = time.time()
                 if claimed_record_hashes:
                     await self._release_claims(claimed_record_hashes, job_id)
@@ -515,7 +517,7 @@ class WorkerExecutor(JobStore):
                     execution_id,
                     job_id,
                     stats,
-                    DestinationError("health_check", "Destination health check failed"),
+                    DestinationError("health_check", unhealthy),
                 )
                 return False
 

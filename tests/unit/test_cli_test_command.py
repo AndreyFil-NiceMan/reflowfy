@@ -775,7 +775,7 @@ class TestRun:
         assert result.exit_code == 1
         payload = json.loads(result.stdout)
         assert payload["ok"] is False
-        assert payload["batches"][0]["error"]["message"] == "destination health check failed"
+        assert payload["batches"][0]["error"]["message"] == "Destination health check failed"
         dest.send_with_retry.assert_not_called()
 
     def test_step_that_empties_the_batch_is_flagged(self):

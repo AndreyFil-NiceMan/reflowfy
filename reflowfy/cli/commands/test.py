@@ -29,6 +29,7 @@ if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotation
     from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.cli.utils import console, masked
 from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
 from reflowfy.destinations.pool import loop_pool_scope
@@ -95,8 +96,10 @@ def _send_job(
         # is this job's too, closed when the scope ends.
         async with loop_pool_scope():
             try:
-                if not await destination.health_check():
-                    raise PipelineError("destination health check failed")
+                with health_reasons() as reasons:
+                    healthy = await destination.health_check()
+                if not healthy:
+                    raise PipelineError(unhealthy_message(reasons))
                 await destination.send_with_retry(records, job_params)
             finally:
                 # A duck-typed destination may have no close().
