@@ -53,7 +53,7 @@ from reflowfy.store.states import JobState
 from reflowfy.store.token_bucket import record_bucket_key
 
 from reflowfy.worker.job_stats import JobStats, report_steps
-from reflowfy.worker.job_store import JobStore
+from reflowfy.worker.job_store import PAUSED_EXECUTION, JobStore
 
 logger = get_logger("worker.executor")
 
@@ -357,7 +357,13 @@ class WorkerExecutor(JobStore):
             # without the claim each delivery ran the job again and wrote it twice.
             blocking_state = await self._claim_job(job_id, stats)
             if blocking_state is not None:
-                if blocking_state == JobState.CANCELLED:
+                if blocking_state == PAUSED_EXECUTION:
+                    logger.info(
+                        "Execution is paused — job handed back unstarted; resume sends it",
+                        extra={"event": "job_paused"},
+                    )
+                    stats.paused = True
+                elif blocking_state == JobState.CANCELLED:
                     logger.info(
                         "Execution was cancelled — skipping job", extra={"event": "job_cancelled"}
                     )

@@ -35,6 +35,9 @@ from reflowfy.worker.job_stats import JobStats
 
 logger = get_logger("worker.executor")
 
+# What _claim_job returns for a job of a paused execution (it is no job state).
+PAUSED_EXECUTION = "execution_paused"
+
 
 class JobStore:
     """A worker's database session factory and every write it makes about a job."""
@@ -86,27 +89,34 @@ class JobStore:
 
         Returns None when this delivery should run the job — it claimed it, or the
         job has no row (an untracked message). Otherwise returns the state that
-        blocks it (running elsewhere, or already finished).
+        blocks it (running elsewhere, or already finished), or ``PAUSED_EXECUTION``
+        when its execution is paused: the job was put back to ``pending`` unstarted.
 
         Fails open: if the database is unreachable the job runs anyway, which is
         the at-least-once behaviour from before claims existed.
         """
-        from sqlalchemy import select, update
+        from sqlalchemy import exists, select, update
 
         from sqlalchemy import or_
 
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         token = uuid.uuid4().hex
+        paused = exists().where(
+            Execution.execution_id == Job.execution_id,
+            Execution.state == ExecutionState.PAUSED,
+        )
         try:
             async with self._async_session() as db:
                 # A pending job whose job_retry backoff has not passed is not claimed: an
-                # old message delivered again must not cut the backoff short.
+                # old message delivered again must not cut the backoff short. Nor is a
+                # job of a paused execution (below).
                 result = await db.execute(
                     update(Job)
                     .where(
                         Job.job_id == job_id,
                         Job.state.in_(JobState.UNSTARTED),
                         or_(Job.next_attempt_at.is_(None), Job.next_attempt_at <= now),
+                        ~paused,
                     )
                     .values(
                         state=JobState.RUNNING,
@@ -121,9 +131,22 @@ class JobStore:
                     if stats is not None:
                         stats.claim_token = token
                     return None
+                # Paused: the whole backlog may already be in Kafka (up to
+                # MAX_IN_FLIGHT_JOBS), so a pause that only stopped the manager's sends
+                # let the workers carry on. The job goes back to pending, unstarted;
+                # /resume's loop sends it again.
+                handed_back = await db.execute(
+                    update(Job)
+                    .where(Job.job_id == job_id, Job.state.in_(JobState.UNSTARTED), paused)
+                    .values(state=JobState.PENDING, updated_at=now)
+                )
                 state = (
-                    await db.execute(select(Job.state).where(Job.job_id == job_id))
-                ).scalar_one_or_none()
+                    PAUSED_EXECUTION
+                    if (getattr(handed_back, "rowcount", 0) or 0) == 1
+                    else (
+                        await db.execute(select(Job.state).where(Job.job_id == job_id))
+                    ).scalar_one_or_none()
+                )
                 await db.commit()
                 return state
         except Exception:
