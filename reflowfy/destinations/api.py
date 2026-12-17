@@ -174,6 +174,7 @@ class ApiDestination(BaseDestination):
         if params_field is not None and params_field == body_field:
             raise ValueError("api_destination: params_field= and body_field= must differ")
         check_auth_type(auth_type)
+        _check_timeout(timeout)
         config = {
             "url": url,
             "method": method.upper(),
@@ -596,6 +597,20 @@ class ApiDestination(BaseDestination):
         if self._client:
             await self._client.aclose()
             self._client = None
+
+
+def _check_timeout(timeout: object) -> None:
+    """``ValueError`` now, in ``define_destination``, for a timeout httpx would refuse.
+
+    It used to be found at the first request, as ``Invalid request: TypeError`` naming
+    no option, and that error is permanent: the job failed, never retried.
+    """
+    number = isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+    if not (timeout is None or (number and cast(float, timeout) > 0)):
+        raise ValueError(
+            f"api_destination: timeout= must be a number of seconds > 0 (or None for "
+            f"none); got {type(timeout).__name__} {timeout!r}"
+        )
 
 
 def api_destination(

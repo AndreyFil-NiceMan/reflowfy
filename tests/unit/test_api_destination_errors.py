@@ -431,3 +431,17 @@ class TestRequestsHttpxRefusesToBuild:
             )
 
         assert "SECRET" not in caplog.text and "message withheld" in caplog.text
+
+
+class TestTimeoutIsCheckedWhenBuilt:
+    """A bad timeout failed at the first request as ``Invalid request: TypeError``,
+    naming no option, and permanently (never retried)."""
+
+    @pytest.mark.parametrize("bad", ["bad", 0, -1, float("nan"), True, [5]])
+    def test_a_bad_timeout_is_refused_naming_the_option(self, bad: Any):
+        with pytest.raises(ValueError, match=r"timeout= must be a number of seconds > 0"):
+            api_destination(url="http://h", timeout=bad)
+
+    @pytest.mark.parametrize("good", [0.5, 30, None])
+    def test_a_good_timeout_is_kept(self, good: Any):
+        assert api_destination(url="http://h", timeout=good).config["timeout"] == good

@@ -583,6 +583,11 @@ def register(app: typer.Typer) -> None:
                 + ", ".join(f"{name}: {n}" for name, n in by_step.items())
                 + ")"
             )
+        # A dropped job was only in its own batch's line; "N skipped" beside it counts
+        # records, which read as if it counted the drops.
+        dropped = sum(len(r.jobs_dropped) for r in reports)
+        if dropped:
+            outcome += f", {dropped} job(s) dropped by SkipJob"
 
         if failed:
             console.print(

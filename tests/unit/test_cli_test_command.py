@@ -748,6 +748,8 @@ class TestRun:
         assert result.exit_code == 0, result.output
         assert "Job dropped by pipeline (SkipJob): not this one" in result.output
         assert "No records returned from source" not in result.output
+        # The summary says so too, apart from the records skipped.
+        assert "Test complete: 0 records processed, 1 job(s) dropped by SkipJob" in result.output
         dest.send_with_retry.assert_not_called()
         [rec] = [r for r in skip_logs if getattr(r, "event", None) == "job_dropped"]
         assert rec.__dict__["skip_reason"] == "not this one"

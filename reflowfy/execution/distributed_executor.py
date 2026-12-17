@@ -276,6 +276,9 @@ class DistributedExecutor:
                 status.metadata["upstream_error"] = True  # the API answers 502, not 422
             if accepted is None:
                 status.metadata["outcome_unknown"] = True
+            elif not accepted:
+                # Never sent, or the manager says it has none: the id names nothing.
+                status.metadata["not_created"] = True
 
             return status
 

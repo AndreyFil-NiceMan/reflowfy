@@ -34,9 +34,10 @@ def _check_status(status: Any) -> None:
         raise HTTPException(
             status_code=502 if status.metadata.get("upstream_error") else 422,
             detail=(
-                # The manager refused it: no execution exists under the id we picked.
+                # The manager refused it, or never got it: no execution exists under the
+                # id we picked (a 502 used to name it, and its /status answered 404).
                 {"error": status.error_message}
-                if status.metadata.get("rejected")
+                if status.metadata.get("rejected") or status.metadata.get("not_created")
                 else {"error": status.error_message, "execution_id": status.execution_id}
             ),
         )

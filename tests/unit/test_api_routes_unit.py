@@ -324,6 +324,25 @@ class TestRunRouteRequests:
         assert resp.status_code == 422
         assert resp.json()["detail"] == {"error": "Parameter 'records' must not be empty"}
 
+    def test_a_run_the_manager_never_got_names_no_execution(self, make_pipeline):
+        # The manager refused the API's own token: a 502 named an id whose /status was 404.
+        failed = _executor(ExecutionState.FAILED, error="The manager refused the API's token")
+        execute = failed.execute.side_effect
+
+        def never_created(pipeline: Any, runtime_params: Any, **kwargs: Any) -> Any:
+            status = execute(pipeline, runtime_params, **kwargs)
+            status.metadata.update(upstream_error=True, not_created=True)
+            return status
+
+        failed.execute.side_effect = never_created
+        pipeline = make_pipeline("routes_never_created", ScalarParams)
+        client = TestClient(_app(pipeline, failed))
+
+        resp = client.post("/pipelines/routes_never_created/run")
+
+        assert resp.status_code == 502
+        assert resp.json()["detail"] == {"error": "The manager refused the API's token"}
+
     def test_optional_body_params_do_not_require_a_body(self, make_pipeline):
         pipeline = make_pipeline("routes_optional_body", OptionalBodyParams)
         client = TestClient(_app(pipeline))

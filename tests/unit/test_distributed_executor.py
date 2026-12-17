@@ -142,6 +142,7 @@ class TestExecute:
         assert status.metadata["upstream_error"] is True  # the API answers 502
         assert "rejected" not in status.metadata and "outcome_unknown" not in status.metadata
         assert [r.method for r in requests] == ["POST"]  # nothing was created to ask about
+        assert status.metadata["not_created"] is True  # so the 502 names no execution_id
 
     @pytest.mark.parametrize(
         ("body", "expected"),
