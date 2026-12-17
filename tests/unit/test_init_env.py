@@ -76,6 +76,7 @@ def test_init_scaffolds_a_uv_project_and_no_requirements_txt(tmp_path: Path) -> 
     assert 'name = "my-orders"' in text
     assert f'"reflowfy>={reflowfy.__version__}",' in text
     assert "[tool.uv]" in text and "package = false" in text
+    assert 'asyncio_mode = "auto"' in text  # the starter's async tests run with no marker
     if sys.version_info >= (3, 11):  # tomllib; 3.10 still checks the text above
         import tomllib
 
