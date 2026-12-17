@@ -584,6 +584,17 @@ def test_run_coroutine_sync_without_a_loop():
     assert run_coroutine_sync(answer()) == 42
 
 
+def test_run_coroutine_sync_does_not_chain_its_loop_probe_to_an_error():
+    # The job's error was raised inside the probe's `except RuntimeError`, so its
+    # traceback opened with "RuntimeError: no running event loop".
+    async def fail() -> int:
+        raise ValueError("the job's own error")
+
+    with pytest.raises(ValueError, match="the job's own error") as caught:
+        run_coroutine_sync(fail())
+    assert caught.value.__context__ is None
+
+
 # --------------------------------------------------------------------------------
 # Worker path
 # --------------------------------------------------------------------------------

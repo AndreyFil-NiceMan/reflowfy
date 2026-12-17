@@ -316,6 +316,18 @@ class TestRunPipeline:
         with pytest.raises(AssertionError, match="dropped jobs: none"):
             assert_job_dropped(run_pipeline(Orders, records=[]))
 
+    def test_count_asserts_say_when_the_run_failed(self):
+        # A failed step cut the run short and the counts looked merely wrong.
+        failed = run_pipeline(Orders, records=[{"no_amount": 1}])
+        assert not failed.ok
+        with pytest.raises(AssertionError, match=r"pipeline 'tk_orders' failed \(.*so the run"):
+            assert_skipped(failed, reason="too small", count=3)
+        with pytest.raises(AssertionError, match=r"failed \(.*dropped jobs: none"):
+            assert_job_dropped(failed)
+        with pytest.raises(AssertionError) as plain:
+            assert_skipped(run_pipeline(Orders, records=[{"amount": 5}]), count=2)
+        assert "failed" not in str(plain.value)
+
 
 class TestPushPipeline:
     def _pipeline(self) -> Any:

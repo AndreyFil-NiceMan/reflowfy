@@ -459,6 +459,10 @@ class TestParams:
             result = invoke("cli_empty_int", "--no-input", "--dry-run", "-p", "env=x", "-p", flag)
             assert result.exit_code == 2, result.output
             assert "empty value for a" in result.output
+        result = invoke(
+            "cli_empty_int", "--no-input", "--dry-run", "-p", "env=x", "-p", "limit_rows="
+        )
+        assert "empty value for an integer parameter" in result.output  # was "a integer"
         # A str parameter may be empty.
         result = invoke("cli_empty_int", "--no-input", "--dry-run", "-p", "env=")
         assert result.exit_code == 0, result.output

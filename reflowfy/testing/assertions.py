@@ -17,6 +17,16 @@ def assert_ok(result: PipelineResult) -> None:
         ) from result.error
 
 
+def _failed_note(result: PipelineResult) -> str:
+    """What to put first when the run failed: the count asserted on was cut short by it."""
+    if result.error is None:
+        return ""
+    return (
+        f"pipeline '{result.pipeline}' failed ({type(result.error).__name__}: {result.error}), "
+        "so the run stopped early: "
+    )
+
+
 def _sort_key(record: Any) -> str:
     return repr(to_json_safe(record))
 
@@ -63,9 +73,9 @@ def assert_skipped(
         return
     wanted = "at least 1" if count is None else str(count)
     raise AssertionError(
-        f"expected {wanted} record(s) skipped {what}, got {actual}. "
+        f"{_failed_note(result)}expected {wanted} record(s) skipped {what}, got {actual}. "
         f"Skip reasons: {reasons or 'none'}"
-    )
+    ) from result.error
 
 
 def assert_job_dropped(result: PipelineResult, reason: Optional[str] = None) -> None:
@@ -74,7 +84,9 @@ def assert_job_dropped(result: PipelineResult, reason: Optional[str] = None) -> 
     if dropped and (reason is None or reason in dropped):
         return
     what = f"for {reason!r}" if reason is not None else "(SkipJob)"
-    raise AssertionError(f"expected a job dropped {what}; dropped jobs: {dropped or 'none'}")
+    raise AssertionError(
+        f"{_failed_note(result)}expected a job dropped {what}; dropped jobs: {dropped or 'none'}"
+    ) from result.error
 
 
 def assert_valid_records(record_type: Any, records: List[Any]) -> None:

@@ -16,6 +16,11 @@ from reflowfy.cli.utils import console, masked_value
 from reflowfy.execution.job_runner import preview_runtime_params
 
 
+def _article(word: str) -> str:
+    """'an' before a vowel ("an integer"), else 'a'."""
+    return "an" if word[:1].lower() in "aeiou" else "a"
+
+
 def build_flat_params(pipeline: "AbstractPipeline[Any]", params: Dict[str, Any]) -> Dict[str, Any]:
     """The flat runtime_params a run starts from (mirrors the local executor)."""
     return preview_runtime_params(pipeline.name, params)
@@ -228,8 +233,9 @@ def collect_params(
                 # An empty value is not a number, a bool or a list; it used to pass as
                 # "" and fail inside a step with a TypeError (exit 1).
                 console.print(
-                    f"[red]❌ --param {escape(param.name)}: empty value for a "
-                    f"{escape(param.type_name)} parameter; leave the --param out to use "
+                    f"[red]❌ --param {escape(param.name)}: empty value for "
+                    f"{_article(param.type_name)} {escape(param.type_name)} parameter; "
+                    "leave the --param out to use "
                     "the default[/red]"
                 )
                 raise typer.Exit(2)
