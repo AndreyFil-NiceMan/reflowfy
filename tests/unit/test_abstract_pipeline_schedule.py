@@ -93,6 +93,45 @@ def test_invalid_cron_raises_at_class_definition():
                 return []
 
 
+@pytest.mark.parametrize("cron, fields", [("0 0 1 * * *", 6), ("0 0 *", 3)])
+def test_a_cron_without_five_fields_is_refused(cron, fields):
+    # croniter takes "0 0 1 * * *" (6 fields, seconds last): it fired every second.
+    with pytest.raises(ValueError, match=f"invalid cron.*this one has {fields} fields"):
+
+        class _SixFieldPipeline(AbstractPipeline):
+            name = "six_field_cron_pipeline_unit"
+            schedules = [ScheduledRun(name="default", cron=cron)]
+
+            def define_source(self, runtime_params):
+                return MagicMock()
+
+            def define_destination(self, records, runtime_params):
+                return MagicMock()
+
+            def define_transformations(self, records, runtime_params):
+                return []
+
+
+def test_a_cron_alias_is_accepted():
+    class _AliasPipeline(AbstractPipeline):
+        name = "alias_cron_pipeline_unit"
+        schedules = [ScheduledRun(name="default", cron="@daily")]
+
+        def define_source(self, runtime_params):
+            return MagicMock()
+
+        def define_destination(self, records, runtime_params):
+            return MagicMock()
+
+        def define_transformations(self, records, runtime_params):
+            return []
+
+    try:
+        assert pipeline_registry.get("alias_cron_pipeline_unit") is not None
+    finally:
+        pipeline_registry.unregister("alias_cron_pipeline_unit")
+
+
 def test_duplicate_schedule_name_raises_at_class_definition():
     with pytest.raises(ValueError, match="duplicate schedule name"):
 

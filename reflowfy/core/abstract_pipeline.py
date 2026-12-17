@@ -124,11 +124,16 @@ def _validate_schedules(schedules: List["ScheduledRun"], pipeline_name: str) -> 
             )
         seen_names.add(run.name)
 
-        if not croniter.is_valid(run.cron):
+        fields = run.cron.split()
+        # croniter also takes 6 fields (seconds last): "0 0 1 * * *" ran every second.
+        five_fields = len(fields) == 5 or (len(fields) == 1 and fields[0].startswith("@"))
+        if not five_fields or not croniter.is_valid(run.cron):
             raise ValueError(
                 f"Pipeline '{pipeline_name}' schedule '{run.name}' has invalid cron "
                 f"expression: '{run.cron}'. "
-                f"(reflowfy uses 5-field cron: minute hour day month weekday)"
+                f"(reflowfy uses 5-field cron: minute hour day month weekday"
+                + (f"; this one has {len(fields)} fields" if not five_fields else "")
+                + ")"
             )
 
 
