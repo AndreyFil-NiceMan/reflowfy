@@ -1,0 +1,68 @@
+# Reflowfy UI: status (2026-12-18)
+
+The plan is in [PLAN.md](PLAN.md) (UI plus ClickHouse, four backend phases and UI steps
+U0–U7). [BACKEND_GAPS.md](BACKEND_GAPS.md) has each screen's needs field by field. This page
+shows what is done and what is next. Branch: `ui-feature`, pushed and with every feature gate
+passing.
+
+## Done
+
+| # | What | Where | Tested by |
+|---|---|---|---|
+| 1 | The console: every screen (Overview, Pipelines, Run, Executions, Execution detail, Errors, Schedules, DLQ, System, Settings, Sign-in) in the business look, with DESIGN.md (U0) | `ui/` | UI unit tests, Playwright demo tests |
+| 2 | The API is the UI's only backend. It forwards an allow-list of manager routes (stats, jobs, actions, `/stats/*`, the DLQ, the archive) | `api/manager_proxy.py` | unit, e2e, distributed |
+| 3 | `GET /executions`: filters for state, pipeline, since/until and triggered_by, limit/offset and a `before=` keyset cursor, newest first | manager `app.py`, `api/execution_routes.py` | unit, e2e, distributed |
+| 4 | `GET /config` (version, auth, Kibana URL). Sign-in checks the token with it, and a 401 sends you back to sign-in (U2) | `api/app.py`, `ui/src/pages/SignIn.tsx` | unit, e2e, Playwright |
+| 5 | Pipeline metadata: `config` and schedule params are redacted; `description`, `kind` (pull/push), folder and run_path | `core/abstract_pipeline.py`, `api/app.py` | unit, e2e, distributed |
+| 6 | `executions.mode` (local or distributed), set by the planner | `pipeline_runner.py`, `execution.py` | unit, e2e, distributed |
+| 7 | Records rollup on the execution (in, out, skipped, deduplicated) and `plan_complete` on the row | `worker/job_store.py`, `store/models.py` | unit, e2e, distributed |
+| 8 | `executions.triggered_by` (api, schedule, dlq, pipeline_start, run_pipeline), a list filter and the `execution_created` log | `store/states.py`, `start.py`, the schedulers | unit, e2e, distributed |
+| 9 | Per-step job stats: `stats.steps` with records in/out, mode, time, concurrency and skip reasons | `worker/job_stats.py` | unit, e2e, distributed |
+| 10 | Live screens on the Postgres routes, polling (U3): runs, pause, resume, cancel, retry failed, push runs, schedules pause and resume, DLQ | `ui/src/api/live.ts` | Playwright live (32/32) |
+| 11 | The console is built into the wheel and served at `/ui` under a strict CSP (U7) | `api/ui.py`, `scripts/build_ui.sh` | unit, e2e, distributed, Playwright |
+| 12 | UI tests: 253 unit tests (vitest), 32 browser tests (Playwright, demo and live) | `ui/tests/` | — |
+
+## Waiting on you
+
+| What | Why | Where |
+|---|---|---|
+| Add `./scripts/build_ui.sh` (and Node 22) before `python -m build` in the release workflow | Without it a released wheel has no `/ui` (the API logs `ui_not_served`, reason `not_bundled`). I may not edit workflows | snippet: `/tmp/claude-0/s/703330191690/scratchpad/release-ui-step.yml` |
+| Add the UI CI job (vitest + Playwright in the Playwright image) | Same: workflows are off-limits to me | snippet: `/tmp/claude-0/s/703330191690/scratchpad/ui-ci-job.yml` |
+| Decide whether the `.claude/` Impeccable skill files (about 17k lines) stay on this branch | The reviewer flagged them as unrelated to the gateway; they could go in their own change | `.claude/skills/impeccable/`, `.claude/agents/impeccable-*` |
+
+## Next: phase 1 still open (useful without ClickHouse)
+
+In the suggested order. Each item is a column or a stats key, plus its tests.
+
+| # | What | What it unlocks in the UI | Size |
+|---|---|---|---|
+| 1 | `executions.started_at`, set on `pending → running` | The real "started" time and the run's duration without planning time | S |
+| 2 | `max_in_flight` and a per-minute job rate in `/executions/{id}/stats` | The in-flight window bar and the rate sparkline (today the sparkline only shows what this tab saw) | S |
+| 3 | `total` on `/executions/{id}/jobs`, and the job row without the whole `job_payload` (capped records plus a source summary) | Real paging on the Jobs tab, and a smaller response for push jobs | S–M |
+| 4 | `/executions/{id}/errors?group=error_type` | The grouped Errors tab (today the UI groups the first page itself) | S |
+| 5 | `GET /stats/errors?since=&pipeline=&error_type=` and `since=` plus hourly buckets on `/stats/overview`, with a `jobs.completed_at` index | Overview's 24 h counters and throughput, "failures by type", the Errors explorer | M |
+| 6 | `JobStats`: `destination_type` and a timestamp on `error_history[]` | The job drawer's destination and retry times | S |
+| 7 | Pipeline metadata: `has_end_hook`, `records_per_job`, `dedup_key`, `job_retry`, step modes, `BaseSource.describe()` | The pipeline page's source → steps → destination card | M |
+| 8 | `GET /schedules`: `last_execution_state` on every row (one join) and `?upcoming=N` | Last-run dots and the next fire times on the Overview timeline | S |
+| 9 | A `workers` heartbeat table and `GET /system/health` (api, manager, Postgres, Kafka, workers); Kafka lag in distributed mode | The Overview services strip and the System page's pods | M–L |
+| 10 | Housekeeping from the ClickHouse prerequisites: `pipeline_starts.updated_at`, `FAILED_EXECUTION_RETENTION_HOURS`, the database clock for `completed_at`, ECS `trace.id` on logs | Needed before the history sync | M |
+| 11 | Server-side trigger/state filters and paging on the Executions page (the routes exist; the page still filters what it loaded) | Large deployments | S (UI only) |
+| 12 | A typed client generated from the API's OpenAPI document (U1), replacing the hand-written mapping in `live.ts` | A backend shape change would fail the UI build. The reviewer noted that today it would not | M (UI) |
+
+## Later: ClickHouse phases
+
+| Phase | What | UI step |
+|---|---|---|
+| 2 | History sync from Postgres to ClickHouse (T1) | — |
+| 3 | `/analytics/*` on the API: slowest steps, jobs per day, top errors over 7/30 days | U4: history panels, "synced Ns ago", a range picker bounded by retention |
+| 4 | Collector and traces (T2): `trace_id` in stats, spans | U5: the trace waterfall, system health, Kibana links |
+| — | SSE for running executions, only if polling shows up in the manager's metrics | U6 |
+
+## Known minor gaps (from reviews)
+
+- The manager's own `/pipelines` redaction has no direct test. The API's has one, and both
+  share `to_dict`.
+- Every finished job updates its execution row (the records rollup). On a large distributed run
+  that row is contended, and no benchmark measures it yet.
+- The two new `executions` indexes are built without `CONCURRENTLY`. On a large existing table
+  the first start after the upgrade blocks writes to it while they build.
