@@ -168,6 +168,13 @@ def wait_until_sent(
     raise AssertionError(f"fewer than {at_least} jobs sent after {timeout}s: {states}")
 
 
+def jobs_started(manager: Manager, execution_id: str) -> int:
+    """Jobs a worker has taken (running or finished). After a pause these still land; a job
+    only sent (``dispatched``) is handed back to ``pending`` by the worker that gets it."""
+    states = job_states(manager, execution_id)
+    return sum(n for state, n in states.items() if state not in ("pending", "dispatched"))
+
+
 def wait_until_nothing_in_flight(
     manager: Manager, execution_id: str, timeout: float = 120.0
 ) -> Dict[str, int]:

@@ -181,7 +181,7 @@ class TestResumeExecution:
         assert response.status_code in [400, 404]
     
     def test_resume_non_paused_execution(self, client):
-        """Resume a running (not paused) execution returns 400."""
+        """Resume a running (not paused) execution returns 409, as /pause does."""
         # Start pipeline
         execution_id = _start_slow_pipeline(client)
         
@@ -190,7 +190,7 @@ class TestResumeExecution:
         
         # Try to resume without pausing first
         response = client.post(f"/executions/{execution_id}/resume")
-        assert response.status_code == 400
+        assert response.status_code == 409, response.text
 
 
 # ============================================================================

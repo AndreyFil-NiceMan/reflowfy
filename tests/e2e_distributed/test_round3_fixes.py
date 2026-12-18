@@ -86,6 +86,22 @@ def _executions_of(manager: Manager, pipeline: str) -> List[str]:
     return [str(r["execution_id"]) for r in response.json()]
 
 
+def _started_by_this_test(
+    manager: Manager, pipeline: str, before: List[str], run: str, parent: str = ""
+) -> List[str]:
+    """Executions of ``pipeline`` created since ``before`` that belong to this test: its
+    ``run`` param, or ``parent`` as their parent. Other tests run the same pipelines at
+    the same time (``-n 12 --dist load``), so a plain before/after count races them."""
+    mine = []
+    for execution in set(_executions_of(manager, pipeline)) - set(before):
+        stats = manager.stats(execution)
+        if (stats.get("runtime_params") or {}).get("run") == run or (
+            parent and stats.get("parent_execution_id") == parent
+        ):
+            mine.append(execution)
+    return mine
+
+
 def _errors(manager: Manager, execution: str) -> httpx.Response:
     response = manager.http.get(f"/executions/{execution}/errors")
     assert response.status_code == 200, response.text
@@ -151,7 +167,10 @@ def test_start_pipeline_records_that_are_not_a_list_fail_the_job(
     assert job["attempts"] == 1, job
     assert sink.ids(channel) == []
     time.sleep(3)  # the start poller runs every 2 s: a child would show by now
-    assert _executions_of(manager, "dist_r3_start_child") == children_before
+    started = _started_by_this_test(
+        manager, "dist_r3_start_child", children_before, channel, parent=execution
+    )
+    assert started == []
 
 
 def test_a_run_the_manager_refuses_answers_its_reason_with_no_execution_id(
@@ -168,7 +187,7 @@ def test_a_run_the_manager_refuses_answers_its_reason_with_no_execution_id(
     assert "execution_id" not in detail, detail  # no execution exists under it
     assert "Parameter 'records' must not be empty" in detail["error"], detail
     assert "ReflowManager HTTP error" not in detail["error"], detail
-    assert _executions_of(manager, "dist_r3_start_child") == before
+    assert _started_by_this_test(manager, "dist_r3_start_child", before, channel) == []
     assert sink.ids(channel) == []
 
 
@@ -349,7 +368,7 @@ def test_an_undeclared_query_parameter_is_422_naming_it(
     assert detail["error"] == "unknown query parameter(s) ['flavor']", detail
     assert {"flavour", "run", "sink_url"} <= set(detail["declared_parameters"]), detail
     time.sleep(2)
-    assert _executions_of(manager, "dist_r3_query_only") == before
+    assert _started_by_this_test(manager, "dist_r3_query_only", before, channel) == []
     assert sink.ids(channel) == []
 
 
@@ -368,7 +387,7 @@ def test_a_json_body_to_a_query_only_pipeline_is_422(
         "(?flavour=...)"
     )
     time.sleep(2)
-    assert _executions_of(manager, "dist_r3_query_only") == before
+    assert _started_by_this_test(manager, "dist_r3_query_only", before, channel) == []
     assert sink.ids(channel) == []
 
 
@@ -386,7 +405,7 @@ def test_a_misspelt_body_field_is_422(
     assert response.status_code == 422, response.text
     assert "recods" in response.text
     time.sleep(2)
-    assert _executions_of(manager, "dist_r3_start_child") == before
+    assert _started_by_this_test(manager, "dist_r3_start_child", before, channel) == []
     assert sink.ids(channel) == []
 
 

@@ -16,6 +16,7 @@ from tests.e2e_distributed.helpers import (
     Manager,
     Sink,
     assert_exactly_once,
+    jobs_started,
     wait_until_nothing_in_flight,
     wait_until_sent,
 )
@@ -274,12 +275,14 @@ class TestRateLimitAndPause:
     ):
         execution = manager.run("dist_ids_b1", params(records=ids(40)), rate_limit=120)
         wait_until_sent(manager, execution, at_least=5)
+        started = jobs_started(manager, execution)
         assert manager.post(f"/executions/{execution}/pause").status_code == 200
+        # Sent but not yet taken by a worker: handed back to pending, sent again on resume.
         wait_until_nothing_in_flight(manager, execution)
         settled = sink.report(channel)["records"]
         time.sleep(4)
         assert sink.report(channel)["records"] == settled
-        assert 5 <= settled < 40
+        assert started <= settled < 40, (started, settled)
 
         assert manager.post(f"/executions/{execution}/resume").status_code == 200
 
