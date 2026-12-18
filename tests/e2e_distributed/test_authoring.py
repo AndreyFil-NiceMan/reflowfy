@@ -91,18 +91,21 @@ class TestSkipRecordThenSkipJobOnWorkers:
 
 
 class TestRemovalsOnTheManager:
-    def test_a_callback_url_is_ignored(
+    def test_a_callback_url_is_refused(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        """#119: callback_url is gone; sent anyway, the run proceeds and nothing is POSTed."""
+        """#119: callback_url is gone; /run bodies are ``extra="forbid"``, so sending it is
+        a 422 naming the field, no run starts and nothing is POSTed."""
         callback = f"{params()['sink_url']}/ingest/{channel}-callback"
         try:
-            execution = manager.run(PIPELINE, params(total=10), callback_url=callback)
-            stats = manager.wait(execution)
+            response = manager.try_run(PIPELINE, params(total=10), callback_url=callback)
 
-            assert stats["state"] == "completed", stats
-            assert_exactly_once(sink, channel, _steps_ids(10))
+            assert response.status_code == 422, response.text
+            assert any(
+                d.get("type") == "extra_forbidden" and d.get("loc", [])[-1:] == ["callback_url"]
+                for d in response.json()["detail"]
+            ), response.text
+            assert sink.ids(channel) == []
             assert sink.ids(f"{channel}-callback") == []
-            assert "callback_url" not in stats
         finally:
             sink.reset(f"{channel}-callback")

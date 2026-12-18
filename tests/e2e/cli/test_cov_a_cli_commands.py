@@ -240,7 +240,10 @@ def _tools(tmp_path: Path, **scripts: str) -> Dict[str, str]:
 
 
 def test_check(project, tmp_path):
-    missing = project.cli("check", env={"PATH": "/usr/bin:/bin"})
+    # An empty directory, not /usr/bin:/bin: runner images may ship kubectl there.
+    nothing = tmp_path / "empty-bin"
+    nothing.mkdir()
+    missing = project.cli("check", env={"PATH": str(nothing)})
     assert missing.code == 1 and "'kubectl' was not found" in flat(missing), str(missing)
     ok = project.cli("check", env=_tools(tmp_path, kubectl='echo "pods: $@"'))
     assert ok.code == 0 and "app.kubernetes.io/instance=reflowfy" in ok.out, str(ok)

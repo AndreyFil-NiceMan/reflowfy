@@ -145,7 +145,7 @@ SQL_ERRORS = [
     ("value_as_table", (), "identifier position"),
     ("value_after_dot", (), "identifier position"),
     ("value_in_dquotes", (), "inside a quoted identifier"),
-    ("bad_ident", ("-p", "kind=a b"), "which is not an identifier"),
+    ("bad_ident", ("-p", "kind=a b"), "that is not an identifier"),
     ("missing_param", (), "no runtime parameter 'nope'"),
     ("syntax", (), "Invalid template syntax"),
     ("clash", (), "collide"),
@@ -169,8 +169,6 @@ API_OK = [
     ("batch_get", 5, 1),
     ("batch_post", 3, 1),
     ("batch_raw_body", 2, 1),
-    ("batch_whole_response", 0, 1),
-    ("batch_key_not_found", 0, 1),
     ("batch_scalar_key", 1, 1),
 ]
 
@@ -188,6 +186,10 @@ API_ERRORS = [
     ("per_id_unreachable", "Request failed for id 1"),
     ("batch_422", "HTTP 422"),
     ("batch_unreachable", "Request failed"),
+    # A JSON object with no response_key, or a response_key path that is not there, is a
+    # SourceContractError: both used to give 0 records and a job that completed empty.
+    ("batch_whole_response", "the response is a JSON object, not a list; set response_key"),
+    ("batch_key_not_found", "response_key 'data.deeper': data is list, not a JSON object"),
 ]
 
 
