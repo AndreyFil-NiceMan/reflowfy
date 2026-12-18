@@ -107,20 +107,26 @@ _LIST_ROUTE = "/executions"
 async def list_executions(
     pipeline: Optional[str] = None,
     state: Optional[str] = None,
+    triggered_by: Optional[str] = None,
     since: Optional[datetime] = None,
     until: Optional[datetime] = None,
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     before: Optional[str] = None,
 ) -> Any:
-    """Executions, newest first; ``pipeline``, ``state`` (comma-separated for several),
-    ``since`` and ``until`` filter, ``limit``/``offset`` page, or ``before`` (the last id
+    """Executions, newest first; ``pipeline``, ``state`` and ``triggered_by`` (each
+    comma-separated for several), ``since`` and ``until`` filter, ``limit``/``offset`` page, or ``before`` (the last id
     of the previous page) for pages a new run does not shift.
 
     Each row is the execution without its runtime params (``/executions/{id}/status``).
     """
     query: Dict[str, Any] = {"limit": limit, "offset": offset}
-    for key, value in (("pipeline", pipeline), ("state", state), ("before", before)):
+    for key, value in (
+        ("pipeline", pipeline),
+        ("state", state),
+        ("triggered_by", triggered_by),
+        ("before", before),
+    ):
         if value is not None:
             query[key] = value
     for key, moment in (("since", since), ("until", until)):

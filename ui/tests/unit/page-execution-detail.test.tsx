@@ -212,6 +212,34 @@ describe('An execution on the API', () => {
     expect(api.sent('POST', /retry-failed/)).toHaveLength(1)
   })
 
+  it('says what started the run and what each step of a job did', async () => {
+    const api = fakeApi()
+    Object.assign(api.db.executions.find((e) => e.execution_id === 'e-done-0002')!, {
+      triggered_by: 'run_pipeline',
+    })
+    api.db.jobs.set('e-done-0002', [
+      {
+        job_id: 'j-steps',
+        state: 'completed',
+        batch_number: 1,
+        stats: {
+          records_input: 3,
+          records_output: 1,
+          steps: [{ name: 'drop_odd_ids', mode: 'sync', records_in: 3, records_out: 1, duration_ms: 4.2 }],
+        },
+      },
+    ])
+    const { user } = await renderAt('/executions/e-done-0002?tab=jobs')
+    await onSource('live')
+    expect(await screen.findByText(/Chained by a hook/)).toBeInTheDocument()
+
+    await waitFor(() => expect(within(panel()).getAllByRole('row')).toHaveLength(2))
+    await user.click(within(panel()).getAllByRole('row')[1])
+    const job = await screen.findByRole('dialog')
+    expect(job).toHaveTextContent('drop_odd_ids')
+    expect(job).toHaveTextContent('batch · 3 in → 1 out')
+  })
+
   it('reports what the manager refused', async () => {
     const api = fakeApi()
     api.fail('POST', /\/pause$/, 409, { detail: 'Execution is not running' })

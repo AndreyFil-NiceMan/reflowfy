@@ -52,7 +52,7 @@ from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.store.models import Execution, Job
 from reflowfy.reflow_manager.rate_limiter import RateLimiter, execution_bucket_key
 from reflowfy.store.token_bucket import record_bucket_key
-from reflowfy.store.states import ExecutionState, JobState
+from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
 from reflowfy.reflow_manager.start import (
     InvalidParametersError,
     check_runnable,
@@ -593,6 +593,7 @@ def run_pipeline(
             rate_limit=rate_limit,
             parent_execution_id=parent_execution_id,
             depth=depth,
+            triggered_by=ExecutionTrigger.RUN_PIPELINE,
         )
         bind = bind if bind is not None else db.get_bind()
     finally:

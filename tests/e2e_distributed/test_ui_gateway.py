@@ -69,6 +69,28 @@ def test_a_distributed_run_says_its_mode_and_the_records_its_workers_moved(
     assert stats["records_skipped"] == 0
 
 
+def test_a_distributed_run_says_what_started_it_and_what_each_workers_steps_did(
+    manager: Manager, sink: Sink, channel: str, params: Params, ui: httpx.Client
+):
+    execution = manager.run(PIPELINE, params(total=60, per_job=20), mode="distributed")
+    assert manager.wait(execution)["state"] == "completed"
+    assert_exactly_once(sink, channel, range(1, 61))
+
+    assert ui.get(f"/executions/{execution}/stats").json()["triggered_by"] == "api"
+    by_trigger = ui.get(
+        "/executions", params={"pipeline": PIPELINE, "triggered_by": "api", "limit": 500}
+    ).json()
+    assert execution in [e["execution_id"] for e in by_trigger]
+
+    # Written by the workers, one entry per step of each job.
+    jobs = ui.get(f"/executions/{execution}/jobs", params={"limit": 10}).json()
+    steps = [s for j in jobs for s in j["stats"]["steps"]]
+    assert [(s["name"], s["records_in"], s["records_out"]) for s in steps] == [
+        ("dist_behaviors", 20, 20)
+    ] * 3
+    assert all(s["duration_ms"] >= 0 for s in steps)
+
+
 def test_a_finished_run_cannot_be_cancelled_through_the_api(
     manager: Manager, params: Params, ui: httpx.Client
 ):

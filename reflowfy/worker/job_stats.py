@@ -29,6 +29,10 @@ class JobStats:
         self.records_input = 0
         self.records_output = 0
         self.transformation_times: Dict[str, float] = {}
+        # Each step the job ran, in order (step_entry): name, mode, records in and out,
+        # milliseconds, and for a per-record step its concurrency and skip reasons. The
+        # times above are keyed by name, so two steps of one name collapse; these do not.
+        self.steps: List[Dict[str, Any]] = []
         self.destination_write_time: float = 0.0
         self.error: Optional[str] = None
         self.error_type: Optional[str] = None
@@ -141,6 +145,8 @@ class JobStats:
                 round(self.records_output / duration, 2) if duration > 0 else 0
             ),
             "transformation_times": self.transformation_times,
+            # Only when a step ran (a job dropped or failed before its first has none).
+            **({"steps": self.steps} if self.steps else {}),
             "destination_write_time": round(self.destination_write_time, 3),
             "error": self.error,
             "skip_reason": self.skip_reason,
@@ -191,6 +197,7 @@ def report_steps(applied: List[AppliedStep], stats: "JobStats", pipeline_name: s
     """Time, log and count each applied step; its skipped records go on ``stats``."""
     for step in applied:
         stats.transformation_times[step.name] = round(step.duration, 3)
+        stats.steps.append(step_entry(step))
         logger.debug(
             "Applied transformation %s (%s, %.3fs, %d -> %d records)",
             step.name,
@@ -215,3 +222,23 @@ def report_steps(applied: List[AppliedStep], stats: "JobStats", pipeline_name: s
             metrics.records_skipped_total.labels(
                 pipeline=pipeline_name, transformation=step.name
             ).inc(step.records_skipped)
+
+
+def step_entry(step: AppliedStep) -> Dict[str, Any]:
+    """One step as the job's ``stats["steps"]`` keeps it: counts and time, never records.
+
+    ``skip_reasons`` are the step's own (already bounded per step, see
+    ``core.record_steps``); the job's ``record_skip_reasons`` adds every step's up.
+    """
+    entry: Dict[str, Any] = {
+        "name": step.name,
+        "mode": step.mode,
+        "records_in": step.records_in,
+        "records_out": step.records_out,
+        "duration_ms": round(step.duration * 1000, 1),
+    }
+    if step.concurrency is not None:
+        entry["concurrency"] = step.concurrency
+    if step.skip_reasons:
+        entry["skip_reasons"] = dict(step.skip_reasons)
+    return entry

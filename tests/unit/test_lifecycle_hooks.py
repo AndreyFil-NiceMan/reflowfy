@@ -425,6 +425,7 @@ def test_a_chained_run_is_one_deeper_than_its_parent(engine, monkeypatch) -> Non
 
     with Session(bind=engine) as db:
         assert _row(db, "child").depth == 3
+        assert _row(db, "child").triggered_by == "run_pipeline"
 
 
 def test_a_chain_past_the_depth_limit_is_refused(engine, monkeypatch, caplog) -> None:

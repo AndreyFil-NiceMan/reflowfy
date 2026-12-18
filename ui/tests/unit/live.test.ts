@@ -119,6 +119,13 @@ describe('toExecution', () => {
     expect(at({}, none, new Set(['e-run-0001']))).toBe('dlq')
   })
 
+  it('takes what started a run from the row when it says, over any guess', () => {
+    const at = (over: Record<string, unknown>, s = none) => live.toExecution(execution(over), undefined, s, none).triggered_by
+    expect(at({ triggered_by: 'run_pipeline', parent_execution_id: 'p' })).toBe('run_pipeline')
+    expect(at({ triggered_by: 'api' }, new Set(['e-run-0001']))).toBe('api')
+    expect(at({ triggered_by: 'cron' })).toBeNull() // not a trigger the manager writes
+  })
+
   it('counts the jobs a cancelled run never started as cancelled', () => {
     const e = live.toExecution(execution({ state: 'cancelled', total_jobs: 10, jobs_completed: 4 }), undefined, none, none)
     expect(e.jobs).toMatchObject({ pending: 0, cancelled: 6 })
@@ -254,6 +261,21 @@ describe('toJob', () => {
       destinations: 2,
     })
     expect(j.stats.steps).toEqual([{ name: 'add_tax', mode: 'batch', records_in: 0, records_out: 0, duration_ms: 500, concurrency: null, skip_reasons: {} }])
+    expect(
+      live.toJob({
+        job_id: 'j2',
+        stats: {
+          steps: [
+            { name: 'lookup', mode: 'per_record', records_in: 4, records_out: 3, duration_ms: 12.3, concurrency: 8, skip_reasons: { 'no match': 1 } },
+            { name: 'odd', mode: 'weird' },
+          ],
+          transformation_times: { lookup: 0.0123 },
+        },
+      }).stats.steps,
+    ).toEqual([
+      { name: 'lookup', mode: 'per_record', records_in: 4, records_out: 3, duration_ms: 12.3, concurrency: 8, skip_reasons: { 'no match': 1 } },
+      { name: 'odd', mode: 'sync', records_in: 0, records_out: 0, duration_ms: 0, concurrency: null, skip_reasons: {} },
+    ])
     expect(j.stats.error_history).toEqual([
       { type: 'TimeoutError', message: 'slow', at: '2026-12-01T09:59:00Z' },
       { type: '', message: '', at: '' },

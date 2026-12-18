@@ -70,6 +70,7 @@ test('a run started from the console completes with its record counts', async ({
   await startRun(page, 'e2e_ui_gateway')
   await expect(header(page)).toContainText('Completed', { timeout: 30_000 })
   await expect(header(page)).toContainText('Local (in-process)')
+  await expect(header(page)).toContainText('Started from the API') // executions.triggered_by
   const records = page.locator('dl[aria-label="Records"]')
   await expect(records).toContainText('Records in4')
   await expect(records).toContainText('Records out3')
@@ -80,6 +81,9 @@ test('a run started from the console completes with its record counts', async ({
   await panel.getByRole('row').nth(1).click()
   const drawer = page.getByRole('dialog')
   await expect(drawer).toContainText('Source slice')
+  // stats.steps: the per-record step's records either side (each job holds two).
+  await expect(drawer).toContainText('ui_gateway_skip_three')
+  await expect(drawer).toContainText(/per record · 2 in → [12] out/)
   await drawer.getByRole('button', { name: 'Close' }).click()
 
   await page.getByRole('tab', { name: 'Parameters' }).click()
@@ -87,6 +91,7 @@ test('a run started from the console completes with its record counts', async ({
 
   await open(page, '/executions?pipeline=e2e_ui_gateway')
   await expect(page.getByRole('table').getByRole('row').nth(1)).toContainText('e2e_ui_gateway')
+  await expect(page.getByRole('table').getByRole('row').nth(1)).toContainText('Manual / API')
 })
 
 test('a run is paused, resumed and cancelled from the console', async ({ page }) => {

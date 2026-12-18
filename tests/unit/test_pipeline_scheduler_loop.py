@@ -167,6 +167,7 @@ def test_poll_fires_only_due_enabled_schedules(sessions, sync_threads):
     execution = db.query(Execution).one()
     assert execution.execution_id == fired.last_execution_id
     assert (execution.pipeline_name, execution.state) == ("due", "pending")
+    assert execution.triggered_by == "schedule"
     assert execution.runtime_params == {"region": "eu"}
     assert ran == [
         {
@@ -272,7 +273,7 @@ def test_trigger_whose_execution_cannot_be_created_advances_and_dispatches_nothi
     _schedule(db, "due")
     ran: List[Dict[str, Any]] = []
 
-    def refuse(*_args: Any) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
         raise RuntimeError("insert failed")
 
     monkeypatch.setattr(ps_mod, "stage_execution", refuse)

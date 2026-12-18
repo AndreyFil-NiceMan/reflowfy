@@ -78,7 +78,9 @@ class _Gate:
 def gate(monkeypatch) -> _Gate:
     g = _Gate()
 
-    def run_pipeline_jobs(self: PipelineRunner, execution_id: str, pipeline_name: str, runtime_params: Dict[str, Any]) -> None:
+    def run_pipeline_jobs(
+        self: PipelineRunner, execution_id: str, pipeline_name: str, runtime_params: Dict[str, Any]
+    ) -> None:
         g.started.set()
         g.release.wait(5)
         g.ran.append({"execution_id": execution_id, "params": runtime_params})
@@ -107,9 +109,11 @@ def _execution(sessions: sessionmaker[Session], execution_id: str) -> Execution:
         return row
 
 
-def _start(sessions: sessionmaker[Session], pipeline: str, params: Dict[str, Any], eid: str) -> None:
+def _start(
+    sessions: sessionmaker[Session], pipeline: str, params: Dict[str, Any], eid: str
+) -> None:
     with sessions() as db:
-        stage_execution(db, eid, pipeline, params)
+        stage_execution(db, eid, pipeline, params, triggered_by="dlq")
         db.commit()
     start_in_background(_runner_factory(sessions), eid, pipeline, params)
 
@@ -119,6 +123,7 @@ def test_returns_before_the_run_finishes(sessions, gate):
 
     assert gate.started.wait(5)
     assert _execution(sessions, "e1").state == "pending"  # created, still running
+    assert _execution(sessions, "e1").triggered_by == "dlq"
     assert gate.ran == []
     gate.release.set()
     assert gate.finished.wait(5)
@@ -127,7 +132,7 @@ def test_returns_before_the_run_finishes(sessions, gate):
 
 def test_staging_does_not_commit(sessions):
     with sessions() as db:
-        stage_execution(db, "e0", PIPE, {"day": "d"})
+        stage_execution(db, "e0", PIPE, {"day": "d"}, triggered_by="dlq")
         db.rollback()
     with sessions() as db:
         assert db.query(Execution).count() == 0  # a rollback drops it: nothing was committed

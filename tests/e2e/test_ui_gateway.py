@@ -55,6 +55,34 @@ class TestUiGateway:
             assert (view["records_in"], view["records_out"]) == (4, 3)
             assert (view["records_skipped"], view["records_deduplicated"]) == (1, 0)
 
+    def test_a_run_says_what_started_it_and_what_each_step_did(
+        self, api, reflow_client, wait_for_pipeline_completion
+    ):
+        execution = _run(reflow_client, wait_for_pipeline_completion)
+
+        # Started by POST /run: the list filters on it and the stats say it.
+        listed = api.get(
+            "/executions", params={"pipeline": PIPELINE, "triggered_by": "api", "limit": 50}
+        ).json()
+        row = next(e for e in listed if e["execution_id"] == execution)
+        assert row["triggered_by"] == "api"
+        assert api.get(f"/executions/{execution}/stats").json()["triggered_by"] == "api"
+        others = api.get(
+            "/executions", params={"pipeline": PIPELINE, "triggered_by": "schedule"}
+        ).json()
+        assert execution not in [e["execution_id"] for e in others]
+
+        # Each job keeps its steps: the per-record step skipped record 3 in the second job.
+        jobs = api.get(f"/executions/{execution}/jobs", params={"limit": 10}).json()
+        steps = sorted(
+            (s["records_in"], s["records_out"], s.get("skip_reasons"))
+            for j in jobs
+            for s in j["stats"]["steps"]
+        )
+        assert steps == [(2, 1, {"three": 1}), (2, 2, None)]
+        assert {s["name"] for j in jobs for s in j["stats"]["steps"]} == {"ui_gateway_skip_three"}
+        assert {s["mode"] for j in jobs for s in j["stats"]["steps"]} == {"per_record"}
+
     def test_config_and_the_pipeline_list(self, api):
         config = api.get("/config").json()
         assert config["version"] == __version__
@@ -117,6 +145,7 @@ class TestUiGateway:
         assert refused.status_code == 422 and "completed" in refused.text
         assert api.get("/executions/no-such-execution/stats").status_code == 404
         assert api.get("/executions", params={"state": "done"}).status_code == 422
+        assert api.get("/executions", params={"triggered_by": "cron"}).status_code == 422
         assert api.get("/executions", params={"before": "no-such-execution"}).status_code == 422
         assert api.get("/dlq/jobs", params={"limit": 5}).status_code == 200
 

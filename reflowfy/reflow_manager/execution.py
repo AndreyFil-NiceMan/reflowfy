@@ -86,6 +86,8 @@ class ExecutionPage:
 
     pipeline: Optional[str] = None
     states: List[str] = field(default_factory=lambda: [])
+    #: What started them (``ExecutionTrigger`` values; empty: any).
+    triggers: List[str] = field(default_factory=lambda: [])
     since: Optional[datetime] = None  # naive UTC, as created_at is stored
     until: Optional[datetime] = None
     #: The last execution id of the previous page: rows listed after it.
@@ -108,6 +110,7 @@ class ExecutionManager:
         commit: bool = True,
         depth: int = 0,
         record_rate_limit: Optional[float] = None,
+        triggered_by: Optional[str] = None,
     ) -> Execution:
         """
         Create new execution record.
@@ -125,6 +128,7 @@ class ExecutionManager:
             commit: Commit now (default) or leave it to the caller
             depth: How many pipelines deep a ``start_pipeline`` chain this run is
             record_rate_limit: The request's record_rate_limit override (records/min)
+            triggered_by: What started it, one of ``ExecutionTrigger`` (None: not said)
 
         Returns:
             Created Execution object
@@ -144,15 +148,32 @@ class ExecutionManager:
             plan_complete=False,
             parent_execution_id=parent_execution_id,
             depth=depth,
+            triggered_by=triggered_by,
         )
 
         self.db.add(execution)
         if not commit:
             self.db.flush()
-            return execution
-        self.db.commit()
-        self.db.refresh(execution)
-
+        else:
+            self.db.commit()
+            self.db.refresh(execution)
+        # "Why did this run start?": the answer, once, with the execution's id. Uncommitted
+        # (a scheduler's stage_execution) it is "staged": the caller's commit may still fail.
+        logger.info(
+            "Execution %s of %s %s (triggered by %s)",
+            execution_id,
+            pipeline_name,
+            "created" if commit else "staged",
+            triggered_by or "unknown",
+            extra={
+                "event": "execution_created",
+                "execution_id": execution_id,
+                "pipeline_name": pipeline_name,
+                "triggered_by": triggered_by,
+                "parent_execution_id": parent_execution_id,
+                "committed": commit,
+            },
+        )
         return execution
 
     def set_total_jobs(self, execution_id: str, total: int) -> None:
@@ -221,6 +242,8 @@ class ExecutionManager:
             query = query.filter(Execution.pipeline_name == page.pipeline)
         if page.states:
             query = query.filter(Execution.state.in_(page.states))
+        if page.triggers:
+            query = query.filter(Execution.triggered_by.in_(page.triggers))
         if page.since is not None:
             query = query.filter(Execution.created_at >= page.since)
         if page.until is not None:

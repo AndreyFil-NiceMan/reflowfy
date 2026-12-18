@@ -94,7 +94,7 @@ export interface Execution {
   /** null: the manager does not record it yet (BACKEND_GAPS P1). */
   mode: ExecutionMode | null
   /** null: not known (a live run with no parent, schedule or DLQ entry pointing at it). */
-  triggered_by: 'api' | 'schedule' | 'dlq' | 'pipeline_start' | null
+  triggered_by: Trigger | null
   created_at: string
   started_at: string | null
   completed_at: string | null
@@ -123,9 +123,13 @@ export interface Execution {
   rate_history: number[]
 }
 
+/** What started a run: the manager's ExecutionTrigger values (executions.triggered_by). */
+export type Trigger = 'api' | 'schedule' | 'dlq' | 'pipeline_start' | 'run_pipeline'
+
 export interface StepStat {
   name: string
-  mode: 'batch' | 'per_record' | 'async' | 'skipped' | 'route' | 'validate'
+  /** The worker's StepMode (sync, async, per_record, …); 'batch' is the demo data's. */
+  mode: 'batch' | 'sync' | 'per_record' | 'async' | 'skipped' | 'route' | 'validate'
   records_in: number
   records_out: number
   duration_ms: number

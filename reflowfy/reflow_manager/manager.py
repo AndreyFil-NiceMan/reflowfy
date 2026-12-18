@@ -116,6 +116,7 @@ class ReflowManager:
         rate_limit: Optional[float] = None,
         parent_execution_id: Optional[str] = None,
         record_rate_limit: Optional[float] = None,
+        triggered_by: Optional[str] = None,
     ) -> Execution:
         return self.execution_manager.create_execution(
             execution_id,
@@ -124,6 +125,7 @@ class ReflowManager:
             rate_limit,
             parent_execution_id=parent_execution_id,
             record_rate_limit=record_rate_limit,
+            triggered_by=triggered_by,
         )
 
     def get_execution(self, execution_id: str) -> Optional[Execution]:
@@ -252,6 +254,8 @@ class ReflowManager:
             "parent_execution_id": execution.parent_execution_id,
             "depth": execution.depth or 0,
             "mode": execution.mode,
+            # What started the run (store.states.ExecutionTrigger; None on older rows).
+            "triggered_by": execution.triggered_by,
             "plan_complete": bool(execution.plan_complete),
             **execution.record_counts(),
             # Runs its jobs asked for (start_pipeline / pipeline_destination).

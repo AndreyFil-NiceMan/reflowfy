@@ -5,7 +5,7 @@ import os
 import socket
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
+from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple
 from fastapi import FastAPI, HTTPException, Depends, Query, status, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -98,7 +98,7 @@ from fastapi import Response  # noqa: E402
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest  # noqa: E402
 from reflowfy.observability.tracing import init_tracing, instrument_fastapi  # noqa: E402
 from reflowfy.store.leases import JobLeases  # noqa: E402
-from reflowfy.store.states import ExecutionState, JobState  # noqa: E402
+from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState  # noqa: E402
 from reflowfy.reflow_manager.start import (  # noqa: E402
     InvalidParametersError,
     PipelineNotFoundError,
@@ -410,10 +410,28 @@ async def retry_failed_jobs(
     return {"execution_id": execution_id, "requeued": requeued}
 
 
+def _listed(name: str, value: Optional[str], allowed: Tuple[str, ...]) -> List[str]:
+    """A comma-separated filter's values; a 422 naming the first one not in ``allowed``.
+
+    "" and "," alike mean no filter: an empty list would filter everything out.
+    """
+    values = [v.strip() for v in (value or "").split(",") if v.strip()]
+    unknown = sorted(set(values) - set(allowed))
+    if unknown:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unknown {name} '{unknown[0]}': one of {', '.join(sorted(allowed))}",
+        )
+    return values
+
+
 @app.get("/executions")
 async def list_executions(
     pipeline: Optional[str] = None,
     state: Optional[str] = Query(None, description="One state, or several comma-separated"),
+    triggered_by: Optional[str] = Query(
+        None, description="What started it (api, schedule, dlq, …), one or several comma-separated"
+    ),
     since: Optional[datetime] = Query(None, description="Created at or after (UTC)"),
     until: Optional[datetime] = Query(None, description="Created before (UTC)"),
     limit: int = Query(50, ge=1, le=EXECUTION_PAGE_MAX),
@@ -421,27 +439,22 @@ async def list_executions(
     before: Optional[str] = Query(None, description="Only executions listed after this one"),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> List[Dict[str, Any]]:
-    """Executions, newest first; ``pipeline``, ``state``, ``since`` and ``until`` filter,
-    ``limit``/``offset`` page.
+    """Executions, newest first; ``pipeline``, ``state``, ``triggered_by``, ``since`` and
+    ``until`` filter, ``limit``/``offset`` page.
 
     ``before`` (the last execution id of the previous page) pages on ``(created_at,
     execution_id)`` instead, so a run started while you page does not shift the pages.
     Without this route an execution was reachable only by an id kept from its ``/run``
     answer. Rows leave out ``runtime_params`` (``/executions/{id}/stats`` has them).
     """
-    # "" and "," alike mean no filter: an empty list would filter everything out.
-    states = [s.strip() for s in (state or "").split(",") if s.strip()]
-    unknown = sorted(set(states) - set(ExecutionState.ALL))
-    if unknown:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Unknown state '{unknown[0]}': one of {', '.join(sorted(ExecutionState.ALL))}",
-        )
+    states = _listed("state", state, ExecutionState.ALL)
+    triggers = _listed("triggered_by", triggered_by, ExecutionTrigger.ALL)
     from reflowfy.reflow_manager.execution import ExecutionPage, with_live_counts
 
     page = ExecutionPage(
         pipeline=pipeline,
         states=states,
+        triggers=triggers,
         since=_naive_utc(since) if since else None,
         until=_naive_utc(until) if until else None,
         before=before,
@@ -605,6 +618,7 @@ async def run_pipeline(
             runtime_params=request.runtime_params or {},
             rate_limit=request.rate_limit,
             record_rate_limit=request.record_rate_limit,
+            triggered_by=ExecutionTrigger.API,
         )
 
         # Reset cron schedule timer if this pipeline is scheduled,

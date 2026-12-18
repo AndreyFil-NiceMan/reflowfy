@@ -22,7 +22,7 @@ import { Capacity, CopyText, Empty, Flap, JobFlow, Skeleton, StateBadge, stateLa
 import { Dialog, Drawer, useToast } from '../components/overlays'
 import { jobTrace, kibanaLogsUrl, type Span } from '../api/analytics'
 import { KibanaLink, NeedsLevel, SyncedAgo, useLevel } from '../components/levels'
-import { ago, duration, fullTime, num, short, shortId } from '../lib/format'
+import { ago, duration, fullTime, num, short, shortId, stepModeLabel } from '../lib/format'
 
 type Tab = 'jobs' | 'errors' | 'lineage' | 'params' | 'hooks'
 const JOB_PAGE = 20
@@ -123,9 +123,11 @@ export function ExecutionDetail() {
               ? 'Started by a schedule'
               : e.triggered_by === 'pipeline_start'
                 ? 'Started by a job of '
-                : e.triggered_by === 'dlq'
-                  ? 'Started from the DLQ'
-                  : 'Started from the API'}
+                : e.triggered_by === 'run_pipeline'
+                  ? 'Chained by a hook of '
+                  : e.triggered_by === 'dlq'
+                    ? 'Started from the DLQ'
+                    : 'Started from the API'}
             {parent && (
               <Link to={`/executions/${parent.execution_id}`}>
                 {parent.pipeline_name} · {shortId(parent.execution_id)}
@@ -908,7 +910,7 @@ export function JobDetail({ job, pipelineName, params }: { job: Job; pipelineNam
                 <div style={{ minWidth: 0 }}>
                   <div className="step-name">{st.name}</div>
                   <div className="step-sub num">
-                    {st.mode === 'per_record' ? 'per record' : st.mode === 'validate' ? 'record_type check' : st.mode === 'route' ? 'route' : st.mode}
+                    {stepModeLabel(st.mode)}
                     {st.concurrency ? ` · ${st.concurrency} at a time` : ''} · {num(st.records_in)} in → {num(st.records_out)} out
                   </div>
                   {Object.keys(st.skip_reasons).length > 0 && (

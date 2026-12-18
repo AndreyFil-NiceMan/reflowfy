@@ -101,6 +101,9 @@ class Execution(Base):
     # How the planner dispatched it: "local" (in the manager) or "distributed" (Kafka and
     # workers). None until planning starts, and for executions from before the column.
     mode: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    # What started it: one of store.states.ExecutionTrigger, written when the row is
+    # created. None for executions from before the column.
+    triggered_by: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     # Records of the execution's finished jobs (completed or deduplicated), added in the
     # commit that finishes each job (JobStore): what the source fetched, what reached the
     # destination, what steps dropped, and what content dedup dropped. A failed job's
@@ -163,6 +166,7 @@ class Execution(Base):
             "parent_execution_id": self.parent_execution_id,
             "depth": self.depth or 0,
             "mode": self.mode,
+            "triggered_by": self.triggered_by,
             "plan_complete": bool(self.plan_complete),
             **self.record_counts(),
             "hooks_fired_at": self.hooks_fired_at.isoformat() if self.hooks_fired_at else None,

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ago, clock, countdown, cronText, dayClock, dayWord, duration, fullTime, num, pct, short, shortId, stationCodes } from '../../src/lib/format'
+import { ago, clock, countdown, cronText, dayClock, dayWord, duration, fullTime, num, pct, short, shortId, stationCodes, stepModeLabel, triggerLabel } from '../../src/lib/format'
 
 const NOON = new Date(2026, 11, 17, 12, 0, 0)
 
@@ -115,5 +115,30 @@ describe('stationCodes', () => {
   it('falls back to the first letters when every candidate is taken', () => {
     const codes = stationCodes(['ab', 'a_b'])
     expect(codes.get('a_b')).toBe('AB')
+  })
+})
+
+describe('labels', () => {
+  it('names every trigger the manager writes, and the API for a row that says none', () => {
+    expect(['api', 'schedule', 'dlq', 'pipeline_start', 'run_pipeline', null].map(triggerLabel)).toEqual([
+      'Manual / API',
+      'Schedule',
+      'DLQ',
+      'Started by a job',
+      'Chained by a hook',
+      'Manual / API',
+    ])
+  })
+
+  it('names how a step ran', () => {
+    expect(['sync', 'batch', 'async', 'per_record', 'validate', 'skipped', 'route'].map(stepModeLabel)).toEqual([
+      'batch',
+      'batch',
+      'async batch',
+      'per record',
+      'record_type check',
+      'not applied',
+      'route',
+    ])
   })
 })

@@ -6,7 +6,7 @@ import type { Execution, ExecutionState } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { useLevel } from '../components/levels'
 import { CopyText, Empty, JobFlow, Magnitude, MiniPlate, Skeleton, StateBadge, useLoaded } from '../components/bits'
-import { clock, dayWord, duration, num, shortId } from '../lib/format'
+import { clock, dayWord, duration, num, shortId, triggerLabel } from '../lib/format'
 
 type StateFilter = 'all' | 'active' | ExecutionState
 const STATE_FILTERS: { value: StateFilter; label: string }[] = [
@@ -198,13 +198,8 @@ export function Executions() {
                         {e.pipeline_name}
                       </Link>
                       <span className="sub">
-                        {e.triggered_by === 'schedule'
-                          ? 'Schedule'
-                          : e.triggered_by === 'pipeline_start'
-                            ? `Started by a job · depth ${e.depth}`
-                            : e.triggered_by === 'dlq'
-                              ? 'DLQ'
-                              : 'Manual / API'}
+                        {triggerLabel(e.triggered_by)}
+                        {e.parent_execution_id && ` · depth ${e.depth}`}
                         {e.mode && ` · ${e.mode}`}
                       </span>
                         </div>

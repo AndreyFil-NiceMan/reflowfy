@@ -347,6 +347,7 @@ def test_run_accepts_persists_and_schedules_the_dispatch(client, db, background)
     assert execution.state == "pending" and execution.plan_complete is False
     assert execution.rate_limit == 120  # reused by a resume after a manager restart
     assert execution.runtime_params == {"env": "prod"}
+    assert execution.triggered_by == "api"  # what the console's list shows as its trigger
 
     assert background["dispatch"] == [
         {
@@ -1013,6 +1014,33 @@ def test_executions_are_filtered_by_state_pipeline_and_time(client, db):
     assert ids(f"pipeline={PIPE}&since={aware.isoformat().replace('+', '%2B')}") == ["c", "b"]
 
 
+def test_executions_are_filtered_by_what_started_them(client, db):
+    for eid, trigger, minutes in (("a", "api", 30), ("s", "schedule", 20), ("q", "dlq", 10)):
+        db.add(
+            Execution(
+                execution_id=eid,
+                pipeline_name=PIPE,
+                state="completed",
+                created_at=_at(minutes),
+                triggered_by=trigger,
+            )
+        )
+    db.add(Execution(execution_id="old", pipeline_name=PIPE, state="completed", created_at=_at(40)))
+    db.commit()
+
+    def rows(query: str) -> list:
+        return [
+            (e["execution_id"], e["triggered_by"])
+            for e in client.get(f"/executions?{query}").json()
+        ]
+
+    assert rows("triggered_by=schedule") == [("s", "schedule")]
+    assert rows("triggered_by=dlq,%20api") == [("q", "dlq"), ("a", "api")]
+    # Rows from before the column say None and are listed only unfiltered.
+    assert ("old", None) in rows("")
+    assert client.get("/executions/s/stats").json()["triggered_by"] == "schedule"
+
+
 def test_executions_page_by_the_last_one_seen(client, db):
     created = _at(5)
     for eid in ("p1", "p2", "p3"):  # same created_at: the id breaks the tie, descending
@@ -1033,7 +1061,11 @@ def test_executions_page_by_the_last_one_seen(client, db):
 
 @pytest.mark.parametrize(
     "query, fragment",
-    [("state=done", "Unknown state 'done'"), ("before=nope", "before names no execution")],
+    [
+        ("state=done", "Unknown state 'done'"),
+        ("triggered_by=cron", "Unknown triggered_by 'cron'"),
+        ("before=nope", "before names no execution"),
+    ],
 )
 def test_executions_with_an_unknown_state_or_cursor_are_422(client, query, fragment):
     response = client.get(f"/executions?{query}")

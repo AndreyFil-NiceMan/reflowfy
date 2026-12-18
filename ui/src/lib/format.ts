@@ -126,3 +126,38 @@ export function stationCodes(names: string[]): Map<string, string> {
   codeCache.set(key, out)
   return out
 }
+
+/** What started a run, as a list row says it (the execution page says it in a sentence). */
+export function triggerLabel(t: string | null): string {
+  switch (t) {
+    case 'schedule':
+      return 'Schedule'
+    case 'dlq':
+      return 'DLQ'
+    case 'pipeline_start':
+      return 'Started by a job'
+    case 'run_pipeline':
+      return 'Chained by a hook'
+    default:
+      return 'Manual / API'
+  }
+}
+
+/** How a step ran, from the worker's StepMode. */
+export function stepModeLabel(mode: string): string {
+  switch (mode) {
+    case 'sync':
+    case 'batch':
+      return 'batch'
+    case 'async':
+      return 'async batch'
+    case 'per_record':
+      return 'per record'
+    case 'validate':
+      return 'record_type check'
+    case 'skipped':
+      return 'not applied'
+    default:
+      return mode
+  }
+}

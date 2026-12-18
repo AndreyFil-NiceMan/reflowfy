@@ -342,6 +342,7 @@ def test_the_poller_starts_each_pending_child_once(db: Session, poller: Any, cap
     child = db.get(Execution, "child-push")
     assert child is not None
     assert (child.parent_execution_id, child.depth, child.rate_limit) == ("e", 2, 12.0)
+    assert child.triggered_by == "pipeline_start"
     assert child.state == "pending"
     assert {r.status for r in _starts(db)} == {"started"}
     assert all(r.started_at is not None for r in _starts(db))
@@ -357,9 +358,7 @@ def test_the_poller_starts_each_pending_child_once(db: Session, poller: Any, cap
     assert len(poller.started) == 2
 
 
-def test_a_child_that_cannot_start_is_marked_failed(
-    db: Session, poller: Any, caplog: Any
-) -> None:
+def test_a_child_that_cannot_start_is_marked_failed(db: Session, poller: Any, caplog: Any) -> None:
     _add_start(db, "child-bad", PLAIN, params={})  # region is required
     _add_start(db, "child-gone", "starts_no_such_pipeline")
     _add_start(db, "child-ok", PLAIN)

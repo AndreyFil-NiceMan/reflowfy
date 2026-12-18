@@ -52,11 +52,14 @@ def stage_execution(
     pipeline_name: str,
     runtime_params: Dict[str, Any],
     *,
+    triggered_by: str,
     rate_limit: Optional[float] = None,
     parent_execution_id: Optional[str] = None,
     depth: int = 0,
 ) -> None:
     """Check the pipeline can run, then add its execution to ``db``'s transaction.
+
+    ``triggered_by`` (an ``ExecutionTrigger``) says which scheduler staged it.
 
     Nothing is committed. The caller commits it together with its own record of the
     start (the DLQ job marked ``completed``, the schedule's ``next_run_at`` advanced)
@@ -75,6 +78,7 @@ def stage_execution(
         parent_execution_id=parent_execution_id,
         depth=depth,
         commit=False,
+        triggered_by=triggered_by,
     )
 
 

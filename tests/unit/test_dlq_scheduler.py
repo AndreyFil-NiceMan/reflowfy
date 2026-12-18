@@ -91,15 +91,25 @@ class _Fake:
 
     def __init__(self) -> None:
         self.calls: List[Dict[str, Any]] = []
+        self.triggers: List[str] = []
         self.error: Optional[Exception] = None
         self.fail_if: Optional[Callable[[Dict[str, Any]], bool]] = None
         self.started: List[str] = []
         self.on_start: Optional[Callable[[str], None]] = None
 
-    def stage(self, db: Session, execution_id: str, pipeline_name: str, params: Dict[str, Any]):
+    def stage(
+        self,
+        db: Session,
+        execution_id: str,
+        pipeline_name: str,
+        params: Dict[str, Any],
+        *,
+        triggered_by: str,
+    ):
         self.calls.append(
             {"pipeline": pipeline_name, "params": params, "execution_id": execution_id}
         )
+        self.triggers.append(triggered_by)
         if self.error:
             raise self.error
         if self.fail_if and self.fail_if(params):
@@ -118,7 +128,7 @@ _FAKE = _Fake()
 def _fake_start(monkeypatch) -> _Fake:
     global _FAKE
     _FAKE = _Fake()
-    monkeypatch.setattr(dlq_mod, "stage_execution", lambda *a: _FAKE.stage(*a))
+    monkeypatch.setattr(dlq_mod, "stage_execution", lambda *a, **k: _FAKE.stage(*a, **k))
     monkeypatch.setattr(dlq_mod, "start_in_background", lambda *a, **k: _FAKE.start(*a, **k))
     return _FAKE
 
@@ -145,6 +155,7 @@ def test_poll_runs_only_due_pending_jobs_grouped_by_pipeline(db):
     assert metrics.dlq_depth._value.get() == 4  # pending jobs at poll time, due or not
     by_pipeline = {c["pipeline"]: c for c in calls}
     assert sorted(by_pipeline) == ["a", "b"]  # one execution per pipeline
+    assert _FAKE.triggers == ["dlq", "dlq"]  # each run says the DLQ started it
     assert by_pipeline["a"]["params"] == {"ids": [1], "_dlq_source": True, "_dlq_job_ids": [a1, a2]}
     assert by_pipeline["b"]["params"] == {"region": "eu", "_dlq_source": True, "_dlq_job_ids": [b1]}
     for job_id, pipeline in ((a1, "a"), (a2, "a"), (b1, "b")):

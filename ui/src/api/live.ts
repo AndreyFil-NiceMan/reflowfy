@@ -15,6 +15,8 @@ import type {
   ParamType,
   Pipeline,
   Schedule,
+  StepStat,
+  Trigger,
 } from './types'
 
 type Row = Record<string, unknown>
@@ -142,7 +144,16 @@ export function toExecution(r: Row, prev: Execution | undefined, scheduled: Set<
     pipeline_name: str(r.pipeline_name),
     state,
     mode: r.mode === 'local' || r.mode === 'distributed' ? r.mode : null,
-    triggered_by: parent ? 'pipeline_start' : scheduled.has(id) ? 'schedule' : dlq.has(id) ? 'dlq' : null,
+    // The row says (executions.triggered_by); rows from before the column: a guess.
+    triggered_by: TRIGGERS.includes(r.triggered_by as Trigger)
+      ? (r.triggered_by as Trigger)
+      : parent
+        ? 'pipeline_start'
+        : scheduled.has(id)
+          ? 'schedule'
+          : dlq.has(id)
+            ? 'dlq'
+            : null,
     created_at: iso(r.created_at) ?? '',
     started_at: null,
     completed_at: iso(r.completed_at),
@@ -246,6 +257,22 @@ function sliceOf(payload: Row): { type: string; slice: string } {
   return { type: str(source.type), slice: bits.join(' ') }
 }
 
+const TRIGGERS: Trigger[] = ['api', 'schedule', 'dlq', 'pipeline_start', 'run_pipeline']
+const STEP_MODES: StepStat['mode'][] = ['sync', 'async', 'per_record', 'skipped', 'route', 'validate']
+
+function toStep(raw: unknown): StepStat {
+  const x = obj(raw)
+  return {
+    name: str(x.name),
+    mode: STEP_MODES.includes(x.mode as StepStat['mode']) ? (x.mode as StepStat['mode']) : 'sync',
+    records_in: int(x.records_in),
+    records_out: int(x.records_out),
+    duration_ms: typeof x.duration_ms === 'number' ? x.duration_ms : 0,
+    concurrency: typeof x.concurrency === 'number' ? x.concurrency : null,
+    skip_reasons: obj(x.skip_reasons) as Record<string, number>,
+  }
+}
+
 export function toJob(r: Row): Job {
   const s = obj(r.stats)
   const times = obj(s.transformation_times)
@@ -274,16 +301,18 @@ export function toJob(r: Row): Job {
       records_skipped: int(s.records_skipped),
       records_deduplicated: int(s.records_deduplicated),
       record_skip_reasons: obj(s.record_skip_reasons) as Record<string, number>,
-      // Per-step records in/out are not stored yet (BACKEND_GAPS P1): the time is.
-      steps: Object.entries(times).map(([name, secs]) => ({
-        name,
-        mode: 'batch' as const,
-        records_in: 0,
-        records_out: 0,
-        duration_ms: Math.round(int(secs) * 1000),
-        concurrency: null,
-        skip_reasons: {},
-      })),
+      // stats.steps (what each step did); jobs from before it kept only the times.
+      steps: Array.isArray(s.steps)
+        ? s.steps.map(toStep)
+        : Object.entries(times).map(([name, secs]) => ({
+            name,
+            mode: 'batch' as const,
+            records_in: 0,
+            records_out: 0,
+            duration_ms: Math.round(int(secs) * 1000),
+            concurrency: null,
+            skip_reasons: {},
+          })),
       step_retries: obj(s.step_retries) as Record<string, number>,
       retry_count: int(s.retry_count),
       error_history: (Array.isArray(s.error_history) ? s.error_history : []).map((h) => {

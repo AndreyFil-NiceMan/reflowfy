@@ -8,7 +8,7 @@ import { Capacity, Flap, JobFlow, MiniPlate, Remark, Skeleton, Spark, StateBadge
 import { RunTimeline } from '../components/RunTimeline'
 import { SyncedAgo } from '../components/levels'
 import { ThroughputChart } from '../components/ThroughputChart'
-import { ago, clock, countdown, cronText, duration, num, short } from '../lib/format'
+import { ago, clock, countdown, cronText, duration, num, short, triggerLabel } from '../lib/format'
 
 export function NowRunningBoard({
   rows,
@@ -78,7 +78,7 @@ export function NowRunningBoard({
                       </Link>
                       <span className="via">
                         {p?.folder}/ · via {p?.source.type} → {p?.destination.type} ·{' '}
-                        {e.triggered_by === 'schedule' ? 'scheduled' : e.triggered_by === 'pipeline_start' ? 'started by a job' : e.triggered_by === 'dlq' ? 'from DLQ' : 'manual'}
+                        {triggerLabel(e.triggered_by).toLowerCase()}
                       </span>
                         </div>
                       </div>

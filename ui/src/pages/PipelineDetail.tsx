@@ -8,7 +8,7 @@ import { Dialog, useToast } from '../components/overlays'
 import { pipelineFile, pipelineSource } from '../lib/pipelineSource'
 import { dailyRuns, errorsExplorer, slowestSteps, type RangeKey } from '../api/analytics'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
-import { ago, clock, countdown, cronText, dayClock, duration, num } from '../lib/format'
+import { ago, clock, countdown, cronText, dayClock, duration, num, stepModeLabel, triggerLabel } from '../lib/format'
 
 export function PipelineDetail() {
   const { name = '' } = useParams()
@@ -269,7 +269,7 @@ export function PipelineDetail() {
                     <Link className="primary-cell time-cell" to={`/executions/${r.execution_id}`}>
                       {dayClock(r.created_at)}
                     </Link>
-                    <span className="sub">{r.triggered_by === 'schedule' ? 'Schedule' : r.triggered_by === 'dlq' ? 'DLQ' : r.triggered_by === 'pipeline_start' ? 'Started by a job' : 'Manual / API'}</span>
+                    <span className="sub">{triggerLabel(r.triggered_by)}</span>
                   </td>
                   <td style={{ minWidth: 180 }}>
                     <JobFlow e={r} />
@@ -385,7 +385,7 @@ function PipelineHistory({ name }: { name: string }) {
                 <tr key={s.step}>
                   <td className="s-a">
                     <strong>{s.step}</strong>
-                    <span className="sub">{s.mode === 'per_record' ? 'per record' : s.mode} · {num(s.runs)} jobs</span>
+                    <span className="sub">{stepModeLabel(s.mode)} · {num(s.runs)} jobs</span>
                   </td>
                   <td className="s-b" style={{ minWidth: 140 }}>
                     <div className="hbar">

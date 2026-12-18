@@ -104,6 +104,7 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
             "records_count",
             "pushed_records",
             "mode",
+            "triggered_by",
             "records_in",
             "records_out",
             "records_skipped",

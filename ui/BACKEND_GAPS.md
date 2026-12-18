@@ -132,7 +132,7 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 |---|---|---|
 | A paged list with filters: state, pipeline, range, text | ❌ | **P0.** `GET /executions?state=&pipeline=&since=&until=&q=&limit=&cursor=`, ordered by `created_at desc`, using a keyset cursor. Rows come from `public_row`. It needs an index on `(created_at)` and `(pipeline_name, created_at)`. |
 | `mode` per execution | ✅ done 2026-12-17 | Add `executions.mode`, set from `/run`'s mode or `EXECUTION_MODE`. |
-| `triggered_by`: api, schedule, dlq or pipeline_start | ❌ | Add `executions.trigger`, written by `start.stage_execution` and its callers. This is also ClickHouse prerequisite P1. |
+| `triggered_by`: api, schedule, dlq, pipeline_start or run_pipeline | ✅ | `executions.triggered_by` (`store.states.ExecutionTrigger`), set when the execution is created (`stage_execution` requires it; `/run` and `lifecycle.run_pipeline` pass theirs) and logged as `execution_created`. On the row, `/stats` and `GET /executions?triggered_by=` (comma-separated). NULL on older rows, where the UI still guesses from parent/schedule/DLQ. |
 | `started_at` (planning done, first dispatch) | ❌ | Add `executions.started_at`, set on `pending → running`. |
 | Records in, out, skipped, deduplicated totals | ✅ done 2026-12-17 (rollup at job completion) | Either roll them up at job completion (`UPDATE executions SET records_out = records_out + n` in the job's commit), or sum them in SQL on read. Recommend the rollup: it makes list rows cheap. |
 | Range 7d/30d | live: as far back as Postgres keeps data | — |
@@ -150,7 +150,7 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 | Rate per minute sparkline | ❌ there is no history | Compute it on read from `jobs.completed_at` in 1-minute buckets over the execution's life. This uses the same index as the Overview. |
 | Jobs table with state filter and paging | 🟡 `/jobs?state=&limit=&offset=` | Add `total` to the response (`count(*)` with the same filter). Return the job row without the full `job_payload`, and add a `source_summary`. |
 | Errors tab, grouped | 🟡 `/errors` lists each failed job | Add `?group=error_type`, returning `{error_type, message (first), count, first_seen, last_seen, sample_job_id}`. |
-| Job drawer: stats | 🟡 `JobStats` has most keys | ❌ It needs per-step `steps: [{name, mode, records_in, records_out, duration_ms, concurrency, skip_reasons}]`. `AppliedStep` already has all of these and is dropped after logging. Store it in `JobStats.to_dict` (this is ClickHouse prerequisite P1 too). |
+| Job drawer: stats | ✅ | `stats.steps: [{name, mode, records_in, records_out, duration_ms, concurrency?, skip_reasons?}]`, one per applied step (`job_stats.step_entry`), beside `transformation_times`. Jobs from before it show times only. |
 | Job drawer: `error_history[].at` | 🟡 type and message only | Add a timestamp in `describe_error`. |
 | Job drawer: `destination_type` | ❌ | Add it to `JobStats`. |
 | Job drawer: the reflow.jobs message | 🟡 `job_payload` is in the row, redacted by `public_row` | A PushPipeline job holds its records. Cap the size (first N records plus a count) for the UI. |

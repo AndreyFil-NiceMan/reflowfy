@@ -320,6 +320,8 @@ class TestSchedulerAutoTrigger:
             f"Scheduler did not auto-fire '{SCHEDULED_PIPELINE}' within {max_wait}s. "
             "Check that PIPELINE_SCHEDULER_POLL_INTERVAL_SECONDS is ≤30 in the service."
         )
+        stats = reflow_client.get(f"/executions/{new_execution_id}/stats").json()
+        assert stats["triggered_by"] == "schedule"
 
     @pytest.mark.slow
     def test_scheduler_advances_next_run_at_after_auto_fire(self, reflow_client):

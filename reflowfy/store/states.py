@@ -92,6 +92,19 @@ class PipelineStartStatus:
     ALL: Tuple[str, ...] = (PENDING, STARTED, FAILED)
 
 
+class ExecutionTrigger:
+    """What started an execution (``executions.triggered_by``), written once when the row is
+    created. ``None`` on executions from before the column."""
+
+    API = "api"  # POST /run (the API's pipeline route forwards to it)
+    SCHEDULE = "schedule"  # a pipeline's cron schedule fired
+    DLQ = "dlq"  # a run queued for later (POST /dlq/schedule) came due, or was dispatched
+    PIPELINE_START = "pipeline_start"  # start_pipeline / pipeline_destination in a job
+    RUN_PIPELINE = "run_pipeline"  # reflowfy.run_pipeline (from a lifecycle hook, mostly)
+
+    ALL: Tuple[str, ...] = (API, SCHEDULE, DLQ, PIPELINE_START, RUN_PIPELINE)
+
+
 class ScheduleEnabled:
     """``pipeline_schedules.enabled`` holds a string, not a boolean."""
 

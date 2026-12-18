@@ -160,3 +160,68 @@ e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_sa
 
 [cover.observability]
 none = "a sum of each job's existing stats (records_input/output/skipped/deduplicated), stored on the execution: no new outcome or decision; the per-job numbers are already logged and counted"
+
+[[cover]]
+what = """executions.triggered_by: what started each run (store.states.ExecutionTrigger: api for
+/run, schedule, dlq, pipeline_start, run_pipeline from a hook), set when the execution is
+created (stage_execution takes it, required) and logged once as execution_created; the row,
+GET /executions (filter triggered_by=, comma-separated, 422 on an unknown value, forwarded by
+the API) and /executions/{id}/stats carry it; NULL on rows from before the column; a column
+migration"""
+source = [
+    "reflowfy/store/states.py",
+    "reflowfy/store/models.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/start.py",
+    "reflowfy/reflow_manager/dlq_scheduler.py",
+    "reflowfy/reflow_manager/pipeline_scheduler.py",
+    "reflowfy/reflow_manager/start_poller.py",
+    "reflowfy/reflow_manager/lifecycle.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/manager.py",
+    "reflowfy/api/execution_routes.py",
+]
+unit = [
+    "tests/unit/test_execution_summary_fields.py::test_a_new_execution_starts_its_totals_at_zero",
+    "tests/unit/test_execution_summary_fields.py::test_creating_an_execution_says_what_started_it",
+    "tests/unit/test_manager_app_routes.py::test_run_accepts_persists_and_schedules_the_dispatch",
+    "tests/unit/test_manager_app_routes.py::test_executions_are_filtered_by_what_started_them",
+    "tests/unit/test_manager_app_routes.py::test_executions_with_an_unknown_state_or_cursor_are_422",
+    "tests/unit/test_api_execution_routes.py::test_the_list_forwards_the_time_range_and_the_cursor",
+    "tests/unit/test_dlq_scheduler.py::test_poll_runs_only_due_pending_jobs_grouped_by_pipeline",
+    "tests/unit/test_start_pipeline_background.py::test_returns_before_the_run_finishes",
+    "tests/unit/test_start_pipeline_background.py::test_staging_does_not_commit",
+    "tests/unit/test_pipeline_scheduler_loop.py::test_poll_fires_only_due_enabled_schedules",
+    "tests/unit/test_pipeline_scheduler_loop.py::test_trigger_whose_execution_cannot_be_created_advances_and_dispatches_nothing",
+    "tests/unit/test_pipeline_starts_worker.py::test_the_poller_starts_each_pending_child_once",
+    "tests/unit/test_lifecycle_hooks.py::test_a_chained_run_is_one_deeper_than_its_parent",
+]
+e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_a_run_says_what_started_it_and_what_each_step_did",
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_the_managers_answers_to_mistakes_are_passed_on",
+    "tests/e2e/test_dlq.py::TestOnDemandDispatch::test_dispatch_job_verifies_completion",
+    "tests/e2e/test_schedule.py::TestSchedulerAutoTrigger::test_scheduler_fires_pipeline_automatically",
+    "tests/e2e/test_start_pipeline.py::test_start_pipeline_starts_the_child_with_the_records",
+    "tests/e2e/test_framework_gaps.py::TestLifecycle::test_run_pipeline_from_a_hook_starts_a_child_run",
+]
+e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_says_what_started_it_and_what_each_workers_steps_did"]
+
+[cover.observability]
+logs = ["execution_created"]
+
+[[cover]]
+what = """Per-step job stats: each job's stats JSON keeps a steps list, one entry per applied step
+(name, mode, records_in, records_out, duration_ms; concurrency and skip_reasons only when the
+step has them), written by the worker beside transformation_times and read by the console's job
+view through the API's jobs route"""
+source = ["reflowfy/worker/job_stats.py"]
+unit = [
+    "tests/unit/test_execution_summary_fields.py::test_each_job_keeps_what_every_step_did",
+    "tests/unit/test_execution_summary_fields.py::test_a_step_entry_carries_its_concurrency_and_skips_only_when_it_has_them",
+]
+e2e = ["tests/e2e/test_ui_gateway.py::TestUiGateway::test_a_run_says_what_started_it_and_what_each_step_did"]
+e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_says_what_started_it_and_what_each_workers_steps_did"]
+
+[cover.observability]
+stats = ["steps"]

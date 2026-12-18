@@ -21,7 +21,8 @@ from reflowfy.sources.static import StaticSource
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.worker.executor import WorkerExecutor
-from reflowfy.worker.job_stats import JobStats
+from reflowfy.execution.transformation_runner import AppliedStep
+from reflowfy.worker.job_stats import JobStats, step_entry
 from reflowfy.worker.job_store import JobStore
 
 pytestmark = pytest.mark.real_claim
@@ -235,6 +236,47 @@ async def test_a_delivery_that_lost_its_job_adds_nothing(db: Session, db_file: s
     }
 
 
+async def test_each_job_keeps_what_every_step_did(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The console's step table: records in and out, mode and time per step, from the row."""
+    _register(monkeypatch, _Destination())
+
+    assert await _run(db_file, _payload("j1", [1, 2, 3])) is True
+
+    db.expire_all()
+    stats = db.query(Job).filter(Job.job_id == "j1").one().stats
+    assert [(s["name"], s["mode"], s["records_in"], s["records_out"]) for s in stats["steps"]] == [
+        ("drop_odd_ids", "sync", 3, 1)
+    ]
+    assert stats["steps"][0]["duration_ms"] >= 0
+    assert "concurrency" not in stats["steps"][0]  # a batch step has none
+    assert "skip_reasons" not in stats["steps"][0]
+
+
+def test_a_step_entry_carries_its_concurrency_and_skips_only_when_it_has_them() -> None:
+    step = AppliedStep(
+        name="lookup",
+        duration=0.01234,
+        records_in=4,
+        records_out=3,
+        mode="per_record",
+        concurrency=8,
+        skip_reasons={"no match": 1},
+    )
+
+    assert step_entry(step) == {
+        "name": "lookup",
+        "mode": "per_record",
+        "records_in": 4,
+        "records_out": 3,
+        "duration_ms": 12.3,
+        "concurrency": 8,
+        "skip_reasons": {"no match": 1},
+    }
+    assert "steps" not in JobStats().to_dict()  # a job with no step says nothing
+
+
 def test_a_new_execution_starts_its_totals_at_zero(db: Session) -> None:
     ExecutionManager(db).create_execution(
         execution_id="fresh", pipeline_name=PIPE, runtime_params={}
@@ -249,6 +291,40 @@ def test_a_new_execution_starts_its_totals_at_zero(db: Session) -> None:
         "records_deduplicated": 0,
     }
     assert fresh.mode is None
+    assert fresh.triggered_by is None  # not said: direct creates
+
+
+def test_creating_an_execution_says_what_started_it(
+    db: Session, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+    caplog.set_level("INFO", logger="reflowfy")
+
+    ExecutionManager(db).create_execution(
+        execution_id="sched", pipeline_name=PIPE, runtime_params={}, triggered_by="schedule"
+    )
+
+    db.expire_all()
+    row = db.query(Execution).filter(Execution.execution_id == "sched").one()
+    assert row.triggered_by == "schedule"
+    assert public_row(row)["triggered_by"] == "schedule"
+    created = [r for r in caplog.records if getattr(r, "event", None) == "execution_created"]
+    assert [(r.execution_id, r.triggered_by) for r in created] == [("sched", "schedule")]
+    assert "created (triggered by schedule)" in created[0].getMessage()
+    assert created[0].committed is True
+
+    # A scheduler stages it in its own transaction: logged as staged, not yet committed.
+    ExecutionManager(db).create_execution(
+        execution_id="dlq-1",
+        pipeline_name=PIPE,
+        runtime_params={},
+        triggered_by="dlq",
+        commit=False,
+    )
+    staged = [r for r in caplog.records if getattr(r, "event", None) == "execution_created"][-1]
+    assert (staged.execution_id, staged.triggered_by, staged.committed) == ("dlq-1", "dlq", False)
+    assert "staged (triggered by dlq)" in staged.getMessage()
+    db.rollback()
 
 
 # ----- the mode -------------------------------------------------------------------------------
