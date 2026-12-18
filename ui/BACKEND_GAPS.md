@@ -93,8 +93,8 @@ Legend: ✅ exists · 🟡 exists, needs fields or changes · ❌ missing.
 | Now running | Running executions with progress, mode and rate | 🟡 `/stats` exists for one execution | `GET /executions?state=running` with the summary fields below. |
 | Next scheduled runs | ✅ `next_run_at`, `paused` | — | — |
 | Recently finished | Terminal executions, newest first | ❌ | `GET /executions?state=completed,failed,cancelled&limit=10` |
-| Jobs and records in the last 24 h, throughput | Counts by hour | 🟡 `/stats/overview` returns all-time totals only | Add `since=` to `/stats/overview`, plus records totals, plus hourly buckets from `jobs.completed_at`. This needs an index on `jobs.completed_at`, which is also ClickHouse prerequisite P1. |
-| Failures by type | Group by `error_type` | ❌ `/stats/failures` lists failed executions only | `GET /stats/errors?since=` groups failed jobs by `stats->>'error_type'`, returning count and pipelines. |
+| Jobs and records in the last 24 h, throughput | Counts by hour | ✅ `/stats/overview?since=` adds `hourly` (jobs by outcome, records in/out per hour), over `idx_jobs_completed_at`; at most 31 days back | — |
+| Failures by type | Group by `error_type` | ✅ `GET /stats/errors?since=&pipeline=&error_type=` | — |
 
 ### Pipelines and pipeline detail
 
@@ -144,16 +144,16 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 | Header, state, params, hooks, parent, depth, children | ✅ `/executions/{id}/stats` (`child_pipelines`, `hooks`, `depth`) | Forward it through the api. |
 | Pause, resume, cancel, retry failed, force-fail | ✅ manager routes | Forward them through the api. |
 | Jobs by state, progress bar | ✅ | — |
-| In flight and window (`in_flight` / `MAX_IN_FLIGHT_JOBS`) | 🟡 `jobs_dispatched + jobs_running` gives in-flight | Add `max_in_flight` to `/stats`. |
+| In flight and window (`in_flight` / `MAX_IN_FLIGHT_JOBS`) | ✅ `max_in_flight` in `/stats` | — |
 | Checkpoints done/total | 🟡 `checkpoints` is reported | Check the shape against the mock (`checkpoints_total`, `checkpoints_done`). |
 | `plan_complete` | ❌ not in `to_dict` | Add it. The UI shows "Planning…" while it is false. |
-| Rate per minute sparkline | ❌ there is no history | Compute it on read from `jobs.completed_at` in 1-minute buckets over the execution's life. This uses the same index as the Overview. |
-| Jobs table with state filter and paging | 🟡 `/jobs?state=&limit=&offset=` | Add `total` to the response (`count(*)` with the same filter). Return the job row without the full `job_payload`, and add a `source_summary`. |
-| Errors tab, grouped | 🟡 `/errors` lists each failed job | Add `?group=error_type`, returning `{error_type, message (first), count, first_seen, last_seen, sample_job_id}`. |
+| Rate per minute sparkline | ✅ `jobs_per_minute` in `/stats`: jobs finished in each of the last 30 minutes, oldest first | — |
+| Jobs table with state filter and paging | ✅ `/jobs?state=&limit=&offset=&compact=true` | The totals per state are `/stats`'s counts, so no count route. `compact=true` cuts every payload list past 20 items and names it in `_truncated`. |
+| Errors tab, grouped | ✅ `/errors?group=error_type` | `{error_type, count, executions, pipelines, first_failed_at, last_failed_at, sample_job_id, sample_execution_id, sample_error_message}` |
 | Job drawer: stats | ✅ | `stats.steps: [{name, mode, records_in, records_out, duration_ms, concurrency?, skip_reasons?}]`, one per applied step (`job_stats.step_entry`), beside `transformation_times`. Jobs from before it show times only. |
 | Job drawer: `error_history[].at` | 🟡 type and message only | Add a timestamp in `describe_error`. |
 | Job drawer: `destination_type` | ❌ | Add it to `JobStats`. |
-| Job drawer: the reflow.jobs message | 🟡 `job_payload` is in the row, redacted by `public_row` | A PushPipeline job holds its records. Cap the size (first N records plus a count) for the UI. |
+| Job drawer: the reflow.jobs message | ✅ `job_payload`, redacted by `public_row`; the console asks for `compact=true` | — |
 | Worker log, Kibana link | ❌ | Only a link. `KIBANA_URL` (api env) goes in `GET /config` (see Settings), and the UI builds the query from `job_id`. |
 | Trace waterfall | ❌ | ClickHouse T2. It needs `trace_id`/`trace_kept` in stats (JobSpanBuffer). |
 | Lineage (parent and children) | ✅ `parent_execution_id`, `child_pipelines.runs` | — |

@@ -58,6 +58,37 @@ describe('Errors on the API', () => {
     await waitFor(() => expect(rowOf('DestinationError')).toHaveTextContent('orders_sync'))
   })
 
+  it('shows the manager\'s grouping of the last 24 hours and opens its sample job', async () => {
+    const api = fakeApi()
+    api.db.day = {
+      hourly: [],
+      groups: [
+        {
+          error_type: 'KeyError',
+          count: 7,
+          executions: 3,
+          pipelines: ['enrich_users', 'orders_sync'],
+          first_failed_at: '2026-12-01T09:00:00',
+          last_failed_at: '2026-12-01T10:00:00',
+          sample_job_id: 'j-k',
+          sample_execution_id: 'e-done-0002',
+          sample_error_message: "KeyError: 'id'",
+        },
+      ],
+    }
+    const { user, router } = await renderAt('/errors')
+    await onSource('live')
+    await waitFor(() => expect(rowOf('KeyError')).toHaveTextContent('never retried'))
+    const row = rowOf('KeyError')
+    expect(row).toHaveTextContent("'id'")
+    expect(row).toHaveTextContent('3 runs')
+    expect(section()).toHaveTextContent('1 types · 7 failed jobs')
+    expect(within(row).getByRole('link', { name: 'enrich_users' })).toBeInTheDocument()
+    await user.click(within(row).getByRole('link', { name: /Open a failing job/ }))
+    expect(router.state.location.pathname).toBe('/executions/e-done-0002')
+    expect(router.state.location.search).toBe('?tab=errors&job=j-k')
+  })
+
   it('says when nothing failed', async () => {
     fakeApi({ seed: false })
     await renderAt('/errors')

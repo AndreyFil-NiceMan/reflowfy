@@ -99,6 +99,37 @@ def test_a_distributed_run_says_what_started_it_and_what_each_workers_steps_did(
     assert stats["started_at"] in [e["started_at"] for e in by_trigger]
 
 
+def test_a_distributed_run_reports_its_window_rate_errors_and_trimmed_jobs(
+    manager: Manager, sink: Sink, channel: str, params: Params, ui: httpx.Client
+):
+    since = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    # Two jobs of 30 records; the workers fail the second one (RuntimeError).
+    execution = manager.run(PIPELINE, params(total=60, per_job=30, fail_jobs="1"))
+    assert manager.wait(execution)["state"] == "failed"
+
+    stats = ui.get(f"/executions/{execution}/stats").json()
+    assert stats["max_in_flight"] >= 1
+    assert sum(stats["jobs_per_minute"]) == 2  # what the workers finished, by minute
+
+    compact = ui.get(f"/executions/{execution}/jobs", params={"compact": "true"}).json()
+    assert [j["job_payload"]["_truncated"] for j in compact] == [{"source.config.records": 30}] * 2
+
+    groups = ui.get(f"/executions/{execution}/errors", params={"group": "error_type"}).json()
+    assert [(g["error_type"], g["count"]) for g in groups] == [("RuntimeError", 1)]
+    assert "injected failure in job 1" in groups[0]["sample_error_message"]
+    across = ui.get(
+        "/stats/errors", params={"since": since, "pipeline": PIPELINE, "error_type": "RuntimeError"}
+    ).json()
+    assert [(g["error_type"], g["pipelines"]) for g in across["groups"]] == [
+        ("RuntimeError", [PIPELINE])
+    ]
+    assert groups[0]["sample_execution_id"] == execution
+
+    hourly = ui.get("/stats/overview", params={"since": since}).json()["hourly"]
+    assert sum(h["failed"] for h in hourly) >= 1
+    assert sum(h["records_in"] for h in hourly) >= 30
+
+
 def test_a_finished_run_cannot_be_cancelled_through_the_api(
     manager: Manager, params: Params, ui: httpx.Client
 ):

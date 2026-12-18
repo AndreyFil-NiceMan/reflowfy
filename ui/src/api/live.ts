@@ -16,6 +16,7 @@ import type {
   Pipeline,
   Schedule,
   StepStat,
+  ThroughputBucket,
   Trigger,
 } from './types'
 
@@ -169,7 +170,7 @@ export function toExecution(r: Row, prev: Execution | undefined, scheduled: Set<
     records_deduplicated: int(r.records_deduplicated),
     rate_limit: typeof r.rate_limit === 'number' ? r.rate_limit : null,
     in_flight: jobs.dispatched + jobs.running,
-    max_in_flight: 1000,
+    max_in_flight: prev?.max_in_flight ?? 1000,
     checkpoints_total: prev?.checkpoints_total ?? 0,
     checkpoints_done: prev?.checkpoints_done ?? 0,
     depth: int(r.depth),
@@ -179,7 +180,9 @@ export function toExecution(r: Row, prev: Execution | undefined, scheduled: Set<
     error_message: nstr(r.error_message),
     // A list row has no runtime_params: keep what /stats gave rather than blank them each poll.
     runtime_params: r.runtime_params && typeof r.runtime_params === 'object' ? obj(r.runtime_params) : (prev?.runtime_params ?? {}),
-    rate_history: [...(prev?.rate_history ?? Array<number>(30).fill(0)).slice(1), delta],
+    // Once /stats gave the manager's per-minute counts, a list poll leaves them alone.
+    rate_history: prev?.rate_from_manager ? prev.rate_history : [...(prev?.rate_history ?? Array<number>(30).fill(0)).slice(1), delta],
+    rate_from_manager: prev?.rate_from_manager ?? false,
   }
 }
 
@@ -219,6 +222,8 @@ export function withStats(e: Execution, s: Row): Execution {
     jobs,
     jobs_retry_scheduled: int(s.jobs_retry_scheduled),
     in_flight: jobs.dispatched + jobs.running,
+    max_in_flight: typeof s.max_in_flight === 'number' ? s.max_in_flight : e.max_in_flight,
+    ...(Array.isArray(s.jobs_per_minute) ? { rate_history: s.jobs_per_minute.map(int), rate_from_manager: true } : {}),
     checkpoints_total: checkpoints.length,
     checkpoints_done: checkpoints.filter((c) => c.state === 'completed').length,
     children,
@@ -295,6 +300,7 @@ export function toJob(r: Row): Job {
     error_type: nstr(s.error_type) ?? (r.error_message ? splitError(nstr(r.error_message)).type : null),
     error_message: nstr(r.error_message),
     source: sliceOf(obj(r.job_payload)),
+    payload_truncated: obj(obj(r.job_payload)._truncated) as Record<string, number>,
     stats: {
       records_fetched: int(s.records_input),
       records_sent: int(s.records_output),
@@ -328,23 +334,34 @@ export function toJob(r: Row): Job {
   }
 }
 
-/** `GET /executions/{id}/errors` lists failed jobs; the console shows them grouped. */
-export function groupErrors(rows: Row[]): ErrorGroup[] {
-  const groups = new Map<string, ErrorGroup>()
-  for (const r of rows) {
-    const { type, message } = splitError(nstr(r.error_message))
-    const at = iso(r.failed_at) ?? ''
-    const key = `${type}\u0000${message}`
-    const g = groups.get(key)
-    if (!g) {
-      groups.set(key, { error_type: type, message, count: 1, first_seen: at, last_seen: at, sample_job_id: str(r.job_id) })
-      continue
+/** `GET /executions/{id}/errors?group=error_type` (and the groups of `/stats/errors`): one row
+ * per error type. A type the worker did not store (older jobs) is read off the sample's message. */
+export function toErrorGroups(rows: Row[]): ErrorGroup[] {
+  return rows.map((r) => {
+    const { type, message } = splitError(nstr(r.sample_error_message))
+    return {
+      error_type: nstr(r.error_type) ?? type,
+      message,
+      count: int(r.count),
+      first_seen: iso(r.first_failed_at) ?? '',
+      last_seen: iso(r.last_failed_at) ?? '',
+      sample_job_id: str(r.sample_job_id),
     }
-    g.count++
-    if (at && (!g.first_seen || at < g.first_seen)) g.first_seen = at
-    if (at > g.last_seen) g.last_seen = at
-  }
-  return [...groups.values()].sort((a, b) => b.count - a.count)
+  })
+}
+
+/** `/stats/overview?since=` hourly buckets: the jobs finished in each hour, oldest first. */
+export function toThroughput(rows: unknown): ThroughputBucket[] {
+  return (Array.isArray(rows) ? rows : []).map((raw) => {
+    const x = obj(raw)
+    return { at: iso(x.hour) ?? '', completed: int(x.completed) + int(x.deduplicated), failed: int(x.failed) }
+  })
+}
+
+/** What the manager says about the last 24 hours: `/stats/overview?since=` and `/stats/errors?since=`. */
+export interface Day {
+  hourly: Row[]
+  errors: Row[]
 }
 
 // ---- DLQ -------------------------------------------------------------------------------------
@@ -383,8 +400,21 @@ export const read = {
   executions: (limit = 200) => api<Row[]>('/executions', { query: { limit } }),
   stats: (id: string) => api<Row>(path('/executions/{id}/stats', { id })),
   jobs: (id: string, state: JobState | 'all', offset: number, limit: number) =>
-    api<Row[]>(path('/executions/{id}/jobs', { id }), { query: { state: state === 'all' ? null : state, offset, limit } }),
-  errors: (id: string) => api<Row[]>(path('/executions/{id}/errors', { id })),
+    api<Row[]>(path('/executions/{id}/jobs', { id }), { query: { state: state === 'all' ? null : state, offset, limit, compact: 'true' } }),
+  errors: (id: string) => api<Row[]>(path('/executions/{id}/errors', { id }), { query: { group: 'error_type' } }),
+  /** The last 24 hours across every pipeline; null from a manager without these routes. */
+  day: async (): Promise<Day | null> => {
+    const since = new Date(Date.now() - 24 * 3_600_000).toISOString()
+    try {
+      const [overview, errors] = await Promise.all([
+        api<Row>('/stats/overview', { query: { since } }),
+        api<{ groups: Row[] }>('/stats/errors', { query: { since } }),
+      ])
+      return { hourly: Array.isArray(overview.hourly) ? overview.hourly.map(obj) : [], errors: errors.groups.map(obj) }
+    } catch {
+      return null
+    }
+  },
   dlq: () => api<{ jobs: Row[] }>('/dlq/jobs', { query: { limit: 500 } }).then((r) => r.jobs),
   archive: () => api<{ jobs: Row[] }>('/archive/jobs', { query: { limit: 200 } }).then((r) => r.jobs),
 }

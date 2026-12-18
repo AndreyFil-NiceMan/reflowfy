@@ -20,6 +20,8 @@ from reflowfy.reflow_manager.rate_limiter import RateLimiter, change_rate_limits
 from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
+from reflowfy.reflow_manager import drive_loop
+from reflowfy.reflow_manager.job_history import finished_per_minute
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
 logger = logging.getLogger(__name__)
@@ -229,6 +231,10 @@ class ReflowManager:
             # Pending, waiting for a job_retry backoff to pass (included in jobs_pending).
             "jobs_retry_scheduled": self.job_manager.count_scheduled_retries(execution_id),
             "jobs_running": job_counts.get(JobState.RUNNING, 0),
+            # The drive loop's window of jobs dispatched or running at once, and how many
+            # finished in each of the last 30 minutes (oldest first).
+            "max_in_flight": drive_loop.MAX_IN_FLIGHT_JOBS,
+            "jobs_per_minute": finished_per_minute(self.db, execution_id),
             "jobs_cancelled": job_counts.get(JobState.CANCELLED, 0),
             "jobs_completed": job_counts.get(JobState.COMPLETED, 0),
             "jobs_failed": job_counts.get(JobState.FAILED, 0),

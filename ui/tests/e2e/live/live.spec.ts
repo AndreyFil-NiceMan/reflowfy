@@ -129,7 +129,8 @@ test('a failed run shows its errors and retries them', async ({ page }) => {
 
   await open(page, '/errors')
   await titled(page, 'Errors')
-  await expect(page.getByRole('main')).toContainText('Intentional failure')
+  // One row per error type over the last 24 h; its sample message may be another pipeline's.
+  await expect(page.getByRole('row').filter({ hasText: 'error_pipeline_test' }).first()).toBeVisible()
 })
 
 test('a push run takes its records from the form', async ({ page }) => {

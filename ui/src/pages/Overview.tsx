@@ -214,7 +214,8 @@ export function Overview() {
   const dlq = useStore((s) => s.dlq)
   const version = useStore((s) => s.version)
   const loaded = useLoaded('overview')
-  const ov = useMemo(() => overview({ executions }), [executions])
+  const day = useStore((s) => s.day)
+  const ov = useMemo(() => overview({ executions, day }), [executions, day])
   void version
 
   const active = executions.filter((e) => e.state === 'running' || e.state === 'paused' || e.state === 'pending')

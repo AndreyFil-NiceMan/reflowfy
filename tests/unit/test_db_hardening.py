@@ -240,3 +240,46 @@ def test_a_url_without_the_password_is_left_alone(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("DATABASE_PASSWORD", "p@ss")
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:other@h:5432/db")
     assert database_url() == "postgresql://u:other@h:5432/db"
+
+
+@pytest.mark.parametrize(
+    "column, ddl",
+    [
+        ("mode", "mode VARCHAR(20)"),
+        ("triggered_by", "triggered_by VARCHAR(32)"),
+        ("started_at", "started_at TIMESTAMP"),
+        ("records_in", "records_in BIGINT"),
+        ("records_out", "records_out BIGINT"),
+        ("records_skipped", "records_skipped BIGINT"),
+        ("records_deduplicated", "records_deduplicated BIGINT"),
+    ],
+)
+def test_a_missing_console_column_is_added_alone_with_a_lock_timeout(monkeypatch, column, ddl):
+    """The console's execution columns reach an existing deployment by migration: each,
+    when missing, is added as the model declares it, and nothing else is."""
+    engine = _FakeEngine()
+    _patch(monkeypatch, engine, missing=column)
+
+    database._apply_column_migrations()
+
+    adds = [i for i, s in enumerate(engine.statements) if "ADD COLUMN" in s]
+    assert [engine.statements[i] for i in adds] == [
+        f"ALTER TABLE executions ADD COLUMN IF NOT EXISTS {ddl}"
+    ]
+    assert "lock_timeout" in engine.statements[adds[0] - 1]
+
+
+def test_the_console_indexes_are_created_on_every_start(monkeypatch):
+    """Idempotent (IF NOT EXISTS), so a restart with them in place changes nothing."""
+    engine = _FakeEngine()
+    _patch(monkeypatch, engine)
+
+    database._apply_column_migrations()
+
+    created = {s.split()[5] for s in engine.statements if s.startswith("CREATE INDEX")}
+    assert {
+        "idx_jobs_completed_at",
+        "idx_jobs_execution_completed_at",
+        "idx_executions_created_at",
+        "idx_executions_pipeline_created_at",
+    } <= created

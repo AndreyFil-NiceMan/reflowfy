@@ -467,6 +467,27 @@ describe('the live store', () => {
     expect(renderHook(() => store.useErrors(undefined)).result.current).toEqual([])
   })
 
+  it('builds the overview from the manager\'s last 24 hours when it answers', async () => {
+    const api = fakeApi()
+    api.db.day = {
+      hourly: [
+        { hour: '2026-12-01T09:00:00', completed: 5, failed: 1, deduplicated: 2, records_in: 40, records_out: 30 },
+        { hour: '2026-12-01T10:00:00', completed: 1, failed: 0, deduplicated: 0, records_in: 4, records_out: 4 },
+      ],
+      groups: [{ error_type: 'KeyError', count: 3, pipelines: ['orders_sync', 'enrich_users'], sample_job_id: 'j', sample_error_message: 'KeyError: x' }],
+    }
+    const { store, state } = await liveStore(api)
+    await waitFor(() => expect(state().day).not.toBeNull())
+    const ov = store.overview(state())
+    expect(ov.jobs_last_24h).toMatchObject({ completed: 6, failed: 1, deduplicated: 2 })
+    expect(ov.records_last_24h).toMatchObject({ in: 44, out: 34 })
+    expect(ov.throughput).toEqual([
+      { at: '2026-12-01T09:00:00Z', completed: 7, failed: 1 },
+      { at: '2026-12-01T10:00:00Z', completed: 1, failed: 0 },
+    ])
+    expect(ov.failures_by_type).toEqual([{ error_type: 'KeyError', count: 3, pipelines: ['orders_sync', 'enrich_users'] }])
+  })
+
   it('pages an execution\'s jobs from the API, again when the counts move', async () => {
     const api = fakeApi()
     api.db.jobs.set('e-run-0001', [

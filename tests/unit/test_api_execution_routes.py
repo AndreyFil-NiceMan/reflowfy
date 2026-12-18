@@ -256,6 +256,18 @@ def test_errors_are_forwarded(client, monkeypatch, sent):
     assert request.headers["authorization"] == "Bearer tok"
 
 
+def test_errors_grouping_is_forwarded(client, monkeypatch, sent):
+    groups: Any = [{"error_type": "KeyError", "count": 2}]
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=groups))
+
+    response = client.get("/executions/e/errors", params={"group": "error_type"})
+
+    assert (response.status_code, response.json()) == (200, groups)
+    (request,) = sent
+    assert request.url.params["group"] == "error_type"
+    assert client.get("/executions/e/errors", params={"group": "pipeline"}).status_code == 422
+
+
 def test_retry_failed_is_forwarded_with_its_filter(client, monkeypatch, sent):
     answer: Any = {"requeued": 2}
     _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=answer))

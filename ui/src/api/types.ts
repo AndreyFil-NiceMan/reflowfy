@@ -119,8 +119,11 @@ export interface Execution {
   hooks: { fired_at: string | null; finished_at: string | null; error: string | null } | null
   error_message: string | null
   runtime_params: Record<string, unknown>
-  /** PLANNED: the manager does not keep a progress history yet. Jobs completed per minute. */
+  /** Jobs finished per minute, oldest first: `/stats` jobs_per_minute when live (the last 30
+   * minutes); until /stats answers, what the list polls saw. */
   rate_history: number[]
+  /** True once rate_history is the manager's per-minute count, not the polls' deltas. */
+  rate_from_manager?: boolean
 }
 
 /** What started a run: the manager's ExecutionTrigger values (executions.triggered_by). */
@@ -155,6 +158,8 @@ export interface Job {
   error_type: string | null
   error_message: string | null
   source: { type: string; slice: string }
+  /** Lists the job view was sent cut short (`/jobs?compact=true`): path → full length. */
+  payload_truncated: Record<string, number>
   stats: {
     records_fetched: number
     records_sent: number

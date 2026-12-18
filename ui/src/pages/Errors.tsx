@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight } from 'lucide-react'
-import { errorsExplorer, type RangeKey } from '../api/analytics'
+import { errorsExplorer, errorsFromManager, type RangeKey } from '../api/analytics'
 import { useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton, Spark, useLoaded } from '../components/bits'
@@ -12,14 +12,19 @@ import { ago, num } from '../lib/format'
 export function Errors() {
   const executions = useStore((s) => s.executions)
   const pipelines = useStore((s) => s.pipelines)
+  // Live: the manager's grouping of the last 24 hours, once it answered.
+  const day = useStore((s) => (s.source === 'live' ? s.day : null))
   const { history } = useLevel()
   const [range, setRange] = useState<RangeKey>('24h')
   const [pipeline, setPipeline] = useState('')
   const effective: RangeKey = history ? range : '24h'
   const loaded = useLoaded(`${effective}${pipeline}`, 300)
   const rows = useMemo(
-    () => errorsExplorer(executions, effective).filter((r) => !pipeline || r.pipelines.includes(pipeline)),
-    [executions, effective, pipeline],
+    () =>
+      (day && effective === '24h' ? errorsFromManager(day.errors) : errorsExplorer(executions, effective)).filter(
+        (r) => !pipeline || r.pipelines.includes(pipeline),
+      ),
+    [day, executions, effective, pipeline],
   )
   const totalJobs = rows.reduce((a, r) => a + r.failed_jobs, 0)
 
@@ -101,7 +106,7 @@ export function Errors() {
                     </td>
                     <td className="r num s-d">{num(r.failures)}</td>
                     <td className="s-e">
-                      <Spark values={r.series} width={96} height={22} color="var(--fail)" />
+                      {r.series.length ? <Spark values={r.series} width={96} height={22} color="var(--fail)" /> : <span className="muted">—</span>}
                     </td>
                     <td className="s-e">
                       {r.pipelines.map((p) => (

@@ -5,7 +5,7 @@ import os
 import socket
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncGenerator, Callable, Dict, List, Literal, Optional, Tuple
 from fastapi import FastAPI, HTTPException, Depends, Query, status, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -194,9 +194,9 @@ EXECUTION_PAGE_MAX = 500
 
 def _naive_utc(moment: datetime) -> datetime:
     """``created_at`` is stored as naive UTC; a query value with an offset is converted."""
-    if moment.tzinfo is None:
-        return moment
-    return moment.astimezone(timezone.utc).replace(tzinfo=None)
+    from reflowfy.reflow_manager.job_history import naive_utc
+
+    return naive_utc(moment)
 
 
 @app.patch("/executions/{execution_id}/state")
@@ -490,12 +490,17 @@ async def get_jobs(
     state: Optional[str] = None,
     limit: Optional[int] = Query(None, ge=1),
     offset: int = Query(0, ge=0),
+    compact: bool = Query(
+        False,
+        description="Cut every list in job_payload longer than 20 items (a push job's "
+        "records) to its first 20, naming each cut list and its length in _truncated",
+    ),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> List[Dict[str, Any]]:
     """Get jobs for an execution, oldest first; ``limit``/``offset`` page through them.
 
     Without ``limit`` every job is returned, as before: for a run of millions of jobs,
-    page instead.
+    page instead. ``/executions/{id}/stats`` has the count of each state, for the pages.
     """
     if state is not None and state not in JobState.ALL:
         # It answered 200 with [] for a typo, as if the execution had no such jobs.
@@ -509,16 +514,38 @@ async def get_jobs(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Execution '{execution_id}' not found",
         )
-    return [public_row(job) for job in jobs]
+    rows = [public_row(job) for job in jobs]
+    if compact:
+        from reflowfy.reflow_manager.job_history import payload_preview
+
+        for row in rows:
+            row["job_payload"] = payload_preview(row["job_payload"])
+    return rows
 
 
 @app.get("/executions/{execution_id}/errors")
 async def get_execution_errors(
     execution_id: str,
+    group: Optional[Literal["error_type"]] = Query(
+        None,
+        description="error_type: one row per error type (count, first and last failure, "
+        "a sample job and its message) instead of one per failed job",
+    ),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> List[Dict[str, Any]]:
-    """Get all failed jobs with their error messages and tracebacks."""
+    """Get all failed jobs with their error messages and tracebacks, or with
+    ``group=error_type`` the failures grouped by type."""
     from reflowfy.core.secrets import mask_error_text
+
+    if group is not None:
+        from reflowfy.reflow_manager.job_history import error_groups
+
+        if not manager.get_execution(execution_id):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Execution '{execution_id}' not found",
+            )
+        return error_groups(manager.db, execution_id=execution_id)
 
     failed_jobs = manager.job_manager.get_jobs(execution_id, state=JobState.FAILED)
     if not failed_jobs:

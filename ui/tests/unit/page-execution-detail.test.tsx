@@ -240,6 +240,18 @@ describe('An execution on the API', () => {
     expect(job).toHaveTextContent('batch · 3 in → 1 out')
   })
 
+  it('says when a job\'s records were cut short for the view', async () => {
+    const api = fakeApi()
+    api.db.jobs.set('e-done-0002', [
+      { job_id: 'j-push', state: 'completed', batch_number: 1, job_payload: { source: { type: 'StaticSource', config: {} }, _truncated: { 'source.config.records': 250 } } },
+    ])
+    const { user } = await renderAt('/executions/e-done-0002?tab=jobs')
+    await onSource('live')
+    await waitFor(() => expect(within(panel()).getAllByRole('row')).toHaveLength(2))
+    await user.click(within(panel()).getAllByRole('row')[1])
+    expect(await screen.findByRole('dialog')).toHaveTextContent('records250 in the job; the first 20 are shown')
+  })
+
   it('times a run with no started_at from when it was created', async () => {
     fakeApi()
     await renderAt('/executions/e-done-0002')

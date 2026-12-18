@@ -45,6 +45,9 @@ interface State {
   config: ApiConfig | null
   /** The last poll that failed, shown until one succeeds. */
   poll_error: string | null
+  /** The manager's last 24 hours (/stats/overview?since=, /stats/errors?since=); null in the
+   * mock, before the first poll, or from a manager without those routes. */
+  day: live.Day | null
   version: number
 }
 
@@ -61,6 +64,7 @@ let state: State = {
   source: 'probing',
   config: null,
   poll_error: null,
+  day: null,
   version: 0,
 }
 
@@ -484,11 +488,12 @@ async function pollExecutions() {
 }
 
 async function pollCatalog() {
-  const [pipelines, schedules, dlq, archive] = await Promise.all([
+  const [pipelines, schedules, dlq, archive, day] = await Promise.all([
     live.read.pipelines(),
     live.read.schedules(),
     live.read.dlq(),
     live.read.archive(),
+    live.read.day(),
   ])
   const sched = schedules.map((r) => live.toSchedule(r, state.executions))
   const dlqRows = dlq.map(live.toDlq)
@@ -506,6 +511,7 @@ async function pollCatalog() {
         .map((d) => live.toArchived({ ...d, id: d.job_id, error_message: d.reason, archived_at: d.scheduled_for, scheduled_at: d.scheduled_for }, d.status === 'cancelled' ? 'cancelled' : 'completed')),
       ...archive.map((r) => live.toArchived(r, 'failed')),
     ].sort((a, b) => b.archived_at.localeCompare(a.archived_at)),
+    day,
     poll_error: null,
   })
 }
@@ -665,7 +671,7 @@ export function useErrors(e: Execution | undefined): ErrorGroup[] {
     let alive = true
     live.read.errors(id).then(
       (rows) => {
-        errorCache.set(id, live.groupErrors(rows))
+        errorCache.set(id, live.toErrorGroups(rows))
         if (alive) bump((n) => n + 1)
       },
       () => undefined,
@@ -741,35 +747,51 @@ export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' {
   return present ? 'ready' : 'loading'
 }
 
-/** The overview: the mock's, or what the executions in hand say when live. */
-export function overview(s: { executions: Execution[] }): Overview {
+/** The overview: the mock's; when live, the manager's last 24 hours (`state.day`) where it
+ * answered, else what the executions in hand say. */
+export function overview(s: { executions: Execution[]; day?: live.Day | null }): Overview {
   if (!isLive()) return mockOverview(s)
   const DAY = 24 * 3600_000
   const now = Date.now()
   const day = s.executions.filter((e) => Date.parse(e.created_at) > now - DAY)
   const sum = (f: (e: Execution) => number) => day.reduce((a, e) => a + f(e), 0)
+  const fromManager = s.day ?? null
+  const hours = fromManager?.hourly ?? []
+  const hourSum = (key: string) => hours.reduce((a, h) => a + (typeof h[key] === 'number' ? h[key] : 0), 0)
   const BUCKET = 10 * 60_000
   const start0 = Math.floor(now / BUCKET) * BUCKET - 35 * BUCKET
-  // Jobs of the runs that ended in each 10 minutes: what Postgres can say without a history.
-  const throughput = Array.from({ length: 36 }, (_, i) => {
-    const from = start0 + i * BUCKET
-    const ended = s.executions.filter((e) => {
-      const t = e.completed_at ? Date.parse(e.completed_at) : NaN
-      return t >= from && t < from + BUCKET
-    })
-    return {
-      at: new Date(from).toISOString(),
-      completed: ended.reduce((a, e) => a + e.jobs.completed + e.jobs.deduplicated, 0),
-      failed: ended.reduce((a, e) => a + e.jobs.failed, 0),
-    }
-  })
+  // Without the manager's hours: jobs of the runs that ended in each 10 minutes.
+  const throughput = fromManager
+    ? live.toThroughput(hours)
+    : Array.from({ length: 36 }, (_, i) => {
+        const from = start0 + i * BUCKET
+        const ended = s.executions.filter((e) => {
+          const t = e.completed_at ? Date.parse(e.completed_at) : NaN
+          return t >= from && t < from + BUCKET
+        })
+        return {
+          at: new Date(from).toISOString(),
+          completed: ended.reduce((a, e) => a + e.jobs.completed + e.jobs.deduplicated, 0),
+          failed: ended.reduce((a, e) => a + e.jobs.failed, 0),
+        }
+      })
   const byType = new Map<string, { count: number; pipelines: Set<string> }>()
-  for (const e of day) {
-    for (const g of errorsFor(e)) {
-      const v = byType.get(g.error_type) ?? { count: 0, pipelines: new Set<string>() }
-      v.count += g.count
-      v.pipelines.add(e.pipeline_name)
-      byType.set(g.error_type, v)
+  if (fromManager) {
+    for (const g of fromManager.errors) {
+      const [group] = live.toErrorGroups([g])
+      byType.set(group.error_type, {
+        count: group.count,
+        pipelines: new Set(Array.isArray(g.pipelines) ? g.pipelines.map(String) : []),
+      })
+    }
+  } else {
+    for (const e of day) {
+      for (const g of errorsFor(e)) {
+        const v = byType.get(g.error_type) ?? { count: 0, pipelines: new Set<string>() }
+        v.count += g.count
+        v.pipelines.add(e.pipeline_name)
+        byType.set(g.error_type, v)
+      }
     }
   }
   const down = Boolean(state.poll_error)
@@ -780,14 +802,14 @@ export function overview(s: { executions: Execution[] }): Overview {
     ],
     workers: { online: 0, busy: 0, partitions: 0 },
     jobs_last_24h: {
-      completed: sum((e) => e.jobs.completed),
-      failed: sum((e) => e.jobs.failed),
-      deduplicated: sum((e) => e.jobs.deduplicated),
+      completed: fromManager ? hourSum('completed') : sum((e) => e.jobs.completed),
+      failed: fromManager ? hourSum('failed') : sum((e) => e.jobs.failed),
+      deduplicated: fromManager ? hourSum('deduplicated') : sum((e) => e.jobs.deduplicated),
       retried: sum((e) => e.jobs_retry_scheduled),
     },
     records_last_24h: {
-      in: sum((e) => e.records_in),
-      out: sum((e) => e.records_out),
+      in: fromManager ? hourSum('records_in') : sum((e) => e.records_in),
+      out: fromManager ? hourSum('records_out') : sum((e) => e.records_out),
       skipped: sum((e) => e.records_skipped),
       deduplicated: sum((e) => e.records_deduplicated),
     },

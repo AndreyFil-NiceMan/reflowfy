@@ -38,6 +38,69 @@ def _run(reflow_client: httpx.Client, wait_for_pipeline_completion, **options) -
     return execution_id
 
 
+def _run_to_end(reflow_client: httpx.Client, wait_for_pipeline_completion, **params) -> dict:
+    execution_id = f"ui-gw-{uuid.uuid4().hex[:10]}"
+    response = reflow_client.post(
+        "/run",
+        json={"pipeline_name": PIPELINE, "runtime_params": params, "execution_id": execution_id},
+    )
+    assert response.status_code == 202, response.text
+    return wait_for_pipeline_completion(execution_id)
+
+
+class TestUiGatewayHistory:
+    """What the console's run page, Overview and Errors page read from the jobs table."""
+
+    def test_a_run_reports_its_window_rate_errors_and_trimmed_jobs(
+        self, api, reflow_client, wait_for_pipeline_completion
+    ):
+        since = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        # 50 records, 25 a job; record 30 (second job) fails its job with ValueError.
+        ended = _run_to_end(reflow_client, wait_for_pipeline_completion, size=50, fail_on=30)
+        assert ended["state"] == "failed"
+        execution = ended["execution_id"]
+
+        stats = api.get(f"/executions/{execution}/stats").json()
+        assert stats["max_in_flight"] >= 1
+        assert len(stats["jobs_per_minute"]) == 30
+        assert sum(stats["jobs_per_minute"]) == 2  # both jobs finished in the last 30 min
+
+        # The jobs view cuts each job's 25 records to 20 and says so; the full list stays.
+        compact = api.get(f"/executions/{execution}/jobs", params={"compact": "true"}).json()
+        for job in compact:
+            assert job["job_payload"]["_truncated"] == {"source.config.records": 25}
+            assert len(job["job_payload"]["source"]["config"]["records"]) == 20
+        full = api.get(f"/executions/{execution}/jobs").json()
+        assert all(len(j["job_payload"]["source"]["config"]["records"]) == 25 for j in full)
+
+        # The failure, grouped by type, for the run and across pipelines since `since`.
+        groups = api.get(f"/executions/{execution}/errors", params={"group": "error_type"}).json()
+        assert [(g["error_type"], g["count"], g["executions"]) for g in groups] == [
+            ("ValueError", 1, 1)
+        ]
+        assert groups[0]["sample_execution_id"] == execution
+        assert "asked to fail" in groups[0]["sample_error_message"]
+        across = api.get(
+            "/stats/errors",
+            params={"since": since, "pipeline": PIPELINE, "error_type": "ValueError"},
+        ).json()
+        assert across["total_failed_jobs"] >= 1
+        assert [g["pipelines"] for g in across["groups"]] == [[PIPELINE]]
+
+        # The hours since `since` hold this run's jobs: one completed, one failed.
+        overview = api.get("/stats/overview", params={"since": since}).json()
+        assert sum(h["completed"] for h in overview["hourly"]) >= 1
+        assert sum(h["failed"] for h in overview["hourly"]) >= 1
+        assert sum(h["records_in"] for h in overview["hourly"]) >= 25
+
+    def test_a_since_too_far_back_and_an_unknown_grouping_are_refused(self, api):
+        old = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()
+        assert api.get("/stats/overview", params={"since": old}).status_code == 422
+        assert api.get("/stats/errors", params={"since": old}).status_code == 422
+        assert api.get("/executions/nope/errors", params={"group": "error_type"}).status_code == 404
+        assert api.get("/executions/nope/errors", params={"group": "pipeline"}).status_code == 422
+
+
 class TestUiGateway:
     def test_a_run_says_how_it_ran_and_how_many_records_it_moved(
         self, api, reflow_client, wait_for_pipeline_completion

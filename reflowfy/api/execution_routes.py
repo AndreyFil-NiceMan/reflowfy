@@ -11,7 +11,7 @@ manager's 404, 409 or 422 is passed on (per route); anything else that is not a 
 import logging
 import os
 from datetime import datetime
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, Literal, Optional, Set
 from urllib.parse import quote
 
 import httpx
@@ -139,13 +139,15 @@ _ERRORS_ROUTE = "/executions/{execution_id}/errors"
 
 
 @router.get(_ERRORS_ROUTE)
-async def execution_errors(execution_id: str) -> Any:
-    """The execution's failed jobs, with their error messages.
+async def execution_errors(execution_id: str, group: Optional[Literal["error_type"]] = None) -> Any:
+    """The execution's failed jobs, with their error messages, or with
+    ``group=error_type`` one row per error type.
 
     A failed run's ``error_message`` points here; it was served by the manager only.
     """
     path = f"/executions/{quote(execution_id, safe='')}/errors"
-    return await _forward("GET", path, _ERRORS_ROUTE, {404})
+    params = {"group": group} if group else None
+    return await _forward("GET", path, _ERRORS_ROUTE, {404}, params=params)
 
 
 _RETRY_ROUTE = "/executions/{execution_id}/retry-failed"

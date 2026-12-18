@@ -667,6 +667,7 @@ export function jobAt(e: Execution, index: number): Job {
                 ? `${perJob} pushed records (job ${index + 1})`
                 : `base=${['EUR', 'USD', 'GBP', 'CHF', 'JPY', 'SEK'][index % 6]}`,
     },
+    payload_truncated: pipeline.source.type === 'push' && perJob > 20 ? { 'source.config.records': perJob } : {},
     stats: {
       records_fetched: fetched,
       records_sent: state === 'completed' ? Math.max(0, fetched - skipped - dedup) : 0,

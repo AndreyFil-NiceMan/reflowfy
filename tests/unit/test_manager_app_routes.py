@@ -1098,3 +1098,65 @@ def test_an_empty_state_filter_lists_everything(client, db):
 
     assert len(client.get("/executions?state=").json()) == 1
     assert len(client.get("/executions?state=,%20").json()) == 1
+
+
+# ----- the console's window, rate, trimmed payloads and grouped errors ---------------
+
+
+def test_execution_stats_report_the_window_and_jobs_per_minute(client, db):
+    from reflowfy.reflow_manager import drive_loop
+
+    _execution(db, "running")
+    _job(db, "j1", "completed", completed_at=_now() - timedelta(seconds=1))
+    _job(db, "j2", "failed", completed_at=_now() - timedelta(seconds=2))
+    _job(db, "j3", "completed", completed_at=_now() - timedelta(hours=2))
+
+    body = client.get("/executions/e/stats").json()
+
+    assert body["max_in_flight"] == drive_loop.MAX_IN_FLIGHT_JOBS
+    assert len(body["jobs_per_minute"]) == 30 and sum(body["jobs_per_minute"]) == 2
+
+
+def test_jobs_compact_cuts_long_payload_lists(client, db):
+    _execution(db, "running")
+    db.add(
+        Job(
+            job_id="j1",
+            execution_id="e",
+            batch_number=1,
+            state="pending",
+            job_payload={"source": {"config": {"records": list(range(30))}}},
+        )
+    )
+    db.commit()
+
+    (full,) = client.get("/executions/e/jobs").json()
+    (compact,) = client.get("/executions/e/jobs", params={"compact": "true"}).json()
+
+    assert len(full["job_payload"]["source"]["config"]["records"]) == 30
+    assert "_truncated" not in full["job_payload"]
+    assert compact["job_payload"]["source"]["config"]["records"] == list(range(20))
+    assert compact["job_payload"]["_truncated"] == {"source.config.records": 30}
+
+
+def test_errors_grouped_by_type(client, db):
+    _execution(db, "failed")
+    _job(db, "j1", "failed", stats={"error_type": "KeyError"}, error_message="KeyError: 'x'")
+    _job(db, "j2", "failed", stats={"error_type": "KeyError"})
+    _job(db, "j3", "failed", stats={"error_type": "ValueError"})
+
+    groups = client.get("/executions/e/errors", params={"group": "error_type"}).json()
+
+    assert [(g["error_type"], g["count"], g["executions"]) for g in groups] == [
+        ("KeyError", 2, 1),
+        ("ValueError", 1, 1),
+    ]
+    assert groups[0]["sample_job_id"] == "j1"
+    assert groups[0]["sample_error_message"] == "KeyError: 'x'"
+
+
+def test_errors_grouped_of_an_unknown_execution_or_by_another_key(client, db):
+    _execution(db, "completed")
+    assert client.get("/executions/e/errors", params={"group": "error_type"}).json() == []
+    assert client.get("/executions/nope/errors", params={"group": "error_type"}).status_code == 404
+    assert client.get("/executions/e/errors", params={"group": "pipeline"}).status_code == 422

@@ -127,9 +127,13 @@ export interface FakeApi {
     executions: Row[]
     stats: Map<string, Row>
     jobs: Map<string, Row[]>
+    /** `/executions/{id}/errors?group=error_type` rows. */
     errors: Map<string, Row[]>
     dlq: Row[]
     archive: Row[]
+    /** `/stats/overview?since=` hourly rows and `/stats/errors` groups; null: the routes answer
+     * 404, as a manager from before them (the console falls back to the executions). */
+    day: { hourly: Row[]; groups: Row[] } | null
   }
   /** Answer `method path` (a regex on the path) with this status and body instead. */
   fail(method: string, route: RegExp, status: number, body?: unknown): void
@@ -190,8 +194,17 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
               [
                 'e-done-0002',
                 [
-                  { job_id: 'j-f1', error_message: 'DestinationError: HTTP 503 Service Unavailable', failed_at: ago(21) },
-                  { job_id: 'j-f2', error_message: 'DestinationError: HTTP 503 Service Unavailable', failed_at: ago(20) },
+                  {
+                    error_type: 'DestinationError',
+                    count: 2,
+                    executions: 1,
+                    pipelines: ['orders_sync'],
+                    first_failed_at: ago(21),
+                    last_failed_at: ago(20),
+                    sample_job_id: 'j-f1',
+                    sample_execution_id: 'e-done-0002',
+                    sample_error_message: 'DestinationError: HTTP 503 Service Unavailable',
+                  },
                 ],
               ],
             ]
@@ -212,6 +225,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
           ]
         : [],
       archive: [],
+      day: null,
     },
     fail(method, route, status, body) {
       failures.push({ method, route, status, body: body ?? { detail: `HTTP ${status}` } })
@@ -252,6 +266,10 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       return json(200, rows.slice(offset, offset + Number(c.query.limit ?? 50)))
     }
     if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/errors$/))) return json(200, db.errors.get(decodeURIComponent(hit[1])) ?? [])
+    if (c.method === 'GET' && c.path === '/stats/overview')
+      return db.day ? json(200, { since: c.query.since, hourly: db.day.hourly }) : json(404, { detail: 'Not Found' })
+    if (c.method === 'GET' && c.path === '/stats/errors')
+      return db.day ? json(200, { since: c.query.since, groups: db.day.groups }) : json(404, { detail: 'Not Found' })
     if (c.method === 'POST' && (hit = m(/^\/executions\/([^/]+)\/(cancel|pause|resume|retry-failed)$/))) {
       const e = db.executions.find((x) => x.execution_id === decodeURIComponent(hit![1]))
       if (!e) return json(404, { detail: 'Execution not found' })

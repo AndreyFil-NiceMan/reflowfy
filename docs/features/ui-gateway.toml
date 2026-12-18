@@ -5,7 +5,7 @@ what = """GET /executions on the manager (main's list: live job counts, limit/of
 the API's execution_routes with every filter): newest first, filtered by state (one or several),
 pipeline and created_at range, paged by the last execution seen (keyset on created_at and
 execution_id, both descending), rows through redact_row (as public_row does); an unknown state or cursor is a 422;
-the order is that of the existing indexes on (created_at DESC, execution_id DESC), with and
+the order is that of the indexes this branch adds on (created_at DESC, execution_id DESC), with and
 without the pipeline filter, so a page needs no sort (a query plan, not tested)"""
 source = [
     "reflowfy/reflow_manager/app.py",
@@ -57,7 +57,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_is_listed_and_read_back_through_the_api",
     "tests/e2e_distributed/test_ui_gateway.py::test_a_finished_run_cannot_be_cancelled_through_the_api",
 ]
-e2e_exempt = { "reflowfy/api/manager_proxy.py:63-70" = "the 502 answer: the e2e stack keeps the manager up and never answers 5xx, unit-tested with a refused connection and a 500", "reflowfy/api/manager_proxy.py:91-92" = "manager unreachable: the e2e stack keeps the manager up, unit-tested with a refused connection", "reflowfy/api/manager_proxy.py:94-94" = "manager 5xx: no e2e route makes the manager fail, unit-tested with a 500" }
+e2e_exempt = { "reflowfy/api/manager_proxy.py:64-71" = "the 502 answer: the e2e stack keeps the manager up and never answers 5xx, unit-tested with a refused connection and a 500", "reflowfy/api/manager_proxy.py:92-93" = "manager unreachable: the e2e stack keeps the manager up, unit-tested with a refused connection", "reflowfy/api/manager_proxy.py:95-95" = "manager 5xx: no e2e route makes the manager fail, unit-tested with a 500" }
 
 [cover.observability]
 logs = ["manager_proxy_failed"]
@@ -125,6 +125,7 @@ source = [
     "reflowfy/store/models.py",
 ]
 unit = [
+    "tests/unit/test_db_hardening.py::test_a_missing_console_column_is_added_alone_with_a_lock_timeout",
     "tests/unit/test_execution_summary_fields.py::test_the_planner_records_the_mode_it_dispatches_in",
     "tests/unit/test_execution_summary_fields.py::test_a_new_execution_starts_its_totals_at_zero",
     "tests/unit/test_execution_summary_fields.py::test_the_row_and_the_stats_carry_the_mode_and_the_records",
@@ -148,6 +149,7 @@ source = [
     "reflowfy/reflow_manager/database.py",
 ]
 unit = [
+    "tests/unit/test_db_hardening.py::test_a_missing_console_column_is_added_alone_with_a_lock_timeout",
     "tests/unit/test_execution_summary_fields.py::test_each_finished_job_adds_its_records_to_the_execution",
     "tests/unit/test_execution_summary_fields.py::test_a_failed_job_adds_nothing",
     "tests/unit/test_execution_summary_fields.py::test_totals_not_kept_for_an_older_execution_stay_unknown",
@@ -183,6 +185,7 @@ source = [
     "reflowfy/api/execution_routes.py",
 ]
 unit = [
+    "tests/unit/test_db_hardening.py::test_a_missing_console_column_is_added_alone_with_a_lock_timeout",
     "tests/unit/test_execution_summary_fields.py::test_a_new_execution_starts_its_totals_at_zero",
     "tests/unit/test_execution_summary_fields.py::test_creating_an_execution_says_what_started_it",
     "tests/unit/test_manager_app_routes.py::test_run_accepts_persists_and_schedules_the_dispatch",
@@ -244,9 +247,58 @@ unit = [
     "tests/unit/test_execution_summary_fields.py::test_a_row_from_before_the_column_gets_its_next_move_to_running",
     "tests/unit/test_manager_app_routes.py::test_the_list_and_the_stats_say_when_a_run_started",
     "tests/unit/test_db_hardening.py::test_existing_columns_are_skipped_without_touching_the_table",
+    "tests/unit/test_db_hardening.py::test_a_missing_console_column_is_added_alone_with_a_lock_timeout",
 ]
 e2e = ["tests/e2e/test_ui_gateway.py::TestUiGateway::test_a_run_says_what_started_it_and_what_each_step_did"]
 e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_says_what_started_it_and_what_each_workers_steps_did"]
 
 [cover.observability]
 none = "a timestamp on the execution row, written by the existing state transition: no new outcome or decision; the move to running is already logged by the planner"
+
+[[cover]]
+what = """The console's history reads (job_history.py, one grouped query each over jobs.completed_at,
+with new partial indexes idx_jobs_completed_at and idx_jobs_execution_completed_at): max_in_flight and jobs_per_minute (the last 30
+minutes) in /executions/{id}/stats; /executions/{id}/jobs?compact=true cuts payload lists past 20
+items and names them in _truncated; /executions/{id}/errors?group=error_type and GET /stats/errors
+(since, pipeline, error_type) group failed jobs by stats.error_type with a masked sample;
+/stats/overview?since= adds hourly jobs by outcome and records in/out; since is at most 31 days
+back; the API forwards group= and /stats/errors"""
+source = [
+    "reflowfy/reflow_manager/job_history.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/manager.py",
+    "reflowfy/reflow_manager/stats_routes.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/api/manager_proxy.py",
+    "reflowfy/api/execution_routes.py",
+]
+unit = [
+    "tests/unit/test_job_history.py::test_naive_utc_and_now",
+    "tests/unit/test_job_history.py::test_finished_per_minute_counts_the_last_minutes_oldest_first",
+    "tests/unit/test_job_history.py::test_hourly_sums_jobs_and_records_per_hour",
+    "tests/unit/test_job_history.py::test_error_groups_across_executions_and_pipelines",
+    "tests/unit/test_job_history.py::test_error_groups_order_ties_by_type",
+    "tests/unit/test_job_history.py::test_error_groups_filters",
+    "tests/unit/test_job_history.py::test_error_groups_with_no_failure_time_at_all",
+    "tests/unit/test_job_history.py::test_payload_preview_cuts_long_lists_and_names_them",
+    "tests/unit/test_job_history.py::test_payload_preview_leaves_short_and_non_dict_payloads_as_they_are",
+    "tests/unit/test_manager_app_routes.py::test_execution_stats_report_the_window_and_jobs_per_minute",
+    "tests/unit/test_manager_app_routes.py::test_jobs_compact_cuts_long_payload_lists",
+    "tests/unit/test_manager_app_routes.py::test_errors_grouped_by_type",
+    "tests/unit/test_manager_app_routes.py::test_errors_grouped_of_an_unknown_execution_or_by_another_key",
+    "tests/unit/test_stats_routes.py::test_overview_since_adds_hourly_counts",
+    "tests/unit/test_stats_routes.py::test_since_more_than_31_days_back_is_422",
+    "tests/unit/test_stats_routes.py::test_error_groups_across_executions",
+    "tests/unit/test_stats_routes.py::test_error_groups_on_an_empty_database",
+    "tests/unit/test_api_execution_routes.py::test_errors_grouping_is_forwarded",
+    "tests/unit/test_api_manager_proxy.py::test_every_forwarded_route_exists_on_the_manager",
+    "tests/unit/test_db_hardening.py::test_the_console_indexes_are_created_on_every_start",
+]
+e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGatewayHistory::test_a_run_reports_its_window_rate_errors_and_trimmed_jobs",
+    "tests/e2e/test_ui_gateway.py::TestUiGatewayHistory::test_a_since_too_far_back_and_an_unknown_grouping_are_refused",
+]
+e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_reports_its_window_rate_errors_and_trimmed_jobs"]
+
+[cover.observability]
+none = "read-only routes over rows the services already write: no new outcome, decision or state"

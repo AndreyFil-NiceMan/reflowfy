@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowRight, Ban, ChevronLeft, ChevronRight, CircleAlert, OctagonX, Pause, Play, RotateCcw } from 'lucide-react'
 import {
@@ -872,6 +872,12 @@ export function JobDetail({ job, pipelineName, params }: { job: Job; pipelineNam
         <dd className="mono" style={{ fontSize: 12 }}>
           {job.source.type} · {job.source.slice}
         </dd>
+        {Object.entries(job.payload_truncated).map(([where, length]) => (
+          <Fragment key={where}>
+            <dt>{where.split('.').pop()}</dt>
+            <dd className="num">{num(length)} in the job; the first 20 are shown</dd>
+          </Fragment>
+        ))}
       </dl>
 
       <section className="section">

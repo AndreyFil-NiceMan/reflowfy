@@ -13,7 +13,8 @@ export function System() {
   const syncedAt = useStore((s) => s.synced_at)
   const { level, history, telemetry } = useLevel()
   const now = useNow(1000)
-  const ov = useMemo(() => overview({ executions }), [executions])
+  const day = useStore((s) => s.day)
+  const ov = useMemo(() => overview({ executions, day }), [executions, day])
   const busy = executions.filter((e) => e.state === 'running').length
   const pods = useMemo(() => systemPods(Math.min(6, busy)), [busy])
   const streams = syncStreams(syncedAt, now)

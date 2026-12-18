@@ -38,6 +38,7 @@ FORWARDED: Tuple[Tuple[str, str], ...] = (
     ("GET", "/stats/pipelines"),
     ("GET", "/stats/pipelines/{pipeline_name}"),
     ("GET", "/stats/failures"),
+    ("GET", "/stats/errors"),
     ("GET", "/stats/dlq"),
     ("GET", "/schedules/{pipeline_name}/stats"),
     # Scheduled runs (the DLQ) and their archive

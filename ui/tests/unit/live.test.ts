@@ -296,22 +296,62 @@ describe('toJob', () => {
   })
 })
 
-describe('groupErrors', () => {
-  it('groups failed jobs by type and message, most first, with the first and last time', () => {
-    const groups = live.groupErrors([
-      { job_id: 'a', error_message: 'KeyError: x', failed_at: '2026-12-01T10:00:00' },
-      { job_id: 'b', error_message: 'DestinationError: 503', failed_at: '2026-12-01T10:05:00' },
-      { job_id: 'c', error_message: 'DestinationError: 503', failed_at: '2026-12-01T10:01:00' },
-      { job_id: 'd', error_message: 'DestinationError: 503', failed_at: '2026-12-01T10:09:00' },
-      { job_id: 'e', error_message: 'DestinationError: 503' },
+describe('toErrorGroups', () => {
+  it('reads the manager\'s groups, and a type it did not store off the sample message', () => {
+    const groups = live.toErrorGroups([
+      {
+        error_type: 'DestinationError',
+        count: 4,
+        first_failed_at: '2026-12-01T10:01:00',
+        last_failed_at: '2026-12-01T10:09:00',
+        sample_job_id: 'b',
+        sample_error_message: 'DestinationError: 503',
+      },
+      { error_type: null, count: 1, sample_job_id: 'a', sample_error_message: 'reflowfy.core.KeyError: x' },
+      { error_type: null, count: 1, sample_job_id: 'c', sample_error_message: null },
     ])
+    expect(groups[0]).toEqual({
+      error_type: 'DestinationError',
+      message: '503',
+      count: 4,
+      first_seen: '2026-12-01T10:01:00Z',
+      last_seen: '2026-12-01T10:09:00Z',
+      sample_job_id: 'b',
+    })
+    expect(groups.slice(1).map((g) => [g.error_type, g.message, g.first_seen])).toEqual([
+      ['KeyError', 'x', ''],
+      ['Error', 'No message', ''],
+    ])
+  })
+})
 
-    expect(groups.map((g) => [g.error_type, g.count])).toEqual([
-      ['DestinationError', 4],
-      ['KeyError', 1],
+describe('toThroughput', () => {
+  it('counts each hour\'s finished jobs, a deduplicated one as done', () => {
+    expect(live.toThroughput([{ hour: '2026-12-01T10:00:00', completed: 3, deduplicated: 1, failed: 2 }, {}])).toEqual([
+      { at: '2026-12-01T10:00:00Z', completed: 4, failed: 2 },
+      { at: '', completed: 0, failed: 0 },
     ])
-    expect(groups[0]).toMatchObject({ first_seen: '2026-12-01T10:01:00Z', last_seen: '2026-12-01T10:09:00Z', sample_job_id: 'b' })
-    expect(live.groupErrors([{ job_id: 'x', error_message: 'E: m' }, { job_id: 'y', error_message: 'E: m', failed_at: '2026-12-01T10:00:00' }])[0].first_seen).toBe('2026-12-01T10:00:00Z')
+    expect(live.toThroughput(null)).toEqual([])
+  })
+})
+
+describe('the manager\'s numbers on an execution', () => {
+  it('takes the window and the per-minute rate from /stats, and a list poll keeps them', () => {
+    const e = live.toExecution(execution(), undefined, none, none)
+    expect(e.max_in_flight).toBe(1000)
+    const watched = live.withStats(e, { state: 'running', max_in_flight: 50, jobs_per_minute: [1, 2, 3] })
+    expect(watched).toMatchObject({ max_in_flight: 50, rate_history: [1, 2, 3], rate_from_manager: true })
+    const polled = live.toExecution(execution(), watched, none, none)
+    expect(polled).toMatchObject({ max_in_flight: 50, rate_history: [1, 2, 3] })
+    // A manager from before the fields: the window as listed, the polls' deltas.
+    expect(live.withStats(e, { state: 'running' })).toMatchObject({ max_in_flight: 1000, rate_from_manager: false })
+  })
+
+  it('says which lists of a job it was sent cut short', () => {
+    expect(live.toJob({ job_id: 'j', job_payload: { _truncated: { 'source.config.records': 120 } } }).payload_truncated).toEqual({
+      'source.config.records': 120,
+    })
+    expect(live.toJob({ job_id: 'j' }).payload_truncated).toEqual({})
   })
 })
 
@@ -346,10 +386,17 @@ describe('read', () => {
     expect(api.sent('GET', /^\/executions$/)[0].query).toEqual({ limit: '200' })
     expect((await live.read.stats('e-run-0001')).jobs_running).toBe(2)
     await live.read.jobs('e-run-0001', 'failed', 50, 25)
-    expect(api.sent('GET', /\/jobs$/)[0].query).toEqual({ state: 'failed', offset: '50', limit: '25' })
+    expect(api.sent('GET', /\/jobs$/)[0].query).toEqual({ state: 'failed', offset: '50', limit: '25', compact: 'true' })
     await live.read.jobs('e-run-0001', 'all', 0, 25)
-    expect(api.sent('GET', /\/jobs$/)[1].query).toEqual({ offset: '0', limit: '25' })
-    expect(await live.read.errors('e-done-0002')).toHaveLength(2)
+    expect(api.sent('GET', /\/jobs$/)[1].query).toEqual({ offset: '0', limit: '25', compact: 'true' })
+    expect(await live.read.errors('e-done-0002')).toHaveLength(1)
+    expect(api.sent('GET', /\/errors$/)[0].query).toEqual({ group: 'error_type' })
+    // The last 24 hours: null from a manager without the routes, else hours and groups.
+    expect(await live.read.day()).toBeNull()
+    api.db.day = { hourly: [{ hour: '2026-12-01T10:00:00', completed: 2 }], groups: [{ error_type: 'KeyError', count: 1 }] }
+    expect(await live.read.day()).toEqual({ hourly: [{ hour: '2026-12-01T10:00:00', completed: 2 }], errors: [{ error_type: 'KeyError', count: 1 }] })
+    const since = Date.parse(String(api.sent('GET', /^\/stats\/errors$/)[1].query.since))
+    expect(Math.abs(Date.now() - 24 * 3_600_000 - since)).toBeLessThan(60_000)
     expect(await live.read.dlq()).toHaveLength(1)
     expect(api.sent('GET', /^\/dlq\/jobs$/)[0].query).toEqual({ limit: '500' })
     expect(await live.read.archive()).toEqual([])

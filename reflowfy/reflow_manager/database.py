@@ -138,6 +138,12 @@ def _apply_column_migrations() -> None:
         # Retention sweeper filters on completed_at; partial index skips unfinished rows
         "CREATE INDEX IF NOT EXISTS idx_executions_completed_at "
         "ON executions(completed_at) WHERE completed_at IS NOT NULL",
+        # /stats/overview?since= and /stats/errors read the jobs that finished in a range
+        "CREATE INDEX IF NOT EXISTS idx_jobs_completed_at "
+        "ON jobs(completed_at) WHERE completed_at IS NOT NULL",
+        # /executions/{id}/stats reads one execution's jobs of the last 30 minutes, per poll
+        "CREATE INDEX IF NOT EXISTS idx_jobs_execution_completed_at "
+        "ON jobs(execution_id, completed_at) WHERE completed_at IS NOT NULL",
         # GET /executions pages newest first, all executions or one pipeline's
         "CREATE INDEX IF NOT EXISTS idx_executions_created_at "
         "ON executions(created_at DESC, execution_id DESC)",

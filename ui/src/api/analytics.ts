@@ -1,6 +1,7 @@
 // Mock answers for the planned /analytics/* routes (ClickHouse history and telemetry).
 // Each function names the route it stands in for; see ui/PLAN.md §3.
 import { NOW, hash, rng } from './mockData'
+import * as live from './live'
 import { errorsFor } from './store'
 import type { Execution, Job, Pipeline } from './types'
 
@@ -80,6 +81,29 @@ export function errorsExplorer(executions: Execution[], range: RangeKey): ErrorR
       }
     })
     .sort((a, b) => b.failed_jobs - a.failed_jobs)
+}
+
+/** The live level's answer: `/stats/errors?since=` (the last 24 hours, failed jobs in Postgres).
+ * Postgres keeps each job's latest attempt only, so failures equal failed jobs and there is
+ * no per-hour series. */
+export function errorsFromManager(groups: Record<string, unknown>[]): ErrorRow[] {
+  return groups.map((g) => {
+    const [group] = live.toErrorGroups([g])
+    const execution = typeof g.sample_execution_id === 'string' ? g.sample_execution_id : null
+    return {
+      error_type: group.error_type,
+      message: group.message,
+      failures: group.count,
+      failed_jobs: group.count,
+      pipelines: Array.isArray(g.pipelines) ? g.pipelines.map(String) : [],
+      affected_runs: typeof g.executions === 'number' ? g.executions : 0,
+      first_seen: group.first_seen,
+      last_seen: group.last_seen,
+      sample: execution && group.sample_job_id ? { execution_id: execution, job_id: group.sample_job_id } : null,
+      series: [],
+      retried: !NEVER_RETRIED.has(group.error_type),
+    }
+  })
 }
 
 // ---- GET /analytics/pipelines/{name}/steps ------------------------------------------------------

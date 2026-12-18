@@ -1,5 +1,6 @@
 """Statistics API routes for ReflowManager."""
 
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -10,6 +11,7 @@ from reflowfy.reflow_manager.database import get_db
 from reflowfy.store.models import Execution, Job, DLQJob, DLQJobArchive
 from reflowfy.store.states import DLQStatus, ExecutionState, JobState
 from reflowfy.core.secrets import mask_error_text
+from reflowfy.reflow_manager.job_history import error_groups, hourly, naive_utc, utc_now
 
 router = APIRouter(prefix="/stats", tags=["Stats"])
 
@@ -18,11 +20,19 @@ router = APIRouter(prefix="/stats", tags=["Stats"])
 
 
 @router.get("/overview")
-async def get_overview_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
+async def get_overview_stats(
+    since: Optional[datetime] = Query(
+        None,
+        description="Also return `since` and `hourly`: the jobs finished in each hour from "
+        "this time (UTC) to now, by outcome, with the records they fetched and sent",
+    ),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
     """
     Global dashboard statistics across all pipelines.
 
-    Returns total executions, jobs by state, success rate, and DLQ summary.
+    Returns total executions, jobs by state, success rate, and DLQ summary; with
+    ``since``, also hourly job and record counts from then on.
     """
     # Execution counts by state
     exec_rows = (
@@ -76,7 +86,7 @@ async def get_overview_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
     for dlq_status, count in dlq_rows:
         dlq_by_status[dlq_status] = count
 
-    return {
+    overview: Dict[str, Any] = {
         "total_executions": total_executions,
         "executions_by_state": executions_by_state,
         "total_jobs": total_jobs,
@@ -84,6 +94,27 @@ async def get_overview_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
         "success_rate": success_rate,
         "dlq": dlq_by_status,
     }
+    if since is not None:
+        start = _since(since)
+        overview["since"] = start.isoformat()
+        overview["hourly"] = hourly(db, start)
+    return overview
+
+
+def _since(moment: datetime) -> datetime:
+    """A ``since`` at most 31 days back: the hourly buckets and the error groups read the
+    jobs table, which is not a history store."""
+    start = naive_utc(moment)
+    if start < utc_now() - timedelta(days=MAX_SINCE_DAYS):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"since is at most {MAX_SINCE_DAYS} days back",
+        )
+    return start
+
+
+#: How far back ``since`` may reach.
+MAX_SINCE_DAYS = 31
 
 
 # ===== 2. Per-Pipeline Breakdown =====
@@ -348,6 +379,24 @@ async def get_failure_stats(
         "failed_executions": failed_executions,
         "total_failed_executions": total_failed_executions,
         "total_failed_jobs": total_failed_jobs,
+    }
+
+
+@router.get("/errors")
+async def get_error_groups(
+    since: Optional[datetime] = Query(None, description="Failed at or after (UTC)"),
+    pipeline: Optional[str] = None,
+    error_type: Optional[str] = None,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Failed jobs across executions, grouped by error type, the largest group first:
+    count, the pipelines, the first and last failure and one job with its message."""
+    start = _since(since) if since is not None else None
+    groups = error_groups(db, pipeline=pipeline, error_type=error_type, since=start)
+    return {
+        "since": start.isoformat() if start else None,
+        "total_failed_jobs": sum(g["count"] for g in groups),
+        "groups": groups,
     }
 
 
