@@ -76,12 +76,68 @@ class TestServingTheUi:
 
         assert TestClient(app).get("/uix").status_code == 401
 
-    def test_unset_there_is_no_ui(self, monkeypatch):
+    def test_unset_the_console_built_into_the_package_is_served(self, monkeypatch, ui_dir, caplog):
         monkeypatch.delenv(ui.UI_DIR_ENV, raising=False)
+        monkeypatch.setattr(ui, "BUNDLED_UI_DIR", ui_dir)
+        monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
         app = _app()
 
-        assert ui.mount_ui(app) is False
+        with caplog.at_level(logging.INFO, logger="reflowfy.api.ui"):
+            assert ui.mount_ui(app) is True
+        page = TestClient(app).get("/ui/")
+        assert page.status_code == 200 and "Reflowfy" in page.text
+        assert "default-src 'self'" in page.headers["content-security-policy"]
+        served = [r for r in caplog.records if getattr(r, "event", "") == "ui_served"]
+        assert [getattr(r, "ui_source") for r in served] == ["bundled"]
+
+    def test_the_setting_wins_over_the_bundled_console(self, monkeypatch, ui_dir, tmp_path):
+        bundled = tmp_path / "bundled"
+        bundled.mkdir()
+        (bundled / "index.html").write_text("<title>bundled</title>")
+        monkeypatch.setattr(ui, "BUNDLED_UI_DIR", bundled)
+        monkeypatch.setenv(ui.UI_DIR_ENV, str(ui_dir))
+        app = _app()
+
+        assert ui.mount_ui(app) is True
+        assert "Reflowfy" in TestClient(app).get("/ui/").text
+
+    @pytest.mark.parametrize("off", ["none", "off", "False", "0"])
+    def test_none_turns_the_ui_off_even_when_one_is_bundled(self, monkeypatch, ui_dir, caplog, off):
+        monkeypatch.setattr(ui, "BUNDLED_UI_DIR", ui_dir)
+        monkeypatch.setenv(ui.UI_DIR_ENV, off)
+        monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+        app = _app()
+
+        with caplog.at_level(logging.INFO, logger="reflowfy.api.ui"):
+            assert ui.mount_ui(app) is False
         assert TestClient(app).get("/ui/").status_code == 404
+        reasons = [getattr(r, "reason", "") for r in caplog.records]
+        assert reasons == ["disabled"]
+
+    def test_a_package_built_without_the_console_has_no_ui_and_says_so(
+        self, monkeypatch, tmp_path, caplog
+    ):
+        monkeypatch.delenv(ui.UI_DIR_ENV, raising=False)
+        monkeypatch.setattr(ui, "BUNDLED_UI_DIR", tmp_path / "ui_dist")
+        monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+        app = _app()
+
+        with caplog.at_level(logging.INFO, logger="reflowfy.api.ui"):
+            assert ui.mount_ui(app) is False
+        assert TestClient(app).get("/ui/").status_code == 404
+        not_served = [r for r in caplog.records if getattr(r, "event", "") == "ui_not_served"]
+        assert [(r.levelno, getattr(r, "reason")) for r in not_served] == [
+            (logging.INFO, "not_bundled")
+        ]
+
+    def test_the_bundled_console_is_the_folder_the_wheel_ships(self):
+        # pyproject.toml's package-data and MANIFEST.in ship reflowfy/ui_dist, which
+        # scripts/build_ui.sh fills; mount_ui must look in that same folder.
+        root = Path(__file__).resolve().parents[2]
+        assert ui.BUNDLED_UI_DIR == root / "reflowfy" / "ui_dist"
+        assert '"ui_dist/**/*"' in (root / "pyproject.toml").read_text()
+        assert "recursive-include reflowfy/ui_dist *" in (root / "MANIFEST.in").read_text()
+        assert "reflowfy/ui_dist" in (root / "scripts" / "build_ui.sh").read_text()
 
     def test_a_folder_without_a_built_ui_is_logged_and_not_served(
         self, monkeypatch, tmp_path, caplog
@@ -91,7 +147,10 @@ class TestServingTheUi:
 
         with caplog.at_level(logging.WARNING, logger="reflowfy.api.ui"):
             assert ui.mount_ui(_app()) is False
-        assert any(getattr(r, "event", "") == "ui_not_served" for r in caplog.records)
+        not_served = [r for r in caplog.records if getattr(r, "event", "") == "ui_not_served"]
+        assert [(r.levelno, getattr(r, "reason")) for r in not_served] == [
+            (logging.WARNING, "no_index")
+        ]
 
 
 @pytest.fixture

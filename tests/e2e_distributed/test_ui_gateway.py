@@ -5,6 +5,7 @@ The UI reads executions, jobs and stats from the API only, which forwards to the
 """
 
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterator
 
@@ -98,3 +99,17 @@ def test_the_api_tells_the_ui_its_version_and_whether_a_token_is_needed(manager:
     # The suite sends REFLOWFY_API_TOKEN when the deployment needs one: auth says so.
     assert config["auth"] is bool(TOKEN)
     assert config["kibana_url"] is None or config["kibana_url"].startswith("http")
+
+
+def test_the_api_serves_the_console(manager: Manager):
+    assert API_URL, "set E2E_DIST_API_URL: the console is served by the API"
+    # No token: the console's files are open (they hold no data); its data is not.
+    with httpx.Client(base_url=API_URL, timeout=30.0) as api:
+        page = api.get("/ui/")
+        assert page.status_code == 200, page.text
+        assert "default-src 'self'" in page.headers["content-security-policy"]
+        script = re.search(r'src="\./(assets/[^"]+\.js)"', page.text)
+        assert script, page.text
+        assert api.get(f"/ui/{script.group(1)}").status_code == 200
+        if TOKEN:
+            assert api.get("/executions").status_code == 401

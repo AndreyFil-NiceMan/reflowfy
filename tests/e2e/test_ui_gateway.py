@@ -2,6 +2,7 @@
 manager directly (api/manager_proxy.py, GET /config, GET /pipelines, GET /executions)."""
 
 import os
+import re
 from datetime import datetime, timedelta, timezone
 import uuid
 from typing import Iterator
@@ -118,3 +119,21 @@ class TestUiGateway:
         assert api.get("/executions", params={"state": "done"}).status_code == 422
         assert api.get("/executions", params={"before": "no-such-execution"}).status_code == 422
         assert api.get("/dlq/jobs", params={"limit": 5}).status_code == 200
+
+    def test_the_api_serves_the_console_built_into_the_wheel(self, api):
+        # run_e2e_tests.sh builds the console into the wheel (scripts/build_ui.sh), and the
+        # API serves it at /ui with no setting, as any wheel built after build_ui.sh does.
+        page = api.get("/ui/")
+        assert page.status_code == 200, page.text
+        assert '<div id="root"></div>' in page.text
+        policy = page.headers["content-security-policy"]
+        assert "default-src 'self'" in policy and "frame-ancestors 'none'" in policy
+
+        # Its script and styles load from the same place, with the same headers.
+        assets = re.findall(r'(?:src|href)="\./(assets/[^"]+)"', page.text)
+        assert any(a.endswith(".js") for a in assets), page.text
+        assert any(a.endswith(".css") for a in assets), page.text
+        for asset in assets:
+            answer = api.get(f"/ui/{asset}")
+            assert answer.status_code == 200, asset
+            assert answer.headers["x-content-type-options"] == "nosniff"

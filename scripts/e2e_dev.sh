@@ -397,6 +397,13 @@ cmd_up() {
     timer_start "dependency image"
     ensure_deps_image
 
+    # The API serves reflowfy/ui_dist (the mounted checkout's) at /ui; build it once, as the
+    # full run does. `./scripts/build_ui.sh` again picks up console changes.
+    if [ ! -f "$PROJECT_ROOT/reflowfy/ui_dist/index.html" ]; then
+        timer_start "build ui"
+        "$PROJECT_ROOT/scripts/build_ui.sh"
+    fi
+
     timer_start "workspace"
     ensure_workspace_scaffolded
     case $mode_arg in

@@ -79,7 +79,7 @@ Legend: ✅ exists · 🟡 exists, needs fields or changes · ❌ missing.
 | Needs | Today | Work |
 |---|---|---|
 | Check a token | 🟡 `REFLOWFY_API_TOKEN` guards every route | Add `GET /auth/check`, which returns 200 or 401 and is guarded like the other routes. The sign-in page calls it. |
-| Serve the UI | ❌ | The api mounts `ui/dist` at `/ui`, with a strict CSP (`default-src 'self'`) and `index.html` as the fallback for client routes. The wheel ships the build. |
+| Serve the UI | ✅ done 2026-12-18 | The wheel ships the build (`reflowfy/ui_dist`, from `scripts/build_ui.sh`) and the api serves it at `/ui` with a strict CSP; `REFLOWFY_UI_DIR` overrides it, `none` turns it off. The release workflow must run `scripts/build_ui.sh` before `python -m build`. |
 | CORS | ✅ | Same origin, so CORS is not used. |
 
 ### Overview

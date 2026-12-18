@@ -38,6 +38,25 @@ test('the rail says the data is live and names the API version', async ({ page }
   await expect(rail).not.toContainText('Mock data.')
 })
 
+test('the API itself serves a console that runs under its strict policy', async ({ page }) => {
+  // The build in the wheel, from the API at /ui, not the preview server: the CSP there allows
+  // nothing from elsewhere and no inline script or style, and the browser logs (the fixture
+  // fails on) anything it refuses.
+  const violations: string[] = []
+  page.on('console', (m) => {
+    if (/Content Security Policy|Refused to/i.test(m.text())) violations.push(m.text())
+  })
+  const answer = await page.goto(`${API}/ui/#/`)
+  expect(answer?.headers()['content-security-policy']).toContain("default-src 'self'")
+  await titled(page, 'Overview')
+  const rail = page.getByRole('complementary', { name: 'Main' })
+  await expect(rail).toContainText('Live')
+  await rail.getByRole('link', { name: 'Pipelines' }).click()
+  await titled(page, 'Pipelines')
+  await expect(page.getByRole('link', { name: 'e2e_ui_gateway' }).first()).toBeVisible()
+  expect(violations).toEqual([])
+})
+
 test('the pipelines page lists the deployment’s pipelines', async ({ page }) => {
   await open(page, '/pipelines')
   await titled(page, 'Pipelines')

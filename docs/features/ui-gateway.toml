@@ -63,22 +63,34 @@ e2e_exempt = { "reflowfy/api/manager_proxy.py:63-70" = "the 502 answer: the e2e 
 logs = ["manager_proxy_failed"]
 
 [[cover]]
-what = """The API serves the web UI's built files at /ui when REFLOWFY_UI_DIR names one, with a
-strict Content-Security-Policy and without the token (the data routes still need it);
+what = """The API serves the web UI's built files at /ui, with a strict Content-Security-Policy
+and without the token (the data routes still need it): the console built into the wheel
+(reflowfy/ui_dist, filled by scripts/build_ui.sh before python -m build, shipped as package data),
+or the folder REFLOWFY_UI_DIR names, or none when it says none/off; each outcome is logged;
 GET /config (version, whether a token is required, KIBANA_URL) behind the token, which the
 UI's sign-in reads to check a token"""
 source = ["reflowfy/api/ui.py", "reflowfy/core/api_auth.py", "reflowfy/api/app.py"]
 unit = [
     "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_the_files_are_served_with_a_strict_policy_and_no_token",
     "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_a_path_that_only_starts_like_the_ui_still_needs_the_token",
-    "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_unset_there_is_no_ui",
+    "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_unset_the_console_built_into_the_package_is_served",
+    "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_the_setting_wins_over_the_bundled_console",
+    "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_none_turns_the_ui_off_even_when_one_is_bundled",
+    "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_a_package_built_without_the_console_has_no_ui_and_says_so",
+    "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_the_bundled_console_is_the_folder_the_wheel_ships",
     "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_a_folder_without_a_built_ui_is_logged_and_not_served",
     "tests/unit/test_api_ui_gateway.py::TestConfig::test_config_says_the_version_auth_and_kibana",
     "tests/unit/test_api_ui_gateway.py::TestConfig::test_without_a_token_or_kibana",
 ]
-e2e = ["tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list"]
-e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_the_api_tells_the_ui_its_version_and_whether_a_token_is_needed"]
-e2e_exempt = { "reflowfy/api/ui.py:39-41" = "serving files: the e2e image holds no built UI (REFLOWFY_UI_DIR unset), unit-tested with a built folder", "reflowfy/api/ui.py:49-58" = "REFLOWFY_UI_DIR set: the e2e image holds no built UI, unit-tested with and without index.html", "reflowfy/core/api_auth.py:56-56" = "only asked when a token is set; the e2e stack runs without REFLOWFY_API_TOKEN, unit-tested with one", "reflowfy/core/api_auth.py:72-72" = "only reached when a token is set; the e2e stack runs without REFLOWFY_API_TOKEN, unit-tested with one" }
+e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list",
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_the_api_serves_the_console_built_into_the_wheel",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_ui_gateway.py::test_the_api_tells_the_ui_its_version_and_whether_a_token_is_needed",
+    "tests/e2e_distributed/test_ui_gateway.py::test_the_api_serves_the_console",
+]
+e2e_exempt = { "reflowfy/api/ui.py:56-56" = "REFLOWFY_UI_DIR=none: the e2e stack serves the bundled console, unit-tested with each off value", "reflowfy/api/ui.py:59-63" = "no index.html: the e2e wheel carries the console and sets no REFLOWFY_UI_DIR, unit-tested with an empty folder and a package without it", "reflowfy/api/ui.py:75-81" = "only when the UI is not served, which the e2e stack never is, unit-tested for each reason", "reflowfy/core/api_auth.py:56-56" = "only asked when a token is set; the e2e stack runs without REFLOWFY_API_TOKEN, unit-tested with one", "reflowfy/core/api_auth.py:72-72" = "only reached when a token is set; the e2e stack runs without REFLOWFY_API_TOKEN, unit-tested with one" }
 
 [cover.observability]
 logs = ["ui_served", "ui_not_served"]
@@ -92,7 +104,10 @@ unit = [
     "tests/unit/test_api_ui_gateway.py::TestPipelines::test_the_list_says_what_each_pipeline_is_and_hides_credentials",
     "tests/unit/test_api_app.py::TestLifespan::test_startup_discovers_pipelines_then_wires_their_routes",
 ]
-e2e = ["tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list"]
+e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list",
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_the_api_serves_the_console_built_into_the_wheel",
+]
 e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_the_pipeline_metadata_carries_its_description"]
 
 [cover.observability]

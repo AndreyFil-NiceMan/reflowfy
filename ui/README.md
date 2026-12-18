@@ -3,7 +3,7 @@
 An operations console for Reflowfy: what is running now, what runs next, what failed,
 and (with ClickHouse) the history behind it. The plan for the real thing, combining the
 UI ground work with the ClickHouse analytics design, is in [`PLAN.md`](PLAN.md). It talks to
-the Reflowfy API, which serves it at `/ui` (`REFLOWFY_UI_DIR`) and is its only backend
+the Reflowfy API, which serves it at `/ui` (see Shipping) and is its only backend
 (`src/api/live.ts`). When no API answers, it runs on demo data instead: every pipeline, number
 and error then comes from `src/api/mockData.ts`, and a 2-second ticker in `src/api/store.ts`
 advances running executions. The rail says which one you are looking at.
@@ -15,6 +15,14 @@ npm run dev        # http://localhost:5173
 npm run build      # static files in dist/, relative paths, hash routing
 npm run lint       # oxlint
 ```
+
+## Shipping
+
+The wheel carries the console, and every API serves it at `/ui` with no setting:
+`../scripts/build_ui.sh` builds it into `reflowfy/ui_dist` (package data, not committed), so
+run it before `python -m build`. A wheel built without it has no `/ui`, and the API logs
+`ui_not_served` (`reason: not_bundled`). `REFLOWFY_UI_DIR` serves another build instead, and
+`REFLOWFY_UI_DIR=none` turns the UI off.
 
 ## Screens
 
@@ -93,7 +101,8 @@ npm run test:e2e       # build, then the browser tests: Playwright (tests/e2e)
     - `error_pipeline_test`: errors, retry;
     - `e2e_push_pipeline_test`: a push run;
     - `e2e_scheduled_pause_test`: pause and resume of a schedule;
-    - plus a DLQ round trip.
+    - plus a DLQ round trip, and the console as the API itself serves it at `/ui` (the build
+      in the wheel, under its strict Content-Security-Policy).
 
     It skips when no API answers. Start the stack with `./scripts/e2e_dev.sh up` from the repo
     root. `REFLOWFY_API_TOKEN` signs in when the API needs a token.

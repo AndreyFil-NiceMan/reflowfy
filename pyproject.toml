@@ -114,7 +114,7 @@ version = {attr = "reflowfy.__version__"}
 "reflowfy.helm" = ["**/*"]
 "reflowfy.templates" = ["*", ".env.template"]
 "reflowfy.agent" = ["content/*.md"]
-"reflowfy" = ["py.typed", "../Dockerfile.*", "../docker-compose.yml"]
+"reflowfy" = ["py.typed", "../Dockerfile.*", "../docker-compose.yml", "ui_dist/**/*"]
 
 [tool.black]
 line-length = 100

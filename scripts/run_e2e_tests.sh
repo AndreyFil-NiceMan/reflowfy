@@ -181,6 +181,15 @@ rm -rf "$DIST_DIR"
 rm -rf "$PROJECT_ROOT/build"
 rm -rf "$WORKSPACE"
 
+timer_start "build ui"
+# The wheel carries the web console (reflowfy/ui_dist), which the API serves at /ui and
+# tests/e2e/test_ui_gateway.py checks. Needs npm (Node 20.19+ or 22.12+).
+log_info "Building the web console..."
+"$PROJECT_ROOT/scripts/build_ui.sh" || {
+    log_error "Failed to build the web console (scripts/build_ui.sh); it needs npm"
+    exit 1
+}
+
 timer_start "build wheel"
 log_info "Building package..."
 # `build` lives in the dev extra: a bare `uv run` syncs the venv without it. Install
