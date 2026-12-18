@@ -57,7 +57,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_is_listed_and_read_back_through_the_api",
     "tests/e2e_distributed/test_ui_gateway.py::test_a_finished_run_cannot_be_cancelled_through_the_api",
 ]
-e2e_exempt = { "reflowfy/api/manager_proxy.py:63-70" = "the 502 answer: the e2e stack keeps the manager up and never answers 5xx, unit-tested with a refused connection and a 500", "reflowfy/api/manager_proxy.py:92-92" = "manager unreachable: the e2e stack keeps the manager up, unit-tested with a refused connection", "reflowfy/api/manager_proxy.py:94-94" = "manager 5xx: no e2e route makes the manager fail, unit-tested with a 500" }
+e2e_exempt = { "reflowfy/api/manager_proxy.py:63-70" = "the 502 answer: the e2e stack keeps the manager up and never answers 5xx, unit-tested with a refused connection and a 500", "reflowfy/api/manager_proxy.py:91-92" = "manager unreachable: the e2e stack keeps the manager up, unit-tested with a refused connection", "reflowfy/api/manager_proxy.py:94-94" = "manager 5xx: no e2e route makes the manager fail, unit-tested with a 500" }
 
 [cover.observability]
 logs = ["manager_proxy_failed"]

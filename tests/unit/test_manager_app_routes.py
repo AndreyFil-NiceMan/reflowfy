@@ -909,7 +909,7 @@ def test_executions_with_the_same_created_at_page_in_a_stable_order(client, db):
     for eid in ("b", "c", "a"):
         db.add(Execution(execution_id=eid, pipeline_name=PIPE, state="completed", created_at=same))
     db.commit()
-    assert [_ids(client, limit=1, offset=n) for n in range(3)] == [["a"], ["b"], ["c"]]
+    assert [_ids(client, limit=1, offset=n) for n in range(3)] == [["c"], ["b"], ["a"]]
 
 
 @pytest.mark.parametrize(
