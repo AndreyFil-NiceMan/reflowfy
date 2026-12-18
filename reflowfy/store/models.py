@@ -51,6 +51,12 @@ class Execution(Base):
         nullable=False,
     )
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # When it first entered running: the planner's pending -> running (or the /resume of a
+    # run paused before planning). Kept by later resumes and /retry-failed, so created_at ->
+    # started_at is the wait before planning. None until then; a row from before the
+    # column stays None until its next move to running (a resume or /retry-failed), which
+    # it then reports.
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # Deferred: loaded only when read. A PushPipeline's runtime_params hold every pushed
     # record (40 MB for 200k), and the manager reads the row about once a second to check
@@ -156,6 +162,7 @@ class Execution(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
             "error_message": self.error_message,
             "rate_limit": self.rate_limit,
             "record_rate_limit": self.record_rate_limit,

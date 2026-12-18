@@ -90,6 +90,14 @@ def test_a_distributed_run_says_what_started_it_and_what_each_workers_steps_did(
     ] * 3
     assert all(s["duration_ms"] >= 0 for s in steps)
 
+    # Planned and driven by the manager, finished by the workers: started in between.
+    stats = ui.get(f"/executions/{execution}/stats").json()
+    created, started, ended = (
+        datetime.fromisoformat(stats[k]) for k in ("created_at", "started_at", "completed_at")
+    )
+    assert created <= started <= ended
+    assert stats["started_at"] in [e["started_at"] for e in by_trigger]
+
 
 def test_a_finished_run_cannot_be_cancelled_through_the_api(
     manager: Manager, params: Params, ui: httpx.Client

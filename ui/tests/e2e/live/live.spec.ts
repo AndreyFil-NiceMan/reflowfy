@@ -88,6 +88,7 @@ test('a run started from the console completes with its record counts', async ({
 
   await page.getByRole('tab', { name: 'Parameters' }).click()
   await expect(page.getByRole('tabpanel')).toContainText('local')
+  await expect(page.getByRole('tabpanel')).toContainText(/Started\d/) // executions.started_at, not '—'
 
   await open(page, '/executions?pipeline=e2e_ui_gateway')
   await expect(page.getByRole('table').getByRole('row').nth(1)).toContainText('e2e_ui_gateway')

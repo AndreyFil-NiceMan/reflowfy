@@ -20,14 +20,16 @@ passing.
 | 9 | Per-step job stats: `stats.steps` with records in/out, mode, time, concurrency and skip reasons | `worker/job_stats.py` | unit, e2e, distributed |
 | 10 | Live screens on the Postgres routes, polling (U3): runs, pause, resume, cancel, retry failed, push runs, schedules pause and resume, DLQ | `ui/src/api/live.ts` | Playwright live (32/32) |
 | 11 | The console is built into the wheel and served at `/ui` under a strict CSP (U7) | `api/ui.py`, `scripts/build_ui.sh` | unit, e2e, distributed, Playwright |
-| 12 | UI tests: 253 unit tests (vitest), 32 browser tests (Playwright, demo and live) | `ui/tests/` | — |
+| 12 | UI tests: 256 unit tests (vitest), 32 browser tests (Playwright, demo and live) | `ui/tests/` | — |
+| 13 | `executions.started_at`: the first move to `running`, kept by resume and `/retry-failed`; the header times the run from it | `reflow_manager/execution.py`, `ui/src/pages/ExecutionDetail.tsx` | unit, e2e, distributed, Playwright |
 
 ## Waiting on you
+
+The UI CI job was skipped at your request: the UI tests are run by hand (`cd ui && npx vitest run`, then Playwright).
 
 | What | Why | Where |
 |---|---|---|
 | Add `./scripts/build_ui.sh` (and Node 22) before `python -m build` in the release workflow | Without it a released wheel has no `/ui` (the API logs `ui_not_served`, reason `not_bundled`). I may not edit workflows | snippet: `/tmp/claude-0/s/703330191690/scratchpad/release-ui-step.yml` |
-| Add the UI CI job (vitest + Playwright in the Playwright image) | Same: workflows are off-limits to me | snippet: `/tmp/claude-0/s/703330191690/scratchpad/ui-ci-job.yml` |
 | Decide whether the `.claude/` Impeccable skill files (about 17k lines) stay on this branch | The reviewer flagged them as unrelated to the gateway; they could go in their own change | `.claude/skills/impeccable/`, `.claude/agents/impeccable-*` |
 
 ## Next: phase 1 still open (useful without ClickHouse)
@@ -36,18 +38,17 @@ In the suggested order. Each item is a column or a stats key, plus its tests.
 
 | # | What | What it unlocks in the UI | Size |
 |---|---|---|---|
-| 1 | `executions.started_at`, set on `pending → running` | The real "started" time and the run's duration without planning time | S |
-| 2 | `max_in_flight` and a per-minute job rate in `/executions/{id}/stats` | The in-flight window bar and the rate sparkline (today the sparkline only shows what this tab saw) | S |
-| 3 | `total` on `/executions/{id}/jobs`, and the job row without the whole `job_payload` (capped records plus a source summary) | Real paging on the Jobs tab, and a smaller response for push jobs | S–M |
-| 4 | `/executions/{id}/errors?group=error_type` | The grouped Errors tab (today the UI groups the first page itself) | S |
-| 5 | `GET /stats/errors?since=&pipeline=&error_type=` and `since=` plus hourly buckets on `/stats/overview`, with a `jobs.completed_at` index | Overview's 24 h counters and throughput, "failures by type", the Errors explorer | M |
-| 6 | `JobStats`: `destination_type` and a timestamp on `error_history[]` | The job drawer's destination and retry times | S |
-| 7 | Pipeline metadata: `has_end_hook`, `records_per_job`, `dedup_key`, `job_retry`, step modes, `BaseSource.describe()` | The pipeline page's source → steps → destination card | M |
-| 8 | `GET /schedules`: `last_execution_state` on every row (one join) and `?upcoming=N` | Last-run dots and the next fire times on the Overview timeline | S |
-| 9 | A `workers` heartbeat table and `GET /system/health` (api, manager, Postgres, Kafka, workers); Kafka lag in distributed mode | The Overview services strip and the System page's pods | M–L |
-| 10 | Housekeeping from the ClickHouse prerequisites: `pipeline_starts.updated_at`, `FAILED_EXECUTION_RETENTION_HOURS`, the database clock for `completed_at`, ECS `trace.id` on logs | Needed before the history sync | M |
-| 11 | Server-side trigger/state filters and paging on the Executions page (the routes exist; the page still filters what it loaded) | Large deployments | S (UI only) |
-| 12 | A typed client generated from the API's OpenAPI document (U1), replacing the hand-written mapping in `live.ts` | A backend shape change would fail the UI build. The reviewer noted that today it would not | M (UI) |
+| 1 | `max_in_flight` and a per-minute job rate in `/executions/{id}/stats` | The in-flight window bar and the rate sparkline (today the sparkline only shows what this tab saw) | S |
+| 2 | `total` on `/executions/{id}/jobs`, and the job row without the whole `job_payload` (capped records plus a source summary) | Real paging on the Jobs tab, and a smaller response for push jobs | S–M |
+| 3 | `/executions/{id}/errors?group=error_type` | The grouped Errors tab (today the UI groups the first page itself) | S |
+| 4 | `GET /stats/errors?since=&pipeline=&error_type=` and `since=` plus hourly buckets on `/stats/overview`, with a `jobs.completed_at` index | Overview's 24 h counters and throughput, "failures by type", the Errors explorer | M |
+| 5 | `JobStats`: `destination_type` and a timestamp on `error_history[]` | The job drawer's destination and retry times | S |
+| 6 | Pipeline metadata: `has_end_hook`, `records_per_job`, `dedup_key`, `job_retry`, step modes, `BaseSource.describe()` | The pipeline page's source → steps → destination card | M |
+| 7 | `GET /schedules`: `last_execution_state` on every row (one join) and `?upcoming=N` | Last-run dots and the next fire times on the Overview timeline | S |
+| 8 | A `workers` heartbeat table and `GET /system/health` (api, manager, Postgres, Kafka, workers); Kafka lag in distributed mode | The Overview services strip and the System page's pods | M–L |
+| 9 | Housekeeping from the ClickHouse prerequisites: `pipeline_starts.updated_at`, `FAILED_EXECUTION_RETENTION_HOURS`, the database clock for `completed_at`, ECS `trace.id` on logs | Needed before the history sync | M |
+| 10 | Server-side trigger/state filters and paging on the Executions page (the routes exist; the page still filters what it loaded) | Large deployments | S (UI only) |
+| 11 | A typed client generated from the API's OpenAPI document (U1), replacing the hand-written mapping in `live.ts` | A backend shape change would fail the UI build. The reviewer noted that today it would not | M (UI) |
 
 ## Later: ClickHouse phases
 

@@ -1041,6 +1041,25 @@ def test_executions_are_filtered_by_what_started_them(client, db):
     assert client.get("/executions/s/stats").json()["triggered_by"] == "schedule"
 
 
+def test_the_list_and_the_stats_say_when_a_run_started(client, db):
+    started = _at(5)
+    db.add(Execution(execution_id="b", pipeline_name=PIPE, state="running", created_at=_at(9)))
+    db.add(
+        Execution(
+            execution_id="r",
+            pipeline_name=PIPE,
+            state="running",
+            created_at=_at(10),
+            started_at=started,
+        )
+    )
+    db.commit()
+
+    listed = {e["execution_id"]: e["started_at"] for e in client.get("/executions").json()}
+    assert listed == {"b": None, "r": started.isoformat()}
+    assert client.get("/executions/r/stats").json()["started_at"] == started.isoformat()
+
+
 def test_executions_page_by_the_last_one_seen(client, db):
     created = _at(5)
     for eid in ("p1", "p2", "p3"):  # same created_at: the id breaks the tie, descending

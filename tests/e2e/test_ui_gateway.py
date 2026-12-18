@@ -72,6 +72,14 @@ class TestUiGateway:
         ).json()
         assert execution not in [e["execution_id"] for e in others]
 
+        # It says when it started: after it was created, before it ended.
+        stats = api.get(f"/executions/{execution}/stats").json()
+        assert row["started_at"] == stats["started_at"]
+        created, started, ended = (
+            datetime.fromisoformat(stats[k]) for k in ("created_at", "started_at", "completed_at")
+        )
+        assert created <= started <= ended
+
         # Each job keeps its steps: the per-record step skipped record 3 in the second job.
         jobs = api.get(f"/executions/{execution}/jobs", params={"limit": 10}).json()
         steps = sorted(

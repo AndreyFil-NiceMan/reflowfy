@@ -133,7 +133,7 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 | A paged list with filters: state, pipeline, range, text | ❌ | **P0.** `GET /executions?state=&pipeline=&since=&until=&q=&limit=&cursor=`, ordered by `created_at desc`, using a keyset cursor. Rows come from `public_row`. It needs an index on `(created_at)` and `(pipeline_name, created_at)`. |
 | `mode` per execution | ✅ done 2026-12-17 | Add `executions.mode`, set from `/run`'s mode or `EXECUTION_MODE`. |
 | `triggered_by`: api, schedule, dlq, pipeline_start or run_pipeline | ✅ | `executions.triggered_by` (`store.states.ExecutionTrigger`), set when the execution is created (`stage_execution` requires it; `/run` and `lifecycle.run_pipeline` pass theirs) and logged as `execution_created`. On the row, `/stats` and `GET /executions?triggered_by=` (comma-separated). NULL on older rows, where the UI still guesses from parent/schedule/DLQ. |
-| `started_at` (planning done, first dispatch) | ❌ | Add `executions.started_at`, set on `pending → running`. |
+| `started_at` (planning done, first dispatch) | ✅ `executions.started_at`, set on the first `pending → running` | — |
 | Records in, out, skipped, deduplicated totals | ✅ done 2026-12-17 (rollup at job completion) | Either roll them up at job completion (`UPDATE executions SET records_out = records_out + n` in the job's commit), or sum them in SQL on read. Recommend the rollup: it makes list rows cheap. |
 | Range 7d/30d | live: as far back as Postgres keeps data | — |
 

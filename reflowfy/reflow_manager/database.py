@@ -122,6 +122,7 @@ def _apply_column_migrations() -> None:
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS mode VARCHAR(20)",
         # What started the execution (store.states.ExecutionTrigger); NULL before the column
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS triggered_by VARCHAR(32)",
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS started_at TIMESTAMP",
         # Records of the finished jobs, rolled up as each job finishes. No default: rows
         # from before stay NULL ("not kept"); new executions start at 0 (the model's default)
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_in BIGINT",

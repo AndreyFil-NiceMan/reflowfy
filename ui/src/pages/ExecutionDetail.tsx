@@ -86,6 +86,9 @@ export function ExecutionDetail() {
   const terminal = ['completed', 'failed', 'cancelled'].includes(e.state)
   const done = e.jobs.completed + e.jobs.failed + e.jobs.deduplicated
   const end = e.completed_at ? Date.parse(e.completed_at) : Date.now()
+  // When it began: the first move to running (executions.started_at); the creation time for
+  // a run still pending, or a row from before the column.
+  const begun = e.started_at ?? e.created_at
   const parent = e.parent_execution_id ? allExecutions.find((x) => x.execution_id === e.parent_execution_id) : null
 
   const act = async (fn: () => Promise<string>) => {
@@ -113,9 +116,9 @@ export function ExecutionDetail() {
           <span>
             Execution <CopyText text={e.execution_id} />
           </span>
-          <span className="num">Started {fullTime(e.created_at)}</span>
+          <span className="num">Started {fullTime(begun)}</span>
           <span className="num">
-            {terminal ? 'Took' : 'Running for'} {e.state === 'pending' ? '—' : duration(end - Date.parse(e.created_at))}
+            {terminal ? 'Took' : 'Running for'} {e.state === 'pending' ? '—' : duration(end - Date.parse(begun))}
           </span>
           {e.mode && <span>{e.mode === 'distributed' ? 'Distributed (Kafka + workers)' : 'Local (in-process)'}</span>}
           <span>

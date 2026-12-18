@@ -240,6 +240,22 @@ describe('An execution on the API', () => {
     expect(job).toHaveTextContent('batch · 3 in → 1 out')
   })
 
+  it('times a run with no started_at from when it was created', async () => {
+    fakeApi()
+    await renderAt('/executions/e-done-0002')
+    await onSource('live')
+    expect(await screen.findByText(/Took 10m/)).toBeInTheDocument() // created → ended
+  })
+
+  it('times the run from when it started, not from when it was created', async () => {
+    const api = fakeApi()
+    const started = new Date(Date.now() - 25 * 60_000).toISOString().replace('Z', '')
+    Object.assign(api.db.executions.find((e) => e.execution_id === 'e-done-0002')!, { started_at: started })
+    await renderAt('/executions/e-done-0002')
+    await onSource('live')
+    expect(await screen.findByText(/Took 5m/)).toBeInTheDocument() // waited 5 minutes to plan
+  })
+
   it('reports what the manager refused', async () => {
     const api = fakeApi()
     api.fail('POST', /\/pause$/, 409, { detail: 'Execution is not running' })

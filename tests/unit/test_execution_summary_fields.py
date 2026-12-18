@@ -19,6 +19,7 @@ from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.sources.static import StaticSource
 from reflowfy.store.models import Base, Execution, Job
+from reflowfy.store.states import ExecutionState
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.execution.transformation_runner import AppliedStep
@@ -325,6 +326,56 @@ def test_creating_an_execution_says_what_started_it(
     assert (staged.execution_id, staged.triggered_by, staged.committed) == ("dlq-1", "dlq", False)
     assert "staged (triggered by dlq)" in staged.getMessage()
     db.rollback()
+
+
+# ----- when it started ------------------------------------------------------------------------
+
+
+def test_started_at_is_the_first_move_to_running_and_survives_resume_and_reopen(
+    db: Session,
+) -> None:
+    executions = ExecutionManager(db)
+    executions.create_execution(execution_id="s", pipeline_name=PIPE, runtime_params={})
+
+    def started() -> Any:
+        db.expire_all()
+        return db.query(Execution).filter(Execution.execution_id == "s").one().started_at
+
+    assert started() is None  # pending: not started yet
+    assert public_row(executions.get_execution("s"))["started_at"] is None
+
+    executions.update_execution_state(
+        "s", ExecutionState.RUNNING, from_states=(ExecutionState.PENDING,)
+    )
+    first = started()
+    assert first is not None
+
+    executions.update_execution_state("s", ExecutionState.PAUSED)
+    executions.update_execution_state("s", ExecutionState.RUNNING)  # /resume
+    assert started() == first
+    executions.update_execution_state("s", ExecutionState.FAILED)
+    executions.reopen_execution("s")  # /retry-failed
+    assert started() == first
+
+    row = db.query(Execution).filter(Execution.execution_id == "s").one()
+    assert row.created_at <= first <= row.updated_at
+    assert public_row(row)["started_at"] == first.isoformat()
+
+
+@pytest.mark.parametrize("how", ["resume", "retry_failed"])
+def test_a_row_from_before_the_column_gets_its_next_move_to_running(db: Session, how: str) -> None:
+    executions = ExecutionManager(db)
+    old = ExecutionState.PAUSED if how == "resume" else ExecutionState.FAILED
+    db.add(Execution(execution_id="old", pipeline_name=PIPE, state=old))
+    db.commit()
+
+    if how == "resume":
+        executions.update_execution_state("old", ExecutionState.RUNNING)
+    else:
+        executions.reopen_execution("old")
+
+    db.expire_all()
+    assert db.query(Execution).filter(Execution.execution_id == "old").one().started_at
 
 
 # ----- the mode -------------------------------------------------------------------------------

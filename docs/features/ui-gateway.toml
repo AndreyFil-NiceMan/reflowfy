@@ -225,3 +225,28 @@ e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_sa
 
 [cover.observability]
 stats = ["steps"]
+
+[[cover]]
+what = """executions.started_at: when the run first entered running (the planner's pending ->
+running, or the /resume of a run paused before planning), set in update_execution_state's
+compare-and-set as coalesce(started_at, now) so a later resume keeps it (reopen_execution, for
+/retry-failed, does the same); the
+row, GET /executions and /executions/{id}/stats carry it, NULL while pending; a row from
+before the column stays NULL until its next move to running (then the time of that resume); a column migration; the console times a run from it"""
+source = [
+    "reflowfy/store/models.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/manager.py",
+]
+unit = [
+    "tests/unit/test_execution_summary_fields.py::test_started_at_is_the_first_move_to_running_and_survives_resume_and_reopen",
+    "tests/unit/test_execution_summary_fields.py::test_a_row_from_before_the_column_gets_its_next_move_to_running",
+    "tests/unit/test_manager_app_routes.py::test_the_list_and_the_stats_say_when_a_run_started",
+    "tests/unit/test_db_hardening.py::test_existing_columns_are_skipped_without_touching_the_table",
+]
+e2e = ["tests/e2e/test_ui_gateway.py::TestUiGateway::test_a_run_says_what_started_it_and_what_each_step_did"]
+e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_says_what_started_it_and_what_each_workers_steps_did"]
+
+[cover.observability]
+none = "a timestamp on the execution row, written by the existing state transition: no new outcome or decision; the move to running is already logged by the planner"

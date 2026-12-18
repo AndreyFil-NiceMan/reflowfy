@@ -107,6 +107,13 @@ describe('toExecution', () => {
     expect(e.rate_history).toHaveLength(30)
   })
 
+  it('reads when the run started, and none for a row that has not', () => {
+    const at = (started_at: unknown) => live.toExecution(execution({ started_at }), undefined, none, none).started_at
+    expect(at('2026-12-01T10:00:05')).toBe('2026-12-01T10:00:05Z')
+    expect(at(null)).toBeNull()
+    expect(at(undefined)).toBeNull()
+  })
+
   it('knows the records of an execution from before the rollup are not known', () => {
     const e = live.toExecution(execution({ records_in: null, records_out: null, mode: 'weird' }), undefined, none, none)
     expect(e).toMatchObject({ records_known: false, records_in: 0, mode: null })

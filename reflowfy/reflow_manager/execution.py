@@ -4,7 +4,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Any, List, Mapping, Optional, Tuple, cast
-from sqlalchemy import and_, exists, or_
+from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.orm import Session
 from reflowfy.store.models import Execution, Job
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
@@ -318,6 +318,9 @@ class ExecutionManager:
         values: Dict[Any, Any] = {"state": state, "updated_at": now}
         if error_message:
             values["error_message"] = error_message
+        if state == ExecutionState.RUNNING:
+            # The first time only: a resume or a reopen keeps when the run began.
+            values["started_at"] = func.coalesce(Execution.started_at, now)
         if state in self.TERMINAL_STATES:
             values["completed_at"] = now
             # Written on every end, so the flag always describes the latest one (a run
@@ -503,6 +506,9 @@ class ExecutionManager:
             .update(
                 {
                     "state": ExecutionState.RUNNING,
+                    # Kept: the retry is the same run. Filled only on a row from before
+                    # the column, like update_execution_state's move to running.
+                    "started_at": func.coalesce(Execution.started_at, now),
                     "completed_at": None,
                     "error_message": None,
                     # Its next end fires the hooks again (they reported the run before

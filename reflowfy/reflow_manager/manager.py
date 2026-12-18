@@ -239,6 +239,7 @@ class ReflowManager:
             "created_at": execution.created_at.isoformat() if execution.created_at else None,
             "updated_at": execution.updated_at.isoformat() if execution.updated_at else None,
             "completed_at": execution.completed_at.isoformat() if execution.completed_at else None,
+            "started_at": execution.started_at.isoformat() if execution.started_at else None,
             "error_message": execution.error_message,
             "runtime_params": execution.public_params(),
             "rate_limit": execution.rate_limit,

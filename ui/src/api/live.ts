@@ -155,7 +155,7 @@ export function toExecution(r: Row, prev: Execution | undefined, scheduled: Set<
             ? 'dlq'
             : null,
     created_at: iso(r.created_at) ?? '',
-    started_at: null,
+    started_at: iso(r.started_at),
     completed_at: iso(r.completed_at),
     plan_complete: typeof r.plan_complete === 'boolean' ? r.plan_complete : total > 0 || !open,
     total_jobs: total,
