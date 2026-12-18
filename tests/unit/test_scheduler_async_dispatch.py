@@ -43,7 +43,6 @@ def _registered_pipelines() -> Any:
         pipeline_registry.unregister(name)
 
 
-
 class _FakeDB:
     def __init__(self):
         self.committed = False
@@ -116,7 +115,7 @@ class _FakeScheduleDB:
 def rec(monkeypatch) -> _Recorder:
     r = _Recorder(threading.Event())
     monkeypatch.setattr(
-        ps_mod, "stage_execution", lambda db, eid, name, params: r.created.append(eid)
+        ps_mod, "stage_execution", lambda db, eid, name, params, **_: r.created.append(eid)
     )
     return r
 
