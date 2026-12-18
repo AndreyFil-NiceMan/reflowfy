@@ -226,6 +226,8 @@ describe('An execution on the API', () => {
           records_input: 3,
           records_output: 1,
           steps: [{ name: 'drop_odd_ids', mode: 'sync', records_in: 3, records_out: 1, duration_ms: 4.2 }],
+          destination_type: 'ApiDestination, KafkaDestination',
+          destinations: 2,
         },
       },
     ])
@@ -238,6 +240,7 @@ describe('An execution on the API', () => {
     const job = await screen.findByRole('dialog')
     expect(job).toHaveTextContent('drop_odd_ids')
     expect(job).toHaveTextContent('batch · 3 in → 1 out')
+    expect(job).toHaveTextContent('Sent to ApiDestination, KafkaDestination · 2 destinations')
   })
 
   it('says when a job\'s records were cut short for the view', async () => {

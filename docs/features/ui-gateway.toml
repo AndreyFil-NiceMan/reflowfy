@@ -302,3 +302,71 @@ e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_re
 
 [cover.observability]
 none = "read-only routes over rows the services already write: no new outcome, decision or state"
+
+[[cover]]
+what = """What a job did, for the console's job view: stats.destination_type (the destination class the
+job sent to; for a fan-out or per-record router, the classes it chose, comma-separated; not set
+for a job fully deduplicated before its send) and an
+`at` time on each error_history entry (worker clock, naive UTC like the job's own times)"""
+source = [
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_store.py",
+]
+unit = [
+    "tests/unit/test_console_metadata.py::test_a_job_names_the_destination_it_sent_to",
+    "tests/unit/test_console_metadata.py::test_each_retried_error_says_when_it_failed",
+    "tests/unit/test_execution_summary_fields.py::test_each_job_keeps_what_every_step_did",
+    "tests/unit/test_job_retry_worker.py::test_a_transient_failure_is_retried_with_backoff_until_retries_run_out",
+    "tests/unit/test_job_retry_worker.py::test_no_retry_is_scheduled_when_earlier_retries_cannot_be_read",
+]
+e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_a_run_says_what_started_it_and_what_each_step_did",
+    "tests/e2e/test_round2_fixes.py::TestRetryOnKeyError::test_a_job_retry_named_for_key_error_retries_the_job",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_says_what_started_it_and_what_each_workers_steps_did",
+    "tests/e2e_distributed/test_cov_c_destinations.py::TestRetryAfter::test_job_retry_waits_what_retry_after_says",
+]
+e2e_exempt = { "reflowfy/worker/job_store.py:519-519" = "the failed job's earlier retries could not be read (a database error between the job's own writes); unit-tested (test_job_retry_worker.py::test_no_retry_is_scheduled_when_earlier_retries_cannot_be_read)" }
+
+[cover.observability]
+stats = ["destination_type", "error_history"]
+
+[[cover]]
+what = """What a pipeline is, without a run, in GET /pipelines (AbstractPipeline.to_dict): steps (name and
+sync/async/per_record mode, from describe_steps), source (BaseSource.describe of what define_source
+builds from the defaults: type and settings, credentials masked, lists by length; a PushPipeline's
+pushed records unless define_source reads them as keys; None when it needs a run), destination (the
+classes define_destination returns; None when it needs a run) and has_end_hook. GET /schedules adds
+last_execution_state, and ?upcoming=N (at most 20) each schedule's next fire times (none while
+paused or no longer declared); the API forwards upcoming"""
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/push_pipeline.py",
+    "reflowfy/sources/base.py",
+    "reflowfy/reflow_manager/schedule_routes.py",
+    "reflowfy/api/schedule_routes.py",
+]
+unit = [
+    "tests/unit/test_console_metadata.py::test_a_pipeline_says_how_each_step_runs_and_what_it_reads_and_writes",
+    "tests/unit/test_console_metadata.py::test_what_cannot_be_told_without_a_run_is_none",
+    "tests/unit/test_console_metadata.py::test_a_list_source_a_duck_source_and_no_destination",
+    "tests/unit/test_console_metadata.py::test_a_push_pipeline_reads_its_pushed_records_unless_they_are_keys",
+    "tests/unit/test_console_metadata.py::test_a_source_describes_its_settings_without_credentials",
+    "tests/unit/test_console_metadata.py::test_a_step_list_that_cannot_be_read_is_empty",
+    "tests/unit/test_console_metadata.py::test_the_end_hooks_are_the_ones_the_manager_fires",
+    "tests/unit/test_schedule_routes.py::test_list_schedules_says_how_each_last_run_ended",
+    "tests/unit/test_schedule_routes.py::test_list_schedules_with_the_next_fire_times",
+    "tests/unit/test_schedule_routes.py::test_list_schedules_upcoming_out_of_range_is_422",
+    "tests/unit/test_api_schedule_routes.py::test_upcoming_is_forwarded_only_when_asked",
+]
+e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list",
+    "tests/e2e/test_schedule.py::TestPauseAndResumeSchedules::test_pause_and_resume_one_named_schedule",
+]
+e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_the_pipeline_metadata_carries_its_description"]
+e2e_exempt = { "reflowfy/core/abstract_pipeline.py:1117-1117" = "get_transformation_names is a public helper the services no longer call (to_dict reads describe_steps once); unit-tested (test_decorator_api.py::TestBareSteps::test_get_transformation_names_reads_bare_steps)" }
+
+[cover.observability]
+none = "read-only metadata built from the pipeline class and the schedule rows: no new outcome, decision or state; a source or destination that cannot be described logs at debug, as the transformation list already did"

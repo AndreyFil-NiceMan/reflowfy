@@ -8,6 +8,7 @@ content dedup with a partly new job or a narrowed multicast.
 Pipelines: ``pipelines/dist_cov_c_pipelines.py``.
 """
 
+import datetime
 import email.utils
 import time
 from typing import Any, Callable, Dict, List
@@ -173,6 +174,12 @@ class TestRetryAfter:
         stats = _job_stats(manager, execution)[0]
         assert stats["retry_count"] == 1
         assert [e["type"] for e in stats["error_history"]] == ["DestinationError"]
+        # When it failed, by the worker's clock (naive UTC, as the job's own times).
+        (entry,) = stats["error_history"]
+        failed_at = datetime.datetime.fromisoformat(entry["at"])
+        assert abs(
+            datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - failed_at
+        ) < datetime.timedelta(minutes=10)
 
     def test_a_nested_exception_class_is_retried_and_its_long_message_shortened(
         self, manager: Manager, sink: Sink, channel: str, params: Params

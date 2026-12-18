@@ -660,6 +660,19 @@ class TestPauseAndResumeSchedules:
             assert (listed["morning"]["paused"], listed["evening"]["paused"]) == (True, False)
             assert listed["morning"]["paused_reason"] is None
 
+            # The console's board: each schedule's next fire times, none while paused.
+            board = {
+                s["schedule_name"]: s
+                for s in api_client.get("/schedules", params={"upcoming": 3}).json()["schedules"]
+                if s["pipeline_name"] == MULTI_SCHEDULE_PIPELINE
+            }
+            assert board["morning"]["upcoming_runs"] == []
+            evening = [_parse(t) for t in board["evening"]["upcoming_runs"]]
+            assert len(evening) == 3 and evening == sorted(set(evening)), evening
+            assert evening[0] == _parse(board["evening"]["next_run_at"])
+            assert "last_execution_state" in board["evening"]
+            assert api_client.get("/schedules", params={"upcoming": 21}).status_code == 422
+
             stats = reflow_client.get(f"{base}/stats").json()["schedules"]
             paused_by_name = {s["schedule_name"]: s["paused"] for s in stats}
             assert paused_by_name == {"morning": True, "evening": False}

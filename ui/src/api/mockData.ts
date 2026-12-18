@@ -689,6 +689,7 @@ export function jobAt(e: Execution, index: number): Job {
       skip_reason: null,
       started_pipelines: started,
       destinations: pipeline.destination.type === 'pipeline' ? 1 : null,
+      destination_type: pipeline.destination.type,
     },
   }
 }

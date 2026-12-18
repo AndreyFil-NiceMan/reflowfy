@@ -14,6 +14,7 @@ from reflowfy.observability.metrics import JobOutcome
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.record_steps import count_skip_reason
 from reflowfy.core.start_buffer import StartRequest
+from reflowfy.destinations.record import RecordDestination
 from reflowfy.store.states import JobState
 
 logger = get_logger("worker.executor")
@@ -55,6 +56,9 @@ class JobStats:
         # Distinct destinations a @destination(per_record=True) (or fan_out) sent this job's
         # records to, and how many of its optional ones failed without failing the job.
         self.destinations: Optional[int] = None
+        # What the job sent to: the destination's class, or for a record destination
+        # (fan_out, @destination(per_record=True)) the classes of the ones it chose.
+        self.destination_type: Optional[str] = None
         self.destinations_failed_optional: Optional[int] = None
         # Step retries made inside this job (RetryConfig on a source, a transformation
         # or a destination): step name -> retries. Filled live by core.retry.count_retries.
@@ -156,6 +160,8 @@ class JobStats:
             # The exception class of a failed job (never its message): what tells a
             # RecordValidationError or PermanentDestinationError apart from other failures.
             **({"error_type": self.error_type} if self.error_type else {}),
+            # Only once the job had a destination (one that failed before it has none).
+            **({"destination_type": self.destination_type} if self.destination_type else {}),
             # Only for a @destination(per_record=True), so other jobs' stats keep their shape.
             **({"destinations": self.destinations} if self.destinations is not None else {}),
             **(
@@ -242,3 +248,14 @@ def step_entry(step: AppliedStep) -> Dict[str, Any]:
     if step.skip_reasons:
         entry["skip_reasons"] = dict(step.skip_reasons)
     return entry
+
+
+def destination_type(destination: Any) -> str:
+    """The class a job sent to; for a record destination (``fan_out``,
+    ``@destination(per_record=True)``) the classes it routed to, sorted and joined
+    (``"ApiDestination, KafkaDestination"``), or its own when it routed none."""
+    if isinstance(destination, RecordDestination):
+        chosen = sorted({type(d).__name__ for d in destination.destinations})
+        if chosen:
+            return ", ".join(chosen)
+    return type(destination).__name__

@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -34,7 +34,11 @@ class PauseScheduleRequest(BaseModel):
 
 
 async def _forward(
-    method: str, route: str, path: str, body: Optional[Dict[str, Any]] = None
+    method: str,
+    route: str,
+    path: str,
+    body: Optional[Dict[str, Any]] = None,
+    params: Optional[Dict[str, Any]] = None,
 ) -> Any:
     """Send ``method path`` to the manager. ``route`` is the route's template
     (``/schedules/{pipeline_name}/pause``): the logs name it, never the path, which holds
@@ -42,7 +46,9 @@ async def _forward(
     manager_url = os.getenv("REFLOW_MANAGER_URL", "http://localhost:8001")
     try:
         async with httpx.AsyncClient(timeout=10.0, headers=auth_headers()) as client:
-            response = await client.request(method, f"{manager_url}{path}", json=body)
+            response = await client.request(
+                method, f"{manager_url}{path}", json=body, params=params
+            )
     except httpx.HTTPError as e:
         logger.warning(
             "Could not reach the manager for %s %s: %s",
@@ -80,9 +86,11 @@ def _pause_body(request: Optional[PauseScheduleRequest]) -> Dict[str, Any]:
 
 
 @router.get("/schedules")
-async def list_schedules() -> Any:
-    """Every schedule, with ``enabled`` (declared in code) and ``paused`` (by the API)."""
-    return await _forward("GET", "/schedules", "/schedules")
+async def list_schedules(upcoming: int = Query(0, ge=0, le=20)) -> Any:
+    """Every schedule, with ``enabled`` (declared in code), ``paused`` (by the API) and
+    ``last_execution_state``; ``upcoming=N`` adds each one's next N fire times."""
+    params = {"upcoming": upcoming} if upcoming else None
+    return await _forward("GET", "/schedules", "/schedules", params=params)
 
 
 @router.get("/schedules/{pipeline_name}")

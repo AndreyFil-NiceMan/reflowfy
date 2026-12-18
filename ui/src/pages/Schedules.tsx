@@ -112,9 +112,14 @@ export function Schedules() {
                           {s.paused_reason && <span className="via" style={{ maxWidth: 280, whiteSpace: 'normal' }}>{s.paused_reason}</span>}
                         </div>
                       ) : (
-                        <span className="countdown num">
-                          <Flap value={countdown(s.next_run_at, now)} />
-                        </span>
+                        <div>
+                          <span className="countdown num">
+                            <Flap value={countdown(s.next_run_at, now)} />
+                          </span>
+                          {(s.upcoming_runs?.length ?? 0) > 1 && (
+                            <span className="via num">then {s.upcoming_runs!.slice(1).map(clock).join(', ')}</span>
+                          )}
+                        </div>
                       )}
                     </td>
                     <td style={{ textAlign: 'right' }}>

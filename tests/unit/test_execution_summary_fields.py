@@ -253,6 +253,7 @@ async def test_each_job_keeps_what_every_step_did(
     assert stats["steps"][0]["duration_ms"] >= 0
     assert "concurrency" not in stats["steps"][0]  # a batch step has none
     assert "skip_reasons" not in stats["steps"][0]
+    assert stats["destination_type"] == "_Destination"  # the job view's destination
 
 
 def test_a_step_entry_carries_its_concurrency_and_skips_only_when_it_has_them() -> None:

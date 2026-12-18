@@ -516,12 +516,12 @@ class JobStore:
                 failure_type(error),
                 extra={"event": "job_retry_exhausted", "error_type": failure_type(error)},
             )
-            stats.error_history = [describe_error(error)]
+            stats.error_history = [_history_entry(error)]
             await self._update_job_in_db(execution_id, job_id, stats)
             return
         previous_count, history = previous
         stats.retry_count = previous_count
-        stats.error_history = (history + [describe_error(error)])[-ERROR_HISTORY_MAX:]
+        stats.error_history = (history + [_history_entry(error)])[-ERROR_HISTORY_MAX:]
         error_type = failure_type(error)
         if retry.should_retry(error) and previous_count < retry.max_retries:
             retry_number = previous_count + 1
@@ -683,3 +683,12 @@ class JobStore:
                 exc_info=True,
                 extra={"event": "dedup_release_failed"},
             )
+
+
+def _history_entry(error: BaseException) -> Dict[str, str]:
+    """One ``error_history`` entry: the error's type and short message, and when it
+    failed (UTC, ``at``). Entries from before ``at`` was kept have none."""
+    return {
+        **describe_error(error),
+        "at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+    }

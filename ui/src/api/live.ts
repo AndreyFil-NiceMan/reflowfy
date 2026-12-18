@@ -44,6 +44,25 @@ const PARAM_TYPES: Record<string, ParamType> = {
   object: 'dict',
 }
 
+// `describe_steps` says sync / async / per_record; a whole-batch sync step reads as batch here.
+const STEP_KINDS: Record<string, Pipeline['transformations'][number]['mode']> = { sync: 'batch', async: 'async', per_record: 'per_record' }
+
+function describeSource(raw: unknown): Pipeline['source'] {
+  if (!raw) return { type: 'source', summary: 'Source · set when the run plans' }
+  const x = obj(raw)
+  const type = str(x.type, 'source')
+  const bits = Object.entries(obj(x.config))
+    .filter(([, v]) => v !== null && v !== '' && typeof v !== 'object')
+    .slice(0, 3)
+    .map(([k, v]) => `${k}=${String(v)}`)
+  return { type, summary: [type, ...(bits.length ? [bits.join(' ')] : [])].join(' · ') }
+}
+
+function describeDestination(raw: unknown): Pipeline['destination'] {
+  const type = raw ? str(obj(raw).type, 'destination') : 'destination'
+  return { type, summary: raw ? `${type} · define_destination` : 'Destination · chosen per job' }
+}
+
 export function toPipeline(r: Row, schedules: Schedule[]): Pipeline {
   const name = str(r.name)
   const push = r.kind === 'push'
@@ -54,13 +73,15 @@ export function toPipeline(r: Row, schedules: Schedule[]): Pipeline {
     folder: str(r.folder) || 'pipelines',
     kind: push ? 'push' : 'pull',
     description: str(r.description),
-    // The API does not describe a pipeline's source and destination yet (BACKEND_GAPS P1).
-    source: { type: 'source', summary: 'Source · define_source' },
-    destination: { type: 'destination', summary: 'Destination · define_destination' },
-    transformations: (Array.isArray(r.transformations) ? r.transformations : []).map((t) => ({
-      name: String(t),
-      mode: 'batch' as const,
-    })),
+    // `source` / `destination` are null when they can't be told without a run.
+    source: describeSource(r.source),
+    destination: describeDestination(r.destination),
+    transformations: (Array.isArray(r.steps) ? r.steps : (Array.isArray(r.transformations) ? r.transformations : []).map((name) => ({ name }))).map(
+      (t) => {
+        const x = obj(t)
+        return { name: str(x.name), mode: STEP_KINDS[str(x.mode)] ?? ('batch' as const) }
+      },
+    ),
     // A push pipeline declares `records` for /run; the run form has its own box for them.
     parameters: (Array.isArray(r.parameters) ? r.parameters : []).filter((p) => !(push && obj(p).name === 'records')).map((p) => {
       const q = obj(p)
@@ -86,7 +107,7 @@ export function toPipeline(r: Row, schedules: Schedule[]): Pipeline {
         }
       : null,
     records_per_job: typeof r.records_per_job === 'number' ? r.records_per_job : null,
-    has_end_hook: false,
+    has_end_hook: r.has_end_hook === true,
     schedules: schedules.filter((s) => s.pipeline_name === name),
     run_path: str(r.run_path, `/pipelines/${name}/run`),
   }
@@ -109,6 +130,7 @@ export function toSchedule(r: Row, executions: Execution[]): Schedule {
     last_execution_id: last,
     last_state: (nstr(r.last_execution_state) as ExecutionState | null) ?? e?.state ?? null,
     params: obj(r.runtime_params),
+    upcoming_runs: (Array.isArray(r.upcoming_runs) ? r.upcoming_runs : []).map((t) => iso(t) ?? '').filter(Boolean),
   }
 }
 
@@ -330,6 +352,7 @@ export function toJob(r: Row): Job {
       skip_reason: nstr(s.skip_reason),
       started_pipelines: obj(s.started_pipelines) as Record<string, { runs: number; records: number }>,
       destinations: typeof s.destinations === 'number' ? s.destinations : null,
+      destination_type: nstr(s.destination_type),
     },
   }
 }
@@ -395,7 +418,7 @@ export function toArchived(r: Row, outcome: ArchivedDlqJob['outcome']): Archived
 
 export const read = {
   pipelines: () => api<{ pipelines: Row[] }>('/pipelines').then((r) => r.pipelines),
-  schedules: () => api<{ schedules: Row[] }>('/schedules').then((r) => r.schedules),
+  schedules: () => api<{ schedules: Row[] }>('/schedules?upcoming=4').then((r) => r.schedules),
   /** Newest first; the list is a plain array (`before` = the last id pages on from it). */
   executions: (limit = 200) => api<Row[]>('/executions', { query: { limit } }),
   stats: (id: string) => api<Row>(path('/executions/{id}/stats', { id })),

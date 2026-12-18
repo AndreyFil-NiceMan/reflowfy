@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List
 
 import httpx
@@ -256,6 +257,12 @@ class TestRetryOnKeyError:
         assert job["state"] == "completed", job
         assert job["stats"]["retry_count"] == 1, job
         assert len(job["stats"]["error_history"]) == 1, job
+        # When it failed (the console's retry timeline): the worker's clock, naive UTC.
+        (entry,) = job["stats"]["error_history"]
+        failed_at = datetime.fromisoformat(entry["at"])
+        assert abs(datetime.now(timezone.utc).replace(tzinfo=None) - failed_at) < timedelta(
+            minutes=10
+        ), entry
         assert sorted(r["body"]["id"] for r in _gaps(run, "out")) == [1, 2]
 
 

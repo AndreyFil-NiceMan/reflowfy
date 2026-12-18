@@ -97,6 +97,13 @@ describe('Schedules on the API', () => {
     expect(api.sent('POST', /^\/schedules\/orders_sync\/resume$/)).toHaveLength(1)
   })
 
+  it('lists the fire times after the next one', async () => {
+    fakeApi()
+    await renderAt('/schedules')
+    await onSource('live')
+    await waitFor(() => expect(rowOf('nightly')).toHaveTextContent(/then \d\d:\d\d, \d\d:\d\d/))
+  })
+
   it('links the last run of a schedule', async () => {
     const api = fakeApi()
     api.db.schedules[0].last_execution_id = 'e-done-0002'

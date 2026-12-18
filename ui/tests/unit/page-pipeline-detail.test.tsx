@@ -125,4 +125,18 @@ describe('A pipeline on the API', () => {
     expect(section('Recent runs')).toHaveTextContent('Never run here.')
     expect(section('Recent runs')).toHaveTextContent('0 runs')
   })
+
+  it('shows the source, how each step runs and the destination the API describes', async () => {
+    fakeApi()
+    await renderAt('/pipelines/orders_sync')
+    await onSource('live')
+    await titled('orders_sync')
+    const chain = section('What a job does')
+    expect(chain).toHaveTextContent('SqlSource')
+    expect(chain).toHaveTextContent('query=SELECT * FROM orders')
+    expect(chain).toHaveTextContent('add_taxbatch')
+    expect(chain).toHaveTextContent('stampper record')
+    expect(chain).toHaveTextContent('KafkaDestination')
+    expect(screen.getByText('on_execution_complete / _failed')).toBeInTheDocument()
+  })
 })

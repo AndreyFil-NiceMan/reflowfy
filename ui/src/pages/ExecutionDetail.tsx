@@ -902,6 +902,12 @@ export function JobDetail({ job, pipelineName, params }: { job: Job; pipelineNam
             <dd className="num">{num(s.records_sent)}</dd>
           </div>
         </dl>
+        {s.destination_type && (
+          <p className="meta" style={{ marginTop: 8 }}>
+            Sent to <span className="mono">{s.destination_type}</span>
+            {s.destinations !== null && ` · ${num(s.destinations)} destination${s.destinations === 1 ? '' : 's'}`}
+          </p>
+        )}
       </section>
 
       <section className="section">
@@ -956,7 +962,7 @@ export function JobDetail({ job, pipelineName, params }: { job: Job; pipelineNam
             <tbody>
               {s.error_history.map((h, i) => (
                 <tr key={i}>
-                  <td className="num">{new Date(h.at).toLocaleTimeString('en-GB')}</td>
+                  <td className="num">{h.at ? new Date(h.at).toLocaleTimeString('en-GB') : '—'}</td>
                   <td>
                     <strong>{h.type}</strong>
                     <span className="sub mono">{h.message}</span>

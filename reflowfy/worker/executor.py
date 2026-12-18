@@ -53,7 +53,7 @@ from reflowfy.observability.tracing import extract_and_attach
 from reflowfy.store.states import JobState
 from reflowfy.store.token_bucket import record_bucket_key
 
-from reflowfy.worker.job_stats import JobStats, report_steps
+from reflowfy.worker.job_stats import JobStats, destination_type, report_steps
 from reflowfy.worker.job_store import PAUSED_EXECUTION, JobStore
 
 logger = get_logger("worker.executor")
@@ -499,6 +499,7 @@ class WorkerExecutor(JobStore):
                 transformed_records = kept
                 stats.records_output = len(kept)
 
+            stats.destination_type = destination_type(destination)
             if isinstance(destination, RecordDestination):
                 stats.destinations = len(destination.destinations)
 

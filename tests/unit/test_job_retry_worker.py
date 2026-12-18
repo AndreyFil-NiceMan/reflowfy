@@ -161,9 +161,13 @@ async def test_a_transient_failure_is_retried_with_backoff_until_retries_run_out
     assert job.stats is not None
     assert job.stats["retry_count"] == 1
     assert job.stats["retry_scheduled"] is True and job.stats["retry_in_seconds"] == 30.0
-    assert job.stats["error_history"] == [
-        {"type": "DestinationError", "message": "Destination 'kafka' error: down 0"}
-    ]
+    (entry,) = job.stats["error_history"]
+    assert {k: entry[k] for k in ("type", "message")} == {
+        "type": "DestinationError",
+        "message": "Destination 'kafka' error: down 0",
+    }
+    # When it failed, so the job view can show the retries in time.
+    assert abs((datetime.fromisoformat(entry["at"]) - _now()).total_seconds()) < 60
     assert _metric("retry_scheduled") == scheduled_before + 1
     assert _failed_metric("DestinationError") == failed_before  # not a final failure
     assert "Job failed (DestinationError), retry 1/2 in 30s" in caplog.text
@@ -359,6 +363,10 @@ async def test_no_retry_is_scheduled_when_earlier_retries_cannot_be_read(
     assert job.state == "failed"
     assert not job.stats.get("retry_scheduled")
     assert "earlier retries could not be read" in caplog.text
+    # The history it could not read is lost; this failure is kept, with its time.
+    (entry,) = job.stats["error_history"]
+    assert entry["type"] == "DestinationError"
+    assert datetime.fromisoformat(entry["at"])
 
 
 async def test_previous_retries_ignore_malformed_stats(db, db_file):

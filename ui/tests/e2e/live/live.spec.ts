@@ -64,6 +64,11 @@ test('the pipelines page lists the deployment’s pipelines', async ({ page }) =
   await page.getByRole('link', { name: 'e2e_ui_gateway' }).first().click()
   await titled(page, 'e2e_ui_gateway')
   await expect(page.getByRole('main')).toContainText('Two small jobs to a console, read back through the API')
+  // The chain as the API describes it: the per-record step and the console it writes to.
+  const chain = page.getByRole('region', { name: 'What a job does' })
+  await expect(chain).toContainText('ui_gateway_skip_three')
+  await expect(chain).toContainText('per record')
+  await expect(chain).toContainText('ConsoleDestination')
 })
 
 test('a run started from the console completes with its record counts', async ({ page }) => {
@@ -158,6 +163,8 @@ test('a schedule is paused with a reason and resumed', async ({ page }) => {
   await row.getByRole('button', { name: 'Resume' }).click()
   await expect(page.getByText(/resumed\. It runs at its next cron time/)).toBeVisible()
   await expect(row.getByRole('button', { name: 'Pause' })).toBeVisible()
+  // Running again, it lists the fire times after the next one (it fires every minute).
+  await expect(row).toContainText(/then \d\d:\d\d/)
 })
 
 test('a run queued for later sits in the DLQ until it is cancelled', async ({ page }) => {

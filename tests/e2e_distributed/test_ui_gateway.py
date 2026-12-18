@@ -89,6 +89,8 @@ def test_a_distributed_run_says_what_started_it_and_what_each_workers_steps_did(
         ("dist_behaviors", 20, 20)
     ] * 3
     assert all(s["duration_ms"] >= 0 for s in steps)
+    # And where each job sent them (the worker records the destination's class).
+    assert [j["stats"]["destination_type"] for j in jobs] == ["ApiDestination"] * 3
 
     # Planned and driven by the manager, finished by the workers: started in between.
     stats = ui.get(f"/executions/{execution}/stats").json()
@@ -147,6 +149,20 @@ def test_the_pipeline_metadata_carries_its_description(manager: Manager, ui: htt
     listed = {p["name"]: p for p in ui.get("/pipelines").json()["pipelines"]}
     assert listed[PIPELINE]["description"] == pipeline["description"]
     assert listed[PIPELINE]["kind"] == "pull"
+    # What a job does, without a run. The destination needs the run's `run` param, so it is
+    # not described; the jobs come from define_jobs, so there is no one source either.
+    assert listed[PIPELINE]["steps"] == [{"name": "dist_behaviors", "mode": "sync"}]
+    assert (listed[PIPELINE]["source"], listed[PIPELINE]["destination"]) == (None, None)
+    assert listed[PIPELINE]["has_end_hook"] is False
+
+    # The schedule board: dist_scheduled stays paused between runs, so it has no fire times.
+    board = ui.get("/schedules", params={"upcoming": 3}).json()["schedules"]
+    paused = [s for s in board if s["paused"]]
+    assert all(s["upcoming_runs"] == [] for s in paused), paused
+    assert all(
+        len(s["upcoming_runs"]) == 3 for s in board if s["enabled"] and not s["paused"]
+    ), board
+    assert all("last_execution_state" in s for s in board)
 
 
 def test_the_api_tells_the_ui_its_version_and_whether_a_token_is_needed(manager: Manager):

@@ -24,12 +24,16 @@ describe('toPipeline', () => {
       dedup_key: 'order_id',
       job_retry: { max_retries: 2, backoff_seconds: 30, multiplier: 2, max_backoff_seconds: 600 },
       records_per_job: null,
-      has_end_hook: false,
+      has_end_hook: true,
       run_path: '/pipelines/sales/orders_sync/run',
+      // Settings that are not text (params) stay out of the summary; credentials come masked.
+      source: { type: 'SqlSource', summary: 'SqlSource · connection_url=*** query=SELECT * FROM orders id_column=id' },
+      destination: { type: 'KafkaDestination', summary: 'KafkaDestination · define_destination' },
     })
+    // `steps` says how each runs; a whole-batch sync step reads as batch.
     expect(p.transformations).toEqual([
       { name: 'add_tax', mode: 'batch' },
-      { name: 'stamp', mode: 'batch' },
+      { name: 'stamp', mode: 'per_record' },
     ])
     expect(p.parameters[0]).toEqual({ name: 'region', type: 'str', required: true, description: 'Region code', default: undefined, choices: ['eu', 'us'] })
     expect(p.parameters[1]).toMatchObject({ name: 'limit', type: 'int', required: false, default: 100, choices: undefined })
@@ -39,7 +43,17 @@ describe('toPipeline', () => {
 
   it('files a root pipeline under pipelines/ and fills what is missing', () => {
     const p = live.toPipeline(PUSH_PIPELINE, [])
-    expect(p).toMatchObject({ folder: 'pipelines', kind: 'push', records_per_job: 50, job_retry: null, dedup_key: null, rate_limit: null })
+    expect(p).toMatchObject({ folder: 'pipelines', kind: 'push', records_per_job: 50, job_retry: null, dedup_key: null, rate_limit: null, has_end_hook: false })
+    // An API from before `steps`/`source`/`destination`: the names, and placeholders for the ends.
+    expect(live.toPipeline({ ...PUSH_PIPELINE, transformations: ['a'] }, [])).toMatchObject({
+      transformations: [{ name: 'a', mode: 'batch' }],
+      source: { type: 'source', summary: 'Source · set when the run plans' },
+      destination: { type: 'destination', summary: 'Destination · chosen per job' },
+    })
+    expect(live.toPipeline({ name: 'q', steps: [{ name: 's', mode: 'async' }, { name: 't', mode: 'odd' }], source: { type: 'list' } }, [])).toMatchObject({
+      transformations: [{ name: 's', mode: 'async' }, { name: 't', mode: 'batch' }],
+      source: { type: 'list', summary: 'list' },
+    })
     // `records` has its own box on the run form, so it is not one of the parameters.
     expect(p.parameters.map((x) => [x.name, x.type])).toEqual([['ratio', 'float']])
     // A pull pipeline's `records` is an ordinary parameter, and a type the console does not know is kept.
@@ -71,12 +85,19 @@ describe('toSchedule', () => {
       params: { region: 'eu' },
     })
     expect(s.next_run_at.endsWith('Z')).toBe(true)
+    expect(s.upcoming_runs).toHaveLength(3)
+    expect(s.upcoming_runs!.every((t) => t.endsWith('Z'))).toBe(true)
   })
 
   it('prefers the state the row carries, keeps an offset as it is, and knows a disabled one', () => {
     const s = live.toSchedule({ ...SCHEDULE, enabled: false, last_execution_id: 'gone', last_execution_state: 'completed', next_run_at: '2026-12-01T10:00:00+02:00' }, [])
     expect(s).toMatchObject({ enabled: false, last_state: 'completed', next_run_at: '2026-12-01T10:00:00+02:00' })
-    expect(live.toSchedule({ next_run_at: 5 }, [])).toMatchObject({ next_run_at: '', last_state: null, params: {} })
+    expect(live.toSchedule({ next_run_at: 5, upcoming_runs: [7, '2026-12-01T10:00:00'] }, [])).toMatchObject({
+      next_run_at: '',
+      last_state: null,
+      params: {},
+      upcoming_runs: ['2026-12-01T10:00:00Z'],
+    })
   })
 })
 
@@ -245,6 +266,7 @@ describe('toJob', () => {
         skip_reason: null,
         started_pipelines: { child: { runs: 1, records: 3 } },
         destinations: 2,
+        destination_type: 'ApiDestination, KafkaDestination',
       },
     })
 
@@ -266,6 +288,7 @@ describe('toJob', () => {
       retry_in_seconds: 30,
       started_pipelines: { child: { runs: 1, records: 3 } },
       destinations: 2,
+      destination_type: 'ApiDestination, KafkaDestination',
     })
     expect(j.stats.steps).toEqual([{ name: 'add_tax', mode: 'batch', records_in: 0, records_out: 0, duration_ms: 500, concurrency: null, skip_reasons: {} }])
     expect(
@@ -291,7 +314,7 @@ describe('toJob', () => {
 
   it('times a job from its dispatch to its end without stats, and names its error', () => {
     const j = live.toJob({ job_id: 'j2', dispatched_at: '2026-12-01T10:00:00', completed_at: '2026-12-01T10:00:03', state: 'failed', error_message: 'KeyError: order_id' })
-    expect(j).toMatchObject({ duration_ms: 3000, error_type: 'KeyError', error_message: 'KeyError: order_id', stats: { destinations: null, retry_in_seconds: null } })
+    expect(j).toMatchObject({ duration_ms: 3000, error_type: 'KeyError', error_message: 'KeyError: order_id', stats: { destinations: null, destination_type: null, retry_in_seconds: null } })
     expect(live.toJob({ job_id: 'j3' })).toMatchObject({ duration_ms: null, error_type: null, state: 'pending', source: { type: '', slice: '' } })
   })
 })

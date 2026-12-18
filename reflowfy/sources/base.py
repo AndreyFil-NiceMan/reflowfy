@@ -1,11 +1,12 @@
 """Base source interface for data fetching and job splitting."""
 
 import inspect
+import json
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple, Type, TypeVar, cast
+from typing import Any, ClassVar, Dict, Iterator, List, Optional, Sized, Tuple, Type, TypeVar, cast
 
 from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.retry import RetryConfig
@@ -174,6 +175,19 @@ class BaseSource(ABC):
             True if healthy, False otherwise
         """
         pass
+
+    def describe(self) -> Dict[str, Any]:
+        """What the console shows of this source: its type and its settings, credentials
+        hidden as in :meth:`__repr__`. A list is shown by its length (a static source's
+        records, a batch of ids), anything not JSON as text."""
+        config: Any = redact_config(self.config, self.secret_fields)
+        shown: Dict[str, Any] = {}
+        for key, value in cast(Dict[str, Any], config).items():
+            if isinstance(value, (list, tuple)):
+                shown[key] = f"{len(cast(Sized, value))} items"
+            else:
+                shown[key] = json.loads(json.dumps(value, default=str))
+        return {"type": type(self).__name__, "config": shown}
 
     def __repr__(self) -> str:
         # Shown by reflowfy test, in logs and in tracebacks: credentials (the

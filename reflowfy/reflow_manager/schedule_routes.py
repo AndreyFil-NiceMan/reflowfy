@@ -28,11 +28,50 @@ class PauseScheduleRequest(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=500)
 
 
+#: How many fire times ``GET /schedules?upcoming=`` may ask for, per schedule.
+UPCOMING_MAX = 20
+
+
 @router.get("/schedules")
-def list_schedules(db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """List all pipeline schedule entries."""
-    rows = db.query(PipelineSchedule).order_by(PipelineSchedule.pipeline_name).all()
-    return {"schedules": [public_row(r) for r in rows], "total": len(rows)}
+def list_schedules(
+    upcoming: int = Query(
+        0,
+        ge=0,
+        le=UPCOMING_MAX,
+        description="Also list each schedule's next N fire times (upcoming_runs), from "
+        "next_run_at on; a paused schedule has none",
+    ),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """List all pipeline schedule entries, each with the state of the execution it last
+    started (``last_execution_state``, None before its first run or once that execution
+    is purged)."""
+    rows = (
+        db.query(PipelineSchedule, Execution.state)
+        .outerjoin(Execution, Execution.execution_id == PipelineSchedule.last_execution_id)
+        .order_by(PipelineSchedule.pipeline_name, PipelineSchedule.schedule_name)
+        .all()
+    )
+    schedules: List[Dict[str, Any]] = []
+    for row, last_state in rows:
+        data = public_row(row)
+        data["last_execution_state"] = last_state
+        if upcoming:
+            data["upcoming_runs"] = _upcoming(row, upcoming)
+        schedules.append(data)
+    return {"schedules": schedules, "total": len(rows)}
+
+
+def _upcoming(row: PipelineSchedule, count: int) -> List[str]:
+    """The schedule's next ``count`` fire times: ``next_run_at`` and the cron times after
+    it. Empty for a paused schedule (the poll skips it; resume picks a new time) and for one
+    no longer declared in code (``enabled`` false: the poll skips it too)."""
+    if row.paused or row.enabled != ScheduleEnabled.TRUE:
+        return []
+    times = [row.next_run_at]
+    while len(times) < count:
+        times.append(next_run_after(row.cron_expression, times[-1]))
+    return [t.isoformat() for t in times]
 
 
 @router.get("/schedules/{pipeline_name}")

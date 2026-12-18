@@ -153,6 +153,8 @@ class TestUiGateway:
         assert steps == [(2, 1, {"three": 1}), (2, 2, None)]
         assert {s["name"] for j in jobs for s in j["stats"]["steps"]} == {"ui_gateway_skip_three"}
         assert {s["mode"] for j in jobs for s in j["stats"]["steps"]} == {"per_record"}
+        # And where it sent them.
+        assert [j["stats"]["destination_type"] for j in jobs] == ["ConsoleDestination"] * 2
 
     def test_config_and_the_pipeline_list(self, api):
         config = api.get("/config").json()
@@ -165,6 +167,26 @@ class TestUiGateway:
         assert pipeline["kind"] == "pull"
         assert pipeline["description"] == "Two small jobs to a console, read back through the API"
         assert pipeline["run_path"] == f"/pipelines/{PIPELINE}/run"
+        # What a job does, without a run: each step and how it runs, and where it writes.
+        # Its jobs come from define_jobs, so there is no one source to describe.
+        assert pipeline["steps"] == [{"name": "ui_gateway_skip_three", "mode": "per_record"}]
+        assert pipeline["transformations"] == ["ui_gateway_skip_three"]
+        assert pipeline["source"] is None
+        assert pipeline["destination"] == {"type": "ConsoleDestination"}
+        assert pipeline["has_end_hook"] is False
+
+        # A source built from the defaults: its settings, a list by its length.
+        id_source = listed["e2e_api_id_source_test"]["source"]
+        assert id_source["config"]["ids"] == "5 items", id_source
+        assert listed["e2e_core_planning"]["source"] == {
+            "type": "list",
+            "config": {"records": "1 items"},
+        }
+        # A push pipeline reads its pushed records unless define_source takes them as keys.
+        pushed = [p["source"] for p in listed.values() if p["kind"] == "push"]
+        assert any(s and s["type"] == "pushed records" for s in pushed), pushed
+        assert any(s and s["type"] != "pushed records" for s in pushed), pushed
+        assert any(p["has_end_hook"] for p in listed.values())
 
     def test_a_run_is_read_back_through_the_api(
         self, api, reflow_client, wait_for_pipeline_completion

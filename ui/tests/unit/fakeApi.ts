@@ -79,6 +79,13 @@ export const PIPELINE: Row = {
   record_rate_limit: null,
   config: {},
   transformations: ['add_tax', 'stamp'],
+  steps: [
+    { name: 'add_tax', mode: 'sync' },
+    { name: 'stamp', mode: 'per_record' },
+  ],
+  source: { type: 'SqlSource', config: { connection_url: '***', query: 'SELECT * FROM orders', id_column: 'id', params: {} } },
+  destination: { type: 'KafkaDestination' },
+  has_end_hook: true,
   enable_duplicate_records: false,
   dedup_key: 'order_id',
   job_retry: { max_retries: 2, backoff_seconds: 30, multiplier: 2, max_backoff_seconds: 600 },
@@ -115,7 +122,9 @@ export const SCHEDULE: Row = {
   next_run_at: new Date(Date.now() + 3_600_000).toISOString().replace('Z', ''),
   last_triggered_at: ago(60 * 22),
   last_execution_id: null,
+  last_execution_state: null,
   runtime_params: { region: 'eu' },
+  upcoming_runs: [0, 1, 2].map((d) => new Date(Date.now() + 3_600_000 + d * 86_400_000).toISOString().replace('Z', '')),
 }
 
 export interface FakeApi {

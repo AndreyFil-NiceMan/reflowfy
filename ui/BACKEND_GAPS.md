@@ -89,7 +89,7 @@ Legend: ✅ exists · 🟡 exists, needs fields or changes · ❌ missing.
 | Services strip | api, manager, Postgres, Kafka, workers, each ok/degraded/down | 🟡 the manager's `/health` reports `healthy`, `degraded` or `starting`, plus `failed_components` | ❌ Add `GET /system/health`, which aggregates: api, manager health, a Postgres ping, and in distributed mode a Kafka metadata call. |
 | Workers online/busy | Live worker count | ❌ workers write nothing per worker | Workers heartbeat into a `workers` table (id, host, started_at, last_seen, current_job_id). The manager counts rows with `last_seen < 60 s`. |
 | Run timeline (6 h) | Executions in a time window: start, end, state | ❌ no list route | `GET /executions` (see Executions). |
-| Scheduled ticks | Next fire times per schedule | 🟡 `next_run_at` only | `GET /schedules?upcoming=N` returns the next N cron times. `croniter` is already a dependency. |
+| Scheduled ticks | Next fire times per schedule | ✅ | `GET /schedules?upcoming=N` (at most 20): `upcoming_runs`, next_run_at first; none while paused or no longer declared. |
 | Now running | Running executions with progress, mode and rate | 🟡 `/stats` exists for one execution | `GET /executions?state=running` with the summary fields below. |
 | Next scheduled runs | ✅ `next_run_at`, `paused` | — | — |
 | Recently finished | Terminal executions, newest first | ❌ | `GET /executions?state=completed,failed,cancelled&limit=10` |
@@ -109,10 +109,10 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 | Redacted config | ❌ `config` can hold credentials | **P0 security.** Pass `config` through `redact_row` before it is returned, or drop it from the route. |
 | folder, run_path | 🟡 the api has them, the manager does not | Move `pipeline_folder` into a shared place, or have the UI read the api's list. |
 | `kind` (pull or push), `records_per_job` | ❌ | Add to `to_dict`. For a PushPipeline it already reports `type: "push"`. |
-| Source and destination summary | ❌ | Add `describe()` on `BaseSource`. A destination is only known per job, from `define_destination`, so for destinations this has two options: (a) an optional `describe_destination()` class attribute, or (b) read it from the last completed job's stats (`destination_type`). Recommend (b) plus a `destination_type` key in `JobStats`. |
+| Source and destination summary | ✅ | `steps`, `source` (`BaseSource.describe()`) and `destination` (the classes `define_destination` returns, None when it needs a run) in `GET /pipelines`; each job also stores `stats.destination_type`. |
 | Step names with mode (batch, per_record, async) | 🟡 names only | `transformations: [{name, mode}]`. Steps are resolved per job, so a static guess comes from `get_transformation_names`; the real modes come from job stats `steps` (below). |
 | Typed parameters with type, choices, default, description | 🟡 `parameters` exists | Check that `params_from_typeddict` emits `choices` for a `Literal`, and `description` from `Param(description=)`. |
-| `has_end_hook` | ❌ | `lifecycle.defines_end_hook(pipeline)` already exists. Add it to `to_dict`. |
+| `has_end_hook` | ✅ | In `to_dict` (`AbstractPipeline.has_end_hook`). |
 | Description | ❌ | The class docstring's first line. |
 | Python source panel | ❌ (the mock builds it) | Leave this out of v1, or add `inspect.getsource` behind a flag. It exposes code, so it should be opt-in. |
 | History: slowest steps, jobs per day, top errors | ❌ | These need data over time. On the live level, use `GET /pipelines/{name}/stats?since=7d` from Postgres jobs. The longer ranges are ClickHouse `/analytics/pipelines/{name}/*`. |
@@ -151,8 +151,8 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 | Jobs table with state filter and paging | ✅ `/jobs?state=&limit=&offset=&compact=true` | The totals per state are `/stats`'s counts, so no count route. `compact=true` cuts every payload list past 20 items and names it in `_truncated`. |
 | Errors tab, grouped | ✅ `/errors?group=error_type` | `{error_type, count, executions, pipelines, first_failed_at, last_failed_at, sample_job_id, sample_execution_id, sample_error_message}` |
 | Job drawer: stats | ✅ | `stats.steps: [{name, mode, records_in, records_out, duration_ms, concurrency?, skip_reasons?}]`, one per applied step (`job_stats.step_entry`), beside `transformation_times`. Jobs from before it show times only. |
-| Job drawer: `error_history[].at` | 🟡 type and message only | Add a timestamp in `describe_error`. |
-| Job drawer: `destination_type` | ❌ | Add it to `JobStats`. |
+| Job drawer: `error_history[].at` | ✅ | Each entry carries `at` (the worker's clock, naive UTC). |
+| Job drawer: `destination_type` | ✅ | In `JobStats`: the class, or a fan-out's chosen classes. |
 | Job drawer: the reflow.jobs message | ✅ `job_payload`, redacted by `public_row`; the console asks for `compact=true` | — |
 | Worker log, Kibana link | ❌ | Only a link. `KIBANA_URL` (api env) goes in `GET /config` (see Settings), and the UI builds the query from `job_id`. |
 | Trace waterfall | ❌ | ClickHouse T2. It needs `trace_id`/`trace_kept` in stats (JobSpanBuffer). |
@@ -170,11 +170,11 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 | Needs | Today | Work |
 |---|---|---|
 | All schedules with cron, next run, paused, reason | ✅ `GET /schedules` | — |
-| Last run's state | 🟡 only `/schedules/{pipeline}` adds `last_execution_state` | Add the same enrichment to `GET /schedules`, with one join and no N+1. |
+| Last run's state | ✅ | `GET /schedules` adds `last_execution_state` with one outer join. |
 | Last run time | ✅ `last_triggered_at` | The UI's `last_run_at` maps to it. |
 | Description | ❌ | Add `description` to `ScheduledRun`, stored on the row. |
 | Pause and resume | ✅ forwarded | — |
-| Upcoming fire times | ❌ | `?upcoming=N` (see Overview). |
+| Upcoming fire times | ✅ | `?upcoming=N` (see Overview). |
 
 ### DLQ (scheduled runs)
 

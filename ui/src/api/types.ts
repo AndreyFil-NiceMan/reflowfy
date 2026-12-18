@@ -56,6 +56,8 @@ export interface Schedule {
   last_execution_id: string | null
   last_state: ExecutionState | null
   params: Record<string, unknown>
+  /** The next fire times, next_run_at first (`GET /schedules?upcoming=`); [] while paused. */
+  upcoming_runs?: string[]
 }
 
 export interface Pipeline {
@@ -175,6 +177,8 @@ export interface Job {
     skip_reason: string | null
     started_pipelines: Record<string, { runs: number; records: number }>
     destinations: number | null
+    /** The destination class the job sent to (several, comma-separated, for a fan-out). */
+    destination_type: string | null
   }
 }
 

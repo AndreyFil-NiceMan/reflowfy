@@ -53,7 +53,7 @@ no use for the other million. Downstream, a job's share of the pushed records is
 """
 
 import logging
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, cast
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, cast
 
 from reflowfy.core.async_utils import call_hook_sync
 from reflowfy.core.abstract_pipeline import AbstractPipeline, PipelineParameter
@@ -201,6 +201,13 @@ class PushPipeline(AbstractPipeline[P]):
                 type(exc).__name__,
             )
             return []
+
+    def describe_source(self) -> Optional[Dict[str, Any]]:
+        """The pushed records, unless ``define_source`` reads them as keys (then the
+        source it builds, as for any pipeline)."""
+        if not self.fetches_by_key():
+            return {"type": "pushed records", "config": {"records_per_job": self.records_per_job}}
+        return super().describe_source()
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize pipeline metadata for API responses."""
