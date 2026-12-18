@@ -98,7 +98,7 @@ from fastapi import Response  # noqa: E402
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest  # noqa: E402
 from reflowfy.observability.tracing import init_tracing, instrument_fastapi  # noqa: E402
 from reflowfy.store.leases import JobLeases  # noqa: E402
-from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState  # noqa: E402
+from reflowfy.store.states import ExecutionState, JobState  # noqa: E402
 from reflowfy.reflow_manager.start import (  # noqa: E402
     InvalidParametersError,
     PipelineNotFoundError,
@@ -447,6 +447,8 @@ async def list_executions(
     Without this route an execution was reachable only by an id kept from its ``/run``
     answer. Rows leave out ``runtime_params`` (``/executions/{id}/stats`` has them).
     """
+    from reflowfy.store.states import ExecutionTrigger
+
     states = _listed("state", state, ExecutionState.ALL)
     triggers = _listed("triggered_by", triggered_by, ExecutionTrigger.ALL)
     from reflowfy.reflow_manager.execution import ExecutionPage, with_live_counts
@@ -610,6 +612,8 @@ async def run_pipeline(
                     "pipeline_name": request.pipeline_name,
                 },
             )
+
+        from reflowfy.store.states import ExecutionTrigger
 
         # Create initial execution record (pending state)
         manager.create_execution(
