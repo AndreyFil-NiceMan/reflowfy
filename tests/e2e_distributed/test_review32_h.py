@@ -203,6 +203,22 @@ def _executions_of(manager: Manager, pipeline: str) -> List[str]:
     return [str(r["execution_id"]) for r in response.json()]
 
 
+def _started_by_this_test(
+    manager: Manager, pipeline: str, before: List[str], run: str, parent: str = ""
+) -> List[str]:
+    """Executions of ``pipeline`` created since ``before`` that belong to this test: its
+    ``run`` param, or ``parent`` as their parent. Other tests run the same pipelines at
+    the same time (``-n 12 --dist load``), so a plain before/after count races them."""
+    mine = []
+    for execution in set(_executions_of(manager, pipeline)) - set(before):
+        stats = manager.stats(execution)
+        if (stats.get("runtime_params") or {}).get("run") == run or (
+            parent and stats.get("parent_execution_id") == parent
+        ):
+            mine.append(execution)
+    return mine
+
+
 @pytest.mark.chaos
 def test_a_run_sent_while_the_manager_is_down_is_a_502_naming_no_execution(
     manager: Manager, sink: Sink, channel: str, params: Params, api: httpx.Client
@@ -225,5 +241,5 @@ def test_a_run_sent_while_the_manager_is_down_is_a_502_naming_no_execution(
     assert "execution_id" not in detail, detail
     assert detail["error"].startswith("ReflowManager HTTP error: "), detail
     assert "could not be asked" not in detail["error"], detail
-    assert _executions_of(manager, "dist_r32h_option_hint") == before
+    assert _started_by_this_test(manager, "dist_r32h_option_hint", before, channel) == []
     assert sink.ids(channel) == []

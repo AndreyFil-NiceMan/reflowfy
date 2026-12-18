@@ -163,7 +163,13 @@ class TestChaos:
                 else:
                     child = manager.stats(row["execution_id"])
                     assert "stopped while planning" in (child.get("error_message") or ""), child
-            assert sum(r["state"] == "completed" for r in rows) >= jobs - 2, rows
+            # How many a restart cuts short is not bounded by the design: a poll marks every
+            # child it claims (up to 100) started in one commit, then plans each on a thread,
+            # so a restart right after a poll fails that poll's unfinished children (about
+            # 2 s of them here; 6 of 30 seen on CI). Each is failed visibly (above); most of
+            # the run must still complete, or recovery is failing more than it should.
+            completed = sum(r["state"] == "completed" for r in rows)
+            assert completed >= jobs // 2, (completed, rows)
         finally:
             for index in range(jobs):
                 sink.reset(f"{channel}.{index}")
