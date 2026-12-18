@@ -18,6 +18,7 @@ from tests.e2e_distributed.helpers import (
     Sink,
     assert_exactly_once,
     job_states,
+    jobs_started,
     wait_until_nothing_in_flight,
     wait_until_sent,
 )
@@ -295,13 +296,16 @@ class TestPauseResume:
     ):
         execution = manager.run(PIPELINE, params(total=40, per_job=1), rate_limit=120)  # 2 jobs/s
         wait_until_sent(manager, execution, at_least=5)
+        started = jobs_started(manager, execution)
 
         assert manager.post(f"/executions/{execution}/pause").status_code == 200
-        wait_until_nothing_in_flight(manager, execution)  # what was sent has landed
+        # A job sent but not yet taken by a worker is handed back to pending, and /resume
+        # sends it again: only the jobs a worker had already started are sure to land.
+        wait_until_nothing_in_flight(manager, execution)
         settled = sink.report(channel)["records"]
         time.sleep(4)  # a loop still sending would deliver ~8 more
         assert sink.report(channel)["records"] == settled, "jobs were dispatched while paused"
-        assert 5 <= settled < 40
+        assert started <= settled < 40, (started, settled)
 
         assert manager.post(f"/executions/{execution}/resume").status_code == 200
         stats = manager.wait(execution)

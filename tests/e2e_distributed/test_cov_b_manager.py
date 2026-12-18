@@ -4,8 +4,9 @@
   execution, its state is not changed, and the records still arrived exactly once;
 - the public API (``E2E_DIST_API_URL``): a run route, ``/executions/{id}/status``, and a
   run the manager refuses (relayed as a 422, not a 502);
-- the DLQ's retry/archive path for a job whose params cannot start, and a pipeline
-  dispatch that runs the good params and retries the bad ones;
+- the DLQ: ``/dlq/schedule`` refuses params the pipeline would refuse (422); a job queued
+  before its params stopped being valid (written straight into the database) is retried,
+  then archived, and a pipeline dispatch runs the good params and retries the bad ones;
 - resuming execution rows written straight into the database (``E2E_DIST_DATABASE_URL``):
   a pipeline that is gone, a planner that died.
 
@@ -133,9 +134,10 @@ class TestPublicAPI:
         response = api.post(f"/pipelines/{HOOKS}/run", params={**params(), "rate_limit": -1})
         assert response.status_code == 422, response.text
         detail = response.json()["detail"]
-        assert "422" in detail["error"]
-        refused = detail["execution_id"]
-        assert api.get(f"/executions/{refused}/status").status_code == 404
+        # The manager's own validation errors, relayed; it created no execution, so the
+        # API names none (it used to name the id it had picked, whose /status was a 404).
+        assert "rate_limit" in detail["error"] and "greater_than_equal" in detail["error"]
+        assert "execution_id" not in detail, detail
         time.sleep(2)
         assert sink.ids(channel) == []
 
@@ -167,13 +169,43 @@ def _schedule(manager: Manager, pipeline: str, payload: Dict[str, Any]) -> Dict[
     return dict(response.json())
 
 
+def _queue_directly(db: Any, pipeline: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """A DLQ job whose params the pipeline now refuses: ``/dlq/schedule`` checks them, so
+    the row is written as one queued before the pipeline changed would be."""
+    from reflowfy.store.models import DLQJob
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    job = DLQJob(
+        pipeline_name=pipeline,
+        job_payload=payload,
+        scheduled_at=now + timedelta(minutes=FAR),
+        delay_minutes=FAR,
+    )
+    db.add(job)
+    db.commit()
+    return {"id": job.id, "max_retries": job.max_retries}
+
+
 class TestDLQ:
     """Each test owns one pipeline's DLQ jobs (a pipeline dispatch takes all of them)."""
 
-    def test_a_job_that_cannot_start_is_retried_then_archived(self, manager: Manager):
-        # dist_cov_b_hooks requires `run`: only this test schedules DLQ jobs for it.
+    def test_params_the_pipeline_refuses_are_not_scheduled(self, manager: Manager):
+        _cancel_pending(manager, REQUIRED)
+        response = manager.post(
+            "/dlq/schedule",
+            json={"pipeline_name": REQUIRED, "job_payload": {}, "delay_minutes": FAR},
+        )
+        assert response.status_code == 422, response.text
+        assert "needed" in response.text
+        pending = manager.http.get(
+            "/dlq/jobs", params={"pipeline_name": REQUIRED, "status_filter": "pending"}
+        ).json()["jobs"]
+        assert pending == []
+
+    def test_a_job_that_cannot_start_is_retried_then_archived(self, manager: Manager, db: Any):
+        # dist_cov_b_hooks requires `run`: only this test queues DLQ jobs for it.
         _cancel_pending(manager, HOOKS)
-        job = _schedule(manager, HOOKS, {"total": 1})
+        job = _queue_directly(db, HOOKS, {"total": 1})
         job_id, max_retries = job["id"], job["max_retries"]
 
         for attempt in range(1, max_retries + 1):
@@ -193,11 +225,11 @@ class TestDLQ:
         assert row["archived"] >= 1
 
     def test_a_pipeline_dispatch_runs_the_good_params_over_kafka_and_retries_the_bad(
-        self, manager: Manager, sink: Sink, channel: str, params: Params
+        self, manager: Manager, sink: Sink, channel: str, params: Params, db: Any
     ):
         _cancel_pending(manager, REQUIRED)
         dlq = manager
-        bad = _schedule(dlq, REQUIRED, {})["id"]
+        bad = _queue_directly(db, REQUIRED, {})["id"]
         good = _schedule(dlq, REQUIRED, {**params(), "needed": "dlq-good"})["id"]
 
         response = dlq.post(f"/dlq/pipelines/{REQUIRED}/dispatch")

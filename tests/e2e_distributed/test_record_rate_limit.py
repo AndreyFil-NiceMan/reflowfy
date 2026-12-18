@@ -91,17 +91,22 @@ class TestChangingTheRateMidRun:
             f"/executions/{execution}/rate-limit", json={"record_rate_limit": 12000}
         )
         assert response.status_code == 200, response.text
-        changed_at = time.time()
         stats = manager.wait(execution)
 
         assert stats["state"] == "completed", stats
         assert stats["record_rate_limit"] == 12000 and stats["rate_limit_changed_at"]
         assert_exactly_once(sink, channel, range(1, 241))
-        times = [b["at"] for b in sink.batches(channel)]
-        # Under 200 records were left: at 20 a second that is 10 s, at 200 about 1 s.
-        assert max(times) - changed_at < 5.0, max(times) - changed_at
         jobs = manager.jobs(execution)
         assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 240
+        # Not the wall clock: the workers are shared with the suite's other tests, so when
+        # the last record lands says more about their queue than about this run's rate.
+        # Each job keeps the rate it read when it started and how long the pacer held it:
+        # the jobs that started after the change read the new rate and were not held.
+        raised = [j for j in jobs if j["stats"].get("record_rate_limit") == 12000]
+        assert raised, [j["stats"].get("record_rate_limit") for j in jobs]
+        waits = [j["stats"]["record_rate_wait_seconds"] for j in raised]
+        # 20 records at 200 a second: well under a second, against 1 s or more at 20.
+        assert max(waits) < 1.5, waits
 
     def test_a_limit_put_on_a_run_without_one_paces_the_queued_jobs(
         self, manager: Manager, sink: Sink, channel: str, params: Params

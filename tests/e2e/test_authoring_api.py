@@ -115,14 +115,24 @@ class TestRemovals:
         sent = _requests(run, "sql")
         assert sent and all(r["body"]["data"]["status"] == "active" for r in sent)
 
-    def test_a_callback_url_is_ignored(self, manager):
-        """#119: ``callback_url`` is gone; sent anyway, the run proceeds and nothing is POSTed."""
+    def test_a_callback_url_is_refused(self, manager):
+        """#119: ``callback_url`` is gone; /run bodies are ``extra="forbid"``, so sending it
+        is a 422 naming the field, no run starts and nothing is POSTed."""
         run = _run_key("auth-cb")
         callback = f"http://reflofy-e2e-mock-http:8091/gaps/{run}/callback"
-        execution_id = _start(manager, PIPELINE, {"run": run}, callback_url=callback)
-        stats = _wait(manager, execution_id)
+        resp = manager.post(
+            "/run",
+            json={
+                "pipeline_name": PIPELINE,
+                "runtime_params": {"run": run},
+                "callback_url": callback,
+            },
+        )
 
-        assert stats["state"] == "completed", stats
-        assert _ids(_requests(run, "out")) == expected_steps_ids()
+        assert resp.status_code == 422, resp.text
+        assert any(
+            d.get("type") == "extra_forbidden" and d.get("loc", [])[-1:] == ["callback_url"]
+            for d in resp.json()["detail"]
+        ), resp.text
+        assert _requests(run, "out") == []
         assert _requests(run, "callback") == []
-        assert "callback_url" not in stats
