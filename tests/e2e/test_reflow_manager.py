@@ -269,10 +269,11 @@ class TestCrashRecovery:
         start. One restart into each state an upgrade can meet: an index missing (built), one
         left INVALID by a build that died (dropped and built again), and one whose build is
         held up by a lock (the manager answers meanwhile) and then dropped by the database
-        with the builder's own session (left for the next start, which builds it)."""
+        with the builder's own session (left for the next start, which builds it, once another
+        process holding the build lock lets it)."""
         from sqlalchemy import create_engine, text
 
-        from reflowfy.reflow_manager.database import INDEX_BUILD_LOCK
+        from reflowfy.reflow_manager.database import INDEX_BUILD_LOCK, INDEX_BUILD_LOCK_POLL_SECONDS
 
         engine = create_engine(DATABASE_URL, isolation_level="AUTOCOMMIT")
         waiting_build = (
@@ -348,11 +349,18 @@ class TestCrashRecovery:
                 "the failed build and the lost lock session were not logged",
             )
 
-            _restart_manager()
-            _wait_for_manager()
+            # Another process building indexes (two managers starting together) holds the
+            # build lock: this one serves and waits for it, building nothing meanwhile.
+            with engine.connect() as holder:
+                holder.execute(text("SELECT pg_advisory_lock(:key)"), {"key": INDEX_BUILD_LOCK})
+                _restart_manager()
+                _wait_for_manager()
+                time.sleep(2 * INDEX_BUILD_LOCK_POLL_SECONDS)
+                assert state("idx_jobs_execution_completed_at") is None  # still waiting
+                holder.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": INDEX_BUILD_LOCK})
             until(
                 lambda: state("idx_jobs_execution_completed_at") is True,
-                "the next start did not build the index left over",
+                "the next start did not build the index left over once the lock was free",
             )
         finally:
             engine.dispose()

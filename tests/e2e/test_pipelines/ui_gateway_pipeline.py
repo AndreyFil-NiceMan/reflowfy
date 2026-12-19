@@ -5,7 +5,7 @@ Run only there, so the executions listed under its name are the test's own.
 
 from typing import Any, List
 
-from typing_extensions import Annotated, NotRequired
+from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
     AbstractPipeline,
@@ -60,6 +60,31 @@ class E2EUiGatewayPipeline(AbstractPipeline[UiGatewayParams]):
 
     def define_destination(
         self, records: Records, runtime_params: UiGatewayParams
+    ) -> BaseDestination:
+        return e2e_console()
+
+
+class StepsNeedARunParams(RuntimeParams, total=False):
+    region: Required[str]  # no default: a description without a run has none
+
+
+class E2EUiGatewayStepsNeedARunPipeline(AbstractPipeline[StepsNeedARunParams]):
+    """Never run: its steps depend on a parameter with no default, so the pipeline list
+    cannot say what they are (``describe_steps`` fails and reports none)."""
+
+    name = "e2e_ui_gateway_steps_need_a_run"
+    description = "Steps picked by a required region, unknown until a run"
+
+    def define_jobs(self, runtime_params: StepsNeedARunParams) -> Any:
+        yield job([{"id": 1}])
+
+    def define_transformations(
+        self, records: Records, runtime_params: StepsNeedARunParams
+    ) -> Transformations:
+        return [skip_three] if runtime_params["region"] == "eu" else []
+
+    def define_destination(
+        self, records: Records, runtime_params: StepsNeedARunParams
     ) -> BaseDestination:
         return e2e_console()
 

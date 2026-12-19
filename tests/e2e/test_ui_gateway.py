@@ -183,6 +183,9 @@ class TestUiGateway:
         assert sql["type"] == "SqlSource", sql
         assert sql["config"]["params"] == {"ids": "100 items", "regions": ["eu", "us"]}, sql
         assert "not-shown" not in str(sql)
+        # Steps that depend on a parameter with no default need a run to be known.
+        needs_a_run = listed["e2e_ui_gateway_steps_need_a_run"]
+        assert (needs_a_run["steps"], needs_a_run["transformations"]) == ([], []), needs_a_run
         assert listed["e2e_core_planning"]["source"] == {
             "type": "list",
             "config": {"records": "1 items"},

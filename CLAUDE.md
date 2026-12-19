@@ -1075,7 +1075,7 @@ cd .. && uv run pytest tests/e2e/test_typed_params.py   # now runs over Kafka
 
 Note `docker compose up` reuses a stale `e2e_workspace-worker` image, so `--build` matters, and the override must not be in place during the script's own run or it will silently switch that run to distributed too.
 
-**Behind a TLS-intercepting proxy / without ghcr.io or Docker Hub**, `E2E_PYTHON_IMAGE` and `E2E_UV_IMAGE` replace `Dockerfile.base`'s `FROM` images (e.g. a `python:3.11-slim` that trusts the proxy CA); unset, nothing changes. BuildKit prefers a registry's copy of a public tag over a local image of the same name, so give a local replacement its own name (`local/python-ca:3.11-slim`).
+**Behind a TLS-intercepting proxy / without ghcr.io or Docker Hub**, `E2E_PYTHON_IMAGE` and `E2E_UV_IMAGE` replace `Dockerfile.base`'s `FROM` images (e.g. a `python:3.12-slim` that trusts the proxy CA); unset, nothing changes. BuildKit prefers a registry's copy of a public tag over a local image of the same name, so give a local replacement its own name (`local/python-ca:3.12-slim`). The base image is Python 3.12: 3.11 drops a trace "call" event when a coroutine resumes after an inner one caught what was thrown in (every anyio cancellation), and coverage in the e2e containers then lost the rest of the thread.
 
 ### Agent context (skill, AGENTS.md, the reflowfy-docs MCP server)
 

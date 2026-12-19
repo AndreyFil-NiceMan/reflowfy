@@ -16,7 +16,7 @@
 # Environment / .env:
 #   REFLOWFY_BASE_IMAGE  Image repository (no tag). Default: reflowfy-base
 #   REFLOWFY_VERSION     reflowfy version to bake in. Default: current package version
-#   PYTHON_IMAGE         Python base image. Default: python:3.11-slim
+#   PYTHON_IMAGE         Python base image. Default: python:3.12-slim
 # ==============================================================================
 
 set -e
@@ -43,7 +43,7 @@ done
 BASE_REPO="${REFLOWFY_BASE_IMAGE:-reflowfy-base}"
 BASE_REPO="${BASE_REPO%%:*}"
 
-PYTHON_IMAGE="${PYTHON_IMAGE:-python:3.11-slim}"
+PYTHON_IMAGE="${PYTHON_IMAGE:-python:3.12-slim}"
 
 # Resolve reflowfy version: explicit env wins, else read from the package.
 if [ -z "$REFLOWFY_VERSION" ]; then
