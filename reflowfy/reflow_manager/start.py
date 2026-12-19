@@ -115,7 +115,19 @@ def start_in_background(
             log=log,
         )
 
-    threading.Thread(target=drive, name=f"run-{execution_id[:12]}", daemon=True).start()
+    on_thread_of_its_own(execution_id, drive)
+
+
+def on_thread_of_its_own(execution_id: str, target: Callable[[], None]) -> None:
+    """Run ``target`` (an execution's planning and dispatch loop) on a daemon thread.
+
+    Never a request's ``BackgroundTask`` or the loop's default executor: uvicorn's
+    graceful shutdown waits for background tasks and the interpreter joins executor
+    threads at exit, so a SIGTERM waited for every run in flight to end, and the kill
+    that ends the grace period came anyway. A run that a stop interrupts is taken over
+    from its lease, as after a crash.
+    """
+    threading.Thread(target=target, name=f"run-{execution_id[:12]}", daemon=True).start()
 
 
 def _fail_unstarted(execution_id: str, message: str, log: logging.Logger) -> None:

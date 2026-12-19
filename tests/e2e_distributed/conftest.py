@@ -11,6 +11,8 @@ variables (defaults in parentheses):
     E2E_DIST_ES=1               also run the Elasticsearch tests (index "docs" with seq 1..N)
     E2E_DIST_KILL_WORKER_CMD    shell command that force-kills one worker   (enables @chaos worker tests)
     E2E_DIST_RESTART_MANAGER_CMD  shell command that force-kills the manager (enables @chaos manager tests)
+    E2E_DIST_SIGTERM_MANAGER_CMD  shell command that stops the manager as a rollout does (SIGTERM,
+                                then a new one: ``docker restart reflofy-e2e-reflow-manager``)
     E2E_DIST_STOP_KAFKA_CMD     shell command that stops the Kafka broker     (with the next: @chaos Kafka tests)
     E2E_DIST_START_KAFKA_CMD    shell command that starts it again (local stack:
                                 ``docker stop reflofy-e2e-kafka`` / ``docker start reflofy-e2e-kafka``)
@@ -36,6 +38,7 @@ SINK_INTERNAL_URL = os.getenv("E2E_DIST_SINK_INTERNAL_URL", "http://e2e-sink:808
 ES_INTERNAL_URL = os.getenv("E2E_DIST_ES_INTERNAL_URL", "http://es:9200")
 KILL_WORKER_CMD = os.getenv("E2E_DIST_KILL_WORKER_CMD", "")
 RESTART_MANAGER_CMD = os.getenv("E2E_DIST_RESTART_MANAGER_CMD", "")
+SIGTERM_MANAGER_CMD = os.getenv("E2E_DIST_SIGTERM_MANAGER_CMD", "")
 STOP_KAFKA_CMD = os.getenv("E2E_DIST_STOP_KAFKA_CMD", "")
 START_KAFKA_CMD = os.getenv("E2E_DIST_START_KAFKA_CMD", "")
 
@@ -129,6 +132,18 @@ class Chaos:
 
     def restart_manager(self) -> None:
         self._run(RESTART_MANAGER_CMD, "RESTART_MANAGER")
+        self._wait_for_manager()
+
+    def sigterm_manager(self) -> float:
+        """Stop the manager as a rollout does (SIGTERM) and wait for its replacement.
+        Returns how long the stop command took, the wait for the replacement left out."""
+        started = time.monotonic()
+        self._run(SIGTERM_MANAGER_CMD, "SIGTERM_MANAGER")
+        took = time.monotonic() - started
+        self._wait_for_manager()
+        return took
+
+    def _wait_for_manager(self) -> None:
         deadline = time.time() + 180
         while time.time() < deadline:  # wait until the replacement serves again
             try:

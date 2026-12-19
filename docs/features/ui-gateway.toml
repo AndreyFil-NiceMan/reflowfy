@@ -419,3 +419,26 @@ e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_the_deployments_mana
 
 [cover.observability]
 logs = ["index_built", "index_build_skipped", "index_check_failed"]
+
+[[cover]]
+what = """Every run the manager plans and drives (/run, /resume, /retry-failed, startup recovery)
+runs on a daemon thread of its own (start.on_thread_of_its_own), as the schedulers', the DLQ's
+and the start poller's already did. /run and the two routes handed the run to a request
+BackgroundTask, and recovery to the loop's default executor: uvicorn's graceful shutdown waits
+for background tasks and the interpreter joins executor threads at exit, so a SIGTERM waited
+for every run in flight (5.6 s for a 6 s run) and the grace period's kill came anyway; under
+e2e coverage the kill lost all the measurements of that process. A run a stop interrupts is
+taken over from its lease, as after a crash"""
+source = ["reflowfy/reflow_manager/app.py", "reflowfy/reflow_manager/start.py"]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_run_answers_while_its_run_goes_on_on_a_daemon_thread_of_its_own",
+    "tests/unit/test_manager_app_routes.py::test_resume_and_retry_restart_the_loop_on_a_thread_of_its_own",
+    "tests/unit/test_manager_app_routes.py::test_run_accepts_persists_and_schedules_the_dispatch",
+    "tests/unit/test_manager_startup.py::test_recovery_resumes_each_run_on_a_daemon_thread_of_its_own",
+    "tests/unit/test_manager_startup.py::test_recovery_frees_own_host_leases_and_schedules_interrupted_runs",
+]
+e2e = ["tests/e2e/test_reflow_manager.py::TestCrashRecovery::test_pipeline_recovers_after_manager_restart"]
+e2e_dist = ["tests/e2e_distributed/test_abstract_pipelines.py::TestChaos::test_a_manager_stopped_by_sigterm_does_not_wait_for_its_run_and_its_run_is_taken_over"]
+
+[cover.observability]
+none = "where a run's loop runs, not what it does: an interrupted run is recovered and logged (recovery_resume_scheduled) as before"

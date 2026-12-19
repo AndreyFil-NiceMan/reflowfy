@@ -8,6 +8,7 @@ planner is still alive (another pod, mid-rollout).
 
 import asyncio
 import socket
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -205,6 +206,25 @@ async def test_recovery_frees_own_host_leases_and_schedules_interrupted_runs(db,
     # this host's dead loop gave its lease up; another host's lease is its own business
     assert _row(db, "running").driver_id is None
     assert _row(db, "unplanned").driver_id == "other-host:9:ffff"
+
+
+async def test_recovery_resumes_each_run_on_a_daemon_thread_of_its_own(db, monkeypatch):
+    """Not the loop's default executor: the interpreter joins its threads at exit, so a
+    stop waited for every recovered run to end."""
+    threads: List[threading.Thread] = []
+    monkeypatch.setattr(
+        app_module,
+        "_resume_execution_sync",
+        lambda _eid: threads.append(threading.current_thread()),
+    )
+    _execution(db, "running", "running", plan_complete=True)
+
+    await app_module._recover_interrupted_executions()
+    deadline = time.monotonic() + 5
+    while not threads and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+
+    assert [(t.daemon, t.name) for t in threads] == [(True, "run-running")]
 
 
 async def test_recovery_with_nothing_interrupted(db, monkeypatch):

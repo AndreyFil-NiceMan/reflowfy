@@ -6,7 +6,7 @@ import socket
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, AsyncGenerator, Callable, Dict, List, Literal, Optional, Tuple
-from fastapi import FastAPI, HTTPException, Depends, Query, status, BackgroundTasks
+from fastapi import FastAPI, HTTPException, Depends, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
@@ -348,7 +348,6 @@ async def pause_execution(
 @app.post("/executions/{execution_id}/resume")
 async def resume_execution(
     execution_id: str,
-    background_tasks: BackgroundTasks,
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
     """Resume a paused execution: mark it running and restart its dispatch loop.
@@ -371,14 +370,13 @@ async def resume_execution(
             detail=f"Execution '{execution_id}' is not paused",
         )
 
-    background_tasks.add_task(_resume_execution_sync, execution_id)
+    _resume_on_thread_of_its_own(execution_id)
     return {"message": "Execution resumed", "execution": _live_row(manager, execution)}
 
 
 @app.post("/executions/{execution_id}/retry-failed")
 async def retry_failed_jobs(
     execution_id: str,
-    background_tasks: BackgroundTasks,
     error_contains: Optional[str] = None,
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
@@ -408,7 +406,7 @@ async def retry_failed_jobs(
     # new loop. Deciding from the state read above left it `running` with no loop when
     # the loop ended in between.
     if requeued and manager.execution_manager.reopen_execution(execution_id) is not None:
-        background_tasks.add_task(_resume_execution_sync, execution_id)
+        _resume_on_thread_of_its_own(execution_id)
     return {"execution_id": execution_id, "requeued": requeued}
 
 
@@ -575,7 +573,6 @@ async def get_execution_errors(
 @app.post("/run", status_code=status.HTTP_202_ACCEPTED)
 async def run_pipeline(
     request: RunPipelineRequest,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """
@@ -672,16 +669,21 @@ async def run_pipeline(
             },
         )
 
-        # Schedule job dispatching in background
-        background_tasks.add_task(
-            _dispatch_pipeline_jobs,
-            execution_id=execution_id,
-            pipeline_name=request.pipeline_name,
-            runtime_params=request.runtime_params or {},
-            rate_limit_override=request.rate_limit,
-            mode=request.mode,
-            enable_duplicate_records=request.enable_duplicate_records,
-        )
+        # Plan and dispatch on a thread of the run's own, not a BackgroundTask
+        # (on_thread_of_its_own says why).
+        from reflowfy.reflow_manager.start import on_thread_of_its_own
+
+        def dispatch() -> None:
+            _dispatch_pipeline_jobs(
+                execution_id=execution_id,
+                pipeline_name=request.pipeline_name,
+                runtime_params=runtime_params,
+                rate_limit_override=request.rate_limit,
+                mode=request.mode,
+                enable_duplicate_records=request.enable_duplicate_records,
+            )
+
+        on_thread_of_its_own(execution_id, dispatch)
 
         # Return immediately with execution details
         accepted: Dict[str, Any] = {
@@ -857,8 +859,6 @@ def _start_pipeline_scheduler() -> None:
 
 async def _recover_interrupted_executions() -> None:
     """Find and resume any executions that were interrupted by a crash."""
-    import asyncio
-
     db = SessionLocal()
     try:
         manager = make_manager(db)
@@ -897,12 +897,7 @@ async def _recover_interrupted_executions() -> None:
                     "state": execution.state,
                 },
             )
-            # Use run_in_executor to avoid blocking the event loop
-            asyncio.get_event_loop().run_in_executor(
-                None,  # Default executor
-                _resume_execution_sync,
-                execution.execution_id,
-            )
+            _resume_on_thread_of_its_own(execution.execution_id)
 
         logger.info(
             "Scheduled %d execution(s) for recovery",
@@ -914,9 +909,16 @@ async def _recover_interrupted_executions() -> None:
         db.close()
 
 
+def _resume_on_thread_of_its_own(execution_id: str) -> None:
+    """Restart an execution's dispatch loop on a thread of the run's own."""
+    from reflowfy.reflow_manager.start import on_thread_of_its_own
+
+    on_thread_of_its_own(execution_id, lambda: _resume_execution_sync(execution_id))
+
+
 @bind_log_context("execution_id")
 def _resume_execution_sync(execution_id: str) -> None:
-    """Synchronously resume an execution (runs in thread pool)."""
+    """Resume an execution (on a thread of its own: _resume_on_thread_of_its_own)."""
     db = SessionLocal()
     try:
         manager = make_manager(db)

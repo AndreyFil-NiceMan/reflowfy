@@ -6,6 +6,7 @@ on purpose; `TestClient` without a `with` block never runs the app's lifespan, s
 connects to Postgres or Kafka.
 """
 
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal
 
@@ -16,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import Annotated, NotRequired, Required
 
 import reflowfy.reflow_manager.app as app_module
+import reflowfy.reflow_manager.start as start_module
 from reflowfy import __version__
 from reflowfy.core.abstract_pipeline import AbstractPipeline, ScheduledRun
 from reflowfy.core.push_pipeline import PushPipeline
@@ -26,6 +28,8 @@ from reflowfy.store.models import Base, Execution, Job, PipelineSchedule
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.pipeline_scheduler import PipelineScheduler
 from reflowfy.sources.static import StaticSource
+
+_REAL_ON_THREAD_OF_ITS_OWN = start_module.on_thread_of_its_own
 
 
 class _RouteParams(RuntimeParams, total=False):
@@ -107,8 +111,17 @@ def db(factory) -> Session:
 
 @pytest.fixture
 def background(monkeypatch) -> Dict[str, List[Any]]:
-    """Record the background tasks the routes schedule instead of running them."""
-    calls: Dict[str, List[Any]] = {"dispatch": [], "resume": []}
+    """Record the background work the routes start instead of running it.
+
+    The routes start it on a thread of the run's own (``start.on_thread_of_its_own``); here
+    it runs inline, so a test reads what was asked for as soon as the response is back."""
+    calls: Dict[str, List[Any]] = {"dispatch": [], "resume": [], "threads": []}
+
+    def inline(execution_id: str, target: Any) -> None:
+        calls["threads"].append(execution_id)
+        target()
+
+    monkeypatch.setattr(start_module, "on_thread_of_its_own", inline)
     monkeypatch.setattr(
         app_module, "_dispatch_pipeline_jobs", lambda **kw: calls["dispatch"].append(kw)
     )
@@ -359,6 +372,45 @@ def test_run_accepts_persists_and_schedules_the_dispatch(client, db, background)
             "enable_duplicate_records": False,
         }
     ]
+
+
+def test_run_answers_while_its_run_goes_on_on_a_daemon_thread_of_its_own(
+    client, background, monkeypatch
+):
+    """Not a BackgroundTask: uvicorn's graceful shutdown waits for those, so a SIGTERM
+    waited for every run in flight (5.6 s for a 6 s run) and the kill came anyway."""
+    monkeypatch.setattr(start_module, "on_thread_of_its_own", _REAL_ON_THREAD_OF_ITS_OWN)
+    started, release = threading.Event(), threading.Event()
+    seen: List[threading.Thread] = []
+
+    def dispatch(**_: Any) -> None:
+        seen.append(threading.current_thread())
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(app_module, "_dispatch_pipeline_jobs", dispatch)
+
+    response = client.post(
+        "/run",
+        json={"pipeline_name": PIPE, "runtime_params": {"env": "prod"}, "execution_id": "t1"},
+    )
+
+    assert response.status_code == 202
+    assert started.wait(5) and not release.is_set()  # answered while the run goes on
+    release.set()
+    assert seen[0].daemon and seen[0].name == "run-t1"
+
+
+@pytest.mark.parametrize("route", ["resume", "retry-failed"])
+def test_resume_and_retry_restart_the_loop_on_a_thread_of_its_own(client, db, background, route):
+    if route == "resume":
+        _execution(db, "paused")
+    else:
+        _failed_run(db)
+
+    assert client.post(f"/executions/e/{route}").status_code == 200
+
+    assert background["threads"] == ["e"] and background["resume"] == ["e"]
 
 
 def test_run_saves_the_record_rate_limit_override(client, db, background):

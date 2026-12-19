@@ -144,8 +144,6 @@ class TestCrashRecovery:
         4. Wait for ReflowManager to come back up
         5. Verify pipeline resumes and completes
         """
-        import subprocess
-
         # 1. Start pipeline with slow rate limit to allow time for restart
         # crash_recovery_test pipeline has 500 items / 10 batch_size = 50 jobs.
         # 480 jobs/min (8/sec) = ~6 seconds: the restart below happens within the first
@@ -194,14 +192,11 @@ class TestCrashRecovery:
 
         print("\n⚡ Restarting ReflowManager (simulating crash)...")
 
-        # 3. Restart container. -t 1: the manager does not exit on SIGTERM, so the
-        # default -t 10 waited 10 s for the same kill.
-        subprocess.run(
-            ["docker", "restart", "-t", "1", "reflofy-e2e-reflow-manager"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        # 3. Stop the manager as a rollout does (SIGTERM) and start it again. The run is
+        # on a thread of its own, so the stop does not wait for it: the mid-run check
+        # below fails if it did (it was a BackgroundTask, and -t 1 killed it instead,
+        # losing everything the e2e coverage had measured in that process).
+        _restart_manager()
 
         print("Waiting for ReflowManager to recover...")
 
@@ -367,11 +362,12 @@ DATABASE_URL = (
 
 
 def _restart_manager() -> None:
-    """``docker restart`` the manager (-t 1: it does not exit on SIGTERM)."""
+    """``docker restart`` the manager: SIGTERM, which it exits on in about 2 s (the log
+    shipper's last flush) without waiting for its runs, then a kill after 10 s."""
     import subprocess
 
     subprocess.run(
-        ["docker", "restart", "-t", "1", "reflofy-e2e-reflow-manager"],
+        ["docker", "restart", "reflofy-e2e-reflow-manager"],
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

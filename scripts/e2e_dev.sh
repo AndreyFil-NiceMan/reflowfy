@@ -371,6 +371,7 @@ export_dist_env() {
     export E2E_DIST_ES_INTERNAL_URL="http://reflofy-e2e-elasticsearch:9200"
     export E2E_DIST_KILL_WORKER_CMD="docker restart -t 0 reflofy-e2e-worker"
     export E2E_DIST_RESTART_MANAGER_CMD="docker restart -t 0 reflofy-e2e-reflow-manager"
+    export E2E_DIST_SIGTERM_MANAGER_CMD="docker restart reflofy-e2e-reflow-manager"
     export E2E_DIST_API_URL="$E2E_API_URL"
     export E2E_DIST_RESTART_API_CMD="docker restart -t 1 reflofy-e2e-api"
     # The Kafka-down-at-start test skipped silently without these.

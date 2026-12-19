@@ -63,6 +63,7 @@ Docker stack every night and on `workflow_dispatch`.
 ```bash
 export E2E_DIST_KILL_WORKER_CMD='oc delete pod -l app.kubernetes.io/component=worker --grace-period=0 --force --wait=false | head -1'
 export E2E_DIST_RESTART_MANAGER_CMD='oc delete pod -l app.kubernetes.io/component=reflow-manager --grace-period=0 --force'
+export E2E_DIST_SIGTERM_MANAGER_CMD='oc delete pod -l app.kubernetes.io/component=reflow-manager'  # SIGTERM, as a rollout
 uv run pytest tests/e2e_distributed -m chaos
 ```
 

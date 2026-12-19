@@ -50,6 +50,9 @@ def restart_api(chaos: Any) -> float:
 
 Params = Callable[..., Dict[str, Any]]
 PIPELINE = "dist_abstract"
+# A SIGTERM stop takes about 2 s (the log shipper's last flush); one that waits for its
+# runs takes their rest or the grace period.
+STOP_BUDGET_S = 8.0
 
 
 def ids(n: int) -> range:
@@ -643,6 +646,27 @@ class TestChaos:
 
         chaos.restart_manager()
 
+        stats = manager.wait(execution, timeout=600)
+        assert stats["state"] == "completed", stats
+        assert_exactly_once(sink, channel, ids(100))
+
+    def test_a_manager_stopped_by_sigterm_does_not_wait_for_its_run_and_its_run_is_taken_over(
+        self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
+    ):
+        """A rollout sends SIGTERM. The run /run started was a request's BackgroundTask, and
+        uvicorn's graceful shutdown waited for it: the stop took the rest of the run, then
+        the grace period's kill came anyway. On a thread of its own, the stop is prompt and
+        the next manager takes the run over from its lease."""
+        # 5 jobs/s for 100 jobs (~20 s): a stop that waited for the run took the rest of it,
+        # or until the kill that ends the grace period (10 s with `docker restart`).
+        execution = manager.run(PIPELINE, params(total=100, per_job=1), rate_limit=300)
+        manager.wait_jobs(execution, at_least=10)
+
+        took = chaos.sigterm_manager()
+
+        assert took < STOP_BUDGET_S, f"the stop took {took:.1f} s: it waited for the run"
+        back = manager.stats(execution)
+        assert back["jobs_completed"] < back["total_jobs"], back
         stats = manager.wait(execution, timeout=600)
         assert stats["state"] == "completed", stats
         assert_exactly_once(sink, channel, ids(100))
