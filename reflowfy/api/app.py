@@ -101,8 +101,10 @@ def create_app() -> FastAPI:
         return {"status": "healthy", "service": "reflowfy-api", "version": __version__}
 
     # List all pipelines: where to run each, and what it is (``to_dict``, credentials redacted)
+    # A plain def: to_dict calls the pipelines' own hooks (once each), which may block, so
+    # FastAPI runs this in its threadpool instead of on the event loop.
     @app.get("/pipelines")
-    async def list_pipelines() -> Dict[str, Any]:
+    def list_pipelines() -> Dict[str, Any]:
         pipelines = pipeline_registry.list_all()
         return {
             "pipelines": [

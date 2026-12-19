@@ -161,8 +161,10 @@ async def health_check() -> Any:
 # ===== Pipeline Registry =====
 
 
+# Plain defs: to_dict calls the pipeline's own hooks (once each), which may block, so
+# FastAPI runs these in its threadpool instead of on the event loop.
 @app.get("/pipelines/{pipeline_name}")
-async def get_pipeline(pipeline_name: str) -> Dict[str, Any]:
+def get_pipeline(pipeline_name: str) -> Dict[str, Any]:
     """Get metadata for a registered pipeline by name."""
     from reflowfy.core.registry import pipeline_registry
 
@@ -179,7 +181,7 @@ async def get_pipeline(pipeline_name: str) -> Dict[str, Any]:
 
 
 @app.get("/pipelines")
-async def list_pipelines() -> List[Dict[str, Any]]:
+def list_pipelines() -> List[Dict[str, Any]]:
     """List all registered pipelines."""
     from reflowfy.core.registry import pipeline_registry
 

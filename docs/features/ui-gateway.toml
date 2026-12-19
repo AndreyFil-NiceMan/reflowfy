@@ -292,7 +292,7 @@ unit = [
     "tests/unit/test_stats_routes.py::test_error_groups_on_an_empty_database",
     "tests/unit/test_api_execution_routes.py::test_errors_grouping_is_forwarded",
     "tests/unit/test_api_manager_proxy.py::test_every_forwarded_route_exists_on_the_manager",
-    "tests/unit/test_db_hardening.py::test_the_console_indexes_are_created_on_every_start",
+    "tests/unit/test_db_hardening.py::test_valid_indexes_in_place_are_left_alone",
 ]
 e2e = [
     "tests/e2e/test_ui_gateway.py::TestUiGatewayHistory::test_a_run_reports_its_window_rate_errors_and_trimmed_jobs",
@@ -340,13 +340,22 @@ builds from the defaults: type and settings, credentials masked, lists by length
 pushed records unless define_source reads them as keys; None when it needs a run), destination (the
 classes define_destination returns; None when it needs a run) and has_end_hook. GET /schedules adds
 last_execution_state, and ?upcoming=N (at most 20) each schedule's next fire times (none while
-paused or no longer declared); the API forwards upcoming"""
+paused or no longer declared); the API forwards upcoming. The steps, source and destination
+are worked out once per pipeline per process (they call the pipeline's own hooks, which the
+console's polling used to call again and again), and the API's and manager's pipeline routes
+are plain defs, run in FastAPI's threadpool, not on the event loop; a list deep in a source's
+settings longer than 20 items is shown by its length too. Every describe hands the hooks
+describe_params() (the defaults; a PushPipeline adds an empty pushed_records, so its steps,
+destination and a key-reading define_source are described as an empty job: they used to get no
+pushed_records, and a step list that read it came out empty)"""
 source = [
     "reflowfy/core/abstract_pipeline.py",
     "reflowfy/core/push_pipeline.py",
     "reflowfy/sources/base.py",
     "reflowfy/reflow_manager/schedule_routes.py",
     "reflowfy/api/schedule_routes.py",
+    "reflowfy/api/app.py",
+    "reflowfy/reflow_manager/app.py",
 ]
 unit = [
     "tests/unit/test_console_metadata.py::test_a_pipeline_says_how_each_step_runs_and_what_it_reads_and_writes",
@@ -356,6 +365,15 @@ unit = [
     "tests/unit/test_console_metadata.py::test_a_source_describes_its_settings_without_credentials",
     "tests/unit/test_console_metadata.py::test_a_step_list_that_cannot_be_read_is_empty",
     "tests/unit/test_console_metadata.py::test_the_end_hooks_are_the_ones_the_manager_fires",
+    "tests/unit/test_console_metadata.py::test_a_long_list_deep_in_the_settings_is_shown_by_its_length",
+    "tests/unit/test_console_metadata.py::test_twenty_items_are_shown_and_twenty_one_are_counted",
+    "tests/unit/test_console_metadata.py::test_the_pipelines_code_is_described_once_per_process",
+    "tests/unit/test_console_metadata.py::test_the_managers_pipeline_list_hides_credentials_in_config",
+    "tests/unit/test_console_metadata.py::test_the_pipeline_routes_run_in_the_threadpool_not_on_the_event_loop",
+    "tests/unit/test_console_metadata.py::test_a_source_that_cannot_be_described_is_tried_once_per_process",
+    "tests/unit/test_console_metadata.py::test_requests_arriving_together_describe_the_pipeline_once",
+    "tests/unit/test_console_metadata.py::test_a_push_pipeline_is_described_as_an_empty_job",
+    "tests/unit/test_console_metadata.py::test_a_pipeline_whose_hook_hangs_holds_up_only_its_own_description",
     "tests/unit/test_schedule_routes.py::test_list_schedules_says_how_each_last_run_ended",
     "tests/unit/test_schedule_routes.py::test_list_schedules_with_the_next_fire_times",
     "tests/unit/test_schedule_routes.py::test_list_schedules_upcoming_out_of_range_is_422",
@@ -365,8 +383,39 @@ e2e = [
     "tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list",
     "tests/e2e/test_schedule.py::TestPauseAndResumeSchedules::test_pause_and_resume_one_named_schedule",
 ]
-e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_the_pipeline_metadata_carries_its_description"]
-e2e_exempt = { "reflowfy/core/abstract_pipeline.py:1117-1117" = "get_transformation_names is a public helper the services no longer call (to_dict reads describe_steps once); unit-tested (test_decorator_api.py::TestBareSteps::test_get_transformation_names_reads_bare_steps)" }
+e2e_dist = [
+    "tests/e2e_distributed/test_ui_gateway.py::test_the_pipeline_metadata_carries_its_description",
+    "tests/e2e_distributed/test_schedules.py::test_a_paused_schedule_stops_cron_runs_only",
+]
+e2e_exempt = { "reflowfy/core/abstract_pipeline.py:1119-1119" = "get_transformation_names is a public helper the services no longer call (to_dict reads describe_steps once); unit-tested (test_decorator_api.py::TestBareSteps::test_get_transformation_names_reads_bare_steps)" }
 
 [cover.observability]
-none = "read-only metadata built from the pipeline class and the schedule rows: no new outcome, decision or state; a source or destination that cannot be described logs at debug, as the transformation list already did"
+logs = ["pipeline_not_describable"]
+
+[[cover]]
+what = """The indexes an upgrade adds (the console's history and paging reads, the retention sweep,
+chaining) are built on a thread of their own after the migrations (start_index_builder), so the
+manager serves meanwhile, with CREATE INDEX CONCURRENTLY on autocommit connections, one process
+at a time under a session advisory lock (waited for with pg_try_advisory_lock, idle between
+tries: a session blocked in pg_advisory_lock holds a snapshot the holder's build waits for),
+only when missing or INVALID (a build that died,
+dropped first); a build that fails is logged and left for a later start. A plain CREATE INDEX in
+the migrations' transaction, during startup, blocked every write to the table while it built"""
+source = ["reflowfy/reflow_manager/database.py"]
+unit = [
+    "tests/unit/test_db_hardening.py::test_the_column_migrations_build_no_index",
+    "tests/unit/test_db_hardening.py::test_valid_indexes_in_place_are_left_alone",
+    "tests/unit/test_db_hardening.py::test_a_missing_index_is_built_concurrently_by_one_process_at_a_time",
+    "tests/unit/test_db_hardening.py::test_an_index_left_invalid_by_a_build_that_died_is_built_again",
+    "tests/unit/test_db_hardening.py::test_an_index_that_cannot_be_built_is_left_for_a_later_start",
+    "tests/unit/test_db_hardening.py::test_a_database_that_cannot_be_read_is_logged_not_raised",
+    "tests/unit/test_db_hardening.py::test_a_builder_waits_idle_while_another_process_builds",
+    "tests/unit/test_db_hardening.py::test_the_builder_runs_on_a_thread_of_its_own",
+    "tests/unit/test_database.py::test_init_db_retries_until_postgres_is_ready",
+    "tests/unit/test_database.py::test_init_db_gives_up_after_max_retries",
+]
+e2e = ["tests/e2e/test_reflow_manager.py::TestCrashRecovery::test_indexes_are_built_concurrently_while_the_manager_serves"]
+e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_the_deployments_manager_built_every_index_the_console_reads_through"]
+
+[cover.observability]
+logs = ["index_built", "index_build_skipped", "index_check_failed"]

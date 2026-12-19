@@ -6,7 +6,8 @@ A manager force-killed mid-plan left a session `idle in transaction` on the serv
 when it has nothing to do, queued behind that session, and never finished.
 """
 
-from typing import Any, List
+import threading
+from typing import Any, Dict, List
 from unittest.mock import MagicMock
 
 import pytest
@@ -56,24 +57,38 @@ def test_keepalive_timings_are_configurable(monkeypatch):
 class _FakeEngine:
     """Records every statement; raises for those matching ``lock_on``."""
 
-    def __init__(self, lock_on: str = ""):
+    def __init__(self, lock_on: str = "", indexes: Dict[str, bool] | None = None):
         self.statements: List[str] = []
         self.lock_on = lock_on
+        # The indexes pg_index holds, name -> indisvalid; every index exists by default
+        self.indexes = dict.fromkeys(database.INDEXES, True) if indexes is None else indexes
+        self.isolation: List[str] = []  # isolation level of each statement run
+        self.lock_taken = 0  # pg_try_advisory_lock answers False this many times first
 
-    def begin(self):
+    def _ctx(self, isolation: str):
         engine = self
 
         class _Ctx:
             def __enter__(self_inner):
                 conn = MagicMock()
 
-                def execute(clause):
+                def execute(clause, params=None):
                     sql = str(clause)
+                    if "FROM pg_class" in sql:
+                        result = MagicMock()
+                        result.all.return_value = list(engine.indexes.items())
+                        return result
                     if engine.lock_on and engine.lock_on in sql:
                         raise OperationalError(
                             sql, {}, Exception("canceling statement: lock timeout")
                         )
                     engine.statements.append(sql)
+                    engine.isolation.append(isolation)
+                    result = MagicMock()
+                    if "pg_try_advisory_lock" in sql:
+                        result.scalar.return_value = engine.lock_taken == 0
+                        engine.lock_taken = max(0, engine.lock_taken - 1)
+                    return result
 
                 conn.execute = execute
                 return conn
@@ -81,7 +96,16 @@ class _FakeEngine:
             def __exit__(self_inner, *exc):
                 return False
 
+            def execution_options(self_inner, isolation_level: str):
+                return engine._ctx(isolation_level)
+
         return _Ctx()
+
+    def begin(self):
+        return self._ctx("transaction")
+
+    def connect(self):
+        return self._ctx("transaction")
 
 
 def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
@@ -269,17 +293,121 @@ def test_a_missing_console_column_is_added_alone_with_a_lock_timeout(monkeypatch
     assert "lock_timeout" in engine.statements[adds[0] - 1]
 
 
-def test_the_console_indexes_are_created_on_every_start(monkeypatch):
-    """Idempotent (IF NOT EXISTS), so a restart with them in place changes nothing."""
-    engine = _FakeEngine()
+def _events(caplog: Any, event: str) -> List[Any]:
+    return [r for r in caplog.records if getattr(r, "event", "") == event]
+
+
+def test_the_column_migrations_build_no_index(monkeypatch):
+    """Startup does not wait for an index: init_db hands them to start_index_builder."""
+    engine = _FakeEngine(indexes={})
     _patch(monkeypatch, engine)
 
     database._apply_column_migrations()
 
-    created = {s.split()[5] for s in engine.statements if s.startswith("CREATE INDEX")}
-    assert {
-        "idx_jobs_completed_at",
-        "idx_jobs_execution_completed_at",
-        "idx_executions_created_at",
-        "idx_executions_pipeline_created_at",
-    } <= created
+    assert not [s for s in engine.statements if "INDEX" in s]
+
+
+def test_valid_indexes_in_place_are_left_alone(monkeypatch, caplog):
+    """Indexes in place and valid: a restart builds nothing (and logs no build)."""
+    caplog.set_level("INFO")  # index_built is an info line
+    engine = _FakeEngine()
+    _patch(monkeypatch, engine)
+
+    database._create_missing_indexes()
+
+    assert not [s for s in engine.statements if "INDEX" in s]
+    assert not _events(caplog, "index_built")
+
+
+def test_a_missing_index_is_built_concurrently_by_one_process_at_a_time(monkeypatch, caplog):
+    """A plain CREATE INDEX blocks every write to the table while it builds; CONCURRENTLY
+    does not, cannot run inside a transaction, and runs under the builders' advisory lock."""
+    caplog.set_level("INFO")
+    indexes = dict.fromkeys(database.INDEXES, True)
+    del indexes["idx_jobs_completed_at"]
+    engine = _FakeEngine(indexes=indexes)
+    _patch(monkeypatch, engine)
+
+    database._create_missing_indexes()
+
+    assert engine.statements == [
+        "SELECT pg_try_advisory_lock(:key)",
+        "CREATE INDEX CONCURRENTLY idx_jobs_completed_at "
+        "ON jobs(completed_at) WHERE completed_at IS NOT NULL",
+        "SELECT pg_advisory_unlock(:key)",
+    ]
+    assert set(engine.isolation) == {"AUTOCOMMIT"}
+    assert not [s for s in engine.statements if "lock_timeout" in s]  # it may wait
+    (built,) = _events(caplog, "index_built")
+    assert (built.index, built.rebuilt) == ("idx_jobs_completed_at", False)
+
+
+def test_an_index_left_invalid_by_a_build_that_died_is_built_again(monkeypatch, caplog):
+    """IF NOT EXISTS would keep an INVALID index for good; under the lock no build is in
+    progress, so it is dropped first."""
+    caplog.set_level("INFO")
+    indexes = dict.fromkeys(database.INDEXES, True)
+    indexes["idx_executions_created_at"] = False
+    engine = _FakeEngine(indexes=indexes)
+    _patch(monkeypatch, engine)
+
+    database._create_missing_indexes()
+
+    assert [s.split()[:3] for s in engine.statements if "INDEX" in s] == [
+        ["DROP", "INDEX", "CONCURRENTLY"],
+        ["CREATE", "INDEX", "CONCURRENTLY"],
+    ]
+    assert all("idx_executions_created_at" in s for s in engine.statements if "INDEX" in s)
+    (built,) = _events(caplog, "index_built")
+    assert built.rebuilt is True
+
+
+def test_an_index_that_cannot_be_built_is_left_for_a_later_start(monkeypatch, caplog):
+    engine = _FakeEngine(lock_on="CREATE INDEX", indexes={})
+    _patch(monkeypatch, engine)
+
+    database._create_missing_indexes()  # does not raise: an index only speeds reads up
+
+    assert len(_events(caplog, "index_build_skipped")) == len(database.INDEXES)
+    assert engine.statements[-1] == "SELECT pg_advisory_unlock(:key)"  # the lock is let go
+
+
+def test_a_database_that_cannot_be_read_is_logged_not_raised(monkeypatch, caplog):
+    """The builder runs on its own thread: an error there would end it with a bare
+    traceback on stderr."""
+    engine = _FakeEngine(lock_on="pg_try_advisory_lock")
+    _patch(monkeypatch, engine)
+
+    database._create_missing_indexes()
+
+    assert len(_events(caplog, "index_check_failed")) == 1
+
+
+def test_a_builder_waits_idle_while_another_process_builds(monkeypatch):
+    """Never blocked in pg_advisory_lock: a session blocked there holds a snapshot, which
+    the other process's CREATE INDEX CONCURRENTLY waits for, so neither would finish. It
+    asks again between pauses, holding nothing, and then finds the indexes built."""
+    engine = _FakeEngine()
+    engine.lock_taken = 2
+    _patch(monkeypatch, engine)
+    pauses: List[float] = []
+    monkeypatch.setattr(database.time, "sleep", pauses.append)
+
+    database._create_missing_indexes()
+
+    assert pauses == [database.INDEX_BUILD_LOCK_POLL_SECONDS] * 2
+    assert engine.statements.count("SELECT pg_try_advisory_lock(:key)") == 3
+    assert not [s for s in engine.statements if "pg_advisory_lock(" in s]
+    assert not [s for s in engine.statements if "INDEX" in s]  # the other built them
+
+
+def test_the_builder_runs_on_a_thread_of_its_own(monkeypatch):
+    ran: List[str] = []
+    monkeypatch.setattr(
+        database, "_create_missing_indexes", lambda: ran.append(threading.current_thread().name)
+    )
+
+    thread = database.start_index_builder()
+    thread.join(5)
+
+    assert ran == ["index-builder"] and thread.daemon

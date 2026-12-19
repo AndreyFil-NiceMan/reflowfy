@@ -178,6 +178,11 @@ class TestUiGateway:
         # A source built from the defaults: its settings, a list by its length.
         id_source = listed["e2e_api_id_source_test"]["source"]
         assert id_source["config"]["ids"] == "5 items", id_source
+        # Deeper down, a long list by its length too; a short one as it is; no password.
+        sql = listed["e2e_ui_gateway_described"]["source"]
+        assert sql["type"] == "SqlSource", sql
+        assert sql["config"]["params"] == {"ids": "100 items", "regions": ["eu", "us"]}, sql
+        assert "not-shown" not in str(sql)
         assert listed["e2e_core_planning"]["source"] == {
             "type": "list",
             "config": {"records": "1 items"},

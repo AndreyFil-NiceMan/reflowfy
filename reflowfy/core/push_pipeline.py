@@ -52,18 +52,14 @@ no use for the other million. Downstream, a job's share of the pushed records is
 ``records`` argument.
 """
 
-import logging
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, cast
 
-from reflowfy.core.async_utils import call_hook_sync
 from reflowfy.core.abstract_pipeline import AbstractPipeline, PipelineParameter
 from reflowfy.core.runtime_params import P
 
 if TYPE_CHECKING:
     from reflowfy.sources.base import BaseSource
 from reflowfy.core.planning import PlannedJob, chunk
-
-logger = logging.getLogger(__name__)
 
 #: The built-in parameter every PushPipeline takes: the records pushed to it.
 RECORDS_PARAM = "records"
@@ -182,25 +178,10 @@ class PushPipeline(AbstractPipeline[P]):
     # Metadata
     # =========================================================================
 
-    def get_transformation_names(self) -> List[str]:
-        """The transformation names, resolved against an empty job (metadata only)."""
-        try:
-            return [
-                t.name
-                for t in call_hook_sync(
-                    self.define_transformations,
-                    [],
-                    cast(P, {PUSHED_RECORDS: []}),
-                )
-            ]
-        except Exception as exc:
-            # Metadata only: a hook that needs real records cannot be listed this way.
-            logger.debug(
-                "%s: transformation names not listable without records (%s)",
-                self.name,
-                type(exc).__name__,
-            )
-            return []
+    def describe_params(self) -> P:
+        """The defaults and an empty ``pushed_records``: every job's hooks get the job's
+        share there, so the steps and the destination are described as an empty job."""
+        return cast(P, {**super().describe_params(), PUSHED_RECORDS: []})
 
     def describe_source(self) -> Optional[Dict[str, Any]]:
         """The pushed records, unless ``define_source`` reads them as keys (then the

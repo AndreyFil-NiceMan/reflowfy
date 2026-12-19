@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight } from 'lucide-react'
 import { errorsExplorer, errorsFromManager, type RangeKey } from '../api/analytics'
-import { useStore } from '../api/store'
+import { useDayOnOpen, useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton, Spark, useLoaded } from '../components/bits'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
@@ -10,6 +10,7 @@ import { ago, num } from '../lib/format'
 
 /** Error types across every pipeline: GET /analytics/pipelines/{name}/errors, merged. */
 export function Errors() {
+  useDayOnOpen()
   const executions = useStore((s) => s.executions)
   const pipelines = useStore((s) => s.pipelines)
   // Live: the manager's grouping of the last 24 hours, once it answered.

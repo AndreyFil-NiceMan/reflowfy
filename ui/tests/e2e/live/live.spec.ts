@@ -120,7 +120,7 @@ test('a run is paused, resumed and cancelled from the console', async ({ page })
   await expect(header(page)).toContainText('Cancelled', { timeout: 15_000 })
 })
 
-test('a failed run shows its errors and retries them', async ({ page }) => {
+test('a failed run shows its errors and retries them', async ({ page, request }) => {
   await startRun(page, 'error_pipeline_test')
   await expect(header(page)).toContainText('Failed', { timeout: 30_000 })
   await page.getByRole('tab', { name: /Errors/ }).click()
@@ -130,6 +130,13 @@ test('a failed run shows its errors and retries them', async ({ page }) => {
   await panel.getByRole('button', { name: /Retry these/ }).first().click()
   await page.getByRole('dialog', { name: 'Retry failed jobs' }).getByRole('button', { name: /Requeue matching jobs/ }).click()
   await expect(page.getByText(/jobs requeued\. The execution is running again\./)).toBeVisible()
+  // The header keeps the first run's "Failed" until the next poll, so wait on the API for the
+  // retry's own end: the route reopened the run before it answered.
+  const id = /#\/executions\/([^/?]+)/.exec(page.url())![1]
+  const auth = TOKEN ? { Authorization: `Bearer ${TOKEN}` } : undefined
+  await expect
+    .poll(async () => (await (await request.get(`${API}/executions/${id}/stats`, { headers: auth })).json()).state, { timeout: 30_000 })
+    .toBe('failed')
   await expect(header(page)).toContainText('Failed', { timeout: 30_000 })
 
   await open(page, '/errors')

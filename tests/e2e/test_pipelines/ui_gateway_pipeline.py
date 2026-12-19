@@ -10,6 +10,7 @@ from typing_extensions import Annotated, NotRequired
 from reflowfy import (
     AbstractPipeline,
     BaseDestination,
+    BaseSource,
     Param,
     Record,
     Records,
@@ -17,6 +18,7 @@ from reflowfy import (
     SkipRecord,
     Transformations,
     job,
+    sql_source,
     transformation,
 )
 from tests.e2e.test_pipelines.destinations import e2e_console
@@ -58,5 +60,30 @@ class E2EUiGatewayPipeline(AbstractPipeline[UiGatewayParams]):
 
     def define_destination(
         self, records: Records, runtime_params: UiGatewayParams
+    ) -> BaseDestination:
+        return e2e_console()
+
+
+class E2EUiGatewayDescribedPipeline(AbstractPipeline[RuntimeParams]):
+    """Never run: the pipeline list describes its source, whose binds hold a long list (a
+    batch of ids) and a short one deep in the settings."""
+
+    name = "e2e_ui_gateway_described"
+    description = "A SQL source with 100 ids bound, as GET /pipelines shows it"
+
+    def define_source(self, runtime_params: RuntimeParams) -> BaseSource:
+        return sql_source(
+            connection_url="postgresql://reader:not-shown@postgres:5432/reflowfy",
+            query="SELECT id FROM accounts WHERE id IN :ids AND region IN :regions",
+            params={"ids": list(range(1, 101)), "regions": ["eu", "us"]},
+        )
+
+    def define_transformations(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> Transformations:
+        return []
+
+    def define_destination(
+        self, records: Records, runtime_params: RuntimeParams
     ) -> BaseDestination:
         return e2e_console()

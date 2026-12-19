@@ -12,6 +12,7 @@ Run with: pytest tests/e2e/test_reflow_manager.py -v
 
 import os
 import time
+from datetime import datetime, timezone
 import uuid
 
 import httpx
@@ -261,6 +262,158 @@ class TestCrashRecovery:
             assert False, "Stats are None after recovery"
         assert stats["jobs_completed"] == stats["total_jobs"]
         assert stats["jobs_failed"] == 0
+
+    def test_indexes_are_built_concurrently_while_the_manager_serves(self):
+        """The manager builds the indexes an upgrade adds with CREATE INDEX CONCURRENTLY on a
+        thread of its own: a plain CREATE INDEX blocked every write to the table while it
+        built, and ran in startup, so a probe could kill the manager mid-build at every
+        start. One restart into each state an upgrade can meet: an index missing (built), one
+        left INVALID by a build that died (dropped and built again), and one whose build is
+        held up by a lock (the manager answers meanwhile) and then dropped by the database
+        with the builder's own session (left for the next start, which builds it)."""
+        from sqlalchemy import create_engine, text
+
+        from reflowfy.reflow_manager.database import INDEX_BUILD_LOCK
+
+        engine = create_engine(DATABASE_URL, isolation_level="AUTOCOMMIT")
+        waiting_build = (
+            "FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+            " AND query LIKE 'CREATE INDEX CONCURRENTLY idx_jobs_execution_completed_at %'"
+        )
+
+        def until(condition, what: str, timeout: float = 60.0) -> None:
+            deadline = time.time() + timeout
+            while not condition():
+                assert time.time() < deadline, what
+                time.sleep(POLL_INTERVAL)
+
+        def state(name: str) -> object:
+            with engine.connect() as conn:
+                return conn.execute(
+                    text(
+                        "SELECT i.indisvalid FROM pg_class c JOIN pg_index i"
+                        " ON i.indexrelid = c.oid WHERE c.relname = :name"
+                    ),
+                    {"name": name},
+                ).scalar()
+
+        def build_waiting() -> bool:
+            with engine.connect() as conn:
+                return bool(conn.execute(text(f"SELECT count(*) {waiting_build}")).scalar())
+
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("DROP INDEX IF EXISTS idx_executions_completed_at"))
+                conn.execute(text("DROP INDEX IF EXISTS idx_jobs_execution_completed_at"))
+                # What an interrupted CREATE INDEX CONCURRENTLY leaves behind
+                conn.execute(
+                    text(
+                        "UPDATE pg_index SET indisvalid = false"
+                        " WHERE indexrelid = 'idx_executions_created_at'::regclass"
+                    )
+                )
+            assert state("idx_executions_created_at") is False
+
+            with engine.connect() as locker:
+                # An index build on jobs waits on this lock; writes to jobs do not
+                locker.execute(text("BEGIN"))
+                locker.execute(text("LOCK TABLE jobs IN SHARE UPDATE EXCLUSIVE MODE"))
+                restarted_at = datetime.now(timezone.utc).isoformat()
+                _restart_manager()
+                _wait_for_manager()  # startup does not wait for the indexes
+                until(build_waiting, "the manager never tried to build the jobs index")
+                assert state("idx_executions_completed_at") is True  # built before it
+                # The database drops the builder's lock session and the build (as in a
+                # failover): both are logged, and the builds after it still run. The lock
+                # session first: the builder is still waiting in the build then.
+                with engine.connect() as conn:
+                    conn.execute(
+                        text(
+                            "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype ="
+                            " 'advisory' AND granted AND classid = :high AND objid = :low"
+                        ),
+                        {"high": INDEX_BUILD_LOCK >> 32, "low": INDEX_BUILD_LOCK & 0xFFFFFFFF},
+                    )
+                    conn.execute(text(f"SELECT pg_terminate_backend(pid) {waiting_build}"))
+                locker.execute(text("ROLLBACK"))
+
+            until(
+                lambda: state("idx_executions_created_at") is True,
+                "the invalid index was not built again",
+            )
+            assert state("idx_jobs_execution_completed_at") is None  # failed: left for later
+            # ... and both failures are in the manager's log, named
+            until(
+                lambda: {"index_build_skipped", "index_check_failed"}
+                <= _manager_events(restarted_at),
+                "the failed build and the lost lock session were not logged",
+            )
+
+            _restart_manager()
+            _wait_for_manager()
+            until(
+                lambda: state("idx_jobs_execution_completed_at") is True,
+                "the next start did not build the index left over",
+            )
+        finally:
+            engine.dispose()
+
+
+DATABASE_URL = (
+    os.getenv("E2E_DATABASE_URL")
+    or os.getenv("SQL_CONNECTION_URL")
+    or "postgresql://reflowfy:reflowfy@localhost:5433/reflowfy"
+)
+
+
+def _restart_manager() -> None:
+    """``docker restart`` the manager (-t 1: it does not exit on SIGTERM)."""
+    import subprocess
+
+    subprocess.run(
+        ["docker", "restart", "-t", "1", "reflofy-e2e-reflow-manager"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def _manager_events(since: str) -> set:
+    """The index builder's events the manager logged since ``since`` (ISO time), as shipped
+    to the stack's Elasticsearch (LOG_DESTINATION=elastic)."""
+    from elasticsearch import Elasticsearch
+
+    from tests.e2e.conftest import ELASTICSEARCH_URL
+
+    es = Elasticsearch(hosts=[ELASTICSEARCH_URL])
+    es.indices.refresh(index="reflowfy-logs*", ignore_unavailable=True)
+
+    def logged(event: str) -> bool:
+        query = {
+            "bool": {
+                "filter": [
+                    {"match": {"service.name": "reflow-manager"}},
+                    {"match_phrase": {"event.action": event}},
+                    {"range": {"@timestamp": {"gte": since}}},
+                ]
+            }
+        }
+        found = es.search(index="reflowfy-logs*", query=query, size=0, ignore_unavailable=True)
+        return bool(found["hits"]["total"]["value"])
+
+    return {e for e in ("index_built", "index_build_skipped", "index_check_failed") if logged(e)}
+
+
+def _wait_for_manager(timeout: float = 60.0) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if httpx.get(f"{REFLOW_MANAGER_URL}/health", timeout=2.0).status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(POLL_INTERVAL)
+    raise AssertionError(f"the manager did not answer /health within {timeout:.0f} s")
 
 
 if __name__ == "__main__":

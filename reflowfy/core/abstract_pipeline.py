@@ -26,9 +26,11 @@ Example:
     ...         return [MyTransformation()]
 """
 
+import copy
 import inspect
 import logging
 import re
+import threading
 import typing
 import types
 from abc import ABCMeta, abstractmethod
@@ -1110,25 +1112,30 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         """
         Return list of all possible transformation names.
 
-        Metadata only (``GET /pipelines``): the hook is called with no records and no
-        params, which a real ``define_transformations`` may not handle, so a failure
-        here means "not listable", not a broken pipeline.
+        Metadata only: the hook is called with no records and :meth:`describe_params`,
+        which a real ``define_transformations`` may not handle, so a failure here means
+        "not listable", not a broken pipeline.
         """
         return [step["name"] for step in self.describe_steps()]
 
+    def describe_params(self) -> P:
+        """The params a description without a run hands the hooks: the parameters'
+        defaults. The one place they are made, so the steps, the source and the destination
+        are described from the same params (a PushPipeline adds an empty ``pushed_records``)."""
+        return self.apply_defaults(cast(P, {}))
+
     def describe_steps(self) -> List[Dict[str, str]]:
-        """Each step ``define_transformations`` lists with no records and no params: its
-        name and how it runs (``sync``, ``async`` or ``per_record``, the modes the job's
-        steps report). Metadata only, as :meth:`get_transformation_names`."""
+        """Each step ``define_transformations`` lists with no records and
+        :meth:`describe_params`: its name and how it runs (``sync``, ``async`` or
+        ``per_record``, the modes the job's steps report). Metadata only, as
+        :meth:`get_transformation_names`."""
         try:
-            steps: List[Any] = call_hook_sync(self.define_transformations, [], cast(P, {}))
+            steps: List[Any] = call_hook_sync(
+                self.define_transformations, [], self.describe_params()
+            )
             return [{"name": str(step.name), "mode": _step_mode(step)} for step in steps]
         except Exception as exc:
-            logger.debug(
-                "%s: steps not listable without records (%s)",
-                self.name,
-                type(exc).__name__,
-            )
+            self._not_describable("steps", exc)
             return []
 
     def has_end_hook(self) -> bool:
@@ -1142,15 +1149,13 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         """The source ``define_source`` builds from the parameters' defaults, as
         ``BaseSource.describe`` shows it; None when that cannot be built without a run
         (a required parameter, ``define_jobs`` instead). Metadata only: nothing is
-        fetched, and a failure means "not describable", not a broken pipeline. It runs on
-        every ``GET /pipelines`` (API and manager), so a ``define_source`` that connects or
+        fetched, and a failure means "not describable", not a broken pipeline. It runs once
+        per process (see ``_code_description``), so a ``define_source`` that connects or
         reads a secret at build time does so there too."""
         try:
-            source: Any = self.define_source(self.apply_defaults(cast(P, {})))
+            source: Any = self.define_source(self.describe_params())
         except Exception as exc:
-            logger.debug(
-                "%s: source not describable without a run (%s)", self.name, type(exc).__name__
-            )
+            self._not_describable("source", exc)
             return None
         if isinstance(source, list):
             return {"type": "list", "config": {"records": f"{len(cast(List[Any], source))} items"}}
@@ -1162,15 +1167,9 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         (one, a list, or a bare per-record class); None when it needs a run. Metadata
         only, as :meth:`describe_source`: nothing is sent."""
         try:
-            returned: Any = call_hook_sync(
-                self.define_destination, [], self.apply_defaults(cast(P, {}))
-            )
+            returned: Any = call_hook_sync(self.define_destination, [], self.describe_params())
         except Exception as exc:
-            logger.debug(
-                "%s: destination not describable without a run (%s)",
-                self.name,
-                type(exc).__name__,
-            )
+            self._not_describable("destination", exc)
             return None
         items: List[Any] = (
             list(cast(List[Any], returned)) if isinstance(returned, (list, tuple)) else [returned]
@@ -1220,6 +1219,60 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         """Return True if this pipeline has any cron schedules configured."""
         return bool(self.schedules)
 
+    def _not_describable(self, part: str, exc: Exception) -> None:
+        """Log why the console shows ``part`` as "needs a run": it is worked out once per
+        process, so this is the one place the reason is said. The type, not the message
+        (it can hold a parameter's value)."""
+        logger.info(
+            "%s: %s not described without a run (%s)",
+            self.name,
+            part,
+            type(exc).__name__,
+            extra={
+                "event": "pipeline_not_describable",
+                "pipeline_name": self.name,
+                "part": part,
+                "error_type": type(exc).__name__,
+            },
+        )
+
+    def _describe_lock(self) -> "threading.RLock":
+        """This pipeline's describe lock, one per instance: a pipeline whose hook hangs
+        holds up its own description only, not every other pipeline's."""
+        with _DESCRIBE_LOCKS_LOCK:
+            lock: "threading.RLock" = vars(self).setdefault("_describe_lock_", threading.RLock())
+            return lock
+
+    @property
+    def _code_description(self) -> Dict[str, Any]:
+        """The steps, source and destination the pipeline's code builds from its defaults,
+        worked out once per process.
+
+        They are read by calling the pipeline's own hooks, which may connect or read a
+        secret, and depend only on the code and the defaults. Every ``GET /pipelines`` used
+        to call them again, for every pipeline, each time the console polled. Not
+        per-execution state: nothing a run does changes it (see ``resolve``). A hook that
+        fails here (one that connects while it builds) is not asked again either: the part
+        it describes stays None ("needs a run") until the next start, and
+        ``pipeline_not_describable`` says why. Under the pipeline's lock: the pipeline routes
+        run in a threadpool, and the console's first requests to a new process arrive
+        together.
+        """
+        instance: Dict[str, Any] = vars(self)
+        with self._describe_lock():
+            described: Optional[Dict[str, Any]] = instance.get("_described")
+            if described is None:
+                steps = self.describe_steps()  # define_transformations once, not per field
+                described = instance["_described"] = {
+                    "transformations": [step["name"] for step in steps],
+                    # The same steps with how each runs, and what the run reads and writes
+                    # (None when it cannot be told without a run).
+                    "steps": steps,
+                    "source": self.describe_source(),
+                    "destination": self.describe_destination(),
+                }
+            return described
+
     def to_dict(self) -> Dict[str, Any]:
         """Serialize pipeline metadata for API responses.
 
@@ -1227,7 +1280,6 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         this is what ``GET /pipelines`` hands out. ``description`` is the class attribute
         Swagger shows, None when unset.
         """
-        steps = self.describe_steps()  # define_transformations once, not per field
         return {
             "name": self.name,
             "description": self.description or None,
@@ -1235,12 +1287,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             "rate_limit": self.rate_limit,
             "record_rate_limit": self.record_rate_limit,
             "config": redact_config(self.config),
-            "transformations": [step["name"] for step in steps],
-            # The same steps with how each runs, and what the run reads and writes
-            # (None when it cannot be told without a run).
-            "steps": steps,
-            "source": self.describe_source(),
-            "destination": self.describe_destination(),
+            **copy.deepcopy(self._code_description),
             "has_end_hook": self.has_end_hook(),
             "enable_duplicate_records": self.enable_duplicate_records,
             "job_retry": self.job_retry.to_dict() if self.job_retry is not None else None,
@@ -1260,6 +1307,9 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(name='{self.name}')"
 
+
+# Held only while a pipeline's own describe lock is made (AbstractPipeline._describe_lock).
+_DESCRIBE_LOCKS_LOCK = threading.Lock()
 
 #: The end-of-run hooks (lifecycle.HOOK_NAMES on the manager calls them).
 END_HOOKS = ("on_execution_complete", "on_execution_failed", "on_execution_cancelled")

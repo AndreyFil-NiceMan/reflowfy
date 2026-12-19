@@ -6,6 +6,7 @@ The UI reads executions, jobs and stats from the API only, which forwards to the
 
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterator
 
@@ -155,14 +156,14 @@ def test_the_pipeline_metadata_carries_its_description(manager: Manager, ui: htt
     assert (listed[PIPELINE]["source"], listed[PIPELINE]["destination"]) == (None, None)
     assert listed[PIPELINE]["has_end_hook"] is False
 
-    # The schedule board: dist_scheduled stays paused between runs, so it has no fire times.
+    # The schedule board, through the API. dist_scheduled is paused between runs, but
+    # test_schedules.py resumes it for a while (that test checks both states); either way
+    # its row has three fire times exactly when it may fire.
     board = ui.get("/schedules", params={"upcoming": 3}).json()["schedules"]
-    paused = [s for s in board if s["paused"]]
-    assert all(s["upcoming_runs"] == [] for s in paused), paused
-    assert all(
-        len(s["upcoming_runs"]) == 3 for s in board if s["enabled"] and not s["paused"]
-    ), board
-    assert all("last_execution_state" in s for s in board)
+    (scheduled,) = [s for s in board if s["pipeline_name"] == "dist_scheduled"]
+    may_fire = scheduled["enabled"] and not scheduled["paused"]
+    assert len(scheduled["upcoming_runs"]) == (3 if may_fire else 0), scheduled
+    assert "last_execution_state" in scheduled
 
 
 def test_the_api_tells_the_ui_its_version_and_whether_a_token_is_needed(manager: Manager):
@@ -190,3 +191,37 @@ def test_the_api_serves_the_console(manager: Manager):
         assert api.get(f"/ui/{script.group(1)}").status_code == 200
         if TOKEN:
             assert api.get("/executions").status_code == 401
+
+
+def test_the_deployments_manager_built_every_index_the_console_reads_through(manager: Manager):
+    """The manager builds the indexes an upgrade adds on a thread of its own, after it
+    answers: on this deployment they all end up there and valid (none left INVALID by a
+    build that died, none missing)."""
+    database_url = os.getenv("E2E_DIST_DATABASE_URL", "")
+    assert database_url, "set E2E_DIST_DATABASE_URL (the deployment's Postgres as tests reach it)"
+    from sqlalchemy import create_engine, text
+
+    from reflowfy.reflow_manager.database import INDEXES
+
+    assert manager.http.get("/health").status_code == 200
+    engine = create_engine(database_url)
+    try:
+        deadline = datetime.now(timezone.utc) + timedelta(seconds=60)
+        while True:
+            with engine.connect() as conn:
+                found = dict(
+                    conn.execute(
+                        text(
+                            "SELECT c.relname, i.indisvalid FROM pg_class c JOIN pg_index i"
+                            " ON i.indexrelid = c.oid WHERE c.relname = ANY(:names)"
+                        ),
+                        {"names": list(INDEXES)},
+                    ).all()
+                )
+            if found == dict.fromkeys(INDEXES, True):
+                break
+            # A manager that has just started may still be building
+            assert datetime.now(timezone.utc) < deadline, found
+            time.sleep(1.0)
+    finally:
+        engine.dispose()

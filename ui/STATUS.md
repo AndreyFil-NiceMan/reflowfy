@@ -56,11 +56,37 @@ In the suggested order. Each item is a column or a stats key, plus its tests.
 | 4 | Collector and traces (T2): `trace_id` in stats, spans | U5: the trace waterfall, system health, Kibana links |
 | — | SSE for running executions, only if polling shows up in the manager's metrics | U6 |
 
-## Known minor gaps (from reviews)
+## Known gaps (from reviews)
 
-- The manager's own `/pipelines` redaction has no direct test. The API's has one, and both
-  share `to_dict`.
-- Every finished job updates its execution row (the records rollup). On a large distributed run
-  that row is contended, and no benchmark measures it yet.
-- The two new `executions` indexes are built without `CONCURRENTLY`. On a large existing table
-  the first start after the upgrade blocks writes to it while they build.
+Fixed at the cause (this change):
+
+- Indexes an upgrade adds are built with `CREATE INDEX CONCURRENTLY`, outside a transaction, so
+  writes go on while they build. They are built on a background thread, so the manager answers
+  its probes meanwhile, by one manager at a time. An index left INVALID by a build that died is
+  dropped and built again, and a build that fails is left for the next start.
+- `GET /pipelines` called every pipeline's own hooks on each console poll, on the event loop.
+  The description is now worked out once per pipeline per process, and the pipeline routes run
+  in FastAPI's threadpool.
+- A long list deep in a source's settings (ids bound in `params`) was returned in full. Any
+  list past 20 items is shown by its length.
+- A push pipeline whose steps read the job's `pushed_records` listed no steps (since batch 2):
+  the steps were described with no params, apart from the source and destination. All three
+  now come from one `describe_params()`, which a push pipeline extends with an empty share.
+- The manager's `/pipelines` redaction has a direct test.
+- The distributed schedule-board check could pass with nothing to check. It now asserts on
+  `dist_scheduled`'s own row, paused and resumed.
+- The Errors and Overview pages showed the last catalog poll's 24 hours, up to 15 s old. They
+  read them again when opened.
+
+Open, too large for this change:
+
+- Every finished job updates its execution row (the records rollup), in the commit that
+  finishes the job. On a large distributed run, workers finishing jobs of one execution queue
+  on that row lock, and so does the drive loop's heartbeat. The fix is to move the rollup out
+  of the job's commit. The drive loop could add the counts of the jobs finished since its last
+  pass, or the totals could be read from the jobs when asked. Either way, the list, stats and
+  finalize paths change how they read totals. Not done, and no benchmark measures the cost yet.
+- `executions.parent_execution_id` has two identical indexes on a database created by a recent
+  version: the model's `index=True` (`ix_…`, made by `create_all`) and the migration's
+  `idx_…`, for databases where the column was added later. Older than this branch. The fix is
+  one name for both; existing databases need one of the two dropped.

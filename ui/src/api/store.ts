@@ -516,6 +516,18 @@ async function pollCatalog() {
   })
 }
 
+/** Load the manager's last 24 hours now: the pages that show it call this when they open, so
+ * they never show what the catalog poll last read (up to 15 s old) after a run just ended. */
+export function useDayOnOpen() {
+  useEffect(() => {
+    if (!isLive()) return
+    void live.read.day().then(
+      (day) => commit({ day }),
+      () => undefined,
+    )
+  }, [])
+}
+
 async function refresh(what: 'executions' | 'all' = 'executions') {
   try {
     if (what === 'all') await pollCatalog()

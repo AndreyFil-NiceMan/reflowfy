@@ -35,10 +35,13 @@ def test_init_db_retries_until_postgres_is_ready(monkeypatch, sleeps):
             raise _db_error()
 
     monkeypatch.setattr(db_mod, "_apply_column_migrations", migrations)
+    builders: List[int] = []
+    monkeypatch.setattr(db_mod, "start_index_builder", lambda: builders.append(attempts["n"]))
 
     db_mod.init_db(max_retries=5, retry_delay=0.5)
 
     assert attempts["n"] == 3
+    assert builders == [3]  # once, after the migrations that worked
     assert sleeps == [0.5, 0.5]
     assert {"executions", "jobs", "dlq_jobs", "pipeline_schedules"} <= set(
         inspect(engine).get_table_names()
@@ -54,12 +57,15 @@ def test_init_db_gives_up_after_max_retries(monkeypatch, sleeps):
         raise errors[-1]
 
     monkeypatch.setattr(db_mod, "_apply_column_migrations", migrations)
+    builders: List[int] = []
+    monkeypatch.setattr(db_mod, "start_index_builder", lambda: builders.append(1))
 
     with pytest.raises(RuntimeError, match="Database init failed after 3 attempts") as info:
         db_mod.init_db(max_retries=3, retry_delay=2.0)
 
     assert info.value.__cause__ is errors[-1]
     assert sleeps == [2.0, 2.0]  # no pointless wait after the last attempt
+    assert builders == []
 
 
 class _Session:
@@ -121,5 +127,3 @@ def test_get_db_works_as_a_fastapi_dependency(monkeypatch):
     assert client.get("/boom").status_code == 500
 
     assert [s.closed for s in sessions] == [1, 1]  # closed after success and after a crash
-
-

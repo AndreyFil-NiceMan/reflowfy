@@ -89,6 +89,17 @@ describe('Errors on the API', () => {
     expect(router.state.location.search).toBe('?tab=errors&job=j-k')
   })
 
+  it('reads the last 24 hours again when opened, not what the catalog poll last saw', async () => {
+    const api = fakeApi({ seed: false })
+    const { router } = await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(api.sent('GET', /^\/stats\/errors$/).length).toBeGreaterThan(0))
+    // A run fails after the poll read the day: the page shows it as soon as it opens.
+    api.db.day = { hourly: [], groups: [{ error_type: 'KeyError', count: 1, executions: 1, pipelines: ['orders_sync'], sample_error_message: 'KeyError: x' }] }
+    await router.navigate('/errors')
+    await waitFor(() => expect(rowOf('KeyError')).toBeInTheDocument())
+  })
+
   it('says when nothing failed', async () => {
     fakeApi({ seed: false })
     await renderAt('/errors')
