@@ -195,7 +195,9 @@ class TestCrashRecovery:
         # 3. Stop the manager as a rollout does (SIGTERM) and start it again. The run is
         # on a thread of its own, so the stop does not wait for it: the mid-run check
         # below fails if it did (it was a BackgroundTask, and -t 1 killed it instead,
-        # losing everything the e2e coverage had measured in that process).
+        # losing everything the e2e coverage had measured in that process). Stopping, it
+        # hands the run over (start.stop_runs): the job in hand finishes, none fails.
+        restarted_at = datetime.now(timezone.utc).isoformat()
         _restart_manager()
 
         print("Waiting for ReflowManager to recover...")
@@ -257,6 +259,8 @@ class TestCrashRecovery:
             assert False, "Stats are None after recovery"
         assert stats["jobs_completed"] == stats["total_jobs"]
         assert stats["jobs_failed"] == 0
+        handover = ("dispatch_handed_over", "runs_handed_over")
+        assert _manager_events(restarted_at, handover) == set(handover)
 
     def test_indexes_are_built_concurrently_while_the_manager_serves(self):
         """The manager builds the indexes an upgrade adds with CREATE INDEX CONCURRENTLY on a
@@ -374,9 +378,12 @@ def _restart_manager() -> None:
     )
 
 
-def _manager_events(since: str) -> set:
-    """The index builder's events the manager logged since ``since`` (ISO time), as shipped
-    to the stack's Elasticsearch (LOG_DESTINATION=elastic)."""
+INDEX_EVENTS = ("index_built", "index_build_skipped", "index_check_failed")
+
+
+def _manager_events(since: str, events: tuple = INDEX_EVENTS) -> set:
+    """Which of ``events`` the manager logged since ``since`` (ISO time), as shipped to the
+    stack's Elasticsearch (LOG_DESTINATION=elastic)."""
     from elasticsearch import Elasticsearch
 
     from tests.e2e.conftest import ELASTICSEARCH_URL
@@ -397,7 +404,7 @@ def _manager_events(since: str) -> set:
         found = es.search(index="reflowfy-logs*", query=query, size=0, ignore_unavailable=True)
         return bool(found["hits"]["total"]["value"])
 
-    return {e for e in ("index_built", "index_build_skipped", "index_check_failed") if logged(e)}
+    return {e for e in events if logged(e)}
 
 
 def _wait_for_manager(timeout: float = 60.0) -> None:

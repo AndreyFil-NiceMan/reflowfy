@@ -7,7 +7,7 @@ ledger, so "it completed" is never taken as proof that the data arrived.
 import os
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict
 
 import httpx
@@ -556,26 +556,9 @@ class TestElasticsearchSource:
     def _range_plan(execution_id: str) -> Dict[str, Any]:
         """The manager's range_windows_planned log line for the execution: which planner
         ran (histogram counts or the scan of every sort key) and how many requests."""
-        query = {
-            "bool": {
-                "filter": [
-                    {"match_phrase": {"event.action": "range_windows_planned"}},
-                    {"match_phrase": {"execution_id": execution_id}},
-                ]
-            }
-        }
-        deadline = time.time() + 30  # the log handler ships in batches
-        while True:
-            httpx.post(f"{LOGS_ES_URL}/reflowfy-logs-*/_refresh", timeout=10)
-            body = {"query": query, "size": 1}
-            hits = httpx.post(
-                f"{LOGS_ES_URL}/reflowfy-logs-*/_search", json=body, timeout=10
-            ).json()["hits"]["hits"]
-            if hits or time.time() > deadline:
-                break
-            time.sleep(1)
-        assert hits, f"no range_windows_planned log for {execution_id} at {LOGS_ES_URL}"
-        return hits[0]["_source"]
+        return _shipped_log(
+            "range_windows_planned", {"match_phrase": {"execution_id": execution_id}}
+        )
 
     @pytest.mark.parametrize("order", ["asc", "desc"])
     def test_range_windows_cut_from_counts_hold_exactly_docs_per_job(
@@ -598,6 +581,24 @@ class TestElasticsearchSource:
         # 40 search_after pages of a scan
         assert (plan["method"], plan["requests"], plan["windows"]) == ("histogram", 4, 40), plan
         assert plan["missing_docs"] == 0, plan
+
+
+def _shipped_log(event: str, *filters: Dict[str, Any]) -> Dict[str, Any]:
+    """The first log line with ``event.action == event`` (and ``filters``) the services
+    shipped to the stack's Elasticsearch (it ships in batches, so it is polled)."""
+    query = {"bool": {"filter": [{"match_phrase": {"event.action": event}}, *filters]}}
+    deadline = time.time() + 30
+    while True:
+        httpx.post(f"{LOGS_ES_URL}/reflowfy-logs-*/_refresh", timeout=10)
+        body = {"query": query, "size": 1}
+        hits = httpx.post(f"{LOGS_ES_URL}/reflowfy-logs-*/_search", json=body, timeout=10).json()[
+            "hits"
+        ]["hits"]
+        if hits or time.time() > deadline:
+            break
+        time.sleep(1)
+    assert hits, f"no {event} log ({filters}) at {LOGS_ES_URL}"
+    return dict(hits[0]["_source"])
 
 
 @pytest.mark.chaos
@@ -662,11 +663,19 @@ class TestChaos:
         execution = manager.run(PIPELINE, params(total=100, per_job=1), rate_limit=300)
         manager.wait_jobs(execution, at_least=10)
 
+        stopped_at = datetime.now(timezone.utc).isoformat()
         took = chaos.sigterm_manager()
 
         assert took < STOP_BUDGET_S, f"the stop took {took:.1f} s: it waited for the run"
         back = manager.stats(execution)
         assert back["jobs_completed"] < back["total_jobs"], back
+        # The stopping manager handed the run over itself (start.stop_runs): its loop stopped
+        # and released the lease. A restart on the same host frees the lease at startup
+        # anyway, so the run arriving alone would not show the stop did anything.
+        _shipped_log("dispatch_handed_over", {"match_phrase": {"execution_id": execution}})
+        since = {"range": {"@timestamp": {"gte": stopped_at}}}
+        handed = _shipped_log("runs_handed_over", since)
+        assert handed["runs"] >= 1, handed
         stats = manager.wait(execution, timeout=600)
         assert stats["state"] == "completed", stats
         assert_exactly_once(sink, channel, ids(100))

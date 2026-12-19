@@ -31,6 +31,7 @@ spec:
       securityContext:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.reflowManager.terminationGracePeriodSeconds | default 120 }}
       initContainers:
         - name: wait-for-dependencies
           image: {{ .Values.busybox.image }}

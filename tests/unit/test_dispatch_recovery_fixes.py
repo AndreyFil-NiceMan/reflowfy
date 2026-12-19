@@ -15,6 +15,9 @@ that replaced the batch barrier:
 """
 
 import asyncio
+import logging
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, List
@@ -275,6 +278,62 @@ def test_resume_reuses_persisted_rate_limit(db, monkeypatch):
     assert seen["rate"] == 30.0  # not the class rate_limit of 4
 
 
+def _drive_events(runner, call, monkeypatch, caplog):
+    """The events a run logs when its loop hands it over (_drive_execution -> None)."""
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+    caplog.set_level("INFO")
+    driven = []
+    monkeypatch.setattr(runner, "_drive_execution", lambda *a: driven.append(a))
+    call()
+    assert driven  # the run reached its drive, which handed it over
+    return [getattr(r, "event", None) for r in caplog.records]
+
+
+def test_a_resumed_run_handed_over_logs_no_drive_end(db, monkeypatch, caplog):
+    """A handed-over run has not ended: no 'drive ended' line with made-up counts."""
+    from reflowfy.core.registry import pipeline_registry
+
+    monkeypatch.setattr(pipeline_registry, "get", lambda name: SimpleNamespace(rate_limit=None))
+    _add_jobs(db, 1)
+    runner = _runner(db, _FakeDispatcher(db))
+
+    events = _drive_events(runner, lambda: runner.resume_execution("e"), monkeypatch, caplog)
+
+    assert "execution_drive_end" not in events
+
+
+def test_a_planned_run_handed_over_logs_no_drive_end(db, monkeypatch, caplog):
+    from reflowfy.core.abstract_pipeline import AbstractPipeline
+    from reflowfy.core.runtime_params import RuntimeParams
+    from reflowfy.destinations.console import console_destination
+    from reflowfy.sources.static import StaticSource
+
+    class _HandedOver(AbstractPipeline[RuntimeParams]):
+        name = "dispatch_recovery_handed_over"
+
+        def define_source(self, runtime_params: RuntimeParams) -> StaticSource:
+            return StaticSource([{"id": 1}])
+
+        def define_transformations(self, records: Any, runtime_params: RuntimeParams) -> Any:
+            return []
+
+        def define_destination(self, records: Any, runtime_params: RuntimeParams) -> Any:
+            return console_destination()
+
+    db.add(Execution(execution_id="planned", pipeline_name=_HandedOver.name, state="pending"))
+    db.commit()
+    runner = _runner(db, _FakeDispatcher(db))
+
+    events = _drive_events(
+        runner,
+        lambda: runner.run_pipeline_jobs("planned", _HandedOver.name, {}),
+        monkeypatch,
+        caplog,
+    )
+
+    assert "execution_drive_end" not in events
+
+
 # ----- worker side --------------------------------------------------------------
 
 
@@ -408,11 +467,11 @@ def test_drive_loop_survives_a_database_outage(db, monkeypatch):
             raise OperationalError("SELECT 1", {}, Exception("connection refused"))
         return real_counts(execution_id)
 
-    async def no_sleep(_seconds):
-        return None
+    async def no_wait(_seconds):
+        return False  # the manager is not stopping
 
     monkeypatch.setattr(runner.job_manager, "get_job_counts", flaky)
-    monkeypatch.setattr(loop_mod.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(loop_mod, "_wait_unless_stopping", no_wait)
 
     runner._drive_execution("e", "p", None)
 
@@ -450,17 +509,16 @@ def test_drive_loop_stands_by_then_takes_over_a_dead_loop(db, monkeypatch):
     db.query(Execution).update({"driver_id": "dead-pod", "driver_heartbeat_at": _now()})
     db.commit()
     monkeypatch.setattr(loop_mod, "DRIVER_RETRY_SECONDS", 0.01)
-    real_sleep = asyncio.sleep
     waits = {"n": 0}
 
-    async def sleep_and_age(seconds):
+    async def stand_by_and_age(seconds):
         waits["n"] += 1
         if waits["n"] == 3:  # the dead pod's heartbeat goes stale
             db.query(Execution).update({"driver_heartbeat_at": _now() - timedelta(seconds=600)})
             db.commit()
-        await real_sleep(0)
+        return False  # the manager is not stopping
 
-    monkeypatch.setattr(loop_mod.asyncio, "sleep", sleep_and_age)
+    monkeypatch.setattr(loop_mod, "_wait_unless_stopping", stand_by_and_age)
 
     _runner(db, _FakeDispatcher(db))._drive_execution("e", "p", None)
 
@@ -765,3 +823,116 @@ def test_an_unsendable_job_fails_the_job_and_the_run_ends(db):
     db.expire_all()
     assert db.query(Execution).one().state == "failed"
     assert "too large" in db.query(Job).filter(Job.job_id == "j1").one().error_message
+
+
+# ----- a stopping manager (start.stop_runs sets drive_loop.STOPPING) -----------------
+
+
+def test_a_loop_of_a_stopping_manager_sends_nothing_and_leaves_the_run_running(
+    db, caplog, monkeypatch
+):
+    """The execution stays running with its jobs pending, and the loop releases its lease,
+    so the next manager resumes it at once."""
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+    caplog.set_level("INFO")
+    _add_jobs(db, 3)
+    dispatcher = _FakeDispatcher(db)
+    loop_mod.STOPPING.set()
+
+    _runner(db, dispatcher)._drive_execution("e", "p", None)
+
+    assert dispatcher.calls == []
+    assert any(getattr(r, "event", None) == "dispatch_handed_over" for r in caplog.records)
+    assert set(_states(db).values()) == {"pending"}
+    db.expire_all()
+    execution = db.query(Execution).filter_by(execution_id="e").one()
+    assert execution.state == "running" and execution.driver_id is None
+
+
+def test_a_send_in_progress_stops_after_the_job_in_hand(db):
+    """A stop that lands mid-chunk: the job being sent finishes, the next is not started."""
+    _add_jobs(db, 3)
+
+    class _StopsAfterFirst(_FakeDispatcher):
+        async def dispatch_jobs_batch(self, jobs, pipeline_name, **kw):
+            def on_sent(payload):
+                kw["on_sent"](payload)
+                loop_mod.STOPPING.set()  # the stop arrives while the first job is handled
+
+            return await super().dispatch_jobs_batch(
+                jobs, pipeline_name, **{**kw, "on_sent": on_sent}
+            )
+
+    runner = _runner(db, _StopsAfterFirst(db))
+    jobs = JobManager(db).get_pending_jobs("e", limit=3)
+    assert ExecutionManager(db).claim_driver("e", "me", lease_seconds=120)
+
+    sent = asyncio.run(runner._send_jobs("e", "p:e", None, "me", jobs))
+
+    assert sent == 1
+    assert sorted(_states(db).values()) == ["completed", "pending", "pending"]
+    assert db.query(Job).count() == 3
+
+
+def test_a_loop_standing_by_for_the_lease_gives_up_when_the_manager_stops(db, monkeypatch):
+    """Another loop (another manager) holds a live lease: this one stands by. A stop that
+    lands during its wait between claims ends the wait at once, so stop_runs does not
+    wait out the retry interval on it."""
+    _add_jobs(db, 2)
+    assert ExecutionManager(db).claim_driver("e", "other-manager", lease_seconds=120)
+    dispatcher = _FakeDispatcher(db)
+    monkeypatch.setattr(loop_mod, "DRIVER_RETRY_SECONDS", 600.0)
+    stopper = threading.Timer(0.2, loop_mod.STOPPING.set)  # after the loop is standing by
+    stopper.start()
+
+    started = time.monotonic()
+    _runner(db, dispatcher)._drive_execution("e", "p", None)
+    took = time.monotonic() - started
+    stopper.join()
+
+    assert took < 5, took  # not the 600 s retry interval
+    assert dispatcher.calls == []
+    db.expire_all()
+    assert db.query(Execution).filter_by(execution_id="e").one().driver_id == "other-manager"
+
+
+@pytest.mark.parametrize("outage", ["database", "kafka"])
+def test_a_loop_backing_off_an_outage_hands_its_run_over_when_the_manager_stops(
+    db, monkeypatch, caplog, outage
+):
+    """A stop that lands during a backoff ends it at once: no database read (it may be
+    the thing that is down), the run stays running for the next manager, no drive end."""
+    from sqlalchemy.exc import OperationalError
+
+    from reflowfy.reflow_manager.dispatcher import DispatchUnavailable
+
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+    caplog.set_level("INFO")
+    _add_jobs(db, 2)
+    runner = _runner(db, _FakeDispatcher(db))
+    error = (
+        OperationalError("SELECT 1", {}, Exception("connection refused"))
+        if outage == "database"
+        else DispatchUnavailable("Kafka is unreachable")
+    )
+
+    async def down(*_args):
+        raise error
+
+    monkeypatch.setattr(runner, "_drive_step", down)
+    monkeypatch.setattr(loop_mod, "DRIVER_LEASE_SECONDS", 600.0)  # a 30 s Kafka backoff
+    stopper = threading.Timer(0.2, loop_mod.STOPPING.set)  # while the loop backs off
+    stopper.start()
+
+    started = time.monotonic()
+    result = runner._drive_execution("e", "p", None)
+    took = time.monotonic() - started
+    stopper.join()
+
+    assert result is None  # handed over, not ended
+    assert took < 4, took  # not the 5 s backoff
+    events = [getattr(r, "event", None) for r in caplog.records]
+    assert "dispatch_handed_over" in events
+    db.expire_all()
+    execution = db.query(Execution).filter_by(execution_id="e").one()
+    assert execution.state == "running" and execution.driver_id is None

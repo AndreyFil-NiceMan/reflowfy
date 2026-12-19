@@ -52,6 +52,19 @@ def _no_lifecycle_listener():
 
 
 @pytest.fixture(autouse=True)
+def _manager_not_stopping(monkeypatch):
+    """`_shutdown` (start.stop_runs) sets drive_loop.STOPPING process-wide, and the run
+    threads it waits on are kept process-wide (start._runs). Each test gets its own: an
+    earlier test's thread is not waited on, and a later test's loop is not stopped."""
+    from reflowfy.reflow_manager import drive_loop, start
+
+    monkeypatch.setattr(start, "_runs", set())
+    drive_loop.STOPPING.clear()
+    yield
+    drive_loop.STOPPING.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_start_target_discovery(monkeypatch):
     """start_pipeline discovers the project when its target is missing. Under the unit
     suite the cwd is this repo, whose example pipelines must not be imported into the

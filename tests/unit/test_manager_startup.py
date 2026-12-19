@@ -376,6 +376,24 @@ async def test_shutdown_stops_all_three_schedulers(monkeypatch):
     assert stopped == ["pipeline", "dlq", "starts", "dedup"]
 
 
+async def test_shutdown_hands_the_runs_over_once_nothing_starts_one(monkeypatch):
+    import reflowfy.reflow_manager.start as start_mod
+
+    order: List[str] = []
+    monkeypatch.setattr(app_module, "stop_pipeline_scheduler", lambda: order.append("pipeline"))
+    monkeypatch.setattr(app_module, "stop_dlq_scheduler", lambda: order.append("dlq"))
+    monkeypatch.setattr(app_module, "stop_start_poller", lambda: order.append("starts"))
+    monkeypatch.setattr(app_module, "stop_content_dedup_scheduler", lambda: order.append("purge"))
+    monkeypatch.setattr(app_module.lifecycle, "stop_hook_sweeper", lambda: order.append("hooks"))
+    monkeypatch.setattr(start_mod, "stop_runs", lambda timeout: order.append(f"runs {timeout}"))
+    monkeypatch.setenv("RUN_STOP_TIMEOUT_SECONDS", "7")
+
+    await app_module._shutdown()
+
+    # every scheduler that starts a run is stopped before the runs are handed over
+    assert order == ["pipeline", "dlq", "starts", "purge", "hooks", "runs 7.0"]
+
+
 async def test_shutdown_really_stops_running_schedulers(monkeypatch):
     """With the real init/stop functions: the module-level singletons are cleared."""
     import reflowfy.reflow_manager.content_dedup_scheduler as dedup_mod

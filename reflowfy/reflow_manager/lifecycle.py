@@ -57,6 +57,7 @@ from reflowfy.reflow_manager.start import (
     InvalidParametersError,
     check_runnable,
     drive_execution,
+    on_thread_of_its_own,
 )
 
 logger = logging.getLogger(__name__)
@@ -611,9 +612,8 @@ def run_pipeline(
             "depth": depth,
         },
     )
-    threading.Thread(
-        target=_drive_child,
-        args=(bind, execution_id, pipeline_name, runtime_params, rate_limit, mode),
-        name=f"chained-{execution_id[:8]}",
-    ).start()
+    on_thread_of_its_own(
+        execution_id,
+        lambda: _drive_child(bind, execution_id, pipeline_name, runtime_params, rate_limit, mode),
+    )
     return execution_id

@@ -8,7 +8,8 @@ all start executions. Each used to check the pipeline and its params in its own 
 
 import logging
 import threading
-from typing import Any, Callable, Dict, Optional
+import time
+from typing import Any, Callable, Dict, Optional, Set
 
 from sqlalchemy.orm import Session
 
@@ -16,6 +17,10 @@ from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.store.states import ExecutionState
 
 logger = logging.getLogger(__name__)
+
+# The run threads still going (on_thread_of_its_own), for stop_runs to wait on.
+_runs: Set[threading.Thread] = set()
+_runs_lock = threading.Lock()
 
 
 class PipelineNotFoundError(ValueError):
@@ -127,7 +132,51 @@ def on_thread_of_its_own(execution_id: str, target: Callable[[], None]) -> None:
     that ends the grace period came anyway. A run that a stop interrupts is taken over
     from its lease, as after a crash.
     """
-    threading.Thread(target=target, name=f"run-{execution_id[:12]}", daemon=True).start()
+
+    def tracked() -> None:
+        try:
+            target()
+        finally:
+            with _runs_lock:
+                _runs.discard(thread)
+
+    thread = threading.Thread(target=tracked, name=f"run-{execution_id[:12]}", daemon=True)
+    with _runs_lock:
+        _runs.add(thread)
+    thread.start()
+
+
+def stop_runs(timeout: float) -> int:
+    """Hand every run of this process over, for a service that stops: each loop stops
+    sending (``drive_loop.STOPPING``), its job in hand finishes, and it releases its
+    lease with the execution still ``running``, so the next manager resumes it at once.
+    Waits up to ``timeout`` seconds; returns how many runs were still going then (a
+    planner in a long source call, or a local job longer than the wait).
+    """
+    from reflowfy.reflow_manager import drive_loop
+
+    drive_loop.STOPPING.set()
+    deadline = time.monotonic() + timeout
+    with _runs_lock:
+        running = list(_runs)
+    for thread in running:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    left = sum(thread.is_alive() for thread in running)
+    if left:
+        logger.warning(
+            "%d of %d run(s) still going after %.0f s; the next manager takes them over",
+            left,
+            len(running),
+            timeout,
+            extra={"event": "runs_still_going", "runs": len(running), "runs_left": left},
+        )
+    else:
+        logger.info(
+            "Handed %d run(s) over to the next manager",
+            len(running),
+            extra={"event": "runs_handed_over", "runs": len(running)},
+        )
+    return left
 
 
 def _fail_unstarted(execution_id: str, message: str, log: logging.Logger) -> None:

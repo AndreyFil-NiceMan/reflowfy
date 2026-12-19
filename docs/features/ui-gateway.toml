@@ -427,18 +427,47 @@ and the start poller's already did. /run and the two routes handed the run to a 
 BackgroundTask, and recovery to the loop's default executor: uvicorn's graceful shutdown waits
 for background tasks and the interpreter joins executor threads at exit, so a SIGTERM waited
 for every run in flight (5.6 s for a 6 s run) and the grace period's kill came anyway; under
-e2e coverage the kill lost all the measurements of that process. A run a stop interrupts is
-taken over from its lease, as after a crash"""
-source = ["reflowfy/reflow_manager/app.py", "reflowfy/reflow_manager/start.py"]
+e2e coverage the kill lost all the measurements of that process. Stopping, the manager hands
+its runs over (start.stop_runs, from _shutdown, up to RUN_STOP_TIMEOUT_SECONDS): every loop stops
+sending as for a pause (drive_loop.STOPPING), the job in hand finishes, and the execution stays
+running with its lease released for the next manager. Left to the interpreter's exit, a loop
+kept going and its next local job failed ("cannot schedule new futures after shutdown").
+A loop standing by for another manager's lease or backing off a database or Kafka outage waits
+on the stop itself (drive_loop._wait_unless_stopping) and hands over at once; a handed-over
+run has no final counts (_drive_execution returns None, no database read). A run chained from
+a hook (lifecycle.run_pipeline) runs on the same tracked daemon thread. The charts give the
+manager terminationGracePeriodSeconds 120 and the scaffolded compose stop_grace_period 2m."""
+source = [
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/start.py",
+    "reflowfy/reflow_manager/drive_loop.py",
+    "reflowfy/reflow_manager/pipeline_runner.py",
+    "reflowfy/reflow_manager/recovery.py",
+    "reflowfy/reflow_manager/lifecycle.py",
+]
 unit = [
     "tests/unit/test_manager_app_routes.py::test_run_answers_while_its_run_goes_on_on_a_daemon_thread_of_its_own",
     "tests/unit/test_manager_app_routes.py::test_resume_and_retry_restart_the_loop_on_a_thread_of_its_own",
     "tests/unit/test_manager_app_routes.py::test_run_accepts_persists_and_schedules_the_dispatch",
     "tests/unit/test_manager_startup.py::test_recovery_resumes_each_run_on_a_daemon_thread_of_its_own",
     "tests/unit/test_manager_startup.py::test_recovery_frees_own_host_leases_and_schedules_interrupted_runs",
+    "tests/unit/test_manager_startup.py::test_shutdown_hands_the_runs_over_once_nothing_starts_one",
+    "tests/unit/test_stop_runs.py::test_a_stopping_manager_hands_its_runs_over_and_waits_for_them",
+    "tests/unit/test_stop_runs.py::test_runs_still_going_after_the_wait_are_counted_and_logged",
+    "tests/unit/test_dispatch_recovery_fixes.py::test_a_loop_of_a_stopping_manager_sends_nothing_and_leaves_the_run_running",
+    "tests/unit/test_dispatch_recovery_fixes.py::test_a_send_in_progress_stops_after_the_job_in_hand",
+    "tests/unit/test_dispatch_recovery_fixes.py::test_a_loop_standing_by_for_the_lease_gives_up_when_the_manager_stops",
+    "tests/unit/test_dispatch_recovery_fixes.py::test_a_loop_backing_off_an_outage_hands_its_run_over_when_the_manager_stops",
+    "tests/unit/test_lifecycle_hooks.py::test_a_chained_run_is_a_run_of_its_own_that_a_stopping_manager_hands_over",
+    "tests/unit/test_dispatch_recovery_fixes.py::test_a_resumed_run_handed_over_logs_no_drive_end",
+    "tests/unit/test_dispatch_recovery_fixes.py::test_a_planned_run_handed_over_logs_no_drive_end",
 ]
-e2e = ["tests/e2e/test_reflow_manager.py::TestCrashRecovery::test_pipeline_recovers_after_manager_restart"]
+e2e = [
+    "tests/e2e/test_reflow_manager.py::TestCrashRecovery::test_pipeline_recovers_after_manager_restart",
+    "tests/e2e/test_framework_gaps.py::TestLifecycle::test_run_pipeline_from_a_hook_starts_a_child_run",
+]
+e2e_exempt = { "reflowfy/reflow_manager/drive_loop.py:99-99" = "the wait itself: reached only while standing by for another manager's lease or backing off an outage, which the one-manager e2e stack never does; unit-tested (test_a_loop_standing_by_for_the_lease_gives_up_when_the_manager_stops, test_a_loop_backing_off_an_outage_hands_its_run_over_when_the_manager_stops)", "reflowfy/reflow_manager/drive_loop.py:245-246" = "a stop while standing by for another manager's lease: the e2e stack runs one manager, which frees its own host's leases at start; unit-tested (test_a_loop_standing_by_for_the_lease_gives_up_when_the_manager_stops)", "reflowfy/reflow_manager/drive_loop.py:260-261" = "the hand-over after that stand-by; unit-tested (test_a_loop_standing_by_for_the_lease_gives_up_when_the_manager_stops)", "reflowfy/reflow_manager/drive_loop.py:310-312" = "a stop during a database outage's backoff: no e2e test stops Postgres while the manager stops; unit-tested (test_a_loop_backing_off_an_outage_hands_its_run_over_when_the_manager_stops[database])", "reflowfy/reflow_manager/drive_loop.py:330-332" = "a stop during a Kafka outage's backoff: the e2e stack runs in local mode, no Kafka dispatcher; unit-tested (test_a_loop_backing_off_an_outage_hands_its_run_over_when_the_manager_stops[kafka])", "reflowfy/reflow_manager/recovery.py:151-151" = "a recovered run handed over again: the e2e test stops the manager once, during the first run; unit-tested (test_a_resumed_run_handed_over_logs_no_drive_end)", "reflowfy/reflow_manager/start.py:166-172" = "a run still going after RUN_STOP_TIMEOUT_SECONDS (20 s): the e2e jobs are short; unit-tested (test_runs_still_going_after_the_wait_are_counted_and_logged)" }
 e2e_dist = ["tests/e2e_distributed/test_abstract_pipelines.py::TestChaos::test_a_manager_stopped_by_sigterm_does_not_wait_for_its_run_and_its_run_is_taken_over"]
 
 [cover.observability]
-none = "where a run's loop runs, not what it does: an interrupted run is recovered and logged (recovery_resume_scheduled) as before"
+logs = ["dispatch_handed_over", "runs_handed_over", "runs_still_going"]

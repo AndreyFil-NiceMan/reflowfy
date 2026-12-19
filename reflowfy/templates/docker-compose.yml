@@ -43,6 +43,9 @@ services:
       args:
         REFLOWFY_BASE_IMAGE: ${REFLOWFY_BASE_IMAGE:-reflowfy-base:latest}
     container_name: reflowfy-reflow-manager
+    # On SIGTERM the manager hands its runs over (RUN_STOP_TIMEOUT_SECONDS, 20) and lets
+    # lifecycle hooks finish (HOOK_TIMEOUT_SECONDS + 5); docker's default is 10 s.
+    stop_grace_period: 2m
     # A source or destination on this machine is http://host.docker.internal:<port>
     # (Docker Desktop has the name; on Linux this line adds it).
     extra_hosts:

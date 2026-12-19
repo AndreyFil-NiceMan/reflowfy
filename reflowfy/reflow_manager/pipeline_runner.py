@@ -430,9 +430,10 @@ class PipelineRunner(Recovery):
         self._total_batches[execution_id] = total_batches
 
         # Phase 2: keep the in-flight window full until every job has finished
-        dispatched, completed, failed = self._drive_execution(
-            execution_id, pipeline_name, effective_rate_limit
-        )
+        drive_counts = self._drive_execution(execution_id, pipeline_name, effective_rate_limit)
+        if drive_counts is None:
+            return  # handed over to the next manager (dispatch_handed_over)
+        dispatched, completed, failed = drive_counts
         logger.info(
             "Execution drive ended: %d dispatched, %d completed, %d failed",
             dispatched,

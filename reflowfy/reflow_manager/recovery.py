@@ -146,9 +146,10 @@ class Recovery(DriveLoop):
                 "jobs_in_flight": counts[JobState.DISPATCHED] + counts[JobState.RUNNING],
             },
         )
-        dispatched, completed, failed = self._drive_execution(
-            execution_id, pipeline_name, effective_rate_limit
-        )
+        drive_counts = self._drive_execution(execution_id, pipeline_name, effective_rate_limit)
+        if drive_counts is None:
+            return  # handed over to the next manager (dispatch_handed_over)
+        dispatched, completed, failed = drive_counts
         logger.info(
             "Resumed execution drive ended: %d dispatched, %d completed, %d failed",
             dispatched,

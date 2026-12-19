@@ -523,12 +523,13 @@ def test_database_errors_back_off_exponentially_and_reset_after_a_good_step(db, 
 
     async def record_sleep(seconds):
         sleeps.append(seconds)
+        return False  # the manager is not stopping
 
     def broken_rollback():
         raise RuntimeError("connection gone too")
 
     monkeypatch.setattr(runner, "_drive_step", step)
-    monkeypatch.setattr(loop_mod.asyncio, "sleep", record_sleep)
+    monkeypatch.setattr(loop_mod, "_wait_unless_stopping", record_sleep)
     monkeypatch.setattr(runner.job_manager.db, "rollback", broken_rollback)
 
     result = asyncio.run(runner._drive_async("e", "p", None, "me"))
@@ -566,6 +567,7 @@ def test_kafka_down_backs_off_within_half_the_lease_and_keeps_the_run(db, monkey
         nonlocal database_down
         database_down = False
         sleeps.append(seconds)
+        return False  # the manager is not stopping
 
     def commit():
         if database_down:
@@ -573,7 +575,7 @@ def test_kafka_down_backs_off_within_half_the_lease_and_keeps_the_run(db, monkey
         real_commit()
 
     monkeypatch.setattr(runner, "_drive_step", step)
-    monkeypatch.setattr(loop_mod.asyncio, "sleep", record_sleep)
+    monkeypatch.setattr(loop_mod, "_wait_unless_stopping", record_sleep)
     monkeypatch.setattr(loop_mod, "DRIVER_LEASE_SECONDS", 30.0)
     monkeypatch.setattr(runner.job_manager.db, "commit", commit)
 

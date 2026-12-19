@@ -937,6 +937,13 @@ async def _shutdown() -> None:
     stop_start_poller()
     stop_content_dedup_scheduler()
     lifecycle.stop_hook_sweeper()
+    # Nothing starts a run any more: hand the ones in flight over (start.stop_runs).
+    import asyncio
+
+    from reflowfy.reflow_manager.start import stop_runs
+
+    # In a thread: the wait (up to RUN_STOP_TIMEOUT_SECONDS) must not freeze this loop.
+    await asyncio.to_thread(stop_runs, timeout=float(os.getenv("RUN_STOP_TIMEOUT_SECONDS", "20")))
     # Let lifecycle hooks in flight finish (each is bounded by HOOK_TIMEOUT_SECONDS).
     if not lifecycle.wait_for_hooks(timeout=lifecycle.hook_timeout_seconds() + 5):
         logger.warning(

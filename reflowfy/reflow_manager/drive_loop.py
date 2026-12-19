@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 import socket
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -79,6 +80,32 @@ STALL_WARN_SECONDS = 600.0  # warn when jobs are in flight but none finished thi
 DRIVER_LEASE_SECONDS = float(os.getenv("DRIVER_LEASE_SECONDS", "60"))
 
 DRIVER_RETRY_SECONDS = 15.0
+
+
+#: Set while the service stops (``start.stop_runs``). Every loop stops sending, as for a
+#: pause, and leaves its execution ``running`` with its lease released, for the next
+#: manager to take over. Left to the interpreter's exit, a loop kept going and the next
+#: local job failed ("cannot schedule new futures after shutdown"), recorded as a failure.
+STOPPING = threading.Event()
+
+
+async def _wait_unless_stopping(seconds: float) -> bool:
+    """Wait ``seconds`` (between lease claims, or backing off a database or Kafka
+    outage); True as soon as the manager stops.
+
+    It waits on ``STOPPING`` itself (in a thread, the loop stays free), so a stop that
+    lands during the wait ends it at once instead of holding ``stop_runs`` for it.
+    """
+    return await asyncio.to_thread(STOPPING.wait, seconds)
+
+
+def _hand_over() -> None:
+    """End a loop of a stopping manager: the execution stays ``running``, its lease is
+    released by ``_drive_execution``, and the next manager's recovery takes it over."""
+    logger.info(
+        "The manager is stopping; this dispatch loop hands its run over",
+        extra={"event": "dispatch_handed_over"},
+    )
 
 
 def _finished_count(completed: int, failed: int, deduplicated: int) -> int:
@@ -159,18 +186,19 @@ class DriveLoop:
         execution_id: str,
         pipeline_name: str,
         effective_rate_limit: Optional[float],
-    ) -> Tuple[int, int, int]:
+    ) -> Optional[Tuple[int, int, int]]:
         """Phase 2: dispatch jobs until every one has finished, then set the final state.
 
         Only one loop may drive an execution — a second one would double the dispatch
         rate. Ownership is a lease on the execution row (see DRIVER_LEASE_SECONDS).
 
         Returns:
-            Final (dispatched, completed, failed) counts.
+            Final (dispatched, completed, failed) counts, or None when the manager
+            stopped and the loop handed the run over (it has not ended).
         """
         driver_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         try:
-            result: Tuple[int, int, int] = _run_async(
+            result: Optional[Tuple[int, int, int]] = _run_async(
                 self._drive_async(execution_id, pipeline_name, effective_rate_limit, driver_id)
             )
             return result
@@ -188,7 +216,8 @@ class DriveLoop:
     async def _wait_for_driver_lease(self, execution_id: str, driver_id: str) -> bool:
         """Claim the dispatch lease, standing by while a live loop holds it.
 
-        Returns False if the execution stops running while waiting.
+        Returns False if the execution stops running while waiting, or this manager
+        stops (``STOPPING``): the live holder keeps the run.
         """
         announced = False
         while True:
@@ -213,7 +242,8 @@ class DriveLoop:
                     extra={"event": "driver_standby"},
                 )
                 announced = True
-            await asyncio.sleep(DRIVER_RETRY_SECONDS)
+            if await _wait_unless_stopping(DRIVER_RETRY_SECONDS):
+                return False
 
     @bind_log_context("execution_id", "pipeline_name")
     async def _drive_async(
@@ -222,10 +252,13 @@ class DriveLoop:
         pipeline_name: str,
         effective_rate_limit: Optional[float],
         driver_id: str,
-    ) -> Tuple[int, int, int]:
+    ) -> Optional[Tuple[int, int, int]]:
         """The drive loop. One event loop for the whole execution, so the Kafka
-        producer is created once and closed at the end."""
+        producer is created once and closed at the end. None: handed over."""
         if not await self._wait_for_driver_lease(execution_id, driver_id):
+            if STOPPING.is_set():
+                _hand_over()
+                return None
             logger.info(
                 "Execution is no longer running; not dispatching",
                 extra={"event": "dispatch_skipped"},
@@ -247,6 +280,9 @@ class DriveLoop:
         db_backoff = 0.0
         try:
             while True:
+                if STOPPING.is_set():
+                    _hand_over()
+                    return None
                 try:
                     result = await self._drive_step(
                         execution_id,
@@ -271,7 +307,9 @@ class DriveLoop:
                         self.job_manager.db.rollback()
                     except Exception:
                         pass  # the connection is gone; the next query reconnects
-                    await asyncio.sleep(db_backoff)
+                    if await _wait_unless_stopping(db_backoff):
+                        _hand_over()
+                        return None
                     continue
                 except DispatchUnavailable as e:
                     # Kafka down: the jobs wait in Postgres, as for a database error. Ending
@@ -289,7 +327,9 @@ class DriveLoop:
                         self.job_manager.db.commit()  # don't hold a connection while waiting
                     except Exception:
                         pass  # the next pass's query reconnects, or retries as a DB error
-                    await asyncio.sleep(db_backoff)
+                    if await _wait_unless_stopping(db_backoff):
+                        _hand_over()
+                        return None
                     continue
                 db_backoff = 0.0
                 if result is not None:
@@ -473,6 +513,8 @@ class DriveLoop:
             # chunk=False: a token is already spent, so only a pause or a lost lease
             # may stop the send; the chunk running out must not drop the job.
             nonlocal last_check, stop, rate_changed
+            if STOPPING.is_set():  # like a pause: the job in hand finishes, no next one
+                return True
             now = time.time()
             if chunk and now - started >= DISPATCH_CHUNK_SECONDS:
                 return True
