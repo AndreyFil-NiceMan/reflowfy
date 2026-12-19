@@ -1,6 +1,7 @@
 """`reflowfy test` runs the pipelines a job starts, at the call (``--follow-starts``)."""
 
 import asyncio
+import gc
 import json
 import threading
 import time
@@ -643,6 +644,19 @@ def test_render_the_notes_and_the_verb() -> None:
 # ----- per-record timeouts: a followed run's time does not count ---------------------------
 
 
+@pytest.fixture
+def no_collection_pauses() -> Any:
+    """Automatic garbage collection off for a test that times a step against a 50 ms
+    budget: in a process holding the whole unit suite, a full collection that lands in
+    the step's own time takes ~80 ms (measured), a pause of the process that is no part
+    of the step and would time it out."""
+    gc.disable()
+    try:
+        yield
+    finally:
+        gc.enable()
+
+
 def _slow_follower(request: StartRequest, depth: int) -> None:
     time.sleep(0.2)  # a child run, far over the 50 ms timeouts below
 
@@ -707,12 +721,14 @@ def _timed(pipeline: str, own_s: float, follower: Any = _slow_follower) -> Any:
         return run_pipeline(pipeline, params={"own_s": own_s}, wrap=False)
 
 
+@pytest.mark.usefixtures("no_collection_pauses")
 def test_a_followed_run_does_not_count_toward_the_steps_timeout() -> None:
     result = _timed(_Timed.name, own_s=0)
 
     assert result.ok, result.error
 
 
+@pytest.mark.usefixtures("no_collection_pauses")
 def test_a_followed_run_off_the_loop_does_not_trip_the_timeout() -> None:
     # Plain asyncio.wait_for would fire here: the loop is free while the child runs.
     result = _timed(_TimedThreaded.name, own_s=0)
@@ -741,6 +757,7 @@ def test_not_following_the_timeout_is_asyncio_wait_for() -> None:
     assert "timed out after 0.05s" in str(result.error)
 
 
+@pytest.mark.usefixtures("no_collection_pauses")
 @pytest.mark.parametrize("own_s, timed_out", [(0, False), (10, True)])
 def test_a_record_destination_route_while_following(own_s: float, timed_out: bool) -> None:
     from reflowfy.core.async_utils import run_coroutine_sync
@@ -841,6 +858,7 @@ class _Siblings(_Parent):
         return [follow_one_asks_one_waits]
 
 
+@pytest.mark.usefixtures("no_collection_pauses")
 def test_a_sibling_record_is_not_timed_out_by_a_run_that_blocks_the_loop() -> None:
     with follow_starts(lambda request, depth: time.sleep(0.5)):
         result = run_pipeline(_Siblings.name, wrap=False)
