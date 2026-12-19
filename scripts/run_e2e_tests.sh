@@ -284,6 +284,11 @@ parallel = true
 branch = true
 source = reflowfy
 sigterm = true
+# In local mode the manager runs jobs in-process, and the JobStore's SQLAlchemy async
+# engine switches greenlets: without greenlet here the tracer's frame stack falls out
+# of step at the first switch and the rest of that thread is recorded wrong or not at
+# all (lines that ran, e.g. a run thread's hand-over, read as never reached).
+concurrency = thread,greenlet
 COVEOF
     log_success "  E2E coverage on: data in $E2E_COVERAGE_DIR"
 fi
