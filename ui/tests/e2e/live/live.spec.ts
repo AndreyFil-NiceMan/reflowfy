@@ -195,5 +195,9 @@ test('a run queued for later sits in the DLQ until it is cancelled', async ({ pa
 test('the system page reads the manager’s health', async ({ page }) => {
   await open(page, '/system')
   await titled(page, 'System')
-  await expect(page.getByRole('main')).not.toBeEmpty()
+  // GET /system/health of the local stack: the real Postgres, and no worker processes.
+  const services = page.getByRole('list', { name: 'Service health' })
+  await expect(services.getByRole('listitem').filter({ hasText: 'Postgres' })).toContainText(/\d+ of \d+ connections/)
+  await expect(services.getByRole('listitem').filter({ hasText: /^Manager/ })).toContainText('reflow-manager')
+  await expect(page.getByRole('region', { name: 'Workers' })).toContainText('the manager runs every job itself')
 })

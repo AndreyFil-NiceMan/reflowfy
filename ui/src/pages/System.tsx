@@ -4,9 +4,11 @@ import { systemPods, syncStreams } from '../api/analytics'
 import { Crumbs } from '../components/Crumbs'
 import { useNow } from '../components/bits'
 import { LEVEL_LABEL, NeedsLevel, useLevel } from '../components/levels'
-import { num } from '../lib/format'
+import { ago, num } from '../lib/format'
+import type { SystemHealth } from '../api/types'
 
-/** Service health (always), history sync (GET /analytics/status), pods (GET /analytics/system, telemetry). */
+/** Service health and the worker processes (GET /system/health when live), history sync
+ * (GET /analytics/status), pods (GET /analytics/system, telemetry). */
 export function System() {
   const executions = useStore((s) => s.executions)
   const dlq = useStore((s) => s.dlq)
@@ -14,7 +16,8 @@ export function System() {
   const { level, history, telemetry } = useLevel()
   const now = useNow(1000)
   const day = useStore((s) => s.day)
-  const ov = useMemo(() => overview({ executions, day }), [executions, day])
+  const health = useStore((s) => s.health)
+  const ov = useMemo(() => overview({ executions, day, health }), [executions, day, health])
   const busy = executions.filter((e) => e.state === 'running').length
   const pods = useMemo(() => systemPods(Math.min(6, busy)), [busy])
   const streams = syncStreams(syncedAt, now)
@@ -46,8 +49,16 @@ export function System() {
       <div className="stat-row">
         <div className="stat">
           <span className="k">Workers online</span>
-          <span className="v num">{telemetry ? '6' : '—'}</span>
-          <span className="s">{telemetry ? `${Math.min(6, busy)} busy · 6 partitions` : 'needs telemetry'}</span>
+          <span className="v num">{health ? (health.mode === 'local' ? '—' : health.online) : telemetry ? '6' : '—'}</span>
+          <span className="s">
+            {health
+              ? health.mode === 'local'
+                ? 'local mode: the manager runs the jobs'
+                : `${health.busy} busy · ${health.partitions} partitions`
+              : telemetry
+                ? `${Math.min(6, busy)} busy · 6 partitions`
+                : 'needs telemetry'}
+          </span>
         </div>
         <div className="stat">
           <span className="k">DLQ depth</span>
@@ -105,6 +116,8 @@ export function System() {
         )}
       </section>
 
+      {health && <Workers health={health} now={now} />}
+
       <section className="panel" aria-labelledby="h-pods">
         <div className="panel-head">
           <h2 id="h-pods">Pods</h2>
@@ -148,6 +161,67 @@ export function System() {
         )}
       </section>
     </>
+  )
+}
+
+const WORKER_LIGHT = { online: 'light-ok', stale: 'light-degraded', stopped: '' } as const
+
+/** Every outcome the worker counted, for the cell's tooltip: "completed 41 · redelivered 1". */
+const outcomeList = (outcomes: Record<string, number>): string =>
+  Object.entries(outcomes)
+    .map(([outcome, n]) => `${outcome} ${num(n)}`)
+    .join(' · ')
+
+/** The worker processes' own rows: what each holds and runs now, and when it last beat. */
+function Workers({ health, now }: { health: SystemHealth; now: number }) {
+  return (
+    <section className="panel" aria-labelledby="h-workers">
+      <div className="panel-head">
+        <h2 id="h-workers">Workers</h2>
+        <span className="meta">each worker writes its own row every few seconds</span>
+      </div>
+      {health.mode === 'local' ? (
+        <p className="empty">Local mode: the manager runs every job itself, so there are no worker processes.</p>
+      ) : health.workers.length === 0 ? (
+        <p className="empty">No worker has reported in the last hour.</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="table stack-sm">
+            <thead>
+              <tr>
+                <th scope="col">Worker</th>
+                <th scope="col">State</th>
+                <th scope="col">Partitions</th>
+                <th scope="col">Doing</th>
+                <th scope="col" className="r">
+                  Jobs done · failed
+                </th>
+                <th scope="col">Last beat</th>
+              </tr>
+            </thead>
+            <tbody>
+              {health.workers.map((w) => (
+                <tr key={w.worker_id}>
+                  <td className="mono s-a" title={w.worker_id}>
+                    {w.hostname}
+                  </td>
+                  <td className="s-e">
+                    <span className={`light ${WORKER_LIGHT[w.status]}`} aria-hidden="true" /> {w.status}
+                  </td>
+                  <td className="mono s-b">{w.partitions.length ? w.partitions.join(', ') : '—'}</td>
+                  <td className="mono dim s-c">{w.current_job_id ?? 'idle'}</td>
+                  <td className="r num s-d" title={outcomeList(w.job_outcomes)}>
+                    {num(w.job_outcomes.completed ?? 0)} ·{' '}
+                    <span className={w.job_outcomes.failed ? 'fail-text' : ''}>{num(w.job_outcomes.failed ?? 0)}</span>
+                  </td>
+                  <td className="dim s-c">{ago(w.heartbeat_at, now)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   )
 }
 

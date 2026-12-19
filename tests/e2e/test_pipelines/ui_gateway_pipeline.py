@@ -112,3 +112,53 @@ class E2EUiGatewayDescribedPipeline(AbstractPipeline[RuntimeParams]):
         self, records: Records, runtime_params: RuntimeParams
     ) -> BaseDestination:
         return e2e_console()
+
+
+class _UndescribableSource:
+    """What define_source builds for the pipeline below: its own describe() fails."""
+
+    def describe(self) -> Any:
+        raise AttributeError("config is not a dict")
+
+
+class E2EUiGatewayUndescribablePipeline(AbstractPipeline[RuntimeParams]):
+    """Never run: a source whose describe() raises is shown as "needs a run" (None); the
+    pipeline list still answers for every pipeline."""
+
+    name = "e2e_ui_gateway_undescribable"
+
+    def define_source(self, runtime_params: RuntimeParams) -> Any:
+        return _UndescribableSource()
+
+    def define_transformations(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> Transformations:
+        return []
+
+    def define_destination(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> BaseDestination:
+        return e2e_console()
+
+
+class _SourceWithoutDescribe:
+    """A duck source that has no describe() at all."""
+
+
+class E2EUiGatewayDuckSourcePipeline(AbstractPipeline[RuntimeParams]):
+    """Never run: a source with no describe() is shown as "needs a run" (None)."""
+
+    name = "e2e_ui_gateway_duck_source"
+
+    def define_source(self, runtime_params: RuntimeParams) -> Any:
+        return _SourceWithoutDescribe()
+
+    def define_transformations(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> Transformations:
+        return []
+
+    def define_destination(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> BaseDestination:
+        return e2e_console()

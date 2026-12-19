@@ -50,6 +50,8 @@ FORWARDED: Tuple[Tuple[str, str], ...] = (
     ("POST", "/dlq/schedule"),
     ("GET", "/archive/jobs"),
     ("GET", "/archive/jobs/{job_id}"),
+    # The platform's health, part by part (manager, Postgres, Kafka, workers)
+    ("GET", "/system/health"),
 )
 
 #: Manager answers passed on as they are; any other error becomes a 502.

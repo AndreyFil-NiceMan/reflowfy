@@ -315,28 +315,44 @@ def test_the_managers_pipeline_list_hides_credentials_in_config() -> None:
 
 def test_the_pipeline_routes_run_in_the_threadpool_not_on_the_event_loop() -> None:
     """to_dict calls the pipelines' own hooks (once each), which may block: an ``async def``
-    route ran them on the event loop every other request waits on."""
+    route ran them on the event loop every other request waits on. Every route of either
+    service that describes a pipeline is a plain ``def``, wherever it is mounted."""
+    import ast
     import inspect
+    import textwrap
 
     from fastapi.routing import APIRoute
 
     from reflowfy.api.app import create_app
     from reflowfy.reflow_manager.app import app as manager
 
-    def endpoints(app: Any) -> Dict[str, Any]:
-        return {
-            r.path: r.endpoint
-            for r in app.routes
-            if isinstance(r, APIRoute) and r.path in ("/pipelines", "/pipelines/{pipeline_name}")
-        }
+    pipelines = {"pipeline", "p", "pipeline_obj"}  # the receivers of a pipeline's to_dict()
 
-    served = {
-        **endpoints(create_app()),
-        **{f"manager {k}": v for k, v in endpoints(manager).items()},
+    def describes_a_pipeline(fn: Any) -> bool:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+        return any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "to_dict"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in pipelines
+            for node in ast.walk(tree)
+        )
+
+    describing = {
+        f"{name} {route.path}": route.endpoint
+        for name, app in (("api", create_app()), ("manager", manager))
+        for route in app.routes
+        if isinstance(route, APIRoute) and describes_a_pipeline(route.endpoint)
     }
 
-    assert set(served) == {"/pipelines", "manager /pipelines", "manager /pipelines/{pipeline_name}"}
-    assert not [path for path, fn in served.items() if inspect.iscoroutinefunction(fn)]
+    assert {
+        "api /pipelines",
+        "manager /pipelines",
+        "manager /pipelines/{pipeline_name}",
+        "manager /stats/pipelines/{pipeline_name}",
+    } <= set(describing)
+    assert not [path for path, fn in describing.items() if inspect.iscoroutinefunction(fn)]
 
 
 class _FailsToDescribe(AbstractPipeline[RuntimeParams]):
@@ -377,6 +393,58 @@ def test_a_source_that_cannot_be_described_is_tried_once_per_process(caplog: Any
         "ConnectionError",
     )
     assert "db down" not in logged.getMessage()  # the type, not the message
+
+
+class _DescribeRaises:
+    """A duck source whose own describe() fails (a config that is not a dict)."""
+
+    def describe(self) -> Dict[str, Any]:
+        raise AttributeError("'str' object has no attribute 'items'")
+
+
+class _SourceDescribeFails(AbstractPipeline[RuntimeParams]):
+    name = "console_meta_source_describe_fails"
+    hook_calls = 0
+
+    def define_source(self, runtime_params: Any) -> Any:
+        return _DescribeRaises()
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        type(self).hook_calls += 1
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        return console_destination()
+
+    def health_check(self) -> bool:
+        return True
+
+
+def test_a_source_whose_describe_raises_is_not_describable_not_a_failed_list(
+    caplog: Any,
+) -> None:
+    """Only the hooks used to be guarded: a describe() that raised escaped to_dict, and
+    every GET /pipelines answered 500 for the whole list, on every poll."""
+    caplog.set_level("INFO")
+    pipeline = _SourceDescribeFails()
+
+    assert pipeline.to_dict()["source"] is None
+    assert pipeline.to_dict()["destination"] == {"type": "ConsoleDestination"}
+    (logged,) = [r for r in caplog.records if getattr(r, "event", "") == "pipeline_not_describable"]
+    assert (logged.part, logged.error_type) == ("source", "AttributeError")
+
+
+def test_the_transformation_names_come_from_the_one_description() -> None:
+    """get_transformation_names reads the description worked out once per process: it
+    used to call define_transformations again, and log a failure again, on every call."""
+    pipeline = _SourceDescribeFails()
+    _SourceDescribeFails.hook_calls = 0
+
+    assert pipeline.get_transformation_names() == []
+    assert pipeline.get_transformation_names() == []
+    pipeline.to_dict()
+
+    assert _SourceDescribeFails.hook_calls == 1
 
 
 class _SlowToDescribe(AbstractPipeline[RuntimeParams]):

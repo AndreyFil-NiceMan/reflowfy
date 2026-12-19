@@ -195,6 +195,12 @@ class TestUiGateway:
         assert any(s and s["type"] == "pushed records" for s in pushed), pushed
         assert any(s and s["type"] != "pushed records" for s in pushed), pushed
         assert any(p["has_end_hook"] for p in listed.values())
+        # A source whose own describe() raises: that part needs a run, the rest is shown.
+        undescribable = listed["e2e_ui_gateway_undescribable"]
+        assert undescribable["source"] is None, undescribable
+        assert undescribable["destination"] == {"type": "ConsoleDestination"}, undescribable
+        # One with no describe() at all: needs a run as well.
+        assert listed["e2e_ui_gateway_duck_source"]["source"] is None
 
     def test_a_run_is_read_back_through_the_api(
         self, api, reflow_client, wait_for_pipeline_completion
@@ -267,3 +273,18 @@ class TestUiGateway:
             answer = api.get(f"/ui/{asset}")
             assert answer.status_code == 200, asset
             assert answer.headers["x-content-type-options"] == "nosniff"
+
+    def test_the_system_health_reads_the_real_postgres_through_the_api(self, api):
+        # The local stack: no Kafka and no worker processes, jobs run in the manager.
+        report = api.get("/system/health")
+        assert report.status_code == 200, report.text
+        body = report.json()
+        assert (body["status"], body["mode"], body["workers"]) == ("ok", "local", [])
+        by_name = {c["name"]: c for c in body["components"]}
+        assert list(by_name) == ["manager", "postgres", "workers"]
+        assert by_name["manager"]["detail"] == f"reflow-manager {__version__}"
+        postgres = by_name["postgres"]
+        assert postgres["status"] == "ok"
+        # Read from the server itself: this test's own client is one of the sessions.
+        assert 0 < postgres["connections"] < postgres["max_connections"]
+        assert by_name["workers"]["detail"] == "jobs run in the manager (local mode)"

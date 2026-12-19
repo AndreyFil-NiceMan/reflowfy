@@ -170,3 +170,40 @@ class TestDLQ:
             "/dlq/schedule", json={"pipeline_name": "dist_no_such_pipeline", "job_payload": {}}
         )
         assert response.status_code == 404
+
+
+class TestSystemHealth:
+    def test_the_workers_hold_every_partition_and_report_the_jobs_they_ran(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        def report() -> Dict[str, Any]:
+            answer = manager.http.get("/system/health")
+            assert answer.status_code == 200, answer.text
+            return answer.json()
+
+        def ran(body: Dict[str, Any]) -> int:
+            return sum(w["job_outcomes"].get("completed", 0) for w in body["workers"])
+
+        before = report()
+        assert before["mode"] == "distributed"
+        by_name = {c["name"]: c for c in before["components"]}
+        assert by_name["kafka"]["status"] == "ok", by_name["kafka"]
+        topic_partitions = [p["partition"] for p in by_name["kafka"]["partitions"]]
+        online = [w for w in before["workers"] if w["status"] == "online"]
+        assert online, before["workers"]
+        held = [p for w in online for p in w["partitions"]]
+        # The consumer group gives each partition to exactly one online worker.
+        assert sorted(held) == sorted(topic_partitions)
+        assert by_name["workers"]["unassigned_partitions"] == []
+        assert by_name["workers"]["online"] == len(online)
+
+        execution = manager.run(PIPELINE, params(total=300, per_job=100))
+        assert manager.wait(execution)["state"] == "completed"
+        assert_exactly_once(sink, channel, list(range(1, 301)))
+
+        # Counted by the workers between two beats. Other tests run jobs meanwhile, so
+        # the total grows by at least this run's three jobs.
+        deadline = time.monotonic() + 60
+        while ran(report()) < ran(before) + 3:
+            assert time.monotonic() < deadline, "the workers' counts never took the jobs in"
+            time.sleep(1)

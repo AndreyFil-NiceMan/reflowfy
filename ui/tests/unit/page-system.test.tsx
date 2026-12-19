@@ -1,7 +1,7 @@
 import { screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { DLQ } from '../../src/api/mockData'
-import { fakeApi, noApi } from './fakeApi'
+import { fakeApi, noApi, systemHealth } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
 
 const stat = (k: string) => screen.getByText(k).closest('.stat') as HTMLElement
@@ -46,5 +46,72 @@ describe('System on the API', () => {
     expect(region('History sync')).toHaveTextContent('Needs analytics (ClickHouse history)')
     expect(region('Pods')).toHaveTextContent('Needs telemetry (the collector)')
     expect(stat('DLQ depth')).toHaveTextContent('0 due now')
+  })
+})
+
+describe('System reads GET /system/health', () => {
+  it('lists the services and each worker, its partitions and what it runs', async () => {
+    const fake = fakeApi()
+    fake.db.health = systemHealth()
+    await renderAt('/system')
+    await onSource('live')
+    const services = screen.getByRole('list', { name: 'Service health' })
+    await within(services).findByText('Kafka')
+    expect(within(services).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      expect.stringContaining('reflowfy-api 9.9.9'),
+      expect.stringContaining('reflow-manager 9.9.9'),
+      expect.stringContaining('31 of 200 connections'),
+      expect.stringContaining('reflow.jobs lag 2,184'),
+      expect.stringContaining('partition 2 held by no worker'),
+    ])
+    expect(within(services).getByText('Workers').closest('.service')?.querySelector('.light')).toHaveClass('light-degraded')
+    expect(stat('Workers online')).toHaveTextContent('2')
+    expect(stat('Workers online')).toHaveTextContent('1 busy · 3 partitions')
+    const rows = within(region('Workers')).getAllByRole('row').slice(1)
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringMatching(/worker-a.*online.*0.*j-0042.*41 · 2/),
+      expect.stringMatching(/worker-b.*online.*1.*idle/),
+      expect.stringMatching(/worker-c.*stale.*2.*idle.*41 · 0/),
+    ])
+    // The cell counts completed and failed; every outcome the worker counted is in its title.
+    expect(rows[0].querySelector('td.num')).toHaveAttribute('title', 'completed 41 · failed 2 · redelivered 1')
+    expect(fake.sent('GET', /^\/system\/health$/).length).toBeGreaterThan(0)
+  })
+
+  it('says a local deployment has no worker processes', async () => {
+    const fake = fakeApi()
+    fake.db.health = systemHealth({
+      status: 'ok',
+      mode: 'local',
+      components: [
+        { name: 'manager', status: 'ok', detail: 'reflow-manager 9.9.9' },
+        { name: 'postgres', status: 'ok', detail: '4 of 100 connections · 0.8 ms' },
+        { name: 'workers', status: 'ok', detail: 'jobs run in the manager (local mode)' },
+      ],
+      workers: [],
+    })
+    await renderAt('/system')
+    await onSource('live')
+    expect(await within(region('Workers')).findByText(/the manager runs every job itself/)).toBeInTheDocument()
+    expect(stat('Workers online')).toHaveTextContent('local mode: the manager runs the jobs')
+    expect(screen.getByRole('list', { name: 'Service health' })).toHaveTextContent('jobs run in the manager (local mode)')
+  })
+
+  it('says when no worker reported in the last hour', async () => {
+    const fake = fakeApi()
+    fake.db.health = systemHealth({ workers: [] })
+    const { unmount } = await renderAt('/system')
+    await onSource('live')
+    expect(await within(region('Workers')).findByText('No worker has reported in the last hour.')).toBeInTheDocument()
+    unmount()
+  })
+
+  it('a manager without the route: no Workers panel, the API and manager strip', async () => {
+    fakeApi()
+    await renderAt('/system')
+    await onSource('live')
+    const services = screen.getByRole('list', { name: 'Service health' })
+    expect(within(services).getAllByRole('listitem')).toHaveLength(2)
+    expect(screen.queryByRole('region', { name: 'Workers' })).toBeNull()
   })
 })

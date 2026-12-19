@@ -1114,9 +1114,11 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
 
         Metadata only: the hook is called with no records and :meth:`describe_params`,
         which a real ``define_transformations`` may not handle, so a failure here means
-        "not listable", not a broken pipeline.
+        "not listable", not a broken pipeline. Read from the description worked out once
+        per process (``_code_description``), so the hook runs, and a failure is logged,
+        once.
         """
-        return [step["name"] for step in self.describe_steps()]
+        return list(self._code_description["transformations"])
 
     def describe_params(self) -> P:
         """The params a description without a run hands the hooks: the parameters'
@@ -1160,7 +1162,15 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         if isinstance(source, list):
             return {"type": "list", "config": {"records": f"{len(cast(List[Any], source))} items"}}
         describe = getattr(source, "describe", None)
-        return cast(Dict[str, Any], describe()) if callable(describe) else None
+        if not callable(describe):
+            return None
+        try:
+            # A custom source's own describe (or a config that is not a dict) can raise
+            # too: that is "not describable" as well, not a 500 for the whole list.
+            return cast(Dict[str, Any], describe())
+        except Exception as exc:
+            self._not_describable("source", exc)
+            return None
 
     def describe_destination(self) -> Optional[Dict[str, Any]]:
         """The classes ``define_destination`` returns with no records and the defaults

@@ -235,3 +235,38 @@ export interface Overview {
   incident: { at: string; label: string } | null
   failures_by_type: { error_type: string; count: number; pipelines: string[] }[]
 }
+
+/** One part of GET /system/health: manager, postgres, kafka (distributed) or workers. */
+export interface HealthComponent {
+  name: string
+  status: ServiceStatus
+  detail: string
+}
+
+/** A worker process's row (distributed mode), as the manager judges it. */
+export interface WorkerProcess {
+  worker_id: string
+  hostname: string
+  version: string
+  status: 'online' | 'stale' | 'stopped'
+  started_at: string | null
+  heartbeat_at: string | null
+  partitions: number[]
+  current_job_id: string | null
+  current_execution_id: string | null
+  /** Deliveries by outcome (completed, failed, redelivered, superseded, ...). */
+  job_outcomes: Record<string, number>
+}
+
+/** GET /system/health. */
+export interface SystemHealth {
+  status: ServiceStatus
+  checked_at: string | null
+  mode: ExecutionMode
+  components: HealthComponent[]
+  workers: WorkerProcess[]
+  /** The workers component's counts; zero in local mode. */
+  online: number
+  busy: number
+  partitions: number
+}

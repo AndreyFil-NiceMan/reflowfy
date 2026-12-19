@@ -28,6 +28,8 @@ import type {
   Overview,
   Pipeline,
   Schedule,
+  ServiceHealth,
+  SystemHealth,
 } from './types'
 
 interface State {
@@ -48,6 +50,8 @@ interface State {
   /** The manager's last 24 hours (/stats/overview?since=, /stats/errors?since=); null in the
    * mock, before the first poll, or from a manager without those routes. */
   day: live.Day | null
+  /** GET /system/health; null in the mock, before it answers, or from a manager without it. */
+  health: SystemHealth | null
   version: number
 }
 
@@ -65,6 +69,7 @@ let state: State = {
   config: null,
   poll_error: null,
   day: null,
+  health: null,
   version: 0,
 }
 
@@ -528,9 +533,19 @@ export function useDayOnOpen() {
   }, [])
 }
 
+/** Apart from the catalog: a manager without the route (or a probe that fails) must not stop
+ * the rest of the console from loading. */
+async function pollHealth() {
+  try {
+    commit({ health: await live.read.health() })
+  } catch {
+    commit({ health: null })
+  }
+}
+
 async function refresh(what: 'executions' | 'all' = 'executions') {
   try {
-    if (what === 'all') await pollCatalog()
+    if (what === 'all') await Promise.all([pollCatalog(), pollHealth()])
     await pollExecutions()
   } catch (err) {
     commit({ poll_error: message(err) })
@@ -761,7 +776,9 @@ export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' {
 
 /** The overview: the mock's; when live, the manager's last 24 hours (`state.day`) where it
  * answered, else what the executions in hand say. */
-export function overview(s: { executions: Execution[]; day?: live.Day | null }): Overview {
+const SERVICE_NAMES: Record<string, string> = { manager: 'Manager', postgres: 'Postgres', kafka: 'Kafka', workers: 'Workers' }
+
+export function overview(s: { executions: Execution[]; day?: live.Day | null; health?: SystemHealth | null }): Overview {
   if (!isLive()) return mockOverview(s)
   const DAY = 24 * 3600_000
   const now = Date.now()
@@ -807,12 +824,19 @@ export function overview(s: { executions: Execution[]; day?: live.Day | null }):
     }
   }
   const down = Boolean(state.poll_error)
+  const health = s.health ?? null
+  const api: ServiceHealth = {
+    name: 'API',
+    status: down ? 'degraded' : 'ok',
+    detail: state.config ? `reflowfy-api ${state.config.version}` : 'answering',
+  }
+  const services: ServiceHealth[] =
+    health && !down
+      ? [api, ...health.components.map((c) => ({ ...c, name: SERVICE_NAMES[c.name] ?? c.name }))]
+      : [api, { name: 'Manager', status: down ? 'down' : 'ok', detail: down ? (state.poll_error ?? '') : 'answering through the API' }]
   return {
-    services: [
-      { name: 'API', status: down ? 'degraded' : 'ok', detail: state.config ? `reflowfy-api ${state.config.version}` : 'answering' },
-      { name: 'Manager', status: down ? 'down' : 'ok', detail: down ? (state.poll_error ?? '') : 'answering through the API' },
-    ],
-    workers: { online: 0, busy: 0, partitions: 0 },
+    services,
+    workers: health ? { online: health.online, busy: health.busy, partitions: health.partitions } : { online: 0, busy: 0, partitions: 0 },
     jobs_last_24h: {
       completed: fromManager ? hourSum('completed') : sum((e) => e.jobs.completed),
       failed: fromManager ? hourSum('failed') : sum((e) => e.jobs.failed),

@@ -1,6 +1,8 @@
 """Shared unit-test fixtures."""
 
+import asyncio
 import os
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -18,6 +20,9 @@ def pytest_configure(config):
         "markers", "real_claim: run WorkerExecutor._claim_job against a real database"
     )
     config.addinivalue_line("markers", "real_tools: look docker/kubectl/helm up on PATH")
+    config.addinivalue_line(
+        "markers", "real_presence: write the worker's presence row to a real database"
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +35,27 @@ def _no_worker_claim_db(request, monkeypatch):
     from reflowfy.worker.executor import WorkerExecutor
 
     monkeypatch.setattr(WorkerExecutor, "_claim_job", AsyncMock(return_value=None))
+
+
+@pytest.fixture(autouse=True)
+def _no_worker_presence_db(request, monkeypatch):
+    """A KafkaJobConsumer beats its presence row (worker/presence.py) on its database;
+    on the fake postgresql://x/y URL that is a DNS timeout per write. Stub the writes
+    unless a test opts in with @pytest.mark.real_presence.
+
+    The beat loop is stubbed too: it waits on an event that never fires. Consumer tests
+    replace ``asyncio.sleep`` (shared by every task) with one that returns at once, and
+    the real loop over stubbed writes then never gave the event loop back."""
+    if request.node.get_closest_marker("real_presence"):
+        return
+    from reflowfy.worker.presence import WorkerPresence
+
+    async def beat_until_cancelled(self: Any, partitions: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(WorkerPresence, "register", AsyncMock(return_value=None))
+    monkeypatch.setattr(WorkerPresence, "beat", AsyncMock(return_value=None))
+    monkeypatch.setattr(WorkerPresence, "run", beat_until_cancelled)
 
 
 @pytest.fixture(autouse=True)

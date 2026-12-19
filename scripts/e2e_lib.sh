@@ -236,6 +236,8 @@ wait_for_postgres() {
 wait_for_stack() {
     wait_for_service "$E2E_ES_URL/_cluster/health" "Elasticsearch" 90 || return 1
     wait_for_service "$E2E_MANAGER_URL/health" "ReflowManager" 120 || return 1
+    # The API starts after the manager (depends_on): tests reach it from the first one.
+    wait_for_service "$E2E_API_URL/health" "API" 60 || return 1
     wait_for_service "http://localhost:8091/health" "Mock HTTP server" 60 || return 1
     wait_for_service "http://localhost:8092/health" "Mock API server" 60 || {
         log_warning "Mock API server not available"

@@ -18,6 +18,7 @@ from aiokafka.errors import KafkaConnectionError, KafkaError
 from aiokafka.structs import TopicPartition
 
 import reflowfy.destinations.kafka as kafka_mod
+import reflowfy.core.kafka_lag as kafka_lag_mod
 from reflowfy.destinations.base import RetryConfig
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.destinations.kafka import KafkaDestination, kafka_destination
@@ -531,7 +532,8 @@ class TestHealthCheck:
         async def fake_sleep(seconds: float) -> None:
             slept.append(seconds)
 
-        monkeypatch.setattr(kafka_mod.asyncio, "sleep", fake_sleep)
+        # The wait is the lag computation's own (core/kafka_lag.py), not the destination's.
+        monkeypatch.setattr(kafka_lag_mod.asyncio, "sleep", fake_sleep)
 
         assert await _lag_dest()._get_consumer_lag("downstream") == 0
         assert slept == [0.5]

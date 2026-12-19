@@ -158,6 +158,47 @@ async def health_check() -> Any:
     }
 
 
+@app.get("/system/health")
+async def system_health() -> Dict[str, Any]:
+    """The platform part by part: this manager, Postgres, Kafka and the workers
+    (distributed mode), each ok / degraded / down (``system_health.py``)."""
+    import os
+
+    from reflowfy.core.kafka_settings import KafkaSettings, connection_kwargs
+    from reflowfy.reflow_manager import system_health
+
+    failed = list(_failed_components)
+    if not _db_ready:
+        status, detail = system_health.DOWN, "starting: database not initialized yet"
+    elif failed:
+        status, detail = system_health.DEGRADED, f"not running: {', '.join(failed)}"
+    else:
+        status, detail = system_health.OK, f"reflow-manager {__version__}"
+    component = {
+        "name": "manager",
+        "status": status,
+        "version": __version__,
+        "failed_components": failed,
+        "detail": detail,
+    }
+    mode = os.getenv("EXECUTION_MODE", "distributed")
+    settings = KafkaSettings.from_env()
+    kafka = {
+        "conn_kwargs": connection_kwargs(
+            settings.bootstrap_servers,
+            security_protocol=settings.security_protocol,
+            sasl_mechanism=settings.sasl_mechanism,
+            sasl_username=settings.sasl_username,
+            sasl_password=settings.sasl_password,
+        ),
+        "topic": settings.topic,
+        "group_id": settings.group_id,
+    }
+    return await system_health.collect(
+        mode=mode, manager=component, session_factory=SessionLocal, kafka=kafka
+    )
+
+
 # ===== Pipeline Registry =====
 
 

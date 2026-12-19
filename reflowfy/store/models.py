@@ -515,3 +515,48 @@ class PipelineSchedule(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
+
+
+class WorkerProcess(Base):
+    """A worker process (distributed mode): what it holds now, written by the worker
+    itself every ``heartbeat_seconds`` (``worker/presence.py``) and read by the
+    manager's ``GET /system/health``.
+
+    A worker that drains marks itself ``stopped_at``; one that was killed just stops
+    beating, and the reader calls it stale after three missed beats of its own
+    interval. Rows not beaten for a day are deleted by the next worker that starts.
+    """
+
+    __tablename__ = "worker_processes"
+
+    worker_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    hostname: Mapped[str] = mapped_column(String(255), nullable=False)
+    pid: Mapped[int] = mapped_column(Integer, nullable=False)
+    version: Mapped[str] = mapped_column(String(64), nullable=False)
+    heartbeat_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    heartbeat_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    stopped_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # The reflow.jobs partitions the consumer group gave it at the last beat.
+    partitions: Mapped[List[int]] = mapped_column(JSON, nullable=False, default=list)
+    current_job_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    current_execution_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # Deliveries by outcome (``JobOutcome`` values: completed, failed, redelivered, ...).
+    job_outcomes: Mapped[Dict[str, int]] = mapped_column(JSON, nullable=False, default=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert to dictionary representation."""
+        return {
+            "worker_id": self.worker_id,
+            "hostname": self.hostname,
+            "pid": self.pid,
+            "version": self.version,
+            "heartbeat_seconds": self.heartbeat_seconds,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "heartbeat_at": self.heartbeat_at.isoformat() if self.heartbeat_at else None,
+            "stopped_at": self.stopped_at.isoformat() if self.stopped_at else None,
+            "partitions": list(self.partitions or []),
+            "current_job_id": self.current_job_id,
+            "current_execution_id": self.current_execution_id,
+            "job_outcomes": dict(self.job_outcomes or {}),
+        }

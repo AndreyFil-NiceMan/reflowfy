@@ -11,10 +11,12 @@ from typing import Any, List, Optional, Union
 from aiokafka import AIOKafkaConsumer
 from aiokafka.errors import CommitFailedError, KafkaError
 
+from reflowfy import __version__
 from reflowfy.core.kafka_settings import connection_kwargs
 from reflowfy.destinations.pool import close_loop_pool, open_loop_pool
 from reflowfy.observability import metrics
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.presence import WorkerPresence
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +79,8 @@ class KafkaJobConsumer:
 
         self.consumer: Optional[AIOKafkaConsumer] = None
         self.executor = WorkerExecutor(database_url=database_url)
+        self.presence = WorkerPresence(self.executor.sessions, __version__)
+        self.executor.on_outcome = self.presence.count
         self._running = False
         self._stop_requested = False
 
@@ -156,13 +160,17 @@ class KafkaJobConsumer:
         # One pool of destination connections for the worker's life: every job,
         # execution and pipeline writing to the same cluster or host reuses them.
         open_loop_pool()
+        beating = asyncio.create_task(self.presence.run(self.partitions))
 
         try:
             await self._consume_until_stopped()
         finally:
+            beating.cancel()
+            await asyncio.gather(beating, return_exceptions=True)
             # Leaves the group cleanly, so the partitions move to another worker
             # right away instead of after the session timeout.
             await self.consumer.stop()
+            await self.presence.stop()
             await self.executor.close()
             # Drained: no job is sending any more, so every pooled connection closes.
             await close_loop_pool()
@@ -239,7 +247,11 @@ class KafkaJobConsumer:
 
             # Execute job asynchronously. execute_job durably records the outcome
             # (completed/failed/deduplicated) in Postgres before returning.
-            success = await self.executor.execute_job(job_payload)
+            self.presence.job_started(str(job_id), log_ctx["execution_id"])
+            try:
+                success = await self.executor.execute_job(job_payload)
+            finally:
+                self.presence.job_ended()
 
             # Commit whether the job succeeded or failed. Kafka does not own
             # retries here — the failure is already recorded in Postgres, and a
@@ -286,6 +298,12 @@ class KafkaJobConsumer:
             # Not committed, but not retried either: the next message's commit()
             # advances the whole partition past it (see above). Only a restart before
             # that redelivers it.
+
+    def partitions(self) -> List[int]:
+        """The partitions the consumer group gave this worker, sorted."""
+        if self.consumer is None:
+            return []
+        return sorted(tp.partition for tp in self.consumer.assignment())
 
     def request_stop(self) -> None:
         """Ask the loop to exit after the current job (safe from a signal handler)."""

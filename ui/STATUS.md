@@ -1,4 +1,4 @@
-# Reflowfy UI: status (2026-12-18)
+# Reflowfy UI: status (2026-12-19)
 
 The plan is in [PLAN.md](PLAN.md) (UI plus ClickHouse, four backend phases and UI steps
 U0–U7). [BACKEND_GAPS.md](BACKEND_GAPS.md) has each screen's needs field by field. This page
@@ -20,12 +20,13 @@ passing.
 | 9 | Per-step job stats: `stats.steps` with records in/out, mode, time, concurrency and skip reasons | `worker/job_stats.py` | unit, e2e, distributed |
 | 10 | Live screens on the Postgres routes, polling (U3): runs, pause, resume, cancel, retry failed, push runs, schedules pause and resume, DLQ | `ui/src/api/live.ts` | Playwright live (32/32) |
 | 11 | The console is built into the wheel and served at `/ui` under a strict CSP (U7) | `api/ui.py`, `scripts/build_ui.sh` | unit, e2e, distributed, Playwright |
-| 12 | UI tests: 264 unit tests (vitest), 32 browser tests (Playwright, demo and live) | `ui/tests/` | — |
+| 12 | UI tests: 271 unit tests (vitest), 32 browser tests (Playwright, demo and live) | `ui/tests/` | — |
 | 13 | `executions.started_at`: the first move to `running`, kept by resume and `/retry-failed`; the header times the run from it | `reflow_manager/execution.py`, `ui/src/pages/ExecutionDetail.tsx` | unit, e2e, distributed, Playwright |
 | 14 | The run's window and rate: `max_in_flight` and `jobs_per_minute` in `/executions/{id}/stats`; `/jobs?compact=true` (payload lists cut to 20, named in `_truncated`; the totals per state come from `/stats`, so no count route); `/errors?group=error_type`; `GET /stats/errors` and `/stats/overview?since=` with hourly buckets over a new `jobs.completed_at` index. Overview and Errors read the last 24 h from them | `reflow_manager/job_history.py`, `stats_routes.py`, `ui/src/api/live.ts` | unit, e2e, distributed, Playwright |
 | 15 | What a job did: `stats.destination_type` (the class it sent to; a fan-out's chosen classes) and an `at` time on each `error_history` entry. The job drawer shows both | `worker/job_stats.py`, `worker/job_store.py` | unit, e2e, distributed |
 | 16 | What a pipeline is, without a run: `steps` (name and sync/async/per_record), `source` (`BaseSource.describe()`: type and settings, credentials masked; a push pipeline's pushed records), `destination` (the classes `define_destination` returns), `has_end_hook`. The pipeline page's source → steps → destination card reads them | `core/abstract_pipeline.py`, `sources/base.py` | unit, e2e, distributed |
 | 17 | `GET /schedules`: `last_execution_state` on every row (one join) and `?upcoming=N` (at most 20) for the next fire times; the Schedules board lists them | `reflow_manager/schedule_routes.py`, `api/schedule_routes.py` | unit, e2e, distributed |
+| 18 | Platform health: each worker writes its own `worker_processes` row (partitions, job in hand, counts) every 10 s; `GET /system/health` reports manager, Postgres, Kafka lag per partition and the workers (online, stale, stopped, partitions no worker holds). The System page lists the workers; the Overview strip shows every part | `worker/presence.py`, `reflow_manager/system_health.py`, `ui/src/pages/System.tsx` | unit, e2e, distributed, Playwright |
 
 ## Waiting on you
 
@@ -42,7 +43,6 @@ In the suggested order. Each item is a column or a stats key, plus its tests.
 
 | # | What | What it unlocks in the UI | Size |
 |---|---|---|---|
-| 1 | A `workers` heartbeat table and `GET /system/health` (api, manager, Postgres, Kafka, workers); Kafka lag in distributed mode | The Overview services strip and the System page's pods | M–L |
 | 2 | Housekeeping from the ClickHouse prerequisites: `pipeline_starts.updated_at`, `FAILED_EXECUTION_RETENTION_HOURS`, the database clock for `completed_at`, ECS `trace.id` on logs | Needed before the history sync | M |
 | 3 | Server-side trigger/state filters and paging on the Executions page (the routes exist; the page still filters what it loaded) | Large deployments | S (UI only) |
 | 4 | A typed client generated from the API's OpenAPI document (U1), replacing the hand-written mapping in `live.ts` | A backend shape change would fail the UI build. The reviewer noted that today it would not | M (UI) |

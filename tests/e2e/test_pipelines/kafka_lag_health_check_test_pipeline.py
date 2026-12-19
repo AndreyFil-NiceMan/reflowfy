@@ -33,9 +33,12 @@ class E2EKafkaLagHealthCheckPipeline(AbstractPipeline[RuntimeParams]):
         self, records: Records, runtime_params: RuntimeParams
     ) -> BaseDestination:
         threshold = runtime_params.get("lag_threshold", 5000)
+        # A run may name a topic that does not exist yet (the broker creates it on the
+        # first send): its lag check finds no partitions and counts no lag.
+        topic = str(runtime_params.get("lag_topic") or LAG_TEST_TOPIC)
         return kafka_destination(
             bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
-            topic=LAG_TEST_TOPIC,
+            topic=topic,
             lag_health_check_enabled=True,
             consumer_group_id=LAG_TEST_GROUP,
             lag_threshold=int(threshold),

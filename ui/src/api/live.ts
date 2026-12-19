@@ -10,14 +10,17 @@ import type {
   Execution,
   ExecutionMode,
   ExecutionState,
+  HealthComponent,
   Job,
   JobState,
   ParamType,
   Pipeline,
   Schedule,
   StepStat,
+  SystemHealth,
   ThroughputBucket,
   Trigger,
+  WorkerProcess,
 } from './types'
 
 type Row = Record<string, unknown>
@@ -25,6 +28,10 @@ type Row = Record<string, unknown>
 const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d)
 const nstr = (v: unknown): string | null => (typeof v === 'string' ? v : null)
 const int = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+const outcomes = (v: unknown): Record<string, number> =>
+  v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, n]) => [k, int(n)]))
+    : {}
 const obj = (v: unknown): Row => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : {})
 /** The manager writes naive UTC timestamps; read them as UTC, not local time. */
 const iso = (v: unknown): string | null => {
@@ -416,6 +423,44 @@ export function toArchived(r: Row, outcome: ArchivedDlqJob['outcome']): Archived
 
 // ---- Reads -----------------------------------------------------------------------------------
 
+// ---- System health ---------------------------------------------------------------------------
+
+const STATUS: Record<string, HealthComponent['status']> = { ok: 'ok', degraded: 'degraded', down: 'down' }
+const WORKER_STATUS: Record<string, WorkerProcess['status']> = { online: 'online', stale: 'stale', stopped: 'stopped' }
+
+export function toHealth(r: Row): SystemHealth {
+  const raw = (Array.isArray(r.components) ? r.components : []).map(obj)
+  const components = raw.map(
+    (c): HealthComponent => ({ name: str(c.name), status: STATUS[str(c.status)] ?? 'down', detail: str(c.detail) }),
+  )
+  const workerPart = obj(raw.find((c) => c.name === 'workers'))
+  const kafka = obj(raw.find((c) => c.name === 'kafka'))
+  const workers = (Array.isArray(r.workers) ? r.workers : []).map(obj).map(
+    (w): WorkerProcess => ({
+      worker_id: str(w.worker_id),
+      hostname: str(w.hostname),
+      version: str(w.version),
+      status: WORKER_STATUS[str(w.status)] ?? 'stale',
+      started_at: iso(w.started_at),
+      heartbeat_at: iso(w.heartbeat_at),
+      partitions: Array.isArray(w.partitions) ? w.partitions.filter((p): p is number => typeof p === 'number') : [],
+      current_job_id: nstr(w.current_job_id),
+      current_execution_id: nstr(w.current_execution_id),
+      job_outcomes: outcomes(w.job_outcomes),
+    }),
+  )
+  return {
+    status: STATUS[str(r.status)] ?? 'down',
+    checked_at: iso(r.checked_at),
+    mode: r.mode === 'local' ? 'local' : 'distributed',
+    components,
+    workers,
+    online: int(workerPart.online),
+    busy: int(workerPart.busy),
+    partitions: Array.isArray(kafka.partitions) ? kafka.partitions.length : 0,
+  }
+}
+
 export const read = {
   pipelines: () => api<{ pipelines: Row[] }>('/pipelines').then((r) => r.pipelines),
   schedules: () => api<{ schedules: Row[] }>('/schedules?upcoming=4').then((r) => r.schedules),
@@ -440,6 +485,7 @@ export const read = {
   },
   dlq: () => api<{ jobs: Row[] }>('/dlq/jobs', { query: { limit: 500 } }).then((r) => r.jobs),
   archive: () => api<{ jobs: Row[] }>('/archive/jobs', { query: { limit: 200 } }).then((r) => r.jobs),
+  health: () => api<Row>('/system/health').then(toHealth),
 }
 
 // ---- Writes ----------------------------------------------------------------------------------

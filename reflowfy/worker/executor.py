@@ -106,6 +106,9 @@ class WorkerExecutor(JobStore):
     6. Update job status directly in PostgreSQL (async)
     """
 
+    #: Told each delivery's outcome once it ends (the worker's presence row counts them).
+    on_outcome: Optional[Callable[[metrics.JobOutcome], None]] = None
+
     @staticmethod
     def record_job_metrics(pipeline: str, stats: JobStats) -> None:
         """Emit Prometheus metrics for one finished job delivery.
@@ -224,6 +227,8 @@ class WorkerExecutor(JobStore):
                         )
         finally:
             self.record_job_metrics(pipeline_name, stats)
+            if self.on_outcome is not None:
+                self.on_outcome(stats.outcome)
 
     @cached_property
     def _record_rates(self) -> RateOf:

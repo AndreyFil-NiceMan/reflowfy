@@ -203,13 +203,16 @@ async def get_pipeline_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
 
 
 @router.get("/pipelines/{pipeline_name}")
-async def get_pipeline_detail(
+def get_pipeline_detail(
     pipeline_name: str,
     limit: int = Query(10, ge=1),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """
     Detailed statistics for a single pipeline, including recent executions.
+
+    A plain ``def``, run in the threadpool: a pipeline with no executions is described
+    with ``to_dict()``, which calls the pipeline's own hooks (once) and may block.
 
     Args:
         pipeline_name: Name of the pipeline

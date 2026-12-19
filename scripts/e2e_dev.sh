@@ -438,9 +438,8 @@ cmd_up() {
     timer_stop
 }
 
-# The API, and in distributed mode the worker's metrics port and the sink.
+# In distributed mode, the worker's metrics port and the sink.
 wait_for_extra_services() {
-    wait_for_service "$E2E_API_URL/health" "API" 60
     if [ "$(current_mode)" = distributed ]; then
         wait_for_service "http://localhost:9102/metrics" "Worker" 120
         wait_for_service "http://localhost:8090/health" "Sink" 60
@@ -470,7 +469,7 @@ cmd_reset() {
 
     timer_start "start app services"
     docker start "${containers[@]}" > /dev/null
-    wait_for_service "$E2E_MANAGER_URL/health" "ReflowManager" 120
+    wait_for_app
     wait_for_extra_services
     wait_for_service "http://localhost:8091/health" "Mock HTTP server" 60
     wait_for_service "http://localhost:8092/health" "Mock API server" 60
@@ -491,7 +490,7 @@ cmd_reload() {
     timer_start "restart app services"
     sync_pipelines
     docker restart -t 1 "${containers[@]}" > /dev/null
-    wait_for_service "$E2E_MANAGER_URL/health" "ReflowManager" 120
+    wait_for_app
     wait_for_extra_services
     timer_stop
 }

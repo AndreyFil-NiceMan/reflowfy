@@ -78,6 +78,11 @@ class JobStore:
             expire_on_commit=False,
         )
 
+    @property
+    def sessions(self) -> async_sessionmaker[AsyncSession]:
+        """The worker's session factory (its presence row is written through it too)."""
+        return self._async_session
+
     async def close(self) -> None:
         """Close database connections."""
         if self._engine:

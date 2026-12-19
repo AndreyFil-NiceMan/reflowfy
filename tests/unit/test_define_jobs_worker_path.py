@@ -19,6 +19,7 @@ from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.reflow_manager.pipeline_runner import build_job_payload
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.worker.consumer import KafkaJobConsumer
+from reflowfy.worker.presence import WorkerPresence
 from reflowfy.worker.executor import WorkerExecutor
 
 RECORDS = [{"name": "obj1", "value": 1}, {"name": "obj2", "value": 2}, {"name": "obj3", "value": 3}]
@@ -115,6 +116,8 @@ async def test_consumer_processes_wire_payload_end_to_end(monkeypatch, job_size,
     # Real consumer, stubbed broker: only _process_message is under test.
     consumer = KafkaJobConsumer.__new__(KafkaJobConsumer)
     consumer.executor = executor
+    # What __init__ builds: the presence row the consumer marks the job in hand on.
+    consumer.presence = WorkerPresence(executor.sessions, "test")
 
     committed = []
 
@@ -220,6 +223,8 @@ async def test_worker_processes_a_push_job_end_to_end(monkeypatch):
 
     consumer = KafkaJobConsumer.__new__(KafkaJobConsumer)
     consumer.executor = executor
+    # What __init__ builds: the presence row the consumer marks the job in hand on.
+    consumer.presence = WorkerPresence(executor.sessions, "test")
 
     class _StubKafka:
         async def commit(self):

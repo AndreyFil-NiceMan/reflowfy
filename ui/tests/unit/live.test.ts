@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as live from '../../src/api/live'
 import type { Execution, Pipeline } from '../../src/api/types'
-import { PIPELINE, PUSH_PIPELINE, SCHEDULE, execution, fakeApi, stats } from './fakeApi'
+import { PIPELINE, PUSH_PIPELINE, SCHEDULE, execution, fakeApi, stats, systemHealth } from './fakeApi'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -503,5 +503,40 @@ describe('write', () => {
       { pipeline_name: 'orders_sync', job_payload: { region: 'us' }, delay_minutes: 31 },
       { pipeline_name: 'orders_sync', job_payload: {}, delay_minutes: 0 },
     ])
+  })
+})
+
+describe('toHealth', () => {
+  it('maps the report, the worker counts and the topic partitions', () => {
+    const h = live.toHealth(systemHealth())
+    expect([h.status, h.mode, h.online, h.busy, h.partitions]).toEqual(['degraded', 'distributed', 2, 1, 3])
+    expect(h.components.map((c) => [c.name, c.status])).toEqual([
+      ['manager', 'ok'],
+      ['postgres', 'ok'],
+      ['kafka', 'ok'],
+      ['workers', 'degraded'],
+    ])
+    expect(h.workers[0]).toMatchObject({ hostname: 'worker-a', status: 'online', partitions: [0], current_job_id: 'j-0042' })
+    expect(h.workers[0].heartbeat_at).toMatch(/Z$/)
+  })
+
+  it('reads anything unknown as the worst, and missing parts as empty', () => {
+    const h = live.toHealth({
+      status: 'exploded',
+      mode: 'local',
+      components: [{ name: 'postgres', status: 'starting' }, 'junk'],
+      workers: [
+        { worker_id: 'w', status: 'zombie', partitions: [1, 'x'] },
+        { worker_id: 'v', status: 'online', job_outcomes: { completed: 3, failed: 'x' } },
+      ],
+    })
+    expect([h.status, h.mode, h.online, h.partitions, h.checked_at]).toEqual(['down', 'local', 0, 0, null])
+    expect(h.components).toEqual([
+      { name: 'postgres', status: 'down', detail: '' },
+      { name: '', status: 'down', detail: '' },
+    ])
+    expect(h.workers[0]).toMatchObject({ status: 'stale', partitions: [1], job_outcomes: {}, heartbeat_at: null })
+    expect(h.workers[1].job_outcomes).toEqual({ completed: 3, failed: 0 })
+    expect(live.toHealth({})).toMatchObject({ mode: 'distributed', components: [], workers: [] })
   })
 })

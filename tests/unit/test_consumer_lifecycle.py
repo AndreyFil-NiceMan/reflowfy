@@ -4,6 +4,7 @@ Covers start (subscription settings, connect retries), the consume loop, the
 commit policy per message kind, draining on request_stop, and teardown.
 """
 
+import asyncio
 import ssl
 import json
 import logging
@@ -13,6 +14,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 from unittest.mock import AsyncMock
 
 import pytest
+from aiokafka.structs import TopicPartition
 from aiokafka.errors import CommitFailedError, KafkaConnectionError
 
 import reflowfy.worker.consumer as consumer_mod
@@ -82,6 +84,9 @@ class FakeKafkaConsumer:
     async def stop(self) -> None:
         self.events.append("stop")
 
+    def assignment(self) -> set:
+        return {TopicPartition("t", 2), TopicPartition("t", 0)}
+
 
 def _msg(value: Any) -> SimpleNamespace:
     if isinstance(value, dict):
@@ -106,6 +111,19 @@ def fake_kafka(monkeypatch):
     monkeypatch.setattr(consumer_mod, "AIOKafkaConsumer", FakeKafkaConsumer)
     monkeypatch.delenv("KAFKA_MAX_POLL_INTERVAL_MS", raising=False)
     return FakeKafkaConsumer
+
+
+def _fake_consumer_sleep(monkeypatch: Any, sleep: Callable[[float], Any]) -> None:
+    """Replace the sleep of the consumer's connect backoff, and only that one.
+
+    Patching ``asyncio.sleep`` itself reaches every task on the loop: the destination
+    pool's idle sweeper then spins on a sleep that returns at once, and the test hangs
+    as soon as ``start()`` gives the loop back (it does, waiting for its beat task)."""
+    view = SimpleNamespace(
+        **{k: getattr(asyncio, k) for k in dir(asyncio) if not k.startswith("__")}
+    )
+    view.sleep = sleep
+    monkeypatch.setattr(consumer_mod, "asyncio", view)
 
 
 def _worker(**kwargs: Any) -> KafkaJobConsumer:
@@ -197,7 +215,7 @@ class TestStart:
         async def stop_while_waiting(seconds: float) -> None:
             worker.request_stop()  # SIGTERM arrives during the backoff
 
-        monkeypatch.setattr(consumer_mod.asyncio, "sleep", stop_while_waiting)
+        _fake_consumer_sleep(monkeypatch, stop_while_waiting)
         await worker.start()  # returns; does not keep retrying or raise
 
         assert len(fake_kafka.start_failures) == 4  # one attempt, then stopped
@@ -210,7 +228,7 @@ class TestStart:
         async def fake_sleep(seconds: float) -> None:
             slept.append(seconds)
 
-        monkeypatch.setattr(consumer_mod.asyncio, "sleep", fake_sleep)
+        _fake_consumer_sleep(monkeypatch, fake_sleep)
         worker = _worker()
 
         with capture_logs(consumer_mod.logger.name) as logs:
@@ -228,7 +246,7 @@ class TestStart:
         async def fake_sleep(seconds: float) -> None:
             slept.append(seconds)
 
-        monkeypatch.setattr(consumer_mod.asyncio, "sleep", fake_sleep)
+        _fake_consumer_sleep(monkeypatch, fake_sleep)
         worker = _worker()
 
         with capture_logs(consumer_mod.logger.name) as logs:

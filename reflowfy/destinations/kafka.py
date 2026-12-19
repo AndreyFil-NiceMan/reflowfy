@@ -252,64 +252,14 @@ class KafkaDestination(BaseDestination):
         return self._producer
 
     async def _get_consumer_lag(self, consumer_group_id: str) -> int:
-        """
-        Return total consumer lag for *consumer_group_id* on the destination topic.
+        """Total lag of *consumer_group_id* on the destination topic (``core.kafka_lag``);
+        0 when the topic has no partitions."""
+        from reflowfy.core.kafka_lag import partition_lags
 
-        Uses a temporary consumer (no group) to fetch end offsets, and the
-        admin client to fetch committed offsets for the target group.
-        Fails open: returns 0 on any error so a misconfigured check never
-        blocks dispatch.
-        """
-        from aiokafka import AIOKafkaConsumer
-        from aiokafka.admin import AIOKafkaAdminClient
-        from aiokafka.structs import TopicPartition
-
-        topic = self.config["topic"]
-        conn_kwargs = self._build_connection_kwargs()
-
-        # --- end offsets via a temporary consumer (no group, no commits) ---
-        consumer = AIOKafkaConsumer(
-            enable_auto_commit=False,
-            **conn_kwargs,
+        lags = await partition_lags(
+            self._build_connection_kwargs(), self.config["topic"], consumer_group_id
         )
-        await consumer.start()
-        try:
-            partitions_set = consumer.partitions_for_topic(topic)
-            if not partitions_set:
-                # Give metadata a moment to propagate
-                await asyncio.sleep(0.5)
-                partitions_set = consumer.partitions_for_topic(topic)
-
-            if not partitions_set:
-                return 0
-
-            tps = [TopicPartition(topic, p) for p in sorted(partitions_set)]
-            consumer.assign(tps)
-            end_offsets = await consumer.end_offsets(tps)
-        finally:
-            await consumer.stop()
-
-        # --- committed offsets via admin client ---
-        admin = AIOKafkaAdminClient(**conn_kwargs)
-        await admin.start()
-        try:
-            committed = await admin.list_consumer_group_offsets(consumer_group_id)
-        except Exception:
-            # Group doesn't exist or has no committed offsets yet — treat as offset=0
-            # so that lag correctly equals the full end_offset of the topic.
-            committed = {}
-        finally:
-            await admin.close()
-
-        # --- total lag ---
-        total_lag = 0
-        for tp in tps:
-            end = end_offsets.get(tp, 0)
-            committed_meta = committed.get(tp)
-            committed_offset = committed_meta.offset if committed_meta else 0
-            total_lag += max(0, end - committed_offset)
-
-        return total_lag
+        return sum(lags.values())
 
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         """

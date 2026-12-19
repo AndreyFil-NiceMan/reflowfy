@@ -221,16 +221,23 @@ class TestManualTriggerResetsSchedule:
         """
         import datetime as dt
 
-        # Trigger manually
+        def triggered_at_of(entry):
+            ts_str = entry["last_triggered_at"].rstrip("Z").split("+")[0]
+            return dt.datetime.fromisoformat(ts_str)
+
+        # An earlier test's trigger has already set last_triggered_at, with the
+        # next_run_at of its own minute: wait for this trigger's write, not any.
+        # (Whole seconds: the manager's clock and this one may differ slightly.)
+        before = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None, microsecond=0)
         resp = reflow_client.post("/run", json={"pipeline_name": SCHEDULED_PIPELINE})
         assert resp.status_code == 202
 
-        # Poll until last_triggered_at appears (up to 10s — synchronous commit)
+        # Poll until this trigger's last_triggered_at appears (up to 10s)
         deadline = time.time() + 10
         entry = None
         while time.time() < deadline:
             entry = _get_schedule(reflow_client, SCHEDULED_PIPELINE)
-            if entry and entry.get("last_triggered_at"):
+            if entry and entry.get("last_triggered_at") and triggered_at_of(entry) >= before:
                 break
             time.sleep(POLL_INTERVAL)
 
@@ -239,12 +246,10 @@ class TestManualTriggerResetsSchedule:
             "last_triggered_at must be set after a manual trigger — "
             "reset_schedule was not called"
         )
-
-        # last_triggered_at must be recent (within the last 30s)
-        ts_str = entry["last_triggered_at"].rstrip("Z").split("+")[0]
-        triggered_at = dt.datetime.fromisoformat(ts_str)
-        age = (dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - triggered_at).total_seconds()
-        assert age < 30, f"last_triggered_at is too old ({age:.1f}s ago)"
+        assert triggered_at_of(entry) >= before, (
+            f"last_triggered_at ({entry['last_triggered_at']}) is from before this trigger "
+            f"({before}) — reset_schedule was not called"
+        )
 
         # next_run_at must still be in the future
         nra_str = entry["next_run_at"].rstrip("Z").split("+")[0]

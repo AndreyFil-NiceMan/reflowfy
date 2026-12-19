@@ -225,3 +225,20 @@ def test_the_deployments_manager_built_every_index_the_console_reads_through(man
             time.sleep(1.0)
     finally:
         engine.dispose()
+
+
+def test_the_platform_health_reads_the_kafka_lag_and_the_workers_through_the_api(
+    ui: httpx.Client,
+):
+    """The console's System page reads GET /system/health from the API, which forwards it:
+    in distributed mode that report carries the job topic's partitions and the workers."""
+    answer = ui.get("/system/health")
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert body["mode"] == "distributed"
+    by_name = {c["name"]: c for c in body["components"]}
+    assert list(by_name) == ["manager", "postgres", "kafka", "workers"]
+    assert by_name["kafka"]["partitions"], by_name["kafka"]
+    online = [w for w in body["workers"] if w["status"] == "online"]
+    assert by_name["workers"]["online"] == len(online) > 0
+    assert all(isinstance(w["job_outcomes"], dict) for w in body["workers"])

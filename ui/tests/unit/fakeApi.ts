@@ -62,6 +62,45 @@ export function stats(e: Row, over: Row = {}): Row {
   }
 }
 
+/** GET /system/health of a distributed deployment: two workers online (one busy), one stale,
+ * and partition 2 held by nobody. */
+export function systemHealth(over: Row = {}): Row {
+  const worker = (id: string, status: string, partitions: number[], job: string | null, beat: number): Row => ({
+    worker_id: `${id}:1:abcd1234`,
+    hostname: id,
+    pid: 1,
+    version: '9.9.9',
+    heartbeat_seconds: 10,
+    started_at: ago(60),
+    heartbeat_at: ago(beat),
+    stopped_at: null,
+    partitions,
+    current_job_id: job,
+    current_execution_id: job ? 'e-run-0001' : null,
+    job_outcomes: status === 'stale' ? { completed: 41 } : { completed: 41, failed: 2, redelivered: 1 },
+    status,
+  })
+  return {
+    status: 'degraded',
+    checked_at: ago(0),
+    mode: 'distributed',
+    components: [
+      { name: 'manager', status: 'ok', detail: 'reflow-manager 9.9.9', version: '9.9.9', failed_components: [] },
+      { name: 'postgres', status: 'ok', detail: '31 of 200 connections · 1.2 ms', connections: 31, max_connections: 200 },
+      {
+        name: 'kafka',
+        status: 'ok',
+        detail: 'reflow.jobs lag 2,184 over 3 partitions',
+        lag: 2184,
+        partitions: [0, 1, 2].map((p) => ({ partition: p, lag: p === 2 ? 2184 : 0 })),
+      },
+      { name: 'workers', status: 'degraded', detail: '2 online · 1 busy · 1 stale · partition 2 held by no worker', online: 2, busy: 1, stale: 1 },
+    ],
+    workers: [worker('worker-a', 'online', [0], 'j-0042', 0.05), worker('worker-b', 'online', [1], null, 0.1), worker('worker-c', 'stale', [2], null, 3)],
+    ...over,
+  }
+}
+
 export const PIPELINE: Row = {
   name: 'orders_sync',
   kind: 'pull',
@@ -143,6 +182,8 @@ export interface FakeApi {
     /** `/stats/overview?since=` hourly rows and `/stats/errors` groups; null: the routes answer
      * 404, as a manager from before them (the console falls back to the executions). */
     day: { hourly: Row[]; groups: Row[] } | null
+    /** `/system/health`; null: 404, as a manager from before the route. */
+    health: Row | null
   }
   /** Answer `method path` (a regex on the path) with this status and body instead. */
   fail(method: string, route: RegExp, status: number, body?: unknown): void
@@ -235,6 +276,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
         : [],
       archive: [],
       day: null,
+      health: null,
     },
     fail(method, route, status, body) {
       failures.push({ method, route, status, body: body ?? { detail: `HTTP ${status}` } })
@@ -275,6 +317,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       return json(200, rows.slice(offset, offset + Number(c.query.limit ?? 50)))
     }
     if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/errors$/))) return json(200, db.errors.get(decodeURIComponent(hit[1])) ?? [])
+    if (c.method === 'GET' && c.path === '/system/health') return db.health ? json(200, db.health) : json(404, { detail: 'Not Found' })
     if (c.method === 'GET' && c.path === '/stats/overview')
       return db.day ? json(200, { since: c.query.since, hourly: db.day.hourly }) : json(404, { detail: 'Not Found' })
     if (c.method === 'GET' && c.path === '/stats/errors')
