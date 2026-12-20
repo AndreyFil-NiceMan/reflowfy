@@ -19,7 +19,13 @@ import httpx
 import pytest
 from sqlalchemy import create_engine, text
 
-from tests.e2e.clickhouse_history import DATABASE, query, wait_until_copied, wait_until_up
+from tests.e2e.clickhouse_history import (
+    DATABASE,
+    query,
+    sync_behind_by,
+    wait_until_copied,
+    wait_until_up,
+)
 from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
 from tests.e2e_distributed.test_start_pipelines import wait_children
 
@@ -224,3 +230,64 @@ def test_a_child_run_request_is_history(manager: Manager, params: Params) -> Non
             break
         time.sleep(0.5)
     assert found == expected
+
+
+def _ended_hours_ago(engine: Any, execution_id: str, hours: int) -> None:
+    with engine.begin() as conn:
+        for table in ("executions", "jobs"):
+            conn.execute(
+                text(
+                    f"UPDATE {table} SET completed_at ="
+                    " now() AT TIME ZONE 'utc' - make_interval(hours => :h)"
+                    " WHERE execution_id = :id"
+                ),
+                {"h": hours, "id": execution_id},
+            )
+
+
+def _kept(engine: Any, execution_id: str) -> bool:
+    with engine.connect() as conn:
+        return bool(
+            conn.execute(
+                text("SELECT count(*) FROM executions WHERE execution_id = :id"),
+                {"id": execution_id},
+            ).scalar_one()
+        )
+
+
+@pytest.mark.chaos
+def test_the_purge_holds_a_run_history_lacks_for_at_most_the_hold(
+    manager: Manager, params: Params, chaos: Any
+) -> None:
+    """ClickHouse down and the sync days behind: the sweep at the manager's start keeps
+    an expired run that is not copied (30 h ago, within retention 24 h + hold 72 h) and
+    deletes one past the hold (120 h ago), counted as history dropped."""
+    assert (
+        DATABASE_URL
+    ), "set E2E_DIST_DATABASE_URL (the deployment's Postgres as the tests reach it)"
+    held = manager.run(PIPELINE, params(records=_records(2)))
+    dropped = manager.run(PIPELINE, params(records=_records(2)))
+    for execution_id in (held, dropped):
+        assert manager.wait(execution_id, timeout=180)["state"] == "completed"
+    engine = create_engine(DATABASE_URL)
+    chaos.stop_clickhouse()
+    try:
+        _ended_hours_ago(engine, held, 30)
+        _ended_hours_ago(engine, dropped, 120)
+        with sync_behind_by(DATABASE_URL, 200):
+            chaos.restart_manager()
+            deadline = time.time() + 60
+            while _kept(engine, dropped) and time.time() < deadline:
+                time.sleep(1)
+            assert not _kept(engine, dropped), "a run past the hold was kept"
+            assert _kept(engine, held), "an unsynced run within the hold was deleted"
+            counted = [
+                float(line.rsplit(" ", 1)[1])
+                for line in manager.http.get("/metrics").text.splitlines()
+                if line.startswith('reflowfy_analytics_rows_dropped_total{stream="executions"}')
+            ]
+            assert counted and counted[0] >= 1, counted
+    finally:
+        engine.dispose()
+        chaos.start_clickhouse()
+        wait_until_up()

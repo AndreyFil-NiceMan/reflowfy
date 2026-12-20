@@ -115,6 +115,9 @@ def startup_spies(monkeypatch, factory) -> Dict[str, Any]:
     )
     monkeypatch.setattr(app_module, "init_start_poller", record("start_poller"))
     monkeypatch.setattr(app_module, "init_content_dedup_scheduler", record("dedup"))
+    from reflowfy.reflow_manager import analytics_sync
+
+    monkeypatch.setattr(analytics_sync, "init_analytics_sync", record("analytics"))
     return calls
 
 
@@ -129,6 +132,7 @@ async def test_startup_migrates_loads_recovers_then_starts_the_schedulers(startu
         "dlq",
         "pipeline_scheduler",
         "start_poller",
+        "analytics",  # before the sweeper: its first sweep holds what is not copied
         "dedup",
     ]
     assert app_module._db_ready is True  # /health turns healthy only after init_db

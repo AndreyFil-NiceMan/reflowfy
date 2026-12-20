@@ -31,6 +31,7 @@ unit = [
     "tests/unit/test_analytics_sync.py::TestResend::test_a_batch_left_unconfirmed_is_resent_with_its_token",
     "tests/unit/test_analytics_sync.py::TestLease::test_one_manager_copies_the_other_stands_by",
     "tests/unit/test_analytics_sync.py::TestLease::test_a_stale_lease_is_taken_over",
+    "tests/unit/test_analytics_sync.py::TestLease::test_a_lease_lost_mid_drain_stops_the_drain",
     "tests/unit/test_analytics_sync.py::TestFailures::test_a_failed_insert_backs_off_and_logs_once_a_minute",
     "tests/unit/test_analytics_sync.py::TestFailures::test_a_schema_not_ready_is_named_and_nothing_sent",
     "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_nudge_wakes_the_running_sync",
@@ -74,21 +75,26 @@ metrics = [
 [[cover]]
 what = """The retention sweep keeps an ended run that is not in ClickHouse yet, for at most
 ANALYTICS_MAX_HOLD_HOURS past its window (0: no hold), and counts and logs the runs it
-deletes unsynced; a copied run is purged as before and its history stays in ClickHouse."""
-source = ["reflowfy/reflow_manager/content_dedup_scheduler.py"]
+deletes unsynced; a copied run is purged as before and its history stays in ClickHouse.
+The manager starts the sync before the sweeper, which sweeps at once: with no sync
+registered its first sweep held nothing."""
+source = ["reflowfy/reflow_manager/content_dedup_scheduler.py", "reflowfy/reflow_manager/app.py"]
 unit = [
     "tests/unit/test_content_dedup_sweep.py::test_with_analytics_an_unsynced_run_is_held_for_at_most_max_hold",
     "tests/unit/test_content_dedup_sweep.py::test_a_hold_of_zero_hours_keeps_nothing_and_counts_what_went_unsynced",
     "tests/unit/test_content_dedup_sweep.py::test_the_hold_counts_from_the_failed_window_for_a_run_with_failed_jobs",
     "tests/unit/test_content_dedup_scheduler.py::test_with_analytics_on_the_sweep_holds_unsynced_runs_and_says_so",
     "tests/unit/test_content_dedup_scheduler.py::test_with_analytics_off_nothing_is_held",
+    "tests/unit/test_manager_startup.py::test_startup_migrates_loads_recovers_then_starts_the_schedulers",
 ]
 e2e = [
     "tests/e2e/test_analytics_history.py::test_history_outlives_the_postgres_purge",
+    "tests/e2e/test_analytics_history.py::test_the_purge_holds_a_run_history_lacks_for_at_most_the_hold",
     "tests/e2e/test_history_housekeeping.py::test_the_retention_sweep_keeps_a_run_with_failed_jobs",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_analytics_history.py::test_the_history_outlives_the_postgres_purge",
+    "tests/e2e_distributed/test_analytics_history.py::test_the_purge_holds_a_run_history_lacks_for_at_most_the_hold",
 ]
 
 [cover.observability]

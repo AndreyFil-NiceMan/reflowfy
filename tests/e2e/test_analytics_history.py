@@ -22,7 +22,13 @@ import httpx
 import pytest
 from sqlalchemy import create_engine, text
 
-from tests.e2e.clickhouse_history import DATABASE, query, wait_until_copied, wait_until_up
+from tests.e2e.clickhouse_history import (
+    DATABASE,
+    query,
+    sync_behind_by,
+    wait_until_copied,
+    wait_until_up,
+)
 from tests.e2e.polling import POLL_INTERVAL
 from tests.e2e.test_history_housekeeping import _restart_manager
 from tests.e2e.test_reflow_manager import DATABASE_URL
@@ -98,9 +104,11 @@ def test_a_runs_history_matches_postgres(client: httpx.Client) -> None:
     execution_id = _run(client, MIXED)
     stats = _ended(client, execution_id)
     assert stats["state"] == "failed"
-    wait_until_copied([execution_id])
-
     jobs = _postgres_jobs(execution_id)
+    # Each stream is copied on its own: wait for the jobs, not only the execution
+    wait_until_copied([execution_id])
+    wait_until_copied([j["job_id"] for j in jobs], "job_outcomes", "job_id")
+
     expected = {
         j["job_id"]: "skipped" if j["state"] == "completed" and j["skip_reason"] else j["state"]
         for j in jobs
@@ -153,6 +161,8 @@ def test_a_retried_failure_adds_a_second_row(client: httpx.Client) -> None:
     response = client.post(f"/executions/{execution_id}/retry-failed")
     assert response.status_code == 200, response.text
     assert response.json()["requeued"] == 1
+    # The failure was copied before the requeue overwrote its row
+    assert [o["outcome"] for o in _outcomes(execution_id) if o["job_id"] == failed] == ["failed"]
     _ended(client, execution_id)
 
     deadline = time.time() + 60
@@ -170,7 +180,9 @@ def test_history_outlives_the_postgres_purge(client: httpx.Client) -> None:
     execution_id = _run(client, [{"id": 1}, {"id": 2}, {"id": 3}])
     assert _ended(client, execution_id)["state"] == "completed"
     wait_until_copied([execution_id])
+    wait_until_copied([j["job_id"] for j in _postgres_jobs(execution_id)], "job_outcomes", "job_id")
     copied = _outcomes(execution_id)
+    assert len(copied) == len(_postgres_jobs(execution_id))
 
     engine = create_engine(DATABASE_URL)
     try:
@@ -260,10 +272,10 @@ def test_a_batch_inserted_twice_with_its_token_is_stored_once() -> None:
 CLICKHOUSE_CONTAINER = os.getenv("E2E_CLICKHOUSE_CONTAINER", "reflofy-e2e-clickhouse")
 
 
-def _dropped_jobs(client: httpx.Client) -> float:
-    """``reflowfy_analytics_rows_dropped_total{stream="jobs"}`` on the manager."""
+def _dropped(client: httpx.Client, stream: str) -> float:
+    """``reflowfy_analytics_rows_dropped_total{stream=...}`` on the manager."""
     for line in client.get("/metrics").text.splitlines():
-        if line.startswith('reflowfy_analytics_rows_dropped_total{stream="jobs"}'):
+        if line.startswith(f'reflowfy_analytics_rows_dropped_total{{stream="{stream}"}}'):
             return float(line.rsplit(" ", 1)[1])
     return 0.0
 
@@ -283,7 +295,7 @@ def test_a_retry_waits_for_history_unless_forced(client: httpx.Client) -> None:
     from tests.e2e.conftest import API_URL
 
     api = httpx.Client(base_url=API_URL, timeout=60.0)
-    dropped_before = _dropped_jobs(client)
+    dropped_before = _dropped(client, "jobs")
     subprocess.run(
         ["docker", "stop", CLICKHOUSE_CONTAINER], check=True, capture_output=True, timeout=60
     )
@@ -303,7 +315,7 @@ def test_a_retry_waits_for_history_unless_forced(client: httpx.Client) -> None:
         forced = api.post(f"/executions/{execution_id}/retry-failed", params={"force": "true"})
         assert forced.status_code == 200, forced.text
         assert forced.json()["requeued"] == 1
-        assert _dropped_jobs(client) - dropped_before == 1
+        assert _dropped(client, "jobs") - dropped_before == 1
         assert _ended(client, execution_id)["state"] == "failed"
     finally:
         api.close()
@@ -360,3 +372,90 @@ def test_a_child_run_request_is_history(client: httpx.Client) -> None:
         time.sleep(POLL_INTERVAL)
     assert found == expected, rows
     assert {r["parent_execution_id"] for r in rows} == {parent}
+
+
+def _shipped(event: str, since: str, timeout: float = 60) -> Dict[str, Any]:
+    """The first ``event`` line the services shipped to Elasticsearch since ``since``."""
+    from tests.e2e.conftest import ELASTICSEARCH_URL
+
+    body = {
+        "query": {
+            "bool": {
+                "filter": [
+                    {"match_phrase": {"event.action": event}},
+                    {"range": {"@timestamp": {"gte": since}}},
+                ]
+            }
+        },
+        "size": 1,
+    }
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        httpx.post(f"{ELASTICSEARCH_URL}/reflowfy-logs-*/_refresh", timeout=10)
+        response = httpx.post(f"{ELASTICSEARCH_URL}/reflowfy-logs-*/_search", json=body, timeout=10)
+        if response.status_code == 200 and response.json()["hits"]["hits"]:
+            return dict(response.json()["hits"]["hits"][0]["_source"])
+        time.sleep(1)
+    raise AssertionError(f"no {event} line shipped since {since}")
+
+
+def _ended_hours_ago(execution_id: str, hours: int) -> None:
+    engine = create_engine(DATABASE_URL)
+    try:
+        with engine.begin() as connection:
+            for table in ("executions", "jobs"):
+                connection.execute(
+                    text(
+                        f"UPDATE {table} SET completed_at ="
+                        " now() AT TIME ZONE 'utc' - make_interval(hours => :h)"
+                        " WHERE execution_id = :id"
+                    ),
+                    {"h": hours, "id": execution_id},
+                )
+    finally:
+        engine.dispose()
+
+
+def _exists(execution_id: str) -> bool:
+    engine = create_engine(DATABASE_URL)
+    try:
+        with engine.connect() as connection:
+            return bool(
+                connection.execute(
+                    text("SELECT count(*) FROM executions WHERE execution_id = :id"),
+                    {"id": execution_id},
+                ).scalar_one()
+            )
+    finally:
+        engine.dispose()
+
+
+def test_the_purge_holds_a_run_history_lacks_for_at_most_the_hold(client: httpx.Client) -> None:
+    """The sync behind (ClickHouse down for days): an expired run it has not copied is
+    kept by the sweep, logged; one past the hold too (EXECUTION_RETENTION_HOURS 24 +
+    ANALYTICS_MAX_HOLD_HOURS 72) is deleted all the same, logged and counted. The sweep
+    runs at the manager's start. Stops ClickHouse and restarts the manager: serial."""
+    held, dropped = (_run(client, [{"id": i}]) for i in (1, 2))
+    for execution_id in (held, dropped):
+        assert _ended(client, execution_id)["state"] == "completed"
+    subprocess.run(
+        ["docker", "stop", CLICKHOUSE_CONTAINER], check=True, capture_output=True, timeout=60
+    )
+    try:
+        _ended_hours_ago(held, 30)  # past the 24 h retention, within the hold
+        _ended_hours_ago(dropped, 120)  # past 24 + 72
+        with sync_behind_by(DATABASE_URL, 200):
+            restarted = datetime.now(timezone.utc).isoformat()
+            _restart_manager()
+            deadline = time.time() + 60
+            while _exists(dropped) and time.time() < deadline:
+                time.sleep(POLL_INTERVAL)
+            assert not _exists(dropped), "a run past the hold was kept"
+            assert _exists(held), "an unsynced run within the hold was deleted"
+            assert _shipped("retention_waiting_for_analytics", restarted)["executions_kept"] >= 1
+            assert _shipped("analytics_history_dropped", restarted)["executions_dropped"] >= 1
+            # A fresh process: what its first sweep dropped (other tests' backdated runs
+            # may be past the hold too)
+            assert _dropped(client, "executions") >= 1
+    finally:
+        _clickhouse_up()

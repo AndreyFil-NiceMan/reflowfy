@@ -318,6 +318,30 @@ class TestLease:
         make_sync(factory, clickhouse, "m2").tick()
         assert clickhouse.ids("executions", "execution_id") == ["e1"]
 
+    def test_a_lease_lost_mid_drain_stops_the_drain(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        add_execution(db)
+        for i in range(5):
+            add_job(db, f"j{i}", seconds=i)
+        sync = make_sync(factory, clickhouse, sync_batch=2)
+        sync_once = sync._sync_once
+
+        def then_taken_over(session: Session, stream: Any) -> bool:
+            more = sync_once(session, stream)
+            if stream is sync._streams[JOBS]:  # another manager took the stale lease
+                session.execute(
+                    update(AnalyticsSyncState)
+                    .where(AnalyticsSyncState.stream == LEASE)
+                    .values(owner="m2", heartbeat_at=analytics_sync.utc_now())
+                )
+                session.commit()
+            return more
+
+        monkeypatch.setattr(sync, "_sync_once", then_taken_over)
+        sync.tick()
+        assert clickhouse.ids("job_outcomes", "job_id") == ["j0", "j1"]  # one batch, no more
+
     def test_a_released_lease_is_free_at_once(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse
     ) -> None:
@@ -482,8 +506,11 @@ class TestTheRestOfTheManager:
         monkeypatch.setattr(type(sync), "interval_seconds", property(lambda self: 3600.0))
         sync.start()
         try:
-            # The first tick may already have copied j1; a second job ends after it
+            assert sync.catch_up(5)  # the first tick, on start, copied j1
+            db.rollback()
+            # j2 ends after it: waiting, until the retry's own catch_up copies it
             add_job(db, "j2", state="failed", seconds=5)
+            assert analytics_sync.unsynced_failed_jobs(db, "e1", clickhouse, sync.settings) == 1
             assert analytics_sync.failed_jobs_waiting(db, "e1") == 0
         finally:
             sync.stop()

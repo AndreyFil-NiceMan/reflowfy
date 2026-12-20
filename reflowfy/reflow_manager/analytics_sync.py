@@ -373,7 +373,10 @@ class AnalyticsSync(PeriodicTask):
             for name in STREAMS:
                 try:
                     while self._sync_once(db, self._streams[name]):
-                        self._take_lease(db)  # a long drain keeps the lease fresh
+                        # A long drain keeps the lease fresh; one lost meanwhile (this
+                        # manager stalled past it) is the new holder's to drain
+                        if not self._take_lease(db):
+                            return
                 except Exception as exc:
                     db.rollback()
                     self._failed(name, exc)

@@ -4,8 +4,9 @@ made) from the tests: a query, and a wait for the sync to have copied what a tes
 import json
 import os
 import time
+from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 import httpx
 from sqlalchemy import create_engine, text
@@ -94,3 +95,51 @@ def wait_for_watermark(
     finally:
         engine.dispose()
     raise AssertionError(f"the {stream} watermark ({mark}) did not reach {at_least}")
+
+
+SYNC_STATE_COLUMNS = (
+    "watermark_ts",
+    "watermark_id",
+    "pending_ids",
+    "pending_to_ts",
+    "pending_to_id",
+    "pending_token",
+)
+
+
+@contextmanager
+def sync_behind_by(database_url: str, hours: int) -> Iterator[None]:
+    """As if the sync had copied nothing for ``hours``: every stream's watermark moved
+    back that far and its pending batch dropped, so runs that ended since are not in
+    ClickHouse as far as the manager knows. Use it with ClickHouse stopped (nothing is
+    copied meanwhile). On exit the rows are put back as found, pending batch included:
+    the sync goes on where it was, and does not copy every run since again."""
+    from sqlalchemy.orm import Session
+
+    from reflowfy.store.models import AnalyticsSyncState
+
+    engine = create_engine(database_url)
+    saved: Dict[str, Dict[str, Any]] = {}
+    try:
+        with Session(engine) as session:
+            states = session.query(AnalyticsSyncState).filter(AnalyticsSyncState.stream != "lease")
+            saved = {s.stream: {c: getattr(s, c) for c in SYNC_STATE_COLUMNS} for s in states}
+            moved_to = session.execute(
+                text("SELECT now() AT TIME ZONE 'utc' - make_interval(hours => :h)"),
+                {"h": hours},
+            ).scalar_one()
+            for state in states:
+                state.watermark_ts, state.watermark_id = moved_to, ""
+                state.pending_ids = state.pending_to_ts = state.pending_to_id = None
+                state.pending_token = None
+            session.commit()
+        yield
+    finally:
+        with Session(engine) as session:
+            for state in session.query(AnalyticsSyncState).filter(
+                AnalyticsSyncState.stream.in_(list(saved))
+            ):
+                for column, value in saved[state.stream].items():
+                    setattr(state, column, value)
+            session.commit()
+        engine.dispose()

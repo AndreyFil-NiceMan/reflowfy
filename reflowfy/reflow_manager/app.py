@@ -961,11 +961,13 @@ async def _startup() -> None:
     _start_component("DLQ Scheduler", lambda: init_dlq_scheduler(_pipeline_runner_factory))
     _start_component("Pipeline Scheduler", _start_pipeline_scheduler)
     _start_component("Pipeline Start Poller", lambda: init_start_poller(_pipeline_runner_factory))
-    _start_component("Content Dedup Sweeper", init_content_dedup_scheduler)
-    _start_component("Hook Sweeper", lambda: lifecycle.init_hook_sweeper(engine))
     from reflowfy.reflow_manager.analytics_sync import init_analytics_sync
 
+    # Before the retention sweeper, which sweeps at once: with no sync registered yet its
+    # first sweep held nothing, and deleted runs whose history was not copied
     _start_component("Analytics Sync", init_analytics_sync)
+    _start_component("Content Dedup Sweeper", init_content_dedup_scheduler)
+    _start_component("Hook Sweeper", lambda: lifecycle.init_hook_sweeper(engine))
 
 
 def _start_component(name: str, start: Callable[[], Any]) -> None:
