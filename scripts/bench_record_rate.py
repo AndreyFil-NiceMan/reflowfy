@@ -12,7 +12,7 @@ message timestamps. For each scenario it reports
 * for runs alongside a limited one, how long an unlimited run took.
 
     ./scripts/e2e_dev.sh up --distributed
-    uv run python scripts/bench_record_rate.py [--only name,name] [--json out.jsonl]
+    uv run python scripts/bench_record_rate.py [--only name,name] > out.jsonl
 
 Exit 1 when a scenario breaks its bound, loses or duplicates records, or reaches less than
 ``--min-fraction`` (0.8) of its rate.
@@ -436,7 +436,6 @@ def run_scenario(bench: Bench, scenario: Scenario, min_fraction: float) -> Dict[
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", help="comma-separated scenario names")
-    parser.add_argument("--json", help="append one JSON line per scenario to this file")
     parser.add_argument("--min-fraction", type=float, default=0.8)
     args = parser.parse_args()
     wanted = set(args.only.split(",")) if args.only else None
@@ -452,10 +451,7 @@ def main() -> int:
             result = {"scenario": scenario.name, "ok": False, "problems": [repr(exc)]}
         result["wall_seconds"] = round(time.time() - started, 1)
         failed += not result["ok"]
-        print(json.dumps(result), flush=True)
-        if args.json:
-            with open(args.json, "a") as out:
-                out.write(json.dumps(result) + "\n")
+        print(json.dumps(result), flush=True)  # one JSON line per scenario: redirect to keep
     return 1 if failed else 0
 
 

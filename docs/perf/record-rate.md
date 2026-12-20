@@ -65,6 +65,6 @@ Until this change `reflowfy test` ignored both limits: a pipeline with
 | `--record-rate-limit 1200` | 2.3 s | 1.45 s |
 | `--record-rate-limit 0` | 1.0 s | none |
 
-Run it again: `uv run python scripts/bench_record_rate.py [--only a,b] [--json out.jsonl]`
+Run it again: `uv run python scripts/bench_record_rate.py [--only a,b] > out.jsonl`
 (exit 1 when any scenario breaks a bound, loses or duplicates a record, or misses 80% of its
 rate). Results: `record-rate.results.jsonl`.
