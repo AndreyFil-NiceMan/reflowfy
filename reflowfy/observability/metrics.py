@@ -26,6 +26,9 @@ class JobOutcome(str, Enum):
     # It was sending under a record rate limit when its execution ended (cancelled or
     # failed): it stopped part way, and its row is cancelled.
     RECORD_RATE_STOPPED = "record_rate_stopped"
+    # It sent a slice under a record rate limit and handed its worker back: the rest of
+    # its records wait in the job row, and a later delivery sends on from there.
+    PARKED = "parked"
     RETRY_SCHEDULED = "retry_scheduled"  # failed; job_retry runs it again later
     LEASE_EXPIRED = "lease_expired"  # its worker vanished too often (manager side)
     INVALID = "invalid"  # a Kafka message that is not a job
