@@ -562,7 +562,8 @@ logs = ["worker_registered", "worker_heartbeat_failed", "worker_heartbeat_restor
 what = """History prerequisites (batch 3, item 2; the ClickHouse design's phase 1, items 4-6, 9
 and 10). One clock for completed_at: every write of jobs.completed_at (the worker's outcome,
 the manager's cancel, its lease sweep, update_job_state) and executions.completed_at (any
-terminal transition), and error_history[].at, is the database's UTC time (store/db_clock.py utc_now:
+terminal transition, and its started_at), and error_history[].at, is the database's UTC time, and the
+console's per-minute and hourly buckets are read against the database's now (database_now) (store/db_clock.py utc_now:
 timezone('UTC', statement_timestamp()) on Postgres), so a worker whose clock runs behind no
 longer stamps its jobs out of order. pipeline_starts.updated_at, set by the database on insert
 and on every status change (column default/onupdate), migrated with a backfill
@@ -570,8 +571,8 @@ and on every status change (column default/onupdate), migrated with a backfill
 row. FAILED_EXECUTION_RETENTION_HOURS (168): the retention sweep keeps an execution with a
 failed job that long, never less than EXECUTION_RETENTION_HOURS (0 keeps them forever), so
 /retry-failed still has its jobs; the sweep deletes in chunks of 1000 executions and takes a
-purged run's finished pipeline_starts rows, which were never deleted (a pending one is the
-poller's). Log lines carry the current span's ECS trace.id / span.id, taken by the log record
+purged run's pipeline_starts rows, which were never deleted (a run whose child request is still
+pending waits until the poller settles it, or the row would outlive its parent). Log lines carry the current span's ECS trace.id / span.id, taken by the log record
 factory when the record is made (the Elasticsearch handler formats on its own thread),
 replacing opentelemetry-instrumentation-logging's otelTraceID fields (dependency removed). The
 e2e stacks export their spans to an OTLP receiver in the mock HTTP server, and the distributed
@@ -584,6 +585,8 @@ source = [
     "reflowfy/reflow_manager/execution.py",
     "reflowfy/reflow_manager/database.py",
     "reflowfy/reflow_manager/content_dedup_scheduler.py",
+    "reflowfy/reflow_manager/job_history.py",
+    "reflowfy/reflow_manager/system_health.py",
     "reflowfy/observability/context.py",
     "reflowfy/observability/logging.py",
     "reflowfy/observability/tracing.py",
@@ -597,6 +600,9 @@ unit = [
     "tests/unit/test_db_clock.py::TestTheManagersWrites::test_update_job_state_ends_a_job_on_the_database_clock",
     "tests/unit/test_db_clock.py::test_a_worker_whose_clock_runs_behind_stamps_the_database_time",
     "tests/unit/test_db_clock.py::test_a_retried_errors_time_is_the_databases_too",
+    "tests/unit/test_db_clock.py::TestTheManagersWrites::test_an_execution_starts_on_the_database_clock",
+    "tests/unit/test_db_clock.py::test_the_jobs_per_minute_read_back_on_the_database_clock",
+    "tests/unit/test_system_health.py::TestPostgres::test_connections_of_max_on_postgresql",
     "tests/unit/test_db_clock.py::TestPipelineStartsUpdatedAt::test_an_insert_stamps_it",
     "tests/unit/test_db_clock.py::TestPipelineStartsUpdatedAt::test_every_status_change_moves_it",
     "tests/unit/test_content_dedup_sweep.py::test_purge_executions_removes_old_finished_with_jobs",
@@ -621,7 +627,7 @@ e2e = [
     "tests/e2e/test_history_housekeeping.py::test_the_retention_sweep_keeps_a_run_with_failed_jobs",
     "tests/e2e/test_execution_lifecycle.py::TestCancelExecution::test_cancel_a_running_execution",
 ]
-e2e_exempt = { "reflowfy/store/db_clock.py:38-38" = "the SQLite form of utc_now: the services run on Postgres; it exists for the unit tests' SQLite (test_sqlite_reads_its_utc_now_with_milliseconds)", "reflowfy/reflow_manager/job_manager.py:322-322" = "update_job_state ends a job only for a message Kafka refuses (the drive loop's on_unsendable), distributed mode only; distributed test_a_job_over_the_kafka_message_limit_never_completes_with_data_missing and unit test_update_job_state_ends_a_job_on_the_database_clock", "reflowfy/reflow_manager/content_dedup_scheduler.py:93-94" = "EXECUTION_RETENTION_HOURS=0 (keep everything): the e2e stack runs the default 24 h; unit-tested (test_an_ordinary_window_of_zero_keeps_every_run_failed_or_not)" }
+e2e_exempt = { "reflowfy/store/db_clock.py:40-40" = "the SQLite form of utc_now: the services run on Postgres; it exists for the unit tests' SQLite (test_sqlite_reads_its_utc_now_with_milliseconds)", "reflowfy/reflow_manager/job_manager.py:322-322" = "update_job_state ends a job only for a message Kafka refuses (the drive loop's on_unsendable), distributed mode only; distributed test_a_job_over_the_kafka_message_limit_never_completes_with_data_missing and unit test_update_job_state_ends_a_job_on_the_database_clock", "reflowfy/reflow_manager/content_dedup_scheduler.py:94-95" = "EXECUTION_RETENTION_HOURS=0 (keep everything): the e2e stack runs the default 24 h; unit-tested (test_an_ordinary_window_of_zero_keeps_every_run_failed_or_not)" }
 e2e_dist = [
     "tests/e2e_distributed/test_history_housekeeping.py::test_each_job_a_worker_ran_logs_the_ids_of_its_exported_span",
     "tests/e2e_distributed/test_history_housekeeping.py::test_a_child_runs_start_request_moves_its_updated_at",

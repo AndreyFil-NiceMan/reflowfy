@@ -257,7 +257,7 @@ class TestRetryOnKeyError:
         assert job["state"] == "completed", job
         assert job["stats"]["retry_count"] == 1, job
         assert len(job["stats"]["error_history"]) == 1, job
-        # When it failed (the console's retry timeline): the worker's clock, naive UTC.
+        # When it failed (the console's retry timeline): the database's clock, naive UTC.
         (entry,) = job["stats"]["error_history"]
         failed_at = datetime.fromisoformat(entry["at"])
         assert abs(datetime.now(timezone.utc).replace(tzinfo=None) - failed_at) < timedelta(

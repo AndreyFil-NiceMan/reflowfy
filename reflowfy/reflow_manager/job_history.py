@@ -16,6 +16,7 @@ from sqlalchemy import extract, func
 from sqlalchemy.orm import Session
 
 from reflowfy.core.secrets import mask_error_text
+from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import Execution, Job
 from reflowfy.store.states import JobState
 
@@ -59,7 +60,7 @@ def finished_per_minute(
 ) -> List[int]:
     """Jobs of the execution that finished in each of the last ``minutes`` minutes, oldest
     first; the last entry is the minute in progress."""
-    now = now or utc_now()
+    now = now or database_now(db)  # completed_at is the database's clock
     current = int(_epoch(now) // 60)
     first = current - minutes + 1
     bucket = _bucket(60)
@@ -80,7 +81,7 @@ def finished_per_minute(
 def hourly(db: Session, since: datetime, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     """Jobs finished in each hour from ``since`` to now (the last hour in progress), by
     outcome, with the records they fetched and sent."""
-    now = now or utc_now()
+    now = now or database_now(db)  # completed_at is the database's clock
     first, last = int(_epoch(since) // 3600), int(_epoch(now) // 3600)
     bucket = _bucket(3600)
     rows = (

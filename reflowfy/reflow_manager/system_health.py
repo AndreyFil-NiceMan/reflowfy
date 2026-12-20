@@ -73,7 +73,7 @@ def postgres_component(db: Session) -> Dict[str, Any]:
         return component
     used = int(
         db.execute(
-            text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()")
+            text("SELECT count(*) FROM pg_stat_activity")  # max_connections is the server's
         ).scalar_one()
     )
     limit = int(db.execute(text("SHOW max_connections")).scalar_one())

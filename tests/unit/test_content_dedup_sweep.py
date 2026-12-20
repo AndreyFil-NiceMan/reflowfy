@@ -154,15 +154,17 @@ class TestFailedRunsAreKeptLonger:
 
 
 def test_the_start_requests_of_a_purged_run_go_with_it_unless_still_pending(session):
-    """pipeline_starts rows were never deleted. A purged parent takes the finished ones;
-    a pending one is the poller's (it starts or fails it), for a later sweep."""
+    """pipeline_starts rows were never deleted. A purged parent takes them. A run with a
+    pending one waits until the poller settles it: purged with its parent, the row
+    would outlive it, and no sweep would ever name that parent again."""
     now = datetime(2026, 12, 20, 12, 0, 0)
     _finished(session, "parent", 30, now)
+    _finished(session, "waiting", 30, now)
     _finished(session, "kept", 1, now)
     for child, parent, status in [
         ("c-started", "parent", "started"),
         ("c-failed", "parent", "failed"),
-        ("c-pending", "parent", "pending"),
+        ("c-pending", "waiting", "pending"),
         ("c-other", "kept", "started"),
     ]:
         session.add(
@@ -181,6 +183,14 @@ def test_the_start_requests_of_a_purged_run_go_with_it_unless_still_pending(sess
 
     assert purged == Purged(executions=1, with_failed_jobs=0, pipeline_starts=2)
     assert {r.execution_id for r in session.query(PipelineStart)} == {"c-pending", "c-other"}
+    assert {e.execution_id for e in session.query(Execution)} == {"waiting", "kept"}
+
+    # Once the poller has started it, the next sweep takes the run and the row.
+    session.query(PipelineStart).filter_by(execution_id="c-pending").update({"status": "started"})
+    session.commit()
+    purged = purge_expired_executions(session, retention_hours=24, now=now)
+    assert purged == Purged(executions=1, with_failed_jobs=0, pipeline_starts=1)
+    assert {r.execution_id for r in session.query(PipelineStart)} == {"c-other"}
 
 
 def test_expired_runs_are_purged_in_chunks_until_none_is_left(session):

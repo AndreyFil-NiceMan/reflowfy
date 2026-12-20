@@ -92,9 +92,11 @@ class TestPostgres:
     @pytest.mark.parametrize("used, status", [(31, sh.OK), (180, sh.DEGRADED)])
     def test_connections_of_max_on_postgresql(self, used: int, status: str) -> None:
         answers = {"pg_stat_activity": used, "max_connections": "200"}
+        asked: List[str] = []
 
         def execute(statement: Any) -> Any:
             sql = str(statement)
+            asked.append(sql)
             [answer] = [a for key, a in answers.items() if key in sql] or [None]
             return SimpleNamespace(scalar_one=lambda: answer)
 
@@ -108,6 +110,9 @@ class TestPostgres:
         assert (component["connections"], component["max_connections"]) == (used, 200)
         assert component["status"] == status
         assert component["detail"].startswith(f"{used} of 200 connections")
+        # max_connections is the server's: every database's sessions count against it.
+        [counted] = [sql for sql in asked if "pg_stat_activity" in sql]
+        assert "WHERE" not in counted
 
 
 class TestWorkers:

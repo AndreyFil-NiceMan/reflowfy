@@ -87,8 +87,9 @@ def purge_expired_executions(
 
     ``retention_hours`` 0 keeps every execution. One with a failed job is kept
     ``failed_retention_hours`` instead, so its retry stays possible, and never less
-    than the others (0 keeps those forever). A start request still ``pending`` is left
-    to the poller, which starts or fails it within seconds; the next sweep takes it.
+    than the others (0 keeps those forever). A run with a start request still
+    ``pending`` is kept until the poller has started or failed it (within seconds):
+    deleted now, the row would outlive its parent, and nothing would ever purge it.
     """
     if retention_hours <= 0:
         return Purged(0, 0, 0)
@@ -103,7 +104,13 @@ def purge_expired_executions(
         windows.append(
             (Execution.completed_at < now - timedelta(hours=failed_hours)) & has_failed_job
         )
-    expired_query = select(Execution.execution_id, has_failed_job).where(or_(*windows))
+    child_pending = exists().where(
+        PipelineStart.parent_execution_id == Execution.execution_id,
+        PipelineStart.status == PipelineStartStatus.PENDING,
+    )
+    expired_query = select(Execution.execution_id, has_failed_job).where(
+        or_(*windows), ~child_pending
+    )
     executions = with_failed = starts = 0
     while True:
         expired = db.execute(expired_query.limit(chunk)).all()
@@ -111,10 +118,7 @@ def purge_expired_executions(
             return Purged(executions, with_failed, starts)
         ids = [row[0] for row in expired]
         deleted_starts = db.execute(
-            delete(PipelineStart).where(
-                PipelineStart.parent_execution_id.in_(ids),
-                PipelineStart.status != PipelineStartStatus.PENDING,
-            )
+            delete(PipelineStart).where(PipelineStart.parent_execution_id.in_(ids))
         )
         db.execute(delete(Job).where(Job.execution_id.in_(ids)))
         deleted = db.execute(delete(Execution).where(Execution.execution_id.in_(ids)))

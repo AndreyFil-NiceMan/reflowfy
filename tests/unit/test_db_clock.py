@@ -17,6 +17,7 @@ from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session, sessionmaker
 
 from reflowfy.reflow_manager import execution as execution_mod
+from reflowfy.reflow_manager import job_history as job_history_mod
 from reflowfy.reflow_manager import job_manager as job_manager_mod
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
@@ -105,6 +106,17 @@ class TestTheManagersWrites:
         _on_the_database_clock(ended.completed_at, before)
         assert ended.updated_at == SKEWED  # updated_at keeps the writer's clock
 
+    def test_an_execution_starts_on_the_database_clock(self, db, monkeypatch):
+        """started_at and completed_at time the run: they must come from one clock."""
+        _execution(db, state="pending")
+        monkeypatch.setattr(execution_mod, "datetime", _BehindClock)
+        before = _utc()
+
+        started = ExecutionManager(db).update_execution_state("e", "running")
+
+        assert started is not None
+        _on_the_database_clock(started.started_at, before)
+
     def test_a_cancelled_job_ends_on_the_database_clock(self, db, monkeypatch):
         _execution(db)
         _job(db, "pending")
@@ -178,6 +190,16 @@ def test_a_retried_errors_time_is_the_databases_too(db, db_path, monkeypatch):
     assert previous is not None and previous.retries == 1
     entry = job_store_mod._history_entry(KeyError("k"), at=previous.at)
     _on_the_database_clock(datetime.fromisoformat(entry["at"]), before)
+
+
+def test_the_jobs_per_minute_read_back_on_the_database_clock(db, monkeypatch):
+    """A manager behind the database must still count the job that just finished."""
+    _execution(db)
+    _job(db, "completed", completed_at=db.execute(select(utc_now())).scalar())
+    monkeypatch.setattr(job_history_mod, "utc_now", lambda: SKEWED)
+
+    assert job_history_mod.finished_per_minute(db, "e", minutes=3)[-1] == 1
+    assert job_history_mod.hourly(db, _utc() - timedelta(hours=1))[-1]["completed"] == 1
 
 
 class TestPipelineStartsUpdatedAt:

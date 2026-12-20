@@ -321,7 +321,7 @@ class ExecutionManager:
             values["error_message"] = error_message
         if state == ExecutionState.RUNNING:
             # The first time only: a resume or a reopen keeps when the run began.
-            values["started_at"] = func.coalesce(Execution.started_at, now)
+            values["started_at"] = func.coalesce(Execution.started_at, utc_now())
         if state in self.TERMINAL_STATES:
             values["completed_at"] = utc_now()  # one clock for every manager
             # Written on every end, so the flag always describes the latest one (a run

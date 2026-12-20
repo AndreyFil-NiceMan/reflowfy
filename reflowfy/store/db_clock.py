@@ -16,7 +16,9 @@ of the transaction's start.
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session
 from sqlalchemy.sql.expression import FunctionElement
 from sqlalchemy.types import DateTime
 
@@ -38,3 +40,9 @@ def _postgres_utc_now(element: utc_now, compiler: Any, **kw: Any) -> str:
 def _sqlite_utc_now(element: utc_now, compiler: Any, **kw: Any) -> str:
     # The unit tests' SQLite: its 'now' is UTC; %f is seconds with milliseconds.
     return "strftime('%Y-%m-%d %H:%M:%f', 'now')"
+
+
+def database_now(db: Session) -> datetime:
+    """The database's UTC time now: the "now" to compare times stamped with
+    :func:`utc_now` against (this process's clock may be off from it)."""
+    return db.execute(select(utc_now())).scalar_one()
