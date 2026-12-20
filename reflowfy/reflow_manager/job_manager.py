@@ -3,10 +3,25 @@
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session
-from sqlalchemy import exists, func, insert, or_
+from sqlalchemy import ColumnElement, exists, func, insert, or_
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Execution, Job
 from reflowfy.store.states import ExecutionState, JobState
+
+
+def retried_jobs(
+    execution_id: str, error_contains: Optional[str] = None
+) -> List[ColumnElement[bool]]:
+    """The jobs ``/retry-failed`` requeues: the execution's failed ones, only those whose
+    error message contains ``error_contains`` when given. One definition for the requeue
+    and for the history check that must count exactly the jobs it would requeue."""
+    where: List[ColumnElement[bool]] = [
+        Job.execution_id == execution_id,
+        Job.state == JobState.FAILED,
+    ]
+    if error_contains:
+        where.append(Job.error_message.contains(error_contains))
+    return where
 
 
 class JobManager:
@@ -212,23 +227,22 @@ class JobManager:
         Returns:
             Number of jobs requeued.
         """
-        query = self.db.query(Job).filter(
-            Job.execution_id == execution_id, Job.state == JobState.FAILED
-        )
-        if error_contains:
-            query = query.filter(Job.error_message.contains(error_contains))
-        requeued = query.update(
-            {
-                "state": JobState.PENDING,
-                "attempts": 0,
-                "next_attempt_at": None,
-                "error_message": None,
-                "error_traceback": None,
-                "completed_at": None,
-                "stats": None,
-                "updated_at": datetime.now(timezone.utc).replace(tzinfo=None),
-            },
-            synchronize_session=False,
+        requeued = (
+            self.db.query(Job)
+            .filter(*retried_jobs(execution_id, error_contains))
+            .update(
+                {
+                    "state": JobState.PENDING,
+                    "attempts": 0,
+                    "next_attempt_at": None,
+                    "error_message": None,
+                    "error_traceback": None,
+                    "completed_at": None,
+                    "stats": None,
+                    "updated_at": datetime.now(timezone.utc).replace(tzinfo=None),
+                },
+                synchronize_session=False,
+            )
         )
         self.db.commit()
         return requeued

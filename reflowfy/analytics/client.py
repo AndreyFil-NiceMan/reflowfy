@@ -72,6 +72,9 @@ class ClickHouseClient:
         self._client.close()
 
 
+CONNECT_TIMEOUT_SECONDS = 5
+
+
 def connection_kwargs(settings: AnalyticsSettings, *, query: bool = False) -> Dict[str, Any]:
     """``clickhouse_connect.get_client`` arguments for ``settings.url``: the writer's
     credentials, or with ``query`` the read user's (the writer's when none is set)."""
@@ -92,6 +95,10 @@ def connection_kwargs(settings: AnalyticsSettings, *, query: bool = False) -> Di
         "secure": secure,
         "username": user,
         "password": password,
+        # A ClickHouse that does not answer fails the call instead of hanging it: the
+        # sync's insert must give up before its lease could pass to another manager.
+        "connect_timeout": CONNECT_TIMEOUT_SECONDS,
+        "send_receive_timeout": settings.request_timeout_seconds,
     }
     if settings.ca_certs:
         kwargs["ca_cert"] = settings.ca_certs

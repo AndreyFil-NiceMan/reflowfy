@@ -15,14 +15,17 @@ import os
 import time
 from typing import Any, Callable, Dict, List
 
+import httpx
 import pytest
 from sqlalchemy import create_engine, text
 
-from tests.e2e.clickhouse_history import DATABASE, query, wait_until_copied
+from tests.e2e.clickhouse_history import DATABASE, query, wait_until_copied, wait_until_up
 from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
+from tests.e2e_distributed.test_start_pipelines import wait_children
 
 PIPELINE = "dist_analytics"
 DATABASE_URL = os.getenv("E2E_DIST_DATABASE_URL", "")
+API_URL = os.getenv("E2E_DIST_API_URL", "http://localhost:8003")
 Params = Callable[..., Dict[str, Any]]
 
 
@@ -104,29 +107,56 @@ def test_a_manager_restart_mid_run_copies_each_job_once(
     assert_exactly_once(sink, channel, [r["id"] for r in records])
 
 
-def test_retrying_a_failure_once_it_is_copied_adds_a_second_row(
-    manager: Manager, params: Params
-) -> None:
-    """``/retry-failed`` answers 409 while a failed job is not in ClickHouse yet (the
-    re-run would overwrite its row in Postgres before the sync read it); once copied,
-    the retry's failure is a second row of that job."""
+def test_retrying_a_failure_right_away_adds_a_second_row(manager: Manager, params: Params) -> None:
+    """``/retry-failed`` right after the run ended: the manager has its sync copy the
+    failure first (the re-run overwrites the job's row in Postgres), then requeues; the
+    retry's failure is a second row of that job."""
     execution_id = manager.run(PIPELINE, params(records=_records(4, fail_at=1)))
     manager.wait(execution_id, states=("completed", "failed", "cancelled"), timeout=180)
     [failed] = [str(j["job_id"]) for j in manager.jobs(execution_id) if j["state"] == "failed"]
 
-    deadline = time.time() + 60
     answer = manager.post(f"/executions/{execution_id}/retry-failed")
-    while answer.status_code == 409 and time.time() < deadline:
-        assert "not synced yet" in answer.text, answer.text
-        time.sleep(0.5)
-        answer = manager.post(f"/executions/{execution_id}/retry-failed")
     assert answer.status_code == 200, answer.text
+    assert _history(execution_id)[failed] == ["failed"]  # copied before the requeue
     manager.wait(execution_id, states=("completed", "failed", "cancelled"), timeout=180)
 
     deadline = time.time() + 60
     while _history(execution_id).get(failed) != ["failed", "failed"] and time.time() < deadline:
         time.sleep(0.5)
     assert _history(execution_id)[failed] == ["failed", "failed"]
+
+
+@pytest.mark.chaos
+def test_with_clickhouse_down_a_retry_waits_unless_forced(
+    manager: Manager, params: Params, chaos: Any
+) -> None:
+    """ClickHouse stopped: the failure cannot be copied, so the public API's retry
+    answers 409; ``force=true`` (forwarded by the API) retries all the same, and once
+    ClickHouse is back only the retry's failure is history."""
+    api = httpx.Client(base_url=API_URL, timeout=60.0)
+    chaos.stop_clickhouse()
+    try:
+        execution_id = manager.run(PIPELINE, params(records=_records(4, fail_at=1)))
+        manager.wait(execution_id, states=("completed", "failed", "cancelled"), timeout=180)
+        [failed] = [str(j["job_id"]) for j in manager.jobs(execution_id) if j["state"] == "failed"]
+
+        refused = api.post(f"/executions/{execution_id}/retry-failed")
+        assert refused.status_code == 409, refused.text
+        assert "not synced yet" in refused.text
+        forced = api.post(f"/executions/{execution_id}/retry-failed", params={"force": "true"})
+        assert forced.status_code == 200, forced.text
+        assert forced.json()["requeued"] == 1
+        stats = manager.wait(execution_id, states=("completed", "failed", "cancelled"), timeout=180)
+        assert stats["state"] == "failed", stats
+    finally:
+        api.close()
+        chaos.start_clickhouse()
+        wait_until_up()
+
+    deadline = time.time() + 120
+    while _history(execution_id).get(failed) != ["failed"] and time.time() < deadline:
+        time.sleep(1)
+    assert _history(execution_id)[failed] == ["failed"]
 
 
 @pytest.mark.chaos
@@ -168,3 +198,29 @@ def test_the_history_outlives_the_postgres_purge(
     finally:
         engine.dispose()
     assert _history(execution_id) == copied
+
+
+def test_a_child_run_request_is_history(manager: Manager, params: Params) -> None:
+    """What a worker's job asked to start (``pipeline_starts``) reaches ClickHouse with
+    its parent, target, status and record count, once the manager started it."""
+    parent = manager.run("dist_start_parent", params(total=40, per_job=20, via="call"))
+    assert manager.wait(parent)["state"] == "completed"
+    runs = wait_children(manager, parent, runs=2)
+    expected = sorted((str(r["execution_id"]), "dist_start_child", "started", 20) for r in runs)
+
+    deadline = time.time() + 60
+    found: List[Any] = []
+    while time.time() < deadline:
+        found = sorted(
+            (str(r["child_execution_id"]), r["target"], r["status"], r["records"])
+            for r in query(
+                f"SELECT child_execution_id, target, status, records "
+                f"FROM {DATABASE}.pipeline_starts FINAL "
+                "WHERE parent_execution_id = {id:String}",
+                id=parent,
+            )
+        )
+        if found == expected:
+            break
+        time.sleep(0.5)
+    assert found == expected

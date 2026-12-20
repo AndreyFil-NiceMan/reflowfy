@@ -48,10 +48,12 @@ e2e = [
     "tests/e2e/test_analytics_history.py::test_a_runs_history_matches_postgres",
     "tests/e2e/test_analytics_history.py::test_a_batch_inserted_twice_with_its_token_is_stored_once",
     "tests/e2e/test_history_housekeeping.py::test_a_start_requests_updated_at_moves_when_it_is_started",
+    "tests/e2e/test_analytics_history.py::test_a_child_run_request_is_history",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_analytics_history.py::test_every_job_a_worker_ran_is_in_the_history_once",
     "tests/e2e_distributed/test_analytics_history.py::test_a_manager_restart_mid_run_copies_each_job_once",
+    "tests/e2e_distributed/test_analytics_history.py::test_a_child_run_request_is_history",
 ]
 
 [cover.observability]
@@ -94,18 +96,38 @@ logs = ["retention_waiting_for_analytics", "analytics_history_dropped"]
 metrics = ['reflowfy_analytics_rows_dropped_total{stream="executions"}']
 
 [[cover]]
-what = """/executions/{id}/retry-failed answers 409 while a failed job of the run is not in
-ClickHouse yet (the re-run overwrites its row in Postgres, so the failure would never be
-copied) and wakes the sync; ?force=true retries anyway, logs and counts what history loses."""
-source = ["reflowfy/reflow_manager/app.py", "reflowfy/reflow_manager/analytics_sync.py"]
+what = """/executions/{id}/retry-failed first has the sync copy the failed jobs it would requeue
+(error_contains as the requeue) and waits for that pass (catch_up, at most half the sync
+lease); it answers 409 only while one is still not in ClickHouse (unreachable, or another
+manager holds the lease): the re-run overwrites its row in Postgres, so the failure would
+never be copied. ?force=true retries anyway, logs and counts what history loses; the public
+API forwards it. The check runs in a thread, and the ClickHouse client has connect and
+request timeouts."""
+source = [
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/analytics_sync.py",
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/api/execution_routes.py",
+    "reflowfy/analytics/client.py",
+    "reflowfy/analytics/settings.py",
+]
 unit = [
     "tests/unit/test_manager_app_routes.py::test_retry_failed_waits_while_a_failure_is_not_in_clickhouse",
     "tests/unit/test_manager_app_routes.py::test_retry_failed_with_force_retries_and_counts_what_history_loses",
     "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_failed_jobs_waiting",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_a_retry_has_the_running_sync_copy_its_jobs_first",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_catch_up_waits_for_a_tick_that_started_after_it_asked",
+    "tests/unit/test_api_execution_routes.py::test_retry_failed_forwards_force_only_when_asked",
+    "tests/unit/test_analytics_schema.py::TestClient::test_http_url",
+    "tests/unit/test_analytics_schema.py::TestClient::test_a_request_never_outlasts_half_the_lease",
 ]
-e2e = ["tests/e2e/test_analytics_history.py::test_a_retried_failure_adds_a_second_row"]
+e2e = [
+    "tests/e2e/test_analytics_history.py::test_a_retried_failure_adds_a_second_row",
+    "tests/e2e/test_analytics_history.py::test_a_retry_waits_for_history_unless_forced",
+]
 e2e_dist = [
-    "tests/e2e_distributed/test_analytics_history.py::test_retrying_a_failure_once_it_is_copied_adds_a_second_row",
+    "tests/e2e_distributed/test_analytics_history.py::test_retrying_a_failure_right_away_adds_a_second_row",
+    "tests/e2e_distributed/test_analytics_history.py::test_with_clickhouse_down_a_retry_waits_unless_forced",
 ]
 
 [cover.observability]
@@ -151,8 +173,6 @@ unit = [
     "tests/unit/test_insert_missing.py::test_postgres_gets_its_own_on_conflict_clause",
     "tests/unit/test_insert_missing.py::test_a_rate_change_after_another_session_made_the_bucket_updates_it",
     "tests/unit/test_insert_missing.py::test_a_bucket_made_meanwhile_is_read_not_inserted_again",
-    "tests/unit/test_rate_limit_resolution.py::test_the_drive_loop_deletes_the_bucket_once_the_execution_ended",
-    "tests/unit/test_record_rate_limit.py::test_the_drive_loop_deletes_both_buckets_once_the_execution_ended",
 ]
 e2e = [
     "tests/e2e/test_record_rate_limit.py::TestChangingTheRateMidRun::test_a_rate_change_while_another_writer_makes_the_bucket_lands",
@@ -172,6 +192,8 @@ source = ["reflowfy/reflow_manager/drive_loop.py", "reflowfy/reflow_manager/exec
 unit = [
     "tests/unit/test_dispatch_recovery_fixes.py::test_a_loop_standing_by_does_not_take_a_cancelled_runs_stale_lease",
     "tests/unit/test_dispatch_recovery_fixes.py::test_a_claim_limited_to_states_refuses_others",
+    "tests/unit/test_rate_limit_resolution.py::test_the_drive_loop_deletes_the_bucket_once_the_execution_ended",
+    "tests/unit/test_record_rate_limit.py::test_the_drive_loop_deletes_both_buckets_once_the_execution_ended",
 ]
 e2e = [
     "tests/e2e/test_execution_lifecycle.py::TestResumeExecution::test_a_loop_standing_by_for_another_manager_stops_when_the_run_does",

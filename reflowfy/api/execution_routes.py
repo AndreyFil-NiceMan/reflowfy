@@ -166,12 +166,22 @@ _RETRY_ROUTE = "/executions/{execution_id}/retry-failed"
 
 
 @router.post(_RETRY_ROUTE, response_model=RetryFailedAnswer, response_model_exclude_unset=True)
-async def retry_failed(execution_id: str, error_contains: Optional[str] = None) -> Any:
+async def retry_failed(
+    execution_id: str,
+    error_contains: Optional[str] = None,
+    force: bool = Query(False, description="Retry even while history is not synced yet"),
+) -> Any:
     """Requeue the execution's failed jobs (only those whose error contains
     ``error_contains``, if given), reopen it and restart its dispatch.
 
-    A retried job runs from the start, so it sends again what it had written.
+    A retried job runs from the start, so it sends again what it had written. With run
+    history in ClickHouse on, it answers 409 while those failures are not copied yet;
+    ``force=true`` retries anyway and leaves them out of history.
     """
     path = f"/executions/{quote(execution_id, safe='')}/retry-failed"
-    query = {"error_contains": error_contains} if error_contains is not None else None
-    return await _forward("POST", path, _RETRY_ROUTE, _PASSED_ON, params=query)
+    query: Dict[str, Any] = {}
+    if error_contains is not None:
+        query["error_contains"] = error_contains
+    if force:
+        query["force"] = "true"
+    return await _forward("POST", path, _RETRY_ROUTE, _PASSED_ON, params=query or None)

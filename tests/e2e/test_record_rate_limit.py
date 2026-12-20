@@ -296,18 +296,21 @@ def _change(client: httpx.Client, execution_id: str, **rates: Any) -> Dict[str, 
 
 class TestChangingTheRateMidRun:
     def test_a_rate_change_while_another_writer_makes_the_bucket_lands(self, manager, run_key):
-        """The PATCH creates a missing bucket (here the record bucket of a run with no
-        record limit) while another session is inserting it, as the drive loop does at
-        its start. Read first, the PATCH found it missing, its insert waited on the other
-        and then failed on the primary key: a 500. This test is that other session: it
-        holds the insert open until the PATCH waits on it."""
+        """The PATCH creates a missing bucket while another session is inserting it, as
+        the drive loop does at its start. Read first, the PATCH found it missing, its
+        insert waited on the other and then failed on the primary key: a 500. This test
+        is that other session: it holds the insert open until the PATCH waits on it. The
+        bucket is the job bucket of a run with no job rate, which only the PATCH makes
+        (the loop makes the record bucket of this pipeline, which declares a record
+        rate, at its start: holding that one raced the loop)."""
         from concurrent.futures import ThreadPoolExecutor
 
         from sqlalchemy import create_engine, text
 
         from tests.e2e.test_reflow_manager import DATABASE_URL
 
-        execution_id = _start(manager, {"run": run_key, "count": 10, "batch_size": 5}, rate_limit=6)
+        # One job of 60 records at 600/min: about 6 s of sending, no job rate
+        execution_id = _start(manager, {"run": run_key, "count": 60, "batch_size": 60})
         engine = create_engine(DATABASE_URL)
         try:
             with engine.connect() as other, ThreadPoolExecutor(1) as pool:
@@ -318,12 +321,12 @@ class TestChangingTheRateMidRun:
                         " (pipeline_name, tokens, max_tokens, refill_rate, last_update)"
                         " VALUES (:key, 1, 1, 1, now() AT TIME ZONE 'utc')"
                     ),
-                    {"key": f"{PIPELINE_NAME}:{execution_id}:records"},
+                    {"key": f"{PIPELINE_NAME}:{execution_id}"},
                 )
                 patch = pool.submit(
                     manager.patch,
                     f"/executions/{execution_id}/rate-limit",
-                    json={"rate_limit": 6000, "record_rate_limit": 60000},
+                    json={"rate_limit": 6000},
                 )
                 time.sleep(2)  # the PATCH is waiting on this insert's key now
                 assert not patch.done(), patch.result().text
@@ -335,7 +338,7 @@ class TestChangingTheRateMidRun:
         stats = _wait(manager, execution_id)
         assert stats["state"] == "completed", stats
         assert stats["rate_limit"] == 6000
-        assert len(_items(run_key)) == 10
+        assert len(_items(run_key)) == 60
 
     def test_raising_the_record_rate_speeds_up_a_job_already_sending(self, manager, run_key):
         # One job of 60 records at 600/min: about 6 s of sending.
@@ -379,7 +382,15 @@ class TestChangingTheRateMidRun:
         assert len(paced) >= 3, jobs
         assert all(j["stats"]["record_rate_tokens"] == 10 for j in paced)
         # 10 records from one token at 5 a second take about 1.8 s.
-        assert all(j["stats"]["record_rate_wait_seconds"] >= 1.0 for j in paced), paced
+        waits = [
+            (
+                j["stats"]["record_rate_wait_seconds"],
+                j["stats"].get("record_rate_carried"),
+                j["completed_at"],
+            )
+            for j in paced
+        ]
+        assert all(w >= 1.0 for w, _, _ in waits), waits
 
     def test_raising_the_job_rate_dispatches_the_rest_at_once(self, manager, run_key):
         # 8 jobs at 6 a minute (one every 10 s) would take over a minute.

@@ -3,12 +3,16 @@ stack, tables made by ``reflowfy analytics init`` in scripts/e2e_lib.sh).
 
 - What ClickHouse holds for a run matches the Postgres rows: the execution, one outcome
   per job (completed, failed, skipped), one row per step, the hourly rollup.
-- ``/retry-failed`` once the failure is copied: the re-run's failure is a second row.
+- ``/retry-failed`` right after the end has the sync copy the failure first: the
+  re-run's failure is a second row. With ClickHouse down it answers 409, and
+  ``force=true`` retries all the same (ClickHouse stopped: serial).
+- A job's child-run requests (``pipeline_starts``) are history too.
 - The history outlives the Postgres purge (restarts the manager: serial).
 - The real tables keep a batch inserted twice with one token once, rollup included.
 """
 
 import os
+import subprocess
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -18,7 +22,7 @@ import httpx
 import pytest
 from sqlalchemy import create_engine, text
 
-from tests.e2e.clickhouse_history import DATABASE, query, wait_until_copied
+from tests.e2e.clickhouse_history import DATABASE, query, wait_until_copied, wait_until_up
 from tests.e2e.polling import POLL_INTERVAL
 from tests.e2e.test_history_housekeeping import _restart_manager
 from tests.e2e.test_reflow_manager import DATABASE_URL
@@ -142,14 +146,11 @@ def _hourly_jobs() -> int:
 def test_a_retried_failure_adds_a_second_row(client: httpx.Client) -> None:
     execution_id = _run(client, [{"id": 1, "fail": True}, {"id": 2}])
     _ended(client, execution_id)
-    wait_until_copied([execution_id])
     [failed] = [j["job_id"] for j in _postgres_jobs(execution_id) if j["state"] == "failed"]
 
-    deadline = time.time() + 30
+    # Right after the end, before the sync's next round: the retry has it copy the
+    # failure first (catch_up), then requeues; no 409 to wait out
     response = client.post(f"/executions/{execution_id}/retry-failed")
-    while response.status_code == 409 and time.time() < deadline:  # the job not yet copied
-        time.sleep(POLL_INTERVAL)
-        response = client.post(f"/executions/{execution_id}/retry-failed")
     assert response.status_code == 200, response.text
     assert response.json()["requeued"] == 1
     _ended(client, execution_id)
@@ -254,3 +255,108 @@ def test_a_batch_inserted_twice_with_its_token_is_stored_once() -> None:
         p=pipeline,
     )
     assert (int(stored[0]["n"]), int(rolled[0]["n"])) == (1, 1)
+
+
+CLICKHOUSE_CONTAINER = os.getenv("E2E_CLICKHOUSE_CONTAINER", "reflofy-e2e-clickhouse")
+
+
+def _dropped_jobs(client: httpx.Client) -> float:
+    """``reflowfy_analytics_rows_dropped_total{stream="jobs"}`` on the manager."""
+    for line in client.get("/metrics").text.splitlines():
+        if line.startswith('reflowfy_analytics_rows_dropped_total{stream="jobs"}'):
+            return float(line.rsplit(" ", 1)[1])
+    return 0.0
+
+
+def _clickhouse_up() -> None:
+    subprocess.run(
+        ["docker", "start", CLICKHOUSE_CONTAINER], check=True, capture_output=True, timeout=60
+    )
+    wait_until_up()
+
+
+def test_a_retry_waits_for_history_unless_forced(client: httpx.Client) -> None:
+    """ClickHouse down: the failure cannot be copied, so the retry answers 409 (it would
+    take the failure out of Postgres before history has it); ``force=true`` retries all
+    the same and counts the row history loses. Asked through the public API, which
+    passes the 409 and ``force`` on. Stops ClickHouse: serial."""
+    from tests.e2e.conftest import API_URL
+
+    api = httpx.Client(base_url=API_URL, timeout=60.0)
+    dropped_before = _dropped_jobs(client)
+    subprocess.run(
+        ["docker", "stop", CLICKHOUSE_CONTAINER], check=True, capture_output=True, timeout=60
+    )
+    try:
+        execution_id = _run(client, [{"id": 1, "fail": True}, {"id": 2}])
+        assert _ended(client, execution_id)["state"] == "failed"
+        [failed] = [j["job_id"] for j in _postgres_jobs(execution_id) if j["state"] == "failed"]
+
+        refused = api.post(f"/executions/{execution_id}/retry-failed")
+        assert refused.status_code == 409, refused.text
+        assert "1 failed job(s) is not synced yet" in refused.json()["detail"]
+        # Refused: nothing requeued
+        assert [j["state"] for j in _postgres_jobs(execution_id) if j["job_id"] == failed] == [
+            "failed"
+        ]
+
+        forced = api.post(f"/executions/{execution_id}/retry-failed", params={"force": "true"})
+        assert forced.status_code == 200, forced.text
+        assert forced.json()["requeued"] == 1
+        assert _dropped_jobs(client) - dropped_before == 1
+        assert _ended(client, execution_id)["state"] == "failed"
+    finally:
+        api.close()
+        _clickhouse_up()
+
+    # Back up, the sync copies what Postgres holds: the retry's failure, not the first
+    deadline = time.time() + 60
+    rows: List[Dict[str, Any]] = []
+    while time.time() < deadline:
+        rows = [o for o in _outcomes(execution_id) if o["job_id"] == failed]
+        if rows:
+            break
+        time.sleep(POLL_INTERVAL)
+    assert [r["outcome"] for r in rows] == ["failed"], rows
+
+
+def test_a_child_run_request_is_history(client: httpx.Client) -> None:
+    """``pipeline_starts`` rows (what a job asked to start, and how it went) reach
+    ClickHouse with their parent, target, status and record count."""
+    response = client.post("/run", json={"pipeline_name": "e2e_start_parent"})
+    assert response.status_code == 202, response.text
+    parent = str(response.json()["execution_id"])
+    assert _ended(client, parent)["state"] == "completed"
+
+    deadline = time.time() + 60
+    runs: List[Dict[str, Any]] = []
+    while time.time() < deadline:
+        runs = client.get(f"/executions/{parent}/stats").json()["child_pipelines"]["runs"]
+        if len(runs) == 2 and all(r["status"] == "started" for r in runs):
+            break
+        time.sleep(POLL_INTERVAL)
+    children = {r["pipeline_name"]: r["execution_id"] for r in runs}
+    assert sorted(children) == ["e2e_start_child", "e2e_start_plain_child"], runs
+    expected = [
+        (children["e2e_start_child"], "e2e_start_child", "started", 5, 1),
+        (children["e2e_start_plain_child"], "e2e_start_plain_child", "started", 0, 1),
+    ]
+    # Copied once as pending, then again once the manager started each child
+    deadline = time.time() + 60
+    rows: List[Dict[str, Any]] = []
+    while time.time() < deadline:
+        rows = query(
+            f"SELECT child_execution_id, parent_execution_id, target, status, records, depth "
+            f"FROM {DATABASE}.pipeline_starts FINAL "
+            "WHERE parent_execution_id = {id:String} ORDER BY target",
+            id=parent,
+        )
+        found = [
+            (r["child_execution_id"], r["target"], r["status"], r["records"], r["depth"])
+            for r in rows
+        ]
+        if found == expected:
+            break
+        time.sleep(POLL_INTERVAL)
+    assert found == expected, rows
+    assert {r["parent_execution_id"] for r in rows} == {parent}

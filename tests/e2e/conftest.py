@@ -91,6 +91,7 @@ SERIAL = (
     "test_kafka_down_at_start.py::",
     "test_history_housekeeping.py::test_the_retention_sweep",
     "test_analytics_history.py::test_history_outlives_the_postgres_purge",
+    "test_analytics_history.py::test_a_retry_waits_for_history_unless_forced",
     # `reflowfy build` / `run -d` on the workspace: run -d replaces the stack's
     # containers (the full run only; e2e_dev.sh deselects them).
     "cli/test_cli_against_services.py::test_build_builds_the_three_images",

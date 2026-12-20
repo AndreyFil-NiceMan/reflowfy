@@ -30,6 +30,20 @@ def query(sql: str, **params: Any) -> List[Dict[str, Any]]:
     return [json.loads(line) for line in response.text.splitlines() if line]
 
 
+def wait_until_up(timeout: float = 120) -> None:
+    """Until ClickHouse answers ``/ping`` (after a test started it again: it resets
+    connections while it starts)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if httpx.get(f"{CLICKHOUSE_URL}/ping", timeout=5).status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(POLL_INTERVAL)
+    raise AssertionError(f"ClickHouse at {CLICKHOUSE_URL} did not come back")
+
+
 def wait_until_copied(
     ids: Iterable[str],
     table: str = "executions",

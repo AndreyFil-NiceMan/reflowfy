@@ -477,7 +477,7 @@ async def retry_failed_jobs(
             detail=f"Execution '{execution_id}' is paused; resume it first",
         )
 
-    _check_history_synced(manager, execution_id, force)
+    await _check_history_synced(manager, execution_id, error_contains, force)
     requeued = manager.job_manager.requeue_failed(execution_id, error_contains)
     # Requeue first, then reopen (compare-and-set, terminal -> running). An execution
     # that is still open keeps its loop, which sees the requeued jobs (it cannot settle
@@ -489,13 +489,18 @@ async def retry_failed_jobs(
     return {"execution_id": execution_id, "requeued": requeued}
 
 
-def _check_history_synced(manager: ReflowManager, execution_id: str, force: bool) -> None:
-    """409 while a failed job of the execution is not in ClickHouse; with ``force`` log
-    and count what history loses instead."""
+async def _check_history_synced(
+    manager: ReflowManager, execution_id: str, error_contains: Optional[str], force: bool
+) -> None:
+    """409 while a failed job the retry would requeue is not in ClickHouse; with ``force``
+    log and count what history loses instead. The check asks ClickHouse, so it runs in a
+    thread: a slow ClickHouse must not hold the manager's event loop."""
+    import asyncio
+
     from reflowfy.observability import metrics
     from reflowfy.reflow_manager.analytics_sync import failed_jobs_waiting
 
-    waiting = failed_jobs_waiting(manager.db, execution_id)
+    waiting = await asyncio.to_thread(failed_jobs_waiting, manager.db, execution_id, error_contains)
     if not waiting:
         return
     if not force:

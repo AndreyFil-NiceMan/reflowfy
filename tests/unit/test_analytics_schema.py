@@ -90,7 +90,14 @@ class TestClient:
             "secure": False,
             "username": "u",
             "password": "p",
+            "connect_timeout": 5,
+            "send_receive_timeout": 30,
         }
+
+    @pytest.mark.parametrize("lease, expected", [(600, 30), (20, 10), (1, 1)])
+    def test_a_request_never_outlasts_half_the_lease(self, lease: int, expected: int) -> None:
+        found = connection_kwargs(settings(url="http://ch", lease_seconds=lease))
+        assert found["send_receive_timeout"] == expected
 
     def test_https_url_with_a_ca_and_the_query_user(self) -> None:
         found = connection_kwargs(

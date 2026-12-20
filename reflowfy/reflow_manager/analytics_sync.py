@@ -24,6 +24,7 @@ for them (:func:`unsynced_execution`), up to ``ANALYTICS_MAX_HOLD_HOURS``.
 import hashlib
 import logging
 import socket
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ from reflowfy.analytics.client import HistoryClient, connect
 from reflowfy.analytics.settings import AnalyticsSettings
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.database import SessionLocal
+from reflowfy.reflow_manager.job_manager import retried_jobs
 from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.reflow_manager.redaction import public_row, redact_row
 from reflowfy.store.db_clock import database_now, utc_now
@@ -308,6 +310,11 @@ class AnalyticsSync(PeriodicTask):
         self._last_failure_log = 0.0
         self._holding: Optional[bool] = None  # unknown until the first tick says
         self._schema_ready = False
+        # Ticks started / finished, for catch_up: a caller waits for a tick that began
+        # after it asked (one already running may have read before its jobs ended).
+        self._ticks = threading.Condition()
+        self._started = 0
+        self._finished = 0
 
     @property
     def interval_seconds(self) -> float:
@@ -331,7 +338,28 @@ class AnalyticsSync(PeriodicTask):
 
     # ----- one tick -----------------------------------------------------------------
 
+    def catch_up(self, timeout: float) -> bool:
+        """Run a tick now on the sync's thread and wait for it, at most ``timeout``
+        seconds; False when none finished in time (or the thread is not running)."""
+        if not self._running:
+            return False
+        with self._ticks:
+            wanted = self._started + 1
+            self.wake()
+            return self._ticks.wait_for(lambda: self._finished >= wanted, timeout=timeout)
+
     def tick(self) -> None:
+        with self._ticks:
+            self._started += 1
+            number = self._started
+        try:
+            self._tick()
+        finally:
+            with self._ticks:
+                self._finished = number
+                self._ticks.notify_all()
+
+    def _tick(self) -> None:
         db = self._session_factory()
         try:
             if not self._take_lease(db):
@@ -611,13 +639,18 @@ def unsynced_execution(db: Session) -> ColumnElement[bool]:
 
 
 def unsynced_failed_jobs(
-    db: Session, execution_id: str, client: Optional[HistoryClient], settings: AnalyticsSettings
+    db: Session,
+    execution_id: str,
+    client: Optional[HistoryClient],
+    settings: AnalyticsSettings,
+    error_contains: Optional[str] = None,
 ) -> int:
-    """How many of the execution's failed jobs ClickHouse does not have yet: past the
-    jobs watermark, or within the overlap behind it and not found there. ``client`` None
-    (unreachable) counts every failed job within the overlap."""
+    """How many of the failed jobs ``/retry-failed`` would requeue (``error_contains``
+    as there) ClickHouse does not have yet: past the jobs watermark, or within the
+    overlap behind it and not found there. ``client`` None (unreachable) counts every
+    one within the overlap."""
     mark = watermarks(db)[JOBS]
-    failed = (Job.execution_id == execution_id, Job.state == JobState.FAILED)
+    failed = retried_jobs(execution_id, error_contains)
     if mark is None:
         return int(db.execute(select(func.count()).where(*failed)).scalar_one())
     after = int(
@@ -644,9 +677,11 @@ def unsynced_failed_jobs(
     return after + sum(1 for job_id, at in near if (job_id, _ms(at)) not in present)
 
 
-def failed_jobs_waiting(db: Session, execution_id: str) -> int:
-    """How many of the execution's failed jobs ``/retry-failed`` would take out of history
-    before the sync copied them: 0 with analytics off. Asks ClickHouse on a client of its
+def failed_jobs_waiting(
+    db: Session, execution_id: str, error_contains: Optional[str] = None
+) -> int:
+    """How many of the failed jobs ``/retry-failed`` would requeue (``error_contains`` as
+    there) it would take out of history before the sync copied them: 0 with analytics off. Asks ClickHouse on a client of its
     own (the sync's is the sync thread's: one session runs one query at a time); an
     unreachable ClickHouse counts the jobs it could not check."""
     sync = _sync
@@ -661,12 +696,14 @@ def failed_jobs_waiting(db: Session, execution_id: str) -> int:
             extra={"event": "analytics_unreachable"},
         )
     try:
-        waiting = unsynced_failed_jobs(db, execution_id, client, sync.settings)
+        waiting = unsynced_failed_jobs(db, execution_id, client, sync.settings, error_contains)
+        if waiting and sync.catch_up(sync.settings.request_timeout_seconds):
+            # The run just ended and the sync had not been round yet: it has now
+            db.rollback()  # read the watermark the sync just wrote, not this snapshot's
+            waiting = unsynced_failed_jobs(db, execution_id, client, sync.settings, error_contains)
     finally:
         if client is not None:
             client.close()
-    if waiting:
-        sync.wake()  # copy them now: the caller is about to ask again
     return waiting
 
 

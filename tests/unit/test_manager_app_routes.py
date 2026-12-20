@@ -8,7 +8,7 @@ connects to Postgres or Kafka.
 
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Literal
+from typing import Any, Dict, List, Literal, Optional
 
 import pytest
 from fastapi.testclient import TestClient
@@ -735,19 +735,19 @@ def test_retry_failed_waits_while_a_failure_is_not_in_clickhouse(
     _failed_run(db)
     asked: List[str] = []
 
-    def waiting(session: Session, execution_id: str) -> int:
-        asked.append(execution_id)
+    def waiting(session: Session, execution_id: str, error_contains: Optional[str]) -> int:
+        asked.append(f"{execution_id}:{error_contains}")
         return 2
 
     monkeypatch.setattr(analytics_sync, "failed_jobs_waiting", waiting)
     monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
 
     with caplog.at_level(logging.INFO, logger=app_module.__name__):
-        response = client.post("/executions/e/retry-failed")
+        response = client.post("/executions/e/retry-failed?error_contains=boom")
 
     assert response.status_code == 409
     assert "2 failed job(s) is not synced yet" in response.json()["detail"]
-    assert asked == ["e"] and background["resume"] == []
+    assert asked == ["e:boom"] and background["resume"] == []
     db.expire_all()
     assert {j.state for j in db.query(Job) if j.job_id != "j3"} == {"failed"}
     (refused,) = [
@@ -765,7 +765,7 @@ def test_retry_failed_with_force_retries_and_counts_what_history_loses(
     from reflowfy.reflow_manager import analytics_sync
 
     _failed_run(db)
-    monkeypatch.setattr(analytics_sync, "failed_jobs_waiting", lambda session, eid: 2)
+    monkeypatch.setattr(analytics_sync, "failed_jobs_waiting", lambda session, eid, contains: 2)
     monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
     dropped = metrics.analytics_rows_dropped_total.labels(stream="jobs")
     before = dropped._value.get()

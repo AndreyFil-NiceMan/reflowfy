@@ -47,6 +47,13 @@ class AnalyticsSettings:
     max_hold_hours: int = 72
     traceback_max_chars: int = 4000
 
+    @property
+    def request_timeout_seconds(self) -> int:
+        """How long one ClickHouse request may take: half the sync's lease (at most 30 s),
+        so a stalled insert gives up while this manager still holds the lease. A batch it
+        gave up on is sent again with its token, so one that did land is kept once."""
+        return max(1, min(30, self.lease_seconds // 2))
+
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "AnalyticsSettings":
         env = os.environ if env is None else env

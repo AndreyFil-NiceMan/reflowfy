@@ -3,6 +3,7 @@ ClickHouse: watermarks, late commits, a batch resent after a crash, the lease, f
 and what the rest of the manager asks it."""
 
 import logging
+import threading
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterator, List, Optional, cast
 
@@ -456,11 +457,11 @@ class TestTheRestOfTheManager:
 
         assert analytics_sync.failed_jobs_waiting(db, "e1") == 0  # analytics off
         monkeypatch.setattr(analytics_sync, "_sync", sync)
-        woken: List[bool] = []
-        monkeypatch.setattr(sync, "wake", lambda: woken.append(True))
-        assert analytics_sync.failed_jobs_waiting(db, "e1") == 1 and woken == [True]
+        # The sync's thread is not running here: nothing catches up, the job waits
+        assert analytics_sync.failed_jobs_waiting(db, "e1") == 1
+        assert analytics_sync.failed_jobs_waiting(db, "e1", error_contains="nothing") == 0
         sync.tick()
-        assert analytics_sync.failed_jobs_waiting(db, "e1") == 0 and woken == [True]
+        assert analytics_sync.failed_jobs_waiting(db, "e1") == 0
 
         def unreachable(_: AnalyticsSettings) -> FakeClickHouse:
             raise OSError("down")
@@ -470,6 +471,47 @@ class TestTheRestOfTheManager:
         # j3 is past the watermark; j1 and j2 are within the overlap, where only
         # ClickHouse could tell: each counts
         assert analytics_sync.failed_jobs_waiting(db, "e1") == 3
+
+    def test_a_retry_has_the_running_sync_copy_its_jobs_first(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j1", state="failed")
+        sync = make_sync(factory, clickhouse)
+        monkeypatch.setattr(analytics_sync, "_sync", sync)
+        monkeypatch.setattr(type(sync), "interval_seconds", property(lambda self: 3600.0))
+        sync.start()
+        try:
+            # The first tick may already have copied j1; a second job ends after it
+            add_job(db, "j2", state="failed", seconds=5)
+            assert analytics_sync.failed_jobs_waiting(db, "e1") == 0
+        finally:
+            sync.stop()
+        assert sorted(set(clickhouse.ids("job_outcomes", "job_id"))) == ["j1", "j2"]
+
+    def test_catch_up_waits_for_a_tick_that_started_after_it_asked(
+        self, factory: Any, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        sync = make_sync(factory, clickhouse)
+        assert sync.catch_up(5) is False  # not running: nobody would tick
+        release = threading.Event()
+        ticks: List[int] = []
+
+        def slow_tick() -> None:
+            ticks.append(1)
+            release.wait(5)
+
+        monkeypatch.setattr(sync, "_tick", slow_tick)
+        monkeypatch.setattr(type(sync), "interval_seconds", property(lambda self: 3600.0))
+        sync.start()
+        try:
+            assert sync.catch_up(0.2) is False  # the tick it asked for has not finished
+            release.set()
+            assert sync.catch_up(5) is True
+            assert len(ticks) >= 2
+        finally:
+            release.set()
+            sync.stop()
 
     def test_nudge_wakes_the_running_sync(self, monkeypatch: Any) -> None:
         analytics_sync.nudge(None, "running", "completed")  # none running: nothing

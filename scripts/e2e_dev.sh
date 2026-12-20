@@ -377,6 +377,8 @@ export_dist_env() {
     # The Kafka-down-at-start test skipped silently without these.
     export E2E_DIST_STOP_KAFKA_CMD="docker stop reflofy-e2e-kafka"
     export E2E_DIST_START_KAFKA_CMD="docker start reflofy-e2e-kafka"
+    export E2E_DIST_STOP_CLICKHOUSE_CMD="docker stop reflofy-e2e-clickhouse"
+    export E2E_DIST_START_CLICKHOUSE_CMD="docker start reflofy-e2e-clickhouse"
     # The stack's scheduler polls every 2 s (configure_workspace); the tests assume 30
     # unless told, and wait that out twice.
     export E2E_DIST_SCHEDULER_POLL_SECONDS=2
