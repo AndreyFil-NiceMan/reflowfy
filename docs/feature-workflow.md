@@ -7,14 +7,18 @@ below):
 
 | Hook | What it does |
 |---|---|
-| `Stop` | Blocks the agent from finishing while a gate is missing or stale, the coverage map is incomplete, or a check was weakened. When everything else passed and the PR's CI is still running (the `pr` gate said so), it lets the agent end its turn to wait for CI. After 3 blocks in a row it lets the agent stop with a loud `NOT satisfied` message, so a gate that can't run in this environment doesn't trap the agent in a loop. |
+| `Stop` | Blocks the agent from finishing while a gate is missing or stale, the coverage map is incomplete, or a check was weakened. When everything else passed and the PR's CI is still running (the `pr` gate said so), it lets the agent end its turn to wait for CI. It blocks **once per state of the work** (the changed files and the list of what is missing): stopped again with nothing changed, it lets the agent stop with a loud `NOT satisfied` message. It used to block 3 times at the end of every turn, so a gate that could not pass yet (the review gate in the cloud) made every reply loop. `REFLOWFY_GATE_MAX_BLOCKS` raises the count. |
 | `PreToolUse` Bash | Blocks `git push` until the gates pass (all but `pr`, which needs the push). Blocks shell writes to the gate files, and running the `hook-*` commands by hand. |
 | `PreToolUse` Edit/Write | Blocks edits to `scripts/feature_gate.py`, the Claude settings files, `.github/workflows/` and `.feature-gates/`. |
 
 A gate stamp is tied to a fingerprint of every file changed since the base branch: **any
-edit after a gate passed makes every gate stale.** The sync stamp is also tied to the
-origin/main it checked, so main moving on makes only sync stale. Run the cheap gates first and the
-expensive ones last, on the code you mean to ship.
+edit after a gate passed makes every gate stale**, except an edit to prose no gate checks:
+Markdown outside `reflowfy/` and `tests/` (CLAUDE.md, `docs/**/*.md`, a notes file) and
+`graphify-out/`. Only `pr` (which needs the pushed HEAD) goes stale on those, so updating
+CLAUDE.md at the end (stage 11) no longer re-runs the tests. The sync stamp is also tied to
+the origin/main it checked, so main moving on makes only sync stale. Run the cheap gates
+first and the expensive ones last, on the code you mean to ship, or all at once with
+`run fast` (below).
 
 ```bash
 python3 scripts/feature_gate.py status      # what is required, what passed, what is stale
@@ -106,14 +110,24 @@ The gates enforce the map:
 ### 5. Independent review: `run review`
 - A fresh Claude (`claude -p`) that did not write the code reads the diff, the coverage map
   and CLAUDE.md, with read-only tools (Read, Grep, Glob, `git diff/log/show/status`). It
-  answers with a verdict and findings; any `blocker` fails the gate. It checks that the
+  answers with a verdict and findings; any `blocker` fails the gate.
+- **Where `claude -p` cannot run** (not installed, or not signed in, as in a Claude Code cloud
+  container: it answers "not signed in inside this container"), have a read-only subagent do
+  the same review with the same four checks, write its findings as `[blocker] …` / `[minor] …`
+  lines ending with `verdict: pass` (or `fail`) to a file, and run
+  `python3 scripts/feature_gate.py run review --notes <file>`. The gate takes the file only
+  after `claude -p` failed to sign in, refuses one that lists a blocker or has no
+  `verdict: pass`, and keeps it in `.feature-gates/review-notes.md`; the stamp says it was a
+  subagent review. It checks that the
   mapped tests really exercise the behaviour (not `assert True`), that the observability
   claims match the code, and that CLAUDE.md's rules hold. The findings are in
   `.feature-gates/review.json`. A run takes about 20 s to a few minutes and costs API
   usage. `REFLOWFY_REVIEW_MODEL` picks the model.
 
 ### 6. Unit: `run unit`
-- The whole unit suite with coverage (`fail_under` 99, line + branch). The map's unit tests
+- The whole unit suite with coverage (`fail_under` 99, line + branch), with `-n auto` as CI
+  runs it (143 s serial → 51 s on 4 cores; pytest-cov combines the workers' data, so the
+  report and the changed-line check are the same). The map's unit tests
   must pass, and every changed line under `reflowfy/` must be covered (the gate lists the
   `file:line`s that are not).
 
@@ -180,6 +194,17 @@ The gates enforce the map:
 `python3 scripts/feature_gate.py run all` runs sync → quality → review → unit → ci → e2e →
 e2e-dist, stopping at the first failure. Ponytail, docs and pr are separate because they need
 your notes / pages / a pushed PR.
+
+`python3 scripts/feature_gate.py run fast [--notes <subagent review>]` runs sync, then three
+lanes at once: quality → unit → ci, e2e, and review. A lane stops at its first failure;
+each gate's output goes to `.feature-gates/logs/<gate>.log`, and the end prints every gate's
+result. e2e mostly waits on Docker, so it overlaps the CPU-bound lane: on PR 160's diff (4
+cores) sync + quality, unit, ci and e2e took 227 s, against 479 s one after another before
+this (and the unit gate's own 161 s serial). It works because the
+e2e runner installs its wheel into a venv of its own (`.venv-e2e`), not `.venv`: it used to
+force-reinstall the wheel into `.venv` while `uv run` put the source version back, so ci and
+e2e broke each other when run together. e2e-dist is not in it (its stack shares the e2e
+containers' names): run it after, then ponytail and docs.
 
 ## Outside Claude Code
 
