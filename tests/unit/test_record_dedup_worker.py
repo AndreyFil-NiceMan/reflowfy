@@ -5,7 +5,7 @@ another job already sent are dropped before the send. Checked on all three
 observability channels: the log line, JobStats on the job row, and metrics.
 """
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, cast
 
 import pytest
 from prometheus_client import REGISTRY
@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.runtime_params import RuntimeParams
+from reflowfy.destinations.base import BaseDestination
+from reflowfy.destinations.fan_out import fan_out
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats
@@ -117,6 +119,9 @@ async def test_a_job_with_nothing_new_is_deduplicated(register, worker):  # noqa
 
     assert len(dest.sent) == 3
     assert again.deduplicated and again.records_output == 0 and again.records_deduplicated == 3
+    # It sent to nothing, so it names no destination; the job that sent names its class.
+    assert "destination_type" not in again.to_dict()
+    assert worker.updates[0].to_dict()["destination_type"] == "FakeDest"
     assert processed("rd-full", "deduplicated") == before + 1
 
 
@@ -332,3 +337,33 @@ async def test_claiming_without_a_per_destination_map_still_drops_what_is_held(w
     )
     assert len(first) == 2 and len(claimed) == 2
     assert second == [{"id": 3}]
+
+
+class _Kept(BaseDestination):
+    """Keeps what it is sent (a real destination, so a fan-out can route to it)."""
+
+    def __init__(self, topic: str) -> None:
+        super().__init__({"topic": topic})
+        self.sent: List[Any] = []
+
+    async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
+        self.sent.extend(records)
+
+    async def health_check(self) -> bool:
+        return True
+
+
+class _KeptElsewhere(_Kept):
+    pass
+
+
+async def test_a_fan_out_job_names_the_classes_it_sent_to(request, worker):
+    add_pipeline = request.getfixturevalue("register")
+    first, second = _Kept("a"), _KeptElsewhere("b")
+    add_pipeline(FakePipeline("rd-fan-out", cast(Any, fan_out(second, first))))
+
+    stats = await _run(worker, "rd-fan-out", "a", _ids(1, 2))
+
+    assert first.sent == second.sent == _ids(1, 2)
+    # The classes the fan-out chose, sorted and comma-separated, on the row's stats.
+    assert stats.to_dict()["destination_type"] == "_Kept, _KeptElsewhere"

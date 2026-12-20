@@ -233,6 +233,39 @@ def test_merged_stats_add_up_the_deliveries() -> None:
     assert merged["start_time"] == 100.0 and merged["duration_seconds"] == 110.0
     assert merged["throughput_records_per_second"] == round(12 / 110, 2)
     assert merge_parked_stats(None, now) is now
+    assert "steps" not in merged
+
+
+def test_merged_stats_add_each_steps_deliveries_into_one_entry() -> None:
+    step = {"name": "t", "mode": "sync", "records_in": 12, "records_out": 12, "duration_ms": 4.0}
+    route = {"name": "by_region", "mode": "route", "records_in": 5, "records_out": 5}
+    first = {
+        "start_time": 1.0,
+        "steps": [step, {**route, "duration_ms": 1.5, "skip_reasons": {"why": 1}}],
+    }
+    # A resumed delivery routes its window only, and a step no earlier delivery had joins.
+    now = {
+        "start_time": 2.0,
+        "steps": [
+            {**route, "records_out": 6, "records_in": 7, "skip_reasons": {"why": 1}},
+            {"name": "late", "mode": "route", "records_in": 1, "records_out": 1},
+        ],
+    }
+    merged = merge_parked_stats(first, now)
+    assert merged["steps"] == [
+        step,
+        {
+            **route,
+            "records_in": 12,
+            "records_out": 11,
+            "duration_ms": 1.5,
+            "skip_reasons": {"why": 2},
+        },
+        {"name": "late", "mode": "route", "records_in": 1, "records_out": 1},
+    ]
+    assert first["steps"][1]["records_in"] == 5  # the stored stats are not changed in place
+    # A delivery that reports no steps keeps the earlier ones.
+    assert merge_parked_stats(first, {"start_time": 3.0})["steps"] == first["steps"]
     assert merge_parked_stats({}, {"end_time": None})["throughput_records_per_second"] == 0
 
 
@@ -368,6 +401,9 @@ async def test_a_long_job_is_sent_in_slices_over_several_deliveries(
     # The execution's totals count the whole job once, not its last slice.
     execution = db.query(Execution).filter(Execution.execution_id == "e").one()
     assert (execution.records_in, execution.records_out) == (12, 12)
+    # The step the first delivery ran is still the row's: resumed ones transform nothing.
+    steps = [(s["name"], s["records_in"], s["records_out"]) for s in job.stats["steps"]]
+    assert steps == [("record_rate_parking_counted", 12, 12)]
 
 
 async def test_a_stale_copy_of_the_message_resumes_too(db, db_file, monkeypatch) -> None:

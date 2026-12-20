@@ -3,7 +3,8 @@
 dist_record_rate    ``total`` generated records in jobs of ``per_job``, every record in its own
                     ``PUT <sink>/record/<run>/<id>`` (``api_destination(per_record=True)``), at
                     ``record_rate_limit`` = 1200 a minute (20 a second) for every worker
-                    together. The sink stamps when each request arrived.
+                    together, after one pass-through step. The sink stamps when each
+                    request arrived.
 
 Copy into a project with ``sync_pipelines.sh`` like the other ``dist_*.py`` files.
 """
@@ -21,6 +22,7 @@ from reflowfy import (
     Transformations,
     chunk,
     job,
+    transformation,
 )
 from reflowfy.destinations.api import api_destination
 from reflowfy.destinations.base import RetryConfig
@@ -35,6 +37,13 @@ class DistRecordRateParams(RuntimeParams, total=False):
     ]
     total: Annotated[NotRequired[int], Param("Records to generate", default=240)]
     per_job: Annotated[NotRequired[int], Param("Records per job", default=20)]
+
+
+@transformation("dist_record_rate_pass")
+def dist_record_rate_pass(records: Records, runtime_params: DistRecordRateParams) -> Records:
+    """Sends the records as they are: a step for the job's stats to report (a parked job
+    must keep it after its resumed deliveries, which transform nothing)."""
+    return records
 
 
 class DistRecordRate(AbstractPipeline[DistRecordRateParams]):
@@ -55,7 +64,7 @@ class DistRecordRate(AbstractPipeline[DistRecordRateParams]):
     def define_transformations(
         self, records: Records, runtime_params: DistRecordRateParams
     ) -> Transformations:
-        return []
+        return [dist_record_rate_pass()]
 
     def define_destination(
         self, records: Records, runtime_params: DistRecordRateParams

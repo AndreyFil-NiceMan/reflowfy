@@ -105,6 +105,9 @@ class TestSlicesKeepTheRate:
         assert job["parked_sent"] is None
         # The run's totals count the whole job once, not its last slice.
         assert (stats["records_in"], stats["records_out"]) == (60, 60), stats
+        # The step the first delivery ran stays on the row after the resumed ones.
+        steps = [(s["name"], s["records_in"], s["records_out"]) for s in job["stats"]["steps"]]
+        assert steps == [("dist_record_rate_pass", 60, 60)], job["stats"]
         assert stats["record_rate"]["parks"] == 2, stats["record_rate"]
 
 
