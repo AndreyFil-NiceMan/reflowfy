@@ -1,0 +1,184 @@
+feature = "Run history copied to ClickHouse (analytics phase 2: the sync)"
+
+[[cover]]
+what = """With ANALYTICS_ENABLED and CLICKHOUSE_URL, the manager copies every ended execution,
+job outcome, job step and pipeline start to ClickHouse: one sync per deployment (a lease in
+analytics_sync_state), every ANALYTICS_SYNC_INTERVAL_SECONDS and at once when an execution
+ends. Per stream a watermark plus an overlap window (rows committed late behind it are sent
+if ClickHouse lacks them), a pending batch with its dedup token resent after a crash, and the
+schema checked before anything is sent (missing tables or no dedup window: nothing sent, the
+log names what is wrong and says to run `reflowfy analytics init`). Rows are redacted as the
+routes show them; a push run's records are a count. Postgres stays the truth: a failed insert
+backs off and never touches a run."""
+source = [
+    "reflowfy/reflow_manager/analytics_sync.py",
+    "reflowfy/analytics/__init__.py",
+    "reflowfy/analytics/client.py",
+    "reflowfy/analytics/facts.py",
+    "reflowfy/analytics/settings.py",
+    "reflowfy/analytics/schema.py",
+    "reflowfy/store/models.py",
+    "reflowfy/store/json_sql.py",
+    "reflowfy/reflow_manager/periodic.py",
+    "reflowfy/observability/metrics.py",
+    "reflowfy/reflow_manager/app.py",
+]
+unit = [
+    "tests/unit/test_analytics_sync.py::TestCopy::test_one_tick_copies_every_stream_redacted",
+    "tests/unit/test_analytics_sync.py::TestCopy::test_an_open_execution_waits_for_its_end",
+    "tests/unit/test_analytics_sync.py::TestCopy::test_a_backlog_drains_in_full_batches_in_one_tick",
+    "tests/unit/test_analytics_sync.py::TestLateRows::test_a_row_committed_behind_the_watermark_is_sent_once",
+    "tests/unit/test_analytics_sync.py::TestResend::test_a_batch_left_unconfirmed_is_resent_with_its_token",
+    "tests/unit/test_analytics_sync.py::TestLease::test_one_manager_copies_the_other_stands_by",
+    "tests/unit/test_analytics_sync.py::TestLease::test_a_stale_lease_is_taken_over",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_a_failed_insert_backs_off_and_logs_once_a_minute",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_a_schema_not_ready_is_named_and_nothing_sent",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_nudge_wakes_the_running_sync",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_off_it_starts_nothing",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_on_it_listens_for_ends_and_stops_cleanly",
+    "tests/unit/test_analytics_sync.py::TestRecordCounts::test_a_start_without_a_list_of_records_counts_none",
+    "tests/unit/test_analytics_sync.py::TestRecordCounts::test_on_postgres_a_scalar_is_not_measured",
+    "tests/unit/test_analytics_facts.py::test_a_job_outcome_row_in_column_order",
+    "tests/unit/test_analytics_facts.py::test_an_execution_row_counts_jobs_by_outcome",
+    "tests/unit/test_analytics_schema.py::TestClient::test_the_wrapper_passes_the_dedup_settings_and_token",
+    "tests/unit/test_analytics_schema.py::TestSettings::test_enabled_without_a_url_is_refused",
+    "tests/unit/test_periodic_wake.py::test_wake_runs_the_next_tick_at_once",
+]
+e2e = [
+    "tests/e2e/test_analytics_history.py::test_a_runs_history_matches_postgres",
+    "tests/e2e/test_analytics_history.py::test_a_batch_inserted_twice_with_its_token_is_stored_once",
+    "tests/e2e/test_history_housekeeping.py::test_a_start_requests_updated_at_moves_when_it_is_started",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_analytics_history.py::test_every_job_a_worker_ran_is_in_the_history_once",
+    "tests/e2e_distributed/test_analytics_history.py::test_a_manager_restart_mid_run_copies_each_job_once",
+]
+
+[cover.observability]
+logs = [
+    "analytics_synced",
+    "analytics_sync_failed",
+    "analytics_sync_lease",
+    "analytics_batch_resent",
+    "analytics_sync_start",
+    "analytics_disabled",
+]
+metrics = [
+    "reflowfy_analytics_rows_synced_total",
+    "reflowfy_analytics_sync_errors_total",
+    "reflowfy_analytics_sync_lag_seconds",
+]
+
+[[cover]]
+what = """The retention sweep keeps an ended run that is not in ClickHouse yet, for at most
+ANALYTICS_MAX_HOLD_HOURS past its window (0: no hold), and counts and logs the runs it
+deletes unsynced; a copied run is purged as before and its history stays in ClickHouse."""
+source = ["reflowfy/reflow_manager/content_dedup_scheduler.py"]
+unit = [
+    "tests/unit/test_content_dedup_sweep.py::test_with_analytics_an_unsynced_run_is_held_for_at_most_max_hold",
+    "tests/unit/test_content_dedup_sweep.py::test_a_hold_of_zero_hours_keeps_nothing_and_counts_what_went_unsynced",
+    "tests/unit/test_content_dedup_sweep.py::test_the_hold_counts_from_the_failed_window_for_a_run_with_failed_jobs",
+    "tests/unit/test_content_dedup_scheduler.py::test_with_analytics_on_the_sweep_holds_unsynced_runs_and_says_so",
+    "tests/unit/test_content_dedup_scheduler.py::test_with_analytics_off_nothing_is_held",
+]
+e2e = [
+    "tests/e2e/test_analytics_history.py::test_history_outlives_the_postgres_purge",
+    "tests/e2e/test_history_housekeeping.py::test_the_retention_sweep_keeps_a_run_with_failed_jobs",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_analytics_history.py::test_the_history_outlives_the_postgres_purge",
+]
+
+[cover.observability]
+logs = ["retention_waiting_for_analytics", "analytics_history_dropped"]
+metrics = ['reflowfy_analytics_rows_dropped_total{stream="executions"}']
+
+[[cover]]
+what = """/executions/{id}/retry-failed answers 409 while a failed job of the run is not in
+ClickHouse yet (the re-run overwrites its row in Postgres, so the failure would never be
+copied) and wakes the sync; ?force=true retries anyway, logs and counts what history loses."""
+source = ["reflowfy/reflow_manager/app.py", "reflowfy/reflow_manager/analytics_sync.py"]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_retry_failed_waits_while_a_failure_is_not_in_clickhouse",
+    "tests/unit/test_manager_app_routes.py::test_retry_failed_with_force_retries_and_counts_what_history_loses",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_failed_jobs_waiting",
+]
+e2e = ["tests/e2e/test_analytics_history.py::test_a_retried_failure_adds_a_second_row"]
+e2e_dist = [
+    "tests/e2e_distributed/test_analytics_history.py::test_retrying_a_failure_once_it_is_copied_adds_a_second_row",
+]
+
+[cover.observability]
+logs = ["analytics_retry_waiting_for_sync", "analytics_history_skipped"]
+metrics = ['reflowfy_analytics_rows_dropped_total{stream="jobs"}']
+
+[[cover]]
+what = """`reflowfy analytics init` creates the history database and tables (or prints the
+statements for a DBA with --print-sql) and moves a changed retention; `reflowfy analytics
+status` checks them (missing tables, no dedup window, retention) and exits 1 unless ready.
+Bad settings exit 2, an unreachable server 1. The e2e and distributed stacks make their
+tables with it."""
+source = ["reflowfy/cli/commands/analytics_cmd.py", "reflowfy/cli/main.py"]
+unit = [
+    "tests/unit/test_cli_analytics.py::test_init_applies_once_and_logs",
+    "tests/unit/test_cli_analytics.py::test_status_names_what_is_missing_and_exits_1",
+    "tests/unit/test_cli_analytics.py::test_an_unreachable_server_exits_1_naming_the_error_type",
+    "tests/unit/test_cli_analytics.py::test_print_sql_needs_no_connection",
+    "tests/unit/test_analytics_deploy.py::test_the_chart_gives_the_manager_its_clickhouse_settings",
+    "tests/unit/test_analytics_deploy.py::test_the_scaffolded_compose_forwards_analytics_from_env",
+]
+e2e = [
+    "tests/e2e/cli/test_analytics_cli.py::test_init_makes_a_database_status_calls_ready",
+    "tests/e2e/cli/test_analytics_cli.py::test_a_changed_retention_is_marked_then_moved",
+    "tests/e2e/cli/test_analytics_cli.py::test_print_sql_connects_to_nothing",
+    "tests/e2e/cli/test_analytics_cli.py::test_unreachable_and_unusable_settings_exit_non_zero",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_analytics_history.py::test_every_job_a_worker_ran_is_in_the_history_once",
+]
+
+[cover.observability]
+logs = ["analytics_schema_initialized", "analytics_unreachable"]
+
+[[cover]]
+what = """A run's token bucket is created with INSERT ... ON CONFLICT DO NOTHING and then read:
+PATCH /executions/{id}/rate-limit and the drive loop both created it when missing, and
+reading first (FOR UPDATE locks no row that does not exist) let both insert it, so the
+second failed on the primary key (a 500 from the PATCH)."""
+source = ["reflowfy/reflow_manager/rate_limiter.py", "reflowfy/store/insert_missing.py"]
+unit = [
+    "tests/unit/test_insert_missing.py::test_the_first_insert_makes_the_row_and_a_second_leaves_it",
+    "tests/unit/test_insert_missing.py::test_postgres_gets_its_own_on_conflict_clause",
+    "tests/unit/test_insert_missing.py::test_a_rate_change_after_another_session_made_the_bucket_updates_it",
+    "tests/unit/test_insert_missing.py::test_a_bucket_made_meanwhile_is_read_not_inserted_again",
+    "tests/unit/test_rate_limit_resolution.py::test_the_drive_loop_deletes_the_bucket_once_the_execution_ended",
+    "tests/unit/test_record_rate_limit.py::test_the_drive_loop_deletes_both_buckets_once_the_execution_ended",
+]
+e2e = [
+    "tests/e2e/test_record_rate_limit.py::TestChangingTheRateMidRun::test_a_rate_change_while_another_writer_makes_the_bucket_lands",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_dispatch_races.py::test_a_rate_change_while_another_writer_makes_the_bucket_lands",
+]
+
+[cover.observability]
+none = "a race fix: the PATCH and the loop now succeed where one failed; no new outcome to observe"
+
+[[cover]]
+what = """A resumed drive loop standing by for another manager's lease claims the lease only
+while the execution is running (claim_driver in_states): cancelled meanwhile, it used to take
+the lease once it went stale and only then see the cancel; it now ends without dispatching."""
+source = ["reflowfy/reflow_manager/drive_loop.py", "reflowfy/reflow_manager/execution.py"]
+unit = [
+    "tests/unit/test_dispatch_recovery_fixes.py::test_a_loop_standing_by_does_not_take_a_cancelled_runs_stale_lease",
+    "tests/unit/test_dispatch_recovery_fixes.py::test_a_claim_limited_to_states_refuses_others",
+]
+e2e = [
+    "tests/e2e/test_execution_lifecycle.py::TestResumeExecution::test_a_loop_standing_by_for_another_manager_stops_when_the_run_does",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_dispatch_races.py::test_a_loop_standing_by_does_not_take_a_cancelled_runs_lease",
+]
+
+[cover.observability]
+none = "a race fix: the existing dispatch_skipped log now appears where the loop wrongly took the lease"
