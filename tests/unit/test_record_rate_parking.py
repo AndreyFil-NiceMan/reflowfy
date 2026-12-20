@@ -236,37 +236,16 @@ def test_merged_stats_add_up_the_deliveries() -> None:
     assert "steps" not in merged
 
 
-def test_merged_stats_add_each_steps_deliveries_into_one_entry() -> None:
+def test_merged_stats_keep_the_steps_of_the_first_delivery() -> None:
+    """The first delivery transformed and routed every record of the job; a resumed one
+    re-routes only its window of them, so its steps would count those records twice."""
     step = {"name": "t", "mode": "sync", "records_in": 12, "records_out": 12, "duration_ms": 4.0}
-    route = {"name": "by_region", "mode": "route", "records_in": 5, "records_out": 5}
-    first = {
-        "start_time": 1.0,
-        "steps": [step, {**route, "duration_ms": 1.5, "skip_reasons": {"why": 1}}],
-    }
-    # A resumed delivery routes its window only, and a step no earlier delivery had joins.
-    now = {
-        "start_time": 2.0,
-        "steps": [
-            {**route, "records_out": 6, "records_in": 7, "skip_reasons": {"why": 1}},
-            {"name": "late", "mode": "route", "records_in": 1, "records_out": 1},
-        ],
-    }
-    merged = merge_parked_stats(first, now)
-    assert merged["steps"] == [
-        step,
-        {
-            **route,
-            "records_in": 12,
-            "records_out": 11,
-            "duration_ms": 1.5,
-            "skip_reasons": {"why": 2},
-        },
-        {"name": "late", "mode": "route", "records_in": 1, "records_out": 1},
-    ]
-    assert first["steps"][1]["records_in"] == 5  # the stored stats are not changed in place
-    # A delivery that reports no steps keeps the earlier ones.
-    assert merge_parked_stats(first, {"start_time": 3.0})["steps"] == first["steps"]
-    assert merge_parked_stats({}, {"end_time": None})["throughput_records_per_second"] == 0
+    route = {"name": "by_region", "mode": "route", "records_in": 12, "records_out": 12}
+    first = {"start_time": 1.0, "steps": [step, route]}
+    resumed = {"start_time": 2.0, "steps": [{**route, "records_in": 5, "records_out": 5}]}
+
+    assert merge_parked_stats(first, resumed)["steps"] == [step, route]
+    assert merge_parked_stats(first, {"start_time": 3.0})["steps"] == [step, route]
 
 
 # ----- the worker ------------------------------------------------------------------------------

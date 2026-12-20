@@ -298,46 +298,10 @@ _SUMMED = (
     "record_rate_carried",
     "record_rate_wait_seconds",
 )
-_FIRST = ("start_time", "records_input", "transformation_times", "skip_reason")
-
-
-def _merged_steps(
-    previous: Optional[List[Dict[str, Any]]], now: Optional[List[Dict[str, Any]]]
-) -> List[Dict[str, Any]]:
-    """The steps of a parked job's deliveries as one job's: the earlier deliveries' list,
-    each later step added into the earlier entry of its name and mode (a resumed delivery
-    reports only its route, or nothing: it neither fetches nor transforms), records and
-    time summed. A step no earlier delivery had is appended."""
-    merged: List[Dict[str, Any]] = [dict(entry) for entry in previous or []]
-    matched: set[int] = set()
-    for step in now or []:
-        at = next(
-            (
-                i
-                for i, entry in enumerate(merged)
-                if i not in matched
-                and (entry.get("name"), entry.get("mode")) == (step.get("name"), step.get("mode"))
-            ),
-            None,
-        )
-        if at is None:
-            merged.append(dict(step))
-            matched.add(len(merged) - 1)
-            continue
-        matched.add(at)
-        entry = merged[at]
-        for key in ("records_in", "records_out"):
-            entry[key] = (entry.get(key) or 0) + (step.get(key) or 0)
-        entry["duration_ms"] = round(
-            (entry.get("duration_ms") or 0) + (step.get("duration_ms") or 0), 1
-        )
-        reasons: Dict[str, int] = dict(entry.get("skip_reasons") or {})
-        added: Dict[str, int] = step.get("skip_reasons") or {}
-        for reason, times in added.items():
-            reasons[reason] = reasons.get(reason, 0) + times
-        if reasons:
-            entry["skip_reasons"] = reasons
-    return merged
+# The first delivery ran the job's steps over all its records (its route included: the
+# job runner routes every record before the job parks); a resumed one only re-routes its
+# window of records already routed, so adding its steps would count them twice.
+_FIRST = ("start_time", "records_input", "transformation_times", "steps", "skip_reason")
 
 
 def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) -> Dict[str, Any]:
@@ -345,7 +309,7 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
 
     ``previous`` is what the row held before this delivery (None or not a dict: this is
     the first). Counts are summed, the first delivery's fetch and transformation figures
-    kept (later ones neither fetch nor transform), steps, skip reasons and step retries
+    and steps kept (later ones neither fetch nor transform), skip reasons and step retries
     added up, and the duration and throughput recomputed over the whole job.
     """
     if not isinstance(previous, dict):
@@ -361,9 +325,6 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
     for key in _FIRST:
         if key in previous:
             merged[key] = previous[key]
-    steps = _merged_steps(previous.get("steps"), now.get("steps"))
-    if steps:
-        merged["steps"] = steps
     for key in ("record_skip_reasons", "step_retries"):
         summed: Dict[str, int] = dict(previous.get(key) or {})
         current: Dict[str, int] = now.get(key) or {}
