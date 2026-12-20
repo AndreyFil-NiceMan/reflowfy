@@ -353,35 +353,27 @@ class TestOnDemandDispatch:
 
         # Assert: the stack runs the DLQ scheduler, so the dispatch starts a run.
         assert dispatch_response.status_code == 200, dispatch_response.text
-        if dispatch_response.status_code == 200:
-            data = dispatch_response.json()
-            assert data["dispatched_count"] == 1
-            execution_id = data["execution_id"]
-            assert execution_id is not None
+        data = dispatch_response.json()
+        assert data["dispatched_count"] == 1
+        execution_id = data["execution_id"]
+        assert execution_id is not None
 
-            # Verify the DLQ job status changed
-            job_after = dlq_client.get(f"/dlq/jobs/{job_id}").json()
-            assert job_after["status"] in ["completed", "processing", "failed"]
-            assert job_after["execution_id"] == execution_id
-            # The execution says the DLQ started it (the console's trigger column).
-            stats = dlq_client.get(f"/executions/{execution_id}/stats").json()
-            assert stats["triggered_by"] == "dlq"
+        # Verify the DLQ job status changed
+        job_after = dlq_client.get(f"/dlq/jobs/{job_id}").json()
+        assert job_after["status"] in ["completed", "processing", "failed"]
+        assert job_after["execution_id"] == execution_id
+        # The execution says the DLQ started it (the console's trigger column).
+        stats = dlq_client.get(f"/executions/{execution_id}/stats").json()
+        assert stats["triggered_by"] == "dlq"
 
-            # Wait for execution to complete (with timeout)
-            try:
-                final_stats = wait_for_pipeline_completion(execution_id, max_wait=60)
-                assert final_stats["state"] in ["completed", "failed"]
-                print(f"✅ Execution {execution_id} finished with state: {final_stats['state']}")
-            except TimeoutError:
-                # Pipeline may take longer, just verify execution was created
-                print(f"⚠️ Execution {execution_id} still running after 60s")
-        else:
-            # DLQ scheduler may not have pipeline runner configured in E2E
-            # This is acceptable - the scheduler init depends on environment
-            assert dispatch_response.status_code in [500, 503]
-            print(
-                f"⚠️ DLQ dispatch returned {dispatch_response.status_code} - scheduler may not be fully configured"
-            )
+        # Wait for execution to complete (with timeout)
+        try:
+            final_stats = wait_for_pipeline_completion(execution_id, max_wait=60)
+            assert final_stats["state"] in ["completed", "failed"]
+            print(f"✅ Execution {execution_id} finished with state: {final_stats['state']}")
+        except TimeoutError:
+            # Pipeline may take longer, just verify execution was created
+            print(f"⚠️ Execution {execution_id} still running after 60s")
 
 
 # ============================================================================

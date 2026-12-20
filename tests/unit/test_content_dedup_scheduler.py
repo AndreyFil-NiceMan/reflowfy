@@ -16,7 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 import reflowfy.reflow_manager.content_dedup_scheduler as sweep_mod
 from reflowfy.reflow_manager.content_dedup_scheduler import ContentDedupScheduler
-from reflowfy.store.models import Base, Execution, Job, ProcessedRecord
+from reflowfy.store.models import Base, Execution, Job, PipelineStart, ProcessedRecord
 
 
 def _now() -> datetime:
@@ -217,4 +217,42 @@ def test_the_start_line_states_both_execution_windows(sessions, monkeypatch, cap
     assert (started.execution_retention_hours, started.failed_execution_retention_hours) == (
         24,
         72,
+    )
+
+
+def test_a_run_kept_for_a_pending_child_request_is_logged(sessions, caplog):
+    """Past its window but kept: without the line, a stuck poller would keep it silently."""
+    db = sessions()
+    old = _now() - timedelta(hours=48)
+    db.add(Execution(execution_id="parent", pipeline_name="p", state="completed", completed_at=old))
+    db.add(
+        PipelineStart(
+            execution_id="child",
+            parent_execution_id="parent",
+            parent_job_id="j",
+            pipeline_name="c",
+            params={},
+            status="pending",
+        )
+    )
+    db.commit()
+    scheduler = ContentDedupScheduler(execution_retention_hours=24, sweep_interval=900)
+    stop = _stepped(scheduler)
+
+    with caplog.at_level(logging.INFO, logger=sweep_mod.__name__):
+        scheduler.start()
+        try:
+            stop.wait_for_sweep()
+        finally:
+            scheduler.stop()
+
+    db.expire_all()
+    assert [e.execution_id for e in db.query(Execution)] == ["parent"]
+    (kept,) = [
+        r for r in caplog.records if getattr(r, "event", None) == "executions_kept_for_child_runs"
+    ]
+    assert kept.executions_kept == 1
+    assert kept.getMessage() == (
+        "Retention sweeper kept 1 expired execution(s): a child-run request of theirs is "
+        "still pending"
     )

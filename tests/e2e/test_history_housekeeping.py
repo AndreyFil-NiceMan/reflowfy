@@ -6,7 +6,8 @@
 - ``pipeline_starts.updated_at`` moves when the poller starts a child run.
 - The retention sweep keeps an execution with failed jobs for
   ``FAILED_EXECUTION_RETENTION_HOURS`` and takes the others, with their children's
-  start requests. It sweeps when the manager starts, so that test restarts it (serial).
+  start requests, but keeps one whose child request is still pending (logged). It
+  sweeps when the manager starts, so that test restarts it (serial).
 """
 
 import os
@@ -15,21 +16,46 @@ import subprocess
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import httpx
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from tests.e2e.polling import POLL_INTERVAL
-from tests.e2e.test_kafka_down_at_start import _log_line
+from tests.e2e.test_kafka_down_at_start import ELASTICSEARCH_URL, _log_line
 from tests.e2e.test_reflow_manager import DATABASE_URL
 from tests.e2e.test_start_pipeline import _children, _run, _wait
 
 REFLOW_MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
 MOCK_HTTP_URL = os.getenv("E2E_MOCK_HTTP_URL", "http://localhost:8091")
 MANAGER_CONTAINER = os.getenv("E2E_MANAGER_CONTAINER", "reflofy-e2e-reflow-manager")
+
+
+def _kept_line_since(moment: datetime, timeout: float = 60) -> Dict[str, Any]:
+    """The manager's executions_kept_for_child_runs line logged after ``moment``."""
+    query = {
+        "bool": {
+            "filter": [
+                {"match_phrase": {"event.action": "executions_kept_for_child_runs"}},
+                {"range": {"@timestamp": {"gte": moment.isoformat()}}},
+            ]
+        }
+    }
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        httpx.post(f"{ELASTICSEARCH_URL}/reflowfy-logs-*/_refresh", timeout=10)
+        response = httpx.post(
+            f"{ELASTICSEARCH_URL}/reflowfy-logs-*/_search",
+            json={"query": query, "size": 1},
+            timeout=10,
+        )
+        hits = response.json()["hits"]["hits"] if response.status_code == 200 else []
+        if hits:
+            return dict(hits[0]["_source"])
+        time.sleep(1)
+    raise AssertionError("no executions_kept_for_child_runs line after the restart")
 
 
 @pytest.fixture(scope="module")
@@ -110,9 +136,11 @@ def test_the_retention_sweep_keeps_a_run_with_failed_jobs(client: httpx.Client) 
         f"ret-ok-{tag}": (30, ["completed"]),
         f"ret-failed-{tag}": (30, ["completed", "failed"]),
         f"ret-failed-old-{tag}": (200, ["failed"]),
+        f"ret-waiting-{tag}": (30, ["completed"]),  # its child request stays pending
     }
     engine = create_engine(DATABASE_URL)
     session = sessionmaker(bind=engine)()
+    holder: Optional[Connection] = None
     try:
         for execution_id, (hours, job_states) in runs.items():
             session.add(
@@ -144,7 +172,26 @@ def test_the_retention_sweep_keeps_a_run_with_failed_jobs(client: httpx.Client) 
                 status="started",
             )
         )
+        session.add(
+            PipelineStart(
+                execution_id=f"ret-pending-{tag}",
+                parent_execution_id=f"ret-waiting-{tag}",
+                parent_job_id=f"ret-waiting-{tag}-0",
+                pipeline_name="e2e_no_such_pipeline",  # the poller fails it once free
+                params={},
+                status="pending",
+            )
+        )
         session.commit()
+        # Held pending through the sweep: the poller claims FOR UPDATE SKIP LOCKED, so it
+        # passes this row by, while the sweep's plain read still sees it pending.
+        holder = engine.connect()
+        holder.begin()
+        holder.execute(
+            text("SELECT 1 FROM pipeline_starts WHERE execution_id = :id FOR UPDATE"),
+            {"id": f"ret-pending-{tag}"},
+        )
+        restarted_at = datetime.now(timezone.utc)
 
         _restart_manager()  # the sweeper sweeps once at start
 
@@ -159,11 +206,16 @@ def test_the_retention_sweep_keeps_a_run_with_failed_jobs(client: httpx.Client) 
             e.execution_id
             for e in session.query(Execution).filter(Execution.execution_id.like(f"ret-%{tag}"))
         }
-        assert left == {f"ret-failed-{tag}"}
+        assert left == {f"ret-failed-{tag}", f"ret-waiting-{tag}"}
         jobs = {j.job_id for j in session.query(Job).filter(Job.job_id.like(f"ret-%{tag}-%"))}
-        assert jobs == {f"ret-failed-{tag}-0", f"ret-failed-{tag}-1"}
+        assert jobs == {f"ret-failed-{tag}-0", f"ret-failed-{tag}-1", f"ret-waiting-{tag}-0"}
         assert session.get(PipelineStart, f"ret-child-{tag}") is None
+        assert session.get(PipelineStart, f"ret-pending-{tag}") is not None
+        kept = _kept_line_since(restarted_at)
+        assert kept["executions_kept"] >= 1, kept
     finally:
+        if holder is not None:
+            holder.close()  # rolls back: the delete below would wait for this lock
         session.query(Job).filter(Job.job_id.like(f"ret-%{tag}-%")).delete(
             synchronize_session=False
         )
@@ -171,7 +223,7 @@ def test_the_retention_sweep_keeps_a_run_with_failed_jobs(client: httpx.Client) 
             synchronize_session=False
         )
         session.query(PipelineStart).filter(
-            PipelineStart.execution_id == f"ret-child-{tag}"
+            PipelineStart.execution_id.in_([f"ret-child-{tag}", f"ret-pending-{tag}"])
         ).delete(synchronize_session=False)
         session.commit()
         session.close()

@@ -134,10 +134,10 @@ def _apply_column_migrations() -> None:
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL "
         "DEFAULT FALSE",
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused_at TIMESTAMP",
+        "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused_reason TEXT",
         # When a child-run request last changed status (database clock); backfilled below
         "ALTER TABLE pipeline_starts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP "
         "NOT NULL DEFAULT (timezone('UTC', statement_timestamp()))",
-        "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused_reason TEXT",
         # Bulk retention deletes leave dead tuples; vacuum at 2% instead of the 20% default
         "ALTER TABLE jobs SET (autovacuum_vacuum_scale_factor = 0.02, "
         "autovacuum_analyze_scale_factor = 0.02)",

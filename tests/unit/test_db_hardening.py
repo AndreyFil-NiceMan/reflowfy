@@ -137,6 +137,7 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
             "no_data",
         ],
         "pipeline_schedules": ["pipeline_name", "paused", "paused_at", "paused_reason"],
+        "pipeline_starts": ["execution_id", "updated_at"],
     }
     if missing:
         for cols in columns.values():
@@ -215,6 +216,28 @@ def test_adding_hooks_finished_at_backfills_it_in_the_same_transaction(monkeypat
     )
     assert engine.statements[add + 1].startswith("UPDATE executions SET hooks_finished_at")
     assert sum("UPDATE executions" in s for s in engine.statements) == 1
+
+
+def test_adding_pipeline_starts_updated_at_backfills_it_in_the_same_transaction(monkeypatch):
+    """The ADD COLUMN stamps every older row with the migration's time; the backfill
+    gives each its last change instead (started, else asked for), in that transaction."""
+    engine = _FakeEngine()
+    _patch(monkeypatch, engine, missing="updated_at")
+
+    database._apply_column_migrations()
+
+    adds = [i for i, s in enumerate(engine.statements) if "ADD COLUMN" in s]
+    assert [engine.statements[i] for i in adds] == [
+        "ALTER TABLE pipeline_starts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP "
+        "NOT NULL DEFAULT (timezone('UTC', statement_timestamp()))"
+    ]
+    assert "lock_timeout" in engine.statements[adds[0] - 1]
+    assert engine.statements[adds[0] + 1] == (
+        "UPDATE pipeline_starts SET updated_at = coalesce(started_at, created_at)"
+    )
+    assert [s for s in engine.statements if s.startswith("UPDATE")] == [
+        engine.statements[adds[0] + 1]
+    ]
 
 
 def test_no_backfill_when_hooks_finished_at_exists(monkeypatch):

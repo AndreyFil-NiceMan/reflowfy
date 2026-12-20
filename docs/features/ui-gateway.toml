@@ -477,7 +477,6 @@ e2e = [
     "tests/e2e/test_framework_gaps.py::TestLifecycle::test_run_pipeline_from_a_hook_starts_a_child_run",
     "tests/e2e/test_execution_lifecycle.py::TestResumeExecution::test_a_loop_standing_by_for_another_manager_stops_when_the_run_does",
     "tests/e2e/test_reflow_manager.py::TestCrashRecovery::test_indexes_are_built_concurrently_while_the_manager_serves",
-    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list",
     "tests/e2e/test_kafka_down_at_start.py::test_a_distributed_run_started_while_kafka_is_down_is_kept_and_sent_once_it_is_back",
 ]
 e2e_exempt = { "reflowfy/reflow_manager/drive_loop.py:246-246" = "a stop while standing by for another manager's lease: the stand-by e2e test cancels the run, it does not stop the manager meanwhile; unit-tested (test_a_loop_standing_by_for_the_lease_gives_up_when_the_manager_stops)", "reflowfy/reflow_manager/drive_loop.py:260-261" = "the hand-over after that stand-by; unit-tested (test_a_loop_standing_by_for_the_lease_gives_up_when_the_manager_stops)", "reflowfy/reflow_manager/drive_loop.py:310-312" = "a stop during a database outage's backoff: no e2e test stops Postgres while the manager stops; unit-tested (test_a_loop_backing_off_an_outage_hands_its_run_over_when_the_manager_stops[database])", "reflowfy/reflow_manager/drive_loop.py:331-332" = "a stop during a Kafka outage's backoff: test_kafka_down_at_start.py waits out the outage but no e2e test stops the manager inside it; unit-tested (test_a_loop_backing_off_an_outage_hands_its_run_over_when_the_manager_stops[kafka])", "reflowfy/reflow_manager/recovery.py:151-151" = "a recovered run handed over again: the e2e test stops the manager once, during the first run; unit-tested (test_a_resumed_run_handed_over_logs_no_drive_end)", "reflowfy/reflow_manager/start.py:166-172" = "a run still going after RUN_STOP_TIMEOUT_SECONDS (20 s): the e2e jobs are short; unit-tested (test_runs_still_going_after_the_wait_are_counted_and_logged)" }
@@ -572,7 +571,8 @@ row. FAILED_EXECUTION_RETENTION_HOURS (168): the retention sweep keeps an execut
 failed job that long, never less than EXECUTION_RETENTION_HOURS (0 keeps them forever), so
 /retry-failed still has its jobs; the sweep deletes in chunks of 1000 executions and takes a
 purged run's pipeline_starts rows, which were never deleted (a run whose child request is still
-pending waits until the poller settles it, or the row would outlive its parent). Log lines carry the current span's ECS trace.id / span.id, taken by the log record
+pending waits until the poller settles it, or the row would outlive its parent; logged
+executions_kept_for_child_runs). Log lines carry the current span's ECS trace.id / span.id, taken by the log record
 factory when the record is made (the Elasticsearch handler formats on its own thread),
 replacing opentelemetry-instrumentation-logging's otelTraceID fields (dependency removed). The
 e2e stacks export their spans to an OTLP receiver in the mock HTTP server, and the distributed
@@ -614,6 +614,9 @@ unit = [
     "tests/unit/test_content_dedup_sweep.py::test_expired_runs_are_purged_in_chunks_until_none_is_left",
     "tests/unit/test_content_dedup_scheduler.py::test_a_sweep_purges_expired_hashes_and_executions_and_commits",
     "tests/unit/test_content_dedup_scheduler.py::test_the_start_line_states_both_execution_windows",
+    "tests/unit/test_content_dedup_scheduler.py::test_a_run_kept_for_a_pending_child_request_is_logged",
+    "tests/unit/test_db_hardening.py::test_adding_pipeline_starts_updated_at_backfills_it_in_the_same_transaction",
+    "tests/unit/test_db_hardening.py::test_no_backfill_when_hooks_finished_at_exists",
     "tests/unit/test_log_trace_ids.py::test_a_line_inside_a_span_carries_its_ecs_ids",
     "tests/unit/test_log_trace_ids.py::test_a_line_outside_any_span_carries_none",
     "tests/unit/test_log_trace_ids.py::test_the_ids_sit_beside_the_bound_context",
@@ -627,7 +630,7 @@ e2e = [
     "tests/e2e/test_history_housekeeping.py::test_the_retention_sweep_keeps_a_run_with_failed_jobs",
     "tests/e2e/test_execution_lifecycle.py::TestCancelExecution::test_cancel_a_running_execution",
 ]
-e2e_exempt = { "reflowfy/store/db_clock.py:40-40" = "the SQLite form of utc_now: the services run on Postgres; it exists for the unit tests' SQLite (test_sqlite_reads_its_utc_now_with_milliseconds)", "reflowfy/reflow_manager/job_manager.py:322-322" = "update_job_state ends a job only for a message Kafka refuses (the drive loop's on_unsendable), distributed mode only; distributed test_a_job_over_the_kafka_message_limit_never_completes_with_data_missing and unit test_update_job_state_ends_a_job_on_the_database_clock", "reflowfy/reflow_manager/content_dedup_scheduler.py:94-95" = "EXECUTION_RETENTION_HOURS=0 (keep everything): the e2e stack runs the default 24 h; unit-tested (test_an_ordinary_window_of_zero_keeps_every_run_failed_or_not)" }
+e2e_exempt = { "reflowfy/store/db_clock.py:40-40" = "the SQLite form of utc_now: the services run on Postgres; it exists for the unit tests' SQLite (test_sqlite_reads_its_utc_now_with_milliseconds)", "reflowfy/reflow_manager/job_manager.py:322-322" = "update_job_state ends a job only for a message Kafka refuses (the drive loop's on_unsendable), distributed mode only; distributed test_a_job_over_the_kafka_message_limit_never_completes_with_data_missing and unit test_update_job_state_ends_a_job_on_the_database_clock", "reflowfy/reflow_manager/content_dedup_scheduler.py:96-97" = "EXECUTION_RETENTION_HOURS=0 (keep everything): the e2e stack runs the default 24 h; unit-tested (test_an_ordinary_window_of_zero_keeps_every_run_failed_or_not)" }
 e2e_dist = [
     "tests/e2e_distributed/test_history_housekeeping.py::test_each_job_a_worker_ran_logs_the_ids_of_its_exported_span",
     "tests/e2e_distributed/test_history_housekeeping.py::test_a_child_runs_start_request_moves_its_updated_at",
@@ -635,4 +638,4 @@ e2e_dist = [
 ]
 
 [cover.observability]
-logs = ["executions_purged", "sweeper_start"]
+logs = ["executions_purged", "executions_kept_for_child_runs", "sweeper_start"]

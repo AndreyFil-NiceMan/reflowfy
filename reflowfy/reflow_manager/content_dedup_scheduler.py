@@ -10,7 +10,7 @@ import os
 from datetime import datetime, timezone, timedelta
 from typing import Any, NamedTuple, Optional
 
-from sqlalchemy import delete, exists, or_, select
+from sqlalchemy import delete, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from reflowfy.store.models import Execution, Job, PipelineStart, ProcessedRecord
@@ -69,6 +69,8 @@ class Purged(NamedTuple):
     executions: int
     with_failed_jobs: int  # of those, executions kept for the failed-run window
     pipeline_starts: int  # the start requests those executions' jobs made
+    # Past their window but kept: a child-run request of theirs is still pending
+    waiting_for_children: int = 0
 
 
 # Executions per DELETE round (their ids are read first, then their rows deleted).
@@ -111,11 +113,16 @@ def purge_expired_executions(
     expired_query = select(Execution.execution_id, has_failed_job).where(
         or_(*windows), ~child_pending
     )
+    waiting = int(
+        db.execute(
+            select(func.count()).select_from(Execution).where(or_(*windows), child_pending)
+        ).scalar_one()
+    )
     executions = with_failed = starts = 0
     while True:
         expired = db.execute(expired_query.limit(chunk)).all()
         if not expired:
-            return Purged(executions, with_failed, starts)
+            return Purged(executions, with_failed, starts, waiting)
         ids = [row[0] for row in expired]
         deleted_starts = db.execute(
             delete(PipelineStart).where(PipelineStart.parent_execution_id.in_(ids))
@@ -127,7 +134,7 @@ def purge_expired_executions(
         with_failed += sum(1 for row in expired if row[1])
         starts += getattr(deleted_starts, "rowcount", 0) or 0
         if len(expired) < chunk:
-            return Purged(executions, with_failed, starts)
+            return Purged(executions, with_failed, starts, waiting)
 
 
 class ContentDedupScheduler(PeriodicTask):
@@ -199,6 +206,17 @@ class ContentDedupScheduler(PeriodicTask):
                         "executions_purged": purged.executions,
                         "failed_executions_purged": purged.with_failed_jobs,
                         "pipeline_starts_purged": purged.pipeline_starts,
+                    },
+                )
+            if purged.waiting_for_children:
+                # Seconds while the poller runs; a count that stays means it does not.
+                logger.info(
+                    "Retention sweeper kept %d expired execution(s): a child-run request "
+                    "of theirs is still pending",
+                    purged.waiting_for_children,
+                    extra={
+                        "event": "executions_kept_for_child_runs",
+                        "executions_kept": purged.waiting_for_children,
                     },
                 )
         except Exception:

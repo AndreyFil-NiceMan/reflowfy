@@ -181,7 +181,9 @@ def test_the_start_requests_of_a_purged_run_go_with_it_unless_still_pending(sess
 
     purged = purge_expired_executions(session, retention_hours=24, now=now)
 
-    assert purged == Purged(executions=1, with_failed_jobs=0, pipeline_starts=2)
+    assert purged == Purged(
+        executions=1, with_failed_jobs=0, pipeline_starts=2, waiting_for_children=1
+    )
     assert {r.execution_id for r in session.query(PipelineStart)} == {"c-pending", "c-other"}
     assert {e.execution_id for e in session.query(Execution)} == {"waiting", "kept"}
 
