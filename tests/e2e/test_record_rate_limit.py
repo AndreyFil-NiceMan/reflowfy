@@ -114,7 +114,12 @@ class TestPerRequestPacing:
         jobs = _jobs(manager, stats["execution_id"])
         assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 30
         assert all(j["stats"]["record_rate_limit"] == 600 for j in jobs)
-        assert any(j["stats"]["record_rate_wait_seconds"] > 0 for j in jobs)
+        pacing = [
+            {k: v for k, v in j["stats"].items() if k.startswith("record_rate")}
+            | {"completed_at": j["completed_at"]}
+            for j in jobs
+        ]
+        assert any(p["record_rate_wait_seconds"] > 0 for p in pacing), pacing
 
     def test_the_run_override_replaces_the_pipeline_rate(self, manager, run_key):
         stats = _run_and_wait(
