@@ -59,6 +59,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import xml.etree.ElementTree as ET
@@ -677,13 +678,17 @@ def review_from_notes(notes: str, why: str) -> tuple[bool, str]:
     """Where `claude -p` cannot run (not installed, or not signed in, as in a Claude Code
     cloud container), a read-only subagent reviewer's report, given with --notes. It must
     end its findings with a `verdict: pass` line and hold no `[blocker]` finding."""
-    path = Path(notes) if Path(notes).is_absolute() else ROOT / notes
+    # Only a file in this checkout or the temp dir: the path comes from the command line.
+    path = (ROOT / notes).resolve()
+    if not any(path.is_relative_to(d) for d in (ROOT, Path(tempfile.gettempdir()).resolve())):
+        return False, f"{notes}: give a review file inside the repo or {tempfile.gettempdir()}"
     text = path.read_text() if path.is_file() else ""
     if len(text.strip()) < 200:
         return False, f"{notes}: missing or too short to be a review"
-    if re.search(r"^\s*[-*]?\s*\[blocker\]", text, re.M | re.I):
+    lines = [ln.strip().lower() for ln in text.splitlines()]
+    if any(ln.lstrip("-* ").startswith("[blocker]") for ln in lines):
         return False, f"{notes}: the review lists blockers; fix them and review again"
-    if not re.search(r"^\s*verdict:\s*pass\s*$", text, re.M | re.I):
+    if not any(ln.replace(" ", "") == "verdict:pass" for ln in lines):
         return False, f"{notes}: no `verdict: pass` line"
     STAMPS.mkdir(exist_ok=True)
     REVIEW_NOTES.write_text(text)
