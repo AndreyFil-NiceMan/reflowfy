@@ -95,13 +95,6 @@ def after_key(
     return or_(ts_column > key[0], and_(ts_column == key[0], id_column > key[1]))
 
 
-def before_key(
-    ts_column: QueryableAttribute[Any], id_column: QueryableAttribute[Any], key: Key
-) -> ColumnElement[bool]:
-    """Rows before ``key`` in ``(time, id)`` order (a page after a keyset cursor)."""
-    return or_(ts_column < key[0], and_(ts_column == key[0], id_column < key[1]))
-
-
 def _at_or_before(
     ts_column: QueryableAttribute[Any], id_column: QueryableAttribute[Any], key: Key
 ) -> ColumnElement[bool]:
@@ -487,13 +480,16 @@ class AnalyticsSync(PeriodicTask):
                 },
             )
 
-    @staticmethod
-    def _clear_error(db: Session) -> None:
-        """A tick copied every stream: the last failure is over."""
+    def _clear_error(self, db: Session) -> None:
+        """A tick copied every stream: the last failure is over. Only while this manager
+        holds the lease: one that lost it during its last batch must not clear the new
+        holder's failure."""
         db.execute(
             update(AnalyticsSyncState)
             .where(
-                AnalyticsSyncState.stream == LEASE, AnalyticsSyncState.last_error_type.is_not(None)
+                AnalyticsSyncState.stream == LEASE,
+                AnalyticsSyncState.owner == self.owner,
+                AnalyticsSyncState.last_error_type.is_not(None),
             )
             .values(last_error_type=None, last_error_stream=None, last_error_at=None)
         )

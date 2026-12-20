@@ -16,6 +16,7 @@ user that may only SELECT (``CLICKHOUSE_QUERY_USER`` in scripts/e2e_lib.sh).
 
 import subprocess
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
@@ -290,6 +291,15 @@ class TestTheList:
         [row] = [e for e in _history(api, since) if e["execution_id"] == execution_id]
         assert (row["source"], row["state"], row["completed_at"]) == ("live", "paused", None)
         assert [e["execution_id"] for e in _history(api, since, state="paused")] == [execution_id]
+        # a second open run: the two are paged from Postgres, one a page, newest first
+        second = _run(api, [{"id": i} for i in range(24)], rate_limit=30.0)
+        assert api.post(f"/executions/{second}/pause").status_code == 200
+        paged = _history(api, since, state="paused", limit=1)
+        assert [(e["execution_id"], e["source"]) for e in paged] == [
+            (second, "live"),
+            (execution_id, "live"),
+        ]
+        assert api.post(f"/executions/{second}/cancel").status_code == 200
         assert _history(api, since, state="completed,failed", triggered_by="schedule") == []
 
         cancelled = api.post(f"/executions/{execution_id}/cancel")
@@ -341,6 +351,22 @@ class TestARetriedFailure:
             lambda answer: answer["failures"] == 2,
         )
         assert (detail["failures"], detail["jobs_by_outcome"]) == (2, {"failed": 1})
+
+
+class TestAJobRetriedByItsPipeline:
+    def test_its_earlier_errors_are_on_the_attempt(self, api: httpx.Client) -> None:
+        """``job_retry`` retried the job and it then completed: one attempt in history,
+        carrying the error it met first, with when."""
+        execution_id = _start(
+            "e2e_gaps_retry", {"run": f"api-retry-{uuid.uuid4().hex[:8]}", "fail_first": 1}
+        )
+        assert _ended(api, execution_id)["state"] == "completed"
+        [job] = _copied(execution_id)
+        [attempt] = _get(api, f"/analytics/jobs/{job['job_id']}")["attempts"]
+        assert (attempt["outcome"], attempt["retry_count"]) == ("completed", 1)
+        [earlier] = attempt["error_history"]
+        assert earlier["type"] and earlier["message"] and earlier["at"] is not None
+        assert earlier["at"] <= attempt["completed_at"]
 
 
 class TestLineage:
@@ -446,6 +472,23 @@ class TestStatusAndLimits:
             timeout=30,
         )
         assert refused.status_code >= 400 and "ACCESS_DENIED" in refused.text
+
+    def test_the_routes_read_as_that_user(self, api: httpx.Client, finished: Finished) -> None:
+        """ClickHouse's own log of who asked: the history statements came from the
+        reader, read-only."""
+        marker = f"/analytics/executions/{finished.execution_id}/jobs"
+        _get(api, marker)
+        query("SYSTEM FLUSH LOGS")
+        asked = query(
+            "SELECT user, Settings['readonly'] AS readonly, count() AS statements "
+            "FROM system.query_log "
+            "WHERE type = 'QueryFinish' AND query LIKE {like:String} "
+            "AND query LIKE '%job_outcomes%' AND query NOT LIKE '%system.query_log%' "
+            "GROUP BY user, readonly",
+            like=f"%{finished.execution_id}%",
+        )
+        readers = [row for row in asked if row["user"] == "reflowfy_reader"]
+        assert readers and all(str(row["readonly"]) == "2" for row in readers), asked
 
 
 def test_clickhouse_not_answering_is_a_503_and_the_status_says_why(

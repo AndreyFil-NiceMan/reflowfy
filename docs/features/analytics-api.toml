@@ -13,7 +13,12 @@ time and row limit (CLICKHOUSE_QUERY_USER / CLICKHOUSE_QUERY_PASSWORD name a use
 only SELECT; unset, the writer reads). Analytics off: every route is a 404 saying how to turn
 it on. A request that cannot be answered as asked is a 422; ClickHouse not answering is a 503,
 which the API passes on (it used to turn every answer it did not list into its own 502).
-Traces and platform metrics answer `available: false` until telemetry (phase 4) exists."""
+Traces and platform metrics answer `available: false` until telemetry (phase 4) exists. One
+reader per request (its first read connects, the request's end closes it); times are sent as
+text to the millisecond, so a cursor does not depend on the client's version; a job found by
+its id alone still has its steps read by the table's keys. The Helm chart
+(`clickhouse.users.reader`, `readerPassword`, `analytics.maxRangeDays`,
+`queryTimeoutSeconds`), the scaffolded compose file and the e2e stack pass the settings on."""
 source = [
     "reflowfy/analytics/queries.py",
     "reflowfy/analytics/client.py",
@@ -30,6 +35,8 @@ unit = [
     "tests/unit/test_analytics_queries.py::TestAsking::test_values_are_parameters_and_the_database_is_the_settings",
     "tests/unit/test_analytics_queries.py::TestAsking::test_a_clickhouse_that_fails_is_unavailable_counted_and_logged",
     "tests/unit/test_analytics_queries.py::TestAsking::test_a_query_is_timed_and_logged_at_debug",
+    "tests/unit/test_analytics_queries.py::TestAsking::test_one_client_answers_every_read_until_closed",
+    "tests/unit/test_analytics_routes.py::TestOff::test_the_requests_reader_is_closed_when_it_ends",
     "tests/unit/test_analytics_queries.py::TestOverview::test_hours_and_totals_by_outcome",
     "tests/unit/test_analytics_queries.py::TestPipelines::test_runs_jobs_and_times_per_pipeline",
     "tests/unit/test_analytics_queries.py::TestTimeseries::test_an_hour_or_more_reads_the_rollup",
@@ -73,12 +80,15 @@ e2e = [
     "tests/e2e/test_analytics_api.py::TestStatusAndLimits::test_too_many_points_is_a_422",
     "tests/e2e/test_analytics_api.py::TestStatusAndLimits::test_what_history_does_not_hold_is_a_404",
     "tests/e2e/test_analytics_api.py::TestStatusAndLimits::test_the_reader_cannot_write",
+    "tests/e2e/test_analytics_api.py::TestStatusAndLimits::test_the_routes_read_as_that_user",
+    "tests/e2e/test_analytics_api.py::TestAJobRetriedByItsPipeline::test_its_earlier_errors_are_on_the_attempt",
     "tests/e2e/test_analytics_api.py::test_clickhouse_not_answering_is_a_503_and_the_status_says_why",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_analytics_api.py::test_the_jobs_the_workers_ran_are_the_history_the_api_answers",
     "tests/e2e_distributed/test_analytics_api.py::test_with_clickhouse_down_the_history_is_a_503_and_the_status_answers",
 ]
+e2e_exempt = { "reflowfy/analytics/queries.py:691-693" = "a run with more than 500 child runs (MAX_LINEAGE); e2e runs start two; unit-tested (test_more_children_than_listed_is_truncated)", "reflowfy/analytics/queries.py:807" = "a clickhouse-connect that reads a named tuple as a plain one; the installed release reads it as a dict; unit-tested (test_every_attempt_with_its_steps)", "reflowfy/reflow_manager/analytics_routes.py:89" = "the e2e stack runs with ANALYTICS_ENABLED; analytics off is unit-tested (test_every_route_says_how_to_turn_it_on)" }
 
 [cover.observability]
 logs = [
@@ -98,7 +108,11 @@ states, triggered_by, the range) reach both stores and one cursor pages across t
 first. GET /analytics/status says how far the sync is, from Postgres alone, so it answers
 with ClickHouse down: each stream's watermark, lag and batch in flight, who holds the lease,
 and the sync's last failure (its type and stream, never its message), which the sync now keeps
-on its lease row and clears after a tick that copied every stream."""
+on its lease row and clears after a tick that copied every stream (only while it holds the
+lease). The list's order is (created_at to the millisecond, id), ClickHouse's precision, in
+both stores: runs of one millisecond are paged by id from Postgres too, so none falls
+between pages. A run history returned that Postgres holds newer than its copy (reopened by
+/retry-failed, so it no longer passes a state filter there) is not listed from history."""
 source = [
     "reflowfy/reflow_manager/analytics_routes.py",
     "reflowfy/reflow_manager/analytics_sync.py",
@@ -111,6 +125,10 @@ unit = [
     "tests/unit/test_analytics_routes.py::TestExecutions::test_nothing_copied_yet_is_all_live",
     "tests/unit/test_analytics_routes.py::TestExecutions::test_a_run_in_both_is_shown_once_as_postgres_has_it",
     "tests/unit/test_analytics_routes.py::TestExecutions::test_filters_reach_both_stores",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_a_run_reopened_since_its_copy_is_not_listed_by_its_old_state",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_runs_of_one_millisecond_are_paged_by_id_as_history_orders_them",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_a_history_row_of_the_cursors_millisecond_does_not_hide_a_live_one",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_a_manager_that_lost_the_lease_does_not_clear_the_holders_failure",
     "tests/unit/test_analytics_routes.py::TestExecutions::test_pages_follow_the_cursor_across_both_stores",
     "tests/unit/test_analytics_routes.py::TestStatus::test_it_reads_postgres_and_answers_with_clickhouse_down",
     "tests/unit/test_analytics_sync.py::TestFailures::test_the_last_failure_is_kept_for_the_status_and_cleared_by_a_good_tick",
@@ -127,6 +145,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_analytics_api.py::test_a_run_in_progress_is_live_and_ended_it_is_history_once",
     "tests/e2e_distributed/test_analytics_api.py::test_with_clickhouse_down_the_history_is_a_503_and_the_status_answers",
 ]
+e2e_exempt = { "reflowfy/reflow_manager/analytics_sync.py:472-481" = "Postgres failing on the write that keeps the sync's failure: the e2e Postgres stays up while ClickHouse is stopped; unit-tested (test_a_failure_postgres_cannot_keep_is_logged_not_raised)" }
 
 [cover.observability]
 logs = [

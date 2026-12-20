@@ -454,6 +454,20 @@ class TestFailures:
         assert executions["synced_until"] == "2026-12-20T08:00:10+00:00"
         assert executions["last_copied_at"] is not None and executions["pending_rows"] == 0
 
+    def test_a_manager_that_lost_the_lease_does_not_clear_the_holders_failure(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        clickhouse.fail_inserts = ConnectionError("refused")
+        holder = make_sync(factory, clickhouse, owner="m2")
+        holder.tick()
+        assert analytics_sync.sync_status(db, holder.settings)["sync_owner"] == "m2"
+        make_sync(factory, clickhouse, owner="m1")._clear_error(db)
+        db.expire_all()
+        assert analytics_sync.sync_status(db, holder.settings)["last_error_type"] == (
+            "ConnectionError"
+        )
+
     def test_a_failure_postgres_cannot_keep_is_logged_not_raised(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, caplog: Any
     ) -> None:

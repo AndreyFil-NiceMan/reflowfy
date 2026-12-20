@@ -130,8 +130,26 @@ class TestAsking:
         sql, parameters = client.asked[0]
         assert "DROP" not in sql and "FROM rf.job_outcomes" in sql
         assert parameters["pipeline"] == "x'; DROP TABLE jobs --"
-        assert (parameters["start"], parameters["end"]) == (WINDOW.start, WINDOW.end)
-        assert client.closed == 1
+        # times go as text to the millisecond, whatever the client would make of a datetime
+        assert (parameters["start"], parameters["end"]) == (
+            "2026-12-19 08:00:00.000",
+            "2026-12-20 08:00:00.000",
+        )
+
+    def test_one_client_answers_every_read_until_closed(self) -> None:
+        made: List[Scripted] = []
+
+        def connect() -> Scripted:
+            made.append(Scripted([], [], []))
+            return made[-1]
+
+        queries = Queries("rf", connect)
+        queries.errors("orders", WINDOW)
+        queries.skip_reasons("orders", WINDOW)  # two statements
+        assert len(made) == 1 and len(made[0].asked) == 3 and made[0].closed == 0
+        queries.close()
+        queries.close()  # nothing left to close
+        assert made[0].closed == 1
 
     def test_a_clickhouse_that_fails_is_unavailable_counted_and_logged(self, caplog: Any) -> None:
         queries, client = asking(ConnectionError("refused: value 42"))
@@ -156,12 +174,22 @@ class TestAsking:
     def test_a_query_is_timed_and_logged_at_debug(self, caplog: Any) -> None:
         queries, _ = asking([])
         timed = metrics.analytics_query_seconds.labels(query="pipeline_errors")
-        before = timed._sum.get()
+
+        def count() -> float:
+            [sample] = [
+                x
+                for metric in metrics.analytics_query_seconds.collect()
+                for x in metric.samples
+                if x.name.endswith("_count") and x.labels == {"query": "pipeline_errors"}
+            ]
+            return float(sample.value)
+
+        before = count()
         with caplog.at_level(logging.DEBUG, logger=queries_module.__name__):
             queries.errors("orders", WINDOW)
         (record,) = [r for r in caplog.records if r.event == "analytics_query"]
         assert (record.query, record.rows) == ("pipeline_errors", 0)
-        assert timed._sum.get() >= before
+        assert count() - before == 1
 
 
 class TestOverview:
@@ -347,7 +375,8 @@ class TestRuns:
         assert parameters["states"] == ["failed"] and parameters["limit"] == 11
         assert (parameters["paged"], parameters["before_at"], parameters["before_id"]) == (
             1,
-            *before,
+            "2026-12-20 07:00:00.000",
+            "e9",
         )
         assert row["source"] == "history" and row["mode"] is None
         assert row["parent_execution_id"] is None and "pw" not in row["error_message"]
@@ -503,6 +532,17 @@ class TestJob:
         )
         latest, earlier = queries.job("j1", None)
         assert client.asked[0][1] == {"job_id": "j1"}
+        # found by its id alone, its steps are still read by the table's keys: the
+        # attempts name the run and when they ended
+        steps_sql, steps_asked = client.asked[1]
+        assert "pipeline_name = {pipeline:String}" in steps_sql
+        assert steps_asked == {
+            "job_id": "j1",
+            "pipeline": JOB["pipeline_name"],
+            "execution_id": JOB["execution_id"],
+            "first": "2026-12-20 06:00:00.000",
+            "last": "2026-12-20 07:00:00.000",
+        }
         assert latest["outcome"] == "completed" and len(latest["steps"]) == 2
         assert latest["steps"][0]["skip_reasons"] == {"no price": 1}
         assert latest["steps"][1]["concurrency"] == 8

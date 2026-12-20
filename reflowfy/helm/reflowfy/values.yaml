@@ -235,7 +235,8 @@ clickhouse:
   database: reflowfy
   users:
     writer: reflowfy_writer    # the manager's sync: INSERT and SELECT on the database
-    reader: ''                 # /analytics/* reads: SELECT only (blank: the writer reads)
+    reader: ''                 # /analytics/* reads: SELECT only (blank: the writer reads).
+                               # Not under a readonly=1 profile: the reads set their own limits
   writerPassword: ''           # stored in a chart-managed Secret (<release>-clickhouse)
   readerPassword: ''           # same Secret, key reader-password
   existingSecret: ''           # or a pre-created Secret: writer-password (+ reader-password)

@@ -260,10 +260,29 @@ class TestOff:
         monkeypatch.setenv("CLICKHOUSE_DATABASE", "hist")
         made: List[Any] = []
         monkeypatch.setattr(analytics_routes, "connect_reader", lambda s: made.append(s) or None)
-        found = get_queries(get_settings())
+        request = get_queries(get_settings())
+        found = next(request)
         assert found.db == "hist"
         found._client_factory()
         assert made[0].database == "hist"
+
+    def test_the_requests_reader_is_closed_when_it_ends(self, monkeypatch: Any) -> None:
+        monkeypatch.setenv("ANALYTICS_ENABLED", "true")
+        monkeypatch.setenv("CLICKHOUSE_URL", "http://ch:8123")
+        closed: List[str] = []
+
+        class Reader:
+            def query_named(self, sql: str, parameters: Dict[str, Any]) -> List[Dict[str, Any]]:
+                return []
+
+            def close(self) -> None:
+                closed.append("closed")
+
+        monkeypatch.setattr(analytics_routes, "connect_reader", lambda s: Reader())
+        request = get_queries(get_settings())
+        next(request).lineage("e1", 3)
+        assert closed == []
+        assert next(request, None) is None and closed == ["closed"]
 
 
 class TestRange:
@@ -343,6 +362,71 @@ class TestExecutions:
         assert [(r["execution_id"], r["state"], r["source"]) for r in rows] == [
             ("again", "running", "live")
         ]
+
+    def test_a_run_reopened_since_its_copy_is_not_listed_by_its_old_state(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        """Asked for failed runs: Postgres has the run running again, so it does not pass
+        the filter there, and history's copy of its failed end is not the run any more."""
+        add_execution(db, "again", "running", ago(minutes=9))
+        add_execution(db, "ended", "failed", ago(minutes=30))
+        copied_until(db, ago(minutes=20))
+        queries.history = [
+            history_row("again", ago(minutes=9), state="failed"),
+            history_row("ended", ago(minutes=30), state="failed"),
+        ]
+        rows = client.get("/analytics/executions", params={"state": "failed"}).json()
+        assert [(r["execution_id"], r["source"]) for r in rows["executions"]] == [
+            ("ended", "history")
+        ]
+        # the page is still cut where the stores were read to, so no later run is skipped
+        page = client.get("/analytics/executions", params={"state": "failed", "limit": 1}).json()
+        assert page["executions"] == [] and page["next_cursor"] is not None
+        after = client.get(
+            "/analytics/executions",
+            params={"state": "failed", "limit": 1, "cursor": page["next_cursor"]},
+        )
+        assert after.status_code == 200
+
+    def test_runs_of_one_millisecond_are_paged_by_id_as_history_orders_them(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        """ClickHouse keeps milliseconds, Postgres microseconds. Three open runs of one
+        millisecond, their ids against their microseconds: every page size shows each
+        once, in the list's order (id within the millisecond)."""
+        base = ago(minutes=1)
+        add_execution(db, "a", "running", base + timedelta(microseconds=900))
+        add_execution(db, "b", "running", base + timedelta(microseconds=500))
+        add_execution(db, "c", "running", base + timedelta(microseconds=100))
+        add_execution(db, "older", "running", base - timedelta(milliseconds=1))
+        add_execution(db, "newer", "running", base + timedelta(milliseconds=1))
+        for limit in (1, 2, 3, 4):
+            seen: List[str] = []
+            cursor: Optional[str] = None
+            for _ in range(6):
+                params: Dict[str, Any] = {"limit": limit}
+                if cursor:
+                    params["cursor"] = cursor
+                page = client.get("/analytics/executions", params=params).json()
+                seen += [r["execution_id"] for r in page["executions"]]
+                cursor = page["next_cursor"]
+                if cursor is None:
+                    break
+            assert seen == ["newer", "c", "b", "a", "older"], limit
+
+    def test_a_history_row_of_the_cursors_millisecond_does_not_hide_a_live_one(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        base = ago(minutes=1)
+        add_execution(db, "live", "running", base + timedelta(microseconds=700))
+        queries.history = [history_row("zz-copied", base)]
+        first = client.get("/analytics/executions", params={"limit": 1}).json()
+        assert [r["execution_id"] for r in first["executions"]] == ["zz-copied"]
+        queries.history = []
+        second = client.get(
+            "/analytics/executions", params={"limit": 1, "cursor": first["next_cursor"]}
+        ).json()
+        assert [r["execution_id"] for r in second["executions"]] == ["live"]
 
     def test_filters_reach_both_stores(
         self, client: TestClient, queries: FakeQueries, db: Session

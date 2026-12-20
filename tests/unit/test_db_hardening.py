@@ -146,6 +146,7 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
         ],
         "pipeline_schedules": ["pipeline_name", "paused", "paused_at", "paused_reason"],
         "pipeline_starts": ["execution_id", "updated_at"],
+        "analytics_sync_state": ["stream", "last_error_type", "last_error_stream", "last_error_at"],
     }
     if missing:
         for cols in columns.values():
@@ -180,6 +181,18 @@ def test_a_missing_column_is_added_with_a_lock_timeout(monkeypatch):
     adds = [i for i, s in enumerate(engine.statements) if "plan_complete" in s]
     assert len(adds) == 1
     assert "lock_timeout" in engine.statements[adds[0] - 1]  # set in the same transaction
+
+
+def test_the_sync_states_missing_error_column_is_added(monkeypatch):
+    """A deployment from before /analytics/status: the sync's lease row gets the column
+    its last failure is kept in."""
+    engine = _FakeEngine()
+    _patch(monkeypatch, engine, missing="last_error_type")
+
+    database._apply_column_migrations()
+
+    [added] = [s for s in engine.statements if "ADD COLUMN" in s]
+    assert "analytics_sync_state" in added and "last_error_type" in added
 
 
 def test_a_missing_schedule_paused_column_is_added(monkeypatch):

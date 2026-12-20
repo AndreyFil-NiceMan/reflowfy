@@ -14,11 +14,23 @@ The routes are plain ``def``: FastAPI runs them in its threadpool, so a ClickHou
 never blocks the event loop.
 """
 
-from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
+from datetime import datetime, timedelta
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    TypeVar,
+)
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import and_, or_, select
+from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.orm import Session
 
 from reflowfy.analytics.client import connect_reader
@@ -78,8 +90,13 @@ def get_settings() -> AnalyticsSettings:
     return settings
 
 
-def get_queries(settings: AnalyticsSettings = Depends(get_settings)) -> Queries:
-    return Queries(settings.database, lambda: connect_reader(settings))
+def get_queries(settings: AnalyticsSettings = Depends(get_settings)) -> Iterator[Queries]:
+    """One reader for the request: its first read connects, the end of the request closes."""
+    queries = Queries(settings.database, lambda: connect_reader(settings))
+    try:
+        yield queries
+    finally:
+        queries.close()
 
 
 def _window(
@@ -278,6 +295,27 @@ def _live_row(execution: Execution) -> Dict[str, Any]:
     }
 
 
+def _not_copied(db: Session) -> ColumnElement[bool]:
+    """The runs history does not hold as they are now: open ones, and ended ones past the
+    executions stream's watermark."""
+    from reflowfy.reflow_manager.analytics_sync import EXECUTIONS, after_key, watermarks
+
+    return or_(
+        Execution.state.in_(ExecutionState.ACTIVE),
+        and_(
+            Execution.state.in_(ExecutionState.TERMINAL),
+            after_key(Execution.completed_at, Execution.execution_id, watermarks(db)[EXECUTIONS]),
+        ),
+    )
+
+
+def _naive(moment: datetime) -> datetime:
+    return moment.replace(tzinfo=None)  # stored as naive UTC
+
+
+MILLISECOND = timedelta(milliseconds=1)
+
+
 def _live_executions(
     db: Session,
     window: TimeRange,
@@ -288,30 +326,17 @@ def _live_executions(
     before: Optional[Tuple[datetime, str]],
     limit: int,
 ) -> List[Dict[str, Any]]:
-    """The runs of the range history does not have yet: open ones, and ended ones past
-    the executions stream's watermark."""
-    from reflowfy.reflow_manager.analytics_sync import (
-        EXECUTIONS,
-        after_key,
-        before_key,
-        watermarks,
-    )
-
-    def naive(moment: datetime) -> datetime:
-        return moment.replace(tzinfo=None)  # stored as naive UTC
-
-    mark = watermarks(db)[EXECUTIONS]
-    not_copied = or_(
-        Execution.state.in_(ExecutionState.ACTIVE),
-        and_(
-            Execution.state.in_(ExecutionState.TERMINAL),
-            after_key(Execution.completed_at, Execution.execution_id, mark),
-        ),
-    )
+    """The first ``limit`` runs of the range that history does not have yet, in the list's
+    order: ``(created_at to the millisecond, id)``, newest first. ClickHouse keeps
+    milliseconds and Postgres microseconds, and the two stores are paged by one cursor,
+    so the millisecond is the key here too: a run created in the cursor's millisecond is
+    before it by its id alone, and when the rows read end inside a millisecond the rest of
+    that millisecond is read as well (ordered by the microsecond, the cut could keep a run
+    that the list's order puts after one it left out, which then was on no page)."""
     query = select(Execution).where(
-        not_copied,
-        Execution.created_at >= naive(window.start),
-        Execution.created_at < naive(window.end),
+        _not_copied(db),
+        Execution.created_at >= _naive(window.start),
+        Execution.created_at < _naive(window.end),
     )
     if pipeline:
         query = query.where(Execution.pipeline_name == pipeline)
@@ -320,13 +345,44 @@ def _live_executions(
     if triggered_by:
         query = query.where(Execution.triggered_by == triggered_by)
     if before is not None:
+        at, before_id = _naive(to_ms(before[0])), before[1]
         query = query.where(
-            before_key(Execution.created_at, Execution.execution_id, (naive(before[0]), before[1]))
+            or_(
+                Execution.created_at < at,
+                and_(Execution.created_at < at + MILLISECOND, Execution.execution_id < before_id),
+            )
         )
-    query = query.order_by(Execution.created_at.desc(), Execution.execution_id.desc())
-    rows = [_live_row(e) for e in db.execute(query.limit(limit)).scalars()]
+    newest = query.order_by(Execution.created_at.desc(), Execution.execution_id.desc())
+    found = {e.execution_id: e for e in db.execute(newest.limit(limit)).scalars()}
+    if len(found) == limit:
+        last = _naive(to_ms(min(e.created_at for e in found.values())))
+        same_millisecond = query.where(
+            Execution.created_at >= last, Execution.created_at < last + MILLISECOND
+        )
+        found.update({e.execution_id: e for e in db.execute(same_millisecond).scalars()})
+    rows = [_live_row(e) for e in found.values()]
     db.commit()
-    return rows
+    return sorted(rows, key=_list_key, reverse=True)[:limit]
+
+
+def _changed_since_copied(db: Session, execution_ids: Sequence[str]) -> Set[str]:
+    """Of these runs history returned, the ones Postgres holds newer than their copy
+    (reopened by ``/retry-failed``, or ended again since): history's row of such a run is
+    not the run any more, so it is not listed from there."""
+    if not execution_ids:
+        return set()
+    changed = db.execute(
+        select(Execution.execution_id).where(
+            Execution.execution_id.in_(execution_ids), _not_copied(db)
+        )
+    ).scalars()
+    found = set(changed)
+    db.commit()
+    return found
+
+
+def _list_key(row: Mapping[str, Any]) -> Tuple[datetime, str]:
+    return (datetime.fromisoformat(row["created_at"]), row["execution_id"])
 
 
 @router.get("/executions", response_model=HistoryExecutionPage, response_model_exclude_unset=True)
@@ -358,20 +414,21 @@ def analytics_executions(
     }
     live = _live_executions(db, window, **filters)
     history = _ask(lambda: queries.executions(window, **filters))
+    # A run both stores returned is shown as Postgres has it. A run only history returned
+    # that Postgres holds newer (it no longer passes the filters there) is not shown.
+    stale = _changed_since_copied(db, [row["execution_id"] for row in history])
     merged: Dict[str, Dict[str, Any]] = {row["execution_id"]: row for row in history}
     merged.update({row["execution_id"]: row for row in live})
-    ordered = sorted(
-        merged.values(),
-        key=lambda row: (datetime.fromisoformat(row["created_at"]), row["execution_id"]),
-        reverse=True,
-    )
-    page = ordered[:limit]
+    shown = {row["execution_id"] for row in live}
+    ordered = sorted(merged.values(), key=_list_key, reverse=True)
+    read = ordered[:limit]
     more = len(ordered) > limit
+    page = [row for row in read if row["execution_id"] in shown or row["execution_id"] not in stale]
     return {
         "window": window.window(),
         "executions": page,
         "next_cursor": (
-            encode_cursor(page[-1]["created_at"], page[-1]["execution_id"]) if more else None
+            encode_cursor(read[-1]["created_at"], read[-1]["execution_id"]) if more else None
         ),
     }
 

@@ -26,7 +26,7 @@ from reflowfy.analytics.client import QueryClient
 from reflowfy.analytics.facts import SKIPPED
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability import metrics
-from reflowfy.store.states import JobState
+from reflowfy.store.states import ExecutionState, JobState
 
 logger = logging.getLogger(__name__)
 
@@ -97,10 +97,17 @@ class TimeRange:
         return cls(start, end)
 
     def params(self) -> Dict[str, Any]:
-        return {"start": self.start, "end": self.end}
+        return {"start": at(self.start), "end": at(self.end)}
 
     def window(self) -> Dict[str, str]:
         return {"start": _iso(self.start), "end": _iso(self.end)}
+
+
+def at(moment: datetime) -> str:
+    """A time as a ``DateTime64(3, 'UTC')`` parameter: text, which the server parses to
+    the millisecond whatever the client's version (a ``datetime`` was sent to the second
+    by older clickhouse-connect releases, and a cursor then skipped the rest of it)."""
+    return _aware(moment).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
 def _aware(moment: datetime) -> datetime:
@@ -137,24 +144,30 @@ def _float(value: Any) -> Optional[float]:
 
 class Queries:
     """The statements, over one database. ``client_factory`` makes a client per call: a
-    clickhouse-connect client runs one query at a time, and the routes run in threads."""
+    clickhouse-connect client runs one query at a time, and the routes run in threads:
+    one ``Queries`` (and so one client, made by its first read) per request, closed with
+    ``close()``."""
 
     def __init__(self, database: str, client_factory: Callable[[], QueryClient]) -> None:
         self.db = database
         self._client_factory = client_factory
+        self._client: Optional[QueryClient] = None
+
+    def close(self) -> None:
+        """Close the client the answers were read with (made by the first read)."""
+        client, self._client = self._client, None
+        if client is not None:
+            client.close()
 
     def _rows(self, name: str, sql: str, parameters: Mapping[str, Any]) -> List[Row]:
         started = time.monotonic()
         try:
-            client = self._client_factory()
+            if self._client is None:
+                self._client = self._client_factory()
+            rows = self._client.query_named(sql.replace("{db}", self.db), dict(parameters))
         except Exception as exc:
+            self.close()
             raise self._unavailable(name, exc) from exc
-        try:
-            rows = client.query_named(sql.replace("{db}", self.db), dict(parameters))
-        except Exception as exc:
-            raise self._unavailable(name, exc) from exc
-        finally:
-            client.close()
         seconds = time.monotonic() - started
         metrics.analytics_query_seconds.labels(query=name).observe(seconds)
         logger.debug(
@@ -321,7 +334,7 @@ GROUP BY pipeline_name""",
             item["job_p50_ms"], item["job_p95_ms"] = _float(quantiles[0]), _float(quantiles[1])
         for item in found.values():
             if item["runs"]:
-                completed = item["runs_by_state"].get("completed", 0)
+                completed = item["runs_by_state"].get(ExecutionState.COMPLETED, 0)
                 item["success_rate"] = round(completed / item["runs"], 4)
         return {
             "window": window.window(),
@@ -516,7 +529,7 @@ LIMIT 100""",
             "states": list(states),
             "trigger": triggered_by or "",
             "limit": limit,
-            "before_at": before[0] if before else window.end,
+            "before_at": at(before[0] if before else window.end),
             "before_id": before[1] if before else "",
             "paged": 1 if before else 0,
         }
@@ -642,7 +655,7 @@ LIMIT {{limit:UInt32}}""",
                 "outcome": outcome or "",
                 "error_type": error_type or "",
                 "paged": 1 if before else 0,
-                "before_at": before[0] if before else datetime.now(timezone.utc),
+                "before_at": at(before[0] if before else datetime.now(timezone.utc)),
                 "before_id": before[1] if before else "",
                 "limit": limit,
             },
@@ -724,14 +737,27 @@ LIMIT 20""",
         )
         if not attempts:
             return []
+        # The attempts name the job's run and when they ended: the steps are read by the
+        # table's keys, whichever way the job was found.
+        ended = [a["completed_at"] for a in attempts]
         steps = self._rows(
             "job_steps",
-            f"""SELECT completed_at, step_index, step_name, mode, concurrency, duration_ms,
+            """SELECT completed_at, step_index, step_name, mode, concurrency, duration_ms,
        records_in, records_out, records_skipped, skip_reasons
-FROM {{db}}.job_steps
-WHERE {where}
+FROM {db}.job_steps
+WHERE pipeline_name = {pipeline:String}
+  AND completed_at >= {first:DateTime64(3, 'UTC')}
+  AND completed_at <= {last:DateTime64(3, 'UTC')}
+  AND execution_id = {execution_id:String}
+  AND job_id = {job_id:String}
 ORDER BY completed_at DESC, step_index""",
-            params,
+            {
+                "job_id": job_id,
+                "pipeline": attempts[0]["pipeline_name"],
+                "execution_id": attempts[0]["execution_id"],
+                "first": at(min(ended)),
+                "last": at(max(ended)),
+            },
         )
         by_attempt: Dict[str, List[Dict[str, Any]]] = {}
         for s in steps:
