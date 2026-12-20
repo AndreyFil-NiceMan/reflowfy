@@ -277,6 +277,7 @@ class DriveLoop:
             "progress_at": started,
             "warned_at": started,
             "lease_checked_at": 0.0,
+            "parked_sent": 0.0,
         }
         db_backoff = 0.0
         try:
@@ -344,6 +345,19 @@ class DriveLoop:
         changes it (then the execution's, read again about once a second)."""
         changed, rate = self.execution_manager.changed_rate_limit(execution_id)
         return rate if changed else (planned or None)
+
+    def _parked_progressed(self, execution_id: str, track: Dict[str, float], now: float) -> bool:
+        """Whether the execution's parked jobs sent records since the last look.
+
+        A job parked by its record rate limit finishes nothing while it moves on slice
+        by slice (a long one for hours), which is not the stall the warning is about.
+        Asked only when the warning is due, so a run that never parks pays nothing.
+        """
+        sent = float(self.job_manager.parked_progress(execution_id))
+        if sent == track.get("parked_sent", 0.0):
+            return False
+        track["parked_sent"], track["progress_at"] = sent, now
+        return True
 
     def _in_flight_cap(self, execution_id: str, track: Dict[str, float]) -> int:
         """:func:`in_flight_cap` at the execution's record rate now (a PATCH may change it)
@@ -477,7 +491,9 @@ class DriveLoop:
         )
         if finished != track["finished"]:
             track["finished"], track["progress_at"] = finished, now
-        elif now - max(track["progress_at"], track["warned_at"]) >= STALL_WARN_SECONDS:
+        elif now - max(track["progress_at"], track["warned_at"]) >= STALL_WARN_SECONDS and (
+            not self._parked_progressed(execution_id, track, now)
+        ):
             # No batch timeout fails the run any more, so say so when it's stuck.
             retrying = self.job_manager.count_scheduled_retries(execution_id)
             logger.warning(

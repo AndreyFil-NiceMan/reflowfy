@@ -1,0 +1,90 @@
+feature = "A rate-limited job longer than RECORD_RATE_PARK_SECONDS parks between slices and frees its worker"
+
+[[cover]]
+what = """Parking. A record-limited job waits for its tokens inside its worker, which runs one
+message at a time: 1000 records in one job at 1 record/min held a worker for about 17 hours,
+and six such jobs the whole pool. Now a job whose records take longer than
+RECORD_RATE_PARK_SECONDS (30; 0 = never) to send at the run's rate sends one slice (that many
+seconds of tokens, at least one record) and hands the job back: pending, attempts 0, its
+position in jobs.parked_sent and next_attempt_at when the bucket has its next token (2 s
+early). The plan — the transformed records, the runtime params the steps left and the start
+requests the job made — is saved once in jobs.parked_records (deferred) by the first delivery,
+BEFORE it sends anything, so a worker that dies mid-slice leaves the row running at the last
+saved position and the lease sweep's re-run sends that slice again at most, never the whole
+job; each park is a small update. The claim returns parked_sent (RETURNING), so whichever
+delivery claims a parked job — a stale copy of the original Kafka message included — reads the
+plan, skips the fetch and the transformations, asks define_destination (and routing) again for
+the records left, puts back the saved start requests, claims dedup hashes for its slice only
+and sends on. The last slice completes the job, writes its pipeline_starts rows once and clears
+the plan; a failed slice keeps it (job_retry or /retry-failed send on from the position); a
+cancel clears it. The row's stats add up every delivery (merge_parked_stats). Not parked: a
+destination that sends to a pipeline (its start requests are made by the send) or cannot be
+paced per record, and a plan that cannot be saved (not JSON, database error), each logged as
+record_rate_park_unavailable. Manager side: a parked job is not a scheduled retry, and the
+stall warning asks whether parked jobs moved on (parked_progress) before it warns."""
+source = [
+    "reflowfy/worker/parking.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_store.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/drive_loop.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/store/models.py",
+    "reflowfy/observability/metrics.py",
+]
+unit = [
+    "tests/unit/test_record_rate_parking.py::test_park_seconds",
+    "tests/unit/test_record_rate_parking.py::test_a_slice_is_about_the_park_seconds_of_the_rate",
+    "tests/unit/test_record_rate_parking.py::test_a_fan_out_slice_counts_a_token_per_destination",
+    "tests/unit/test_record_rate_parking.py::test_why_a_job_is_not_parked",
+    "tests/unit/test_record_rate_parking.py::test_a_fan_out_to_a_pipeline_is_not_parked",
+    "tests/unit/test_record_rate_parking.py::test_resume_delay_is_a_token_away_a_little_early",
+    "tests/unit/test_record_rate_parking.py::test_a_plan_round_trips_through_json",
+    "tests/unit/test_record_rate_parking.py::test_a_column_without_a_plan_reads_as_none",
+    "tests/unit/test_record_rate_parking.py::test_a_plan_json_cannot_hold_is_refused",
+    "tests/unit/test_record_rate_parking.py::test_merged_stats_add_up_the_deliveries",
+    "tests/unit/test_record_rate_parking.py::test_a_long_job_is_sent_in_slices_over_several_deliveries",
+    "tests/unit/test_record_rate_parking.py::test_a_stale_copy_of_the_message_resumes_too",
+    "tests/unit/test_record_rate_parking.py::test_a_crash_mid_slice_sends_that_slice_again_and_nothing_before",
+    "tests/unit/test_record_rate_parking.py::test_a_failed_slice_keeps_the_plan_and_a_retry_sends_on",
+    "tests/unit/test_record_rate_parking.py::test_a_job_that_fits_in_a_slice_is_not_parked",
+    "tests/unit/test_record_rate_parking.py::test_parking_off_or_no_limit_sends_in_one_delivery",
+    "tests/unit/test_record_rate_parking.py::test_a_lifted_limit_is_not_parked",
+    "tests/unit/test_record_rate_parking.py::test_a_job_whose_params_json_cannot_hold_is_sent_whole",
+    "tests/unit/test_record_rate_parking.py::test_a_plan_that_cannot_be_saved_sends_the_job_whole",
+    "tests/unit/test_record_rate_parking.py::test_a_job_sending_to_a_pipeline_keeps_its_worker",
+    "tests/unit/test_record_rate_parking.py::test_an_untracked_job_is_not_parked",
+    "tests/unit/test_record_rate_parking.py::test_a_position_with_no_plan_runs_the_job_from_the_start",
+    "tests/unit/test_record_rate_parking.py::test_the_start_requests_are_made_once_with_the_last_slice",
+    "tests/unit/test_record_rate_parking.py::test_a_router_slices_on_what_it_routed",
+    "tests/unit/test_record_rate_parking.py::test_dedup_claims_each_slice_as_it_goes",
+    "tests/unit/test_record_rate_parking.py::test_a_wholly_duplicate_last_slice_ends_deduplicated",
+    "tests/unit/test_record_rate_parking.py::test_a_cancel_while_parked_drops_the_saved_records",
+    "tests/unit/test_record_rate_parking.py::test_the_execution_ending_mid_job_cancels_it_and_clears_the_plan",
+    "tests/unit/test_record_rate_parking.py::test_a_parked_job_is_not_a_scheduled_retry_and_its_progress_counts",
+    "tests/unit/test_record_rate_parking.py::test_the_stall_warning_waits_while_parked_jobs_move_on",
+    "tests/unit/test_record_rate_parking.py::test_resuming_outside_a_job_has_no_start_buffer",
+    "tests/unit/test_db_hardening.py::test_existing_columns_are_skipped_without_touching_the_table",
+    "tests/unit/test_record_rate_limit.py::test_a_limited_job_is_paced_and_says_so",
+    "tests/unit/test_pipeline_runner_drive.py::test_the_totals_count_stopped_jobs_and_are_none_without_a_limit",
+    "tests/unit/test_manager_execution_stats.py::test_stats_say_what_the_record_rate_limit_did",
+]
+e2e = [
+    "tests/e2e/test_record_rate_limit.py::TestParking::test_a_long_job_is_sent_in_slices_at_the_rate",
+    "tests/e2e/test_record_rate_limit.py::TestParking::test_a_job_of_a_thousand_records_at_a_few_a_minute_waits_in_the_queue",
+    "tests/e2e/test_record_rate_limit.py::TestParking::test_a_fan_out_slices_by_tokens_and_reaches_both_destinations",
+    "tests/e2e/test_record_rate_limit.py::TestParking::test_a_destination_that_cannot_be_paced_is_not_parked",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_record_rate_parking.py::TestTheWorkersStayFree::test_a_thousand_records_at_one_a_minute_on_every_worker_leaves_the_pool_free",
+    "tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_long_job_moves_between_workers_and_keeps_its_rate",
+]
+
+e2e_exempt = { "reflowfy/reflow_manager/drive_loop.py:356-360" = "the stall warning asks for parked progress only after STALL_WARN_SECONDS (10 min) with no job finished, longer than any e2e run; unit-tested (test_the_stall_warning_waits_while_parked_jobs_move_on)", "reflowfy/reflow_manager/job_manager.py:84-89" = "parked_progress is read only by that 10-minute stall check; unit-tested (test_a_parked_job_is_not_a_scheduled_retry_and_its_progress_counts)", "reflowfy/worker/executor.py:262-269" = "moved unchanged into _record_rate_now: a failed read of the run's bucket needs the database to fail mid-job; unit-tested (test_record_rate_limit.py::test_a_failed_lookup_sends_at_the_planned_rate)", "reflowfy/worker/executor.py:378" = "moved unchanged into _pipeline_of: a job of a pipeline the worker does not have; unit-tested (test_worker_executor_paths.py)", "reflowfy/worker/executor.py:394-399" = "a parked position whose saved records are gone needs the column cleared by hand; unit-tested (test_a_position_with_no_plan_runs_the_job_from_the_start)", "reflowfy/worker/executor.py:458" = "parking turned off (RECORD_RATE_PARK_SECONDS=0): the e2e stack sets 10 s; unit-tested (test_parking_off_or_no_limit_sends_in_one_delivery)", "reflowfy/worker/executor.py:482" = "a plan the database refuses to save needs the database to fail between the claim and the send; unit-tested (test_a_plan_that_cannot_be_saved_sends_the_job_whole, test_a_job_whose_params_json_cannot_hold_is_sent_whole)", "reflowfy/worker/executor.py:661-663" = "a slice wholly sent by another job needs dedup with overlapping jobs under a record limit; unit-tested (test_dedup_claims_each_slice_as_it_goes)", "reflowfy/worker/job_stats.py:282-284" = "summing skip reasons and step retries across deliveries needs a parked job whose records were skipped or retried; unit-tested (test_merged_stats_add_up_the_deliveries)", "reflowfy/worker/parking.py:55-56" = "an unparseable RECORD_RATE_PARK_SECONDS; unit-tested (test_park_seconds)", "reflowfy/worker/parking.py:67" = "a job that sends to a pipeline: start requests made by the send would be spread over deliveries; unit-tested (test_why_a_job_is_not_parked, test_a_fan_out_to_a_pipeline_is_not_parked)", "reflowfy/worker/parking.py:77" = "parking off or the limit lifted, both checked before slice_size is called on the worker; unit-tested (test_a_slice_is_about_the_park_seconds_of_the_rate)", "reflowfy/worker/parking.py:93" = "a resume delay at rate 0, which the worker never asks for (no limit: no park); unit-tested (test_resume_delay_is_a_token_away_a_little_early)", "reflowfy/worker/parking.py:121" = "a column with no plan in it; unit-tested (test_a_column_without_a_plan_reads_as_none)", "reflowfy/worker/parking.py:127" = "a column whose plan is malformed; unit-tested (test_a_column_without_a_plan_reads_as_none)", "reflowfy/worker/parking.py:150-151" = "runtime params a step left that JSON cannot hold; unit-tested (test_a_job_whose_params_json_cannot_hold_is_sent_whole)", "reflowfy/worker/parking.py:156" = "the not-JSON warning's argument line, same path as 150-151; unit-tested", "reflowfy/worker/parking.py:165-171" = "a database error while saving the plan; unit-tested (test_a_plan_that_cannot_be_saved_sends_the_job_whole)" }
+
+[cover.observability]
+logs = ["job_parked", "job_resumed", "record_rate_park_unavailable", "parked_plan_missing"]
+metrics = ['reflowfy_jobs_processed_total{status="parked"}']
+stats = ["record_rate_parks", "records_left", "resume_in_seconds"]

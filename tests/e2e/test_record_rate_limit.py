@@ -587,3 +587,94 @@ class TestReflowfyTest:
         assert report.record_rate_limit is None
         assert "record_rate" not in report.to_dict()
         assert len(_items(run_key)) == 30
+
+
+def _job_of(manager: httpx.Client, execution_id: str) -> Dict[str, Any]:
+    (job,) = _jobs(manager, execution_id)
+    return job
+
+
+class TestParking:
+    """A job longer than ``RECORD_RATE_PARK_SECONDS`` (10 s in the e2e stack) at its record
+    rate limit sends a slice, hands its worker back and is sent again for the next one."""
+
+    def test_a_long_job_is_sent_in_slices_at_the_rate(self, manager, run_key):
+        # 25 records in one job at 60/min: slices of 10 (10 s each), parked twice.
+        stats = _run_and_wait(
+            manager, {"run": run_key, "count": 25, "batch_size": 25}, record_rate_limit=60
+        )
+
+        assert stats["state"] == "completed", stats
+        received = _items(run_key)
+        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 26))  # once each
+        # 1 token at the start, then 1 a second: the parks cost the rate nothing visible.
+        assert _span([r["at"] for r in received]) >= 20, _span([r["at"] for r in received])
+        job = _job_of(manager, stats["execution_id"])
+        assert job["state"] == "completed" and job["parked_sent"] is None, job
+        assert job["stats"]["record_rate_parks"] == 2, job["stats"]
+        assert job["stats"]["records_input"] == job["stats"]["records_output"] == 25
+        assert job["stats"]["record_rate_tokens"] == 25
+        assert job["processed_records"] == 25
+        assert stats["record_rate"]["jobs_parked"] == 1, stats["record_rate"]
+        assert stats["record_rate"]["parks"] == 2, stats["record_rate"]
+
+    def test_a_job_of_a_thousand_records_at_a_few_a_minute_waits_in_the_queue(
+        self, manager, run_key
+    ):
+        # The case that held a worker for hours: 1000 records in one job, here at 6 a
+        # minute (one record a delivery, the next delivery 8 s later).
+        execution_id = _start(
+            manager, {"run": run_key, "count": 1000, "batch_size": 1000}, record_rate_limit=6
+        )
+        states: List[str] = []
+        deadline = time.time() + MAX_WAIT
+        job: Dict[str, Any] = {}
+        while time.time() < deadline:
+            jobs = _jobs(manager, execution_id)  # none until planning saved it
+            job = jobs[0] if jobs else {"state": "planning", "stats": None}
+            states.append(job["state"])
+            if (job["stats"] or {}).get("record_rate_parks", 0) >= 2:
+                break
+            time.sleep(POLL_INTERVAL)
+        assert job["stats"]["record_rate_parks"] >= 2, job
+        # Between its deliveries the job is back in the queue, not on a worker.
+        assert "pending" in states, states
+        assert job["parked_sent"] >= 2 and job["stats"]["records_left"] <= 998, job
+
+        assert manager.post(f"/executions/{execution_id}/cancel").status_code == 200
+        stats = _wait(manager, execution_id)
+        assert stats["state"] == "cancelled", stats
+        assert _job_of(manager, execution_id)["state"] == "cancelled"
+        received = [int(r["item_id"]) for r in _items(run_key)]
+        assert received == sorted(set(received)) and len(received) < 10, received
+
+    def test_a_fan_out_slices_by_tokens_and_reaches_both_destinations(self, manager, run_key):
+        # 20 records to two destinations at 120 tokens/min (2 a second): 40 tokens, slices
+        # of 20 tokens (10 records), parked once.
+        stats = _run_and_wait(
+            manager,
+            {"run": run_key, "count": 20, "batch_size": 20, "dest": "fan_out"},
+            record_rate_limit=120,
+        )
+
+        assert stats["state"] == "completed", stats
+        for run in (run_key, f"{run_key}-b"):
+            received = _items(run)
+            assert sorted(int(r["item_id"]) for r in received) == list(range(1, 21)), run
+        job = _job_of(manager, stats["execution_id"])
+        assert job["stats"]["record_rate_parks"] == 1, job["stats"]
+        assert job["stats"]["record_rate_tokens"] == 40
+
+    def test_a_destination_that_cannot_be_paced_is_not_parked(self, manager, run_key):
+        # A batch api_destination cannot follow a record limit at all: the job is not
+        # parked, and fails as before.
+        stats = _run_and_wait(
+            manager,
+            {"run": run_key, "count": 25, "batch_size": 25, "dest": "batch_api"},
+            record_rate_limit=60,
+        )
+
+        assert stats["state"] == "failed", stats
+        job = _job_of(manager, stats["execution_id"])
+        assert job["state"] == "failed" and job["parked_sent"] is None, job
+        assert "record_rate_parks" not in job["stats"], job["stats"]

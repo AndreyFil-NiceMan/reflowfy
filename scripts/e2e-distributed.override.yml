@@ -65,6 +65,9 @@ services:
       # A killed worker's partitions move to the others after 6 s instead of 10.
       KAFKA_SESSION_TIMEOUT_MS: "6000"
       KAFKA_HEARTBEAT_INTERVAL_MS: "1000"
+      # A rate-limited job parks after 10 s of records instead of 30 (tests/e2e_distributed
+      # test_record_rate_parking.py): the tests see several parks in seconds.
+      RECORD_RATE_PARK_SECONDS: "10"
     networks:
       - reflowfy-network
     restart: unless-stopped

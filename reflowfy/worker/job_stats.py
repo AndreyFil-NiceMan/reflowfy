@@ -88,6 +88,18 @@ class JobStats:
         self.record_rate_carried = 0
         self.record_rate_wait_seconds = 0.0
         self.record_rate_stopped = False
+        # Parking (worker/parking.py). ``parked_sent``: how many of a parked job's records
+        # earlier deliveries sent (None: the job was not parked, this delivery runs it
+        # from the start). ``parked``: this delivery sent a slice and handed the job back,
+        # ``records_left`` of its records still to send, the next delivery due in
+        # ``resume_in_seconds``. ``record_rate_parks``: times the job was parked so far.
+        self.parked_sent: Optional[int] = None
+        self.parked = False
+        self.records_left = 0
+        self.resume_in_seconds = 0.0
+        self.record_rate_parks = 0
+        # The row's stats before this delivery of a parked job (merged into what it saves).
+        self.previous_stats: Optional[Dict[str, Any]] = None
 
     @property
     def outcome(self) -> JobOutcome:
@@ -105,6 +117,8 @@ class JobStats:
             return JobOutcome.PAUSED
         if self.claim_lost:
             return JobOutcome.SUPERSEDED
+        if self.parked:
+            return JobOutcome.PARKED
         if self.retry_scheduled:
             return JobOutcome.RETRY_SCHEDULED
         if self.redelivered:
@@ -118,7 +132,7 @@ class JobStats:
     @property
     def stored_state(self) -> str:
         """The job row's state once this run ends (see :attr:`outcome`)."""
-        if self.retry_scheduled:
+        if self.retry_scheduled or self.parked:
             return JobState.PENDING
         if self.record_rate_stopped:
             return JobState.CANCELLED
@@ -182,6 +196,17 @@ class JobStats:
             ),
             # The run ended while the job waited for tokens: it stopped mid-send.
             **({"record_rate_stopped": True} if self.record_rate_stopped else {}),
+            # Only for a job that was parked, so other jobs' stats keep their shape.
+            **({"record_rate_parks": self.record_rate_parks} if self.record_rate_parks else {}),
+            **(
+                {
+                    "parked": True,
+                    "records_left": self.records_left,
+                    "resume_in_seconds": round(self.resume_in_seconds, 3),
+                }
+                if self.parked
+                else {}
+            ),
             # Only when the job started pipelines, so other jobs' stats keep their shape.
             **({"started_pipelines": self.started_pipelines} if self.started_pipelines else {}),
         }
@@ -215,3 +240,52 @@ def report_steps(applied: List[AppliedStep], stats: "JobStats", pipeline_name: s
             metrics.records_skipped_total.labels(
                 pipeline=pipeline_name, transformation=step.name
             ).inc(step.records_skipped)
+
+
+# What a parked job's deliveries add up (summed into the row's stats); every other field
+# is the latest delivery's, but for the ones the first delivery alone knows (below).
+_SUMMED = (
+    "records_output",
+    "records_deduplicated",
+    "records_skipped",
+    "destination_write_time",
+    "record_rate_tokens",
+    "record_rate_sends",
+    "record_rate_carried",
+    "record_rate_wait_seconds",
+)
+_FIRST = ("start_time", "records_input", "transformation_times", "skip_reason")
+
+
+def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) -> Dict[str, Any]:
+    """The stats of a parked job's deliveries so far, as one job's (the row's ``stats``).
+
+    ``previous`` is what the row held before this delivery (None or not a dict: this is
+    the first). Counts are summed, the first delivery's fetch and transformation figures
+    kept (later ones neither fetch nor transform), skip reasons and step retries added
+    up, and the duration and throughput recomputed over the whole job.
+    """
+    if not isinstance(previous, dict):
+        return now
+    merged = dict(now)
+    for key in _SUMMED:
+        if key in previous or key in now:
+            total = (previous.get(key) or 0) + (now.get(key) or 0)
+            merged[key] = round(total, 3) if isinstance(total, float) else total
+    for key in _FIRST:
+        if key in previous:
+            merged[key] = previous[key]
+    for key in ("record_skip_reasons", "step_retries"):
+        summed: Dict[str, int] = dict(previous.get(key) or {})
+        current: Dict[str, int] = now.get(key) or {}
+        for name, times in current.items():
+            summed[name] = summed.get(name, 0) + times
+        if summed:
+            merged[key] = summed
+    end = merged.get("end_time") or merged.get("start_time") or 0
+    duration = max(0.0, end - (merged.get("start_time") or end))
+    merged["duration_seconds"] = round(duration, 3)
+    merged["throughput_records_per_second"] = (
+        round(merged.get("records_output", 0) / duration, 2) if duration > 0 else 0
+    )
+    return merged
