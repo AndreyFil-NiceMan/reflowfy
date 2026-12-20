@@ -109,7 +109,9 @@ below) or gives `none = "<reason>"`. The stages, in order:
 - sync: the branch contains the latest `origin/main` (merge it first, so the gates test what
   will merge);
 - quality: ruff, black, pyright and mypy, plus a `/ponytail-review`;
-- review: an independent read-only `claude -p` reviewer finds no blocker;
+- review: an independent read-only `claude -p` reviewer finds no blocker (where `claude -p`
+  is not signed in, e.g. a cloud container, a read-only subagent's report:
+  `run review --notes <file>`, ending `verdict: pass`);
 - unit: the mapped tests pass, and every changed line and branch under `reflowfy/` is covered;
 - ci: what CI runs beyond that, as CI runs it: `tests/cli`, and the unit suite on CI's other
   Pythons (3.10);
@@ -124,9 +126,15 @@ below) or gives `none = "<reason>"`. The stages, in order:
   Watching the PR is part of the work: don't ask whether to.
 
 Finish only when `python3 scripts/feature_gate.py verify` passes. Any edit makes every
-passed gate stale. Where `verify` is enforced:
-- `Stop` and `git push` (Claude Code hooks in `.claude/settings.json`; the push waits for
-  every gate but `pr`);
+passed gate stale, except to Markdown outside `reflowfy/` and `tests/` (CLAUDE.md, docs pages,
+notes) and `graphify-out/`, which only `pr` is tied to. `run fast` runs sync, then
+quality → unit → ci beside e2e (and review) at once: 227 s for what took 479 s one after
+another (PR 160's diff, 4 cores; logs in `.feature-gates/logs/`); e2e-dist, ponytail and docs after. The e2e runner
+installs its wheel into `.venv-e2e`, never `.venv`, so they do not clash. Where `verify` is
+enforced:
+- `Stop` (blocks once per state of the work: same changes, same gaps → it lets the agent
+  stop, saying what is missing) and `git push` (Claude Code hooks in `.claude/settings.json`;
+  the push waits for every gate but `pr`);
 - the git `pre-push` hook (`feature_gate.py install-git-hook`, `verify --before-push`).
 Never edit the gate files or add skip/xfail/ignore markers to get past them. If a gate can't
 run here (no Docker, no distributed stack), say so plainly.

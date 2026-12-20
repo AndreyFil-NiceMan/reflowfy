@@ -557,7 +557,7 @@ class WorkerExecutor(JobParking):
 
     async def _park(
         self, execution_id: str, job_id: str, stats: JobStats, park: "_Park", pipeline_name: str
-    ) -> bool:
+    ) -> None:
         """Hand the job back after this slice: pending, at its new position.
 
         Refused because the execution ended after the slice was sent (a cancel or a
@@ -589,7 +589,7 @@ class WorkerExecutor(JobParking):
                     "record_rate_limit": stats.record_rate_limit,
                 },
             )
-            return True
+            return
         stats.parked = False
         stats.record_rate_stopped = True
         stats.error = (
@@ -604,7 +604,6 @@ class WorkerExecutor(JobParking):
         )
         self._drop_starts(pipeline_name, "its execution ended")
         await self._update_job_in_db(execution_id, job_id, stats)
-        return True
 
     async def _execute_job_inner(
         self,
@@ -752,7 +751,8 @@ class WorkerExecutor(JobParking):
                 if not kept and more:
                     # This slice was sent by other jobs; the rest of the job still waits.
                     stats.records_output = 0
-                    return await self._park(execution_id, job_id, stats, more, pipeline_name)
+                    await self._park(execution_id, job_id, stats, more, pipeline_name)
+                    return True
                 if not kept and not self._sent_before(stats):
                     logger.info(
                         "Content already processed — deduplicated",
@@ -874,7 +874,8 @@ class WorkerExecutor(JobParking):
                     )
 
             if more:
-                return await self._park(execution_id, job_id, stats, more, pipeline_name)
+                await self._park(execution_id, job_id, stats, more, pipeline_name)
+                return True
 
             stats.success = True
             stats.end_time = time.time()
