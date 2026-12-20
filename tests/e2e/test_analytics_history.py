@@ -615,6 +615,9 @@ def test_a_manager_killed_and_restarted_copies_at_once(client: httpx.Client) -> 
     """A manager killed holding the sync's lease (no time to release it) and started
     again on the same host frees that lease at its first tick, instead of standing by
     for ANALYTICS_SYNC_LEASE_SECONDS (60 here). Restarts the manager: serial."""
+    # A graceful restart first: the e2e coverage of a process is written as it exits, so
+    # the one killed below must not be the one that served the tests before this one.
+    _restart_manager()
     wait_until_copied([_run_and_end(client)])  # the sync holds its lease now
     restarted = datetime.now(timezone.utc).isoformat()
     _restart_manager(kill=True)
