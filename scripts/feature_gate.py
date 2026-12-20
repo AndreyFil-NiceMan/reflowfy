@@ -12,16 +12,22 @@ changed. The unit gate also requires every changed line under reflowfy/ to be ru
 (and each changed branch taken both ways) by the unit suite.
 
     python3 scripts/feature_gate.py status             # what is required, what is stale
+    python3 scripts/feature_gate.py run sync           # fetch origin/main; the branch contains it
     python3 scripts/feature_gate.py run quality        # ruff, black, pyright, mypy
     python3 scripts/feature_gate.py run ponytail --notes <file>   # record the /ponytail-review
     python3 scripts/feature_gate.py run review         # independent reviewer (claude -p, read-only)
     python3 scripts/feature_gate.py run unit           # unit suite, mapped tests, changed-line coverage
+    python3 scripts/feature_gate.py run ci             # what CI runs beyond that: tests/cli, and the
+                                                       # unit suite on CI's other Pythons
     python3 scripts/feature_gate.py run e2e            # mapped tests/e2e tests, Docker stack
     python3 scripts/feature_gate.py run e2e-dist       # mapped distributed tests, live stack
     python3 scripts/feature_gate.py run docs --pages docs/x.md,...   # pages changed in reflowfy-docs
     python3 scripts/feature_gate.py run docs --none "<why no docs change>"
-    python3 scripts/feature_gate.py run all            # quality, review, unit, e2e, e2e-dist
+    python3 scripts/feature_gate.py run all            # sync, quality, review, unit, ci, e2e, e2e-dist
+    python3 scripts/feature_gate.py run pr             # after the push: the PR is open at HEAD,
+                                                       # mergeable, and every check on it passed
     python3 scripts/feature_gate.py verify             # exit 1 listing what is missing
+    python3 scripts/feature_gate.py verify --before-push   # minus the gates that need a push (pr)
     python3 scripts/feature_gate.py check              # verify minus stamps (the diff checks only)
     python3 scripts/feature_gate.py install-git-hook   # git pre-push runs verify (any tool)
 
@@ -29,8 +35,8 @@ The hooks in .claude/settings.json call ``hook-edit``, ``hook-bash`` and ``hook-
 Workflow: docs/feature-workflow.md. Stdlib only; runs on the system python3 (3.11+).
 
 Settings (environment, set by the user in .claude/settings.json ``env``, never by an agent):
-  REFLOWFY_REQUIRED_GATES       comma list, default all: quality,ponytail,review,unit,e2e,
-                                e2e-dist,docs
+  REFLOWFY_REQUIRED_GATES       comma list, default all: sync,quality,ponytail,review,unit,ci,
+                                e2e,e2e-dist,docs,pr
   REFLOWFY_DOCS_DIR             reflowfy-docs clone for the docs gate, default ../reflowfy-docs
   REFLOWFY_REVIEW_MODEL         model for the review gate's reviewer, default the CLI's
   REFLOWFY_GATE_BASE            base ref to diff against, default merge-base with origin/main
@@ -58,7 +64,12 @@ from typing import Any, Callable
 ROOT = Path(__file__).resolve().parent.parent
 STAMPS = ROOT / ".feature-gates"
 # Stages in order.
-ALL_GATES = ("quality", "ponytail", "review", "unit", "e2e", "e2e-dist", "docs")
+ALL_GATES = ("sync", "quality", "ponytail", "review", "unit", "ci", "e2e", "e2e-dist", "docs",
+             "pr")
+# Gates that can pass only after the branch is pushed: `git push` and pre-push skip them.
+AFTER_PUSH = ("pr",)
+# The CI workflow the ci gate mirrors (its unit job's Python matrix).
+TESTS_WORKFLOW = ROOT / ".github" / "workflows" / "tests.yml"
 # Gates that no longer exist: still accepted in REFLOWFY_REQUIRED_GATES, and ignored.
 REMOVED_GATES = ("approval",)
 # A change under these paths is a feature (or fix) that the gates cover.
@@ -341,11 +352,18 @@ def write_stamp(gate: str, fp: str, base: str, detail: str) -> None:
     stamp_path(gate).write_text(json.dumps(stamp, indent=2) + "\n")
 
 
-def gate_state(gate: str, fp: str) -> str:
+def gate_fp(gate: str, files: list[str]) -> str:
+    """What a gate's stamp is tied to: the changed files, and for sync also the origin/main
+    it was checked against (main moving on makes sync stale, not the other gates)."""
+    fp = fingerprint(files)
+    return f"{fp}:{git('rev-parse', 'origin/main')}" if gate == "sync" else fp
+
+
+def gate_state(gate: str, files: list[str]) -> str:
     stamp = read_stamp(gate)
     if stamp is None:
         return "missing"
-    return "passed" if stamp.get("fingerprint") == fp else "stale"
+    return "passed" if stamp.get("fingerprint") == gate_fp(gate, files) else "stale"
 
 
 # --------------------------------------------------------------------------- checks
@@ -714,7 +732,121 @@ def gate_docs(pages: list[str], none: str | None) -> tuple[bool, str]:
         + ", ".join(pages)
 
 
+def gate_sync(files: list[str]) -> tuple[bool, str]:
+    """The branch contains the latest origin/main, so the other gates test what will merge.
+    Run it first: merging main after the gates passed can make them all stale."""
+    if not run(["git", "fetch", "--quiet", "origin", "main"]):
+        return False, "could not fetch origin/main"
+    main = git("rev-parse", "origin/main")
+    if subprocess.run(["git", "merge-base", "--is-ancestor", main, "HEAD"],
+                      cwd=ROOT, check=False).returncode != 0:
+        behind = git("rev-list", "--count", "HEAD..origin/main")
+        return False, (f"the branch is {behind} commit(s) behind origin/main: run "
+                       "`git merge --no-edit origin/main`, resolve any conflict, commit, then "
+                       "run the gates (a merge that changes the feature's files makes them stale)")
+    return True, f"contains origin/main@{main[:12]}"
+
+
+def ci_pythons() -> list[str]:
+    """The unit job's Python matrix in the CI workflow, minus the venv's own version (the
+    unit gate already ran on that one)."""
+    try:
+        text = TESTS_WORKFLOW.read_text()
+    except OSError:
+        return []
+    m = re.search(r"python-version:\s*\[([^\]]*)\]", text)
+    versions = re.findall(r"\d+\.\d+", m.group(1)) if m else []
+    venv = subprocess.run(["uv", "run", "--all-extras", "python", "-c",
+                           "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"],
+                          cwd=ROOT, capture_output=True, text=True, check=False).stdout.strip()
+    return [v for v in versions if v != venv]
+
+
+def gate_ci(files: list[str]) -> tuple[bool, str]:
+    """What CI runs that the unit gate does not, as CI runs it: the CLI suite (reflowfy from
+    the source tree, not installed) and the unit suite on CI's other Python versions."""
+    steps = [["uv", "run", "--all-extras", "pytest", "tests/cli", "-q", "-n", "auto",
+              "--timeout=600", "-p", "no:randomly"]]
+    pythons = ci_pythons()
+    steps += [["uv", "run", "--isolated", "--python", v, "--all-extras", "pytest",
+               "tests/unit", "-q", "-n", "auto", "--timeout=300", "-p", "no:cacheprovider"]
+              for v in pythons]
+    env = {"REFLOWFY_CLI_FROM_SOURCE": "1"}
+    for cmd in steps:
+        if not run(cmd, env=env):
+            return False, f"failed as CI would: {' '.join(cmd)}"
+    return True, "tests/cli passed" + (f"; unit suite passed on Python {', '.join(pythons)}"
+                                       if pythons else "")
+
+
+def github_repo() -> str | None:
+    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$",
+                  git("config", "--get", "remote.origin.url"))
+    return m.group(1) if m else None
+
+
+def gh_json(path: str) -> Any:
+    out = subprocess.run(["gh", "api", path], cwd=ROOT, capture_output=True, text=True,
+                         check=False)
+    if out.returncode != 0:
+        raise RuntimeError((out.stderr or out.stdout).strip()[-300:])
+    return json.loads(out.stdout)
+
+
+PR_PENDING = STAMPS / "pr-pending.json"
+GREEN = ("success", "neutral", "skipped")
+
+
+def gate_pr(files: list[str]) -> tuple[bool, str]:
+    """The PR is open for this branch at HEAD, merges cleanly, and every check on it (unit
+    jobs, SonarCloud, ...) passed. While checks still run it records that it is waiting, and
+    the Stop hook lets the agent end its turn until CI wakes it."""
+    PR_PENDING.unlink(missing_ok=True)
+    repo, head = github_repo(), git("rev-parse", "HEAD")
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    if repo is None or shutil.which("gh") is None:
+        return False, "needs the gh CLI and a github.com origin to read the PR's checks"
+    try:
+        owner = repo.split("/")[0]
+        pulls = gh_json(f"repos/{repo}/pulls?state=open&head={owner}:{branch}")
+        if not pulls:
+            return False, (f"no open PR for {branch}: push, open it (and the reflowfy-docs PR "
+                           "when the docs gate named pages), then run pr")
+        number = pulls[0]["number"]
+        if pulls[0]["head"]["sha"] != head:
+            return False, f"PR #{number} is not at HEAD {head[:12]}: push your last commits"
+        pull = gh_json(f"repos/{repo}/pulls/{number}")
+        runs = gh_json(f"repos/{repo}/commits/{head}/check-runs?per_page=100")["check_runs"]
+    except (RuntimeError, ValueError, KeyError, IndexError, TypeError) as exc:
+        return False, f"could not read the PR from GitHub: {exc}"
+    if pull.get("mergeable") is False:
+        return False, f"PR #{number} conflicts with main: run sync, merge, push"
+    waiting = [r["name"] for r in runs if r.get("status") != "completed"]
+    if not runs or waiting:
+        STAMPS.mkdir(exist_ok=True)
+        PR_PENDING.write_text(json.dumps({"fingerprint": fingerprint(files), "pr": number}))
+        return False, (f"PR #{number}: CI still running ({', '.join(waiting) or 'no checks yet'})"
+                       ". End your turn and let the PR's CI wake you, then run pr again")
+    red = [f"{r['name']}: {r.get('conclusion')} {r.get('details_url', '')}" for r in runs
+           if r.get("conclusion") not in GREEN]
+    if red:
+        return False, f"PR #{number} checks failed (fix, push, run pr):\n    " + \
+            "\n    ".join(red)
+    return True, f"PR #{number} at {head[:12]}: {len(runs)} check(s) green, mergeable"
+
+
+def pr_pending(files: list[str]) -> bool:
+    try:
+        data = json.loads(PR_PENDING.read_text())
+    except (OSError, ValueError):
+        return False
+    return bool(data.get("fingerprint") == fingerprint(files))
+
+
 GATES: dict[str, Callable[[list[str]], tuple[bool, str]]] = {
+    "sync": gate_sync,
+    "ci": gate_ci,
+    "pr": gate_pr,
     "quality": gate_quality,
     "unit": gate_unit,
     "e2e": gate_e2e,
@@ -777,16 +909,18 @@ def static_problems(base: str, files: list[str]) -> list[str]:
     return found
 
 
-def problems() -> list[str]:
+def problems(before_push: bool = False) -> list[str]:
+    """What stands between the change and done; ``before_push`` leaves out the gates that
+    need the branch pushed (what `git push` waits for)."""
     base = base_ref()
     files = changed_files(base)
     if not source_changed(files):
         return []
     found = static_problems(base, files)
     for gate in ALL_GATES:
-        if gate not in required_gates():
+        if gate not in required_gates() or (before_push and gate in AFTER_PUSH):
             continue
-        state = gate_state(gate, fingerprint(files))
+        state = gate_state(gate, files)
         if state == "passed":
             continue
         hint = {"ponytail": " --notes <review file>",
@@ -802,7 +936,7 @@ def problems() -> list[str]:
 def cmd_run(gate: str, notes: str | None, pages: list[str], none: str | None) -> int:
     # `all` runs the checks in order; ponytail and docs need their own call.
     if gate == "all":
-        order = ["quality", "review", "unit", "e2e", "e2e-dist"]
+        order = ["sync", "quality", "review", "unit", "ci", "e2e", "e2e-dist"]
     else:
         order = [gate]
     for name in order:
@@ -823,7 +957,8 @@ def cmd_run(gate: str, notes: str | None, pages: list[str], none: str | None) ->
         print(f"\n[{'PASS' if ok else 'FAIL'}] {name}: {detail}")
         if not ok:
             return 1
-        write_stamp(name, fp, base, detail)
+        # gate_fp after the gate: sync's fetch may have moved origin/main.
+        write_stamp(name, gate_fp(name, files), base, detail)
     return 0
 
 
@@ -835,7 +970,7 @@ def cmd_status() -> int:
     for gate in ALL_GATES:
         stamp = read_stamp(gate) or {}
         mark = "required" if gate in required else "optional"
-        state = gate_state(gate, fingerprint(files))
+        state = gate_state(gate, files)
         print(f"  {gate:9} {state:8} {mark:9} {stamp.get('detail', '')}")
     for issue in problems():
         print(f"  ! {issue}")
@@ -871,8 +1006,8 @@ def cmd_check() -> int:
     return 1 if issues else 0
 
 
-def cmd_verify() -> int:
-    issues = problems()
+def cmd_verify(before_push: bool = False) -> int:
+    issues = problems(before_push)
     for issue in issues:
         print(f"- {issue}")
     print("all feature gates pass" if not issues else "feature gates not satisfied")
@@ -929,7 +1064,7 @@ def hook_bash() -> int:
         return deny(f"this command could change {', '.join(touched)}, which belong to the "
                     "feature gates; only the user changes them.")
     if re.search(r"\bgit\s+push\b", command):
-        issues = problems()
+        issues = problems(before_push=True)
         if issues:
             return deny("push blocked until the feature gates pass:\n- " + "\n- ".join(issues))
     return 0
@@ -943,6 +1078,12 @@ def hook_stop() -> int:
     counter = STAMPS / "stop-blocks"
     if not issues:
         counter.unlink(missing_ok=True)
+        return 0
+    if not problems(before_push=True) and pr_pending(changed_files(base_ref())):
+        counter.unlink(missing_ok=True)
+        print(json.dumps({"systemMessage": "Pushed and the PR is open; its CI is still "
+                          "running. The agent runs `feature_gate.py run pr` again when CI "
+                          "reports."}))
         return 0
     blocks = int(counter.read_text()) if counter.is_file() else 0
     limit = int(os.environ.get("REFLOWFY_GATE_MAX_BLOCKS", "3"))
@@ -975,7 +1116,7 @@ def main(argv: list[str]) -> int:
         return cmd_run(rest[0], option(rest, "--notes"), pages, option(rest, "--none"))
     handlers: dict[str, Callable[[], int]] = {
         "status": cmd_status,
-        "verify": cmd_verify,
+        "verify": lambda: cmd_verify("--before-push" in rest),
         "check": cmd_check,
         "install-git-hook": cmd_install_git_hook,
         "hook-edit": hook_edit,

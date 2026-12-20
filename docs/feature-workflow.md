@@ -7,12 +7,13 @@ below):
 
 | Hook | What it does |
 |---|---|
-| `Stop` | Blocks the agent from finishing while a gate is missing or stale, the coverage map is incomplete, or a check was weakened. After 3 blocks in a row it lets the agent stop with a loud `NOT satisfied` message, so a gate that can't run in this environment doesn't trap the agent in a loop. |
-| `PreToolUse` Bash | Blocks `git push` until the gates pass. Blocks shell writes to the gate files, and running the `hook-*` commands by hand. |
+| `Stop` | Blocks the agent from finishing while a gate is missing or stale, the coverage map is incomplete, or a check was weakened. When everything else passed and the PR's CI is still running (the `pr` gate said so), it lets the agent end its turn to wait for CI. After 3 blocks in a row it lets the agent stop with a loud `NOT satisfied` message, so a gate that can't run in this environment doesn't trap the agent in a loop. |
+| `PreToolUse` Bash | Blocks `git push` until the gates pass (all but `pr`, which needs the push). Blocks shell writes to the gate files, and running the `hook-*` commands by hand. |
 | `PreToolUse` Edit/Write | Blocks edits to `scripts/feature_gate.py`, the Claude settings files, `.github/workflows/` and `.feature-gates/`. |
 
 A gate stamp is tied to a fingerprint of every file changed since the base branch: **any
-edit after a gate passed makes every gate stale.** Run the cheap gates first and the
+edit after a gate passed makes every gate stale.** The sync stamp is also tied to the
+origin/main it checked, so main moving on makes only sync stale. Run the cheap gates first and the
 expensive ones last, on the code you mean to ship.
 
 ```bash
@@ -84,7 +85,16 @@ The gates enforce the map:
   in `pyproject.toml`. The gates reject all of these unless the user allows them
   (`REFLOWFY_GATE_ALLOW_MARKERS=1` / `REFLOWFY_GATE_ALLOW_CONFIG=1`).
 
-### 3. Quality: `run quality`, then the ponytail review
+### 3. Sync with main: `run sync`
+- `python3 scripts/feature_gate.py run sync` fetches `origin/main` and passes only when the
+  branch contains it. If it is behind: `git merge --no-edit origin/main` (never rebase or
+  force-push), resolve, commit, run sync again.
+- Do this **before** the other gates, so they test what will merge. Merging main after they
+  passed makes every gate stale when the merge touches the feature's files (on #151 that
+  cost a full re-run, about 30 minutes).
+- `git push` needs it passed, so sync again right before pushing if main moved since.
+
+### 4. Quality: `run quality`, then the ponytail review
 - `python3 scripts/feature_gate.py run quality`: ruff, black (on the files you changed),
   pyright strict, mypy strict. All at zero.
 - Run `/ponytail-review` (the ponytail plugin) on the diff and fix what it finds: no
@@ -93,7 +103,7 @@ The gates enforce the map:
   about them to a notes file, then
   `python3 scripts/feature_gate.py run ponytail --notes <file>`.
 
-### 4. Independent review: `run review`
+### 5. Independent review: `run review`
 - A fresh Claude (`claude -p`) that did not write the code reads the diff, the coverage map
   and CLAUDE.md, with read-only tools (Read, Grep, Glob, `git diff/log/show/status`). It
   answers with a verdict and findings; any `blocker` fails the gate. It checks that the
@@ -102,12 +112,21 @@ The gates enforce the map:
   `.feature-gates/review.json`. A run takes about 20 s to a few minutes and costs API
   usage. `REFLOWFY_REVIEW_MODEL` picks the model.
 
-### 5. Unit: `run unit`
+### 6. Unit: `run unit`
 - The whole unit suite with coverage (`fail_under` 99, line + branch). The map's unit tests
   must pass, and every changed line under `reflowfy/` must be covered (the gate lists the
   `file:line`s that are not).
 
-### 6. E2E, local mode: `run e2e`
+### 7. CI parity: `run ci`
+- What `.github/workflows/tests.yml` runs that the unit gate does not, run the way CI runs
+  it: `tests/cli` (with `REFLOWFY_CLI_FROM_SOURCE=1`, reflowfy from the source tree), and the
+  unit suite on every other Python in the workflow's matrix (today 3.10), in an isolated uv
+  environment (`uv run --isolated --python 3.10`).
+- It exists because branches passed every gate here and then failed CI: #150 on a
+  `tests/cli` test, others on Python 3.10's wording. SonarCloud cannot run here; the `pr`
+  gate reads its result from the PR.
+
+### 8. E2E, local mode: `run e2e`
 - Runs every test file the map's `e2e` tests are in, in one
   `./scripts/run_e2e_tests.sh --test-file A --test-file B …` (builds the wheel and the
   Docker stack once), and checks that every mapped test passed. Needs Docker.
@@ -117,7 +136,7 @@ The gates enforce the map:
   data with the test process's, maps `site-packages/reflowfy/` back to `reflowfy/`, and
   lists the changed lines no e2e run reached (other than the `e2e_exempt` ones).
 
-### 7. E2E, distributed: `run e2e-dist`
+### 9. E2E, distributed: `run e2e-dist`
 - Runs exactly the map's `e2e_dist` tests against a distributed stack, and checks that each
   one passed. A new distributed pipeline goes in `tests/e2e_distributed/pipelines/` and must be
   copied into the stack before the run. Bring one up locally as CLAUDE.md "Distributed E2E suite"
@@ -126,7 +145,7 @@ The gates enforce the map:
   then `export E2E_DIST_MANAGER_URL=http://localhost:8002 E2E_DIST_SINK_URL=http://localhost:8090`.
   With no deployment reachable the tests skip, and a skipped mapped test fails the gate.
 
-### 8. User docs: `run docs`
+### 10. User docs: `run docs`
 - The user-facing docs live in the **reflowfy-docs** repository (a Docusaurus site:
   `docs/getting-started/`, `docs/core-concepts/`, `docs/sources/`, `docs/destinations/`,
   `docs/cli/`, `docs/deployment/`). Ask whether a user would read about this change: a new
@@ -142,18 +161,30 @@ The gates enforce the map:
 - The gate looks for the docs clone at `../reflowfy-docs` (beside this repo) or at
   `REFLOWFY_DOCS_DIR`.
 
-### 9. Done
-- `python3 scripts/feature_gate.py verify` passes. Update CLAUDE.md for anything a future
-  agent needs, run `graphify update .`, commit, push.
+### 11. Ship: push, open the PR, `run pr`
+- Update CLAUDE.md for anything a future agent needs, run `graphify update .`, commit, then
+  push (the push needs every gate above passed: `verify --before-push`).
+- Open the PR, and the reflowfy-docs PR when the docs gate named pages; each links to the
+  other, and the docs PR says to merge after this one. In a Claude Code cloud session,
+  subscribe to the PR's activity.
+- `python3 scripts/feature_gate.py run pr` (needs `gh`) passes when the PR for this branch
+  is open at HEAD, merges cleanly, and every check on it finished green (the unit jobs,
+  SonarCloud, ...). While checks still run it says so, and the `Stop` hook lets the agent end
+  its turn; when CI reports, run `pr` again. A red check: fix it, push, run `pr` again.
+  Don't ask the user whether to watch the PR: watching it is this stage.
+- Merging is the user's.
 
-`python3 scripts/feature_gate.py run all` runs quality → review → unit → e2e → e2e-dist,
-stopping at the first failure. Ponytail and docs are separate
-because they need your notes / pages.
+### 12. Done
+- `python3 scripts/feature_gate.py verify` passes.
+
+`python3 scripts/feature_gate.py run all` runs sync → quality → review → unit → ci → e2e →
+e2e-dist, stopping at the first failure. Ponytail, docs and pr are separate because they need
+your notes / pages / a pushed PR.
 
 ## Outside Claude Code
 
 - **git pre-push.** `python3 scripts/feature_gate.py install-git-hook` (once per clone) sets
-  `core.hooksPath` to `scripts/git-hooks/`, whose `pre-push` runs `verify`. Every push from
+  `core.hooksPath` to `scripts/git-hooks/`, whose `pre-push` runs `verify --before-push` (every gate but `pr`). Every push from
   that clone is checked, whatever tool or agent makes it. `git push --no-verify` skips it.
 
 ## For the user
