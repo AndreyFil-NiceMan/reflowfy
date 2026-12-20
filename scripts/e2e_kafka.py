@@ -23,7 +23,7 @@ import sys
 import time
 from typing import Any, Dict, List, Set
 
-from aiokafka.admin import AIOKafkaAdminClient, NewTopic
+from aiokafka.admin import AIOKafkaAdminClient, NewPartitions, NewTopic
 from aiokafka.errors import (
     KafkaError,
     TopicAlreadyExistsError,
@@ -65,6 +65,7 @@ async def _create(admin: Any, specs: List[str]) -> None:
     while time.monotonic() < deadline:
         left = set(topics) - set(await admin.list_topics())
         if not left:
+            await _grow(admin, topics)
             return
         try:
             await admin.create_topics(
@@ -77,6 +78,24 @@ async def _create(admin: Any, specs: List[str]) -> None:
             pass
         await asyncio.sleep(0.3)
     raise RuntimeError(f"topics not created: {sorted(left)}")
+
+
+async def _grow(admin: Any, topics: Dict[str, int]) -> None:
+    """Give a topic that exists with too few partitions the ones asked for.
+
+    A service started before the topics were created (the worker subscribes to
+    reflow.jobs at startup) makes the broker auto-create it with one partition, and
+    create then found it present: all six workers of the distributed stack shared that
+    one partition, so one of them ran every job and the others sat idle.
+    """
+    wanted = {name: n for name, n in topics.items() if n > 1}
+    if not wanted:
+        return
+    have = {t["topic"]: len(t["partitions"]) for t in await admin.describe_topics(sorted(wanted))}
+    grow = {name: NewPartitions(n) for name, n in wanted.items() if have.get(name, n) < n}
+    if grow:
+        await admin.create_partitions(grow)
+        print(f"e2e_kafka.py: added partitions to {sorted(grow)}", file=sys.stderr)
 
 
 async def _delete_all(admin: Any) -> None:
