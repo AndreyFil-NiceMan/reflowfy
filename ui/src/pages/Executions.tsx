@@ -1,81 +1,83 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
-import { useStore } from '../api/store'
-import type { Execution, ExecutionState } from '../api/types'
+import { useExecutionPage, useStore, type ExecutionStateFilter } from '../api/store'
+import type { Execution } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { useLevel } from '../components/levels'
 import { CopyText, Empty, JobFlow, Magnitude, MiniPlate, Skeleton, StateBadge, useLoaded } from '../components/bits'
 import { clock, dayWord, duration, num, shortId, triggerLabel } from '../lib/format'
 
-type StateFilter = 'all' | 'active' | ExecutionState
-const STATE_FILTERS: { value: StateFilter; label: string }[] = [
+const STATE_FILTERS: { value: ExecutionStateFilter; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'active', label: 'Active' },
   { value: 'failed', label: 'Failed' },
   { value: 'completed', label: 'Completed' },
   { value: 'cancelled', label: 'Cancelled' },
 ]
-const RANGES: Record<string, number> = { '6h': 6, '24h': 24, '7d': 24 * 7, '30d': 24 * 30, all: Infinity }
+const RANGES: Record<string, number | null> = { '6h': 6, '24h': 24, '7d': 24 * 7, '30d': 24 * 30, all: null }
 const PAGE = 15
-
-const isActive = (e: Execution) => e.state === 'running' || e.state === 'paused' || e.state === 'pending'
 
 function took(e: Execution, now: number) {
   const end = e.completed_at ? Date.parse(e.completed_at) : now
   return end - Date.parse(e.created_at)
 }
 
+/** One page of the manager's list at a time: the state, pipeline, trigger and range filters
+ * and the paging are the manager's (`GET /executions`), so a deployment with a million runs
+ * pages through them; the text box and the sort work on the page shown. */
 export function Executions() {
-  const executions = useStore((s) => s.executions)
   const pipelines = useStore((s) => s.pipelines)
   const { history } = useLevel()
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const [sort, setSort] = useState<{ key: 'started' | 'took' | 'jobs'; dir: 1 | -1 }>({ key: 'started', dir: -1 })
 
-  const state = (params.get('state') ?? 'all') as StateFilter
+  const state = (params.get('state') ?? 'all') as ExecutionStateFilter
   const pipeline = params.get('pipeline') ?? ''
   const trigger = params.get('trigger') ?? ''
   const range = params.get('range') ?? 'all'
   const q = params.get('q') ?? ''
-  const page = Number(params.get('page') ?? '1')
-  const loaded = useLoaded(`${state}${pipeline}${trigger}${range}${q}`, 250)
+  const before = params.get('before')
+  // The cursors of the pages before this one, so Previous goes back exactly; a link that
+  // opened a later page has none, and Previous goes to the newest page.
+  const [cursors, setCursors] = useState<(string | null)[]>([])
+  const page = useExecutionPage({ state, pipeline, trigger, hours: RANGES[range] ?? null, before }, PAGE)
+  const loaded = useLoaded(`${state}${pipeline}${trigger}${range}${before}`, 250) && !page.loading
 
   const set = (k: string, v: string) => {
     const next = new URLSearchParams(params)
     if (v) next.set(k, v)
     else next.delete(k)
-    if (k !== 'page') next.delete('page')
+    if (k !== 'before' && k !== 'q') {
+      next.delete('before')
+      setCursors([])
+    }
     setParams(next, { replace: true })
+  }
+  const clear = () => {
+    setCursors([])
+    setParams({}, { replace: true })
+  }
+  const older = () => {
+    setCursors((c) => [...c, before])
+    set('before', page.rows[page.rows.length - 1].execution_id)
+  }
+  const newer = () => {
+    set('before', cursors[cursors.length - 1] ?? '')
+    setCursors((c) => c.slice(0, -1))
   }
 
   const now = Date.now()
-  const base = useMemo(
-    () =>
-      executions.filter((e) => {
-        if (pipeline && e.pipeline_name !== pipeline) return false
-        if (trigger && e.triggered_by !== trigger) return false
-        if (now - Date.parse(e.created_at) > RANGES[range] * 3600_000) return false
-        const t = q.trim().toLowerCase()
-        if (t && !e.execution_id.startsWith(t) && !e.pipeline_name.includes(t)) return false
-        return true
-      }),
-    [executions, pipeline, trigger, range, q, now],
-  )
-  const counts = useMemo(() => {
-    const c: Record<string, number> = { all: base.length, active: base.filter(isActive).length }
-    for (const e of base) c[e.state] = (c[e.state] ?? 0) + 1
-    return c
-  }, [base])
   const rows = useMemo(() => {
-    const filtered = base.filter((e) => (state === 'all' ? true : state === 'active' ? isActive(e) : e.state === state))
+    const t = q.trim().toLowerCase()
+    const found = page.rows.filter((e) => !t || e.execution_id.startsWith(t) || e.pipeline_name.includes(t))
     const key = (e: Execution) => (sort.key === 'started' ? Date.parse(e.created_at) : sort.key === 'took' ? took(e, now) : e.total_jobs)
-    return filtered.sort((a, b) => (key(a) - key(b)) * sort.dir)
-  }, [base, state, sort, now])
+    return found.sort((a, b) => (key(a) - key(b)) * sort.dir)
+  }, [page.rows, q, sort, now])
 
-  const pages = Math.max(1, Math.ceil(rows.length / PAGE))
-  const shown = rows.slice((page - 1) * PAGE, page * PAGE)
+  const known = cursors.length > 0 || !before
+  const first = cursors.length * PAGE + 1
   const filtered = Boolean(pipeline || trigger || q || range !== 'all' || state !== 'all')
 
   const sortBtn = (key: typeof sort.key, label: string) => (
@@ -103,7 +105,7 @@ export function Executions() {
           <div className="segmented" role="group" aria-label="State">
             {STATE_FILTERS.map((f) => (
               <button key={f.value} aria-pressed={state === f.value} onClick={() => set('state', f.value === 'all' ? '' : f.value)}>
-                {f.label} <span className="count num">{counts[f.value] ?? 0}</span>
+                {f.label}
               </button>
             ))}
           </div>
@@ -111,8 +113,8 @@ export function Executions() {
             <Search size={15} />
             <input
               className="input input-sm"
-              placeholder="Execution ID or pipeline"
-              aria-label="Filter by execution ID or pipeline"
+              placeholder="Filter this page"
+              aria-label="Filter this page by execution ID or pipeline"
               value={q}
               onChange={(e) => set('q', e.target.value)}
             />
@@ -144,24 +146,30 @@ export function Executions() {
             <option value="all">{history ? 'Any time (30 days kept)' : 'Any time (about a day kept)'}</option>
           </select>
           {filtered && (
-            <button className="btn btn-sm btn-ghost" onClick={() => setParams({}, { replace: true })}>
+            <button className="btn btn-sm btn-ghost" onClick={clear}>
               <X size={13} /> Clear filters
             </button>
           )}
         </div>
 
-        {!loaded ? (
+        {page.error ? (
+          <Empty title="The executions could not be read">{page.error}</Empty>
+        ) : !loaded ? (
           <Skeleton rows={8} />
         ) : rows.length === 0 ? (
           <Empty
-            title="No executions match these filters"
+            title={q && page.rows.length ? 'No execution on this page matches' : 'No executions match these filters'}
             action={
-              <button className="btn" onClick={() => setParams({}, { replace: true })}>
+              <button className="btn" onClick={clear}>
                 Clear filters
               </button>
             }
           >
-            {pipeline ? `${pipeline} has no ${state === 'all' ? '' : state + ' '}runs in this range.` : 'Widen the time range or pick another state.'}
+            {q && page.rows.length
+              ? 'The text filter reads only the page shown; page on, or clear it.'
+              : pipeline
+                ? `${pipeline} has no ${state === 'all' ? '' : state + ' '}runs in this range.`
+                : 'Widen the time range or pick another state.'}
           </Empty>
         ) : (
           <div className="table-wrap">
@@ -184,7 +192,7 @@ export function Executions() {
                 </tr>
               </thead>
               <tbody>
-                {shown.map((e) => (
+                {rows.map((e) => (
                   <tr key={e.execution_id} className="clickable" onClick={() => navigate(`/executions/${e.execution_id}`)}>
                     <td className="time-cell num s-c">
                       {clock(e.created_at)}
@@ -237,17 +245,21 @@ export function Executions() {
         )}
         <div className="table-foot">
           <span className="num">
-            {rows.length === 0 ? 'No results' : `${(page - 1) * PAGE + 1}–${Math.min(page * PAGE, rows.length)} of ${num(rows.length)}`}
+            {page.rows.length === 0
+              ? 'No results'
+              : known
+                ? `${num(first)}–${num(first + page.rows.length - 1)}${page.more ? '' : ` of ${num(first + page.rows.length - 1)}`}`
+                : `${num(page.rows.length)} older runs`}
           </span>
-          <span className="hide-sm">Record volume dots grow by order of magnitude.</span>
+          <span className="hide-sm">
+            {sort.key === 'started' ? 'Record volume dots grow by order of magnitude.' : 'Sorted within this page; pages go newest first.'}
+          </span>
           <div className="right">
-            <button className="btn btn-sm btn-icon" aria-label="Previous page" disabled={page <= 1} onClick={() => set('page', String(page - 1))}>
+            <button className="btn btn-sm btn-icon" aria-label="Previous page" disabled={!before} onClick={newer}>
               <ChevronLeft size={15} />
             </button>
-            <span className="num">
-              Page {page} of {pages}
-            </span>
-            <button className="btn btn-sm btn-icon" aria-label="Next page" disabled={page >= pages} onClick={() => set('page', String(page + 1))}>
+            {known && <span className="num">Page {num(cursors.length + 1)}</span>}
+            <button className="btn btn-sm btn-icon" aria-label="Next page" disabled={!page.more} onClick={older}>
               <ChevronRight size={15} />
             </button>
           </div>

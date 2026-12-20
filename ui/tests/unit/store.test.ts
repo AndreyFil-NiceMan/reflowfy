@@ -596,3 +596,30 @@ describe('module state', () => {
     expect(new Set(seen).size).toBe(2)
   })
 })
+
+describe('the Executions list query', () => {
+  const filters = { state: 'all' as const, pipeline: '', trigger: '', hours: null, before: null }
+
+  it('sends the filters as the manager reads them, active as its three states', async () => {
+    const { store } = await load()
+    const now = Date.parse('2026-12-20T12:00:00Z')
+    expect(store.executionQuery(filters, 16, now)).toEqual({ state: null, pipeline: null, triggered_by: null, since: null, before: null, limit: 16 })
+    expect(store.executionQuery({ state: 'active', pipeline: 'p', trigger: 'dlq', hours: 6, before: 'e1' }, 16, now)).toEqual({
+      state: 'pending,running,paused',
+      pipeline: 'p',
+      triggered_by: 'dlq',
+      since: '2026-12-20T06:00:00.000Z',
+      before: 'e1',
+      limit: 16,
+    })
+  })
+
+  it('pages the mock as the manager does: newest first, ties by id, after the cursor', async () => {
+    const { store, mock } = await load()
+    const at = '2026-12-20T10:00:00.000Z'
+    const runs = ['a', 'c', 'b'].map((id) => ({ ...mock.EXECUTIONS[0], execution_id: id, created_at: at }))
+    const page = (before: string | null) => store.mockExecutionPage(runs, { ...filters, before }, 10, Date.parse(at)).map((e) => e.execution_id)
+    expect(page(null)).toEqual(['c', 'b', 'a'])
+    expect(page('c')).toEqual(['b', 'a'])
+  })
+})

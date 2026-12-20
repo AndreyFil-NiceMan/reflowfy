@@ -28,6 +28,7 @@ passing.
 | 17 | `GET /schedules`: `last_execution_state` on every row (one join) and `?upcoming=N` (at most 20) for the next fire times; the Schedules board lists them | `reflow_manager/schedule_routes.py`, `api/schedule_routes.py` | unit, e2e, distributed |
 | 18 | Platform health: each worker writes its own `worker_processes` row (partitions, job in hand, counts) every 10 s; `GET /system/health` reports manager, Postgres, Kafka lag per partition and the workers (online, stale, stopped, partitions no worker holds). The System page lists the workers; the Overview strip shows every part | `worker/presence.py`, `reflow_manager/system_health.py`, `ui/src/pages/System.tsx` | unit, e2e, distributed, Playwright |
 | 19 | History housekeeping (the ClickHouse prerequisites): `completed_at` on jobs and executions is the database's UTC clock, not the writer's; `pipeline_starts.updated_at` moves on every status change (indexed); runs with a failed job are kept `FAILED_EXECUTION_RETENTION_HOURS` (168) so `/retry-failed` still has their jobs, and a purged run's child-run requests go with it; log lines carry ECS `trace.id` / `span.id` | `store/db_clock.py`, `reflow_manager/content_dedup_scheduler.py`, `observability/context.py` | unit, e2e, distributed |
+| 20 | The Executions page asks the manager for each page: the state, pipeline, trigger and range filters go to `GET /executions`, Next pages on its `before=` cursor (Previous goes back exactly; a link to a later page goes back to the newest), so a page is 15 rows whatever the history holds. The text box and the column sort work on the page shown; the state buttons no longer show counts (nothing counts them server-side) | `ui/src/api/store.ts` (`useExecutionPage`, `executionQuery`), `ui/src/pages/Executions.tsx` | UI unit, Playwright live |
 
 ## Waiting on you
 
@@ -44,7 +45,6 @@ In the suggested order. Each item is a column or a stats key, plus its tests.
 
 | # | What | What it unlocks in the UI | Size |
 |---|---|---|---|
-| 3 | Server-side trigger/state filters and paging on the Executions page (the routes exist; the page still filters what it loaded) | Large deployments | S (UI only) |
 | 4 | A typed client generated from the API's OpenAPI document (U1), replacing the hand-written mapping in `live.ts` | A backend shape change would fail the UI build. The reviewer noted that today it would not | M (UI) |
 
 ## Later: ClickHouse phases

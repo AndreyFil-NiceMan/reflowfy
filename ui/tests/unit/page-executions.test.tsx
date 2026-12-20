@@ -1,26 +1,47 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
-import { fakeApi, noApi } from './fakeApi'
+import { mockExecutionPage } from '../../src/api/store'
+import { execution, fakeApi, noApi } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
 
 const table = () => screen.getByRole('table')
 const bodyRows = () => within(table()).getAllByRole('row').slice(1)
+// The mock's runs as the manager lists them: newest first, ties by id.
+const newest = () => mockExecutionPage(EXECUTIONS, { state: 'all', pipeline: '', trigger: '', hours: null, before: null }, 1000, Date.now())
 
 describe('Executions on the mock', () => {
-  it('lists the runs 15 to a page and pages through them', async () => {
+  it('lists the runs 15 to a page and pages on the last one shown', async () => {
     noApi()
     const { user, router } = await renderAt('/executions')
     await onSource('mock')
     await titled('Executions')
+    const all = newest()
     await waitFor(() => expect(bodyRows()).toHaveLength(15))
-    expect(screen.getByText(`1–15 of ${EXECUTIONS.length}`)).toBeInTheDocument()
+    expect(screen.getByText('1–15')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled()
 
     await user.click(screen.getByRole('button', { name: 'Next page' }))
-    expect(router.state.location.search).toBe('?page=2')
-    await waitFor(() => expect(bodyRows()).toHaveLength(EXECUTIONS.length - 15))
+    expect(router.state.location.search).toBe(`?before=${all[14].execution_id}`)
+    await waitFor(() => expect(bodyRows()).toHaveLength(all.length - 15))
+    expect(screen.getByText(`16–${all.length} of ${all.length}`)).toBeInTheDocument()
+    expect(screen.getByText('Page 2')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Previous page' }))
-    expect(router.state.location.search).toBe('?page=1')
+    expect(router.state.location.search).toBe('')
+    await waitFor(() => expect(bodyRows()).toHaveLength(15))
+  })
+
+  it('opened on a later page by a link, goes back to the newest page', async () => {
+    noApi()
+    const all = newest()
+    const { user, router } = await renderAt(`/executions?before=${all[9].execution_id}`)
+    await onSource('mock')
+    await waitFor(() => expect(bodyRows()[0]).toHaveTextContent(all[10].pipeline_name))
+    expect(screen.getByText(`${Math.min(15, all.length - 10)} older runs`)).toBeInTheDocument()
+    expect(screen.queryByText(/^Page /)).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Previous page' }))
+    expect(router.state.location.search).toBe('')
   })
 
   it('filters by state, pipeline, start and text, and clears them', async () => {
@@ -42,12 +63,22 @@ describe('Executions on the mock', () => {
     await user.click(screen.getAllByRole('button', { name: /Clear filters/ })[0])
     expect(router.state.location.search).toBe('')
 
-    await user.type(screen.getByRole('textbox', { name: 'Filter by execution ID or pipeline' }), EXECUTIONS[4].execution_id.slice(0, 8))
+    const fifth = newest()[4]
+    await user.type(screen.getByRole('textbox', { name: 'Filter this page by execution ID or pipeline' }), fifth.execution_id.slice(0, 8))
     await waitFor(() => expect(bodyRows()).toHaveLength(1))
-    expect(bodyRows()[0]).toHaveTextContent(EXECUTIONS[4].pipeline_name)
+    expect(bodyRows()[0]).toHaveTextContent(fifth.pipeline_name)
 
     await user.click(bodyRows()[0])
-    expect(router.state.location.pathname).toBe(`/executions/${EXECUTIONS[4].execution_id}`)
+    expect(router.state.location.pathname).toBe(`/executions/${fifth.execution_id}`)
+  })
+
+  it('says when the text filter found nothing on the page shown', async () => {
+    noApi()
+    const { user } = await renderAt('/executions')
+    await onSource('mock')
+    await user.type(screen.getByRole('textbox', { name: 'Filter this page by execution ID or pipeline' }), 'zzzz')
+    await screen.findByText('No execution on this page matches')
+    expect(screen.getByText(/reads only the page shown/)).toBeInTheDocument()
   })
 
   it('shows active runs and sorts by jobs and time taken', async () => {
@@ -63,6 +94,7 @@ describe('Executions on the mock', () => {
     expect(bodyRows()[0]).toHaveTextContent(`${Math.min(...active.map((e) => e.total_jobs))} jobs`)
     await user.click(screen.getByRole('button', { name: 'Sort by Took' }))
     expect(screen.getByRole('columnheader', { name: /Took/ })).toHaveAttribute('aria-sort', 'descending')
+    expect(screen.getByText('Sorted within this page; pages go newest first.')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Sort by Started' }))
     expect(screen.getByRole('columnheader', { name: /Started/ })).toHaveAttribute('aria-sort', 'descending')
   })
@@ -92,5 +124,55 @@ describe('Executions live', () => {
     // Records from before the rollup are not known: a dash, not 0.
     expect(within(old).getAllByText('—').length).toBeGreaterThan(0)
     expect(within(old).queryByText(/Manual \/ API · /)).toBeNull()
+  })
+
+  it('asks the manager for the filters and pages on its before= cursor', async () => {
+    const api = fakeApi()
+    const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString().replace('Z', '')
+    for (let i = 0; i < 20; i++) {
+      api.db.executions.push(execution({ execution_id: `e-sched-${String(i).padStart(2, '0')}`, state: 'failed', triggered_by: 'schedule', created_at: ago(100 + i) }))
+    }
+    const { user, router } = await renderAt('/executions')
+    await onSource('live')
+    await waitFor(() => expect(bodyRows()).toHaveLength(15))
+
+    await user.click(within(screen.getByRole('group', { name: 'State' })).getByRole('button', { name: /Failed/ }))
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Started by' }), 'schedule')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Time range' }), '24h')
+    await waitFor(() => expect(bodyRows()[0]).toHaveTextContent('Schedule'))
+    const asked = api.sent('GET', /^\/executions$/).at(-1)!.query
+    expect(asked).toMatchObject({ state: 'failed', triggered_by: 'schedule', limit: '16' })
+    expect(Date.now() - Date.parse(asked.since)).toBeGreaterThanOrEqual(24 * 3600_000 - 60_000)
+    expect(bodyRows()).toHaveLength(15)
+    expect(screen.getByText('1–15')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(router.state.location.search).toContain('before=e-sched-14')
+    await waitFor(() => expect(bodyRows()).toHaveLength(5))
+    expect(api.sent('GET', /^\/executions$/).at(-1)!.query.before).toBe('e-sched-14')
+    expect(screen.getByText('16–20 of 20')).toBeInTheDocument()
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Started by' }), '')
+    expect(router.state.location.search).not.toContain('before=')
+  })
+
+  it('lists the runs while the pipeline catalog has not answered', async () => {
+    const api = fakeApi()
+    api.fail('GET', /^\/pipelines$/, 502)
+    await renderAt('/executions')
+    await onSource('live')
+    await waitFor(() => expect(bodyRows()).toHaveLength(3))
+    // No registry yet: each plate falls back to the name's first letters.
+    expect(bodyRows()[0]).toHaveTextContent('ORD')
+  })
+
+  it('says so when the manager refuses the page', async () => {
+    const api = fakeApi()
+    api.fail('GET', /^\/executions$/, 422, { detail: 'before: no execution e-gone' })
+    await renderAt('/executions?before=e-gone')
+    await onSource('live')
+    const title = await screen.findByText('The executions could not be read')
+    // The page's own empty state says why (the poll banner may say it too).
+    expect(title.closest('section')).toHaveTextContent(/before: no execution e-gone/)
   })
 })

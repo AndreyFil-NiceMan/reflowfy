@@ -100,6 +100,26 @@ test('a run started from the console completes with its record counts', async ({
   await expect(page.getByRole('table').getByRole('row').nth(1)).toContainText('Manual / API')
 })
 
+test('the executions list is the manager’s: its filters, and pages on its cursor', async ({ page, request }) => {
+  // Enough runs of one pipeline for two pages of 15.
+  const auth = TOKEN ? { Authorization: `Bearer ${TOKEN}` } : undefined
+  for (let i = 0; i < 16; i++) {
+    const res = await request.post(`${API}/pipelines/e2e_ui_gateway/run?mode=local`, { headers: auth, data: {} })
+    expect(res.ok()).toBeTruthy()
+  }
+  await open(page, '/executions?pipeline=e2e_ui_gateway&state=completed')
+  const rows = page.getByRole('table').getByRole('row')
+  await expect(rows).toHaveCount(16, { timeout: 30_000 }) // header + 15
+  await expect(page.getByRole('table').getByText('Completed', { exact: true })).toHaveCount(15)
+  const last = await rows.nth(15).getByRole('link').getAttribute('href')
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await expect(page).toHaveURL(new RegExp(`before=${/executions\/([^/?]+)/.exec(last!)![1]}`))
+  await expect(page.getByText('Page 2')).toBeVisible()
+  await expect(rows.nth(1)).toContainText('e2e_ui_gateway')
+  await page.getByRole('button', { name: 'Previous page' }).click()
+  await expect(page.getByText('Page 1')).toBeVisible()
+})
+
 test('a run is paused, resumed and cancelled from the console', async ({ page }) => {
   await startRun(page, 'e2e_slow_rate', async (p) => {
     await p.getByLabel(/^Rate limit/).fill('2')

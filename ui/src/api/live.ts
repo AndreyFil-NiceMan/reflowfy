@@ -474,6 +474,8 @@ export const read = {
   schedules: () => api<{ schedules: Row[] }>('/schedules?upcoming=4').then((r) => r.schedules),
   /** Newest first; the list is a plain array (`before` = the last id pages on from it). */
   executions: (limit = 200) => api<Row[]>('/executions', { query: { limit } }),
+  /** One page of `GET /executions`: the filters as the manager reads them. */
+  executionPage: (query: Record<string, string | number | null>) => api<Row[]>('/executions', { query }),
   stats: (id: string) => api<Row>(path('/executions/{id}/stats', { id })),
   jobs: (id: string, state: JobState | 'all', offset: number, limit: number) =>
     api<Row[]>(path('/executions/{id}/jobs', { id }), { query: { state: state === 'all' ? null : state, offset, limit, compact: 'true' } }),

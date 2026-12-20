@@ -300,9 +300,27 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
     if (c.method === 'GET' && c.path === '/pipelines') return json(200, { pipelines: db.pipelines, problems: [] })
     if (c.method === 'GET' && c.path === '/schedules') return json(200, { schedules: db.schedules })
     if (c.method === 'GET' && c.path === '/executions') {
+      // As the manager answers: every filter, newest first (ties by id, descending), then the
+      // rows after `before` (422 for an id it does not list).
       const states = (c.query.state ?? '').split(',').filter(Boolean)
-      const rows = db.executions.filter((e) => !states.length || states.includes(String(e.state)))
-      return json(200, rows.slice(0, Number(c.query.limit ?? 50)))
+      const triggers = (c.query.triggered_by ?? '').split(',').filter(Boolean)
+      const since = c.query.since ? Date.parse(c.query.since) : null
+      const created = (e: Row) => Date.parse(`${String(e.created_at)}Z`)
+      const rows = db.executions
+        .filter(
+          (e) =>
+            (!states.length || states.includes(String(e.state))) &&
+            (!triggers.length || triggers.includes(String(e.triggered_by))) &&
+            (!c.query.pipeline || e.pipeline_name === c.query.pipeline) &&
+            (since === null || created(e) >= since),
+        )
+        .sort((a, b) => created(b) - created(a) || String(b.execution_id).localeCompare(String(a.execution_id)))
+      let from = 0
+      if (c.query.before) {
+        from = rows.findIndex((e) => e.execution_id === c.query.before) + 1
+        if (from === 0) return json(422, { detail: `before: no execution ${c.query.before}` })
+      }
+      return json(200, rows.slice(from, from + Number(c.query.limit ?? 50)))
     }
     if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/stats$/))) {
       const e = db.executions.find((x) => x.execution_id === decodeURIComponent(hit![1]))

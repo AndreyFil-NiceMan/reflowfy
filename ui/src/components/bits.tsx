@@ -113,8 +113,10 @@ export function Magnitude({ n, color }: { n: number; color?: string }) {
 
 /** The pipeline's fixed station code, unique across the registry. */
 export function usePlateCode(name: string): string {
+  // Joined so the selector returns a stable string; no pipelines yet (a list that answered
+  // before the catalog) is no names, not one empty name.
   const names = useStore((s) => s.pipelines.map((x) => x.name).join(','))
-  return stationCodes(names.split(',')).get(name) ?? name.slice(0, 3).toUpperCase()
+  return stationCodes(names ? names.split(',') : []).get(name) ?? name.slice(0, 3).toUpperCase()
 }
 
 /** The identity plate at row size, for boards and lists. */

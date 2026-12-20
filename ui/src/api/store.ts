@@ -23,6 +23,7 @@ import type {
   ErrorGroup,
   Execution,
   ExecutionMode,
+  ExecutionState,
   Job,
   JobState,
   Overview,
@@ -708,6 +709,94 @@ export function useErrors(e: Execution | undefined): ErrorGroup[] {
     }
   }, [liveMode, id, failed])
   return e ? errorsFor(e) : []
+}
+
+// ---- The Executions list: one page of GET /executions ------------------------------------
+
+export type ExecutionStateFilter = 'all' | 'active' | ExecutionState
+
+export interface ExecutionFilters {
+  state: ExecutionStateFilter
+  pipeline: string
+  trigger: string
+  /** Hours back from now, or null for any time. */
+  hours: number | null
+  /** The last execution id of the page before (the manager's `before=` cursor). */
+  before: string | null
+}
+
+const ACTIVE_STATES: ExecutionState[] = ['pending', 'running', 'paused']
+
+/** The filters as `GET /executions` query parameters; `since` is taken at the call. */
+export function executionQuery(f: ExecutionFilters, limit: number, now: number): Record<string, string | number | null> {
+  return {
+    state: f.state === 'all' ? null : f.state === 'active' ? ACTIVE_STATES.join(',') : f.state,
+    pipeline: f.pipeline || null,
+    triggered_by: f.trigger || null,
+    since: f.hours === null ? null : new Date(now - f.hours * 3600_000).toISOString(),
+    before: f.before,
+    limit,
+  }
+}
+
+/** The mock answering as the manager does: the same filters, newest first (ties by id,
+ * descending), then the rows after `before`. */
+export function mockExecutionPage(all: Execution[], f: ExecutionFilters, limit: number, now: number): Execution[] {
+  const q = executionQuery(f, limit, now)
+  const states = q.state ? String(q.state).split(',') : null
+  const since = q.since ? Date.parse(String(q.since)) : null
+  const rows = all
+    .filter(
+      (e) =>
+        (!states || states.includes(e.state)) &&
+        (!f.pipeline || e.pipeline_name === f.pipeline) &&
+        (!f.trigger || e.triggered_by === f.trigger) &&
+        (since === null || Date.parse(e.created_at) >= since),
+    )
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.execution_id.localeCompare(a.execution_id))
+  const from = f.before ? rows.findIndex((e) => e.execution_id === f.before) + 1 : 0
+  return rows.slice(from, from + limit)
+}
+
+/** A page of executions: the manager's when live (read again every 3 s), the mock's
+ * otherwise. `more` says whether an older page exists (one row past the page is asked for). */
+export function useExecutionPage(f: ExecutionFilters, size: number) {
+  const liveMode = useStore((s) => s.source === 'live')
+  const all = useStore((s) => s.executions)
+  const key = JSON.stringify(f)
+  const [fetched, setFetched] = useState<{ key: string; rows: Execution[]; error: string | null } | null>(null)
+  useEffect(() => {
+    if (!liveMode) return
+    const filters = JSON.parse(key) as ExecutionFilters
+    let alive = true
+    const tick = () =>
+      live.read.executionPage(executionQuery(filters, size + 1, Date.now())).then(
+        (rows) => {
+          if (!alive) return
+          const prev = new Map(state.executions.map((e) => [e.execution_id, e]))
+          const page = rows.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq))
+          setFetched({ key, rows: page, error: null })
+        },
+        (err: unknown) => alive && setFetched({ key, rows: [], error: message(err) }),
+      )
+    void tick()
+    const t = window.setInterval(() => !document.hidden && void tick(), 3000)
+    return () => {
+      alive = false
+      window.clearInterval(t)
+    }
+  }, [liveMode, key, size])
+  const mock = useMemo(
+    () => (liveMode ? null : mockExecutionPage(all, JSON.parse(key) as ExecutionFilters, size + 1, Date.now())),
+    [liveMode, all, key, size],
+  )
+  const rows = mock ?? (fetched?.key === key ? fetched.rows : [])
+  return {
+    rows: rows.slice(0, size),
+    more: rows.length > size,
+    loading: !mock && fetched?.key !== key,
+    error: mock ? null : fetched?.key === key ? fetched.error : null,
+  }
 }
 
 /** A page of an execution's jobs: derived in the mock, `GET …/jobs` when live. */
