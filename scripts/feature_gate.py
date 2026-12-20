@@ -755,7 +755,7 @@ def ci_pythons() -> list[str]:
     except OSError:
         return []
     m = re.search(r"python-version:\s*\[([^\]]*)\]", text)
-    versions = re.findall(r"\d+\.\d+", m.group(1)) if m else []
+    versions = re.findall(r"\b\d{1,2}\.\d{1,3}\b", m.group(1)) if m else []
     venv = subprocess.run(["uv", "run", "--all-extras", "python", "-c",
                            "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"],
                           cwd=ROOT, capture_output=True, text=True, check=False).stdout.strip()
