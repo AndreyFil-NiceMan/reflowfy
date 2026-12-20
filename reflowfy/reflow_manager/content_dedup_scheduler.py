@@ -10,12 +10,14 @@ import os
 from datetime import datetime, timezone, timedelta
 from typing import Any, NamedTuple, Optional
 
-from sqlalchemy import delete, exists, func, or_, select
+from sqlalchemy import ColumnElement, delete, exists, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import Execution, Job, PipelineStart, ProcessedRecord
 from reflowfy.store.states import JobState, PipelineStartStatus
+from reflowfy.observability import metrics
+from reflowfy.reflow_manager import analytics_sync
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.periodic import PeriodicTask
 
@@ -72,6 +74,19 @@ class Purged(NamedTuple):
     pipeline_starts: int  # the start requests those executions' jobs made
     # Past their window but kept: a child-run request of theirs is still pending
     waiting_for_children: int = 0
+    # Past their window but kept: part of their history is not in ClickHouse yet
+    waiting_for_analytics: int = 0
+    # Of the executions deleted, those whose history never reached ClickHouse (held
+    # for the whole ``AnalyticsHold.max_hours``)
+    history_dropped: int = 0
+
+
+class AnalyticsHold(NamedTuple):
+    """Keep an expired execution while ``unsynced`` is true for it, up to ``max_hours``
+    past its window (0: do not keep it at all)."""
+
+    unsynced: ColumnElement[bool]
+    max_hours: int
 
 
 # Executions per DELETE round (their ids are read first, then their rows deleted).
@@ -96,6 +111,7 @@ def purge_expired_executions(
     now: Optional[datetime] = None,
     failed_retention_hours: int = FAILED_EXECUTION_RETENTION_HOURS,
     chunk: int = EXECUTION_PURGE_CHUNK,
+    hold: Optional[AnalyticsHold] = None,
 ) -> Purged:
     """Delete finished executions older than their window, with their jobs and the
     ``pipeline_starts`` rows they asked for, committing every ``chunk`` executions.
@@ -105,6 +121,8 @@ def purge_expired_executions(
     than the others (0 keeps those forever). A run with a start request still
     ``pending`` is kept until the poller has started or failed it (within seconds):
     deleted now, the row would outlive its parent, and nothing would ever purge it.
+    With ``hold`` (analytics on) one whose history is not in ClickHouse yet is kept too,
+    for at most ``hold.max_hours`` past its window, then deleted all the same.
     """
     if retention_hours <= 0:
         return Purged(0, 0, 0)
@@ -113,30 +131,40 @@ def purge_expired_executions(
         Job.execution_id == Execution.execution_id, Job.state == JobState.FAILED
     )
     # completed_at is only set on terminal executions, so running ones are never touched.
-    windows = [(Execution.completed_at < now - timedelta(hours=retention_hours)) & ~has_failed_job]
+    windows = [(retention_hours, ~has_failed_job)]
     failed_hours = failed_window_hours(failed_retention_hours, retention_hours)
     if failed_hours:
-        windows.append(
-            (Execution.completed_at < now - timedelta(hours=failed_hours)) & has_failed_job
-        )
+        windows.append((failed_hours, has_failed_job))
+    unsynced: ColumnElement[bool] = hold.unsynced if hold else literal(False)
+    expired_clauses: list[ColumnElement[bool]] = []
+    held_clauses: list[ColumnElement[bool]] = []
+    for hours, which in windows:
+        past = (Execution.completed_at < now - timedelta(hours=hours)) & which
+        if hold and hold.max_hours:
+            within_hold = Execution.completed_at >= now - timedelta(hours=hours + hold.max_hours)
+            held_clauses.append(past & unsynced & within_hold)
+            past = past & ~(unsynced & within_hold)
+        expired_clauses.append(past)
+    expired = or_(*expired_clauses)
     child_pending = exists().where(
         PipelineStart.parent_execution_id == Execution.execution_id,
         PipelineStart.status == PipelineStartStatus.PENDING,
     )
-    expired_query = select(Execution.execution_id, has_failed_job).where(
-        or_(*windows), ~child_pending
+    expired_query = select(Execution.execution_id, has_failed_job, unsynced).where(
+        expired, ~child_pending
     )
-    waiting = int(
-        db.execute(
-            select(func.count()).select_from(Execution).where(or_(*windows), child_pending)
-        ).scalar_one()
-    )
-    executions = with_failed = starts = 0
+    waiting = _count(db, expired, child_pending)
+    waiting_for_analytics = _count(db, or_(*held_clauses), ~child_pending) if held_clauses else 0
+    executions = with_failed = starts = dropped = 0
+
+    def done() -> Purged:
+        return Purged(executions, with_failed, starts, waiting, waiting_for_analytics, dropped)
+
     while True:
-        expired = db.execute(expired_query.limit(chunk)).all()
-        if not expired:
-            return Purged(executions, with_failed, starts, waiting)
-        ids = [row[0] for row in expired]
+        rows = db.execute(expired_query.limit(chunk)).all()
+        if not rows:
+            return done()
+        ids = [row[0] for row in rows]
         deleted_starts = db.execute(
             delete(PipelineStart).where(PipelineStart.parent_execution_id.in_(ids))
         )
@@ -144,10 +172,15 @@ def purge_expired_executions(
         deleted = db.execute(delete(Execution).where(Execution.execution_id.in_(ids)))
         db.commit()
         executions += getattr(deleted, "rowcount", 0) or 0
-        with_failed += sum(1 for row in expired if row[1])
+        with_failed += sum(1 for row in rows if row[1])
+        dropped += sum(1 for row in rows if row[2])
         starts += getattr(deleted_starts, "rowcount", 0) or 0
-        if len(expired) < chunk:
-            return Purged(executions, with_failed, starts, waiting)
+        if len(rows) < chunk:
+            return done()
+
+
+def _count(db: Session, *where: ColumnElement[bool]) -> int:
+    return int(db.execute(select(func.count()).select_from(Execution).where(*where)).scalar_one())
 
 
 class ContentDedupScheduler(PeriodicTask):
@@ -202,6 +235,7 @@ class ContentDedupScheduler(PeriodicTask):
                 db,
                 self.execution_retention_hours,
                 failed_retention_hours=self.failed_execution_retention_hours,
+                hold=_analytics_hold(db),
             )
             db.commit()
             if deleted:
@@ -237,11 +271,46 @@ class ContentDedupScheduler(PeriodicTask):
                         "executions_kept": purged.waiting_for_children,
                     },
                 )
+            _log_analytics_hold(purged)
         except Exception:
             db.rollback()
             raise  # logged as sweeper_error by the loop
         finally:
             db.close()
+
+
+def _analytics_hold(db: Session) -> Optional[AnalyticsHold]:
+    """With the history sync running, keep what it has not copied yet."""
+    sync = analytics_sync.current()
+    if sync is None:
+        return None
+    return AnalyticsHold(analytics_sync.unsynced_execution(db), sync.settings.max_hold_hours)
+
+
+def _log_analytics_hold(purged: Purged) -> None:
+    if purged.waiting_for_analytics:
+        logger.info(
+            "Retention sweeper kept %d expired execution(s): their history is not in "
+            "ClickHouse yet",
+            purged.waiting_for_analytics,
+            extra={
+                "event": "retention_waiting_for_analytics",
+                "executions_kept": purged.waiting_for_analytics,
+            },
+        )
+    if purged.history_dropped:
+        logger.warning(
+            "Retention sweeper deleted %d execution(s) whose history never reached "
+            "ClickHouse (held for ANALYTICS_MAX_HOLD_HOURS)",
+            purged.history_dropped,
+            extra={
+                "event": "analytics_history_dropped",
+                "executions_dropped": purged.history_dropped,
+            },
+        )
+        metrics.analytics_rows_dropped_total.labels(stream="executions").inc(
+            purged.history_dropped
+        )
 
 
 _sweeper: Optional[ContentDedupScheduler] = None

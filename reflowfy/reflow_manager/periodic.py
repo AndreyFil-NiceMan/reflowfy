@@ -24,7 +24,8 @@ class PeriodicTask:
     def __init__(self) -> None:
         self._running = False
         self._thread: Optional[threading.Thread] = None
-        self._stop_event = threading.Event()
+        # Set by stop() and wake(): ends the wait between ticks early.
+        self._wake_event = threading.Event()
         self._log = logging.getLogger(type(self).__module__)
 
     @property
@@ -50,7 +51,7 @@ class PeriodicTask:
             )
             return
         self._running = True
-        self._stop_event.clear()
+        self._wake_event.clear()
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
         self._log_started()
@@ -61,7 +62,7 @@ class PeriodicTask:
             return
         self._log.info("Stopping %s", self.label, extra={"event": "scheduler_stopping"})
         self._running = False
-        self._stop_event.set()
+        self._wake_event.set()
         if self._thread:
             self._thread.join(timeout=10)
             self._thread = None
@@ -75,4 +76,10 @@ class PeriodicTask:
                 self._log.error(
                     "%s error", self.label, exc_info=True, extra={"event": self.error_event}
                 )
-            self._stop_event.wait(timeout=self.interval_seconds)
+            self._wake_event.wait(timeout=self.interval_seconds)
+            self._wake_event.clear()
+
+    def wake(self) -> None:
+        """Run the next tick now instead of after the interval (a tick in progress
+        finishes first; several wakes before it starts are one)."""
+        self._wake_event.set()

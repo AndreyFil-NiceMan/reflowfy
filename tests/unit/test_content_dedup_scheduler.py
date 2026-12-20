@@ -70,7 +70,7 @@ class _SteppedStop(threading.Event):
 
 def _stepped(scheduler: ContentDedupScheduler) -> _SteppedStop:
     stop = _SteppedStop()
-    scheduler._stop_event = stop
+    scheduler._wake_event = stop
     return stop
 
 

@@ -1,0 +1,574 @@
+"""The manager's history sync (``reflow_manager.analytics_sync``) on SQLite and a fake
+ClickHouse: watermarks, late commits, a batch resent after a crash, the lease, failures
+and what the rest of the manager asks it."""
+
+import logging
+from datetime import datetime, timedelta
+from typing import Any, Callable, Iterator, List, Optional, cast
+
+import pytest
+from sqlalchemy import create_engine, select, update
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from analytics_support import FakeClickHouse, settings
+from reflowfy.analytics import schema
+from reflowfy.analytics.settings import AnalyticsSettings
+from reflowfy.observability import metrics
+from reflowfy.reflow_manager import analytics_sync
+from reflowfy.reflow_manager.analytics_sync import (
+    EXECUTIONS,
+    JOBS,
+    LEASE,
+    STARTS,
+    AnalyticsSync,
+    SchemaNotReady,
+)
+from reflowfy.store.models import AnalyticsSyncState, Base, Execution, Job, PipelineStart
+
+NOW = datetime(2026, 12, 20, 8, 0, 0)
+
+
+@pytest.fixture
+def factory() -> sessionmaker[Session]:
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine)
+
+
+@pytest.fixture
+def db(factory: sessionmaker[Session]) -> Iterator[Session]:
+    session = factory()
+    yield session
+    session.close()
+
+
+@pytest.fixture
+def clickhouse() -> FakeClickHouse:
+    client = FakeClickHouse()
+    schema.init(client, settings())
+    return client
+
+
+def make_sync(
+    factory: Callable[[], Session],
+    clickhouse: FakeClickHouse,
+    owner: str = "m1",
+    **overrides: Any,
+) -> AnalyticsSync:
+    return AnalyticsSync(
+        settings(**overrides),
+        client_factory=lambda _: clickhouse,
+        session_factory=factory,
+        owner=owner,
+    )
+
+
+def add_execution(
+    db: Session, execution_id: str = "e1", state: str = "completed", seconds: int = 10, **kw: Any
+) -> Execution:
+    execution = Execution(
+        execution_id=execution_id,
+        pipeline_name="p",
+        state=state,
+        created_at=NOW,
+        completed_at=NOW + timedelta(seconds=seconds) if state != "running" else None,
+        total_jobs=1,
+        triggered_by="api",
+        runtime_params={"x": 1, "password": "s3"},
+        **kw,
+    )
+    db.add(execution)
+    db.commit()
+    return execution
+
+
+def add_job(
+    db: Session,
+    job_id: str,
+    execution_id: str = "e1",
+    state: str = "completed",
+    seconds: Optional[float] = 1,
+    **stats: Any,
+) -> Job:
+    job = Job(
+        job_id=job_id,
+        execution_id=execution_id,
+        job_payload={"metadata": {}, "records": ["secret record"]},
+        state=state,
+        batch_number=1,
+        created_at=NOW,
+        completed_at=NOW + timedelta(seconds=seconds) if seconds is not None else None,
+        error_message="postgresql://u:pw@h/db down" if state == "failed" else None,
+        stats={
+            "records_input": 2,
+            "records_output": 2,
+            "steps": [{"name": "s", "mode": "sync", "records_in": 2, "records_out": 2}],
+            **stats,
+        },
+    )
+    db.add(job)
+    db.commit()
+    return job
+
+
+def mark(db: Session, stream: str) -> Any:
+    return analytics_sync.watermarks(db)[stream]
+
+
+class TestCopy:
+    def test_one_tick_copies_every_stream_redacted(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j1")
+        add_job(db, "j2", state="failed", seconds=2, error_type="KeyError")
+        add_job(db, "j3", seconds=3, skip_reason="empty")
+        add_job(db, "j4", state="running", seconds=None)
+        db.add(
+            PipelineStart(
+                execution_id="c1",
+                parent_execution_id="e1",
+                parent_job_id="j1",
+                pipeline_name="child",
+                params={},
+                records=[{"a": 1}, {"a": 2}],
+                created_at=NOW,
+                updated_at=NOW + timedelta(seconds=4),
+            )
+        )
+        db.commit()
+        make_sync(factory, clickhouse).tick()
+
+        assert clickhouse.ids("job_outcomes", "job_id") == ["j1", "j2", "j3"]
+        assert len(clickhouse.rows["job_steps"]) == 3
+        outcomes = {r["job_id"]: r for r in clickhouse.rows["job_outcomes"]}
+        assert outcomes["j3"]["outcome"] == "skipped"
+        assert outcomes["j2"]["error_message"] == "postgresql://u:***@h/db down"
+        [execution] = clickhouse.rows["executions"]
+        assert (execution["jobs_completed"], execution["jobs_failed"]) == (1, 1)
+        assert execution["jobs_skipped"] == 1
+        assert '"password": "***"' in execution["params_redacted"]
+        [start] = clickhouse.rows["pipeline_starts"]
+        assert (start["records"], start["status"]) == (2, "pending")
+        assert "secret record" not in repr(clickhouse.rows)
+        assert mark(db, JOBS) == (NOW + timedelta(seconds=3), "j3")
+        assert mark(db, EXECUTIONS) == (NOW + timedelta(seconds=10), "e1")
+        assert mark(db, STARTS) == (NOW + timedelta(seconds=4), "c1")
+        # The key table goes last, each table with a token of its own
+        assert clickhouse.tokens.index(
+            next(t for t in clickhouse.tokens if t.endswith(":job_steps"))
+        ) < clickhouse.tokens.index(
+            next(t for t in clickhouse.tokens if t.endswith(":job_outcomes"))
+        )
+
+    def test_an_open_execution_waits_for_its_end(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db, state="running")
+        make_sync(factory, clickhouse).tick()
+        assert "executions" not in clickhouse.rows and mark(db, EXECUTIONS) is None
+
+    def test_a_second_tick_sends_nothing_new(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j1")
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        sent = len(clickhouse.tokens)
+        sync.tick()
+        assert len(clickhouse.tokens) == sent
+        assert metrics.analytics_sync_lag_seconds.labels(stream=JOBS)._value.get() == 0
+
+    def test_a_backlog_drains_in_full_batches_in_one_tick(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        for i in range(5):
+            add_job(db, f"j{i}", seconds=i)
+        make_sync(factory, clickhouse, sync_batch=2).tick()
+        assert clickhouse.ids("job_outcomes", "job_id") == [f"j{i}" for i in range(5)]
+        assert len([t for t in clickhouse.tokens if t.endswith(":job_outcomes")]) == 3
+
+    def test_logs_what_it_copied(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, caplog: Any
+    ) -> None:
+        add_execution(db)
+        caplog.set_level(logging.INFO, logger=analytics_sync.__name__)
+        make_sync(factory, clickhouse).tick()
+        synced = [r for r in caplog.records if getattr(r, "event", "") == "analytics_synced"]
+        assert [(r.stream, r.rows) for r in synced] == [(EXECUTIONS, 1)]
+
+
+class TestLateRows:
+    def test_a_row_committed_behind_the_watermark_is_sent_once(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j2", seconds=5)
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        # A transaction that committed after j2 was copied, stamped before it
+        add_job(db, "j1", seconds=4)
+        sync.tick()
+        assert clickhouse.ids("job_outcomes", "job_id") == ["j1", "j2"]
+        assert mark(db, JOBS) == (NOW + timedelta(seconds=5), "j2")
+        sync.tick()
+        assert clickhouse.ids("job_outcomes", "job_id") == ["j1", "j2"]
+
+    def test_without_an_overlap_late_rows_are_not_looked_for(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j2", seconds=5)
+        sync = make_sync(factory, clickhouse, sync_overlap_seconds=0)
+        sync.tick()
+        add_job(db, "j1", seconds=4)
+        sync.tick()
+        assert clickhouse.ids("job_outcomes", "job_id") == ["j2"]
+
+    def test_a_row_older_than_the_overlap_is_left(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j2", seconds=100)
+        sync = make_sync(factory, clickhouse, sync_overlap_seconds=30)
+        sync.tick()
+        add_job(db, "j1", seconds=5)
+        sync.tick()
+        assert clickhouse.ids("job_outcomes", "job_id") == ["j2"]
+
+
+class TestResend:
+    def test_a_batch_left_unconfirmed_is_resent_with_its_token(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, caplog: Any
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j1")
+        clickhouse.fail_after_insert = TimeoutError("read timed out")
+        sync = make_sync(factory, clickhouse)
+        sync.tick()  # stored, but the answer was lost
+        state = db.execute(
+            select(AnalyticsSyncState).where(AnalyticsSyncState.stream == EXECUTIONS)
+        ).scalar_one()
+        db.refresh(state)
+        assert state.pending_ids == ["e1"] and mark(db, EXECUTIONS) is None
+        token = state.pending_token
+        caplog.set_level(logging.INFO, logger=analytics_sync.__name__)
+        sync.tick()
+        assert clickhouse.tokens.count(f"{token}:executions") == 2
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
+        assert clickhouse.ids("job_outcomes", "job_id") == ["j1"]
+        db.refresh(state)
+        assert state.pending_ids is None and mark(db, EXECUTIONS) is not None
+        assert any(getattr(r, "event", "") == "analytics_batch_resent" for r in caplog.records)
+
+    def test_the_same_batch_makes_the_same_token(
+        self, factory: Any, clickhouse: FakeClickHouse
+    ) -> None:
+        tokens: List[str] = []
+        for _ in range(2):
+            client = FakeClickHouse()
+            schema.init(client, settings())
+            session_factory = sessionmaker(
+                bind=create_engine(
+                    "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+                )
+            )
+            Base.metadata.create_all(session_factory.kw["bind"])
+            with session_factory() as session:
+                add_execution(session)
+            make_sync(session_factory, client).tick()
+            tokens.append(client.tokens[0])
+        assert tokens[0] == tokens[1] and tokens[0].startswith("executions:")
+
+
+class TestLease:
+    def test_one_manager_copies_the_other_stands_by(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, caplog: Any
+    ) -> None:
+        add_execution(db)
+        caplog.set_level(logging.INFO, logger=analytics_sync.__name__)
+        first, second = make_sync(factory, clickhouse), make_sync(factory, clickhouse, "m2")
+        first.tick()
+        sent = len(clickhouse.tokens)
+        add_execution(db, "e2", seconds=20)
+        second.tick()
+        assert len(clickhouse.tokens) == sent
+        leases = [
+            r.holding for r in caplog.records if getattr(r, "event", "") == "analytics_sync_lease"
+        ]
+        assert leases == [True, False]
+
+    def test_a_stale_lease_is_taken_over(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        make_sync(factory, clickhouse).tick()
+        db.execute(
+            update(AnalyticsSyncState)
+            .where(AnalyticsSyncState.stream == LEASE)
+            .values(heartbeat_at=NOW - timedelta(days=1))
+        )
+        db.commit()
+        add_execution(db)
+        make_sync(factory, clickhouse, "m2").tick()
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
+
+    def test_a_released_lease_is_free_at_once(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        first = make_sync(factory, clickhouse)
+        first.tick()
+        first.release()
+        add_execution(db)
+        make_sync(factory, clickhouse, "m2").tick()
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
+
+    def test_state_rows_are_made_once(self, db: Session) -> None:
+        analytics_sync.ensure_state_rows(db)
+        analytics_sync.ensure_state_rows(db)
+        streams = db.execute(select(AnalyticsSyncState.stream)).scalars().all()
+        assert sorted(streams) == sorted([LEASE, EXECUTIONS, JOBS, STARTS])
+
+
+class TestFailures:
+    def test_a_failed_insert_backs_off_and_logs_once_a_minute(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, caplog: Any
+    ) -> None:
+        add_execution(db)
+        clickhouse.fail_inserts = ConnectionError("refused: row value 42")
+        sync = make_sync(factory, clickhouse)
+        errors = metrics.analytics_sync_errors_total.labels(stream=EXECUTIONS)
+        before = errors._value.get()
+        caplog.set_level(logging.INFO, logger=analytics_sync.__name__)
+        assert sync.interval_seconds == 10
+        sync.tick()
+        sync.tick()
+        assert sync.interval_seconds == 10.0  # second failure: 5 * 2
+        for _ in range(6):
+            sync.tick()
+        assert sync.interval_seconds == 60.0
+        assert errors._value.get() - before == 8
+        failed = [r for r in caplog.records if getattr(r, "event", "") == "analytics_sync_failed"]
+        assert len(failed) == 1 and "row value" not in failed[0].getMessage()
+        assert failed[0].error_type == "ConnectionError"
+        assert clickhouse.closed >= 1
+        clickhouse.fail_inserts = None
+        sync.tick()
+        assert sync.interval_seconds == 10 and clickhouse.ids("executions", "execution_id") == [
+            "e1"
+        ]
+
+    def test_a_schema_not_ready_is_named_and_nothing_sent(
+        self, factory: Any, db: Session, caplog: Any
+    ) -> None:
+        add_execution(db)
+        empty = FakeClickHouse()
+        caplog.set_level(logging.INFO, logger=analytics_sync.__name__)
+        sync = make_sync(factory, empty)
+        sync.tick()
+        assert empty.tokens == []
+        [failed] = [r for r in caplog.records if getattr(r, "event", "") == "analytics_sync_failed"]
+        assert failed.stream == analytics_sync.SCHEMA
+        assert "reflowfy analytics init" in failed.getMessage()
+        assert "executions" in failed.getMessage()
+        schema.init(empty, settings())
+        sync.tick()
+        assert empty.ids("executions", "execution_id") == ["e1"]
+
+    def test_a_table_without_its_dedup_window_stops_the_sync(
+        self, factory: Any, clickhouse: FakeClickHouse
+    ) -> None:
+        engine, full = clickhouse.tables["job_steps"]
+        clickhouse.tables["job_steps"] = (engine, full.replace("non_replicated", "x"))
+        with pytest.raises(SchemaNotReady, match="job_steps \\(no dedup window\\)"):
+            make_sync(factory, clickhouse)._check_schema()
+
+    def test_a_client_that_cannot_connect_is_retried(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        attempts: List[int] = []
+
+        def connect(_: AnalyticsSettings) -> FakeClickHouse:
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise OSError("no route")
+            return clickhouse
+
+        sync = AnalyticsSync(settings(), client_factory=connect, session_factory=factory, owner="m")
+        sync.tick()
+        sync.tick()
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
+
+
+class TestTheRestOfTheManager:
+    def test_unsynced_execution_follows_every_stream(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        def unsynced() -> List[str]:
+            return list(
+                db.execute(
+                    select(Execution.execution_id).where(analytics_sync.unsynced_execution(db))
+                ).scalars()
+            )
+
+        add_execution(db)
+        add_job(db, "j1")
+        assert unsynced() == ["e1"]
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        assert unsynced() == []
+        db.add(
+            PipelineStart(
+                execution_id="c1",
+                parent_execution_id="e1",
+                parent_job_id="j1",
+                pipeline_name="child",
+                params={},
+                created_at=NOW,
+                updated_at=NOW + timedelta(seconds=50),
+            )
+        )
+        db.commit()
+        assert unsynced() == ["e1"]
+        sync.tick()
+        add_job(db, "j9", seconds=60)
+        assert unsynced() == ["e1"]
+
+    def test_failed_jobs_waiting(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j1", state="failed")
+        cfg = settings()
+        assert analytics_sync.unsynced_failed_jobs(db, "e1", clickhouse, cfg) == 1
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        assert analytics_sync.unsynced_failed_jobs(db, "e1", clickhouse, cfg) == 0
+        # Within the overlap: ClickHouse is asked; unreachable counts it
+        assert analytics_sync.unsynced_failed_jobs(db, "e1", None, cfg) == 1
+        add_job(db, "j2", state="failed", seconds=5)
+        assert analytics_sync.unsynced_failed_jobs(db, "e1", clickhouse, cfg) == 1
+
+        assert analytics_sync.failed_jobs_waiting(db, "e1") == 0  # analytics off
+        monkeypatch.setattr(analytics_sync, "_sync", sync)
+        woken: List[bool] = []
+        monkeypatch.setattr(sync, "wake", lambda: woken.append(True))
+        assert analytics_sync.failed_jobs_waiting(db, "e1") == 1 and woken == [True]
+        sync.tick()
+        assert analytics_sync.failed_jobs_waiting(db, "e1") == 0 and woken == [True]
+
+        def unreachable(_: AnalyticsSettings) -> FakeClickHouse:
+            raise OSError("down")
+
+        add_job(db, "j3", state="failed", seconds=6)
+        sync.client_factory = unreachable
+        # j3 is past the watermark; j1 and j2 are within the overlap, where only
+        # ClickHouse could tell: each counts
+        assert analytics_sync.failed_jobs_waiting(db, "e1") == 3
+
+    def test_nudge_wakes_the_running_sync(self, monkeypatch: Any) -> None:
+        analytics_sync.nudge(None, "running", "completed")  # none running: nothing
+        woken: List[bool] = []
+        fake = type("S", (), {"wake": lambda self: woken.append(True)})()
+        monkeypatch.setattr(analytics_sync, "_sync", fake)
+        analytics_sync.nudge(None, "running", "completed")
+        assert woken == [True]
+
+    def test_off_it_starts_nothing(self, caplog: Any) -> None:
+        caplog.set_level(logging.INFO, logger=analytics_sync.__name__)
+        assert analytics_sync.init_analytics_sync(AnalyticsSettings()) is None
+        assert analytics_sync.current() is None
+        assert any(getattr(r, "event", "") == "analytics_disabled" for r in caplog.records)
+        analytics_sync.stop_analytics_sync()  # nothing to stop
+
+    def test_on_it_listens_for_ends_and_stops_cleanly(
+        self, factory: Any, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        from reflowfy.reflow_manager import execution
+
+        monkeypatch.setattr(analytics_sync, "SessionLocal", factory)
+        monkeypatch.setattr(analytics_sync, "connect", lambda s: clickhouse)
+        monkeypatch.setattr(AnalyticsSync, "start", lambda self: None)
+        sync = analytics_sync.init_analytics_sync(settings())
+        try:
+            assert sync is not None and analytics_sync.current() is sync
+            assert analytics_sync.nudge in execution._terminal_listeners
+        finally:
+            analytics_sync.stop_analytics_sync()
+        assert analytics_sync.current() is None
+        assert analytics_sync.nudge not in execution._terminal_listeners
+
+
+class TestEdges:
+    def test_a_finished_row_without_its_time_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="no completion time"):
+            analytics_sync._required(None)
+
+    def test_state_rows_another_manager_added_first_are_kept(self, db: Session) -> None:
+        analytics_sync.ensure_state_rows(db)
+
+        class Racing:
+            """The rows were not there when read; another manager added them since."""
+
+            def __init__(self, real: Session) -> None:
+                self.real = real
+                self.first = True
+
+            def execute(self, *args: Any, **kwargs: Any) -> Any:
+                if self.first:
+                    self.first = False
+                    return type("R", (), {"scalars": lambda self: []})()
+                return self.real.execute(*args, **kwargs)
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self.real, name)
+
+        analytics_sync.ensure_state_rows(cast(Session, Racing(db)))
+        streams = db.execute(select(AnalyticsSyncState.stream)).scalars().all()
+        assert sorted(streams) == sorted([LEASE, EXECUTIONS, JOBS, STARTS])
+
+    def test_says_how_it_runs_when_it_starts(
+        self, factory: Any, clickhouse: FakeClickHouse, caplog: Any
+    ) -> None:
+        caplog.set_level(logging.INFO, logger=analytics_sync.__name__)
+        make_sync(factory, clickhouse, sync_batch=7)._log_started()
+        [started] = [r for r in caplog.records if getattr(r, "event", "") == "analytics_sync_start"]
+        assert (started.batch, started.interval_s) == (7, 10)
+
+    def test_rows_purged_behind_the_watermark_are_not_looked_up(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        db.query(Execution).delete()
+        db.commit()
+        sent = len(clickhouse.tokens)
+        sync.tick()
+        assert len(clickhouse.tokens) == sent
+
+    def test_a_job_that_ran_no_step_sends_no_step_rows(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        job = add_job(db, "j1", state="cancelled")
+        job.stats = None
+        db.commit()
+        make_sync(factory, clickhouse).tick()
+        assert clickhouse.ids("job_outcomes", "job_id") == ["j1"]
+        assert "job_steps" not in clickhouse.rows
+
+    def test_a_failure_older_than_the_overlap_is_known_synced(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j1", state="failed", seconds=1)
+        add_job(db, "j2", seconds=100)
+        make_sync(factory, clickhouse).tick()
+        clickhouse.fail_queries = AssertionError("ClickHouse must not be asked")
+        assert analytics_sync.unsynced_failed_jobs(db, "e1", clickhouse, settings()) == 0

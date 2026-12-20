@@ -1,0 +1,272 @@
+"""The analytics settings, the ClickHouse client wrapper and the history schema."""
+
+import sys
+import types
+from typing import Any, Dict, List, cast
+
+import pytest
+
+from analytics_support import FakeClickHouse, settings
+from reflowfy.analytics import schema
+from reflowfy.analytics.client import (
+    DEDUP_SETTINGS,
+    ClickHouseClient,
+    connect,
+    connection_kwargs,
+)
+from reflowfy.analytics.settings import AnalyticsSettings
+
+
+class TestSettings:
+    def test_off_by_default(self) -> None:
+        found = AnalyticsSettings.from_env({})
+        assert not found.enabled
+        assert found.database == "reflowfy" and found.user == "default"
+        assert (found.retention_days, found.sync_interval_seconds, found.max_hold_hours) == (
+            30,
+            10,
+            72,
+        )
+
+    def test_every_variable_is_read(self) -> None:
+        found = AnalyticsSettings.from_env(
+            {
+                "ANALYTICS_ENABLED": "Yes",
+                "CLICKHOUSE_URL": " https://ch:8443 ",
+                "CLICKHOUSE_USER": "writer",
+                "CLICKHOUSE_PASSWORD": "pw",
+                "CLICKHOUSE_QUERY_USER": "reader",
+                "CLICKHOUSE_QUERY_PASSWORD": "rpw",
+                "CLICKHOUSE_DATABASE": "hist",
+                "CLICKHOUSE_CLUSTER": "main",
+                "CLICKHOUSE_CA_CERTS": "/ca.pem",
+                "ANALYTICS_RETENTION_DAYS": "7",
+                "ANALYTICS_SYNC_INTERVAL_SECONDS": "3",
+                "ANALYTICS_SYNC_BATCH": "50",
+                "ANALYTICS_SYNC_OVERLAP_SECONDS": "0",
+                "ANALYTICS_SYNC_LEASE_SECONDS": "20",
+                "ANALYTICS_MAX_HOLD_HOURS": "0",
+                "ANALYTICS_TRACEBACK_MAX_CHARS": "100",
+            }
+        )
+        assert found == AnalyticsSettings(
+            enabled=True,
+            url="https://ch:8443",
+            user="writer",
+            password="pw",
+            query_user="reader",
+            query_password="rpw",
+            database="hist",
+            cluster="main",
+            ca_certs="/ca.pem",
+            retention_days=7,
+            sync_interval_seconds=3,
+            sync_batch=50,
+            sync_overlap_seconds=0,
+            lease_seconds=20,
+            max_hold_hours=0,
+            traceback_max_chars=100,
+        )
+
+    def test_enabled_without_a_url_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="CLICKHOUSE_URL"):
+            AnalyticsSettings.from_env({"ANALYTICS_ENABLED": "1"})
+
+    @pytest.mark.parametrize(
+        ("value", "message"),
+        [("ten", "is not a whole number"), ("0", "is below 1")],
+    )
+    def test_a_bad_number_names_its_variable(self, value: str, message: str) -> None:
+        with pytest.raises(ValueError, match=f"ANALYTICS_RETENTION_DAYS.*{message}"):
+            AnalyticsSettings.from_env({"ANALYTICS_RETENTION_DAYS": value})
+
+
+class TestClient:
+    def test_http_url(self) -> None:
+        assert connection_kwargs(settings(url="http://ch", user="u", password="p")) == {
+            "host": "ch",
+            "port": 8123,
+            "interface": "http",
+            "secure": False,
+            "username": "u",
+            "password": "p",
+        }
+
+    def test_https_url_with_a_ca_and_the_query_user(self) -> None:
+        found = connection_kwargs(
+            settings(
+                url="https://ch.internal",
+                query_user="reader",
+                query_password="r",
+                ca_certs="/ca.pem",
+            ),
+            query=True,
+        )
+        assert found["port"] == 8443 and found["secure"] is True
+        assert (found["username"], found["password"], found["ca_cert"]) == (
+            "reader",
+            "r",
+            "/ca.pem",
+        )
+
+    def test_query_without_a_query_user_uses_the_writer(self) -> None:
+        found = connection_kwargs(settings(url="http://ch:9000", user="w"), query=True)
+        assert (found["username"], found["port"]) == ("w", 9000)
+
+    @pytest.mark.parametrize("url", ["ch:8123", "tcp://ch:9000", "http://"])
+    def test_anything_but_an_http_url_is_refused(self, url: str) -> None:
+        with pytest.raises(ValueError, match="HTTP interface"):
+            connection_kwargs(settings(url=url))
+
+    def test_the_wrapper_passes_the_dedup_settings_and_token(self) -> None:
+        calls: List[Any] = []
+
+        class Inner:
+            def command(self, sql: str) -> None:
+                calls.append(("command", sql))
+
+            def query(self, sql: str, parameters: Dict[str, Any]) -> Any:
+                calls.append(("query", sql, parameters))
+                return types.SimpleNamespace(result_rows=[[1, "a"]])
+
+            def insert(self, table: str, rows: Any, **kwargs: Any) -> None:
+                calls.append(("insert", table, rows, kwargs))
+
+            def close(self) -> None:
+                calls.append(("close",))
+
+        client = ClickHouseClient(cast(Any, Inner()))
+        client.command("SELECT 1")
+        assert client.query_rows("SELECT x", {"p": 1}) == [(1, "a")]
+        client.insert("db.t", [(1,)], ("a",), "tok")
+        client.close()
+        assert calls[2] == (
+            "insert",
+            "db.t",
+            [(1,)],
+            {
+                "column_names": ["a"],
+                "settings": {**DEDUP_SETTINGS, "insert_deduplication_token": "tok"},
+            },
+        )
+        assert calls[0] == ("command", "SELECT 1") and calls[-1] == ("close",)
+
+    def test_connect_builds_the_client_from_the_settings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: Dict[str, Any] = {}
+
+        def get_client(**kwargs: Any) -> object:
+            seen.update(kwargs)
+            return object()
+
+        monkeypatch.setitem(
+            sys.modules, "clickhouse_connect", types.SimpleNamespace(get_client=get_client)
+        )
+        assert isinstance(connect(settings(url="http://ch")), ClickHouseClient)
+        assert seen["host"] == "ch"
+
+
+class TestRender:
+    def test_single_node_tables_keep_insert_tokens(self) -> None:
+        sql = schema.print_sql(settings())
+        assert "ReplacingMergeTree(synced_at)" in sql and "ON CLUSTER" not in sql
+        assert sql.count("non_replicated_deduplication_window = 1000") == len(schema.TTL_COLUMNS)
+        assert "INTERVAL 30 DAY" in sql and "{" not in sql.replace("{shard}", "")
+        assert sql.endswith("VALUES (1);\n")
+
+    def test_a_cluster_gets_replicated_engines_and_on_cluster(self) -> None:
+        sql = schema.print_sql(settings(cluster="main", retention_days=9))
+        assert "CREATE DATABASE IF NOT EXISTS rf ON CLUSTER main" in sql
+        assert (
+            "ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/{database}/{table}', "
+            "'{replica}', synced_at)" in sql
+        )
+        assert "ReplicatedAggregatingMergeTree('/clickhouse/tables/" in sql
+        assert "replicated_deduplication_window = 1000" in sql
+        assert "non_replicated" not in sql and "INTERVAL 9 DAY" in sql
+
+    def test_statements_create_every_table(self) -> None:
+        sql = "\n".join(schema.statements(settings()))
+        for table in schema.TABLES:
+            assert f"rf.{table}" in sql
+
+
+class TestInit:
+    def test_creates_everything_once(self) -> None:
+        client = FakeClickHouse()
+        first = schema.init(client, settings())
+        assert first.applied == [1] and first.retention_moved == []
+        assert set(client.tables) == set(schema.TABLES)
+        sent = len(client.commands)
+        again = schema.init(client, settings())
+        assert again.applied == [] and again.retention_moved == []
+        # Only the bootstrap (IF NOT EXISTS) runs again
+        assert len(client.commands) - sent == 2
+
+    def test_a_new_retention_moves_every_ttl_without_rewriting_parts(self) -> None:
+        client = FakeClickHouse()
+        schema.init(client, settings())
+        moved = schema.init(client, settings(retention_days=7))
+        assert sorted(moved.retention_moved) == sorted(schema.TTL_COLUMNS)
+        alters = [c for c in client.commands if "MODIFY TTL" in c]
+        assert any("rf.pipeline_hourly MODIFY TTL hour + INTERVAL 7 DAY" in a for a in alters)
+        assert any("toDateTime(completed_at) + INTERVAL 7 DAY" in a for a in alters)
+        assert all(a.endswith("materialize_ttl_after_modify = 0") for a in alters)
+        assert schema.ttl_days(client, settings()) == {t: 7 for t in schema.TTL_COLUMNS}
+
+    def test_on_a_cluster_the_ttl_change_runs_on_every_node(self) -> None:
+        client = FakeClickHouse()
+        schema.init(client, settings(cluster="main"))
+        schema.init(client, settings(cluster="main", retention_days=3))
+        assert all(
+            " ON CLUSTER main MODIFY TTL" in c
+            for c in client.commands
+            if "TTL" in c and "ALTER" in c
+        )
+
+    def test_ttl_is_read_as_clickhouse_prints_it(self) -> None:
+        client = FakeClickHouse()
+        client.tables["executions"] = (
+            "ReplacingMergeTree",
+            "ReplacingMergeTree(synced_at) TTL toDateTime(completed_at) + toIntervalDay(12)",
+        )
+        client.tables["not_ours"] = ("MergeTree", "MergeTree TTL d + toIntervalDay(1)")
+        client.tables["job_steps"] = ("ReplacingMergeTree", "ReplacingMergeTree(synced_at)")
+        assert schema.ttl_days(client, settings()) == {"executions": 12}
+
+
+class TestStatus:
+    def test_an_empty_server_is_not_ready(self) -> None:
+        found = schema.status(FakeClickHouse(version="25.8.2"), settings())
+        assert found.server_version == "25.8.2"
+        assert found.applied == [] and found.retention_days == {}
+        assert found.missing_tables == list(schema.TABLES)
+        assert not found.ready
+
+    def test_after_init_it_is_ready(self) -> None:
+        client = FakeClickHouse()
+        schema.init(client, settings())
+        found = schema.status(client, settings())
+        assert found.ready and found.applied == [1]
+        assert found.retention_days == {t: 30 for t in schema.TTL_COLUMNS}
+
+    def test_a_table_that_would_keep_a_resent_batch_twice_is_named(self) -> None:
+        client = FakeClickHouse()
+        schema.init(client, settings())
+        engine, full = client.tables["job_outcomes"]
+        client.tables["job_outcomes"] = (engine, full.replace("non_replicated", "x"))
+        found = schema.status(client, settings())
+        assert found.without_dedup_window == ["job_outcomes"] and not found.ready
+
+    def test_replicated_tables_need_no_window_setting(self) -> None:
+        client = FakeClickHouse()
+        schema.init(client, settings(cluster="main"))
+        assert schema.status(client, settings(cluster="main")).ready
+
+    def test_without_the_migrations_table_nothing_counts_as_applied(self) -> None:
+        client = FakeClickHouse()
+        schema.init(client, settings())
+        del client.tables["schema_migrations"]
+        found = schema.status(client, settings())
+        assert found.applied == [] and found.missing_tables == ["schema_migrations"]

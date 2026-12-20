@@ -271,10 +271,14 @@ class Job(Base):
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary representation."""
+        return {**self.summary_dict(), "job_payload": self.job_payload}
+
+    def summary_dict(self) -> Dict[str, Any]:
+        """:meth:`to_dict` without ``job_payload``: a push job's payload holds its
+        records, which the history sync never needs or sends."""
         return {
             "job_id": self.job_id,
             "execution_id": self.execution_id,
-            "job_payload": self.job_payload,
             "state": self.state,
             "batch_number": self.batch_number,
             "attempts": self.attempts,
@@ -442,13 +446,18 @@ class PipelineStart(Base):
 
     def to_dict(self) -> Dict[str, Any]:
         """The row without its records (they can be large): their count instead."""
+        return self.summary_dict(len(self.records) if self.records is not None else None)
+
+    def summary_dict(self, records: Optional[int]) -> Dict[str, Any]:
+        """:meth:`to_dict` with the records' count given (read as ``json_array_length``
+        by a reader that leaves the records unloaded)."""
         return {
             "execution_id": self.execution_id,
             "parent_execution_id": self.parent_execution_id,
             "parent_job_id": self.parent_job_id,
             "pipeline_name": self.pipeline_name,
             "params": self.params,
-            "records": len(self.records) if self.records is not None else None,
+            "records": records,
             "rate_limit": self.rate_limit,
             "depth": self.depth,
             "status": self.status,
@@ -569,3 +578,29 @@ class WorkerProcess(Base):
             "current_execution_id": self.current_execution_id,
             "job_outcomes": dict(self.job_outcomes or {}),
         }
+
+
+class AnalyticsSyncState(Base):
+    """How far the history sync (``reflow_manager/analytics_sync.py``) has copied one
+    stream to ClickHouse, and the batch it is sending.
+
+    One row per stream (``executions``, ``jobs``, ``pipeline_starts``), keyed on the
+    stream's ``(time, id)``: every row at or before ``watermark_ts``/``watermark_id`` is in
+    ClickHouse. ``pending_ids`` is the batch being sent, written before the insert: after
+    a crash the same rows go again with the same ``pending_token``, and ClickHouse drops
+    the second copy. The ``lease`` row's ``owner``/``heartbeat_at`` say which manager
+    copies (not an advisory lock: a killed pod's session lock outlives it).
+    """
+
+    __tablename__ = "analytics_sync_state"
+
+    stream: Mapped[str] = mapped_column(String(32), primary_key=True)
+    watermark_ts: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    watermark_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    pending_ids: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)
+    pending_to_ts: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    pending_to_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    pending_token: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    owner: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    heartbeat_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
