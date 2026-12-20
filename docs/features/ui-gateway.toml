@@ -612,7 +612,6 @@ unit = [
     "tests/unit/test_log_trace_ids.py::test_a_record_formatted_on_another_thread_keeps_the_callers_ids",
     "tests/unit/test_log_trace_ids.py::test_the_factory_is_installed_once",
     "tests/unit/test_tracing.py::TestInitTracing::test_enabled_installs_provider_named_after_service",
-    "tests/unit/test_database.py",
 ]
 e2e = [
     "tests/e2e/test_history_housekeeping.py::test_a_jobs_log_lines_carry_the_ids_of_the_spans_it_exported",
