@@ -3,7 +3,8 @@
     "ponytail@ponytail": true
   },
   "env": {
-    "REFLOWFY_REQUIRED_GATES": "sync,quality,ponytail,review,unit,ci,e2e,e2e-dist,docs,pr"
+    "REFLOWFY_REQUIRED_GATES": "sync,quality,ponytail,review,unit,ci,e2e,e2e-dist,docs,pr",
+    "REFLOWFY_GATE_BASE": "refs/gate-base/ui-feature-main"
   },
   "hooks": {
     "PreToolUse": [
