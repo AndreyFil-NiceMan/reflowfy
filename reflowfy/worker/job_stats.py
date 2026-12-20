@@ -301,7 +301,9 @@ _SUMMED = (
 _FIRST = ("start_time", "records_input", "transformation_times", "skip_reason")
 
 
-def _merged_steps(previous: Any, now: Any) -> List[Dict[str, Any]]:
+def _merged_steps(
+    previous: Optional[List[Dict[str, Any]]], now: Optional[List[Dict[str, Any]]]
+) -> List[Dict[str, Any]]:
     """The steps of a parked job's deliveries as one job's: the earlier deliveries' list,
     each later step added into the earlier entry of its name and mode (a resumed delivery
     reports only its route, or nothing: it neither fetches nor transforms), records and
@@ -330,7 +332,8 @@ def _merged_steps(previous: Any, now: Any) -> List[Dict[str, Any]]:
             (entry.get("duration_ms") or 0) + (step.get("duration_ms") or 0), 1
         )
         reasons: Dict[str, int] = dict(entry.get("skip_reasons") or {})
-        for reason, times in (step.get("skip_reasons") or {}).items():
+        added: Dict[str, int] = step.get("skip_reasons") or {}
+        for reason, times in added.items():
             reasons[reason] = reasons.get(reason, 0) + times
         if reasons:
             entry["skip_reasons"] = reasons
