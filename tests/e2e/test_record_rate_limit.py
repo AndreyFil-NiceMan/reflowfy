@@ -649,21 +649,22 @@ class TestParking:
         assert received == sorted(set(received)) and len(received) < 10, received
 
     def test_a_fan_out_slices_by_tokens_and_reaches_both_destinations(self, manager, run_key):
-        # 20 records to two destinations at 120 tokens/min (2 a second): 40 tokens, slices
-        # of 20 tokens (10 records), parked once.
+        # 30 records to two destinations at 120 tokens/min (2 a second): 60 tokens, slices
+        # of 20 tokens (10 records), parked twice. A resumed delivery looks at a slice's
+        # worth of records (20) and sends the 10 its tokens pay for.
         stats = _run_and_wait(
             manager,
-            {"run": run_key, "count": 20, "batch_size": 20, "dest": "fan_out"},
+            {"run": run_key, "count": 30, "batch_size": 30, "dest": "fan_out"},
             record_rate_limit=120,
         )
 
         assert stats["state"] == "completed", stats
         for run in (run_key, f"{run_key}-b"):
             received = _items(run)
-            assert sorted(int(r["item_id"]) for r in received) == list(range(1, 21)), run
+            assert sorted(int(r["item_id"]) for r in received) == list(range(1, 31)), run
         job = _job_of(manager, stats["execution_id"])
-        assert job["stats"]["record_rate_parks"] == 1, job["stats"]
-        assert job["stats"]["record_rate_tokens"] == 40
+        assert job["stats"]["record_rate_parks"] == 2, job["stats"]
+        assert job["stats"]["record_rate_tokens"] == 60
 
     def test_a_destination_that_cannot_be_paced_is_not_parked(self, manager, run_key):
         # A batch api_destination cannot follow a record limit at all: the job is not
