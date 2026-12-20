@@ -1,0 +1,60 @@
+feature = "A record-limited execution keeps few jobs in flight, and its logs say what the limit did"
+
+[[cover]]
+what = """The in-flight cap. A record-limited job waits for tokens inside its worker, which runs
+one job at a time, so a full MAX_IN_FLIGHT_JOBS window of a limited run held every worker
+asleep while other executions' jobs queued behind them on the shared reflow.jobs topic. The
+drive loop now keeps at most RECORD_RATE_JOBS_IN_FLIGHT (2) jobs dispatched or running per 6000
+records/min of the execution's record rate (one job's pacer leases up to LEASE_MAX = 100 a
+second), never above MAX_IN_FLIGHT_JOBS. The rate is read every pass, so a PATCH …/rate-limit
+moves the cap (0 = lifted: the full window). Logged when the cap is first applied and when it
+changes."""
+source = ["reflowfy/reflow_manager/drive_loop.py"]
+unit = [
+    "tests/unit/test_pipeline_runner_drive.py::test_a_record_limit_keeps_a_few_jobs_in_flight",
+    "tests/unit/test_pipeline_runner_drive.py::test_the_cap_is_at_least_one_job",
+    "tests/unit/test_pipeline_runner_drive.py::test_a_record_limited_execution_sends_only_its_cap_and_follows_a_change",
+    "tests/unit/test_pipeline_runner_drive.py::test_an_execution_with_no_record_limit_logs_no_cap",
+]
+e2e = [
+    "tests/e2e/test_record_rate_limit.py::TestInFlightCapAndLogs::test_the_run_keeps_two_jobs_in_flight_and_logs_what_the_limit_did",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_record_rate_limit.py::TestOtherRunsAreNotStarved::test_a_limited_run_keeps_two_jobs_in_flight_and_a_free_run_passes_it",
+]
+
+[cover.observability]
+logs = ["record_rate_in_flight_capped"]
+
+[[cover]]
+what = """What the record rate limit did, in the logs and the stats. The worker's record_rate_paced
+line (a job that waited) now carries the limit, the sends, the carried tokens, the send time
+and the records per minute it achieved. JobManager.record_rate_totals sums the jobs' stats
+(jobs limited / waited / stopped, records, wait seconds): /executions/{id}/stats shows it as
+record_rate (None when no job was sent under a limit), and the drive loop logs it once as
+record_rate_summary when the run settles (best effort: a failed read logs
+record_rate_summary_error and the run still settles)."""
+source = [
+    "reflowfy/worker/executor.py",
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/manager.py",
+    "reflowfy/reflow_manager/drive_loop.py",
+]
+unit = [
+    "tests/unit/test_record_rate_limit.py::test_a_limited_job_is_paced_and_says_so",
+    "tests/unit/test_pipeline_runner_drive.py::test_the_end_of_a_record_limited_run_says_what_the_limit_did",
+    "tests/unit/test_pipeline_runner_drive.py::test_a_run_with_no_limited_job_logs_no_summary",
+    "tests/unit/test_pipeline_runner_drive.py::test_a_summary_that_cannot_be_read_does_not_stop_the_run_settling",
+    "tests/unit/test_pipeline_runner_drive.py::test_the_totals_count_stopped_jobs_and_are_none_without_a_limit",
+    "tests/unit/test_manager_execution_stats.py::test_stats_say_what_the_record_rate_limit_did",
+]
+e2e = [
+    "tests/e2e/test_record_rate_limit.py::TestInFlightCapAndLogs::test_the_run_keeps_two_jobs_in_flight_and_logs_what_the_limit_did",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_record_rate_limit.py::TestOtherRunsAreNotStarved::test_a_limited_run_keeps_two_jobs_in_flight_and_a_free_run_passes_it",
+]
+e2e_exempt = { "reflowfy/reflow_manager/drive_loop.py:712-719" = "a failed read of the jobs' stats needs the database to fail at the end of a run; unit-tested (test_a_summary_that_cannot_be_read_does_not_stop_the_run_settling)" }
+
+[cover.observability]
+logs = ["record_rate_paced", "record_rate_summary", "record_rate_summary_error"]

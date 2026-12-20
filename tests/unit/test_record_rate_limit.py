@@ -693,6 +693,20 @@ async def test_a_limited_job_is_paced_and_says_so(worker_db, db_file, monkeypatc
     assert _wait_metric() > before
     (paced,) = [r for r in caplog.records if getattr(r, "event", None) == "record_rate_paced"]
     assert getattr(paced, "record_rate_tokens") == 3
+    # Enough on the line to find what the limit held back, and by how much.
+    assert getattr(paced, "record_rate_limit") == 6000.0
+    assert getattr(paced, "record_rate_sends") == job.stats["record_rate_sends"] >= 1
+    assert getattr(paced, "record_rate_carried") == 0
+    assert getattr(paced, "send_seconds") >= getattr(paced, "wait_seconds") > 0
+    assert 0 < getattr(paced, "records_per_minute") < 6000.0 * 3
+    # The execution's stats sum it up.
+    assert JobManager(worker_db).record_rate_totals("e") == {
+        "jobs_limited": 1,
+        "jobs_waited": 1,
+        "jobs_stopped": 0,
+        "records": 3,
+        "wait_seconds": job.stats["record_rate_wait_seconds"],
+    }
 
 
 async def test_a_job_with_no_record_limit_keeps_its_stats_shape(worker_db, db_file, monkeypatch):

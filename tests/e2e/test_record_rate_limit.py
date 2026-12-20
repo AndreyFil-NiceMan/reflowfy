@@ -18,6 +18,8 @@ Run:
 import asyncio
 import json
 import os
+import shutil
+import subprocess
 import time
 import uuid
 from typing import Any, Dict, List
@@ -436,3 +438,66 @@ async def _consume_run(run: str, expected: int, timeout: float = 60.0) -> List[A
     finally:
         await consumer.stop()
     return found
+
+
+# ----- a record-limited run keeps few jobs in flight, and its logs say what the limit did ---
+
+MANAGER_CONTAINER = os.getenv("E2E_MANAGER_CONTAINER", "reflofy-e2e-reflow-manager")
+
+
+def _manager_events(execution_id: str, *events: str) -> Dict[str, List[Dict[str, Any]]]:
+    """The manager's JSON log lines of ``execution_id``, by event, once each event is there.
+
+    In local mode the jobs run in the manager, so its output has the workers' lines too.
+    """
+    assert shutil.which("docker"), "docker is needed to read the manager's log"
+    deadline = time.time() + 30
+    found: Dict[str, List[Dict[str, Any]]] = {}
+    while time.time() < deadline:
+        result = subprocess.run(
+            ["docker", "logs", "--since", "10m", MANAGER_CONTAINER],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0, f"docker logs {MANAGER_CONTAINER}: {result.stderr}"
+        found = {event: [] for event in events}
+        for line in (result.stdout + result.stderr).splitlines():
+            if execution_id not in line or not line.startswith("{"):
+                continue
+            entry = json.loads(line)
+            if entry.get("event.action") in found and entry.get("execution_id") == execution_id:
+                found[entry["event.action"]].append(entry)
+        if all(found.values()):
+            return found
+        time.sleep(POLL_INTERVAL)
+    raise AssertionError(f"not every event of {events} logged for {execution_id}: {found}")
+
+
+class TestInFlightCapAndLogs:
+    def test_the_run_keeps_two_jobs_in_flight_and_logs_what_the_limit_did(self, manager, run_key):
+        # 3 jobs of 10 records at 600/min: the cap is 2 jobs (per 6000 records/min).
+        stats = _run_and_wait(manager, {"run": run_key, "count": 30, "batch_size": 10})
+
+        assert stats["state"] == "completed", stats
+        totals = stats["record_rate"]
+        assert totals["jobs_limited"] == 3, totals
+        assert totals["records"] == 30, totals
+        assert totals["jobs_waited"] >= 1 and totals["wait_seconds"] > 0, totals
+        assert totals["jobs_stopped"] == 0, totals
+
+        events = _manager_events(
+            stats["execution_id"],
+            "record_rate_in_flight_capped",
+            "record_rate_paced",
+            "record_rate_summary",
+        )
+        (capped,) = events["record_rate_in_flight_capped"]
+        assert capped["in_flight_cap"] == 2 and capped["record_rate_limit"] == 600, capped
+        paced = events["record_rate_paced"]
+        assert all(p["record_rate_limit"] == 600 for p in paced), paced
+        assert all(p["records_per_minute"] > 0 and p["send_seconds"] > 0 for p in paced), paced
+        (summary,) = events["record_rate_summary"]
+        assert summary["record_rate_records"] == 30, summary
+        assert summary["record_rate_jobs_limited"] == 3, summary
+        assert summary["record_rate_wait_seconds"] == totals["wait_seconds"], summary

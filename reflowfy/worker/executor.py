@@ -301,22 +301,35 @@ class WorkerExecutor(JobStore):
         return pacer
 
     @staticmethod
-    def _report_pacing(stats: JobStats, pacer: JobPacer) -> None:
-        """Keep what the record rate limit cost the job; log it when the job waited."""
+    def _report_pacing(stats: JobStats, pacer: JobPacer, send_seconds: float) -> None:
+        """Keep what the record rate limit cost the job; log it when the job waited.
+
+        The line carries the limit, what the job sent under it and how fast, so a query
+        on ``event: record_rate_paced`` shows which runs the limit held back and by how
+        much (the job's ``log_context`` adds execution_id/job_id/pipeline_name).
+        """
         pacer.finish()  # what it did not use goes to the run's next job on this worker
         stats.record_rate_tokens = pacer.tokens
         stats.record_rate_sends = pacer.sends
         stats.record_rate_carried = pacer.carried
         stats.record_rate_wait_seconds = pacer.wait_seconds
         if pacer.wait_seconds > 0:
+            per_minute = pacer.tokens / max(send_seconds, 0.001) * 60
             logger.info(
-                "Job paced by its record rate limit: %d records, waited %.2fs",
+                "Job paced by its record rate limit (%g/min): %d records in %.2fs, " "waited %.2fs",
+                stats.record_rate_limit,
                 pacer.tokens,
+                send_seconds,
                 pacer.wait_seconds,
                 extra={
                     "event": "record_rate_paced",
+                    "record_rate_limit": stats.record_rate_limit,
                     "record_rate_tokens": pacer.tokens,
+                    "record_rate_sends": pacer.sends,
+                    "record_rate_carried": pacer.carried,
                     "wait_seconds": round(pacer.wait_seconds, 3),
+                    "send_seconds": round(send_seconds, 3),
+                    "records_per_minute": round(per_minute, 1),
                 },
             )
 
@@ -558,7 +571,7 @@ class WorkerExecutor(JobStore):
                         await destination.send_with_retry(transformed_records, runtime_params)
                 finally:
                     if pacer is not None:
-                        self._report_pacing(stats, pacer)
+                        self._report_pacing(stats, pacer, time.time() - dest_start)
                 stats.destination_write_time = time.time() - dest_start
                 if isinstance(destination, RecordDestination):
                     # Logged by the destination as each failed; kept on the job here.

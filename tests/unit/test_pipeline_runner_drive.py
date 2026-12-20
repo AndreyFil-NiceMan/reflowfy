@@ -1356,3 +1356,146 @@ def test_the_lease_sweep_interval_comes_from_the_environment(
         check=True,
     ).stdout
     assert float(out.strip().splitlines()[-1]) == expected
+
+
+# ----- the in-flight cap of a record-limited execution -------------------------------
+
+
+@pytest.mark.parametrize(
+    "rate, expected",
+    [
+        (None, 1000),
+        (0.0, 1000),  # lifted mid-run
+        (60.0, 2),
+        (6000.0, 2),  # one job's lease a second: one sending, one queued
+        (6001.0, 4),
+        (60000.0, 20),
+        (10**9, 1000),  # never above MAX_IN_FLIGHT_JOBS
+    ],
+)
+def test_a_record_limit_keeps_a_few_jobs_in_flight(monkeypatch, rate, expected):
+    monkeypatch.setattr(loop_mod, "MAX_IN_FLIGHT_JOBS", 1000)
+    monkeypatch.setattr(loop_mod, "RECORD_RATE_JOBS_IN_FLIGHT", 2)
+    assert loop_mod.in_flight_cap(rate) == expected
+
+
+def test_the_cap_is_at_least_one_job(monkeypatch):
+    monkeypatch.setattr(loop_mod, "RECORD_RATE_JOBS_IN_FLIGHT", 0)
+    assert loop_mod.in_flight_cap(60.0) == 1
+
+
+def test_a_record_limited_execution_sends_only_its_cap_and_follows_a_change(
+    db, monkeypatch, caplog
+):
+    """Its jobs sleep in the workers, so a full window of them held every worker."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(loop_mod, "MAX_IN_FLIGHT_JOBS", 50)
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=600.0)
+    pending = _add_jobs(db, 10)
+    dispatcher = _Dispatcher(db, complete=False)
+    runner = _runner(db, dispatcher)
+    track = _track(time.time())
+
+    assert _step(runner, track) is None
+    assert dispatcher.sent == pending[:2]
+    assert _step(runner, track) is None
+    assert dispatcher.sent == pending[:2]  # both still in flight: nothing more
+    capped = [
+        r for r in caplog.records if getattr(r, "event", None) == "record_rate_in_flight_capped"
+    ]
+    assert len(capped) == 1  # logged when applied, not every pass
+    assert getattr(capped[0], "in_flight_cap") == 2
+    assert getattr(capped[0], "record_rate_limit") == 600.0
+
+    # PATCH …/rate-limit lifted it (0): the whole window again, and said so.
+    db.query(Execution).update({"record_rate_limit": 0.0})
+    db.commit()
+    assert _step(runner, track) is None
+    assert dispatcher.sent == pending
+    capped = [
+        r for r in caplog.records if getattr(r, "event", None) == "record_rate_in_flight_capped"
+    ]
+    assert [getattr(r, "in_flight_cap") for r in capped] == [2, 50]
+    assert getattr(capped[1], "record_rate_limit") is None
+
+
+def test_an_execution_with_no_record_limit_logs_no_cap(db, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    _execution(db, driver_id="me", driver_heartbeat_at=_now())
+    _add_jobs(db, 3)
+    _step(_runner(db, _Dispatcher(db, complete=False)), _track(time.time()))
+    assert not [
+        r for r in caplog.records if getattr(r, "event", None) == "record_rate_in_flight_capped"
+    ]
+
+
+def _limited_stats(tokens: int, wait: float, **extra: Any) -> Dict[str, Any]:
+    return {
+        "records_input": tokens,
+        "record_rate_limit": 600.0,
+        "record_rate_tokens": tokens,
+        "record_rate_wait_seconds": wait,
+        **extra,
+    }
+
+
+def test_the_end_of_a_record_limited_run_says_what_the_limit_did(db, caplog):
+    caplog.set_level(logging.INFO)
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=600.0)
+    ids = _add_jobs(db, 3, state="completed")
+    stats = [_limited_stats(10, 1.5), _limited_stats(5, 0.0), {"records_input": 2}]
+    for job_id, job_stats in zip(ids, stats):
+        db.query(Job).filter(Job.job_id == job_id).update({"stats": job_stats})
+    db.commit()
+
+    _step(_runner(db), _track(time.time()))
+
+    assert _exec(db).state == "completed"
+    (summary,) = [r for r in caplog.records if getattr(r, "event", None) == "record_rate_summary"]
+    assert getattr(summary, "record_rate_limit") == 600.0
+    assert getattr(summary, "record_rate_jobs_limited") == 2
+    assert getattr(summary, "record_rate_jobs_waited") == 1
+    assert getattr(summary, "record_rate_jobs_stopped") == 0
+    assert getattr(summary, "record_rate_records") == 15
+    assert getattr(summary, "record_rate_wait_seconds") == 1.5
+
+
+def test_a_run_with_no_limited_job_logs_no_summary(db, caplog):
+    caplog.set_level(logging.INFO)
+    _execution(db, driver_id="me", driver_heartbeat_at=_now())
+    _add_jobs(db, 2, state="completed")
+    _step(_runner(db), _track(time.time()))
+    assert _exec(db).state == "completed"
+    assert not [r for r in caplog.records if getattr(r, "event", None) == "record_rate_summary"]
+
+
+def test_a_summary_that_cannot_be_read_does_not_stop_the_run_settling(db, monkeypatch, caplog):
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=600.0)
+    _add_jobs(db, 1, state="completed")
+    runner = _runner(db)
+
+    def broken(_execution_id: str) -> None:
+        raise _db_error()
+
+    monkeypatch.setattr(runner.job_manager, "record_rate_totals", broken)
+    _step(runner, _track(time.time()))
+    assert _exec(db).state == "completed"
+    assert [r for r in caplog.records if getattr(r, "event", None) == "record_rate_summary_error"]
+
+
+def test_the_totals_count_stopped_jobs_and_are_none_without_a_limit(db):
+    _execution(db)
+    ids = _add_jobs(db, 2, state="completed")
+    jobs = JobManager(db)
+    assert jobs.record_rate_totals("e") is None
+    db.query(Job).filter(Job.job_id == ids[0]).update(
+        {"stats": _limited_stats(3, 2.0, record_rate_stopped=True)}
+    )
+    db.commit()
+    assert jobs.record_rate_totals("e") == {
+        "jobs_limited": 1,
+        "jobs_waited": 1,
+        "jobs_stopped": 1,
+        "records": 3,
+        "wait_seconds": 2.0,
+    }
