@@ -874,3 +874,20 @@ async def test_retry_failed_keeps_a_parked_jobs_stats(db, db_file, monkeypatch) 
     for _ in range(2):
         assert await _run(db_file, _payload()) is True
     assert _job(db).stats["records_output"] == 12
+
+
+async def test_a_resumed_fan_out_sends_fewer_records_than_its_window(db, db_file, monkeypatch):
+    # Two tokens a record: a resumed delivery looks at a slice's worth of records (5) and
+    # sends the 2 its tokens pay for; the position moves by those 2, not the window.
+    a, b = _Sent(tag="a"), _Sent(tag="b")
+    _register(monkeypatch, fan_out(a, b))
+    assert await _run(db_file, _payload()) is True
+    assert _job(db).parked_sent == 2
+    assert await _run(db_file, _payload()) is True
+    assert _job(db).parked_sent == 4
+    for _ in range(10):
+        if _job(db).state == "completed":
+            break
+        assert await _run(db_file, _payload()) is True
+    assert _job(db).state == "completed"
+    assert _ids(a.sent) == list(range(12)) and _ids(b.sent) == list(range(12))
