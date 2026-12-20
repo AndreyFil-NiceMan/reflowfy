@@ -509,7 +509,7 @@ class ExecutionManager:
                     "state": ExecutionState.RUNNING,
                     # Kept: the retry is the same run. Filled only on a row from before
                     # the column, like update_execution_state's move to running.
-                    "started_at": func.coalesce(Execution.started_at, now),
+                    "started_at": func.coalesce(Execution.started_at, utc_now()),
                     "completed_at": None,
                     "error_message": None,
                     # Its next end fires the hooks again (they reported the run before

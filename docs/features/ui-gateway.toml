@@ -601,6 +601,7 @@ unit = [
     "tests/unit/test_db_clock.py::test_a_worker_whose_clock_runs_behind_stamps_the_database_time",
     "tests/unit/test_db_clock.py::test_a_retried_errors_time_is_the_databases_too",
     "tests/unit/test_db_clock.py::TestTheManagersWrites::test_an_execution_starts_on_the_database_clock",
+    "tests/unit/test_db_clock.py::TestTheManagersWrites::test_a_reopened_row_from_before_the_column_starts_on_the_database_clock",
     "tests/unit/test_db_clock.py::test_the_jobs_per_minute_read_back_on_the_database_clock",
     "tests/unit/test_system_health.py::TestPostgres::test_connections_of_max_on_postgresql",
     "tests/unit/test_db_clock.py::TestPipelineStartsUpdatedAt::test_an_insert_stamps_it",

@@ -117,6 +117,20 @@ class TestTheManagersWrites:
         assert started is not None
         _on_the_database_clock(started.started_at, before)
 
+    def test_a_reopened_row_from_before_the_column_starts_on_the_database_clock(
+        self, db, monkeypatch
+    ):
+        """/retry-failed on a row with no started_at fills it, from the same clock."""
+        _execution(db, state="failed")
+        monkeypatch.setattr(execution_mod, "datetime", _BehindClock)
+        before = _utc()
+
+        reopened = ExecutionManager(db).reopen_execution("e")
+
+        assert reopened is not None
+        db.expire_all()
+        _on_the_database_clock(db.query(Execution).one().started_at, before)
+
     def test_a_cancelled_job_ends_on_the_database_clock(self, db, monkeypatch):
         _execution(db)
         _job(db, "pending")
