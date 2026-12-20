@@ -353,6 +353,8 @@ class TestLease:
         monkeypatch.setattr(sync, "_sync_once", then_taken_over)
         sync.tick()
         assert clickhouse.ids("job_outcomes", "job_id") == ["j0", "j1"]  # one batch, no more
+        # The new holder reports the lag; this manager's gauge says nothing.
+        assert metrics.analytics_sync_lag_seconds.collect()[0].samples == []
 
     def test_a_released_lease_is_free_at_once(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse

@@ -363,8 +363,7 @@ class AnalyticsSync(PeriodicTask):
         db = self._session_factory()
         try:
             if not self._take_lease(db):
-                # The holder reports the lag: a gauge left here would show a stale value.
-                metrics.analytics_sync_lag_seconds.clear()
+                self._stand_by()
                 return
             if not self._schema_ready:
                 try:
@@ -379,6 +378,7 @@ class AnalyticsSync(PeriodicTask):
                         # A long drain keeps the lease fresh; one lost meanwhile (this
                         # manager stalled past it) is the new holder's to drain
                         if not self._take_lease(db):
+                            self._stand_by()
                             return
                 except Exception as exc:
                     db.rollback()
@@ -391,6 +391,12 @@ class AnalyticsSync(PeriodicTask):
             self._failures = 0
         finally:
             db.close()
+
+    @staticmethod
+    def _stand_by() -> None:
+        """Another manager holds the lease: it reports the lag, and a gauge left here would
+        show this manager's last value while nothing is copied by it."""
+        metrics.analytics_sync_lag_seconds.clear()
 
     def _report_lag(self, db: Session) -> None:
         """Every stream's lag, read from Postgres, after a tick that stopped short (the
@@ -625,7 +631,7 @@ class AnalyticsSync(PeriodicTask):
         state.synced_at = utc_now()
         db.commit()
         logger.info(
-            "Analytics sync copied %d %s row(s) to ClickHouse",
+            "Analytics sync copied %d %s (by id, with every table's rows) to ClickHouse",
             rows,
             state.stream,
             extra={
