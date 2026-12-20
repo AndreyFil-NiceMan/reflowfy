@@ -404,6 +404,27 @@ class TestFailures:
         sync.tick()
         assert empty.ids("executions", "execution_id") == ["e1"]
 
+    def test_a_failed_stream_has_the_schema_checked_again(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        sync = make_sync(factory, clickhouse)
+        checks: List[int] = []
+        check = sync._check_schema
+        monkeypatch.setattr(sync, "_check_schema", lambda: (checks.append(1), check())[1])
+        sync.tick()
+        sync.tick()
+        assert len(checks) == 1  # once while it works
+        add_execution(db)
+        clickhouse.fail_inserts = OSError("table gone")
+        sync.tick()
+        clickhouse.fail_inserts = None
+        del clickhouse.tables["executions"]  # the table was dropped: named, not retried
+        with pytest.raises(SchemaNotReady, match="executions"):
+            check()
+        sync.tick()
+        assert len(checks) == 2
+        assert clickhouse.ids("executions", "execution_id") == []
+
     def test_a_table_without_its_dedup_window_stops_the_sync(
         self, factory: Any, clickhouse: FakeClickHouse
     ) -> None:

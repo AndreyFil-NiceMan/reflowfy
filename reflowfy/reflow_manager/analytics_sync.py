@@ -379,6 +379,9 @@ class AnalyticsSync(PeriodicTask):
                             return
                 except Exception as exc:
                     db.rollback()
+                    # Checked again next tick: a table dropped since is then named, with
+                    # what to run, instead of failing every insert by type alone
+                    self._schema_ready = False
                     self._failed(name, exc)
                     return
             self._failures = 0

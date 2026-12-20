@@ -7,7 +7,8 @@ analytics_sync_state), every ANALYTICS_SYNC_INTERVAL_SECONDS and at once when an
 ends. Per stream a watermark plus an overlap window (rows committed late behind it are sent
 if ClickHouse lacks them), a pending batch with its dedup token resent after a crash, and the
 schema checked before anything is sent (missing tables or no dedup window: nothing sent, the
-log names what is wrong and says to run `reflowfy analytics init`). Rows are redacted as the
+log names what is wrong and says to run `reflowfy analytics init`; checked again after any
+failed stream, so a table dropped later is named too). Rows are redacted as the
 routes show them; a push run's records are a count (a failed job's traceback cut to
 ANALYTICS_TRACEBACK_MAX_CHARS). Postgres stays the truth: a failed insert backs off and never
 touches a run. The client speaks HTTP or HTTPS (CLICKHOUSE_CA_CERT), reads with
@@ -38,6 +39,7 @@ unit = [
     "tests/unit/test_analytics_sync.py::TestLease::test_a_lease_lost_mid_drain_stops_the_drain",
     "tests/unit/test_analytics_sync.py::TestFailures::test_a_failed_insert_backs_off_and_logs_once_a_minute",
     "tests/unit/test_analytics_sync.py::TestFailures::test_a_schema_not_ready_is_named_and_nothing_sent",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_a_failed_stream_has_the_schema_checked_again",
     "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_nudge_wakes_the_running_sync",
     "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_off_it_starts_nothing",
     "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_on_it_listens_for_ends_and_stops_cleanly",
