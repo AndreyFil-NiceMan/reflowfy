@@ -669,15 +669,33 @@ def unsynced_failed_jobs(
     ).all()
     if not near:
         return after
-    if client is None:
+    present = _jobs_in_history(client, execution_id, settings)
+    if present is None:
         return after + len(near)
-    rows = client.query_rows(
-        f"SELECT job_id, completed_at FROM {settings.database}.job_outcomes "
-        "WHERE execution_id = {execution:String}",
-        {"execution": execution_id},
-    )
-    present = {(str(r[0]), _ms(r[1])) for r in rows}
     return after + sum(1 for job_id, at in near if (job_id, _ms(at)) not in present)
+
+
+def _jobs_in_history(
+    client: Optional[HistoryClient], execution_id: str, settings: AnalyticsSettings
+) -> Optional[Set[Tuple[str, int]]]:
+    """The (job_id, completed_at ms) rows ClickHouse holds for the execution; None when
+    it cannot say: not connected, or the query failed (a timeout, a missing table)."""
+    if client is None:
+        return None
+    try:
+        rows = client.query_rows(
+            f"SELECT job_id, completed_at FROM {settings.database}.job_outcomes "
+            "WHERE execution_id = {execution:String}",
+            {"execution": execution_id},
+        )
+    except Exception as exc:
+        logger.warning(
+            "ClickHouse failed while checking a retry (%s)",
+            type(exc).__name__,
+            extra={"event": "analytics_unreachable", "error_type": type(exc).__name__},
+        )
+        return None
+    return {(str(r[0]), _ms(r[1])) for r in rows}
 
 
 def failed_jobs_waiting(

@@ -476,6 +476,11 @@ class TestTheRestOfTheManager:
         assert analytics_sync.unsynced_failed_jobs(db, "e1", clickhouse, cfg) == 0
         # Within the overlap: ClickHouse is asked; unreachable counts it
         assert analytics_sync.unsynced_failed_jobs(db, "e1", None, cfg) == 1
+        # Connected, but the query fails (a timeout, a dropped table): it cannot tell
+        # either, so it counts the job rather than raising (a 500, even with force)
+        clickhouse.fail_queries = TimeoutError("timed out")
+        assert analytics_sync.unsynced_failed_jobs(db, "e1", clickhouse, cfg) == 1
+        clickhouse.fail_queries = None
         add_job(db, "j2", state="failed", seconds=5)
         assert analytics_sync.unsynced_failed_jobs(db, "e1", clickhouse, cfg) == 1
 

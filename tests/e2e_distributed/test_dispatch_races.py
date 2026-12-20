@@ -64,8 +64,12 @@ def _logged(event: str, execution_id: str, timeout: float = 45) -> bool:
 def test_a_rate_change_while_another_writer_makes_the_bucket_lands(
     manager: Manager, sink: Sink, channel: str, params: Params, engine: Engine
 ) -> None:
-    records = _records(20)
-    execution_id = manager.run(PIPELINE, params(records=records), rate_limit=6)
+    # The run has no job rate, so its job bucket is made by nothing but the PATCH; this
+    # test inserts that key first and holds it open. Paused, the run cannot end before
+    # the PATCH (which would answer 409); it is resumed once the rate has changed.
+    records = _records(200)
+    execution_id = manager.run(PIPELINE, params(records=records))
+    assert manager.post(f"/executions/{execution_id}/pause").status_code == 200
     with engine.connect() as other, ThreadPoolExecutor(1) as pool:
         insert = other.begin()
         other.execute(
@@ -74,19 +78,19 @@ def test_a_rate_change_while_another_writer_makes_the_bucket_lands(
                 " (pipeline_name, tokens, max_tokens, refill_rate, last_update)"
                 " VALUES (:key, 1, 1, 1, now() AT TIME ZONE 'utc')"
             ),
-            {"key": f"{PIPELINE}:{execution_id}:records"},
+            {"key": f"{PIPELINE}:{execution_id}"},
         )
         patch = pool.submit(
             manager.http.patch,
             f"/executions/{execution_id}/rate-limit",
-            # 0 (lifted): the record bucket is still made, at 0, through the same path;
-            # a limit would refuse this pipeline's batch request
-            json={"rate_limit": 6000, "record_rate_limit": 0},
+            json={"rate_limit": 6000},
         )
-        time.sleep(2)  # the PATCH waits on this insert's key
+        time.sleep(2)  # the PATCH is waiting on this insert's key now
+        assert not patch.done(), patch.result().text
         insert.commit()
         answer = patch.result(timeout=30)
     assert answer.status_code == 200, answer.text
+    assert manager.post(f"/executions/{execution_id}/resume").status_code == 200
 
     stats = manager.wait(execution_id, timeout=180)
     assert stats["state"] == "completed" and stats["rate_limit"] == 6000, stats
