@@ -421,6 +421,8 @@ cmd_up() {
     # --remove-orphans: both files are one compose project, so each file's services
     # are the other's "orphans".
     infra_compose up -d
+    timer_start "ClickHouse tables"
+    init_clickhouse || return 1
     local services
     mapfile -t services < <(app_services)
     app_compose up -d --no-build postgres "${services[@]}"
@@ -463,6 +465,8 @@ cmd_reset() {
     reset_kafka_topics
     timer_start "reset Elasticsearch"
     reset_elasticsearch
+    timer_start "reset ClickHouse"
+    init_clickhouse --fresh
     timer_start "restart mocks"
     reset_mocks
     sync_pipelines

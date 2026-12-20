@@ -108,6 +108,27 @@ services:
       retries: 5
 
   # ============================================================================
+  # ClickHouse (the analytics history; the manager syncs into it)
+  # ============================================================================
+
+  e2e-clickhouse:
+    image: ${E2E_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:25.8}
+    container_name: reflofy-e2e-clickhouse
+    ports:
+      - '8124:8123'
+    environment:
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: e2e
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    networks:
+      - reflowfy-network
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://localhost:8123/ping || exit 1']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # ============================================================================
   # Kafka with SASL_PLAINTEXT (for E2E Tests)
   # ============================================================================
 

@@ -80,6 +80,16 @@ services:
       ELASTIC_LOG_CA_CERTS: ${ELASTIC_LOG_CA_CERTS:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
+      # Run history in ClickHouse, kept after Postgres purges it. Off unless .env sets
+      # ANALYTICS_ENABLED=true; `docker compose --profile analytics up -d` runs the
+      # ClickHouse below, then `reflowfy analytics init` makes its tables.
+      ANALYTICS_ENABLED: ${ANALYTICS_ENABLED:-false}
+      CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-reflowfy}
+      CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE:-reflowfy}
+      ANALYTICS_RETENTION_DAYS: ${ANALYTICS_RETENTION_DAYS:-30}
+      ANALYTICS_SYNC_INTERVAL_SECONDS: ${ANALYTICS_SYNC_INTERVAL_SECONDS:-10}
     networks:
       - reflowfy-network
     healthcheck:
@@ -94,6 +104,27 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
+
+  # ClickHouse - run history (only with --profile analytics)
+  clickhouse:
+    image: ${CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:25.8}
+    container_name: reflowfy-clickhouse
+    profiles: ['analytics']
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-reflowfy}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports:
+      - '8123:8123'
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    networks:
+      - reflowfy-network
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://localhost:8123/ping || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
   # Reflowfy API - Main API service
   api:
@@ -153,3 +184,4 @@ networks:
 
 volumes:
   postgres_data:
+  clickhouse_data:

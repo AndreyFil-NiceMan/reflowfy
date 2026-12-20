@@ -43,6 +43,7 @@ from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.reflow_manager.redaction import public_row, redact_row
 from reflowfy.store.db_clock import database_now, utc_now
+from reflowfy.store.json_sql import json_list_length
 from reflowfy.store.models import AnalyticsSyncState, Execution, Job, PipelineStart
 from reflowfy.store.states import ExecutionState, JobState
 
@@ -206,7 +207,7 @@ class _Starts(_Stream):
     def read(self, db: Session, where: ColumnElement[bool], limit: Optional[int]) -> List[_Read]:
         # A push target's records (up to 10 000 a row) stay in Postgres: counted there.
         query = (
-            select(PipelineStart, func.json_array_length(PipelineStart.records))
+            select(PipelineStart, json_list_length(PipelineStart.records))
             .options(defer(PipelineStart.records))
             .where(self.finished(), where)
             .order_by(self.ts, self.id)

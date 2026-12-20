@@ -483,6 +483,39 @@ def test_drive_loop_survives_a_database_outage(db, monkeypatch):
 # ----- dispatch-loop ownership lease ---------------------------------------------
 
 
+def test_a_loop_standing_by_does_not_take_a_cancelled_runs_stale_lease(db, monkeypatch, caplog):
+    """Cancelled while it stood by, then the other loop's lease went stale before the next
+    try: the claim refuses a run that is no longer running, so the loop never owns it
+    (it took the lease and only then saw the cancel)."""
+    db.query(Execution).update({"driver_id": "other", "driver_heartbeat_at": _now()})
+    db.commit()
+    tries: List[float] = []
+
+    async def _meanwhile(seconds: float) -> bool:
+        tries.append(seconds)
+        db.query(Execution).update(
+            {"state": "cancelled", "driver_heartbeat_at": _now() - timedelta(seconds=300)}
+        )
+        db.commit()
+        return False
+
+    monkeypatch.setattr(loop_mod, "_wait_unless_stopping", _meanwhile)
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), MagicMock())
+    caplog.set_level(logging.INFO, logger="reflowfy.reflow_manager.drive_loop")
+
+    assert asyncio.run(runner._wait_for_driver_lease("e", "me")) is False
+    assert len(tries) == 1
+    db.expire_all()
+    assert db.query(Execution).one().driver_id == "other"
+    assert [r for r in caplog.records if getattr(r, "event", "") == "driver_standby"]
+
+
+def test_a_claim_limited_to_states_refuses_others(db):
+    em = ExecutionManager(db)
+    assert em.claim_driver("e", "A", lease_seconds=120, in_states=("paused",)) is False
+    assert em.claim_driver("e", "A", lease_seconds=120, in_states=("running",)) is True
+
+
 def test_driver_lease_claim_heartbeat_takeover(db):
     em = ExecutionManager(db)
     assert em.claim_driver("e", "A", lease_seconds=120) is True

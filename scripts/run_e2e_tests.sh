@@ -364,6 +364,9 @@ if [ "$SKIP_DOCKER" = false ]; then
         exit 1
     }
 
+    timer_start "ClickHouse tables"
+    init_clickhouse --fresh || exit 1
+
     # Build the app images once, with the layer cache. Every image layer that matters
     # is keyed on its content (the new base image, src/, tests/), so a cached build
     # cannot ship stale code. `reflowfy run --build` would rebuild everything with

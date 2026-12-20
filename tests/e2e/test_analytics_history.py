@@ -1,0 +1,256 @@
+"""E2E: the manager copies run history to ClickHouse (``ANALYTICS_ENABLED`` in the e2e
+stack, tables made by ``reflowfy analytics init`` in scripts/e2e_lib.sh).
+
+- What ClickHouse holds for a run matches the Postgres rows: the execution, one outcome
+  per job (completed, failed, skipped), one row per step, the hourly rollup.
+- ``/retry-failed`` once the failure is copied: the re-run's failure is a second row.
+- The history outlives the Postgres purge (restarts the manager: serial).
+- The real tables keep a batch inserted twice with one token once, rollup included.
+"""
+
+import os
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterator, List
+
+import httpx
+import pytest
+from sqlalchemy import create_engine, text
+
+from tests.e2e.clickhouse_history import DATABASE, query, wait_until_copied
+from tests.e2e.polling import POLL_INTERVAL
+from tests.e2e.test_history_housekeeping import _restart_manager
+from tests.e2e.test_reflow_manager import DATABASE_URL
+
+REFLOW_MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
+PIPELINE = "e2e_analytics_history"
+
+
+@pytest.fixture(scope="module")
+def client(check_reflow_manager: Any) -> Iterator[httpx.Client]:
+    with httpx.Client(base_url=REFLOW_MANAGER_URL, timeout=60.0) as c:
+        yield c
+
+
+def _run(client: httpx.Client, records: List[Dict[str, Any]]) -> str:
+    response = client.post(
+        "/run", json={"pipeline_name": PIPELINE, "runtime_params": {"records": records}}
+    )
+    assert response.status_code == 202, response.text
+    return str(response.json()["execution_id"])
+
+
+def _ended(client: httpx.Client, execution_id: str, max_wait: float = 120) -> Dict[str, Any]:
+    deadline = time.time() + max_wait
+    stats: Dict[str, Any] = {}
+    while time.time() < deadline:
+        stats = client.get(f"/executions/{execution_id}/stats").json()
+        if stats.get("state") in ("completed", "failed", "cancelled"):
+            return stats
+        time.sleep(POLL_INTERVAL)
+    raise TimeoutError(f"{execution_id} did not end: {stats}")
+
+
+def _postgres_jobs(execution_id: str) -> List[Dict[str, Any]]:
+    engine = create_engine(DATABASE_URL)
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT job_id, state, stats->>'skip_reason' AS skip_reason, "
+                    "(stats->>'records_output')::int AS records_output, "
+                    "json_array_length(stats->'steps') AS steps "
+                    "FROM jobs WHERE execution_id = :id ORDER BY job_id"
+                ),
+                {"id": execution_id},
+            ).mappings()
+            return [dict(r) for r in rows]
+    finally:
+        engine.dispose()
+
+
+def _outcomes(execution_id: str) -> List[Dict[str, Any]]:
+    return query(
+        f"SELECT job_id, outcome, records_output, completed_at "
+        f"FROM {DATABASE}.job_outcomes FINAL WHERE execution_id = {{id:String}} "
+        "ORDER BY job_id, completed_at",
+        id=execution_id,
+    )
+
+
+MIXED = [
+    {"id": 1},
+    {"id": 2},
+    {"id": 3, "fail": True},
+    {"id": 4},
+    {"id": 5, "skip": True},
+    {"id": 6},
+]
+
+
+def test_a_runs_history_matches_postgres(client: httpx.Client) -> None:
+    hourly_before = _hourly_jobs()
+    execution_id = _run(client, MIXED)
+    stats = _ended(client, execution_id)
+    assert stats["state"] == "failed"
+    wait_until_copied([execution_id])
+
+    jobs = _postgres_jobs(execution_id)
+    expected = {
+        j["job_id"]: "skipped" if j["state"] == "completed" and j["skip_reason"] else j["state"]
+        for j in jobs
+    }
+    assert sorted(expected.values()) == ["completed", "failed", "skipped"]
+    outcomes = _outcomes(execution_id)
+    assert {o["job_id"]: o["outcome"] for o in outcomes} == expected
+    # JSON output quotes 64-bit integers: UInt64 counts come back as strings
+    assert {o["job_id"]: int(o["records_output"]) for o in outcomes} == {
+        j["job_id"]: j["records_output"] or 0 for j in jobs
+    }
+    steps = query(
+        f"SELECT count() AS n FROM {DATABASE}.job_steps FINAL WHERE execution_id = {{id:String}}",
+        id=execution_id,
+    )
+    assert int(steps[0]["n"]) == sum(j["steps"] or 0 for j in jobs)
+
+    [execution] = query(
+        f"SELECT state, total_jobs, jobs_completed, jobs_failed, jobs_skipped, params_redacted "
+        f"FROM {DATABASE}.executions FINAL WHERE execution_id = {{id:String}}",
+        id=execution_id,
+    )
+    assert execution["state"] == "failed" and int(execution["total_jobs"]) == 3
+    assert (execution["jobs_completed"], execution["jobs_failed"], execution["jobs_skipped"]) == (
+        1,
+        1,
+        1,
+    )
+    # A push run's records are not history: only their count
+    assert '"records": {"count": 6}' in execution["params_redacted"]
+    assert _hourly_jobs() - hourly_before == 3
+
+
+def _hourly_jobs() -> int:
+    rows = query(
+        f"SELECT countMerge(jobs) AS n FROM {DATABASE}.pipeline_hourly "
+        "WHERE pipeline_name = {p:String}",
+        p=PIPELINE,
+    )
+    return int(rows[0]["n"]) if rows else 0
+
+
+def test_a_retried_failure_adds_a_second_row(client: httpx.Client) -> None:
+    execution_id = _run(client, [{"id": 1, "fail": True}, {"id": 2}])
+    _ended(client, execution_id)
+    wait_until_copied([execution_id])
+    [failed] = [j["job_id"] for j in _postgres_jobs(execution_id) if j["state"] == "failed"]
+
+    deadline = time.time() + 30
+    response = client.post(f"/executions/{execution_id}/retry-failed")
+    while response.status_code == 409 and time.time() < deadline:  # the job not yet copied
+        time.sleep(POLL_INTERVAL)
+        response = client.post(f"/executions/{execution_id}/retry-failed")
+    assert response.status_code == 200, response.text
+    assert response.json()["requeued"] == 1
+    _ended(client, execution_id)
+
+    deadline = time.time() + 60
+    rows: List[Dict[str, Any]] = []
+    while time.time() < deadline:
+        rows = [o for o in _outcomes(execution_id) if o["job_id"] == failed]
+        if len(rows) == 2:
+            break
+        time.sleep(POLL_INTERVAL)
+    assert [r["outcome"] for r in rows] == ["failed", "failed"], rows
+    assert rows[0]["completed_at"] < rows[1]["completed_at"]
+
+
+def test_history_outlives_the_postgres_purge(client: httpx.Client) -> None:
+    execution_id = _run(client, [{"id": 1}, {"id": 2}, {"id": 3}])
+    assert _ended(client, execution_id)["state"] == "completed"
+    wait_until_copied([execution_id])
+    copied = _outcomes(execution_id)
+
+    engine = create_engine(DATABASE_URL)
+    try:
+        # Ended 30 h ago (EXECUTION_RETENTION_HOURS is 24): behind the sync's watermark,
+        # copied already, so the sweep at the manager's start deletes it.
+        long_ago = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=30)
+        with engine.begin() as connection:
+            connection.execute(
+                text("UPDATE executions SET completed_at = :t WHERE execution_id = :id"),
+                {"t": long_ago, "id": execution_id},
+            )
+        _restart_manager()
+        deadline = time.time() + 60
+        left = 1
+        while time.time() < deadline:
+            with engine.connect() as connection:
+                left = connection.execute(
+                    text("SELECT count(*) FROM executions WHERE execution_id = :id"),
+                    {"id": execution_id},
+                ).scalar_one()
+            if not left:
+                break
+            time.sleep(POLL_INTERVAL)
+        assert left == 0, "the sweep kept a run it had copied"
+    finally:
+        engine.dispose()
+
+    assert _outcomes(execution_id) == copied
+    assert query(
+        f"SELECT state FROM {DATABASE}.executions FINAL WHERE execution_id = {{id:String}}",
+        id=execution_id,
+    ) == [{"state": "completed"}]
+
+
+def test_a_batch_inserted_twice_with_its_token_is_stored_once() -> None:
+    from reflowfy.analytics import schema
+    from reflowfy.analytics.client import connect
+    from reflowfy.analytics.settings import AnalyticsSettings
+    from tests.e2e.clickhouse_history import CLICKHOUSE_PASSWORD, CLICKHOUSE_URL
+
+    pipeline = f"e2e_dedup_{uuid.uuid4().hex[:8]}"
+    at = datetime.now(timezone.utc)
+    row = dict.fromkeys(schema.JOB_COLUMNS, 0)
+    row.update(
+        job_id="j1",
+        execution_id="e1",
+        pipeline_name=pipeline,
+        outcome="completed",
+        state="completed",
+        error_type="",
+        error_message="",
+        error_traceback="",
+        destination_type="",
+        duration_ms=1.0,
+        destination_write_ms=0.0,
+        step_retries={},
+        error_history=[],
+        skip_reason="",
+        skip_reasons={},
+        started_pipelines={},
+        created_at=at,
+        dispatched_at=None,
+        completed_at=at,
+    )
+    client = connect(
+        AnalyticsSettings(enabled=True, url=CLICKHOUSE_URL, password=CLICKHOUSE_PASSWORD)
+    )
+    try:
+        values = [tuple(row[c] for c in schema.JOB_COLUMNS)]
+        for _ in range(2):  # a batch whose answer was lost, sent again
+            client.insert(f"{DATABASE}.job_outcomes", values, schema.JOB_COLUMNS, pipeline)
+    finally:
+        client.close()
+
+    stored = query(
+        f"SELECT count() AS n FROM {DATABASE}.job_outcomes WHERE pipeline_name = {{p:String}}",
+        p=pipeline,
+    )
+    rolled = query(
+        f"SELECT countMerge(jobs) AS n FROM {DATABASE}.pipeline_hourly "
+        "WHERE pipeline_name = {p:String}",
+        p=pipeline,
+    )
+    assert (int(stored[0]["n"]), int(rolled[0]["n"])) == (1, 1)

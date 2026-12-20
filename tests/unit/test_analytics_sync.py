@@ -572,3 +572,39 @@ class TestEdges:
         make_sync(factory, clickhouse).tick()
         clickhouse.fail_queries = AssertionError("ClickHouse must not be asked")
         assert analytics_sync.unsynced_failed_jobs(db, "e1", clickhouse, settings()) == 0
+
+
+class TestRecordCounts:
+    def test_a_start_without_a_list_of_records_counts_none(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        for child, records in [("c-list", [{"a": 1}, {"a": 2}, {"a": 3}]), ("c-none", None)]:
+            db.add(
+                PipelineStart(
+                    execution_id=child,
+                    parent_execution_id="e1",
+                    parent_job_id="j1",
+                    pipeline_name="child",
+                    params={},
+                    records=records,  # None is stored as the JSON null
+                    created_at=NOW,
+                    updated_at=NOW,
+                )
+            )
+        db.commit()
+        make_sync(factory, clickhouse).tick()
+        counts = {r["child_execution_id"]: r["records"] for r in clickhouse.rows["pipeline_starts"]}
+        assert counts == {"c-list": 3, "c-none": 0}
+
+    def test_on_postgres_a_scalar_is_not_measured(self) -> None:
+        from sqlalchemy.dialects import postgresql
+
+        from reflowfy.store.json_sql import json_list_length
+
+        sql = str(
+            select(json_list_length(PipelineStart.records)).compile(dialect=postgresql.dialect())
+        )
+        assert (
+            "CASE WHEN json_typeof(pipeline_starts.records) = 'array' "
+            "THEN json_array_length(pipeline_starts.records) END"
+        ) in sql

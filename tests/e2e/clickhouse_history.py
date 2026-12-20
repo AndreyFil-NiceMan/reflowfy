@@ -1,0 +1,80 @@
+"""Reading the e2e ClickHouse (``E2E_CLICKHOUSE_URL``, the tables `reflowfy analytics init`
+made) from the tests: a query, and a wait for the sync to have copied what a test made."""
+
+import json
+import os
+import time
+from datetime import datetime
+from typing import Any, Dict, Iterable, List, Optional
+
+import httpx
+from sqlalchemy import create_engine, text
+
+from tests.e2e.polling import POLL_INTERVAL
+
+CLICKHOUSE_URL = os.getenv("E2E_CLICKHOUSE_URL", "http://localhost:8124")
+CLICKHOUSE_PASSWORD = os.getenv("E2E_CLICKHOUSE_PASSWORD", "e2e")
+DATABASE = "reflowfy"
+
+
+def query(sql: str, **params: Any) -> List[Dict[str, Any]]:
+    """Rows of ``sql`` (``{name:Type}`` placeholders bound from ``params``)."""
+    response = httpx.post(
+        CLICKHOUSE_URL,
+        params={"default_format": "JSONEachRow", **{f"param_{k}": v for k, v in params.items()}},
+        content=sql,
+        auth=("default", CLICKHOUSE_PASSWORD),
+        timeout=30,
+    )
+    assert response.status_code == 200, response.text
+    return [json.loads(line) for line in response.text.splitlines() if line]
+
+
+def wait_until_copied(
+    ids: Iterable[str],
+    table: str = "executions",
+    column: str = "execution_id",
+    timeout: float = 60,
+) -> None:
+    """Until ``table`` in ClickHouse holds every one of ``ids`` (the sync copies an ended
+    run within about a second: ``ANALYTICS_SYNC_INTERVAL_SECONDS`` is 1 in the e2e stack).
+    """
+    wanted = sorted(set(ids))
+    deadline = time.time() + timeout
+    found: List[str] = []
+    while time.time() < deadline:
+        found = sorted(
+            str(r[column])
+            for r in query(
+                f"SELECT DISTINCT {column} FROM {DATABASE}.{table} "
+                f"WHERE has({{ids:Array(String)}}, {column})",
+                ids="[" + ",".join(f"'{i}'" for i in wanted) + "]",
+            )
+        )
+        if found == wanted:
+            return
+        time.sleep(POLL_INTERVAL)
+    raise AssertionError(f"not copied to {table}: {sorted(set(wanted) - set(found))}")
+
+
+def wait_for_watermark(database_url: str, stream: str, at_least: datetime, timeout: float = 60) -> None:
+    """Until the sync's ``stream`` watermark (``analytics_sync_state``) is at or past
+    ``at_least``: what the retention sweep's hold asks of a row. A row behind it is
+    history or never will be (stamped before rows already copied); a row past it is held.
+    """
+    engine = create_engine(database_url)
+    deadline = time.time() + timeout
+    mark: Optional[datetime] = None
+    try:
+        while time.time() < deadline:
+            with engine.connect() as connection:
+                mark = connection.execute(
+                    text("SELECT watermark_ts FROM analytics_sync_state WHERE stream = :s"),
+                    {"s": stream},
+                ).scalar_one_or_none()
+            if mark is not None and mark >= at_least:
+                return
+            time.sleep(POLL_INTERVAL)
+    finally:
+        engine.dispose()
+    raise AssertionError(f"the {stream} watermark ({mark}) did not reach {at_least}")

@@ -251,7 +251,7 @@ def test_the_drive_loop_creates_the_record_bucket_before_dispatching(db) -> None
 
 
 def test_the_drive_loop_deletes_both_buckets_once_the_execution_ended(db) -> None:
-    _execution(db, "completed")
+    _execution(db, "running")  # every job done: the loop settles it, then drops both
     limiter = RateLimiter(db)
     limiter.ensure_bucket(f"{PIPE}:e", 60.0)
     limiter.ensure_bucket(record_bucket_key(PIPE, "e"), 60.0)
@@ -265,6 +265,7 @@ def test_the_drive_loop_deletes_both_buckets_once_the_execution_ended(db) -> Non
 
     runner = PipelineRunner(ExecutionManager(db), JobManager(db), _Dispatcher())
     asyncio.run(runner._drive_async("e", PIPE, 60.0, "me"))
+    assert db.get(Execution, "e").state == "completed"
     assert _buckets(db) == {}
 
 

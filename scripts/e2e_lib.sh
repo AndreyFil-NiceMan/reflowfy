@@ -37,6 +37,8 @@ E2E_KAFKA_CONTAINER="reflofy-e2e-kafka"
 E2E_POSTGRES_CONTAINER="reflofy-e2e-postgres"
 E2E_MOCK_CONTAINERS=(reflofy-e2e-mock-http reflofy-e2e-mock-api)
 E2E_ES_URL="http://localhost:9201"
+E2E_CLICKHOUSE_URL="http://localhost:8124"
+E2E_CLICKHOUSE_PASSWORD="e2e"
 E2E_MANAGER_URL="http://localhost:8002"
 E2E_API_URL="http://localhost:8003"
 
@@ -244,6 +246,22 @@ wait_for_stack() {
     }
 }
 
+# The history tables, made as a user makes them (`reflowfy analytics init`), before the
+# manager starts: its sync waits for them. With --fresh the database is dropped first.
+init_clickhouse() {
+    wait_for_service "$E2E_CLICKHOUSE_URL/ping" "ClickHouse" 90 || return 1
+    if [ "${1:-}" = --fresh ]; then
+        curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" \
+            --data-binary 'DROP DATABASE IF EXISTS reflowfy SYNC' > /dev/null || return 1
+    fi
+    CLICKHOUSE_URL="$E2E_CLICKHOUSE_URL" CLICKHOUSE_PASSWORD="$E2E_CLICKHOUSE_PASSWORD" \
+        uv run --no-sync python -m reflowfy.cli.main analytics init > /dev/null || {
+        log_error "reflowfy analytics init failed"
+        return 1
+    }
+    log_success "ClickHouse history tables ready"
+}
+
 # ------------------------------------------------------------------------------
 # Kafka topics
 # ------------------------------------------------------------------------------
@@ -335,6 +353,10 @@ configure_workspace() {
     # Trace as production does with a collector: the services export their spans to
     # the mock HTTP server's OTLP receiver (/v1/traces), and log lines carry trace.id.
     printf 'OTEL_EXPORTER_OTLP_ENDPOINT=http://reflofy-e2e-mock-http:8091\n' >> .env
+    # Copy history to the e2e ClickHouse (init_clickhouse makes its tables), every
+    # second so a test reads a run's history moments after it ends.
+    printf 'ANALYTICS_ENABLED=true\nCLICKHOUSE_URL=http://reflofy-e2e-clickhouse:8123\n' >> .env
+    printf 'CLICKHOUSE_PASSWORD=%s\nANALYTICS_SYNC_INTERVAL_SECONDS=1\n' "$E2E_CLICKHOUSE_PASSWORD" >> .env
 
     # Point Kafka to the internal e2e-kafka container
     sed -i "s|KAFKA_BOOTSTRAP_SERVERS: 'ignored:9092'|KAFKA_BOOTSTRAP_SERVERS: 'reflofy-e2e-kafka:29092'|g" docker-compose.yml
@@ -385,6 +407,7 @@ seed_test_data() {
 
 # What the host-side tests read to reach the services.
 export_test_env() {
+    export E2E_CLICKHOUSE_URL E2E_CLICKHOUSE_PASSWORD
     export SQL_CONNECTION_URL="postgresql://reflowfy:reflowfy@localhost:5433/reflowfy"
     export ELASTICSEARCH_URL="$E2E_ES_URL"
     # Kafka SASL config for tests running on the host

@@ -223,7 +223,7 @@ class DriveLoop:
         while True:
             try:
                 if self.execution_manager.claim_driver(
-                    execution_id, driver_id, DRIVER_LEASE_SECONDS
+                    execution_id, driver_id, DRIVER_LEASE_SECONDS, (ExecutionState.RUNNING,)
                 ):
                     return True
                 if self._execution_state(execution_id) != ExecutionState.RUNNING:

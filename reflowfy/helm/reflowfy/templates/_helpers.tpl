@@ -288,3 +288,49 @@ existing Secret is configured: unset, both services run without authentication).
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{/*
+The manager's history sync to ClickHouse (analytics.enabled). The writer's password
+comes from clickhouse.existingSecret (key writer-password) or the chart's
+<release>-clickhouse Secret.
+*/}}
+{{- define "reflowfy.analytics.env" -}}
+{{- if .Values.analytics.enabled }}
+{{- $ch := .Values.clickhouse }}
+- name: ANALYTICS_ENABLED
+  value: "true"
+- name: CLICKHOUSE_URL
+  value: {{ required "analytics.enabled needs clickhouse.endpoint (https://host:8443, ClickHouse's HTTP interface)" $ch.endpoint | quote }}
+- name: CLICKHOUSE_USER
+  value: {{ $ch.users.writer | quote }}
+{{- if or $ch.existingSecret $ch.writerPassword }}
+- name: CLICKHOUSE_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $ch.existingSecret | default (printf "%s-clickhouse" $.Release.Name) }}
+      key: writer-password
+{{- end }}
+- name: CLICKHOUSE_DATABASE
+  value: {{ $ch.database | quote }}
+{{- if $ch.cluster }}
+- name: CLICKHOUSE_CLUSTER
+  value: {{ $ch.cluster | quote }}
+{{- end }}
+{{- if $ch.caSecret }}
+- name: CLICKHOUSE_CA_CERTS
+  value: /etc/reflowfy/clickhouse-ca/ca.crt
+{{- end }}
+{{- with .Values.analytics }}
+- name: ANALYTICS_RETENTION_DAYS
+  value: {{ .retentionDays | quote }}
+- name: ANALYTICS_SYNC_INTERVAL_SECONDS
+  value: {{ .syncIntervalSeconds | quote }}
+- name: ANALYTICS_SYNC_BATCH
+  value: {{ .syncBatch | quote }}
+- name: ANALYTICS_MAX_HOLD_HOURS
+  value: {{ .maxHoldHours | quote }}
+- name: ANALYTICS_TRACEBACK_MAX_CHARS
+  value: {{ .tracebackMaxChars | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
