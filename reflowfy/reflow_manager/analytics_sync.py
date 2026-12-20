@@ -363,12 +363,15 @@ class AnalyticsSync(PeriodicTask):
         db = self._session_factory()
         try:
             if not self._take_lease(db):
+                # The holder reports the lag: a gauge left here would show a stale value.
+                metrics.analytics_sync_lag_seconds.clear()
                 return
             if not self._schema_ready:
                 try:
                     self._check_schema()
                 except Exception as exc:
                     self._failed(SCHEMA, exc)
+                    self._report_lag(db)
                     return
             for name in STREAMS:
                 try:
@@ -383,10 +386,35 @@ class AnalyticsSync(PeriodicTask):
                     # what to run, instead of failing every insert by type alone
                     self._schema_ready = False
                     self._failed(name, exc)
+                    self._report_lag(db)
                     return
             self._failures = 0
         finally:
             db.close()
+
+    def _report_lag(self, db: Session) -> None:
+        """Every stream's lag, read from Postgres, after a tick that stopped short (the
+        schema not ready, a stream failing): nothing more is copied, so the oldest row
+        past each watermark keeps ageing, and the gauge must say so for an alert to fire
+        (it used to keep the last value a copy set, 0 once caught up)."""
+        now = database_now(db)
+        for name in STREAMS:
+            stream = self._streams[name]
+            state = self._state(db, name)
+            watermark: Optional[Key] = (
+                (state.watermark_ts, state.watermark_id or "")
+                if state.watermark_ts is not None
+                else None
+            )
+            oldest = db.execute(
+                select(func.min(stream.ts)).where(
+                    stream.finished(), _after(stream.ts, stream.id, watermark)
+                )
+            ).scalar()
+            metrics.analytics_sync_lag_seconds.labels(stream=name).set(
+                max((now - oldest).total_seconds(), 0.0) if oldest is not None else 0.0
+            )
+        db.commit()
 
     def _connected(self) -> HistoryClient:
         if self._client is None:
@@ -624,9 +652,12 @@ def watermarks(db: Session) -> Dict[str, Optional[Key]]:
 
 
 def unsynced_execution(db: Session) -> ColumnElement[bool]:
-    """True for an execution part of whose history is not in ClickHouse yet: itself, one
-    of its jobs, or a child-run request it made is past its stream's watermark. The
-    retention sweep keeps such an execution (``content_dedup_scheduler``)."""
+    """True for an execution part of whose history is past its stream's watermark (not
+    copied yet): itself, one of its jobs, or a child-run request it made. The retention
+    sweep keeps such an execution (``content_dedup_scheduler``). A row committed late,
+    behind the watermark, is not looked for here: the overlap pass copies it within a
+    tick or two, long before an execution is old enough to purge, and holding the whole
+    overlap window would keep a quiet deployment's last runs forever."""
     marks = watermarks(db)
     job_after = exists().where(
         Job.execution_id == Execution.execution_id,

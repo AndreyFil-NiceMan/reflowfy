@@ -141,10 +141,22 @@ class TestCopy:
             )
         )
         db.commit()
+        before = {
+            stream: metrics.analytics_rows_synced_total.labels(stream=stream)._value.get()
+            for stream in (EXECUTIONS, JOBS, STARTS, "job_steps")
+        }
         make_sync(factory, clickhouse).tick()
 
         assert clickhouse.ids("job_outcomes", "job_id") == ["j1", "j2", "j3"]
         assert len(clickhouse.rows["job_steps"]) == 3
+        synced = {
+            stream: metrics.analytics_rows_synced_total.labels(stream=stream)._value.get()
+            for stream in (EXECUTIONS, JOBS, STARTS, "job_steps")
+        }
+        assert synced == {
+            name: before[name] + rows
+            for name, rows in ((EXECUTIONS, 1), (JOBS, 3), (STARTS, 1), ("job_steps", 3))
+        }
         outcomes = {r["job_id"]: r for r in clickhouse.rows["job_outcomes"]}
         assert outcomes["j3"]["outcome"] == "skipped"
         assert outcomes["j2"]["error_message"] == "postgresql://u:***@h/db down"
@@ -424,6 +436,40 @@ class TestFailures:
         sync.tick()
         assert len(checks) == 2
         assert clickhouse.ids("executions", "execution_id") == []
+
+    def test_the_lag_keeps_growing_while_nothing_is_copied(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        monkeypatch.setattr(analytics_sync, "database_now", lambda _: NOW + timedelta(hours=1))
+        lag = lambda stream: metrics.analytics_sync_lag_seconds.labels(stream=stream)._value.get()
+        add_execution(db)
+        add_job(db, "j1")
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        assert (lag(EXECUTIONS), lag(JOBS), lag(STARTS)) == (0, 0, 0)
+
+        add_execution(db, "e2", seconds=20)
+        add_job(db, "j2", execution_id="e2", seconds=30)
+        clickhouse.fail_inserts = ConnectionError("down")
+        sync.tick()
+        # The failing stream and the one the tick never reached both say how far behind.
+        assert (lag(EXECUTIONS), lag(JOBS), lag(STARTS)) == (3580, 3570, 0)
+
+        clickhouse.fail_inserts = None
+        del clickhouse.tables["job_outcomes"]  # the schema check now stops every tick
+        sync.tick()
+        assert (lag(EXECUTIONS), lag(JOBS)) == (3580, 3570)
+        monkeypatch.setattr(analytics_sync, "database_now", lambda _: NOW + timedelta(hours=2))
+        sync.tick()
+        assert (lag(EXECUTIONS), lag(JOBS)) == (7180, 7170)
+
+    def test_a_manager_standing_by_reports_no_lag(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        metrics.analytics_sync_lag_seconds.labels(stream=JOBS).set(99)  # from when it copied
+        make_sync(factory, clickhouse, "m2").tick()  # takes the lease
+        make_sync(factory, clickhouse).tick()  # stands by
+        assert metrics.analytics_sync_lag_seconds.collect()[0].samples == []
 
     def test_a_table_without_its_dedup_window_stops_the_sync(
         self, factory: Any, clickhouse: FakeClickHouse
