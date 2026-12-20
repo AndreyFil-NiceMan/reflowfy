@@ -613,3 +613,8 @@ class AnalyticsSyncState(Base):
     owner: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     heartbeat_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    #: On the lease row: the sync's last failure (its type and stream, never a message),
+    #: cleared by the next tick that copies every stream. Read by ``/analytics/status``.
+    last_error_type: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    last_error_stream: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    last_error_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

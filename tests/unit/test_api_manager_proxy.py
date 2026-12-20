@@ -107,6 +107,16 @@ def test_the_callers_mistakes_are_passed_on(client, monkeypatch, sent, status):
     assert (response.status_code, response.json()) == (status, {"detail": "no"})
 
 
+def test_a_store_behind_the_manager_not_answering_is_passed_on(client, monkeypatch, sent):
+    answer = {"detail": "ClickHouse did not answer (ConnectionError)"}
+    _manager(monkeypatch, sent, lambda r: httpx.Response(503, json=answer))
+
+    response = client.get("/analytics/overview?from=2026-12-01T00:00:00")
+
+    assert (response.status_code, response.json()) == (503, answer)
+    assert sent[0].url.raw_path == b"/analytics/overview?from=2026-12-01T00:00:00"
+
+
 def test_a_manager_error_is_a_502_and_the_log_names_only_the_route(
     client, monkeypatch, sent, caplog
 ):

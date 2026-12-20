@@ -430,6 +430,82 @@ class TestFailures:
             "e1"
         ]
 
+    def test_the_last_failure_is_kept_for_the_status_and_cleared_by_a_good_tick(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        clickhouse.fail_inserts = ConnectionError("refused: row value SECRETVALUE")
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        status = analytics_sync.sync_status(db, sync.settings)
+        assert (status["last_error_type"], status["last_error_stream"]) == (
+            "ConnectionError",
+            EXECUTIONS,
+        )
+        assert status["last_error_at"] is not None and status["sync_owner"] == "m1"
+        assert "SECRETVALUE" not in str(status)
+        clickhouse.fail_inserts = None
+        sync.tick()
+        db.expire_all()
+        status = analytics_sync.sync_status(db, sync.settings)
+        assert (status["last_error_type"], status["last_error_at"]) == (None, None)
+        executions = status["streams"][0]
+        assert executions["stream"] == EXECUTIONS and executions["lag_seconds"] == 0
+        assert executions["synced_until"] == "2026-12-20T08:00:10+00:00"
+        assert executions["last_copied_at"] is not None and executions["pending_rows"] == 0
+
+    def test_a_manager_that_lost_the_lease_does_not_clear_the_holders_failure(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        clickhouse.fail_inserts = ConnectionError("refused")
+        holder = make_sync(factory, clickhouse, owner="m2")
+        holder.tick()
+        assert analytics_sync.sync_status(db, holder.settings)["sync_owner"] == "m2"
+        make_sync(factory, clickhouse, owner="m1")._clear_error(db)
+        db.expire_all()
+        assert analytics_sync.sync_status(db, holder.settings)["last_error_type"] == (
+            "ConnectionError"
+        )
+
+    def test_a_failure_postgres_cannot_keep_is_logged_not_raised(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, caplog: Any
+    ) -> None:
+        sync = make_sync(factory, clickhouse)
+
+        class Broken:
+            def execute(self, *args: Any, **kwargs: Any) -> Any:
+                raise ConnectionError("postgres gone")
+
+            def rollback(self) -> None:
+                pass
+
+        caplog.set_level(logging.DEBUG, logger=analytics_sync.__name__)
+        sync._record_error(cast(Session, Broken()), EXECUTIONS, RuntimeError("x"))
+        (record,) = [
+            r for r in caplog.records if getattr(r, "event", "") == "analytics_error_not_recorded"
+        ]
+        assert record.error_type == "ConnectionError"
+
+    def test_the_status_counts_the_batch_being_sent_and_each_streams_lag(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j1")
+        analytics_sync.ensure_state_rows(db)
+        db.execute(
+            update(AnalyticsSyncState)
+            .where(AnalyticsSyncState.stream == JOBS)
+            .values(pending_ids=["j1", "j2"])
+        )
+        db.commit()
+        status = analytics_sync.sync_status(db, settings(retention_days=7, max_range_days=2))
+        by_stream = {s["stream"]: s for s in status["streams"]}
+        assert by_stream[JOBS]["pending_rows"] == 2 and by_stream[JOBS]["lag_seconds"] > 0
+        assert by_stream[STARTS]["lag_seconds"] == 0 and by_stream[STARTS]["synced_until"] is None
+        assert (status["retention_days"], status["max_range_days"]) == (7, 2)
+        assert (status["sync_owner"], status["last_error_type"]) == (None, None)
+
     def test_a_schema_not_ready_is_named_and_nothing_sent(
         self, factory: Any, db: Session, caplog: Any
     ) -> None:

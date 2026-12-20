@@ -12,7 +12,9 @@ from reflowfy.analytics.client import (
     DEDUP_SETTINGS,
     ClickHouseClient,
     connect,
+    connect_reader,
     connection_kwargs,
+    reader_settings,
 )
 from reflowfy.analytics.settings import AnalyticsSettings
 
@@ -45,6 +47,11 @@ class TestSettings:
                 "ANALYTICS_SYNC_LEASE_SECONDS": "20",
                 "ANALYTICS_MAX_HOLD_HOURS": "0",
                 "ANALYTICS_TRACEBACK_MAX_CHARS": "100",
+                "CLICKHOUSE_QUERY_USER": " reader ",
+                "CLICKHOUSE_QUERY_PASSWORD": "rp",
+                "ANALYTICS_MAX_RANGE_DAYS": "3",
+                "ANALYTICS_QUERY_TIMEOUT_SECONDS": "4",
+                "ANALYTICS_MAX_RESULT_ROWS": "500",
             }
         )
         assert found == AnalyticsSettings(
@@ -62,7 +69,23 @@ class TestSettings:
             lease_seconds=20,
             max_hold_hours=0,
             traceback_max_chars=100,
+            query_user="reader",
+            query_password="rp",
+            max_range_days=3,
+            query_timeout_seconds=4,
+            max_result_rows=500,
         )
+
+    def test_a_query_covers_the_retention_unless_a_range_is_set(self) -> None:
+        assert settings(retention_days=7).range_days == 7
+        assert settings(retention_days=7, max_range_days=2).range_days == 2
+
+    def test_the_reader_is_the_query_user_or_the_writer(self) -> None:
+        writer = settings(user="w", password="wp", query_timeout_seconds=4)
+        assert (writer.reader().user, writer.reader().password) == ("w", "wp")
+        assert writer.reader().request_timeout_seconds == 9  # the query's time, and 5 s
+        reader = settings(user="w", password="wp", query_user="r", query_password="rp").reader()
+        assert (reader.user, reader.password, reader.request_timeout_seconds) == ("r", "rp", 15)
 
     def test_enabled_without_a_url_is_refused(self) -> None:
         with pytest.raises(ValueError, match="CLICKHOUSE_URL"):
@@ -122,7 +145,7 @@ class TestClient:
 
             def query(self, sql: str, parameters: Dict[str, Any]) -> Any:
                 calls.append(("query", sql, parameters))
-                return types.SimpleNamespace(result_rows=[[1, "a"]])
+                return types.SimpleNamespace(result_rows=[[1, "a"]], column_names=("n", "s"))
 
             def insert(self, table: str, rows: Any, **kwargs: Any) -> None:
                 calls.append(("insert", table, rows, kwargs))
@@ -133,9 +156,10 @@ class TestClient:
         client = ClickHouseClient(cast(Any, Inner()))
         client.command("SELECT 1")
         assert client.query_rows("SELECT x", {"p": 1}) == [(1, "a")]
+        assert client.query_named("SELECT x", {"p": 1}) == [{"n": 1, "s": "a"}]
         client.insert("db.t", [(1,)], ("a",), "tok")
         client.close()
-        assert calls[2] == (
+        assert calls[3] == (
             "insert",
             "db.t",
             [(1,)],
@@ -160,6 +184,39 @@ class TestClient:
         )
         assert isinstance(connect(settings(url="http://ch")), ClickHouseClient)
         assert seen["host"] == "ch"
+
+    def test_the_readers_queries_are_read_only_and_bounded(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: Dict[str, Any] = {}
+
+        def get_client(**kwargs: Any) -> object:
+            seen.update(kwargs)
+            return object()
+
+        monkeypatch.setitem(
+            sys.modules, "clickhouse_connect", types.SimpleNamespace(get_client=get_client)
+        )
+        found = settings(
+            url="http://ch",
+            user="w",
+            query_user="r",
+            query_password="rp",
+            query_timeout_seconds=4,
+            max_result_rows=500,
+        )
+        assert isinstance(connect_reader(found), ClickHouseClient)
+        assert (seen["username"], seen["password"], seen["send_receive_timeout"]) == ("r", "rp", 9)
+        assert (
+            seen["settings"]
+            == reader_settings(found)
+            == {
+                "readonly": 2,
+                "max_execution_time": 4,
+                "max_result_rows": 500,
+                "result_overflow_mode": "throw",
+            }
+        )
 
 
 class TestRender:

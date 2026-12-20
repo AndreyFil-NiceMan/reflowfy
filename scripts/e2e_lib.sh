@@ -264,6 +264,12 @@ init_clickhouse() {
         log_error "reflowfy analytics init failed"
         return 1
     }
+    # The /analytics/* routes read as a user that may only SELECT, as a deployment's does
+    curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" --data-binary \
+        "CREATE USER IF NOT EXISTS reflowfy_reader IDENTIFIED BY '$E2E_CLICKHOUSE_PASSWORD'" \
+        > /dev/null || return 1
+    curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" --data-binary \
+        'GRANT SELECT ON reflowfy.* TO reflowfy_reader' > /dev/null || return 1
     log_success "ClickHouse history tables ready"
 }
 
@@ -362,6 +368,7 @@ configure_workspace() {
     # second so a test reads a run's history moments after it ends.
     printf 'ANALYTICS_ENABLED=true\nCLICKHOUSE_URL=http://reflofy-e2e-clickhouse:8123\n' >> .env
     printf 'CLICKHOUSE_PASSWORD=%s\nANALYTICS_SYNC_INTERVAL_SECONDS=1\n' "$E2E_CLICKHOUSE_PASSWORD" >> .env
+    printf 'CLICKHOUSE_QUERY_USER=reflowfy_reader\nCLICKHOUSE_QUERY_PASSWORD=%s\n' "$E2E_CLICKHOUSE_PASSWORD" >> .env
 
     # Point Kafka to the internal e2e-kafka container
     sed -i "s|KAFKA_BOOTSTRAP_SERVERS: 'ignored:9092'|KAFKA_BOOTSTRAP_SERVERS: 'reflofy-e2e-kafka:29092'|g" docker-compose.yml
