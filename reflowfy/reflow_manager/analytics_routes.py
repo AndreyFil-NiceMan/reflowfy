@@ -14,6 +14,7 @@ The routes are plain ``def``: FastAPI runs them in its threadpool, so a ClickHou
 never blocks the event loop.
 """
 
+import logging
 from datetime import datetime, timedelta
 from typing import (
     Any,
@@ -34,6 +35,7 @@ from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.orm import Session
 
 from reflowfy.analytics.client import connect_reader
+from reflowfy.analytics.facts import SKIPPED
 from reflowfy.analytics.queries import (
     DEFAULT_PAGE,
     MAX_PAGE,
@@ -66,9 +68,13 @@ from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.database import get_db
 from reflowfy.reflow_manager.redaction import redact_row
 from reflowfy.store.models import Execution
-from reflowfy.store.states import ExecutionState, ExecutionTrigger
+from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
 
 router = APIRouter(prefix="/analytics", tags=["Analytics"])
+logger = logging.getLogger(__name__)
+
+#: What a finished job attempt is called in history (``facts.outcome_of``).
+OUTCOMES = (*JobState.FINISHED, JobState.CANCELLED, SKIPPED)
 
 T = TypeVar("T")
 
@@ -125,13 +131,19 @@ def _cursor(cursor: Optional[str]) -> Optional[Tuple[datetime, str]]:
 
 def _states(state: Optional[str]) -> List[str]:
     states = [s for s in (state or "").split(",") if s]
-    unknown = [s for s in states if s not in ExecutionState.ALL]
-    if unknown:
-        raise HTTPException(
-            status_code=422,
-            detail=f"state is one or more of {', '.join(ExecutionState.ALL)}",
-        )
+    for one in states:
+        _listed("state", one, ExecutionState.ALL, "one or more of")
     return states
+
+
+def _listed(
+    name: str, value: Optional[str], allowed: Sequence[str], what: str = "one of"
+) -> Optional[str]:
+    """A filter that names one of a known few: any other value is a 422 naming them, not
+    an empty answer that reads as "nothing happened"."""
+    if value is not None and value not in allowed:
+        raise HTTPException(status_code=422, detail=f"{name} is {what} {', '.join(allowed)}")
+    return value
 
 
 def _history_execution(queries: Queries, execution_id: str) -> Dict[str, Any]:
@@ -404,6 +416,7 @@ def analytics_executions(
     ones from ClickHouse, each once."""
     window = _window(settings, start, end)
     states = _states(state)
+    _listed("triggered_by", triggered_by, ExecutionTrigger.ALL)
     before = _cursor(cursor)
     filters: Dict[str, Any] = {
         "pipeline": pipeline,
@@ -424,6 +437,12 @@ def analytics_executions(
     read = ordered[:limit]
     more = len(ordered) > limit
     page = [row for row in read if row["execution_id"] in shown or row["execution_id"] not in stale]
+    if len(page) < len(read):
+        logger.debug(
+            "History list: %d run(s) changed since their copy left out",
+            len(read) - len(page),
+            extra={"event": "analytics_stale_rows_hidden", "runs": len(read) - len(page)},
+        )
     return {
         "window": window.window(),
         "executions": page,
@@ -463,6 +482,7 @@ def analytics_execution_jobs(
     queries: Queries = Depends(get_queries),
 ) -> Dict[str, Any]:
     """The run's finished job attempts, newest first: found after Postgres purged them."""
+    _listed("outcome", outcome, OUTCOMES)
     execution = _history_execution(queries, execution_id)
     before = _cursor(cursor)
     rows = _ask(

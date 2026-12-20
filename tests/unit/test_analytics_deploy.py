@@ -32,6 +32,7 @@ def test_the_chart_gives_the_manager_its_clickhouse_settings() -> None:
         "CLICKHOUSE_QUERY_PASSWORD",
         "ANALYTICS_MAX_RANGE_DAYS",
         "ANALYTICS_QUERY_TIMEOUT_SECONDS",
+        "ANALYTICS_MAX_RESULT_ROWS",
     ):
         assert f"- name: {variable}" in helpers, variable
     assert 'required "analytics.enabled needs clickhouse.endpoint' in helpers
@@ -44,6 +45,9 @@ def test_the_chart_gives_the_manager_its_clickhouse_settings() -> None:
     assert "writerPassword: ''" in values and "maxHoldHours: 72" in values
     assert "reader: ''" in values and "readerPassword: ''" in values
     assert "maxRangeDays: 0" in values and "queryTimeoutSeconds: 10" in values
+    assert "maxResultRows: 100000" in values
+    # A reader without a password: an existing Secret need not hold its key
+    assert "      key: reader-password\n      optional: true" in helpers
 
 
 def test_the_scaffolded_compose_forwards_analytics_from_env() -> None:
@@ -55,3 +59,6 @@ def test_the_scaffolded_compose_forwards_analytics_from_env() -> None:
     assert compose.count("CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-reflowfy}") == 2
     assert "CLICKHOUSE_QUERY_USER: ${CLICKHOUSE_QUERY_USER:-}" in compose
     assert "CLICKHOUSE_QUERY_PASSWORD: ${CLICKHOUSE_QUERY_PASSWORD:-}" in compose
+    assert "ANALYTICS_MAX_RESULT_ROWS: ${ANALYTICS_MAX_RESULT_ROWS:-100000}" in compose
+    assert "ANALYTICS_QUERY_TIMEOUT_SECONDS: ${ANALYTICS_QUERY_TIMEOUT_SECONDS:-10}" in compose
+    assert "ANALYTICS_MAX_RANGE_DAYS: ${ANALYTICS_MAX_RANGE_DAYS:-0}" in compose

@@ -243,6 +243,8 @@ class TestAFinishedRun:
         assert ended == sorted(ended, reverse=True)
         skipped = _get(api, path, outcome="skipped")["jobs"]
         assert [j["skip_reason"] for j in skipped] == ["asked to skip"]
+        misspelt = api.get(path, params={"outcome": "done"})
+        assert misspelt.status_code == 422 and "outcome is one of" in misspelt.json()["detail"]
 
     def test_a_jobs_attempts_with_their_steps(self, api: httpx.Client, finished: Finished) -> None:
         job_id = finished.by_state["completed"]
@@ -282,7 +284,9 @@ def _history(api: httpx.Client, since: str, **params: Any) -> List[Dict[str, Any
 
 
 class TestTheList:
-    def test_an_open_run_is_live_and_once_copied_it_is_history(self, api: httpx.Client) -> None:
+    def test_an_open_run_is_live_and_once_copied_it_is_history(
+        self, api: httpx.Client, finished: Finished
+    ) -> None:
         since = (_now() - timedelta(seconds=5)).isoformat()
         # 12 jobs at 30 a minute: open long enough to be seen and paused
         execution_id = _run(api, [{"id": i} for i in range(24)], rate_limit=30.0)
@@ -300,6 +304,29 @@ class TestTheList:
             (execution_id, "live"),
         ]
         assert api.post(f"/executions/{second}/cancel").status_code == 200
+
+        # History holding an older end of a run that is open again (what /retry-failed
+        # leaves until the run ends and is copied anew): asked for failed runs, the list
+        # does not show the open run by that old state. The copy is written here, so the
+        # run stays open for as long as the test looks.
+        query(
+            f"INSERT INTO {DATABASE}.executions SELECT * REPLACE("
+            "{id:String} AS execution_id, "
+            "parseDateTime64BestEffort({created:String}, 3, 'UTC') AS created_at, "
+            "now64(3) - INTERVAL 1 HOUR AS synced_at) "
+            f"FROM {DATABASE}.executions FINAL WHERE execution_id = {{copied:String}}",
+            id=execution_id,
+            created=row["created_at"],
+            copied=finished.execution_id,
+        )
+        [held] = query(
+            f"SELECT state FROM {DATABASE}.executions FINAL WHERE execution_id = {{id:String}}",
+            id=execution_id,
+        )
+        assert held["state"] == "failed"
+        assert execution_id not in [e["execution_id"] for e in _history(api, since, state="failed")]
+        [still] = [e for e in _history(api, since) if e["execution_id"] == execution_id]
+        assert (still["source"], still["state"]) == ("live", "paused")
         assert _history(api, since, state="completed,failed", triggered_by="schedule") == []
 
         cancelled = api.post(f"/executions/{execution_id}/cancel")
@@ -433,6 +460,7 @@ class TestStatusAndLimits:
                 "interval is one of",
             ),
             ("/analytics/executions", {"state": "done"}, "state is one or more of"),
+            ("/analytics/executions", {"triggered_by": "cron"}, "triggered_by is one of"),
             ("/analytics/executions", {"cursor": "%%%"}, "cursor"),
         ],
     )

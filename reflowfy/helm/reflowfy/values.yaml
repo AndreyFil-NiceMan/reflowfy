@@ -238,7 +238,7 @@ clickhouse:
     reader: ''                 # /analytics/* reads: SELECT only (blank: the writer reads).
                                # Not under a readonly=1 profile: the reads set their own limits
   writerPassword: ''           # stored in a chart-managed Secret (<release>-clickhouse)
-  readerPassword: ''           # same Secret, key reader-password
+  readerPassword: ''           # same Secret, key reader-password (may be absent: no password)
   existingSecret: ''           # or a pre-created Secret: writer-password (+ reader-password)
   caSecret: ''                 # a Secret with key ca.crt: a private CA for https
 
@@ -251,6 +251,7 @@ analytics:                     # the manager copies finished runs to ClickHouse
   maxHoldHours: 72             # Postgres keeps a run not yet copied this long past its purge
   maxRangeDays: 0              # widest range one /analytics/* request may ask; 0: retentionDays
   queryTimeoutSeconds: 10      # one /analytics/* query's time in ClickHouse
+  maxResultRows: 100000        # ClickHouse refuses an /analytics/* query returning more
 
 # API authentication. When a token is set, the API and the reflow-manager require
 # "Authorization: Bearer <token>" on every route except /health and /metrics (probes

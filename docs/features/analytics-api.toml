@@ -11,14 +11,15 @@ from the settings. Reads are bounded: a range of at most ANALYTICS_MAX_RANGE_DAY
 retention), pages of at most 200, at most 2000 points, and a client that is read-only with a
 time and row limit (CLICKHOUSE_QUERY_USER / CLICKHOUSE_QUERY_PASSWORD name a user that may
 only SELECT; unset, the writer reads). Analytics off: every route is a 404 saying how to turn
-it on. A request that cannot be answered as asked is a 422; ClickHouse not answering is a 503,
+it on. A request that cannot be answered as asked (a range past the limit, a metric, interval,
+state, trigger or outcome that is none, a cursor not given by an answer) is a 422; ClickHouse not answering is a 503,
 which the API passes on (it used to turn every answer it did not list into its own 502).
 Traces and platform metrics answer `available: false` until telemetry (phase 4) exists. One
 reader per request (its first read connects, the request's end closes it); times are sent as
 text to the millisecond, so a cursor does not depend on the client's version; a job found by
 its id alone still has its steps read by the table's keys. The Helm chart
 (`clickhouse.users.reader`, `readerPassword`, `analytics.maxRangeDays`,
-`queryTimeoutSeconds`), the scaffolded compose file and the e2e stack pass the settings on."""
+`queryTimeoutSeconds`, `maxResultRows`), the scaffolded compose file and the e2e stack pass the settings on."""
 source = [
     "reflowfy/analytics/queries.py",
     "reflowfy/analytics/client.py",
@@ -51,7 +52,9 @@ unit = [
     "tests/unit/test_analytics_queries.py::TestLineage::test_more_children_than_listed_is_truncated",
     "tests/unit/test_analytics_queries.py::TestJob::test_every_attempt_with_its_steps",
     "tests/unit/test_analytics_routes.py::TestOff::test_every_route_says_how_to_turn_it_on",
-    "tests/unit/test_analytics_routes.py::TestOff::test_on_the_queries_read_as_the_query_user",
+    "tests/unit/test_analytics_routes.py::TestOff::test_on_the_reader_is_made_from_the_deployments_settings",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_a_trigger_or_outcome_that_is_none_is_a_422",
+    "tests/unit/test_analytics_deploy.py::test_the_scaffolded_compose_forwards_analytics_from_env",
     "tests/unit/test_analytics_routes.py::TestRange::test_a_range_past_the_retention_is_a_422",
     "tests/unit/test_analytics_routes.py::TestRange::test_clickhouse_not_answering_is_a_503",
     "tests/unit/test_analytics_routes.py::TestOneRun::test_a_run_not_in_the_history_is_a_404_saying_why",
@@ -150,4 +153,5 @@ e2e_exempt = { "reflowfy/reflow_manager/analytics_sync.py:472-481" = "Postgres f
 [cover.observability]
 logs = [
     "analytics_error_not_recorded",
+    "analytics_stale_rows_hidden",
 ]

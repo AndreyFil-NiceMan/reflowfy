@@ -1,6 +1,7 @@
 """The manager's ``/analytics/*`` routes on SQLite and a scripted ClickHouse: off, the
 range, the live + history merge, paging, and what needs telemetry."""
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -254,7 +255,7 @@ class TestOff:
             assert response.status_code == 404, path
             assert "ANALYTICS_ENABLED=true" in response.json()["detail"]
 
-    def test_on_the_queries_read_as_the_query_user(self, monkeypatch: Any) -> None:
+    def test_on_the_reader_is_made_from_the_deployments_settings(self, monkeypatch: Any) -> None:
         monkeypatch.setenv("ANALYTICS_ENABLED", "true")
         monkeypatch.setenv("CLICKHOUSE_URL", "http://ch:8123")
         monkeypatch.setenv("CLICKHOUSE_DATABASE", "hist")
@@ -364,7 +365,7 @@ class TestExecutions:
         ]
 
     def test_a_run_reopened_since_its_copy_is_not_listed_by_its_old_state(
-        self, client: TestClient, queries: FakeQueries, db: Session
+        self, client: TestClient, queries: FakeQueries, db: Session, caplog: Any
     ) -> None:
         """Asked for failed runs: Postgres has the run running again, so it does not pass
         the filter there, and history's copy of its failed end is not the run any more."""
@@ -375,10 +376,13 @@ class TestExecutions:
             history_row("again", ago(minutes=9), state="failed"),
             history_row("ended", ago(minutes=30), state="failed"),
         ]
-        rows = client.get("/analytics/executions", params={"state": "failed"}).json()
+        with caplog.at_level(logging.DEBUG, logger=analytics_routes.__name__):
+            rows = client.get("/analytics/executions", params={"state": "failed"}).json()
         assert [(r["execution_id"], r["source"]) for r in rows["executions"]] == [
             ("ended", "history")
         ]
+        (hidden,) = [r for r in caplog.records if r.event == "analytics_stale_rows_hidden"]
+        assert hidden.runs == 1
         # the page is still cut where the stores were read to, so no later run is skipped
         page = client.get("/analytics/executions", params={"state": "failed", "limit": 1}).json()
         assert page["executions"] == [] and page["next_cursor"] is not None
@@ -445,6 +449,22 @@ class TestExecutions:
             ["paused", "failed"],
             "schedule",
         )
+
+    def test_a_trigger_or_outcome_that_is_none_is_a_422(
+        self, client: TestClient, queries: FakeQueries
+    ) -> None:
+        """A misspelt filter is told so: it used to answer an empty list, which reads as
+        "no such runs"."""
+        response = client.get("/analytics/executions", params={"triggered_by": "cron"})
+        assert response.status_code == 422
+        assert "triggered_by is one of api, " in response.json()["detail"]
+        queries.known["e1"] = history_row("e1", ago(hours=1))
+        response = client.get("/analytics/executions/e1/jobs", params={"outcome": "done"})
+        assert response.status_code == 422
+        assert response.json()["detail"] == (
+            "outcome is one of completed, failed, deduplicated, cancelled, skipped"
+        )
+        assert client.get("/analytics/executions/e1/jobs?outcome=skipped").status_code == 200
 
     def test_a_state_that_is_none_is_a_422(self, client: TestClient) -> None:
         response = client.get("/analytics/executions", params={"state": "done"})

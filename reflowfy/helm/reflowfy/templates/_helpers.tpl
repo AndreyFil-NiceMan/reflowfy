@@ -320,6 +320,7 @@ for /analytics/*) from the same Secret, key reader-password.
     secretKeyRef:
       name: {{ $ch.existingSecret | default (printf "%s-clickhouse" $.Release.Name) }}
       key: reader-password
+      optional: true
 {{- end }}
 {{- end }}
 - name: CLICKHOUSE_DATABASE
@@ -347,6 +348,8 @@ for /analytics/*) from the same Secret, key reader-password.
   value: {{ .maxRangeDays | quote }}
 - name: ANALYTICS_QUERY_TIMEOUT_SECONDS
   value: {{ .queryTimeoutSeconds | quote }}
+- name: ANALYTICS_MAX_RESULT_ROWS
+  value: {{ .maxResultRows | quote }}
 {{- end }}
 {{- end }}
 {{- end -}}
