@@ -101,4 +101,6 @@ def connection_kwargs(settings: AnalyticsSettings, *, query: bool = False) -> Di
 def connect(settings: AnalyticsSettings, *, query: bool = False) -> HistoryClient:
     import clickhouse_connect
 
-    return ClickHouseClient(clickhouse_connect.get_client(**connection_kwargs(settings, query=query)))
+    return ClickHouseClient(
+        clickhouse_connect.get_client(**connection_kwargs(settings, query=query))
+    )

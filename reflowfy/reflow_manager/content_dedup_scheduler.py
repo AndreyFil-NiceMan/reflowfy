@@ -308,9 +308,7 @@ def _log_analytics_hold(purged: Purged) -> None:
                 "executions_dropped": purged.history_dropped,
             },
         )
-        metrics.analytics_rows_dropped_total.labels(stream="executions").inc(
-            purged.history_dropped
-        )
+        metrics.analytics_rows_dropped_total.labels(stream="executions").inc(purged.history_dropped)
 
 
 _sweeper: Optional[ContentDedupScheduler] = None

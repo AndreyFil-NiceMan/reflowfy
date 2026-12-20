@@ -100,7 +100,9 @@ def status_command() -> None:
         found = schema.status(client, settings)
     finally:
         client.close()
-    console.print(f"ClickHouse {escape(found.server_version)}, database {escape(settings.database)}")
+    console.print(
+        f"ClickHouse {escape(found.server_version)}, database {escape(settings.database)}"
+    )
     console.print(f"Schema versions applied: {found.applied or 'none'}")
     for table in found.missing_tables:
         console.print(f"[red]✗ missing table {escape(table)}[/red]")

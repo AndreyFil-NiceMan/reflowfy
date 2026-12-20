@@ -41,7 +41,7 @@ from reflowfy.analytics.settings import AnalyticsSettings
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.periodic import PeriodicTask
-from reflowfy.reflow_manager.redaction import redact_row
+from reflowfy.reflow_manager.redaction import public_row, redact_row
 from reflowfy.store.db_clock import database_now, utc_now
 from reflowfy.store.models import AnalyticsSyncState, Execution, Job, PipelineStart
 from reflowfy.store.states import ExecutionState, JobState
@@ -142,9 +142,7 @@ class _Executions(_Stream):
                 (_required(r.completed_at), r.execution_id),
                 {
                     "executions": [
-                        facts.execution_row(
-                            redact_row(r.to_dict()), counts.get(r.execution_id, {})
-                        )
+                        facts.execution_row(public_row(r), counts.get(r.execution_id, {}))
                     ]
                 },
             )
@@ -471,9 +469,12 @@ class AnalyticsSync(PeriodicTask):
             max((now - oldest).total_seconds(), 0.0)
         )
         ids = sorted({r.key[1] for r in reads})
-        token = f"{stream.name}:" + hashlib.sha256(
-            "\n".join([*ids, end[0].isoformat(), end[1]]).encode()
-        ).hexdigest()[:48]
+        token = (
+            f"{stream.name}:"
+            + hashlib.sha256("\n".join([*ids, end[0].isoformat(), end[1]]).encode()).hexdigest()[
+                :48
+            ]
+        )
         # Saved before the insert: a crash from here on resends these ids with this token.
         state.pending_ids = ids
         state.pending_to_ts, state.pending_to_id = end
@@ -551,9 +552,7 @@ class AnalyticsSync(PeriodicTask):
                 stream="job_steps" if table == "job_steps" else stream.name
             ).inc(len(rows))
 
-    def _advance(
-        self, db: Session, state: AnalyticsSyncState, end: Key, now: datetime
-    ) -> None:
+    def _advance(self, db: Session, state: AnalyticsSyncState, end: Key, now: datetime) -> None:
         previous = state.watermark_ts
         if previous is None or (end[0], end[1]) > (previous, state.watermark_id or ""):
             state.watermark_ts, state.watermark_id = end
@@ -657,7 +656,8 @@ def failed_jobs_waiting(db: Session, execution_id: str) -> int:
         client = sync.client_factory(sync.settings)
     except Exception:
         logger.warning(
-            "ClickHouse unreachable while checking a retry", extra={"event": "analytics_unreachable"}
+            "ClickHouse unreachable while checking a retry",
+            extra={"event": "analytics_unreachable"},
         )
     try:
         waiting = unsynced_failed_jobs(db, execution_id, client, sync.settings)

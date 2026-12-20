@@ -80,7 +80,9 @@ def _error_history(value: Any) -> List[Tuple[str, str, Optional[datetime]]]:
     for entry in cast(List[Any], value):
         if isinstance(entry, Mapping):
             item = cast(Mapping[str, Any], entry)
-            entries.append((_str(item.get("type")), _str(item.get("message")), _time(item.get("at"))))
+            entries.append(
+                (_str(item.get("type")), _str(item.get("message")), _time(item.get("at")))
+            )
     return entries
 
 

@@ -410,9 +410,7 @@ class Status:
     @property
     def ready(self) -> bool:
         latest = max(MIGRATIONS)
-        return (
-            latest in self.applied and not self.missing_tables and not self.without_dedup_window
-        )
+        return latest in self.applied and not self.missing_tables and not self.without_dedup_window
 
 
 def status(client: HistoryClient, settings: AnalyticsSettings) -> Status:

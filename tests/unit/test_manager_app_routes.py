@@ -725,6 +725,62 @@ def test_retry_failed_errors(client, db):
     assert client.post("/executions/nope/retry-failed").status_code == 404
 
 
+def test_retry_failed_waits_while_a_failure_is_not_in_clickhouse(
+    client, db, background, monkeypatch, caplog
+):
+    import logging
+
+    from reflowfy.reflow_manager import analytics_sync
+
+    _failed_run(db)
+    asked: List[str] = []
+
+    def waiting(session: Session, execution_id: str) -> int:
+        asked.append(execution_id)
+        return 2
+
+    monkeypatch.setattr(analytics_sync, "failed_jobs_waiting", waiting)
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+
+    with caplog.at_level(logging.INFO, logger=app_module.__name__):
+        response = client.post("/executions/e/retry-failed")
+
+    assert response.status_code == 409
+    assert "2 failed job(s) is not synced yet" in response.json()["detail"]
+    assert asked == ["e"] and background["resume"] == []
+    db.expire_all()
+    assert {j.state for j in db.query(Job) if j.job_id != "j3"} == {"failed"}
+    (refused,) = [
+        r for r in caplog.records if getattr(r, "event", "") == "analytics_retry_waiting_for_sync"
+    ]
+    assert refused.jobs_waiting == 2
+
+
+def test_retry_failed_with_force_retries_and_counts_what_history_loses(
+    client, db, background, monkeypatch, caplog
+):
+    import logging
+
+    from reflowfy.observability import metrics
+    from reflowfy.reflow_manager import analytics_sync
+
+    _failed_run(db)
+    monkeypatch.setattr(analytics_sync, "failed_jobs_waiting", lambda session, eid: 2)
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+    dropped = metrics.analytics_rows_dropped_total.labels(stream="jobs")
+    before = dropped._value.get()
+
+    with caplog.at_level(logging.INFO, logger=app_module.__name__):
+        response = client.post("/executions/e/retry-failed?force=true")
+
+    assert response.json() == {"execution_id": "e", "requeued": 2}
+    (skipped,) = [
+        r for r in caplog.records if getattr(r, "event", "") == "analytics_history_skipped"
+    ]
+    assert skipped.levelno == logging.WARNING and skipped.jobs_skipped == 2
+    assert dropped._value.get() - before == 2
+
+
 # ----- jobs, errors, checkpoints, stats ---------------------------------------------
 
 
