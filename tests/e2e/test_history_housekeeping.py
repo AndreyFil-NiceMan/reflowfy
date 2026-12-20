@@ -112,9 +112,14 @@ def test_a_start_requests_updated_at_moves_when_it_is_started(client: httpx.Clie
         assert _at(run["updated_at"]) >= _at(run["created_at"]) - timedelta(seconds=1), run
 
 
-def _restart_manager() -> None:
+def _restart_manager(kill: bool = False) -> None:
+    """Restart the manager container; ``kill``: no time to stop (``-t 0``), as a crash."""
+    stop = ["-t", "0"] if kill else []
     subprocess.run(
-        ["docker", "restart", MANAGER_CONTAINER], check=True, capture_output=True, timeout=120
+        ["docker", "restart", *stop, MANAGER_CONTAINER],
+        check=True,
+        capture_output=True,
+        timeout=120,
     )
     deadline = time.time() + 120
     while time.time() < deadline:

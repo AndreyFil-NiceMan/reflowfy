@@ -609,3 +609,21 @@ def test_a_batch_clickhouse_refused_is_resent_with_its_token(client: httpx.Clien
         ids="[" + ",".join(f"'{i}'" for i in pending) + "]",
     )
     assert {r["execution_id"]: int(r["n"]) for r in stored} == dict.fromkeys(pending, 1)
+
+
+def test_a_manager_killed_and_restarted_copies_at_once(client: httpx.Client) -> None:
+    """A manager killed holding the sync's lease (no time to release it) and started
+    again on the same host frees that lease at its first tick, instead of standing by
+    for ANALYTICS_SYNC_LEASE_SECONDS (60 here). Restarts the manager: serial."""
+    wait_until_copied([_run_and_end(client)])  # the sync holds its lease now
+    restarted = datetime.now(timezone.utc).isoformat()
+    _restart_manager(kill=True)
+    execution_id = _run_and_end(client)
+    wait_until_copied([execution_id], timeout=30)  # well inside the dead holder's lease
+    assert _shipped("analytics_lease_freed", restarted)
+
+
+def _run_and_end(client: httpx.Client) -> str:
+    execution_id = _run(client, [{"id": 1}])
+    assert _ended(client, execution_id)["state"] == "completed"
+    return execution_id
