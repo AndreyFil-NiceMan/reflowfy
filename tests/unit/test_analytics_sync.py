@@ -561,7 +561,7 @@ class TestTheRestOfTheManager:
         analytics_sync.stop_analytics_sync()  # nothing to stop
 
     def test_on_it_listens_for_ends_and_stops_cleanly(
-        self, factory: Any, clickhouse: FakeClickHouse, monkeypatch: Any
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
     ) -> None:
         from reflowfy.reflow_manager import execution
 
@@ -572,10 +572,15 @@ class TestTheRestOfTheManager:
         try:
             assert sync is not None and analytics_sync.current() is sync
             assert analytics_sync.nudge in execution._terminal_listeners
+            sync.tick()  # holds the lease now
         finally:
             analytics_sync.stop_analytics_sync()
         assert analytics_sync.current() is None
         assert analytics_sync.nudge not in execution._terminal_listeners
+        # Stopping released the lease: the next manager copies at once, not a lease later
+        add_execution(db)
+        make_sync(factory, clickhouse, "m2").tick()
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
 
 
 class TestEdges:

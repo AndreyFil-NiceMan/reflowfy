@@ -144,6 +144,19 @@ def test_an_unreachable_server_exits_1_naming_the_error_type(
     assert any(getattr(r, "event", "") == "analytics_unreachable" for r in logged)
 
 
+@pytest.mark.parametrize("command", ["init", "status"])
+def test_a_server_failing_after_the_connect_exits_1_and_closes_the_client(
+    clickhouse: FakeClickHouse, logged: Any, command: str
+) -> None:
+    clickhouse.fail_queries = TimeoutError("password=hunter2")
+    result = run(command)
+    assert result.exit_code == 1, result.output
+    assert "ClickHouse failed: TimeoutError" in result.output
+    assert "hunter2" not in result.output
+    assert clickhouse.closed
+    assert any(getattr(r, "event", "") == "analytics_unreachable" for r in logged)
+
+
 def test_no_subcommand_shows_help() -> None:
     result = run()
     assert "init" in result.output and "status" in result.output

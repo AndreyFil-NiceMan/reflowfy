@@ -229,6 +229,25 @@ def test_the_drive_loop_deletes_the_bucket_once_the_execution_ended(db) -> None:
     assert db.query(RateLimitState).count() == 0
 
 
+def test_a_loop_started_for_an_ended_execution_drops_its_bucket(db) -> None:
+    # Not claimed (the run is not running), so nothing is dispatched; the bucket goes
+    # even if the terminal listener did not run
+    db.add(Execution(execution_id="e", pipeline_name="p", state="completed", plan_complete=True))
+    db.commit()
+    limiter = RateLimiter(db)
+    limiter.consume_tokens("p:e", 1, 60.0)
+
+    class _Dispatcher:
+        rate_limiter = limiter
+
+        async def close(self) -> None:
+            pass
+
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), _Dispatcher())
+    asyncio.run(runner._drive_async("e", "p", 60.0, "me"))
+    assert db.query(RateLimitState).count() == 0
+
+
 def test_a_paused_execution_keeps_its_bucket(db) -> None:
     db.add(Execution(execution_id="e", pipeline_name="p", state="paused", plan_complete=True))
     db.commit()

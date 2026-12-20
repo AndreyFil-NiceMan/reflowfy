@@ -8,8 +8,12 @@ ends. Per stream a watermark plus an overlap window (rows committed late behind 
 if ClickHouse lacks them), a pending batch with its dedup token resent after a crash, and the
 schema checked before anything is sent (missing tables or no dedup window: nothing sent, the
 log names what is wrong and says to run `reflowfy analytics init`). Rows are redacted as the
-routes show them; a push run's records are a count. Postgres stays the truth: a failed insert
-backs off and never touches a run."""
+routes show them; a push run's records are a count (a failed job's traceback cut to
+ANALYTICS_TRACEBACK_MAX_CHARS). Postgres stays the truth: a failed insert backs off and never
+touches a run. The client speaks HTTP or HTTPS (CLICKHOUSE_CA_CERT), reads with
+CLICKHOUSE_QUERY_USER when set; with CLICKHOUSE_CLUSTER the tables are Replicated, made ON
+CLUSTER, and a retention change runs on every node. A stopping manager releases the lease, so
+the next one copies at once."""
 source = [
     "reflowfy/reflow_manager/analytics_sync.py",
     "reflowfy/analytics/__init__.py",
@@ -43,6 +47,12 @@ unit = [
     "tests/unit/test_analytics_facts.py::test_an_execution_row_counts_jobs_by_outcome",
     "tests/unit/test_analytics_schema.py::TestClient::test_the_wrapper_passes_the_dedup_settings_and_token",
     "tests/unit/test_analytics_schema.py::TestSettings::test_enabled_without_a_url_is_refused",
+    "tests/unit/test_analytics_schema.py::TestClient::test_https_url_with_a_ca_and_the_query_user",
+    "tests/unit/test_analytics_schema.py::TestClient::test_query_without_a_query_user_uses_the_writer",
+    "tests/unit/test_analytics_schema.py::TestRender::test_a_cluster_gets_replicated_engines_and_on_cluster",
+    "tests/unit/test_analytics_schema.py::TestInit::test_on_a_cluster_the_ttl_change_runs_on_every_node",
+    "tests/unit/test_analytics_schema.py::TestStatus::test_replicated_tables_need_no_window_setting",
+    "tests/unit/test_analytics_facts.py::test_a_failed_job_keeps_its_error_and_a_cut_traceback",
     "tests/unit/test_periodic_wake.py::test_wake_runs_the_next_tick_at_once",
 ]
 e2e = [
@@ -144,13 +154,15 @@ metrics = ['reflowfy_analytics_rows_dropped_total{stream="jobs"}']
 what = """`reflowfy analytics init` creates the history database and tables (or prints the
 statements for a DBA with --print-sql) and moves a changed retention; `reflowfy analytics
 status` checks them (missing tables, no dedup window, retention) and exits 1 unless ready.
-Bad settings exit 2, an unreachable server 1. The e2e and distributed stacks make their
+Bad settings exit 2, an unreachable server 1 (also one that fails after the connect: gone,
+or a statement refused; the client is closed and the error named by type). The e2e and distributed stacks make their
 tables with it."""
 source = ["reflowfy/cli/commands/analytics_cmd.py", "reflowfy/cli/main.py"]
 unit = [
     "tests/unit/test_cli_analytics.py::test_init_applies_once_and_logs",
     "tests/unit/test_cli_analytics.py::test_status_names_what_is_missing_and_exits_1",
     "tests/unit/test_cli_analytics.py::test_an_unreachable_server_exits_1_naming_the_error_type",
+    "tests/unit/test_cli_analytics.py::test_a_server_failing_after_the_connect_exits_1_and_closes_the_client",
     "tests/unit/test_cli_analytics.py::test_print_sql_needs_no_connection",
     "tests/unit/test_analytics_deploy.py::test_the_chart_gives_the_manager_its_clickhouse_settings",
     "tests/unit/test_analytics_deploy.py::test_the_scaffolded_compose_forwards_analytics_from_env",
@@ -193,13 +205,17 @@ none = "a race fix: the PATCH and the loop now succeed where one failed; no new 
 [[cover]]
 what = """A resumed drive loop standing by for another manager's lease claims the lease only
 while the execution is running (claim_driver in_states): cancelled meanwhile, it used to take
-the lease once it went stale and only then see the cancel; it now ends without dispatching."""
+the lease once it went stale and only then see the cancel; it now ends without dispatching.
+A loop that so ends for a run that has ended drops the run's job and record buckets, as a loop
+that drove it does (a paused run keeps them for its resume)."""
 source = ["reflowfy/reflow_manager/drive_loop.py", "reflowfy/reflow_manager/execution.py"]
 unit = [
     "tests/unit/test_dispatch_recovery_fixes.py::test_a_loop_standing_by_does_not_take_a_cancelled_runs_stale_lease",
     "tests/unit/test_dispatch_recovery_fixes.py::test_a_claim_limited_to_states_refuses_others",
     "tests/unit/test_rate_limit_resolution.py::test_the_drive_loop_deletes_the_bucket_once_the_execution_ended",
     "tests/unit/test_record_rate_limit.py::test_the_drive_loop_deletes_both_buckets_once_the_execution_ended",
+    "tests/unit/test_rate_limit_resolution.py::test_a_loop_started_for_an_ended_execution_drops_its_bucket",
+    "tests/unit/test_record_rate_limit.py::test_a_loop_started_for_a_run_not_running_drops_both_buckets_only_once_it_ended",
 ]
 e2e = [
     "tests/e2e/test_execution_lifecycle.py::TestResumeExecution::test_a_loop_standing_by_for_another_manager_stops_when_the_run_does",

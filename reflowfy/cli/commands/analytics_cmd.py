@@ -1,6 +1,7 @@
 """``reflowfy analytics``: create and check the ClickHouse history schema."""
 
-from typing import TYPE_CHECKING
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Iterator
 
 import typer
 from rich.markup import escape
@@ -36,22 +37,35 @@ def _settings() -> "AnalyticsSettings":
     return settings
 
 
-def _connected(settings: "AnalyticsSettings") -> "HistoryClient":
+def _unreachable(what: str, exc: BaseException) -> "typer.Exit":
+    console.print(f"[red]{what}: {type(exc).__name__}[/red]")
+    logger.warning(
+        "ClickHouse unreachable: %s",
+        type(exc).__name__,
+        extra={"event": "analytics_unreachable"},
+    )
+    return typer.Exit(1)
+
+
+@contextmanager
+def _session(settings: "AnalyticsSettings") -> Iterator["HistoryClient"]:
+    """A connected client, closed after; ClickHouse failing then (gone, a statement
+    refused) exits 1 as failing to connect does, naming the error's type."""
     from reflowfy.analytics.client import connect
 
     if not settings.url:
         console.print("[red]Set CLICKHOUSE_URL (and CLICKHOUSE_USER/PASSWORD) first[/red]")
         raise typer.Exit(2)
     try:
-        return connect(settings)
+        client = connect(settings)
     except Exception as exc:
-        console.print(f"[red]Cannot reach ClickHouse: {type(exc).__name__}[/red]")
-        logger.warning(
-            "ClickHouse unreachable: %s",
-            type(exc).__name__,
-            extra={"event": "analytics_unreachable"},
-        )
-        raise typer.Exit(1)
+        raise _unreachable("Cannot reach ClickHouse", exc) from None
+    try:
+        yield client
+    except Exception as exc:
+        raise _unreachable("ClickHouse failed", exc) from None
+    finally:
+        client.close()
 
 
 @analytics_app.command("init")
@@ -67,11 +81,8 @@ def init_command(
     if print_sql:
         typer.echo(schema.print_sql(settings), nl=False)
         return
-    client = _connected(settings)
-    try:
+    with _session(settings) as client:
         result = schema.init(client, settings)
-    finally:
-        client.close()
     if result.applied:
         console.print(f"[green]✓[/green] Applied version(s) {result.applied}")
     else:
@@ -95,11 +106,8 @@ def status_command() -> None:
     from reflowfy.analytics import schema
 
     settings = _settings()
-    client = _connected(settings)
-    try:
+    with _session(settings) as client:
         found = schema.status(client, settings)
-    finally:
-        client.close()
     console.print(
         f"ClickHouse {escape(found.server_version)}, database {escape(settings.database)}"
     )

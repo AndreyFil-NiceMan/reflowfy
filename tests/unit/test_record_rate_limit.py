@@ -270,6 +270,26 @@ def test_the_drive_loop_deletes_both_buckets_once_the_execution_ended(db) -> Non
     assert _buckets(db) == {}
 
 
+@pytest.mark.parametrize("state", ["completed", "paused"])
+def test_a_loop_started_for_a_run_not_running_drops_both_buckets_only_once_it_ended(
+    db, state: str
+) -> None:
+    _execution(db, state)
+    limiter = RateLimiter(db)
+    limiter.ensure_bucket(f"{PIPE}:e", 60.0)
+    limiter.ensure_bucket(record_bucket_key(PIPE, "e"), 60.0)
+
+    class _Dispatcher:
+        rate_limiter = limiter
+
+        async def close(self) -> None:
+            pass
+
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), _Dispatcher())
+    asyncio.run(runner._drive_async("e", PIPE, 60.0, "me"))
+    assert len(_buckets(db)) == (2 if state == "paused" else 0)
+
+
 def test_the_end_of_a_run_deletes_the_record_bucket_unless_it_was_reopened(db) -> None:
     _execution(db, "cancelled")
     limiter = RateLimiter(db)
