@@ -356,6 +356,34 @@ class TestLease:
         # The new holder reports the lag; this manager's gauge says nothing.
         assert metrics.analytics_sync_lag_seconds.collect()[0].samples == []
 
+    def test_a_lease_left_on_this_host_is_freed_at_the_first_tick(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, caplog: Any
+    ) -> None:
+        # The process a container restart killed held it (same hostname, fresh heartbeat).
+        make_sync(factory, clickhouse, "pod-1:old").tick()
+        add_execution(db)
+        caplog.set_level(logging.INFO, logger=analytics_sync.__name__)
+        make_sync(factory, clickhouse, "pod-1:new").tick()
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
+        assert any(getattr(r, "event", "") == "analytics_lease_freed" for r in caplog.records)
+
+    def test_a_lease_of_another_host_is_left_and_freed_only_once(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        make_sync(factory, clickhouse, "pod-2:live").tick()
+        add_execution(db)
+        mine = make_sync(factory, clickhouse, "pod-1:new")
+        mine.tick()
+        assert "executions" not in clickhouse.rows  # pod-2 holds it: standing by
+        db.execute(
+            update(AnalyticsSyncState)
+            .where(AnalyticsSyncState.stream == LEASE)
+            .values(owner="pod-1:later")  # another live process here, after startup
+        )
+        db.commit()
+        mine.tick()
+        assert "executions" not in clickhouse.rows
+
     def test_a_released_lease_is_free_at_once(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse
     ) -> None:

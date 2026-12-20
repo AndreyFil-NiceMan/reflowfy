@@ -310,6 +310,7 @@ class AnalyticsSync(PeriodicTask):
         self._last_failure_log = 0.0
         self._holding: Optional[bool] = None  # unknown until the first tick says
         self._schema_ready = False
+        self._host_leases_freed = False
         # Ticks started / finished, for catch_up: a caller waits for a tick that began
         # after it asked (one already running may have read before its jobs ended).
         self._ticks = threading.Condition()
@@ -362,6 +363,9 @@ class AnalyticsSync(PeriodicTask):
     def _tick(self) -> None:
         db = self._session_factory()
         try:
+            if not self._host_leases_freed:
+                self._free_host_lease(db)
+                self._host_leases_freed = True
             if not self._take_lease(db):
                 self._stand_by()
                 return
@@ -496,6 +500,29 @@ class AnalyticsSync(PeriodicTask):
                 extra={"event": "analytics_sync_lease", "holding": holding, "owner": self.owner},
             )
         return holding
+
+    def _free_host_lease(self, db: Session) -> None:
+        """Free a lease an earlier process on this host left (a container restart keeps
+        the hostname): it died with that process, and standing by until it went stale
+        made a restarted manager copy nothing for ``ANALYTICS_SYNC_LEASE_SECONDS``, so
+        a ``/retry-failed`` right after the restart answered 409. Once, at the first
+        tick, as the dispatch loop's leases are freed at startup."""
+        host = self.owner.rpartition(":")[0]
+        freed = db.execute(
+            update(AnalyticsSyncState)
+            .where(
+                AnalyticsSyncState.stream == LEASE,
+                AnalyticsSyncState.owner.startswith(f"{host}:", autoescape=True),
+                AnalyticsSyncState.owner != self.owner,
+            )
+            .values(owner=None, heartbeat_at=None)
+        )
+        db.commit()
+        if getattr(freed, "rowcount", 0):
+            logger.info(
+                "Analytics sync freed the lease a previous process on this host held",
+                extra={"event": "analytics_lease_freed", "owner": self.owner},
+            )
 
     def release(self) -> None:
         """Give the lease up (a stopping manager), so another takes over at once."""

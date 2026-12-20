@@ -13,7 +13,8 @@ routes show them; a push run's records are a count (a failed job's traceback cut
 ANALYTICS_TRACEBACK_MAX_CHARS). Postgres stays the truth: a failed insert backs off and never
 touches a run. The client speaks HTTP or HTTPS (CLICKHOUSE_CA_CERTS), the URL checked with the settings; with CLICKHOUSE_CLUSTER the tables are Replicated, made ON
 CLUSTER, and a retention change runs on every node. A stopping manager releases the lease, so
-the next one copies at once. The lag gauge is the holder's: a tick that stops short (schema not ready, a
+the next one copies at once; a lease a killed process on the same host left is freed at the first tick
+(a container restart: it used to stand by until the lease went stale). The lag gauge is the holder's: a tick that stops short (schema not ready, a
 stream failing) reads every stream's oldest uncopied row from Postgres, and a manager standing by
 reports none."""
 source = [
@@ -47,6 +48,8 @@ unit = [
     "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_off_it_starts_nothing",
     "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_on_it_listens_for_ends_and_stops_cleanly",
     "tests/unit/test_analytics_sync.py::TestLease::test_a_released_lease_is_free_at_once",
+    "tests/unit/test_analytics_sync.py::TestLease::test_a_lease_left_on_this_host_is_freed_at_the_first_tick",
+    "tests/unit/test_analytics_sync.py::TestLease::test_a_lease_of_another_host_is_left_and_freed_only_once",
     "tests/unit/test_analytics_sync.py::TestRecordCounts::test_a_start_without_a_list_of_records_counts_zero",
     "tests/unit/test_analytics_sync.py::TestRecordCounts::test_on_postgres_a_scalar_is_not_measured",
     "tests/unit/test_analytics_facts.py::test_a_job_outcome_row_in_column_order",
