@@ -45,6 +45,8 @@ class AnalyticsSettings:
     lease_seconds: int = 60
     max_hold_hours: int = 72
     traceback_max_chars: int = 4000
+    #: Seconds one ClickHouse request may take; 0: half the lease (``request_timeout_seconds``).
+    request_timeout: float = 0
 
     def __post_init__(self) -> None:
         if self.url:
@@ -56,11 +58,13 @@ class AnalyticsSettings:
                 )
 
     @property
-    def request_timeout_seconds(self) -> int:
-        """How long one ClickHouse request may take: half the sync's lease (at most 30 s),
-        so a stalled insert gives up while this manager still holds the lease. A batch it
-        gave up on is sent again with its token, so one that did land is kept once."""
-        return max(1, min(30, self.lease_seconds // 2))
+    def request_timeout_seconds(self) -> float:
+        """How long one ClickHouse request may take: ``request_timeout`` when set (a
+        caller with a budget of its own, the retry check), else half the sync's lease (at
+        most 30 s), so a stalled insert gives up while this manager still holds the lease.
+        A batch it gave up on is sent again with its token, so one that did land is kept
+        once."""
+        return self.request_timeout or max(1, min(30, self.lease_seconds // 2))
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "AnalyticsSettings":

@@ -4,6 +4,7 @@ and what the rest of the manager asks it."""
 
 import logging
 import threading
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterator, List, Optional, cast
 
@@ -609,6 +610,40 @@ class TestTheRestOfTheManager:
             assert analytics_sync.failed_jobs_waiting(db, "e1") == 3
         [down] = [r for r in caplog.records if getattr(r, "event", "") == "analytics_unreachable"]
         assert down.error_type == "OSError"
+
+    def test_the_retry_check_answers_within_the_apis_timeout(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        from reflowfy.analytics.client import connection_kwargs
+        from reflowfy.api.execution_routes import MANAGER_TIMEOUT_SECONDS
+
+        assert analytics_sync.RETRY_CHECK_SECONDS < MANAGER_TIMEOUT_SECONDS
+        add_execution(db)
+        add_job(db, "j1", state="failed")
+        sync = make_sync(factory, clickhouse)  # a lease of 60 s: requests of up to 30
+        built: List[AnalyticsSettings] = []
+        sync.client_factory = lambda cfg: (built.append(cfg), clickhouse)[1]
+        waits: List[float] = []
+
+        def catch_up(timeout: float) -> bool:
+            waits.append(timeout)
+            return False  # a sync with a backlog: no tick finished in time
+
+        monkeypatch.setattr(sync, "catch_up", catch_up)
+        monkeypatch.setattr(analytics_sync, "_sync", sync)
+        assert analytics_sync.failed_jobs_waiting(db, "e1") == 1  # a 409, in time
+        [cfg] = built
+        kwargs = connection_kwargs(replace(cfg, url="http://ch:8123"))
+        assert kwargs["send_receive_timeout"] == analytics_sync.RETRY_REQUEST_SECONDS
+        assert kwargs["connect_timeout"] == analytics_sync.RETRY_REQUEST_SECONDS
+        [wait] = waits
+        budget = analytics_sync.RETRY_CHECK_SECONDS - analytics_sync.RETRY_REQUEST_SECONDS
+        assert 0 < wait <= budget
+
+        # The first check used the budget up: no catch-up, the job still waits
+        monkeypatch.setattr(analytics_sync, "RETRY_CHECK_SECONDS", 1.0)
+        assert analytics_sync.failed_jobs_waiting(db, "e1") == 1
+        assert len(waits) == 1
 
     def test_a_retry_has_the_running_sync_copy_its_jobs_first(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any

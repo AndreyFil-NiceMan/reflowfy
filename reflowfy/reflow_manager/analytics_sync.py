@@ -27,7 +27,7 @@ import socket
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -765,6 +765,14 @@ def _jobs_in_history(
     return {(str(r[0]), _ms(r[1])) for r in rows}
 
 
+#: The retry's history check answers within this (the public API forwards with
+#: ``api.execution_routes.MANAGER_TIMEOUT_SECONDS``, 10): each ClickHouse request gets
+#: ``RETRY_REQUEST_SECONDS`` and the catch-up what is left. Out of time, the jobs still
+#: count as waiting: a 409 that says to try again, not a 502 while the retry goes ahead.
+RETRY_CHECK_SECONDS = 7.0
+RETRY_REQUEST_SECONDS = 2.0
+
+
 def failed_jobs_waiting(
     db: Session, execution_id: str, error_contains: Optional[str] = None
 ) -> int:
@@ -775,9 +783,11 @@ def failed_jobs_waiting(
     sync = _sync
     if sync is None:
         return 0
+    deadline = time.monotonic() + RETRY_CHECK_SECONDS
+    settings = replace(sync.settings, request_timeout=RETRY_REQUEST_SECONDS)
     client: Optional[HistoryClient] = None
     try:
-        client = sync.client_factory(sync.settings)
+        client = sync.client_factory(settings)
     except Exception as exc:
         logger.warning(
             "ClickHouse unreachable while checking a retry (%s)",
@@ -785,11 +795,13 @@ def failed_jobs_waiting(
             extra={"event": "analytics_unreachable", "error_type": type(exc).__name__},
         )
     try:
-        waiting = unsynced_failed_jobs(db, execution_id, client, sync.settings, error_contains)
-        if waiting and sync.catch_up(sync.settings.request_timeout_seconds):
+        waiting = unsynced_failed_jobs(db, execution_id, client, settings, error_contains)
+        # The catch-up leaves time for the second check's request
+        left = deadline - time.monotonic() - RETRY_REQUEST_SECONDS
+        if waiting and left > 0 and sync.catch_up(left):
             # The run just ended and the sync had not been round yet: it has now
             db.rollback()  # read the watermark the sync just wrote, not this snapshot's
-            waiting = unsynced_failed_jobs(db, execution_id, client, sync.settings, error_contains)
+            waiting = unsynced_failed_jobs(db, execution_id, client, settings, error_contains)
     finally:
         if client is not None:
             client.close()

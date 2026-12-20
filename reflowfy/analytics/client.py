@@ -89,7 +89,7 @@ def connection_kwargs(settings: AnalyticsSettings) -> Dict[str, Any]:
         "password": password,
         # A ClickHouse that does not answer fails the call instead of hanging it: the
         # sync's insert must give up before its lease could pass to another manager.
-        "connect_timeout": CONNECT_TIMEOUT_SECONDS,
+        "connect_timeout": min(CONNECT_TIMEOUT_SECONDS, settings.request_timeout_seconds),
         "send_receive_timeout": settings.request_timeout_seconds,
     }
     if settings.ca_certs:

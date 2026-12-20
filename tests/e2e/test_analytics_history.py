@@ -630,3 +630,30 @@ def _run_and_end(client: httpx.Client) -> str:
     execution_id = _run(client, [{"id": 1}])
     assert _ended(client, execution_id)["state"] == "completed"
     return execution_id
+
+
+def test_a_retry_with_clickhouse_not_answering_is_a_409_in_time(client: httpx.Client) -> None:
+    """ClickHouse paused: connections open and nothing answers, so every request waits
+    out its timeout. Through the public API (10 s to the manager), the retry's history
+    check still answers in time, a 409, instead of the API giving up with a 502 while
+    the manager goes on. Pauses ClickHouse: serial."""
+    from tests.e2e.conftest import API_URL
+
+    execution_id = _run(client, [{"id": 1, "fail": True}])
+    assert _ended(client, execution_id)["state"] == "failed"
+    subprocess.run(
+        ["docker", "pause", CLICKHOUSE_CONTAINER], check=True, capture_output=True, timeout=60
+    )
+    try:
+        with httpx.Client(base_url=API_URL, timeout=60.0) as api:
+            started = time.monotonic()
+            answer = api.post(f"/executions/{execution_id}/retry-failed")
+            took = time.monotonic() - started
+        assert answer.status_code == 409, answer.text
+        assert took < 10, took
+        assert [j["state"] for j in _postgres_jobs(execution_id)] == ["failed"]  # not requeued
+    finally:
+        subprocess.run(
+            ["docker", "unpause", CLICKHOUSE_CONTAINER], check=True, capture_output=True, timeout=60
+        )
+        _clickhouse_up()

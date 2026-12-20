@@ -27,6 +27,10 @@ logger = logging.getLogger("reflowfy.api.execution_routes")
 
 router = APIRouter(tags=["executions"])
 
+#: How long a forwarded call may take on the manager. A manager route that waits on
+#: something of its own (the retry's history check) must answer within it.
+MANAGER_TIMEOUT_SECONDS = 10.0
+
 _PASSED_ON = {404, 409, 422}
 _ROUTE = "/executions/{execution_id}/rate-limit"
 
@@ -59,7 +63,9 @@ async def _forward(
     """
     manager_url = os.getenv("REFLOW_MANAGER_URL", "http://localhost:8001")
     try:
-        async with httpx.AsyncClient(timeout=10.0, headers=auth_headers()) as client:
+        async with httpx.AsyncClient(
+            timeout=MANAGER_TIMEOUT_SECONDS, headers=auth_headers()
+        ) as client:
             response = await client.request(
                 method, f"{manager_url}{path}", params=params, json=body
             )
