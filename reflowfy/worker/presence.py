@@ -14,11 +14,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional, Tuple
 
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.metrics import JobOutcome
+from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import WorkerProcess
 
 logger = get_logger(__name__)
@@ -48,7 +49,7 @@ class WorkerPresence:
         # keeps the old process's row apart from the new one's.
         self.worker_id = f"{self.hostname}:{self.pid}:{uuid.uuid4().hex[:8]}"
         self.interval = heartbeat_seconds()
-        self.started_at = _now()
+        self.started_at = _now()  # until register reads the database's clock
         self.current: Optional[Tuple[str, Optional[str]]] = None
         # Deliveries by outcome, the labels of ``reflowfy_jobs_processed_total``: a
         # redelivered or superseded delivery is not a job this worker completed.
@@ -68,8 +69,11 @@ class WorkerPresence:
     async def register(self, partitions: List[int]) -> None:
         """Delete the rows of workers long gone, then write this process's own."""
         async with self._sessions() as db:
+            # The database's clock, like the beats: the manager judges them by it too.
+            now: datetime = (await db.execute(select(utc_now()))).scalar_one()
+            self.started_at = now
             await db.execute(
-                delete(WorkerProcess).where(WorkerProcess.heartbeat_at < _now() - ROW_RETENTION)
+                delete(WorkerProcess).where(WorkerProcess.heartbeat_at < now - ROW_RETENTION)
             )
             await db.commit()
         await self.beat(partitions)
@@ -88,10 +92,10 @@ class WorkerPresence:
         update alone would miss on every beat after.
         """
         job_id, execution_id = self.current or (None, None)
-        now = _now()
         values = {
-            "heartbeat_at": now,
-            "stopped_at": now if stopped else None,
+            # Stamped by the database: a worker whose clock runs behind would look stale.
+            "heartbeat_at": utc_now(),
+            "stopped_at": utc_now() if stopped else None,
             "partitions": [] if stopped else partitions,
             "current_job_id": job_id,
             "current_execution_id": execution_id,

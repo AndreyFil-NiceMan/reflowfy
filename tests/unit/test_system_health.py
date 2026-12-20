@@ -227,6 +227,7 @@ class TestCollect:
 
         monkeypatch.setattr(kafka_lag, "partition_lags", lags)
         monkeypatch.setattr(sh, "_now", lambda: NOW)
+        monkeypatch.setattr(sh, "database_now", lambda db: NOW)
         with factory() as db:
             db.add(_worker("w1", beat_ago=1, partitions=[0], job="j"))
             db.commit()
@@ -244,6 +245,26 @@ class TestCollect:
         assert report["status"] == sh.DEGRADED
         assert [w["worker_id"] for w in report["workers"]] == ["w1"]
         assert report["checked_at"] == NOW.isoformat()
+
+    async def test_the_workers_are_judged_on_the_database_clock(
+        self, factory: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A manager whose clock runs far behind or ahead still sees a fresh beat online."""
+        from sqlalchemy import select
+
+        from reflowfy.store.db_clock import utc_now
+
+        monkeypatch.setattr(sh, "_now", lambda: datetime(1999, 1, 1))
+        with factory() as db:
+            beat = db.execute(select(utc_now())).scalar_one()
+            row = _worker("w1", beat_ago=0, partitions=[0])
+            row.started_at = row.heartbeat_at = beat
+            db.add(row)
+            db.commit()
+
+        report = await sh.collect(mode="distributed", manager=_manager(), session_factory=factory)
+
+        assert [(w["worker_id"], w["status"]) for w in report["workers"]] == [("w1", "online")]
 
     async def test_kafka_down_is_down_and_logged(
         self, factory: Any, monkeypatch: pytest.MonkeyPatch, events: List[Dict[str, Any]]

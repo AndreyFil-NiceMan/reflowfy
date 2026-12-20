@@ -98,6 +98,25 @@ async def test_register_inserts_the_row_and_deletes_workers_long_gone(
     assert events == ["worker_registered"]
 
 
+async def test_a_worker_whose_clock_runs_behind_beats_on_the_database_clock(
+    sessions: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The manager judges the beats by the database's now: a worker 30 s behind,
+    stamping its own time, would always look stale."""
+    monkeypatch.setattr(presence_mod, "_now", lambda: datetime(1999, 1, 1))
+    before = _naive_now() - timedelta(seconds=1)
+    presence = WorkerPresence(sessions, "9.9")
+
+    await presence.register([0])
+    await presence.stop()
+
+    [row] = await _rows(sessions)
+    after = _naive_now() + timedelta(seconds=1)
+    for stamp in (row.started_at, row.heartbeat_at, row.stopped_at):
+        assert stamp is not None and before <= stamp <= after, stamp
+    assert presence.started_at == row.started_at
+
+
 async def test_beat_writes_the_job_in_hand_and_the_counts_and_stop_marks_it(
     sessions: Any, events: List[str]
 ) -> None:

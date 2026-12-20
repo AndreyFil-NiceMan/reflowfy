@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from reflowfy.observability.logging import get_logger
 from reflowfy.reflow_manager.redaction import public_row
+from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import WorkerProcess
 
 logger = get_logger("reflow_manager.system_health")
@@ -172,8 +173,9 @@ async def _guarded(name: str, probe: Awaitable[Dict[str, Any]]) -> Dict[str, Any
         return _failed(name, exc)
 
 
-def _database_part(session_factory: Any, now: datetime) -> Dict[str, Any]:
-    """Postgres and the worker rows, on one session (run in a thread)."""
+def _database_part(session_factory: Any) -> Dict[str, Any]:
+    """Postgres and the worker rows, on one session (run in a thread). The rows are
+    judged against the database's now: their beats are stamped with its clock."""
     db: Session = session_factory()
     try:
         try:
@@ -181,7 +183,7 @@ def _database_part(session_factory: Any, now: datetime) -> Dict[str, Any]:
         except Exception as exc:
             return {"postgres": _failed("postgres", exc), "workers": None}
         try:
-            workers: Optional[List[Dict[str, Any]]] = worker_rows(db, now)
+            workers: Optional[List[Dict[str, Any]]] = worker_rows(db, database_now(db))
         except Exception as exc:
             _failed("workers", exc)
             workers = None
@@ -200,7 +202,7 @@ async def collect(
     """The whole report. ``kafka`` (``conn_kwargs``, ``topic``, ``group_id``) only in
     distributed mode; the database part runs in a thread beside the Kafka probe."""
     now = _now()
-    database = asyncio.to_thread(_database_part, session_factory, now)
+    database = asyncio.to_thread(_database_part, session_factory)
     if mode == "distributed" and kafka is not None:
         db_part, kafka_part = await asyncio.gather(
             database,

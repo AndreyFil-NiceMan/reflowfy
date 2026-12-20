@@ -13,6 +13,7 @@ from typing import Any, NamedTuple, Optional
 from sqlalchemy import delete, exists, func, or_, select
 from sqlalchemy.orm import Session
 
+from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import Execution, Job, PipelineStart, ProcessedRecord
 from reflowfy.store.states import JobState, PipelineStartStatus
 from reflowfy.reflow_manager.database import SessionLocal
@@ -95,7 +96,7 @@ def purge_expired_executions(
     """
     if retention_hours <= 0:
         return Purged(0, 0, 0)
-    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    now = now or database_now(db)  # completed_at is stamped with the database's clock
     has_failed_job = exists().where(
         Job.execution_id == Execution.execution_id, Job.state == JobState.FAILED
     )

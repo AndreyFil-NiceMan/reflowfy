@@ -174,7 +174,7 @@ class TestRetryAfter:
         stats = _job_stats(manager, execution)[0]
         assert stats["retry_count"] == 1
         assert [e["type"] for e in stats["error_history"]] == ["DestinationError"]
-        # When it failed, by the worker's clock (naive UTC, as the job's own times).
+        # When it failed, by the database's clock (naive UTC, like completed_at).
         (entry,) = stats["error_history"]
         failed_at = datetime.datetime.fromisoformat(entry["at"])
         assert abs(
