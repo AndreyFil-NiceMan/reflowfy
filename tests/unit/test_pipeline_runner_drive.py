@@ -1425,20 +1425,34 @@ def test_a_record_limited_execution_sends_only_its_cap_and_follows_a_change(
     assert getattr(capped, "record_rate_limit") == 600.0
     assert getattr(capped, "records_per_job") is None
 
-    # Both finished with 10 records each; 30 s later the loop reads their size: 5 s of
-    # 10 records a second is 5 jobs of 10.
+    # Both finished with 10 records each: the next pass reads their size (read on every
+    # pass until one is known). 5 s of 10 records a second is 5 jobs of 10.
     db.query(Job).filter(Job.job_id.in_(pending[:2])).update(
         {"state": "completed", "stats": _limited_stats(10, 0.5)}, synchronize_session=False
     )
     db.commit()
     assert _step(runner, track) is None
-    assert dispatcher.sent == pending[:4]  # read again only every 30 s: still 2
-    track["sized_at"] -= loop_mod.RECORD_RATE_SIZE_SECONDS
-    assert _step(runner, track) is None
-    assert dispatcher.sent == pending[:7]  # 2 in flight + 3 = 5
+    assert dispatcher.sent == pending[:7]
     capped = _events(caplog, "record_rate_in_flight_capped")[-1]
     assert getattr(capped, "in_flight_cap") == 5
     assert getattr(capped, "records_per_job") == 10.0
+
+    # Once known, the size is read again only every 30 s: bigger jobs (100 records) bring
+    # the cap back to the floor then, not before.
+    db.query(Job).filter(Job.job_id.in_(pending[2:7])).update(
+        {"state": "completed", "stats": _limited_stats(100, 0.5)}, synchronize_session=False
+    )
+    db.commit()
+    assert _step(runner, track) is None
+    assert dispatcher.sent == pending[:12]  # still 5
+    track["sized_at"] -= loop_mod.RECORD_RATE_SIZE_SECONDS
+    db.query(Job).filter(Job.job_id.in_(pending[7:12])).update(
+        {"state": "completed", "stats": _limited_stats(100, 0.5)}, synchronize_session=False
+    )
+    db.commit()
+    assert _step(runner, track) is None
+    assert dispatcher.sent == pending[:14]  # 2: (2·10 + 10·100) / 12 records per job
+    assert getattr(_events(caplog, "record_rate_in_flight_capped")[-1], "in_flight_cap") == 2
 
     # PATCH …/rate-limit lifted it (0): the whole window again, and said so.
     db.query(Execution).update({"record_rate_limit": 0.0})

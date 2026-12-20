@@ -361,7 +361,11 @@ class DriveLoop:
             track["in_flight_cap"] = float(cap)
             return cap
         now = time.time()
-        if now - track.get("sized_at", 0.0) >= RECORD_RATE_SIZE_SECONDS:
+        # Read on every pass until a job has finished under the limit, then every 30 s: a
+        # run of small jobs must not sit at the floor for its first 30 s.
+        if not track.get("records_per_job") or (
+            now - track.get("sized_at", 0.0) >= RECORD_RATE_SIZE_SECONDS
+        ):
             totals = self.job_manager.record_rate_totals(execution_id)
             track["records_per_job"] = totals["records"] / totals["jobs_limited"] if totals else 0.0
             track["sized_at"] = now

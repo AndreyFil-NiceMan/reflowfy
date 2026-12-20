@@ -11,7 +11,10 @@ records/min (one job's pacer leases up to LEASE_MAX = 100 a second) and never mo
 MAX_IN_FLIGHT_JOBS. The rate is read every pass, so a PATCH …/rate-limit moves the cap (0 =
 lifted: the full window again). Logged when the cap is first applied and whenever it changes,
 so a run held below its rate by the cap says so; lifting it logs record_rate_in_flight_uncapped.
-The cap is per execution: many limited executions together can still fill the pool."""
+The cap is per execution: many limited executions together can still fill the pool. Known
+limit: a dispatched job counts against the cap until its message is claimed, so an acked
+message Kafka loses (or that expires unread) holds a slot until JOB_DISPATCH_LEASE_SECONDS
+re-sends it, which costs a capped run more than an uncapped one."""
 source = ["reflowfy/reflow_manager/drive_loop.py"]
 unit = [
     "tests/unit/test_pipeline_runner_drive.py::test_a_record_limit_keeps_a_few_seconds_of_its_rate_in_flight",
@@ -37,7 +40,7 @@ and the records per minute it achieved. JobManager.record_rate_totals sums the j
 (jobs limited / waited / stopped, records, wait seconds): /executions/{id}/stats shows it as
 record_rate (None for a run that never had a record limit, without reading the jobs), and the
 terminal work logs it once as record_rate_summary at every end of a limited run (completed,
-failed, cancelled; best effort: a failed read logs record_rate_summary_error and the hooks
+failed, cancelled; not for an end the HookSweeper recovers after a manager died; best effort: a failed read logs record_rate_summary_error and the hooks
 still fire)."""
 source = [
     "reflowfy/worker/executor.py",
