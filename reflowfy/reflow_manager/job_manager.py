@@ -180,6 +180,42 @@ class JobManager:
         )
         return bool(self.db.query(query).scalar())
 
+    def record_rate_totals(self, execution_id: str) -> Optional[Dict[str, Any]]:
+        """What the record rate limit did to the execution's jobs, from their stats.
+
+        ``jobs_limited``: jobs sent under a limit; ``jobs_waited``: those that waited for
+        tokens; ``jobs_stopped``: those stopped because the run ended while they waited;
+        ``records``: records sent under the limit; ``wait_seconds``: their total wait.
+        None when no job was sent under a limit.
+        """
+        limited = Job.stats["record_rate_limit"].as_float().isnot(None)
+        wait = func.coalesce(Job.stats["record_rate_wait_seconds"].as_float(), 0.0)
+        row = (
+            self.db.query(
+                func.count(Job.job_id),
+                func.coalesce(
+                    func.sum(func.coalesce(Job.stats["record_rate_tokens"].as_integer(), 0)), 0
+                ),
+                func.coalesce(func.sum(wait), 0.0),
+                func.count(Job.job_id).filter(wait > 0),
+                func.count(Job.job_id).filter(
+                    Job.stats["record_rate_stopped"].as_boolean().is_(True)
+                ),
+            )
+            .filter(Job.execution_id == execution_id, Job.stats.isnot(None), limited)
+            .one()
+        )
+        jobs, records, wait_seconds, waited, stopped = row
+        if not jobs:
+            return None
+        return {
+            "jobs_limited": int(jobs),
+            "jobs_waited": int(waited),
+            "jobs_stopped": int(stopped),
+            "records": int(records),
+            "wait_seconds": round(float(wait_seconds), 3),
+        }
+
     def cancel_unstarted_jobs(self, execution_id: str) -> int:
         """Mark every job that no worker has started — ``pending`` or ``dispatched`` — as
         ``cancelled``. A dispatched job's message may still be in Kafka; the worker's claim

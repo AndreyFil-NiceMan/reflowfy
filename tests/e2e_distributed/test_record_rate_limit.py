@@ -131,3 +131,96 @@ class TestChangingTheRateMidRun:
         paced = [j for j in jobs if j["stats"].get("record_rate_limit") == 1200]
         assert len(paced) >= len(jobs) - 4, jobs
         assert all(j["stats"]["record_rate_tokens"] == 20 for j in paced), paced
+
+
+def _most_at_once(jobs: List[Dict[str, Any]], skew: float = 0.05) -> int:
+    """The most jobs whose [start_time, end_time] overlap (as the workers stamped them).
+
+    A job ends (end_time) before its row says so, and the manager sends the next one only
+    then, so the overlap is at most what the manager keeps in flight. ``skew`` allows for
+    the workers' clocks.
+    """
+    edges = sorted(
+        [(j["stats"]["start_time"] + skew, 1) for j in jobs]
+        + [(j["stats"]["end_time"] - skew, -1) for j in jobs]
+    )
+    most = now = 0
+    for _, step in edges:
+        now += step
+        most = max(most, now)
+    return most
+
+
+class TestOtherRunsAreNotStarved:
+    def test_a_limited_run_keeps_a_few_jobs_in_flight_and_a_free_run_passes_it(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        # 240 records at 1200/min in 12 jobs: 12 s or more. Its jobs wait for tokens inside
+        # the workers, so it keeps few in flight: 2 until a job has finished (1200/min is
+        # under one job's 6000/min), then 5 s of its rate in jobs of that size (20 a second
+        # x 5 s / 20 records = 5). It used to send all 12 at once and hold six workers asleep
+        # while other runs' jobs queued behind them.
+        limited = manager.run(PIPELINE, params(total=240, per_job=20))
+        free_channel = f"{channel}-free"
+        try:
+            free = manager.run(
+                PIPELINE, params(run=free_channel, total=60, per_job=20), record_rate_limit=0
+            )
+            in_flight: List[int] = []
+            free_stats: Dict[str, Any] = {}
+            deadline = time.time() + 120
+            while time.time() < deadline:
+                jobs = manager.jobs(limited)
+                in_flight.append(sum(j["state"] in ("dispatched", "running") for j in jobs))
+                free_stats = manager.stats(free)
+                if free_stats["state"] in ("completed", "failed", "cancelled"):
+                    break
+                time.sleep(0.2)
+
+            # The free run went through the workers the limited one left alone.
+            assert free_stats["state"] == "completed", free_stats
+            assert manager.stats(limited)["state"] == "running"
+            assert_exactly_once(sink, free_channel, range(1, 61))
+            stats = manager.wait(limited)
+        finally:
+            sink.reset(free_channel)
+
+        assert stats["state"] == "completed", stats
+        assert max(in_flight) <= 5, in_flight
+        busy = [n for n in in_flight if n]
+        assert busy and busy[0] <= 2, in_flight  # before any job finished
+        assert _most_at_once(manager.jobs(limited)) <= 5
+        assert_exactly_once(sink, channel, range(1, 241))
+        assert stats["record_rate"]["jobs_limited"] == 12, stats["record_rate"]
+        assert stats["record_rate"]["records"] == 240, stats["record_rate"]
+        assert stats["record_rate"]["jobs_stopped"] == 0, stats["record_rate"]
+
+
+class TestTokensPerDestination:
+    def test_a_fan_out_pays_a_token_per_destination_on_the_workers(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        """The workers count tokens with ``tokens_for`` (shared with ``reflowfy test``): a
+        record sent to two destinations costs two, so 60 records at 1200 a minute (20
+        tokens a second) take 120 tokens and about six seconds, not three."""
+        second = f"{channel}-b"
+        sink.reset(second)
+        try:
+            execution = manager.run(
+                "dist_rr_bench",
+                params(total=60, per_job=20, shape="fan_out"),
+                record_rate_limit=1200,
+            )
+
+            stats = manager.wait(execution)
+
+            assert stats["state"] == "completed", stats
+            assert_exactly_once(sink, channel, range(1, 61))
+            assert_exactly_once(sink, second, range(1, 61))
+            jobs = manager.jobs(execution)
+            assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 120
+            times = [b["at"] for c in (channel, second) for b in sink.batches(c)]
+            # 120 tokens at 20 a second, less the bucket (20) and six workers' leases.
+            assert max(times) - min(times) >= 2.0, max(times) - min(times)
+        finally:
+            sink.reset(second)

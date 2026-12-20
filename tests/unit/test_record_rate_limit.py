@@ -70,7 +70,8 @@ from reflowfy.store.models import (
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.worker import executor as executor_mod
-from reflowfy.worker.executor import WorkerExecutor, _record_rate_of, _tokens_for
+from reflowfy.execution.record_rate import tokens_for as _tokens_for
+from reflowfy.worker.executor import WorkerExecutor, _record_rate_of
 from reflowfy.worker.job_stats import JobStats
 
 PIPE = "record_rate_unit_pipeline"
@@ -286,6 +287,79 @@ def test_the_end_of_a_run_no_longer_stored_leaves_the_buckets_alone(db) -> None:
     RateLimiter(db).ensure_bucket(record_bucket_key(PIPE, "gone"), 60.0)
     lifecycle._drop_rate_bucket(db.get_bind(), "gone")  # no such execution
     assert _buckets(db) == {f"{PIPE}:gone:records": 1.0}
+
+
+def _ended_with_jobs(db: Session, state: str, stats: List[Dict[str, Any]]) -> None:
+    _execution(db, state)
+    for i, job_stats in enumerate(stats):
+        db.add(
+            Job(
+                job_id=f"j{i}",
+                execution_id="e",
+                job_payload={},
+                batch_number=1,
+                state="completed",
+                stats=job_stats,
+            )
+        )
+    db.commit()
+
+
+def _limited(tokens: int, wait: float, **extra: Any) -> Dict[str, Any]:
+    return {
+        "record_rate_limit": 120.0,
+        "record_rate_tokens": tokens,
+        "record_rate_wait_seconds": wait,
+        **extra,
+    }
+
+
+@pytest.mark.parametrize("state", ["completed", "cancelled"])
+def test_every_end_of_a_limited_run_says_what_the_limit_did(db, caplog, state) -> None:
+    caplog.set_level(logging.INFO)
+    _ended_with_jobs(
+        db,
+        state,
+        [_limited(10, 1.5), _limited(4, 0.0, record_rate_stopped=True), {"records_input": 1}],
+    )
+    lifecycle.run_terminal_work(db.get_bind(), "e")
+    (summary,) = [r for r in caplog.records if getattr(r, "event", None) == "record_rate_summary"]
+    assert getattr(summary, "execution_id") == "e"
+    assert getattr(summary, "pipeline_name") == PIPE
+    assert getattr(summary, "state") == state
+    assert getattr(summary, "record_rate_limit") == 120.0
+    assert getattr(summary, "record_rate_jobs_limited") == 2
+    assert getattr(summary, "record_rate_jobs_waited") == 1
+    assert getattr(summary, "record_rate_jobs_stopped") == 1
+    assert getattr(summary, "record_rate_records") == 14
+    assert getattr(summary, "record_rate_wait_seconds") == 1.5
+
+
+def test_a_run_with_no_limit_or_no_limited_job_logs_no_summary(db, caplog) -> None:
+    caplog.set_level(logging.INFO)
+    _ended_with_jobs(db, "completed", [{"records_input": 1}])
+    lifecycle.run_terminal_work(db.get_bind(), "e")  # limited, but no job was sent under it
+    db.query(Execution).update({"record_rate_limit": None})
+    db.commit()
+    lifecycle.run_terminal_work(db.get_bind(), "e")  # no limit at all
+    lifecycle.run_terminal_work(db.get_bind(), "gone")  # no such execution
+    assert not [r for r in caplog.records if getattr(r, "event", None) == "record_rate_summary"]
+
+
+def test_a_summary_that_cannot_be_read_is_logged_and_the_hooks_still_fire(
+    db, monkeypatch, caplog
+) -> None:
+    _ended_with_jobs(db, "completed", [_limited(1, 0.1)])
+    fired: List[str] = []
+
+    def broken(self: Any, execution_id: str) -> None:
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(JobManager, "record_rate_totals", broken)
+    monkeypatch.setattr(lifecycle, "fire_execution_hooks", lambda bind, eid: fired.append(eid))
+    lifecycle.run_terminal_work(db.get_bind(), "e")
+    assert [r for r in caplog.records if getattr(r, "event", None) == "record_rate_summary_error"]
+    assert fired == ["e"]
 
 
 # ----- store.token_bucket ------------------------------------------------------------------------
@@ -693,6 +767,20 @@ async def test_a_limited_job_is_paced_and_says_so(worker_db, db_file, monkeypatc
     assert _wait_metric() > before
     (paced,) = [r for r in caplog.records if getattr(r, "event", None) == "record_rate_paced"]
     assert getattr(paced, "record_rate_tokens") == 3
+    # Enough on the line to find what the limit held back, and by how much.
+    assert getattr(paced, "record_rate_limit") == 6000.0
+    assert getattr(paced, "record_rate_sends") == job.stats["record_rate_sends"] >= 1
+    assert getattr(paced, "record_rate_carried") == 0
+    assert getattr(paced, "send_seconds") >= getattr(paced, "wait_seconds") > 0
+    assert 0 < getattr(paced, "records_per_minute") < 6000.0 * 3
+    # The execution's stats sum it up.
+    assert JobManager(worker_db).record_rate_totals("e") == {
+        "jobs_limited": 1,
+        "jobs_waited": 1,
+        "jobs_stopped": 0,
+        "records": 3,
+        "wait_seconds": job.stats["record_rate_wait_seconds"],
+    }
 
 
 async def test_a_job_with_no_record_limit_keeps_its_stats_shape(worker_db, db_file, monkeypatch):

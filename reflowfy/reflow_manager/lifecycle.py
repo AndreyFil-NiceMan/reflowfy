@@ -303,6 +303,42 @@ def _drop_rate_bucket(bind: Any, execution_id: str) -> None:
         )
 
 
+def _report_record_rate(bind: Any, execution_id: str) -> None:
+    """One line, at every end, on what the execution's record rate limit did.
+
+    From the jobs' stats as they are when the run ends: after a cancel, a job that was
+    still sending stops within about a second and is not counted here (its row is, in
+    ``/executions/{id}/stats`` ``record_rate``).
+    """
+    with Session(bind=bind) as db:
+        execution = ExecutionManager(db).get_execution(execution_id)
+        if execution is None or execution.record_rate_limit is None:
+            return
+        totals = JobManager(db).record_rate_totals(execution_id)
+        if totals is None:
+            return
+        logger.info(
+            "Record rate limit (%g/min): %d records in %d jobs, %d of them waited %.1fs in all",
+            execution.record_rate_limit,
+            totals["records"],
+            totals["jobs_limited"],
+            totals["jobs_waited"],
+            totals["wait_seconds"],
+            extra={
+                "event": "record_rate_summary",
+                "execution_id": execution_id,
+                "pipeline_name": execution.pipeline_name,
+                "state": execution.state,
+                "record_rate_limit": execution.record_rate_limit,
+                "record_rate_jobs_limited": totals["jobs_limited"],
+                "record_rate_jobs_waited": totals["jobs_waited"],
+                "record_rate_jobs_stopped": totals["jobs_stopped"],
+                "record_rate_records": totals["records"],
+                "record_rate_wait_seconds": totals["wait_seconds"],
+            },
+        )
+
+
 def run_terminal_work(bind: Any, execution_id: str) -> None:
     """Everything that follows an execution's end; never raises."""
     try:
@@ -312,6 +348,14 @@ def run_terminal_work(bind: Any, execution_id: str) -> None:
             "Could not delete the rate-limit bucket",
             exc_info=True,
             extra={"event": "rate_bucket_cleanup_error", "execution_id": execution_id},
+        )
+    try:
+        _report_record_rate(bind, execution_id)
+    except Exception:
+        logger.warning(
+            "Could not sum what the record rate limit did to the jobs",
+            exc_info=True,
+            extra={"event": "record_rate_summary_error", "execution_id": execution_id},
         )
     try:
         fire_execution_hooks(bind, execution_id)

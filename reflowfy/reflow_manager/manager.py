@@ -241,6 +241,12 @@ class ReflowManager:
             "runtime_params": execution.public_params(),
             "rate_limit": execution.rate_limit,
             "record_rate_limit": execution.record_rate_limit,
+            # What the record rate limit did to the jobs so far (None: none sent under one).
+            "record_rate": (
+                self.job_manager.record_rate_totals(execution_id)
+                if execution.record_rate_limit is not None
+                else None
+            ),
             # When PATCH /executions/{id}/rate-limit last changed a rate (None: never).
             "rate_limit_changed_at": (
                 execution.rate_limit_changed_at.isoformat()
