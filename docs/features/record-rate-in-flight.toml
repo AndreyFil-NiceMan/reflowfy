@@ -24,6 +24,7 @@ unit = [
 ]
 e2e = [
     "tests/e2e/test_record_rate_limit.py::TestInFlightCapAndLogs::test_the_run_caps_its_jobs_in_flight_and_logs_what_the_limit_did",
+    "tests/e2e/test_record_rate_limit.py::TestChangingTheRateMidRun::test_lifting_the_record_rate_lets_a_waiting_job_finish",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_record_rate_limit.py::TestOtherRunsAreNotStarved::test_a_limited_run_keeps_a_few_jobs_in_flight_and_a_free_run_passes_it",
@@ -115,7 +116,10 @@ unit = [
 e2e = [
     "tests/e2e/test_record_rate_limit.py::TestReflowfyTest::test_the_preview_sends_to_the_real_webhook_at_the_rate",
     "tests/e2e/test_record_rate_limit.py::TestReflowfyTest::test_the_flag_replaces_the_pipelines_rate",
+    "tests/e2e/test_record_rate_limit.py::TestReflowfyTest::test_a_push_preview_to_two_webhooks_pays_per_destination_under_both_limits",
+    "tests/e2e/test_record_rate_limit.py::TestReflowfyTest::test_the_flag_at_zero_sends_unpaced",
 ]
+e2e_exempt = { "reflowfy/cli/commands/test.py:152-165" = "a job that waits for its jobs/min token: in a real preview a job's send outlasts the token's refill, so none waits; unit-tested (test_a_job_rate_limit_spaces_the_jobs)", "reflowfy/cli/commands/test.py:171" = "a limited send that never waited (its tokens were already in the bucket): timing-dependent end to end; unit-tested (tests/unit/test_cli_record_rate.py)", "reflowfy/cli/commands/test.py:245-247" = "a send that fails after paying: unit-tested (test_what_a_failed_send_waited_is_still_reported)", "reflowfy/cli/commands/test.py:298-300" = "a pipeline with an invalid limit: unit-tested (test_a_bad_limit_fails_the_run, test_a_dry_run_checks_the_limit_and_waits_for_nothing)" }
 # The CLI never runs on workers; tokens_for (moved here) does: a fan-out pays per destination.
 e2e_dist = [
     "tests/e2e_distributed/test_record_rate_limit.py::TestTokensPerDestination::test_a_fan_out_pays_a_token_per_destination_on_the_workers",

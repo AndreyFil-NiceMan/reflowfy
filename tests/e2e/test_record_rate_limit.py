@@ -540,3 +540,50 @@ class TestReflowfyTest:
 
         assert report.record_rate_limit == 6000
         assert _span([r["at"] for r in _items(run_key)]) < 2.0
+
+    def test_a_push_preview_to_two_webhooks_pays_per_destination_under_both_limits(self, run_key):
+        """A PushPipeline with a jobs limit and a record limit, fanned out to two real
+        endpoints: its two jobs share the run's buckets, and a record pays twice."""
+        from reflowfy import PushPipeline, RuntimeParams, api_destination, fan_out
+        from reflowfy.cli.commands.preview_report import TestOptions
+        from reflowfy.cli.commands.test import run_pipeline_test
+        from tests.e2e.test_pipelines.record_rate_pipeline import MOCK_BASE_URL, TOKEN
+
+        def to(run: str) -> Any:
+            return api_destination(
+                url=f"{MOCK_BASE_URL}/items/{run}/{{id}}",
+                method="PUT",
+                auth_type="bearer",
+                auth_token=TOKEN,
+                per_record=True,
+            )
+
+        class PreviewBoth(PushPipeline[RuntimeParams]):
+            name = "e2e_record_rate_preview_both"
+            records_per_job = 10
+            rate_limit = 600
+            record_rate_limit = 1200  # 20 tokens a second
+
+            def define_transformations(self, records: Any, params: Any) -> Any:
+                return []
+
+            def define_destination(self, records: Any, params: Any) -> Any:
+                return fan_out(to(run_key), to(f"{run_key}-b"))
+
+        pushed = [{"id": i} for i in range(1, 21)]
+        reports = run_pipeline_test(PreviewBoth(), {"records": pushed}, TestOptions())
+
+        assert [r.ok for r in reports] == [True, True]
+        assert [r.to_dict()["record_rate"]["records"] for r in reports] == [20, 20]
+        assert reports[0].to_dict()["rate_limit"]["jobs_per_minute"] == 600
+        received = _items(run_key) + _items(f"{run_key}-b")
+        assert sorted(int(r["item_id"]) for r in received) == sorted(list(range(1, 21)) * 2)
+        # 40 tokens at 20 a second, the first one at once: at least 1.9 s.
+        assert _span([r["at"] for r in received]) >= 1.5
+
+    def test_the_flag_at_zero_sends_unpaced(self, run_key):
+        report = self._preview({"run": run_key, "count": 30}, record_rate_limit=0)
+
+        assert report.record_rate_limit is None
+        assert "record_rate" not in report.to_dict()
+        assert len(_items(run_key)) == 30
