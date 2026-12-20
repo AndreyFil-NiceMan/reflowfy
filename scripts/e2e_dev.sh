@@ -546,7 +546,9 @@ cmd_test() {
     if [ -n "$chaos_phases" ]; then
         # Worker kills and the API restart together: each test tolerates a worker
         # killed at any moment (that is what it checks). Then the manager restarts,
-        # one at a time: a restart fails any other run that is still planning.
+        # one at a time: a restart fails any other run that is still planning. -k matches
+        # marker names too: @pytest.mark.exclusive_manager tests (ClickHouse stopped, the
+        # sync's watermarks rewound) run in that phase as well.
         pytest "${args[@]}" -k "not manager" -n "${E2E_CHAOS_XDIST:-6}" --dist load \
             -v --tb=short -ra || code=$?
         pytest "${args[@]}" -k manager -v --tb=short -ra || code=$?

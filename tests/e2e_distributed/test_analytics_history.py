@@ -90,6 +90,7 @@ def test_every_job_a_worker_ran_is_in_the_history_once(
 
 
 @pytest.mark.chaos
+@pytest.mark.exclusive_manager
 def test_a_manager_restart_mid_run_copies_each_job_once(
     manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
 ) -> None:
@@ -133,6 +134,7 @@ def test_retrying_a_failure_right_away_adds_a_second_row(manager: Manager, param
 
 
 @pytest.mark.chaos
+@pytest.mark.exclusive_manager
 def test_with_clickhouse_down_a_retry_waits_unless_forced(
     manager: Manager, params: Params, chaos: Any
 ) -> None:
@@ -166,6 +168,7 @@ def test_with_clickhouse_down_a_retry_waits_unless_forced(
 
 
 @pytest.mark.chaos
+@pytest.mark.exclusive_manager
 def test_the_history_outlives_the_postgres_purge(
     manager: Manager, params: Params, chaos: Any
 ) -> None:
@@ -256,6 +259,7 @@ def _kept(engine: Any, execution_id: str) -> bool:
 
 
 @pytest.mark.chaos
+@pytest.mark.exclusive_manager
 def test_the_purge_holds_a_run_history_lacks_for_at_most_the_hold(
     manager: Manager, params: Params, chaos: Any
 ) -> None:
