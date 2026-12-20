@@ -107,9 +107,7 @@ class TestClient:
         assert (found["username"], found["port"]) == ("w", 9000)
 
     @pytest.mark.parametrize("url", ["ch:8123", "tcp://ch:9000", "http://"])
-    def test_anything_but_an_http_url_is_refused_when_the_settings_are_made(
-        self, url: str
-    ) -> None:
+    def test_anything_but_an_http_url_is_refused_when_the_settings_are_made(self, url: str) -> None:
         with pytest.raises(ValueError, match="HTTP interface"):
             settings(url=url)
         with pytest.raises(ValueError, match="HTTP interface"):

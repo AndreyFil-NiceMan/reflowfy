@@ -100,6 +100,4 @@ def connection_kwargs(settings: AnalyticsSettings) -> Dict[str, Any]:
 def connect(settings: AnalyticsSettings) -> HistoryClient:
     import clickhouse_connect
 
-    return ClickHouseClient(
-        clickhouse_connect.get_client(**connection_kwargs(settings))
-    )
+    return ClickHouseClient(clickhouse_connect.get_client(**connection_kwargs(settings)))
