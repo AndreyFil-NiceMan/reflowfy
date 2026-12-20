@@ -152,13 +152,14 @@ def _most_at_once(jobs: List[Dict[str, Any]], skew: float = 0.05) -> int:
 
 
 class TestOtherRunsAreNotStarved:
-    def test_a_limited_run_keeps_two_jobs_in_flight_and_a_free_run_passes_it(
+    def test_a_limited_run_keeps_a_few_jobs_in_flight_and_a_free_run_passes_it(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
         # 240 records at 1200/min in 12 jobs: 12 s or more. Its jobs wait for tokens inside
-        # the workers, so until its jobs' size is read (30 s) it keeps 2 in flight (1200/min
-        # is under one job's 6000/min); it used to send all 12 at once and hold six workers
-        # asleep while other runs' jobs queued behind them.
+        # the workers, so it keeps few in flight: 2 until a job has finished (1200/min is
+        # under one job's 6000/min), then 5 s of its rate in jobs of that size (20 a second
+        # x 5 s / 20 records = 5). It used to send all 12 at once and hold six workers asleep
+        # while other runs' jobs queued behind them.
         limited = manager.run(PIPELINE, params(total=240, per_job=20))
         free_channel = f"{channel}-free"
         try:
@@ -185,8 +186,10 @@ class TestOtherRunsAreNotStarved:
             sink.reset(free_channel)
 
         assert stats["state"] == "completed", stats
-        assert max(in_flight) <= 2, in_flight
-        assert _most_at_once(manager.jobs(limited)) <= 2
+        assert max(in_flight) <= 5, in_flight
+        busy = [n for n in in_flight if n]
+        assert busy and busy[0] <= 2, in_flight  # before any job finished
+        assert _most_at_once(manager.jobs(limited)) <= 5
         assert_exactly_once(sink, channel, range(1, 241))
         assert stats["record_rate"]["jobs_limited"] == 12, stats["record_rate"]
         assert stats["record_rate"]["records"] == 240, stats["record_rate"]

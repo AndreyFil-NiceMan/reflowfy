@@ -26,7 +26,7 @@ e2e = [
     "tests/e2e/test_record_rate_limit.py::TestInFlightCapAndLogs::test_the_run_caps_its_jobs_in_flight_and_logs_what_the_limit_did",
 ]
 e2e_dist = [
-    "tests/e2e_distributed/test_record_rate_limit.py::TestOtherRunsAreNotStarved::test_a_limited_run_keeps_two_jobs_in_flight_and_a_free_run_passes_it",
+    "tests/e2e_distributed/test_record_rate_limit.py::TestOtherRunsAreNotStarved::test_a_limited_run_keeps_a_few_jobs_in_flight_and_a_free_run_passes_it",
 ]
 e2e_exempt = { "reflowfy/reflow_manager/drive_loop.py:113-114" = "sizing the cap from finished jobs happens 30 s into a run, longer than any e2e record-rate run; unit-tested (test_a_record_limit_keeps_a_few_seconds_of_its_rate_in_flight, test_a_record_limited_execution_sends_only_its_cap_and_follows_a_change)" }
 
@@ -60,7 +60,7 @@ e2e = [
     "tests/e2e/test_record_rate_limit.py::TestInFlightCapAndLogs::test_the_run_caps_its_jobs_in_flight_and_logs_what_the_limit_did",
 ]
 e2e_dist = [
-    "tests/e2e_distributed/test_record_rate_limit.py::TestOtherRunsAreNotStarved::test_a_limited_run_keeps_two_jobs_in_flight_and_a_free_run_passes_it",
+    "tests/e2e_distributed/test_record_rate_limit.py::TestOtherRunsAreNotStarved::test_a_limited_run_keeps_a_few_jobs_in_flight_and_a_free_run_passes_it",
 ]
 e2e_exempt = { "reflowfy/reflow_manager/lifecycle.py:354-359" = "a failed read of the jobs' stats needs the database to fail at the end of a run; unit-tested (test_a_summary_that_cannot_be_read_is_logged_and_the_hooks_still_fire)" }
 
