@@ -1491,4 +1491,6 @@ def test_the_totals_count_stopped_jobs_and_are_none_without_a_limit(db):
         "jobs_stopped": 1,
         "records": 3,
         "wait_seconds": 2.0,
+        "jobs_parked": 0,
+        "parks": 0,
     }

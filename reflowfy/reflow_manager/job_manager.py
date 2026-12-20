@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session
-from sqlalchemy import ColumnElement, exists, func, insert, or_
+from sqlalchemy import ColumnElement, case, exists, func, insert, null, or_
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Execution, Job
 from reflowfy.store.states import ExecutionState, JobState
@@ -74,13 +74,27 @@ class JobManager:
                 Job.state == JobState.PENDING,
                 or_(Job.next_attempt_at.is_(None), Job.next_attempt_at <= now),
             )
-            .order_by(Job.batch_number, Job.created_at)
+            # A parked job first: it holds a place under a record limit's cap.
+            .order_by(Job.parked_sent.is_(None), Job.batch_number, Job.created_at)
             .limit(limit)
             .all()
         )
 
+    def count_parked(self, execution_id: str) -> int:
+        """Pending jobs parked between slices by their record rate limit."""
+        count: int = (
+            self.db.query(func.count(Job.job_id))
+            .filter(
+                Job.execution_id == execution_id,
+                Job.state == JobState.PENDING,
+                Job.parked_sent.isnot(None),
+            )
+            .scalar()
+        ) or 0
+        return count
+
     def count_scheduled_retries(self, execution_id: str) -> int:
-        """Pending jobs waiting for a ``job_retry`` backoff to pass."""
+        """Pending jobs waiting for a ``job_retry`` backoff to pass (not parked ones)."""
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         count: int = (
             self.db.query(func.count(Job.job_id))
@@ -88,10 +102,21 @@ class JobManager:
                 Job.execution_id == execution_id,
                 Job.state == JobState.PENDING,
                 Job.next_attempt_at > now,
+                Job.parked_sent.is_(None),
             )
             .scalar()
         ) or 0
         return count
+
+    def parked_progress(self, execution_id: str) -> int:
+        """Records the execution's parked jobs have sent so far (they finish no job while
+        they progress, so the stall warning asks this before it warns)."""
+        sent: int = (
+            self.db.query(func.coalesce(func.sum(Job.parked_sent), 0))
+            .filter(Job.execution_id == execution_id, Job.parked_sent.isnot(None))
+            .scalar()
+        ) or 0
+        return int(sent)
 
     def get_jobs(
         self,
@@ -201,11 +226,14 @@ class JobManager:
 
         ``jobs_limited``: jobs sent under a limit; ``jobs_waited``: those that waited for
         tokens; ``jobs_stopped``: those stopped because the run ended while they waited;
-        ``records``: records sent under the limit; ``wait_seconds``: their total wait.
+        ``records``: records sent under the limit; ``wait_seconds``: their total wait;
+        ``jobs_parked``: jobs that handed their worker back at least once to wait for
+        tokens in the queue, ``parks``: how many times in all.
         None when no job was sent under a limit.
         """
         limited = Job.stats["record_rate_limit"].as_float().isnot(None)
         wait = func.coalesce(Job.stats["record_rate_wait_seconds"].as_float(), 0.0)
+        parks = func.coalesce(Job.stats["record_rate_parks"].as_integer(), 0)
         row = (
             self.db.query(
                 func.count(Job.job_id),
@@ -217,11 +245,13 @@ class JobManager:
                 func.count(Job.job_id).filter(
                     Job.stats["record_rate_stopped"].as_boolean().is_(True)
                 ),
+                func.count(Job.job_id).filter(parks > 0),
+                func.coalesce(func.sum(parks), 0),
             )
             .filter(Job.execution_id == execution_id, Job.stats.isnot(None), limited)
             .one()
         )
-        jobs, records, wait_seconds, waited, stopped = row
+        jobs, records, wait_seconds, waited, stopped, parked, park_count = row
         if not jobs:
             return None
         return {
@@ -230,6 +260,8 @@ class JobManager:
             "jobs_stopped": int(stopped),
             "records": int(records),
             "wait_seconds": round(float(wait_seconds), 3),
+            "jobs_parked": int(parked),
+            "parks": int(park_count),
         }
 
     def cancel_unstarted_jobs(self, execution_id: str) -> int:
@@ -246,7 +278,13 @@ class JobManager:
             self.db.query(Job)
             .filter(Job.execution_id == execution_id, Job.state.in_(JobState.UNSTARTED))
             .update(
-                {"state": JobState.CANCELLED, "completed_at": utc_now(), "updated_at": now},
+                # A parked job's saved records are not needed any more.
+                {
+                    "state": JobState.CANCELLED,
+                    "completed_at": utc_now(),
+                    "updated_at": now,
+                    "parked_records": null(),
+                },
                 synchronize_session=False,
             )
         )
@@ -274,7 +312,8 @@ class JobManager:
                     "error_message": None,
                     "error_traceback": None,
                     "completed_at": None,
-                    "stats": None,
+                    # A parked job sends on from its position: its stats so far stay with it.
+                    "stats": case((Job.parked_sent.isnot(None), Job.stats), else_=null()),
                     "updated_at": datetime.now(timezone.utc).replace(tzinfo=None),
                 },
                 synchronize_session=False,

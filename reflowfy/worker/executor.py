@@ -7,6 +7,7 @@ deduplicates and sends, then records the outcome. The row writes and dedup claim
 
 import asyncio
 import time
+from dataclasses import dataclass
 import traceback
 from functools import cached_property
 from typing import Any, Callable, Dict, List, Optional, cast
@@ -44,6 +45,7 @@ from reflowfy.execution.record_rate import (
 )
 from reflowfy.execution.job_runner import (
     log_job_dropped,
+    resolve_destination_async,
     run_job_records_async,
 )
 from reflowfy.factories.source_factory import SourceFactory
@@ -56,6 +58,14 @@ from reflowfy.store.token_bucket import record_bucket_key
 
 from reflowfy.worker.job_stats import JobStats, destination_type, report_steps
 from reflowfy.worker.job_store import PAUSED_EXECUTION, JobStore
+from reflowfy.worker.parking import (
+    JobParking,
+    ParkPlan,
+    park_seconds,
+    resume_delay,
+    slice_size,
+    why_not_parked,
+)
 
 logger = get_logger("worker.executor")
 
@@ -84,7 +94,25 @@ def _record_rate_of(metadata: Any) -> Optional[float]:
     return float(rate)
 
 
-class WorkerExecutor(JobStore):
+@dataclass
+class _Resume:
+    """What a resumed delivery may send: ``window`` records at most, at ``rate``."""
+
+    window: int
+    rate: Optional[float]  # records/min now; None: no limit now (or parking off)
+    seconds: float  # RECORD_RATE_PARK_SECONDS
+
+
+@dataclass
+class _Park:
+    """Where a job parks after this delivery's slice."""
+
+    sent: int  # the job's records sent once this slice is
+    total: int  # the job's records in all
+    resume_in: float  # seconds until it is sent again
+
+
+class WorkerExecutor(JobParking):
     """Executes jobs on worker nodes with async I/O.
 
     Responsibilities:
@@ -236,6 +264,27 @@ class WorkerExecutor(JobStore):
             await self._held_tokens.close()
         await super().close()
 
+    async def _record_rate_now(self, key: str, metadata: Any) -> Optional[float]:
+        """The run's record rate limit now (records/min; None: no limit now).
+
+        The run's bucket decides (read at most once a second per run per worker); with
+        none, the limit the job was planned with (its pacer then finds the run ended).
+        """
+        planned = _record_rate_of(metadata)
+        try:
+            rate = await self._record_rates(key)
+        except Exception:
+            # Fails open like the claim: no job waits on a lookup of a limit it may not have.
+            logger.warning(
+                "Could not read the run's record rate limit; sending at the planned rate",
+                exc_info=True,
+                extra={"event": "record_rate_lookup_failed"},
+            )
+            rate = None
+        if (rate is None and planned is None) or rate == 0:
+            return None
+        return rate * 60.0 if rate is not None else planned
+
     async def _pacer_for(
         self,
         stats: JobStats,
@@ -256,20 +305,10 @@ class WorkerExecutor(JobStore):
         job (it asks every record's destinations).
         """
         key = record_bucket_key(pipeline_name, execution_id)
-        planned = _record_rate_of(metadata)
-        try:
-            rate = await self._record_rates(key)
-        except Exception:
-            # Fails open like the claim: no job waits on a lookup of a limit it may not have.
-            logger.warning(
-                "Could not read the run's record rate limit; sending at the planned rate",
-                exc_info=True,
-                extra={"event": "record_rate_lookup_failed"},
-            )
-            rate = None
-        if (rate is None and planned is None) or rate == 0:
+        per_minute = await self._record_rate_now(key, metadata)
+        if per_minute is None:
             return None
-        stats.record_rate_limit = rate * 60.0 if rate is not None else planned
+        stats.record_rate_limit = per_minute
         wanted = tokens()
         pacer = JobPacer(
             key,
@@ -345,6 +384,228 @@ class WorkerExecutor(JobStore):
             runtime_params["retry_count"] = previous.retries
             runtime_params["is_retry"] = True
 
+    @staticmethod
+    def _pipeline_of(pipeline_name: str) -> Any:
+        """The registered pipeline (the worker resolves the job's steps against it)."""
+        pipeline = pipeline_registry.get(pipeline_name)
+        if pipeline is None:
+            raise RuntimeError(
+                f"Pipeline '{pipeline_name}' not found in worker registry"
+                f"{pipeline_registry.describe_missing(pipeline_name)}; "
+                "worker-side sourcing requires the pipeline to be discoverable."
+            )
+        return pipeline
+
+    async def _park_plan_of(self, job_id: str, stats: JobStats) -> Optional[ParkPlan]:
+        """The plan a parked job resumes from (None: this delivery runs it from the start).
+
+        A position with no readable plan runs the job from the start, as before parking.
+        """
+        if stats.parked_sent is None:
+            return None
+        plan = await self._load_park_plan(job_id)
+        if plan is None or stats.parked_sent > len(plan.records):
+            logger.warning(
+                "The job's parked records are missing; running it from the start",
+                extra={"event": "parked_plan_missing"},
+            )
+            stats.parked_sent = None
+            return None
+        stats.previous_stats = plan.previous_stats
+        parks: Any = (plan.previous_stats or {}).get("record_rate_parks")
+        stats.record_rate_parks = parks if isinstance(parks, int) else 0
+        return plan
+
+    async def _resume_window(
+        self,
+        plan: ParkPlan,
+        stats: JobStats,
+        pipeline_name: str,
+        execution_id: str,
+        metadata: Any,
+    ) -> "_Resume":
+        """How many of a parked job's records this delivery looks at: the most a slice can
+        hold at the run's rate now (a record costs a token at least), or all that are left
+        when the limit was lifted or parking turned off meanwhile."""
+        left = len(plan.records) - (stats.parked_sent or 0)
+        seconds = park_seconds()
+        rate = await self._record_rate_now(record_bucket_key(pipeline_name, execution_id), metadata)
+        if rate is None or seconds <= 0:
+            return _Resume(window=left, rate=None, seconds=seconds)
+        return _Resume(
+            window=min(left, max(1, int(rate / 60.0 * seconds))), rate=rate, seconds=seconds
+        )
+
+    async def _resume(
+        self, plan: ParkPlan, stats: JobStats, pipeline: Any, window: int
+    ) -> "tuple[List[Any], List[Any], List[Any], Any]":
+        """The next records of a parked job, and their destination.
+
+        No fetch and no transformations: the plan holds the records as the first
+        delivery transformed them. ``define_destination`` (and a per-record router) is
+        asked again for the ``window`` records this delivery may send (the destination
+        itself is not saved), and the start requests it makes are replaced by the saved
+        ones, made once, for all the job's records.
+        """
+        sent = stats.parked_sent or 0
+        upcoming = plan.records[sent : sent + window]
+        logger.info(
+            "Resuming a job parked by its record rate limit: %d of %d records sent, %d left",
+            sent,
+            len(plan.records),
+            len(plan.records) - sent,
+            extra={
+                "event": "job_resumed",
+                "records_sent": sent,
+                "records_left": len(plan.records) - sent,
+                "record_rate_parks": stats.record_rate_parks,
+            },
+        )
+        routed, destination, route = await resolve_destination_async(
+            pipeline, upcoming, plan.runtime_params
+        )
+        drop_current(ORIGIN_DEFINE_DESTINATION)
+        starts = current_buffer()
+        if starts is not None:
+            starts.extend(plan.starts)
+        return upcoming, routed, [route] if route is not None else [], destination
+
+    @staticmethod
+    def _sent_before(stats: JobStats) -> bool:
+        """Whether earlier deliveries of this (parked) job sent any of its records."""
+        sent: Any = (stats.previous_stats or {}).get("records_output")
+        return isinstance(sent, int) and sent > 0
+
+    @staticmethod
+    def _resume_slice(
+        stats: JobStats,
+        plan: ParkPlan,
+        resume: "_Resume",
+        destination: Any,
+        upcoming: List[Any],
+        routed: List[Any],
+    ) -> "tuple[List[Any], Optional[_Park]]":
+        """What a resumed delivery sends, and where the job parks after it (None: done)."""
+        sent = stats.parked_sent or 0
+        size = (
+            len(routed)
+            if resume.rate is None
+            else slice_size(destination, routed, resume.rate, resume.seconds)
+        )
+        if size >= len(routed):
+            consumed = len(upcoming)
+        else:
+            # Routing may leave out records: count the plan's records up to the last one
+            # in this slice (routing keeps the record objects).
+            position = {id(r): i for i, r in enumerate(upcoming)}
+            consumed = position.get(id(routed[size - 1]), size - 1) + 1
+        if sent + consumed >= len(plan.records):
+            return routed[:size], None
+        return routed[:size], _Park(
+            sent=sent + consumed,
+            total=len(plan.records),
+            resume_in=resume_delay(resume.rate or 0.0),
+        )
+
+    async def _park_slice(
+        self,
+        job_id: str,
+        stats: JobStats,
+        pipeline_name: str,
+        execution_id: str,
+        metadata: Any,
+        destination: Any,
+        records: List[Any],
+        runtime_params: Dict[str, Any],
+    ) -> "tuple[List[Any], Optional[_Park]]":
+        """The records a job's first delivery sends, and where it parks after them (None:
+        it sends them all, as before parking).
+
+        Only a job that would wait for its run's record rate limit longer than
+        ``RECORD_RATE_PARK_SECONDS``, and only with a claim to fence the plan's write
+        (a claim that failed open has none: it runs the job whole). The plan is saved
+        before anything is sent: a crash after that re-sends at most this slice.
+        """
+        seconds = park_seconds()
+        if not records or seconds <= 0 or stats.claim_token is None:
+            return records, None
+        key = record_bucket_key(pipeline_name, execution_id)
+        rate = await self._record_rate_now(key, metadata)
+        if rate is None:
+            return records, None
+        size = slice_size(destination, records, rate, seconds)
+        if size >= len(records):
+            return records, None
+        reason = why_not_parked(destination)
+        if reason is not None:
+            logger.info(
+                "Not parking the job: %s; it keeps its worker until it has sent its records",
+                reason,
+                extra={"event": "record_rate_park_unavailable", "reason": reason},
+            )
+            return records, None
+        starts = current_buffer()
+        saved = ParkPlan(
+            records=records,
+            runtime_params=runtime_params,
+            starts=starts.requests if starts is not None else [],
+        )
+        if not await self._save_park_plan(job_id, stats.claim_token, saved):
+            return records, None
+        stats.parked_sent = 0
+        return records[:size], _Park(sent=size, total=len(records), resume_in=resume_delay(rate))
+
+    async def _park(
+        self, execution_id: str, job_id: str, stats: JobStats, park: "_Park", pipeline_name: str
+    ) -> bool:
+        """Hand the job back after this slice: pending, at its new position.
+
+        Refused because the execution ended after the slice was sent (a cancel or a
+        force-fail): nothing will send it again, so it ends ``cancelled``, as a job the
+        end stops mid-send does, and its saved records are dropped.
+        """
+        stats.parked = True
+        stats.parked_sent = park.sent
+        stats.records_left = park.total - park.sent
+        stats.resume_in_seconds = park.resume_in
+        stats.record_rate_parks += 1
+        stats.success = True
+        stats.end_time = time.time()
+        if await self._update_job_in_db(execution_id, job_id, stats) or stats.claim_lost:
+            logger.info(
+                "Job parked by its record rate limit: %d of %d records sent, %d left, "
+                "sent again in %.0fs (its worker is free meanwhile)",
+                park.sent,
+                park.total,
+                stats.records_left,
+                park.resume_in,
+                extra={
+                    "event": "job_parked",
+                    "records_sent": park.sent,
+                    "records_left": stats.records_left,
+                    "records_this_delivery": stats.records_output,
+                    "resume_in_seconds": round(park.resume_in, 3),
+                    "record_rate_parks": stats.record_rate_parks,
+                    "record_rate_limit": stats.record_rate_limit,
+                },
+            )
+            return True
+        stats.parked = False
+        stats.record_rate_stopped = True
+        stats.error = (
+            "The execution ended while this job was parked by its record rate limit; "
+            f"{stats.records_left} of its records were not sent"
+        )
+        logger.info(
+            "Execution ended between the job's slices; stopped after %d of %d records",
+            park.sent,
+            park.total,
+            extra={"event": "record_rate_stopped", "tokens_taken": stats.record_rate_tokens},
+        )
+        self._drop_starts(pipeline_name, "its execution ended")
+        await self._update_job_in_db(execution_id, job_id, stats)
+        return True
+
     async def _execute_job_inner(
         self,
         job_payload: Dict[str, Any],
@@ -397,30 +658,39 @@ class WorkerExecutor(JobStore):
             metadata = job_payload.get("metadata", {})
             source_descriptor: Dict[str, Any] = job_payload.get("source") or {}
 
-            runtime_params = build_flat_runtime_params_from_metadata(metadata)
-            await self._set_retry_params(job_id, stats, runtime_params)
-
-            # Rebuild the planned source slice the manager assigned to this job.
-            source = SourceFactory.from_descriptor(source_descriptor)
-
-            # Pipeline is required to resolve transforms + destination dynamically.
-            pipeline = pipeline_registry.get(pipeline_name)
-            if pipeline is None:
-                raise RuntimeError(
-                    f"Pipeline '{pipeline_name}' not found in worker registry"
-                    f"{pipeline_registry.describe_missing(pipeline_name)}; "
-                    "worker-side sourcing requires the pipeline to be discoverable."
+            # A job parked by its record rate limit resumes from the plan it saved.
+            plan = await self._park_plan_of(job_id, stats)
+            resume: Optional[_Resume] = None
+            if plan is not None:
+                pipeline = self._pipeline_of(pipeline_name)
+                runtime_params = plan.runtime_params
+                await self._set_retry_params(job_id, stats, runtime_params)
+                resume = await self._resume_window(
+                    plan, stats, pipeline_name, execution_id, metadata
                 )
+                records, transformed_records, applied, destination = await self._resume(
+                    plan, stats, pipeline, resume.window
+                )
+            else:
+                runtime_params = build_flat_runtime_params_from_metadata(metadata)
+                await self._set_retry_params(job_id, stats, runtime_params)
 
-            # Shared v2 core: fetch this slice, normalize, transform, resolve destination.
-            # Async transformations are awaited on this loop; the blocking parts (sync
-            # Elasticsearch client, sync transformations) run in threads inside it. Run
-            # inline they stall the event loop, starving the Kafka heartbeat so the broker
-            # evicts the worker and the later commit fails with CommitFailedError.
-            records, transformed_records, applied, destination = await run_job_records_async(
-                source, pipeline, runtime_params
-            )
-            stats.records_input = len(records)
+                # Rebuild the planned source slice the manager assigned to this job.
+                source = SourceFactory.from_descriptor(source_descriptor)
+
+                # Pipeline is required to resolve transforms + destination dynamically.
+                pipeline = self._pipeline_of(pipeline_name)
+
+                # Shared v2 core: fetch this slice, normalize, transform, resolve the
+                # destination. Async transformations are awaited on this loop; the blocking
+                # parts (sync Elasticsearch client, sync transformations) run in threads
+                # inside it. Run inline they stall the event loop, starving the Kafka
+                # heartbeat so the broker evicts the worker and the later commit fails
+                # with CommitFailedError.
+                records, transformed_records, applied, destination = await run_job_records_async(
+                    source, pipeline, runtime_params
+                )
+                stats.records_input = len(records)
 
             if not records:
                 # SkipJob leaves its reason on runtime_params; without one this is
@@ -446,6 +716,22 @@ class WorkerExecutor(JobStore):
             )
             report_steps(applied, stats, pipeline_name)
 
+            # Too long to send at the run's record rate limit: send a slice, park the rest.
+            if resume is None or plan is None:
+                transformed_records, more = await self._park_slice(
+                    job_id,
+                    stats,
+                    pipeline_name,
+                    execution_id,
+                    metadata,
+                    destination,
+                    transformed_records,
+                    runtime_params,
+                )
+            else:
+                transformed_records, more = self._resume_slice(
+                    stats, plan, resume, destination, records, transformed_records
+                )
             stats.records_output = len(transformed_records)
 
             # Worker-side per-record deduplication (enable_duplicate_records=False).
@@ -463,7 +749,11 @@ class WorkerExecutor(JobStore):
                     claimed_for,
                 )
                 stats.records_deduplicated = len(transformed_records) - len(kept)
-                if not kept:
+                if not kept and more:
+                    # This slice was sent by other jobs; the rest of the job still waits.
+                    stats.records_output = 0
+                    return await self._park(execution_id, job_id, stats, more, pipeline_name)
+                if not kept and not self._sent_before(stats):
                     logger.info(
                         "Content already processed — deduplicated",
                         extra={"event": "job_deduplicated"},
@@ -515,11 +805,18 @@ class WorkerExecutor(JobStore):
                 # The transformations dropped every record (filters, on_error="skip"):
                 # nothing is sent, as reflowfy test and the docs say. A batch
                 # api_destination used to POST its body built from no records.
-                logger.info(
-                    "Nothing to send: the transformations dropped all %d records",
-                    stats.records_input,
-                    extra={"event": "job_sent_nothing", "records_in": stats.records_input},
-                )
+                if stats.records_deduplicated:
+                    # A parked job's last slice: other jobs sent it; its earlier ones were sent.
+                    logger.info(
+                        "Nothing to send: every record of the job's last slice was already sent",
+                        extra={"event": "job_sent_nothing", "records_in": stats.records_input},
+                    )
+                else:
+                    logger.info(
+                        "Nothing to send: the transformations dropped all %d records",
+                        stats.records_input,
+                        extra={"event": "job_sent_nothing", "records_in": stats.records_input},
+                    )
             else:
                 # Last check before anything is written: a worker that stalled past its lease
                 # (and whose job was requeued and claimed again, or cancelled) must not send
@@ -575,6 +872,9 @@ class WorkerExecutor(JobStore):
                     await self._release_failed_optional(
                         destination, claimed_for, claimed_record_hashes, job_id
                     )
+
+            if more:
+                return await self._park(execution_id, job_id, stats, more, pipeline_name)
 
             stats.success = True
             stats.end_time = time.time()

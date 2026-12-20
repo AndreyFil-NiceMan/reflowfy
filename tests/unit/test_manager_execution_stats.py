@@ -95,6 +95,8 @@ def test_stats_say_what_the_record_rate_limit_did(db):
         "jobs_stopped": 0,
         "records": 40,
         "wait_seconds": 3.25,
+        "jobs_parked": 0,
+        "parks": 0,
     }
 
 

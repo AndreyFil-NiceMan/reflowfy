@@ -287,6 +287,40 @@ def run_job_records(
     return run_coroutine_sync(run_job_records_async(source, pipeline, runtime_params, limit))
 
 
+async def resolve_destination_async(
+    pipeline: Any, records: List[Any], runtime_params: Dict[str, Any]
+) -> Tuple[List[Any], Any, Optional[AppliedStep]]:
+    """``define_destination`` for ``records``, and each record's destination chosen.
+
+    Returns ``(records, destination, route)``: a ``@destination(per_record=True)`` (or a
+    list, made a :func:`fan_out`) routes the records now, before dedup and the send (a
+    skipped record must not be claimed, and dedup hashes where each goes), and ``route``
+    is that step (None for any other destination); ``records`` are those still to send.
+    The worker also calls it for the records a parked job has left.
+    """
+    name = getattr(pipeline, "name", "<unknown>")
+    # Starts it asks for are tagged, so the worker can drop them if it calls it again.
+    with pipeline_step("define_destination", name), origin_scope(ORIGIN_DEFINE_DESTINATION):
+        # A list is several destinations: fan_out(...) sends every record to each.
+        destination = as_destination(
+            await call_hook(pipeline.define_destination, records, runtime_params)
+        )
+    if not isinstance(destination, RecordDestination) or not records:
+        return records, destination, None
+    start = time.time()
+    routed = await destination.route(records, runtime_params)
+    step = AppliedStep(
+        name=destination.name,
+        duration=time.time() - start,
+        records_in=len(records),
+        records_out=len(routed.records),
+        mode=ROUTE_MODE,
+        concurrency=_route_concurrency(destination),
+        skip_reasons=routed.skip_reasons or None,
+    )
+    return routed.records, destination, step
+
+
 async def run_job_records_async(
     source: Any,
     pipeline: Any,
@@ -346,29 +380,11 @@ async def run_job_records_async(
         )
         applied = checks + applied
         steps = applied
-        # Starts it asks for are tagged, so the worker can drop them if it calls it again.
-        with pipeline_step("define_destination", name), origin_scope(ORIGIN_DEFINE_DESTINATION):
-            # A list is several destinations: fan_out(...) sends every record to each.
-            destination = as_destination(
-                await call_hook(pipeline.define_destination, transformed_records, runtime_params)
-            )
-        if isinstance(destination, RecordDestination) and transformed_records:
-            # Choose every record's destination now, before dedup and the send: a
-            # skipped record must not be claimed, and dedup hashes where each goes.
-            start = time.time()
-            routed = await destination.route(transformed_records, runtime_params)
-            applied.append(
-                AppliedStep(
-                    name=destination.name,
-                    duration=time.time() - start,
-                    records_in=len(transformed_records),
-                    records_out=len(routed.records),
-                    mode=ROUTE_MODE,
-                    concurrency=_route_concurrency(destination),
-                    skip_reasons=routed.skip_reasons or None,
-                )
-            )
-            transformed_records = routed.records
+        transformed_records, destination, route = await resolve_destination_async(
+            pipeline, transformed_records, runtime_params
+        )
+        if route is not None:
+            applied.append(route)
     except SkipJob as exc:
         # The pipeline dropped this job. Same shape as an empty slice, which every
         # caller already treats as a no-op — no destination write, no failure.

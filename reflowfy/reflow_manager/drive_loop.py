@@ -313,6 +313,7 @@ class DriveLoop:
             "progress_at": started,
             "warned_at": started,
             "lease_checked_at": 0.0,
+            "parked_sent": 0.0,
         }
         db_backoff = 0.0
         try:
@@ -387,6 +388,36 @@ class DriveLoop:
         changes it (then the execution's, read again about once a second)."""
         changed, rate = self.execution_manager.changed_rate_limit(execution_id)
         return rate if changed else (planned or None)
+
+    def _within_cap(self, execution_id: str, jobs: List[Job], free_slots: int) -> List[Job]:
+        """Under a record limit, a parked job (pending between its slices) still counts
+        against the cap: it is sent again whenever it is due, and a job not started yet
+        only takes a slot neither it nor a job in flight holds. Else every job of the run
+        would be fetched, transformed and parked in turn, its records all saved in the
+        database while it waited for tokens."""
+        parked = self.job_manager.count_parked(execution_id)
+        fresh = max(0, free_slots - parked)
+        kept: List[Job] = []
+        for job in jobs:
+            if job.parked_sent is not None:
+                kept.append(job)
+            elif fresh > 0:
+                kept.append(job)
+                fresh -= 1
+        return kept
+
+    def _parked_progressed(self, execution_id: str, track: Dict[str, float], now: float) -> bool:
+        """Whether the execution's parked jobs sent records since the last look.
+
+        A job parked by its record rate limit finishes nothing while it moves on slice
+        by slice (a long one for hours), which is not the stall the warning is about.
+        Asked only when the warning is due, so a run that never parks pays nothing.
+        """
+        sent = float(self.job_manager.parked_progress(execution_id))
+        if sent == track.get("parked_sent", 0.0):
+            return False
+        track["parked_sent"], track["progress_at"] = sent, now
+        return True
 
     def _in_flight_cap(self, execution_id: str, track: Dict[str, float]) -> int:
         """:func:`in_flight_cap` at the execution's record rate now (a PATCH may change it)
@@ -520,7 +551,9 @@ class DriveLoop:
         )
         if finished != track["finished"]:
             track["finished"], track["progress_at"] = finished, now
-        elif now - max(track["progress_at"], track["warned_at"]) >= STALL_WARN_SECONDS:
+        elif now - max(track["progress_at"], track["warned_at"]) >= STALL_WARN_SECONDS and (
+            not self._parked_progressed(execution_id, track, now)
+        ):
             # No batch timeout fails the run any more, so say so when it's stuck.
             retrying = self.job_manager.count_scheduled_retries(execution_id)
             logger.warning(
@@ -540,12 +573,15 @@ class DriveLoop:
             )
             track["warned_at"] = now
 
-        free_slots = self._in_flight_cap(execution_id, track) - in_flight
+        cap = self._in_flight_cap(execution_id, track)
+        free_slots = cap - in_flight
         sent = 0
         if counts[JobState.PENDING] and free_slots > 0:
             jobs = self.job_manager.get_pending_jobs(
                 execution_id, limit=min(free_slots, DISPATCH_FETCH_LIMIT)
             )
+            if cap < MAX_IN_FLIGHT_JOBS:
+                jobs = self._within_cap(execution_id, jobs, cap - in_flight)
             sent = await self._send_jobs(
                 execution_id, rate_limit_key, effective_rate_limit, driver_id, jobs
             )

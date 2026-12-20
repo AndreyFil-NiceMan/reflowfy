@@ -244,6 +244,14 @@ class Job(Base):
     # A job_retry retry scheduled by the worker: the job is pending but not dispatched
     # before this time. None for every other job.
     next_attempt_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Parked by its record rate limit (worker/parking.py): the job's transformed records,
+    # its runtime params and the start requests it made, saved once by the delivery that
+    # first parked it (deferred: loaded only by the delivery that resumes it), and how
+    # many of those records were sent. Both None for every other job.
+    parked_records: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON, nullable=True, deferred=True
+    )
+    parked_sent: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
     # Worker results
     processed_records: Mapped[int] = mapped_column(Integer, default=0)
@@ -284,6 +292,7 @@ class Job(Base):
             "attempts": self.attempts,
             "next_attempt_at": self.next_attempt_at.isoformat() if self.next_attempt_at else None,
             "processed_records": self.processed_records,
+            "parked_sent": self.parked_sent,
             "error_message": self.error_message,
             "error_traceback": self.error_traceback,
             "stats": self.stats,

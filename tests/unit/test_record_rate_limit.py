@@ -801,6 +801,8 @@ async def test_a_limited_job_is_paced_and_says_so(worker_db, db_file, monkeypatc
         "jobs_stopped": 0,
         "records": 3,
         "wait_seconds": job.stats["record_rate_wait_seconds"],
+        "jobs_parked": 0,
+        "parks": 0,
     }
 
 

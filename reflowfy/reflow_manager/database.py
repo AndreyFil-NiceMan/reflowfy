@@ -105,6 +105,9 @@ def _apply_column_migrations() -> None:
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS claimed_by VARCHAR(64)",
         # job_retry: a retried job is pending but not dispatched before this time
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMP",
+        # Parked by the record rate limit: the records to resume from, and how many were sent
+        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS parked_records JSON",
+        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS parked_sent INTEGER",
         # Lifecycle hooks: fired exactly once (claimed by setting hooks_fired_at), errors kept
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS hooks_fired_at TIMESTAMP",
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS hook_error TEXT",

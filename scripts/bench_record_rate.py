@@ -323,6 +323,10 @@ SCENARIOS: List[Scenario] = [
     Scenario("per_record_30000", 30000, 6000, per_job=100),
     Scenario("one_record_jobs", 600, 150, per_job=1),
     Scenario("big_jobs", 600, 200, per_job=200),
+    # Longer than RECORD_RATE_PARK_SECONDS (10 s on this stack): sent in slices of 100,
+    # parked between them; the rate must not notice, and other runs still get workers.
+    Scenario("one_long_job_parked", 600, 600, per_job=600),
+    Scenario("long_jobs_beside_a_free_run", 600, 600, per_job=300, during=_beside_a_free_run),
     Scenario("batch_destination", 600, 200, per_job=20, shape="batch"),
     Scenario("fan_out_two_tokens", 600, 100, shape="fan_out", channels=("", "-b")),
     Scenario("router", 600, 200, shape="router", channels=("", "-b")),

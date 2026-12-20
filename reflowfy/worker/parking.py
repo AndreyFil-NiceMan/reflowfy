@@ -1,0 +1,183 @@
+"""Parking a job that its record rate limit holds back, and resuming it.
+
+A job whose records take longer than ``RECORD_RATE_PARK_SECONDS`` (30) to send at its
+run's record rate limit does not keep its worker for all that time. The first delivery
+fetches and transforms as usual, then **saves the plan** on the job row
+(``jobs.parked_records``: the transformed records, the runtime params the steps left and
+the start requests the job made; ``parked_sent = 0``), sends the first slice (about
+``RECORD_RATE_PARK_SECONDS`` of the rate) and hands the job back: ``pending``, with
+``parked_sent`` the records sent so far and ``next_attempt_at`` about when the bucket has
+the next token. The drive loop sends it again then, behind the jobs other runs queued
+meanwhile, and whichever worker claims it reads the plan (the claim returns
+``parked_sent``), skips the fetch and the transformations, resolves the destination for
+the records left and sends the next slice. The last slice completes the job and clears
+the plan.
+
+Saved before the first send, the plan bounds what a crash re-sends: a worker that dies
+mid-slice leaves the row ``running`` at the last saved position, and once the lease
+expires the next delivery sends that slice again (at most ``RECORD_RATE_PARK_SECONDS``
+of records), never the whole job. Each park is a small update (state, position, stats):
+the records are written once.
+
+Not parked (the job sends everything in one delivery, as before): parking turned off
+(``RECORD_RATE_PARK_SECONDS=0``), a destination that is not paced per record (a batch
+``api_destination``, refused under a limit anyway) or sends to a pipeline (its start
+requests are made by the send, so they would be spread over deliveries), and a plan
+that cannot be saved (not JSON, or a database error), each logged as
+``record_rate_park_unavailable``.
+"""
+
+import json
+import os
+from dataclasses import asdict, dataclass
+from typing import Any, Dict, List, Optional, cast
+
+from reflowfy.core.start_buffer import StartRequest
+from reflowfy.destinations.pipeline import PipelineDestination
+from reflowfy.destinations.record import RecordDestination
+from reflowfy.execution.record_rate import tokens_for
+from reflowfy.observability.logging import get_logger
+from reflowfy.store.models import Job
+from reflowfy.worker.job_store import JobStore
+
+logger = get_logger("worker.parking")
+
+DEFAULT_PARK_SECONDS = 30.0
+# A parked job comes back this much before its next token is due, so the time it takes
+# to be sent again and claimed is not lost from the rate (the pacer waits the rest).
+RESUME_EARLY_SECONDS = 2.0
+
+
+def park_seconds() -> float:
+    """How long one delivery of a rate-limited job sends before it parks (0: never)."""
+    try:
+        return max(0.0, float(os.getenv("RECORD_RATE_PARK_SECONDS", str(DEFAULT_PARK_SECONDS))))
+    except ValueError:
+        return DEFAULT_PARK_SECONDS
+
+
+def why_not_parked(destination: Any) -> Optional[str]:
+    """Why a job sending to ``destination`` cannot be parked (None: it can)."""
+    targets: List[Any] = (
+        list(destination.destinations)
+        if isinstance(destination, RecordDestination)
+        else [destination]
+    )
+    if any(isinstance(d, PipelineDestination) for d in targets):
+        return "it sends to a pipeline"
+    if any(d.record_pacing == "refuse" for d in targets):
+        return "its destination cannot be paced per record"
+    return None
+
+
+def slice_size(destination: Any, records: List[Any], rate_per_minute: float, seconds: float) -> int:
+    """How many of ``records`` (from the front) to send before parking: about ``seconds``
+    of tokens at ``rate_per_minute``, at least one record (``len(records)``: all)."""
+    if seconds <= 0 or rate_per_minute <= 0:
+        return len(records)
+    budget = max(1, int(rate_per_minute / 60.0 * seconds))
+    if not isinstance(destination, RecordDestination):
+        return min(len(records), budget) if tokens_for(destination, records[:1]) else len(records)
+    spent = 0
+    for index, record in enumerate(records):
+        spent += tokens_for(destination, [record])
+        if spent > budget:
+            return max(1, index)
+    return len(records)
+
+
+def resume_delay(rate_per_minute: float) -> float:
+    """Seconds until a parked job is sent again: about when the bucket has its next
+    token (a minute at 1 record/min), a little early."""
+    if rate_per_minute <= 0:
+        return 0.0
+    return max(0.0, 60.0 / rate_per_minute - RESUME_EARLY_SECONDS)
+
+
+@dataclass
+class ParkPlan:
+    """What a parked job's next delivery resumes from (``jobs.parked_records``)."""
+
+    records: List[Any]
+    runtime_params: Dict[str, Any]
+    starts: List[StartRequest]
+    previous_stats: Optional[Dict[str, Any]] = None
+
+    def to_json(self) -> Dict[str, Any]:
+        """The column's value; raises TypeError/ValueError for what JSON cannot hold."""
+        value = {
+            "records": self.records,
+            "runtime_params": self.runtime_params,
+            "starts": [asdict(s) for s in self.starts],
+        }
+        # Exactly what the column will hold (a tuple comes back a list): the delivery
+        # that resumes must see what this one would have sent.
+        return cast(Dict[str, Any], json.loads(json.dumps(value, allow_nan=False)))
+
+    @classmethod
+    def from_json(cls, value: Any, previous_stats: Any) -> Optional["ParkPlan"]:
+        """The plan in a row's column (None if it holds none)."""
+        if not isinstance(value, dict):
+            return None
+        raw = cast(Dict[str, Any], value)
+        records: Any = raw.get("records")
+        params: Any = raw.get("runtime_params")
+        starts: Any = raw.get("starts") or []
+        if not isinstance(records, list) or not isinstance(params, dict):
+            return None
+        return cls(
+            records=cast(List[Any], records),
+            runtime_params=cast(Dict[str, Any], params),
+            starts=[StartRequest(**cast(Dict[str, Any], s)) for s in cast(List[Any], starts)],
+            previous_stats=(
+                cast(Dict[str, Any], previous_stats) if isinstance(previous_stats, dict) else None
+            ),
+        )
+
+
+class JobParking(JobStore):
+    """The job row writes and reads of parking, on the worker's ``JobStore``."""
+
+    async def _save_park_plan(
+        self, job_id: str, claim_token: Optional[str], plan: ParkPlan
+    ) -> bool:
+        """Save ``plan`` on the job (position 0) while this delivery owns it. False, and
+        logged, when it cannot be saved: the job is then sent in one delivery."""
+        from sqlalchemy import update
+
+        try:
+            value = plan.to_json()
+        except (TypeError, ValueError) as exc:
+            logger.warning(
+                "Not parking the job: its records or runtime params are not JSON (%s)",
+                type(exc).__name__,
+                extra={"event": "record_rate_park_unavailable", "reason": "not_json"},
+            )
+            return False
+        try:
+            async with self._async_session() as db:
+                result = await db.execute(
+                    update(Job)
+                    .where(*self._owned(job_id, claim_token))
+                    .values(parked_records=value, parked_sent=0)
+                )
+                await db.commit()
+        except Exception:
+            logger.warning(
+                "Not parking the job: its records could not be saved",
+                exc_info=True,
+                extra={"event": "record_rate_park_unavailable", "reason": "database_error"},
+            )
+            return False
+        # No row (an untracked job) or no longer ours: nothing to resume from.
+        return (getattr(result, "rowcount", 0) or 0) == 1
+
+    async def _load_park_plan(self, job_id: str) -> Optional[ParkPlan]:
+        """The plan a parked job resumes from, with the stats its deliveries saved."""
+        from sqlalchemy import select
+
+        async with self._async_session() as db:
+            row: Any = (
+                await db.execute(select(Job.parked_records, Job.stats).where(Job.job_id == job_id))
+            ).first()
+        return None if row is None else ParkPlan.from_json(row[0], row[1])

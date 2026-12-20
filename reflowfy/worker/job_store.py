@@ -33,12 +33,16 @@ from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.store.leases import JobLeases
 from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
 
-from reflowfy.worker.job_stats import JobStats
+from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 
 logger = get_logger("worker.executor")
 
 # What _claim_job returns for a job of a paused execution (it is no job state).
 PAUSED_EXECUTION = "execution_paused"
+
+
+# Job states that end a parked job's plan (failed and pending ones send on from it).
+_PLAN_DONE = (JobState.COMPLETED, JobState.DEDUPLICATED, JobState.CANCELLED)
 
 
 class JobStore:
@@ -132,11 +136,15 @@ class JobStore:
                         next_attempt_at=None,
                         claimed_by=token,
                     )
+                    # A job parked by its record rate limit resumes where it stopped.
+                    .returning(Job.parked_sent)
                 )
-                if (getattr(result, "rowcount", 0) or 0) == 1:
+                claimed = result.first()
+                if claimed is not None:
                     await db.commit()
                     if stats is not None:
                         stats.claim_token = token
+                        stats.parked_sent = claimed[0]
                     return None
                 # Paused: the whole backlog may already be in Kafka (up to
                 # MAX_IN_FLIGHT_JOBS), so a pause that only stopped the manager's sends
@@ -317,19 +325,36 @@ class JobStore:
             try:
                 from datetime import timedelta
 
-                from sqlalchemy import select, update
+                from sqlalchemy import null, select, update
 
                 state = stats.stored_state
                 now = datetime.now(timezone.utc).replace(tzinfo=None)
 
                 # Update job state
+                stats_dict = stats.to_dict()
+                if stats.parked_sent is not None:
+                    # A parked job: its row's stats are all its deliveries' so far.
+                    stats_dict = merge_parked_stats(stats.previous_stats, stats_dict)
                 update_data: Dict[str, Any] = {
                     "state": state,
                     "updated_at": now,
                     "completed_at": utc_now(),  # the database's clock, not this worker's
-                    "processed_records": stats.records_output,
-                    "stats": stats.to_dict(),
+                    "processed_records": stats_dict.get("records_output", stats.records_output),
+                    "stats": stats_dict,
                 }
+                if stats.parked:
+                    # Back in the queue with the position it reached; the next delivery
+                    # gets the full JOB_MAX_ATTEMPTS lease budget, like a retry.
+                    update_data.update(
+                        completed_at=None,
+                        attempts=0,
+                        parked_sent=stats.parked_sent,
+                        next_attempt_at=now + timedelta(seconds=stats.resume_in_seconds),
+                    )
+                elif stats.parked_sent is not None and state in _PLAN_DONE:
+                    # Done with its saved records. A failed one keeps them, and so does one
+                    # job_retry sends again (pending): run again, it sends on from its position.
+                    update_data.update(parked_records=null(), parked_sent=None)
                 if retry_in is not None:
                     update_data.update(
                         completed_at=None,
@@ -346,7 +371,7 @@ class JobStore:
                 # by job_id alone, so a worker whose lease expired overwrote a job that
                 # was cancelled, failed by the sweep, or running on another worker.
                 stmt = update(Job).where(*self._owned(job_id, stats.claim_token))
-                if retry_in is not None:
+                if retry_in is not None or stats.parked:
                     # A job of an execution that was cancelled or force-failed meanwhile
                     # is not put back in the queue (nothing would ever take it).
                     stmt = stmt.where(
@@ -379,7 +404,7 @@ class JobStore:
                     return False
 
                 if retry_in is None and state in (JobState.COMPLETED, JobState.DEDUPLICATED):
-                    await self._add_record_counts(db, execution_id, stats)
+                    await self._add_record_counts(db, execution_id, stats_dict)
 
                 if stats.pipeline_starts and retry_in is None and stats.success:
                     # The child runs the job asked for, in the transaction that marks it
@@ -395,7 +420,9 @@ class JobStore:
                 raise
 
     @staticmethod
-    async def _add_record_counts(db: AsyncSession, execution_id: str, stats: JobStats) -> None:
+    async def _add_record_counts(
+        db: AsyncSession, execution_id: str, stats: Dict[str, Any]
+    ) -> None:
         """Add a finished job's records to its execution's totals, in the transaction that
         finishes the job: the update above matches only a ``running`` job (and, with a claim
         token, only this delivery's claim), so one delivery of a job gets here and each job
@@ -405,6 +432,7 @@ class JobStore:
         ``cancelled`` after it began sending (``RecordRateStopped``): the totals are those of
         the jobs that finished, so records_out can be below what reached the destination
         then. A job dropped by ``SkipJob`` is ``completed``: its records in, none out.
+        ``stats`` is what the row stores (a parked job's: every delivery's, summed).
         Totals still NULL (an execution from before the columns) stay NULL rather than show
         a fraction of the run."""
         from sqlalchemy import update
@@ -413,10 +441,11 @@ class JobStore:
             update(Execution)
             .where(Execution.execution_id == execution_id)
             .values(
-                records_in=Execution.records_in + stats.records_input,
-                records_out=Execution.records_out + stats.records_output,
-                records_skipped=Execution.records_skipped + stats.records_skipped,
-                records_deduplicated=Execution.records_deduplicated + stats.records_deduplicated,
+                records_in=Execution.records_in + (stats.get("records_input") or 0),
+                records_out=Execution.records_out + (stats.get("records_output") or 0),
+                records_skipped=Execution.records_skipped + (stats.get("records_skipped") or 0),
+                records_deduplicated=Execution.records_deduplicated
+                + (stats.get("records_deduplicated") or 0),
             )
         )
 
