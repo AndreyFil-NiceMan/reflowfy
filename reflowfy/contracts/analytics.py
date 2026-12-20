@@ -24,11 +24,6 @@ class TimeWindow(Answer):
     end: str
 
 
-class OutcomeCount(Answer):
-    outcome: str
-    jobs: int
-
-
 class HourOutcomes(Answer):
     """Jobs that finished in one hour, by outcome, and the records they sent."""
 
