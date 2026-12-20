@@ -135,7 +135,9 @@ def test_the_history_outlives_the_postgres_purge(
 ) -> None:
     """A run ended 30 h ago (past EXECUTION_RETENTION_HOURS, 24) and copied is deleted
     by the sweep at the manager's start; ClickHouse keeps every row of it."""
-    assert DATABASE_URL, "set E2E_DIST_DATABASE_URL (the deployment's Postgres as the tests reach it)"
+    assert (
+        DATABASE_URL
+    ), "set E2E_DIST_DATABASE_URL (the deployment's Postgres as the tests reach it)"
     execution_id = manager.run(PIPELINE, params(records=_records(6)))
     assert manager.wait(execution_id, timeout=180)["state"] == "completed"
     wait_until_copied([execution_id])

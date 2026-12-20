@@ -57,7 +57,9 @@ def wait_until_copied(
     raise AssertionError(f"not copied to {table}: {sorted(set(wanted) - set(found))}")
 
 
-def wait_for_watermark(database_url: str, stream: str, at_least: datetime, timeout: float = 60) -> None:
+def wait_for_watermark(
+    database_url: str, stream: str, at_least: datetime, timeout: float = 60
+) -> None:
     """Until the sync's ``stream`` watermark (``analytics_sync_state``) is at or past
     ``at_least``: what the retention sweep's hold asks of a row. A row behind it is
     history or never will be (stamped before rows already copied); a row past it is held.

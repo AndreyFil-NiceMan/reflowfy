@@ -28,7 +28,9 @@ Params = Callable[..., Dict[str, Any]]
 
 @pytest.fixture
 def engine() -> Iterator[Engine]:
-    assert DATABASE_URL, "set E2E_DIST_DATABASE_URL (the deployment's Postgres as the tests reach it)"
+    assert (
+        DATABASE_URL
+    ), "set E2E_DIST_DATABASE_URL (the deployment's Postgres as the tests reach it)"
     made = create_engine(DATABASE_URL)
     yield made
     made.dispose()
