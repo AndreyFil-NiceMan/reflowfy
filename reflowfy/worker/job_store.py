@@ -278,8 +278,8 @@ class JobStore:
         if stats.job_retry_enabled and stats.retry_count is None:
             # Not a failure (those set it): keep what earlier runs of this job recorded.
             previous = await self._previous_retries(job_id)
-            if previous is not None and previous.count:
-                stats.retry_count, stats.error_history = previous.count, previous.history
+            if previous is not None and previous.retries:
+                stats.retry_count, stats.error_history = previous.retries, previous.history
         for attempt, delay in enumerate((*self._save_retry_delays, None), start=1):
             try:
                 return await self._write_job_row(execution_id, job_id, stats, retry_in)
@@ -535,7 +535,7 @@ class JobStore:
             stats.error_history = [_history_entry(error, at=None)]  # no database time
             await self._update_job_in_db(execution_id, job_id, stats)
             return
-        previous_count, history = previous.count, previous.history
+        previous_count, history = previous.retries, previous.history
         stats.retry_count = previous_count
         stats.error_history = (history + [_history_entry(error, at=previous.at)])[
             -ERROR_HISTORY_MAX:
@@ -706,7 +706,7 @@ class JobStore:
 class PreviousRetries(NamedTuple):
     """What earlier runs of a job left in its stats, and the database's time now."""
 
-    count: int
+    retries: int
     history: List[Dict[str, str]]
     at: str  # naive UTC ISO time, from the database's clock like completed_at
 

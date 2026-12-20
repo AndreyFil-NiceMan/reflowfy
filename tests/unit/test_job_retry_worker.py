@@ -378,7 +378,7 @@ async def test_previous_retries_ignore_malformed_stats(db, db_file):
             previous = await executor._previous_retries("j")
             assert previous is not None
             assert abs((datetime.fromisoformat(previous.at) - _now()).total_seconds()) < 60
-            return previous.count, previous.history
+            return previous.retries, previous.history
 
         assert await read() == (0, [])  # no stats yet
         db.query(Job).update(
