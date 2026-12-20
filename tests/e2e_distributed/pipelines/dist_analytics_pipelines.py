@@ -1,0 +1,52 @@
+"""Pipelines for the analytics history tests (``test_analytics_history.py``).
+
+dist_analytics  a PushPipeline: ``records_per_job`` records per job, each delivered to the
+                sink channel ``run`` (one request per job). A record with ``"fail": true``
+                fails its job (``KeyError``, never retried), so a run has one outcome of each
+                kind the history keeps apart.
+
+Copy into a project with ``sync_pipelines.sh`` like the other ``dist_*.py`` files.
+"""
+
+from typing import Any, Dict
+
+from typing_extensions import Annotated, NotRequired, Required
+
+from reflowfy import BaseDestination, Param, PushPipeline, Records, RuntimeParams, Transformations
+from reflowfy.destinations.api import api_destination
+from reflowfy.transformations.decorators import transformation
+
+SINK = "http://e2e-sink:8080"
+
+
+class DistAnalyticsParams(RuntimeParams, total=False):
+    run: Required[str]
+    sink_url: Annotated[
+        NotRequired[str], Param("Sink base URL as the workers see it", default=SINK)
+    ]
+
+
+@transformation("dist_analytics_check")
+def dist_analytics_check(records: Records, runtime_params: DistAnalyticsParams) -> Records:
+    for record in records:
+        if record.get("fail"):
+            raise KeyError("a record that fails its job")
+    return records
+
+
+class DistAnalytics(PushPipeline[DistAnalyticsParams]):
+    name = "dist_analytics"
+    description = "Distributed E2E: run history copied to ClickHouse"
+    records_per_job = 2
+
+    def define_transformations(
+        self, records: Records, runtime_params: DistAnalyticsParams
+    ) -> Transformations:
+        return [dist_analytics_check()]
+
+    def define_destination(
+        self, records: Records, runtime_params: DistAnalyticsParams
+    ) -> BaseDestination:
+        body: Dict[str, Any] = {"records": [{"id": r["id"]} for r in records]}
+        url = f"{runtime_params.get('sink_url', SINK)}/ingest/{runtime_params['run']}"
+        return api_destination(url=url, body=body)

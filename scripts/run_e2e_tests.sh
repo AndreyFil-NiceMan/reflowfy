@@ -242,7 +242,7 @@ cp "$PROJECT_ROOT/Dockerfile.base" .
 # until uv.lock changes and only the wheel itself is installed per run. The wheel is
 # installed with its dependencies resolved (not --no-deps), so a requirement the lock
 # does not satisfy is still installed rather than silently missing.
-uv export --project "$PROJECT_ROOT" --frozen --no-dev --no-emit-project --no-hashes \
+uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --no-emit-project --no-hashes \
     --no-header --quiet -o e2e-requirements.txt || {
     log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
     exit 1
@@ -354,6 +354,9 @@ if [ "$SKIP_DOCKER" = false ]; then
         log_error "E2E infrastructure startup failed"
         exit 1
     }
+
+    timer_start "ClickHouse tables"
+    init_clickhouse --fresh || exit 1
 
     # Build the app images once, with the layer cache. Every image layer that matters
     # is keyed on its content (the new base image, src/, tests/), so a cached build

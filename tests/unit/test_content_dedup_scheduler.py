@@ -70,7 +70,7 @@ class _SteppedStop(threading.Event):
 
 def _stepped(scheduler: ContentDedupScheduler) -> _SteppedStop:
     stop = _SteppedStop()
-    scheduler._stop_event = stop
+    scheduler._wake_event = stop
     return stop
 
 
@@ -295,3 +295,60 @@ def test_a_run_kept_for_a_pending_child_request_is_logged(sessions, caplog):
         "Retention sweeper kept 1 expired execution(s): a child-run request of theirs is "
         "still pending"
     )
+
+
+def test_with_analytics_on_the_sweep_holds_unsynced_runs_and_says_so(sessions, monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    from reflowfy.analytics.settings import AnalyticsSettings
+    from reflowfy.observability import metrics
+
+    db = sessions()
+    for eid, hours in [("held", 30), ("dropped", 200)]:
+        db.add(
+            Execution(
+                execution_id=eid,
+                pipeline_name="p",
+                state="completed",
+                completed_at=_now() - timedelta(hours=hours),
+            )
+        )
+    db.commit()
+    # Nothing has been copied yet (no watermark): every run is unsynced
+    monkeypatch.setattr(
+        sweep_mod.analytics_sync,
+        "current",
+        lambda: SimpleNamespace(settings=AnalyticsSettings(max_hold_hours=72)),
+    )
+    dropped = metrics.analytics_rows_dropped_total.labels(stream="executions")
+    before = dropped._value.get()
+    scheduler = ContentDedupScheduler(execution_retention_hours=24)
+
+    with caplog.at_level(logging.INFO, logger=sweep_mod.__name__):
+        scheduler.tick()
+
+    db.expire_all()
+    assert [e.execution_id for e in db.query(Execution)] == ["held"]
+    events = {getattr(r, "event", None): r for r in caplog.records}
+    assert events["retention_waiting_for_analytics"].executions_kept == 1
+    assert events["analytics_history_dropped"].executions_dropped == 1
+    assert events["analytics_history_dropped"].levelno == logging.WARNING
+    assert dropped._value.get() - before == 1
+
+
+def test_with_analytics_off_nothing_is_held(sessions, caplog):
+    db = sessions()
+    db.add(
+        Execution(
+            execution_id="old",
+            pipeline_name="p",
+            state="completed",
+            completed_at=_now() - timedelta(hours=30),
+        )
+    )
+    db.commit()
+    with caplog.at_level(logging.INFO, logger=sweep_mod.__name__):
+        ContentDedupScheduler(execution_retention_hours=24).tick()
+    db.expire_all()
+    assert db.query(Execution).count() == 0
+    assert not any("analytics" in str(getattr(r, "event", "")) for r in caplog.records)

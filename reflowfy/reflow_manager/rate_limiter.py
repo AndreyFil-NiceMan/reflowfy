@@ -1,10 +1,12 @@
 """Rate limiter using token bucket algorithm for ReflowManager."""
 
 import time
+from datetime import datetime
 from typing import Any, Dict, Optional, Sequence
 from sqlalchemy import delete, exists
 from sqlalchemy.orm import Session
 from reflowfy.core.exceptions import pipeline_step
+from reflowfy.store.insert_missing import insert_missing
 from reflowfy.store.models import Execution, RateLimitState
 from reflowfy.store.states import ExecutionState
 from reflowfy.observability.logging import get_logger
@@ -96,24 +98,14 @@ class RateLimiter:
         limit can be put back.
         """
         refill_rate = self._tokens_per_second(rate_per_minute)
-        state = (
-            self.db.query(RateLimitState)
-            .filter(RateLimitState.pipeline_name == key)
-            .with_for_update()
-            .first()
-        )
         now = utc_now()
-        if state is None:
-            self.db.add(
-                RateLimitState(
-                    pipeline_name=key,
-                    tokens=1.0,  # no initial burst
-                    max_tokens=max(1.0, refill_rate),
-                    refill_rate=refill_rate,
-                    last_update=now,
-                )
+        if not self._create_state(key, refill_rate, now):
+            state = (
+                self.db.query(RateLimitState)
+                .filter(RateLimitState.pipeline_name == key)
+                .with_for_update()
+                .one()
             )
-        else:
             held = refill(state.tokens, state.last_update, now, state.refill_rate, state.max_tokens)
             state.refill_rate = refill_rate
             state.max_tokens = max(1.0, refill_rate)
@@ -121,6 +113,23 @@ class RateLimiter:
             state.last_update = now
         if commit:
             self.db.commit()
+
+    def _create_state(self, key: str, refill_rate: float, now: datetime) -> bool:
+        """Create the bucket ``key`` unless it exists (True: this call made it).
+
+        With 1 token, not a full bucket: strict from the first job, no initial burst.
+        Inserted with ``ON CONFLICT DO NOTHING``: the drive loop and a ``PATCH
+        …/rate-limit`` can both find the bucket missing, and reading it first (even
+        ``FOR UPDATE``, which locks no row that does not exist) let both insert it.
+        """
+        values = {
+            "pipeline_name": key,
+            "tokens": 1.0,
+            "max_tokens": max(1.0, refill_rate),
+            "refill_rate": refill_rate,
+            "last_update": now,
+        }
+        return insert_missing(self.db, RateLimitState, values, "pipeline_name")
 
     def _tokens_per_second(self, rate_per_minute: float) -> float:
         """Convert a jobs-per-minute rate limit into the bucket's tokens/second."""
@@ -138,28 +147,13 @@ class RateLimiter:
             pipeline_name: Pipeline name
             rate_limit: Rate limit in jobs per minute
         """
-        refill_rate = self._tokens_per_second(rate_limit)
-        state = (
+        if self._create_state(pipeline_name, self._tokens_per_second(rate_limit), utc_now()):
+            self.db.commit()
+        return (
             self.db.query(RateLimitState)
             .filter(RateLimitState.pipeline_name == pipeline_name)
-            .first()
+            .one()
         )
-
-        if not state:
-            # Start with 1 token for strict rate limiting from the beginning
-            # (not full bucket which would allow initial burst)
-            state = RateLimitState(
-                pipeline_name=pipeline_name,
-                tokens=1.0,  # Start with minimal tokens - no burst allowed
-                max_tokens=max(1.0, refill_rate),
-                refill_rate=refill_rate,
-                last_update=utc_now(),
-            )
-            self.db.add(state)
-            self.db.commit()
-            self.db.refresh(state)
-
-        return state
 
     def _get_state_with_lock(
         self,

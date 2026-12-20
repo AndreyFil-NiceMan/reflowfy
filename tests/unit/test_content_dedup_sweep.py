@@ -6,6 +6,7 @@ from sqlalchemy.orm import sessionmaker
 
 from reflowfy.store.models import Base, Execution, Job, PipelineStart, ProcessedRecord
 from reflowfy.reflow_manager.content_dedup_scheduler import (
+    AnalyticsHold,
     Purged,
     purge_expired_content,
     purge_expired_executions,
@@ -206,3 +207,65 @@ def test_expired_runs_are_purged_in_chunks_until_none_is_left(session):
         7, 0, 0
     )
     assert [e.execution_id for e in session.query(Execution)] == ["new"]
+
+
+def _hold_runs(session, now):
+    """Four runs finished 30 h ago (window 24 h) and 100 h ago; "u…" not in ClickHouse."""
+    for eid, hours in [("u30", 30), ("s30", 30), ("u100", 100), ("s100", 100)]:
+        session.add(
+            Execution(
+                execution_id=eid,
+                pipeline_name="p",
+                state="completed",
+                created_at=now - timedelta(hours=hours + 1),
+                completed_at=now - timedelta(hours=hours),
+            )
+        )
+    session.commit()
+
+
+def test_with_analytics_an_unsynced_run_is_held_for_at_most_max_hold(session):
+    now = datetime(2026, 12, 20, 12, 0, 0)
+    _hold_runs(session, now)
+    hold = AnalyticsHold(Execution.execution_id.like("u%"), max_hours=72)
+
+    purged = purge_expired_executions(session, retention_hours=24, now=now, hold=hold)
+    session.commit()
+
+    # u30 waits (6 h into its hold); u100 was held 76 h > 72: deleted all the same
+    assert {e.execution_id for e in session.query(Execution)} == {"u30"}
+    assert (purged.executions, purged.waiting_for_analytics, purged.history_dropped) == (3, 1, 1)
+
+
+def test_a_hold_of_zero_hours_keeps_nothing_and_counts_what_went_unsynced(session):
+    now = datetime(2026, 12, 20, 12, 0, 0)
+    _hold_runs(session, now)
+    hold = AnalyticsHold(Execution.execution_id.like("u%"), max_hours=0)
+
+    purged = purge_expired_executions(session, retention_hours=24, now=now, hold=hold)
+
+    assert (purged.executions, purged.waiting_for_analytics, purged.history_dropped) == (4, 0, 2)
+
+
+def test_the_hold_counts_from_the_failed_window_for_a_run_with_failed_jobs(session):
+    now = datetime(2026, 12, 20, 12, 0, 0)
+    session.add(
+        Execution(
+            execution_id="uf",
+            pipeline_name="p",
+            state="failed",
+            created_at=now - timedelta(hours=200),
+            completed_at=now - timedelta(hours=190),
+        )
+    )
+    session.add(Job(job_id="jf", execution_id="uf", job_payload={}, state="failed"))
+    session.commit()
+    hold = AnalyticsHold(Execution.execution_id == "uf", max_hours=72)
+
+    # 190 h: past the 168 h failed window, 22 h into the hold
+    purged = purge_expired_executions(session, retention_hours=24, now=now, hold=hold)
+    assert (purged.executions, purged.waiting_for_analytics) == (0, 1)
+    later = purge_expired_executions(
+        session, retention_hours=24, now=now + timedelta(hours=60), hold=hold
+    )
+    assert (later.executions, later.with_failed_jobs, later.history_dropped) == (1, 1, 1)

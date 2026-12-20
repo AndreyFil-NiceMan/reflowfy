@@ -165,7 +165,7 @@ ensure_deps_image() {
 _build_deps_image() {
     local ctx=$1
     cp "$PROJECT_ROOT/Dockerfile.base" "$ctx/"
-    uv export --project "$PROJECT_ROOT" --frozen --no-dev --no-emit-project --no-hashes \
+    uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --no-emit-project --no-hashes \
         --no-header --quiet -o "$ctx/e2e-requirements.txt" || {
         log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
         return 1
@@ -377,6 +377,8 @@ export_dist_env() {
     # The Kafka-down-at-start test skipped silently without these.
     export E2E_DIST_STOP_KAFKA_CMD="docker stop reflofy-e2e-kafka"
     export E2E_DIST_START_KAFKA_CMD="docker start reflofy-e2e-kafka"
+    export E2E_DIST_STOP_CLICKHOUSE_CMD="docker stop reflofy-e2e-clickhouse"
+    export E2E_DIST_START_CLICKHOUSE_CMD="docker start reflofy-e2e-clickhouse"
     # The stack's scheduler polls every 2 s (configure_workspace); the tests assume 30
     # unless told, and wait that out twice.
     export E2E_DIST_SCHEDULER_POLL_SECONDS=2
@@ -421,6 +423,8 @@ cmd_up() {
     # --remove-orphans: both files are one compose project, so each file's services
     # are the other's "orphans".
     infra_compose up -d
+    timer_start "ClickHouse tables"
+    init_clickhouse || return 1
     local services
     mapfile -t services < <(app_services)
     app_compose up -d --no-build postgres "${services[@]}"
@@ -463,6 +467,8 @@ cmd_reset() {
     reset_kafka_topics
     timer_start "reset Elasticsearch"
     reset_elasticsearch
+    timer_start "reset ClickHouse"
+    init_clickhouse --fresh
     timer_start "restart mocks"
     reset_mocks
     sync_pipelines
@@ -540,7 +546,9 @@ cmd_test() {
     if [ -n "$chaos_phases" ]; then
         # Worker kills and the API restart together: each test tolerates a worker
         # killed at any moment (that is what it checks). Then the manager restarts,
-        # one at a time: a restart fails any other run that is still planning.
+        # one at a time: a restart fails any other run that is still planning. -k matches
+        # marker names too: @pytest.mark.exclusive_manager tests (ClickHouse stopped, the
+        # sync's watermarks rewound) run in that phase as well.
         pytest "${args[@]}" -k "not manager" -n "${E2E_CHAOS_XDIST:-6}" --dist load \
             -v --tb=short -ra || code=$?
         pytest "${args[@]}" -k manager -v --tb=short -ra || code=$?

@@ -140,3 +140,29 @@ dlq_depth = Gauge(
     "reflowfy_dlq_depth",
     "Number of jobs currently in the dead-letter queue",
 )
+
+# History sync to ClickHouse (ANALYTICS_ENABLED; reflow_manager/analytics_sync.py).
+# stream: executions | jobs | job_steps | pipeline_starts.
+analytics_rows_synced_total = Counter(
+    "reflowfy_analytics_rows_synced_total",
+    "History rows copied to ClickHouse",
+    ["stream"],
+)
+analytics_sync_errors_total = Counter(
+    "reflowfy_analytics_sync_errors_total",
+    "History sync ticks that failed",
+    ["stream"],
+)
+# How far behind the oldest row not yet copied is (0 when caught up): the one alert to set.
+analytics_sync_lag_seconds = Gauge(
+    "reflowfy_analytics_sync_lag_seconds",
+    "Age of the oldest finished row not yet copied to ClickHouse",
+    ["stream"],
+)
+# Rows Postgres purged or erased before they were copied (held past
+# ANALYTICS_MAX_HOLD_HOURS, or a /retry-failed?force=true).
+analytics_rows_dropped_total = Counter(
+    "reflowfy_analytics_rows_dropped_total",
+    "History rows lost before they reached ClickHouse",
+    ["stream"],
+)

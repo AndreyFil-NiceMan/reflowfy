@@ -3,7 +3,7 @@
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Dict, Any, List, Mapping, Optional, Tuple, cast
+from typing import Callable, Dict, Any, List, Mapping, Optional, Sequence, Tuple, cast
 from reflowfy.store.db_clock import utc_now
 from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.orm import Session
@@ -529,31 +529,39 @@ class ExecutionManager:
             return None
         return self.get_execution(execution_id)  # fresh: the commit expired it
 
-    def claim_driver(self, execution_id: str, driver_id: str, lease_seconds: float) -> bool:
+    def claim_driver(
+        self,
+        execution_id: str,
+        driver_id: str,
+        lease_seconds: float,
+        in_states: Optional[Sequence[str]] = None,
+    ) -> bool:
         """Take ownership of dispatching this execution. True if this driver owns it.
 
         Succeeds when nobody owns it, this driver already does, or the owner's
-        heartbeat is older than ``lease_seconds`` (its loop died). A row lease rather
+        heartbeat is older than ``lease_seconds`` (its loop died). With ``in_states``,
+        only while the execution is in one of them: the drive loop claims only a running
+        run, so a loop standing by does not take a cancelled run's lease once it goes
+        stale (it checked the state only between tries). A row lease rather
         than a Postgres advisory lock: a session lock held by a force-killed pod stays
         on its zombie connection until TCP keepalive notices (hours), blocking every
         resume in between.
         """
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         stale = now - timedelta(seconds=lease_seconds)
-        claimed = (
-            self.db.query(Execution)
-            .filter(
-                Execution.execution_id == execution_id,
-                or_(
-                    Execution.driver_id.is_(None),
-                    Execution.driver_id == driver_id,
-                    Execution.driver_heartbeat_at < stale,
-                ),
-            )
-            .update(
-                {"driver_id": driver_id, "driver_heartbeat_at": now},
-                synchronize_session=False,
-            )
+        query = self.db.query(Execution).filter(
+            Execution.execution_id == execution_id,
+            or_(
+                Execution.driver_id.is_(None),
+                Execution.driver_id == driver_id,
+                Execution.driver_heartbeat_at < stale,
+            ),
+        )
+        if in_states is not None:
+            query = query.filter(Execution.state.in_(list(in_states)))
+        claimed = query.update(
+            {"driver_id": driver_id, "driver_heartbeat_at": now},
+            synchronize_session=False,
         )
         self.db.commit()
         return claimed == 1

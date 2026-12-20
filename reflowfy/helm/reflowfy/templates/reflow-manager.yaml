@@ -101,6 +101,13 @@ spec:
               value: {{ .Values.reflowManager.pipelineModule | quote }}
             - name: LOG_LEVEL
               value: {{ .Values.reflowManager.logLevel | quote }}
+            {{- include "reflowfy.analytics.env" . | nindent 12 }}
+          {{- if and .Values.analytics.enabled .Values.clickhouse.caSecret }}
+          volumeMounts:
+            - name: clickhouse-ca
+              mountPath: /etc/reflowfy/clickhouse-ca
+              readOnly: true
+          {{- end }}
           livenessProbe:
             httpGet:
               path: /health
@@ -119,6 +126,12 @@ spec:
             failureThreshold: 3
           resources:
             {{- toYaml .Values.reflowManager.resources | nindent 12 }}
+      {{- if and .Values.analytics.enabled .Values.clickhouse.caSecret }}
+      volumes:
+        - name: clickhouse-ca
+          secret:
+            secretName: {{ .Values.clickhouse.caSecret }}
+      {{- end }}
       {{- with .Values.global.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

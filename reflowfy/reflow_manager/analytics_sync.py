@@ -1,0 +1,851 @@
+"""Copy finished executions, jobs (with their steps) and child-run requests from Postgres
+to ClickHouse (``ANALYTICS_ENABLED``), so history outlives the Postgres purge.
+
+One manager copies at a time, by a lease row in ``analytics_sync_state`` (not an advisory
+lock: a killed pod's session lock outlives it). Each stream is read in ``(time, id)``
+order past its watermark, every ``ANALYTICS_SYNC_INTERVAL_SECONDS`` and at once when an
+execution ends (:func:`nudge`); a full batch is followed by the next one.
+
+**Exactly once.** The batch's ids and the key it ends at are saved before the insert,
+and the insert carries a token made from them. After a crash or a timeout the same ids
+are sent again with the same token, and ClickHouse drops the second copy (the tables
+keep the last 1000 tokens, ``schema.DEDUP_WINDOW``). Only then does the watermark move.
+
+**Late commits.** Every time column is the database's clock, so no row is stamped
+behind the watermark by a slow process clock. A transaction that commits after a later
+one can still land just behind it: each read also looks
+``ANALYTICS_SYNC_OVERLAP_SECONDS`` back and sends the rows ClickHouse does not have.
+
+A failure is logged at most once a minute (``analytics_sync_failed``, its type only) and
+retried after 5 s, doubling to 60 s. Postgres keeps the rows meanwhile: the purge waits
+for them (:func:`unsynced_execution`), up to ``ANALYTICS_MAX_HOLD_HOURS``.
+"""
+
+import hashlib
+import logging
+import socket
+import threading
+import time
+import uuid
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+
+from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import QueryableAttribute, Session, defer, undefer
+from sqlalchemy.sql.elements import ColumnElement
+
+from reflowfy.analytics import facts, schema
+from reflowfy.analytics.client import HistoryClient, connect
+from reflowfy.analytics.settings import AnalyticsSettings
+from reflowfy.observability import metrics
+from reflowfy.reflow_manager.database import SessionLocal
+from reflowfy.reflow_manager.job_manager import retried_jobs
+from reflowfy.reflow_manager.periodic import PeriodicTask
+from reflowfy.reflow_manager.redaction import public_row, redact_row
+from reflowfy.store.db_clock import database_now, utc_now
+from reflowfy.store.json_sql import json_list_length
+from reflowfy.store.models import AnalyticsSyncState, Execution, Job, PipelineStart
+from reflowfy.store.states import ExecutionState, JobState
+
+logger = logging.getLogger(__name__)
+
+LEASE = "lease"
+EXECUTIONS = "executions"
+JOBS = "jobs"
+STARTS = "pipeline_starts"
+STREAMS: Tuple[str, ...] = (EXECUTIONS, JOBS, STARTS)
+
+#: A job in one of these states has its final outcome (``completed_at`` set).
+FINISHED_JOB_STATES: Tuple[str, ...] = (
+    JobState.COMPLETED,
+    JobState.FAILED,
+    JobState.DEDUPLICATED,
+    JobState.CANCELLED,
+)
+
+FAILURE_LOG_SECONDS = 60.0
+BACKOFF_FIRST_SECONDS = 5.0
+BACKOFF_MAX_SECONDS = 60.0
+
+Key = Tuple[datetime, str]
+
+
+@dataclass
+class _Read:
+    """One row of a stream as read from Postgres: its key and the history rows it makes
+    (by ClickHouse table)."""
+
+    key: Key
+    tables: Dict[str, List[facts.Row]]
+
+
+def _ms(moment: datetime) -> int:
+    """A time at ClickHouse's precision (DateTime64(3)): keys compare in milliseconds."""
+    return int(facts.utc(moment).timestamp() * 1000)
+
+
+def _after(
+    ts_column: QueryableAttribute[Any], id_column: QueryableAttribute[Any], key: Optional[Key]
+) -> ColumnElement[bool]:
+    """Rows past ``key`` in ``(time, id)`` order (every row when there is none)."""
+    if key is None:
+        return ts_column.is_not(None)
+    return or_(ts_column > key[0], and_(ts_column == key[0], id_column > key[1]))
+
+
+def _at_or_before(
+    ts_column: QueryableAttribute[Any], id_column: QueryableAttribute[Any], key: Key
+) -> ColumnElement[bool]:
+    return or_(ts_column < key[0], and_(ts_column == key[0], id_column <= key[1]))
+
+
+class _Stream:
+    """How one stream is read from Postgres and found in ClickHouse: its ``(time, id)``
+    key columns, and the ClickHouse table (and columns) its keys are looked up in."""
+
+    name: str
+    key_table: str
+    key_columns: Tuple[str, str]
+
+    def __init__(self, ts: QueryableAttribute[Any], id_: QueryableAttribute[Any]) -> None:
+        self.ts = ts
+        self.id = id_
+
+    def finished(self) -> ColumnElement[bool]:
+        raise NotImplementedError
+
+    def read(self, db: Session, where: ColumnElement[bool], limit: Optional[int]) -> List[_Read]:
+        raise NotImplementedError
+
+
+class _Executions(_Stream):
+    name = EXECUTIONS
+    key_table = "executions"
+    key_columns = ("execution_id", "completed_at")
+
+    def __init__(self) -> None:
+        super().__init__(Execution.completed_at, Execution.execution_id)
+
+    def finished(self) -> ColumnElement[bool]:
+        return and_(Execution.state.in_(ExecutionState.TERMINAL), self.ts.is_not(None))
+
+    def read(self, db: Session, where: ColumnElement[bool], limit: Optional[int]) -> List[_Read]:
+        query = (
+            select(Execution)
+            .options(undefer(Execution.runtime_params))
+            .where(self.finished(), where)
+            .order_by(self.ts, self.id)
+        )
+        rows = list(db.execute(query.limit(limit) if limit else query).scalars())
+        counts = _outcome_counts(db, [r.execution_id for r in rows])
+        return [
+            _Read(
+                (_required(r.completed_at), r.execution_id),
+                {
+                    "executions": [
+                        facts.execution_row(public_row(r), counts.get(r.execution_id, {}))
+                    ]
+                },
+            )
+            for r in rows
+        ]
+
+
+class _Jobs(_Stream):
+    name = JOBS
+    key_table = "job_outcomes"
+    key_columns = ("job_id", "completed_at")
+
+    def __init__(self, traceback_max_chars: int) -> None:
+        super().__init__(Job.completed_at, Job.job_id)
+        self.traceback_max_chars = traceback_max_chars
+
+    def finished(self) -> ColumnElement[bool]:
+        return and_(Job.state.in_(FINISHED_JOB_STATES), self.ts.is_not(None))
+
+    def read(self, db: Session, where: ColumnElement[bool], limit: Optional[int]) -> List[_Read]:
+        # The payload stays in Postgres (a push job's holds its records): never loaded.
+        query = (
+            select(Job, Execution.pipeline_name, Execution.depth)
+            .join(Execution, Job.execution_id == Execution.execution_id)
+            .options(defer(Job.job_payload))
+            .where(self.finished(), where)
+            .order_by(self.ts, self.id)
+        )
+        reads: List[_Read] = []
+        for job, pipeline_name, depth in db.execute(query.limit(limit) if limit else query):
+            public = redact_row(job.summary_dict())
+            reads.append(
+                _Read(
+                    (_required(job.completed_at), job.job_id),
+                    {
+                        "job_outcomes": [
+                            facts.job_outcome_row(
+                                public, pipeline_name, depth or 0, self.traceback_max_chars
+                            )
+                        ],
+                        "job_steps": facts.job_step_rows(public, pipeline_name),
+                    },
+                )
+            )
+        return reads
+
+
+class _Starts(_Stream):
+    name = STARTS
+    key_table = "pipeline_starts"
+    key_columns = ("child_execution_id", "updated_at")
+
+    def __init__(self) -> None:
+        super().__init__(PipelineStart.updated_at, PipelineStart.execution_id)
+
+    def finished(self) -> ColumnElement[bool]:
+        # Every status: a pending request is copied, and again when it is started or
+        # failed (updated_at moves; the newest version wins in ClickHouse).
+        return self.ts.is_not(None)
+
+    def read(self, db: Session, where: ColumnElement[bool], limit: Optional[int]) -> List[_Read]:
+        # A push target's records (up to 10 000 a row) stay in Postgres: counted there.
+        query = (
+            select(PipelineStart, json_list_length(PipelineStart.records))
+            .options(defer(PipelineStart.records))
+            .where(self.finished(), where)
+            .order_by(self.ts, self.id)
+        )
+        return [
+            _Read(
+                (r.updated_at, r.execution_id),
+                {"pipeline_starts": [facts.pipeline_start_row(redact_row(r.summary_dict(n)))]},
+            )
+            for r, n in db.execute(query.limit(limit) if limit else query)
+        ]
+
+
+def _required(moment: Optional[datetime]) -> datetime:
+    if moment is None:  # finished() selects only rows that have it
+        raise ValueError("a finished row has no completion time")
+    return moment
+
+
+def _outcome_counts(db: Session, execution_ids: Sequence[str]) -> Dict[str, Dict[str, int]]:
+    """Each execution's jobs by history outcome (``facts.outcome_of``)."""
+    if not execution_ids:
+        return {}
+    skipped = Job.stats["skip_reason"].as_string()
+    rows = db.execute(
+        select(Job.execution_id, Job.state, skipped.is_not(None), func.count())
+        .where(Job.execution_id.in_(execution_ids))
+        .group_by(Job.execution_id, Job.state, skipped.is_not(None))
+    ).all()
+    counts: Dict[str, Dict[str, int]] = {}
+    for execution_id, state, was_skipped, count in rows:
+        outcome = facts.outcome_of(state, {"skip_reason": True} if was_skipped else {})
+        bucket = counts.setdefault(execution_id, {})
+        bucket[outcome] = bucket.get(outcome, 0) + int(count)
+    return counts
+
+
+def ensure_state_rows(db: Session) -> None:
+    """The lease row and one row per stream, added if missing (any manager may be first;
+    a row another one adds at the same moment is left as it is)."""
+    wanted = (LEASE, *STREAMS)
+    have = set(
+        db.execute(
+            select(AnalyticsSyncState.stream).where(AnalyticsSyncState.stream.in_(wanted))
+        ).scalars()
+    )
+    missing = [name for name in wanted if name not in have]
+    if not missing:
+        return
+    db.add_all(AnalyticsSyncState(stream=name) for name in missing)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+
+
+COLUMNS: Dict[str, Tuple[str, ...]] = {
+    "executions": schema.EXECUTION_COLUMNS,
+    "job_outcomes": schema.JOB_COLUMNS,
+    "job_steps": schema.STEP_COLUMNS,
+    "pipeline_starts": schema.START_COLUMNS,
+}
+
+
+class SchemaNotReady(RuntimeError):
+    """ClickHouse lacks the history tables (or they would keep a retried batch twice):
+    the manager never creates them, ``reflowfy analytics init`` (or a DBA) does."""
+
+
+SCHEMA = "schema"  # the label of a sync stopped by a schema not ready
+
+
+class AnalyticsSync(PeriodicTask):
+    """The manager's history sync (see the module docstring)."""
+
+    label = "Analytics Sync"
+    error_event = "analytics_sync_error"
+
+    def __init__(
+        self,
+        settings: AnalyticsSettings,
+        client_factory: Optional[Callable[[AnalyticsSettings], HistoryClient]] = None,
+        session_factory: Optional[Callable[[], Session]] = None,
+        owner: Optional[str] = None,
+    ) -> None:
+        super().__init__()
+        self.settings = settings
+        self.client_factory = client_factory or connect
+        self._session_factory = session_factory or SessionLocal
+        self.owner = owner or f"{socket.gethostname()}:{uuid.uuid4().hex[:8]}"
+        self._client: Optional[HistoryClient] = None
+        self._streams: Dict[str, _Stream] = {
+            EXECUTIONS: _Executions(),
+            JOBS: _Jobs(settings.traceback_max_chars),
+            STARTS: _Starts(),
+        }
+        self._failures = 0
+        self._last_failure_log = 0.0
+        self._holding: Optional[bool] = None  # unknown until the first tick says
+        self._schema_ready = False
+        self._host_leases_freed = False
+        # Ticks started / finished, for catch_up: a caller waits for a tick that began
+        # after it asked (one already running may have read before its jobs ended).
+        self._ticks = threading.Condition()
+        self._started = 0
+        self._finished = 0
+
+    @property
+    def interval_seconds(self) -> float:
+        if self._failures:
+            backoff: float = BACKOFF_FIRST_SECONDS * 2.0 ** (self._failures - 1)
+            return min(backoff, BACKOFF_MAX_SECONDS)
+        return float(self.settings.sync_interval_seconds)
+
+    def _log_started(self) -> None:
+        logger.info(
+            "Analytics sync started (every %ss, batches of %d, to %s)",
+            self.settings.sync_interval_seconds,
+            self.settings.sync_batch,
+            self.settings.database,
+            extra={
+                "event": "analytics_sync_start",
+                "interval_s": self.settings.sync_interval_seconds,
+                "batch": self.settings.sync_batch,
+            },
+        )
+
+    # ----- one tick -----------------------------------------------------------------
+
+    def catch_up(self, timeout: float) -> bool:
+        """Run a tick now on the sync's thread and wait for it, at most ``timeout``
+        seconds; False when none finished in time (or the thread is not running)."""
+        if not self._running:
+            return False
+        with self._ticks:
+            wanted = self._started + 1
+            self.wake()
+            return self._ticks.wait_for(lambda: self._finished >= wanted, timeout=timeout)
+
+    def tick(self) -> None:
+        with self._ticks:
+            self._started += 1
+            number = self._started
+        try:
+            self._tick()
+        finally:
+            with self._ticks:
+                self._finished = number
+                self._ticks.notify_all()
+
+    def _tick(self) -> None:
+        db = self._session_factory()
+        try:
+            if not self._host_leases_freed:
+                self._free_host_lease(db)
+                self._host_leases_freed = True
+            if not self._take_lease(db):
+                self._stand_by()
+                return
+            if not self._schema_ready:
+                try:
+                    self._check_schema()
+                except Exception as exc:
+                    self._failed(SCHEMA, exc)
+                    self._report_lag(db)
+                    return
+            for name in STREAMS:
+                try:
+                    while self._sync_once(db, self._streams[name]):
+                        # A long drain keeps the lease fresh; one lost meanwhile (this
+                        # manager stalled past it) is the new holder's to drain
+                        if not self._take_lease(db):
+                            self._stand_by()
+                            return
+                except Exception as exc:
+                    db.rollback()
+                    # Checked again next tick: a table dropped since is then named, with
+                    # what to run, instead of failing every insert by type alone
+                    self._schema_ready = False
+                    self._failed(name, exc)
+                    self._report_lag(db)
+                    return
+            self._failures = 0
+        finally:
+            db.close()
+
+    @staticmethod
+    def _stand_by() -> None:
+        """Another manager holds the lease: it reports the lag, and a gauge left here would
+        show this manager's last value while nothing is copied by it."""
+        metrics.analytics_sync_lag_seconds.clear()
+
+    def _report_lag(self, db: Session) -> None:
+        """Every stream's lag, read from Postgres, after a tick that stopped short (the
+        schema not ready, a stream failing): nothing more is copied, so the oldest row
+        past each watermark keeps ageing, and the gauge must say so for an alert to fire
+        (it used to keep the last value a copy set, 0 once caught up)."""
+        now = database_now(db)
+        for name in STREAMS:
+            stream = self._streams[name]
+            state = self._state(db, name)
+            watermark: Optional[Key] = (
+                (state.watermark_ts, state.watermark_id or "")
+                if state.watermark_ts is not None
+                else None
+            )
+            oldest = db.execute(
+                select(func.min(stream.ts)).where(
+                    stream.finished(), _after(stream.ts, stream.id, watermark)
+                )
+            ).scalar()
+            metrics.analytics_sync_lag_seconds.labels(stream=name).set(
+                max((now - oldest).total_seconds(), 0.0) if oldest is not None else 0.0
+            )
+        db.commit()
+
+    def _connected(self) -> HistoryClient:
+        if self._client is None:
+            self._client = self.client_factory(self.settings)
+        return self._client
+
+    def _check_schema(self) -> None:
+        found = schema.status(self._connected(), self.settings)
+        if not found.ready:
+            problems = found.missing_tables + [
+                f"{table} (no dedup window)" for table in found.without_dedup_window
+            ]
+            raise SchemaNotReady(
+                f"{self.settings.database} is not ready ({', '.join(problems)}): "
+                "run `reflowfy analytics init`"
+            )
+        self._schema_ready = True
+
+    def _failed(self, stream: str, exc: BaseException) -> None:
+        self._failures += 1
+        metrics.analytics_sync_errors_total.labels(stream=stream).inc()
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+        now = time.monotonic()
+        if now - self._last_failure_log >= FAILURE_LOG_SECONDS:
+            self._last_failure_log = now
+            # A schema problem is ours to describe; any other message may hold row values.
+            reason = str(exc) if isinstance(exc, SchemaNotReady) else type(exc).__name__
+            logger.warning(
+                "Analytics sync of %s failed (%s); retrying in %.0fs, Postgres keeps the rows",
+                stream,
+                reason,
+                self.interval_seconds,
+                extra={
+                    "event": "analytics_sync_failed",
+                    "stream": stream,
+                    "error_type": type(exc).__name__,
+                    "retry_in_seconds": self.interval_seconds,
+                },
+            )
+
+    def _state(self, db: Session, stream: str) -> AnalyticsSyncState:
+        return db.execute(
+            select(AnalyticsSyncState).where(AnalyticsSyncState.stream == stream)
+        ).scalar_one()
+
+    def _take_lease(self, db: Session) -> bool:
+        """Hold the lease (or take it once its holder's heartbeat is older than
+        ``ANALYTICS_SYNC_LEASE_SECONDS``); whether this manager copies."""
+        ensure_state_rows(db)
+        now = database_now(db)
+        stale = now - timedelta(seconds=self.settings.lease_seconds)
+        won = db.execute(
+            update(AnalyticsSyncState)
+            .where(
+                AnalyticsSyncState.stream == LEASE,
+                or_(
+                    AnalyticsSyncState.owner.is_(None),
+                    AnalyticsSyncState.owner == self.owner,
+                    AnalyticsSyncState.heartbeat_at < stale,
+                ),
+            )
+            .values(owner=self.owner, heartbeat_at=utc_now())
+        )
+        db.commit()
+        holding = bool(getattr(won, "rowcount", 0))
+        if holding != self._holding:
+            self._holding = holding
+            logger.info(
+                "Analytics sync %s",
+                "copies on this manager" if holding else "is another manager's: standing by",
+                extra={"event": "analytics_sync_lease", "holding": holding, "owner": self.owner},
+            )
+        return holding
+
+    def _free_host_lease(self, db: Session) -> None:
+        """Free a lease an earlier process on this host left (a container restart keeps
+        the hostname): it died with that process, and standing by until it went stale
+        made a restarted manager copy nothing for ``ANALYTICS_SYNC_LEASE_SECONDS``, so
+        a ``/retry-failed`` right after the restart answered 409. Once, at the first
+        tick, as the dispatch loop's leases are freed at startup."""
+        host = self.owner.rpartition(":")[0]
+        freed = db.execute(
+            update(AnalyticsSyncState)
+            .where(
+                AnalyticsSyncState.stream == LEASE,
+                AnalyticsSyncState.owner.startswith(f"{host}:", autoescape=True),
+                AnalyticsSyncState.owner != self.owner,
+            )
+            .values(owner=None, heartbeat_at=None)
+        )
+        db.commit()
+        if getattr(freed, "rowcount", 0):
+            logger.info(
+                "Analytics sync freed the lease a previous process on this host held",
+                extra={"event": "analytics_lease_freed", "owner": self.owner},
+            )
+
+    def release(self) -> None:
+        """Give the lease up (a stopping manager), so another takes over at once."""
+        db = self._session_factory()
+        try:
+            db.execute(
+                update(AnalyticsSyncState)
+                .where(AnalyticsSyncState.stream == LEASE, AnalyticsSyncState.owner == self.owner)
+                .values(owner=None, heartbeat_at=None)
+            )
+            db.commit()
+        finally:
+            db.close()
+
+    def _sync_once(self, db: Session, stream: _Stream) -> bool:
+        """Send one batch of ``stream``; whether a full one went (read on at once)."""
+        state = self._state(db, stream.name)
+        if state.pending_ids is not None:
+            return self._resend(db, stream, state)
+        watermark: Optional[Key] = (
+            (state.watermark_ts, state.watermark_id or "")
+            if state.watermark_ts is not None
+            else None
+        )
+        batch = self.settings.sync_batch
+        new = stream.read(db, _after(stream.ts, stream.id, watermark), batch)
+        late = self._late(db, stream, watermark) if watermark is not None else []
+        if new:
+            end = new[-1].key
+        elif late and watermark is not None:
+            end = watermark
+        else:
+            metrics.analytics_sync_lag_seconds.labels(stream=stream.name).set(0)
+            db.commit()
+            return False
+        reads = late + new
+        now = database_now(db)
+        oldest = min(r.key[0] for r in reads)
+        metrics.analytics_sync_lag_seconds.labels(stream=stream.name).set(
+            max((now - oldest).total_seconds(), 0.0)
+        )
+        ids = sorted({r.key[1] for r in reads})
+        token = (
+            f"{stream.name}:"
+            + hashlib.sha256("\n".join([*ids, end[0].isoformat(), end[1]]).encode()).hexdigest()[
+                :48
+            ]
+        )
+        # Saved before the insert: a crash from here on resends these ids with this token.
+        state.pending_ids = ids
+        state.pending_to_ts, state.pending_to_id = end
+        state.pending_token = token
+        db.commit()
+        self._insert(stream, reads, token)
+        self._advance(db, state, end, now)
+        if len(new) >= batch:
+            metrics.analytics_sync_lag_seconds.labels(stream=stream.name).set(
+                max((now - end[0]).total_seconds(), 0.0)
+            )
+            return True
+        metrics.analytics_sync_lag_seconds.labels(stream=stream.name).set(0)
+        return False
+
+    def _late(self, db: Session, stream: _Stream, watermark: Key) -> List[_Read]:
+        """Rows behind the watermark (within the overlap) that ClickHouse does not have:
+        transactions that committed after a later one was copied."""
+        if self.settings.sync_overlap_seconds <= 0:
+            return []
+        low = watermark[0] - timedelta(seconds=self.settings.sync_overlap_seconds)
+        candidates = stream.read(
+            db,
+            and_(stream.ts >= low, _at_or_before(stream.ts, stream.id, watermark)),
+            None,
+        )
+        if not candidates:
+            return []
+        present = self._present(stream, low, watermark[0])
+        return [r for r in candidates if (r.key[1], _ms(r.key[0])) not in present]
+
+    def _present(self, stream: _Stream, low: datetime, high: datetime) -> Set[Tuple[str, int]]:
+        id_column, ts_column = stream.key_columns
+        rows = self._connected().query_rows(
+            f"SELECT {id_column}, {ts_column} FROM {self.settings.database}.{stream.key_table} "
+            f"WHERE {ts_column} >= {{low:DateTime64(3, 'UTC')}} "
+            f"AND {ts_column} <= {{high:DateTime64(3, 'UTC')}}",
+            {"low": facts.utc(low), "high": facts.utc(high) + timedelta(milliseconds=1)},
+        )
+        return {(str(row[0]), _ms(row[1])) for row in rows}
+
+    def _resend(self, db: Session, stream: _Stream, state: AnalyticsSyncState) -> bool:
+        """The batch a crash or timeout left unconfirmed: the same ids, the same token."""
+        ids = list(state.pending_ids or [])
+        end: Key = (_required(state.pending_to_ts), state.pending_to_id or "")
+        reads = stream.read(
+            db, and_(stream.id.in_(ids), _at_or_before(stream.ts, stream.id, end)), None
+        )
+        self._insert(stream, reads, state.pending_token or "")
+        logger.info(
+            "Analytics sync resent an unconfirmed batch of %s (%d rows, same token)",
+            stream.name,
+            len(reads),
+            extra={"event": "analytics_batch_resent", "stream": stream.name, "rows": len(reads)},
+        )
+        self._advance(db, state, end, database_now(db))
+        return True
+
+    def _insert(self, stream: _Stream, reads: List[_Read], token: str) -> None:
+        client = self._connected()
+        by_table: Dict[str, List[facts.Row]] = {}
+        for read in reads:
+            for table, rows in read.tables.items():
+                by_table.setdefault(table, []).extend(rows)
+        # The key table last: the late-row check looks a row up there, so it must show
+        # the row only once every other table has it too.
+        for table in sorted(by_table, key=lambda t: t == stream.key_table):
+            rows = by_table[table]
+            if not rows:
+                continue
+            client.insert(
+                f"{self.settings.database}.{table}", rows, COLUMNS[table], f"{token}:{table}"
+            )
+            metrics.analytics_rows_synced_total.labels(
+                stream="job_steps" if table == "job_steps" else stream.name
+            ).inc(len(rows))
+
+    def _advance(self, db: Session, state: AnalyticsSyncState, end: Key, now: datetime) -> None:
+        previous = state.watermark_ts
+        if previous is None or (end[0], end[1]) > (previous, state.watermark_id or ""):
+            state.watermark_ts, state.watermark_id = end
+        rows = len(state.pending_ids or [])
+        state.pending_ids = None
+        state.pending_to_ts = state.pending_to_id = state.pending_token = None
+        state.synced_at = utc_now()
+        db.commit()
+        logger.info(
+            "Analytics sync copied %d %s (by id, with every table's rows) to ClickHouse",
+            rows,
+            state.stream,
+            extra={
+                "event": "analytics_synced",
+                "stream": state.stream,
+                "rows": rows,
+                "lag_s": round(max((now - end[0]).total_seconds(), 0.0), 3),
+            },
+        )
+
+
+# ----- what the rest of the manager asks -----------------------------------------------
+
+
+def watermarks(db: Session) -> Dict[str, Optional[Key]]:
+    """Each stream's watermark (None: nothing copied yet)."""
+    found: Dict[str, Optional[Key]] = {name: None for name in STREAMS}
+    for state in db.execute(
+        select(AnalyticsSyncState).where(AnalyticsSyncState.stream.in_(STREAMS))
+    ).scalars():
+        if state.watermark_ts is not None:
+            found[state.stream] = (state.watermark_ts, state.watermark_id or "")
+    return found
+
+
+def unsynced_execution(db: Session) -> ColumnElement[bool]:
+    """True for an execution part of whose history is past its stream's watermark (not
+    copied yet): itself, one of its jobs, or a child-run request it made. The retention
+    sweep keeps such an execution (``content_dedup_scheduler``). A row committed late,
+    behind the watermark, is not looked for here: the overlap pass copies it within a
+    tick or two, long before an execution is old enough to purge, and holding the whole
+    overlap window would keep a quiet deployment's last runs forever."""
+    marks = watermarks(db)
+    job_after = exists().where(
+        Job.execution_id == Execution.execution_id,
+        Job.state.in_(FINISHED_JOB_STATES),
+        _after(Job.completed_at, Job.job_id, marks[JOBS]),
+    )
+    start_after = exists().where(
+        PipelineStart.parent_execution_id == Execution.execution_id,
+        _after(PipelineStart.updated_at, PipelineStart.execution_id, marks[STARTS]),
+    )
+    return or_(
+        _after(Execution.completed_at, Execution.execution_id, marks[EXECUTIONS]),
+        job_after,
+        start_after,
+    )
+
+
+def unsynced_failed_jobs(
+    db: Session,
+    execution_id: str,
+    client: Optional[HistoryClient],
+    settings: AnalyticsSettings,
+    error_contains: Optional[str] = None,
+) -> int:
+    """How many of the failed jobs ``/retry-failed`` would requeue (``error_contains``
+    as there) ClickHouse does not have yet: past the jobs watermark, or within the
+    overlap behind it and not found there. ``client`` None (unreachable) counts every
+    one within the overlap."""
+    mark = watermarks(db)[JOBS]
+    failed = retried_jobs(execution_id, error_contains)
+    if mark is None:
+        return int(db.execute(select(func.count()).where(*failed)).scalar_one())
+    after = int(
+        db.execute(
+            select(func.count()).where(*failed, _after(Job.completed_at, Job.job_id, mark))
+        ).scalar_one()
+    )
+    low = mark[0] - timedelta(seconds=settings.sync_overlap_seconds)
+    near = db.execute(
+        select(Job.job_id, Job.completed_at).where(
+            *failed, Job.completed_at >= low, _at_or_before(Job.completed_at, Job.job_id, mark)
+        )
+    ).all()
+    if not near:
+        return after
+    present = _jobs_in_history(client, execution_id, settings)
+    if present is None:
+        return after + len(near)
+    return after + sum(1 for job_id, at in near if (job_id, _ms(at)) not in present)
+
+
+def _jobs_in_history(
+    client: Optional[HistoryClient], execution_id: str, settings: AnalyticsSettings
+) -> Optional[Set[Tuple[str, int]]]:
+    """The (job_id, completed_at ms) rows ClickHouse holds for the execution; None when
+    it cannot say: not connected, or the query failed (a timeout, a missing table)."""
+    if client is None:
+        return None
+    try:
+        rows = client.query_rows(
+            f"SELECT job_id, completed_at FROM {settings.database}.job_outcomes "
+            "WHERE execution_id = {execution:String}",
+            {"execution": execution_id},
+        )
+    except Exception as exc:
+        logger.warning(
+            "ClickHouse failed while checking a retry (%s)",
+            type(exc).__name__,
+            extra={"event": "analytics_unreachable", "error_type": type(exc).__name__},
+        )
+        return None
+    return {(str(r[0]), _ms(r[1])) for r in rows}
+
+
+#: The retry's history check answers within this (the public API forwards with
+#: ``api.execution_routes.MANAGER_TIMEOUT_SECONDS``, 10): each ClickHouse request gets
+#: ``RETRY_REQUEST_SECONDS`` and the catch-up what is left. Out of time, the jobs still
+#: count as waiting: a 409 that says to try again, not a 502 while the retry goes ahead.
+RETRY_CHECK_SECONDS = 7.0
+RETRY_REQUEST_SECONDS = 2.0
+
+
+def failed_jobs_waiting(
+    db: Session, execution_id: str, error_contains: Optional[str] = None
+) -> int:
+    """How many of the failed jobs ``/retry-failed`` would requeue (``error_contains`` as
+    there) it would take out of history before the sync copied them: 0 with analytics off. Asks ClickHouse on a client of its
+    own (the sync's is the sync thread's: one session runs one query at a time); an
+    unreachable ClickHouse counts the jobs it could not check."""
+    sync = _sync
+    if sync is None:
+        return 0
+    deadline = time.monotonic() + RETRY_CHECK_SECONDS
+    settings = replace(sync.settings, request_timeout=RETRY_REQUEST_SECONDS)
+    client: Optional[HistoryClient] = None
+    try:
+        client = sync.client_factory(settings)
+    except Exception as exc:
+        logger.warning(
+            "ClickHouse unreachable while checking a retry (%s)",
+            type(exc).__name__,
+            extra={"event": "analytics_unreachable", "error_type": type(exc).__name__},
+        )
+    try:
+        waiting = unsynced_failed_jobs(db, execution_id, client, settings, error_contains)
+        # The catch-up leaves time for the second check's request
+        left = deadline - time.monotonic() - RETRY_REQUEST_SECONDS
+        if waiting and left > 0 and sync.catch_up(left):
+            # The run just ended and the sync had not been round yet: it has now
+            db.rollback()  # read the watermark the sync just wrote, not this snapshot's
+            waiting = unsynced_failed_jobs(db, execution_id, client, settings, error_contains)
+    finally:
+        if client is not None:
+            client.close()
+    return waiting
+
+
+_sync: Optional[AnalyticsSync] = None
+
+
+def current() -> Optional[AnalyticsSync]:
+    return _sync
+
+
+def nudge(execution: Any, from_state: str, to_state: str) -> None:
+    """A terminal listener: an execution ended, so copy it now rather than next tick."""
+    if _sync is not None:
+        _sync.wake()
+
+
+def init_analytics_sync(settings: Optional[AnalyticsSettings] = None) -> Optional[AnalyticsSync]:
+    """Start the sync when ``ANALYTICS_ENABLED``; None (and nothing started) otherwise."""
+    global _sync
+    settings = settings or AnalyticsSettings.from_env()
+    if not settings.enabled:
+        logger.info(
+            "Analytics off: history stays in Postgres until its purge (ANALYTICS_ENABLED)",
+            extra={"event": "analytics_disabled"},
+        )
+        return None
+    from reflowfy.reflow_manager.execution import add_terminal_listener
+
+    _sync = AnalyticsSync(settings)
+    add_terminal_listener(nudge)
+    _sync.start()
+    return _sync
+
+
+def stop_analytics_sync() -> None:
+    global _sync
+    if _sync is None:
+        return
+    from reflowfy.reflow_manager.execution import remove_terminal_listener
+
+    remove_terminal_listener(nudge)
+    _sync.stop()
+    _sync.release()
+    _sync = None

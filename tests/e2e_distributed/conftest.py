@@ -16,6 +16,9 @@ variables (defaults in parentheses):
     E2E_DIST_STOP_KAFKA_CMD     shell command that stops the Kafka broker     (with the next: @chaos Kafka tests)
     E2E_DIST_START_KAFKA_CMD    shell command that starts it again (local stack:
                                 ``docker stop reflofy-e2e-kafka`` / ``docker start reflofy-e2e-kafka``)
+    E2E_DIST_STOP_CLICKHOUSE_CMD  shell command that stops ClickHouse       (with the next: @chaos history tests)
+    E2E_DIST_START_CLICKHOUSE_CMD shell command that starts it again (local stack:
+                                ``docker stop reflofy-e2e-clickhouse`` / ``docker start reflofy-e2e-clickhouse``)
 
 The pipelines in ``pipelines/dist_pipelines.py`` must be built into the deployment's images.
 See README.md.
@@ -41,10 +44,19 @@ RESTART_MANAGER_CMD = os.getenv("E2E_DIST_RESTART_MANAGER_CMD", "")
 SIGTERM_MANAGER_CMD = os.getenv("E2E_DIST_SIGTERM_MANAGER_CMD", "")
 STOP_KAFKA_CMD = os.getenv("E2E_DIST_STOP_KAFKA_CMD", "")
 START_KAFKA_CMD = os.getenv("E2E_DIST_START_KAFKA_CMD", "")
+STOP_CLICKHOUSE_CMD = os.getenv("E2E_DIST_STOP_CLICKHOUSE_CMD", "")
+START_CLICKHOUSE_CMD = os.getenv("E2E_DIST_START_CLICKHOUSE_CMD", "")
 
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "chaos: kills pods; needs E2E_DIST_*_CMD to be set")
+    # The chaos runners (scripts/e2e_dev.sh, the nightly workflow) run `-k manager` one
+    # test at a time; -k matches marker names too, so this marker puts a test there.
+    config.addinivalue_line(
+        "markers",
+        "exclusive_manager: restarts the manager or changes state every run shares"
+        " (ClickHouse, the history sync's watermarks): runs alone, never beside another",
+    )
     config.addinivalue_line("markers", "slow: takes more than ~2 minutes")
     config.addinivalue_line("markers", "needs_es: needs Elasticsearch (E2E_DIST_ES=1)")
     config.addinivalue_line(
@@ -163,6 +175,15 @@ class Chaos:
 
     def start_kafka(self) -> None:
         self._run(START_KAFKA_CMD, "START_KAFKA")
+
+    def stop_clickhouse(self) -> None:
+        """Stop ClickHouse; as for Kafka, the start command is checked first."""
+        if not START_CLICKHOUSE_CMD:
+            self._run(START_CLICKHOUSE_CMD, "START_CLICKHOUSE")
+        self._run(STOP_CLICKHOUSE_CMD, "STOP_CLICKHOUSE")
+
+    def start_clickhouse(self) -> None:
+        self._run(START_CLICKHOUSE_CMD, "START_CLICKHOUSE")
 
 
 @pytest.fixture

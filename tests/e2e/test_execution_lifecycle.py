@@ -213,8 +213,36 @@ class TestResumeExecution:
         assert client.post(f"/executions/{execution_id}/resume").status_code == 200
         _log_line("driver_standby", execution_id, timeout=30)
         assert client.post(f"/executions/{execution_id}/cancel").status_code == 200
-        # Within one retry (DRIVER_RETRY_SECONDS, 15 s) the loop sees the run stopped.
-        _log_line("dispatch_skipped", execution_id, timeout=45)
+        # The other manager's lease goes stale before the loop's next try: the loop must
+        # not take the lease of a run that is no longer running (it took it, then saw the
+        # cancel). Aged here, so the test does not hang on DRIVER_LEASE_SECONDS.
+        engine = create_engine(DATABASE_URL)
+        try:
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "UPDATE executions SET driver_heartbeat_at ="
+                        " now() AT TIME ZONE 'utc' - interval '1 hour'"
+                        " WHERE execution_id = :id"
+                    ),
+                    {"id": execution_id},
+                )
+            # Within one retry (DRIVER_RETRY_SECONDS, 15 s) the loop sees the run stopped.
+            _log_line("dispatch_skipped", execution_id, timeout=45)
+            with engine.connect() as conn:
+                driver = conn.execute(
+                    text("SELECT driver_id FROM executions WHERE execution_id = :id"),
+                    {"id": execution_id},
+                ).scalar_one()
+                # The run's job and record buckets are gone, not left by the loop.
+                buckets = conn.execute(
+                    text("SELECT pipeline_name FROM rate_limit_state WHERE pipeline_name LIKE :k"),
+                    {"k": f"%:{execution_id}%"},
+                ).all()
+        finally:
+            engine.dispose()
+        assert driver == "another-manager:e2e"  # never claimed by the standing-by loop
+        assert buckets == []
         assert client.get(f"/executions/{execution_id}/stats").json()["state"] == "cancelled"
 
     def test_resume_nonexistent_execution(self, client):

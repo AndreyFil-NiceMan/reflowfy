@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from typing import Optional
 
 from reflowfy.cli.commands import (
+    analytics_cmd,
     build,
     check,
     deploy,
@@ -69,6 +70,7 @@ test.register(app)
 new_cmd.register(app)
 skill_cmd.register(app)
 validate.register(app)
+analytics_cmd.register(app)
 
 
 if __name__ == "__main__":

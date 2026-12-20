@@ -257,7 +257,7 @@ class DriveLoop:
         while True:
             try:
                 if self.execution_manager.claim_driver(
-                    execution_id, driver_id, DRIVER_LEASE_SECONDS
+                    execution_id, driver_id, DRIVER_LEASE_SECONDS, (ExecutionState.RUNNING,)
                 ):
                     return True
                 if self._execution_state(execution_id) != ExecutionState.RUNNING:
@@ -297,6 +297,9 @@ class DriveLoop:
                 "Execution is no longer running; not dispatching",
                 extra={"event": "dispatch_skipped"},
             )
+            # An ended run's buckets go, as at the end of a loop that drove it (a paused
+            # one keeps them for its resume): the terminal listener may not have run.
+            self._drop_rate_bucket(execution_id, execution_bucket_key(pipeline_name, execution_id))
             return self._sync_counts_from_db(execution_id)
         # Execution-scoped key: concurrent executions of one pipeline don't share a bucket.
         rate_limit_key = execution_bucket_key(pipeline_name, execution_id)

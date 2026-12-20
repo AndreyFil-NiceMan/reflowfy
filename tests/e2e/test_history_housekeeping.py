@@ -23,6 +23,7 @@ import pytest
 from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.orm import sessionmaker
 
+from tests.e2e.clickhouse_history import wait_for_watermark
 from tests.e2e.polling import POLL_INTERVAL
 from tests.e2e.test_kafka_down_at_start import ELASTICSEARCH_URL, _log_line
 from tests.e2e.test_reflow_manager import DATABASE_URL
@@ -111,9 +112,14 @@ def test_a_start_requests_updated_at_moves_when_it_is_started(client: httpx.Clie
         assert _at(run["updated_at"]) >= _at(run["created_at"]) - timedelta(seconds=1), run
 
 
-def _restart_manager() -> None:
+def _restart_manager(kill: bool = False) -> None:
+    """Restart the manager container; ``kill``: no time to stop (``-t 0``), as a crash."""
+    stop = ["-t", "0"] if kill else []
     subprocess.run(
-        ["docker", "restart", MANAGER_CONTAINER], check=True, capture_output=True, timeout=120
+        ["docker", "restart", *stop, MANAGER_CONTAINER],
+        check=True,
+        capture_output=True,
+        timeout=120,
     )
     deadline = time.time() + 120
     while time.time() < deadline:
@@ -191,6 +197,17 @@ def test_the_retention_sweep_keeps_a_run_with_failed_jobs(client: httpx.Client) 
             text("SELECT 1 FROM pipeline_starts WHERE execution_id = :id FOR UPDATE"),
             {"id": f"ret-pending-{tag}"},
         )
+        # With analytics on, the sweep keeps a run until the sync is past it (its history
+        # copied, test_analytics_history.py). On a fresh stack nothing is yet: wait.
+        session.expire_all()
+        newest_start = max(
+            s.updated_at
+            for s in session.query(PipelineStart).filter(
+                PipelineStart.execution_id.in_([f"ret-child-{tag}", f"ret-pending-{tag}"])
+            )
+        )
+        wait_for_watermark(DATABASE_URL, "executions", now - timedelta(hours=30))
+        wait_for_watermark(DATABASE_URL, "pipeline_starts", newest_start)
         restarted_at = datetime.now(timezone.utc)
 
         _restart_manager()  # the sweeper sweeps once at start

@@ -282,6 +282,17 @@ def test_retry_failed_is_forwarded_with_its_filter(client, monkeypatch, sent):
     assert "error_contains" not in second.url.params
 
 
+def test_retry_failed_forwards_force_only_when_asked(client, monkeypatch, sent):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json={"requeued": 1}))
+
+    assert client.post("/executions/e/retry-failed", params={"force": "true"}).status_code == 200
+    assert client.post("/executions/e/retry-failed", params={"force": "false"}).status_code == 200
+
+    forced, plain = sent
+    assert dict(forced.url.params) == {"force": "true"}
+    assert "force" not in plain.url.params
+
+
 @pytest.mark.parametrize(
     "method, path, status_code, passed_on",
     [

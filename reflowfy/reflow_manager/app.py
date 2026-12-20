@@ -451,6 +451,7 @@ async def resume_execution(
 async def retry_failed_jobs(
     execution_id: str,
     error_contains: Optional[str] = None,
+    force: bool = Query(False, description="Retry even while history is not synced yet"),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
     """Re-run an execution's failed jobs (optionally only those whose error contains
@@ -459,6 +460,10 @@ async def retry_failed_jobs(
     Retried jobs run again from scratch: a job that had already written part of its
     records to the destination before failing writes them a second time, unless the
     execution used ``enable_duplicate_records=false`` (content dedup).
+
+    With analytics on, a retry clears the failures it re-runs, so it answers 409 while
+    one is not in ClickHouse yet (seconds, unless ClickHouse is down); ``force=true``
+    retries anyway, and those failures are missing from history.
     """
     execution = manager.get_execution(execution_id)
     if not execution:
@@ -472,6 +477,8 @@ async def retry_failed_jobs(
             detail=f"Execution '{execution_id}' is paused; resume it first",
         )
 
+    # The stored row's id, not the request's: it is logged (log injection, Sonar S5145).
+    await _check_history_synced(manager, execution.execution_id, error_contains, force)
     requeued = manager.job_manager.requeue_failed(execution_id, error_contains)
     # Requeue first, then reopen (compare-and-set, terminal -> running). An execution
     # that is still open keeps its loop, which sees the requeued jobs (it cannot settle
@@ -481,6 +488,43 @@ async def retry_failed_jobs(
     if requeued and manager.execution_manager.reopen_execution(execution_id) is not None:
         _resume_on_thread_of_its_own(execution_id)
     return {"execution_id": execution_id, "requeued": requeued}
+
+
+async def _check_history_synced(
+    manager: ReflowManager, execution_id: str, error_contains: Optional[str], force: bool
+) -> None:
+    """409 while a failed job the retry would requeue is not in ClickHouse; with ``force``
+    log and count what history loses instead. The check asks ClickHouse, so it runs in a
+    thread: a slow ClickHouse must not hold the manager's event loop."""
+    import asyncio
+
+    from reflowfy.observability import metrics
+    from reflowfy.reflow_manager.analytics_sync import failed_jobs_waiting
+
+    waiting = await asyncio.to_thread(failed_jobs_waiting, manager.db, execution_id, error_contains)
+    if not waiting:
+        return
+    if not force:
+        logger.info(
+            "Retry of %s refused: %d failed job(s) not in ClickHouse yet",
+            execution_id,
+            waiting,
+            extra={"event": "analytics_retry_waiting_for_sync", "jobs_waiting": waiting},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"History of {waiting} failed job(s) is not synced yet; try again in a "
+                "moment, or retry with force=true to leave them out of history"
+            ),
+        )
+    logger.warning(
+        "Retry of %s forced: %d failed job(s) leave history unsynced",
+        execution_id,
+        waiting,
+        extra={"event": "analytics_history_skipped", "jobs_skipped": waiting},
+    )
+    metrics.analytics_rows_dropped_total.labels(stream="jobs").inc(waiting)
 
 
 def _listed(name: str, value: Optional[str], allowed: Tuple[str, ...]) -> List[str]:
@@ -918,6 +962,11 @@ async def _startup() -> None:
     _start_component("DLQ Scheduler", lambda: init_dlq_scheduler(_pipeline_runner_factory))
     _start_component("Pipeline Scheduler", _start_pipeline_scheduler)
     _start_component("Pipeline Start Poller", lambda: init_start_poller(_pipeline_runner_factory))
+    from reflowfy.reflow_manager.analytics_sync import init_analytics_sync
+
+    # Before the retention sweeper, which sweeps at once: with no sync registered yet its
+    # first sweep held nothing, and deleted runs whose history was not copied
+    _start_component("Analytics Sync", init_analytics_sync)
     _start_component("Content Dedup Sweeper", init_content_dedup_scheduler)
     _start_component("Hook Sweeper", lambda: lifecycle.init_hook_sweeper(engine))
 
@@ -1035,6 +1084,10 @@ async def _shutdown() -> None:
             "Shutting down with lifecycle hooks still running",
             extra={"event": "hooks_abandoned"},
         )
+    # Last: the runs and hooks above may still have finished rows to send.
+    from reflowfy.reflow_manager.analytics_sync import stop_analytics_sync
+
+    stop_analytics_sync()
     logger.info("Shutdown complete", extra={"event": "service_stopped"})
 
 
