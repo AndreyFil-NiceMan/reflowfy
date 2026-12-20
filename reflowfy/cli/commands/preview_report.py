@@ -66,6 +66,8 @@ class TestOptions:
     as_json: bool = False
     follow_starts: bool = False
     """Run what ``start_pipeline``/``pipeline_destination`` ask for, at the call."""
+    record_rate_limit: Optional[float] = None
+    """``--record-rate-limit``: replaces the pipeline's record rate limit (0: none)."""
 
 
 @dataclass
@@ -95,6 +97,13 @@ class BatchReport:
     """Where what ran at the call differs from what production would start."""
     jobs_not_run: bool = False
     """A job failed and the plan had more, which this preview did not run."""
+    rate_limit: Optional[float] = None
+    """The run's jobs/min limit; its sends waited for it."""
+    record_rate_limit: Optional[float] = None
+    """The run's records/min limit; its sends waited for it."""
+    rate_wait_seconds: float = 0.0
+    record_rate_tokens: int = 0
+    record_rate_wait_seconds: float = 0.0
 
     @property
     def ok(self) -> bool:
@@ -149,6 +158,17 @@ class BatchReport:
             # which is what the command's exit status and top-level "ok" follow.
             "tree_ok": self.tree_ok,
         }
+        if self.rate_limit:
+            out["rate_limit"] = {
+                "jobs_per_minute": self.rate_limit,
+                "wait_seconds": round(self.rate_wait_seconds, 3),
+            }
+        if self.record_rate_limit:
+            out["record_rate"] = {
+                "records_per_minute": self.record_rate_limit,
+                "records": self.record_rate_tokens,
+                "wait_seconds": round(self.record_rate_wait_seconds, 3),
+            }
         if self.children:
             out["children"] = [child.to_dict() for child in self.children]
         if self.start_notes:

@@ -40,6 +40,7 @@ from reflowfy.execution.record_rate import (
     database_rate_of,
     database_take,
     max_poll_seconds,
+    tokens_for,
 )
 from reflowfy.execution.job_runner import (
     log_job_dropped,
@@ -81,17 +82,6 @@ def _record_rate_of(metadata: Any) -> Optional[float]:
     if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate <= 0:
         return None
     return float(rate)
-
-
-def _tokens_for(destination: Any, records: List[Any]) -> int:
-    """Record-rate tokens a send takes: one per record per destination it goes to (a
-    ``pipeline_destination``, paced ``none``, takes none)."""
-    if isinstance(destination, RecordDestination):
-        return sum(
-            sum(1 for d in destination.destinations_for(record) if d.record_pacing != "none")
-            for record in records
-        )
-    return 0 if destination.record_pacing == "none" else len(records)
 
 
 class WorkerExecutor(JobStore):
@@ -563,7 +553,7 @@ class WorkerExecutor(JobStore):
                     pipeline_name,
                     execution_id,
                     job_payload.get("metadata"),
-                    lambda: _tokens_for(destination, transformed_records),
+                    lambda: tokens_for(destination, transformed_records),
                 )
                 dest_start = time.time()
                 try:

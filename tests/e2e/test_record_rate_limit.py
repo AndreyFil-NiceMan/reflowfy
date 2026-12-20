@@ -18,8 +18,6 @@ Run:
 import asyncio
 import json
 import os
-import shutil
-import subprocess
 import time
 import uuid
 from typing import Any, Dict, List
@@ -442,32 +440,35 @@ async def _consume_run(run: str, expected: int, timeout: float = 60.0) -> List[A
 
 # ----- a record-limited run keeps few jobs in flight, and its logs say what the limit did ---
 
-MANAGER_CONTAINER = os.getenv("E2E_MANAGER_CONTAINER", "reflofy-e2e-reflow-manager")
+LOGS_ES_URL = os.getenv("ELASTICSEARCH_URL", "http://localhost:9201")
 
 
 def _manager_events(execution_id: str, *events: str) -> Dict[str, List[Dict[str, Any]]]:
-    """The manager's JSON log lines of ``execution_id``, by event, once each event is there.
+    """The services' log lines of ``execution_id``, by event, once each event is there.
 
-    In local mode the jobs run in the manager, so its output has the workers' lines too.
+    As the e2e stack ships them to Elasticsearch (``reflowfy-logs-*``, LOG_DESTINATION
+    elastic). In local mode the jobs run in the manager, so the workers' lines are there too.
     """
-    assert shutil.which("docker"), "docker is needed to read the manager's log"
-    deadline = time.time() + 30
+    query = {
+        "bool": {
+            "filter": [
+                {"terms": {"event.action.keyword": list(events)}},
+                {"match_phrase": {"execution_id": execution_id}},
+            ]
+        }
+    }
+    deadline = time.time() + 30  # the handler ships in batches
     found: Dict[str, List[Dict[str, Any]]] = {}
     while time.time() < deadline:
-        result = subprocess.run(
-            ["docker", "logs", "--since", "10m", MANAGER_CONTAINER],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert result.returncode == 0, f"docker logs {MANAGER_CONTAINER}: {result.stderr}"
+        httpx.post(f"{LOGS_ES_URL}/reflowfy-logs-*/_refresh", timeout=10.0)
+        hits = httpx.post(
+            f"{LOGS_ES_URL}/reflowfy-logs-*/_search",
+            json={"query": query, "size": 200},
+            timeout=10.0,
+        ).json()["hits"]["hits"]
         found = {event: [] for event in events}
-        for line in (result.stdout + result.stderr).splitlines():
-            if execution_id not in line or not line.startswith("{"):
-                continue
-            entry = json.loads(line)
-            if entry.get("event.action") in found and entry.get("execution_id") == execution_id:
-                found[entry["event.action"]].append(entry)
+        for hit in hits:
+            found[hit["_source"]["event.action"]].append(hit["_source"])
         if all(found.values()):
             return found
         time.sleep(POLL_INTERVAL)
@@ -475,7 +476,7 @@ def _manager_events(execution_id: str, *events: str) -> Dict[str, List[Dict[str,
 
 
 class TestInFlightCapAndLogs:
-    def test_the_run_keeps_two_jobs_in_flight_and_logs_what_the_limit_did(self, manager, run_key):
+    def test_the_run_caps_its_jobs_in_flight_and_logs_what_the_limit_did(self, manager, run_key):
         # 3 jobs of 10 records at 600/min: the cap is 2 jobs (per 6000 records/min).
         stats = _run_and_wait(manager, {"run": run_key, "count": 30, "batch_size": 10})
 
@@ -492,8 +493,11 @@ class TestInFlightCapAndLogs:
             "record_rate_paced",
             "record_rate_summary",
         )
-        (capped,) = events["record_rate_in_flight_capped"]
-        assert capped["in_flight_cap"] == 2 and capped["record_rate_limit"] == 600, capped
+        # 2 jobs until one finished, then 5 s of 10 records a second in jobs of 10: 5.
+        capped = sorted(events["record_rate_in_flight_capped"], key=lambda e: e["@timestamp"])
+        assert [c["in_flight_cap"] for c in capped] == [2, 5], capped
+        assert all(c["record_rate_limit"] == 600 for c in capped), capped
+        assert capped[-1]["records_per_job"] == 10, capped
         paced = events["record_rate_paced"]
         assert all(p["record_rate_limit"] == 600 for p in paced), paced
         assert all(p["records_per_minute"] > 0 and p["send_seconds"] > 0 for p in paced), paced
@@ -501,3 +505,38 @@ class TestInFlightCapAndLogs:
         assert summary["record_rate_records"] == 30, summary
         assert summary["record_rate_jobs_limited"] == 3, summary
         assert summary["record_rate_wait_seconds"] == totals["wait_seconds"], summary
+
+
+class TestReflowfyTest:
+    """``reflowfy test`` sends at the record rate too: it used to send unpaced, so a
+    pipeline tried locally ran at full speed against the real destination."""
+
+    @staticmethod
+    def _preview(params: Dict[str, Any], **options: Any) -> Any:
+        from reflowfy.cli.commands.preview_report import TestOptions
+        from reflowfy.cli.commands.test import run_pipeline_test
+        from reflowfy.core.registry import pipeline_registry
+        from tests.e2e.test_pipelines import record_rate_pipeline  # registers it
+
+        assert record_rate_pipeline.E2ERecordRatePipeline.name == PIPELINE_NAME
+        pipeline = pipeline_registry.get(PIPELINE_NAME)
+        assert pipeline is not None
+        [report] = run_pipeline_test(pipeline, params, TestOptions(**options))
+        assert report.ok, report.error
+        return report
+
+    def test_the_preview_sends_to_the_real_webhook_at_the_rate(self, run_key):
+        report = self._preview({"run": run_key, "count": 30, "batch_size": 10})
+
+        assert (report.jobs, report.record_rate_limit, report.record_rate_tokens) == (3, 600, 30)
+        received = _items(run_key)
+        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 31))
+        times = [r["at"] for r in received]
+        assert _span(times) >= 2.5, _span(times)  # as on the workers: 29 more at 10 a second
+        assert _busiest_second(times) <= 20, _busiest_second(times)
+
+    def test_the_flag_replaces_the_pipelines_rate(self, run_key):
+        report = self._preview({"run": run_key, "count": 30}, record_rate_limit=6000)
+
+        assert report.record_rate_limit == 6000
+        assert _span([r["at"] for r in _items(run_key)]) < 2.0

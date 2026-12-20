@@ -70,7 +70,8 @@ from reflowfy.store.models import (
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.worker import executor as executor_mod
-from reflowfy.worker.executor import WorkerExecutor, _record_rate_of, _tokens_for
+from reflowfy.execution.record_rate import tokens_for as _tokens_for
+from reflowfy.worker.executor import WorkerExecutor, _record_rate_of
 from reflowfy.worker.job_stats import JobStats
 
 PIPE = "record_rate_unit_pipeline"

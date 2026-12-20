@@ -23,7 +23,7 @@ unit = [
     "tests/unit/test_pipeline_runner_drive.py::test_an_execution_with_no_record_limit_logs_no_cap",
 ]
 e2e = [
-    "tests/e2e/test_record_rate_limit.py::TestInFlightCapAndLogs::test_the_run_keeps_two_jobs_in_flight_and_logs_what_the_limit_did",
+    "tests/e2e/test_record_rate_limit.py::TestInFlightCapAndLogs::test_the_run_caps_its_jobs_in_flight_and_logs_what_the_limit_did",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_record_rate_limit.py::TestOtherRunsAreNotStarved::test_a_limited_run_keeps_two_jobs_in_flight_and_a_free_run_passes_it",
@@ -57,7 +57,7 @@ unit = [
     "tests/unit/test_manager_execution_stats.py::test_stats_say_what_the_record_rate_limit_did",
 ]
 e2e = [
-    "tests/e2e/test_record_rate_limit.py::TestInFlightCapAndLogs::test_the_run_keeps_two_jobs_in_flight_and_logs_what_the_limit_did",
+    "tests/e2e/test_record_rate_limit.py::TestInFlightCapAndLogs::test_the_run_caps_its_jobs_in_flight_and_logs_what_the_limit_did",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_record_rate_limit.py::TestOtherRunsAreNotStarved::test_a_limited_run_keeps_two_jobs_in_flight_and_a_free_run_passes_it",
@@ -66,3 +66,55 @@ e2e_exempt = { "reflowfy/reflow_manager/lifecycle.py:354-359" = "a failed read o
 
 [cover.observability]
 logs = ["record_rate_paced", "record_rate_summary", "record_rate_summary_error"]
+
+[[cover]]
+what = """reflowfy test sends at the pipeline's rate limits. It used to ignore both: a pipeline with
+record_rate_limit = 600 tried locally sent everything at once to the real destination, so the
+limit looked fake. The command now resolves rate_limit and record_rate_limit once per run, as
+planning does (a bad value fails the run), and every job of the run, each batch of a push run
+included, takes from one in-process bucket per limit (LocalBucket: the semantics of the run's
+rate_limit_state row: one token at the start, a second's worth at most) through the worker's
+own JobPacer and record_rate_scope, so a destination pays as it does on a worker (slices,
+per request, a token per destination of a fan_out, a batch api_destination refused). A
+pipeline it starts is a run of its own, with its own buckets. --record-rate-limit N replaces
+the pipeline's record limit for the run (the /run record_rate_limit; 0 = none). A dry run
+resolves nothing and waits for nothing. tokens_for moved from the worker to
+execution/record_rate.py, unchanged, so both count tokens the same way."""
+source = [
+    "reflowfy/cli/commands/test.py",
+    "reflowfy/cli/commands/preview_report.py",
+    "reflowfy/execution/record_rate.py",
+]
+unit = [
+    "tests/unit/test_cli_record_rate.py::test_the_bucket_starts_with_one_token_and_refills_at_its_rate",
+    "tests/unit/test_cli_record_rate.py::test_the_bucket_holds_a_second_at_most_and_one_token_at_least",
+    "tests/unit/test_cli_record_rate.py::test_tokens_are_one_per_record_per_destination",
+    "tests/unit/test_cli_record_rate.py::test_the_limits_are_resolved_once_per_run",
+    "tests/unit/test_cli_record_rate.py::test_the_override_replaces_the_pipelines_limit",
+    "tests/unit/test_cli_record_rate.py::test_with_no_limit_nothing_waits",
+    "tests/unit/test_cli_record_rate.py::test_the_preview_sends_at_the_record_rate_and_says_so",
+    "tests/unit/test_cli_record_rate.py::test_json_reports_the_record_rate",
+    "tests/unit/test_cli_record_rate.py::test_a_lifted_limit_sends_at_once",
+    "tests/unit/test_cli_record_rate.py::test_a_fan_out_pays_a_token_per_destination",
+    "tests/unit/test_cli_record_rate.py::test_a_batch_api_destination_is_refused_under_a_limit_as_on_a_worker",
+    "tests/unit/test_cli_record_rate.py::test_a_bad_limit_fails_the_run",
+    "tests/unit/test_cli_record_rate.py::test_a_job_rate_limit_spaces_the_jobs",
+    "tests/unit/test_cli_record_rate.py::test_the_jobs_of_a_push_run_share_one_bucket",
+    "tests/unit/test_cli_record_rate.py::test_a_started_pipeline_has_its_own_limit_not_the_override",
+    "tests/unit/test_cli_record_rate.py::test_a_dry_run_resolves_and_waits_for_nothing",
+    "tests/unit/test_cli_record_rate.py::test_a_batch_outside_a_run_makes_its_own_buckets",
+    "tests/unit/test_record_rate_limit.py::test_a_limited_job_is_paced_and_says_so",
+]
+# The preview of the services' own record-rate pipeline, sending to the real mock webhook,
+# which stamps each request: the same timing bounds as the worker's run of it.
+e2e = [
+    "tests/e2e/test_record_rate_limit.py::TestReflowfyTest::test_the_preview_sends_to_the_real_webhook_at_the_rate",
+    "tests/e2e/test_record_rate_limit.py::TestReflowfyTest::test_the_flag_replaces_the_pipelines_rate",
+]
+# The CLI never runs on workers; tokens_for (moved here) does: the pool shares one rate.
+e2e_dist = [
+    "tests/e2e_distributed/test_record_rate_limit.py::TestOneRateForThePool::test_the_workers_share_the_rate_and_deliver_every_record_once",
+]
+
+[cover.observability]
+logs = ["record_rate_paced", "rate_limit_paced"]
