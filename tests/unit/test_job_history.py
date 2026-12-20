@@ -14,7 +14,6 @@ from reflowfy.reflow_manager.job_history import (
     hourly,
     naive_utc,
     payload_preview,
-    utc_now,
 )
 from reflowfy.store.models import Base, Execution, Job
 
@@ -56,11 +55,10 @@ def _job(db: Session, eid: str, state: str, at: Any, **cols: Any) -> str:
     return job_id
 
 
-def test_naive_utc_and_now():
+def test_naive_utc():
     assert naive_utc(NOW) is NOW
     aware = datetime(2026, 6, 1, 14, 0, tzinfo=timezone(timedelta(hours=2)))
     assert naive_utc(aware) == datetime(2026, 6, 1, 12, 0)
-    assert utc_now().tzinfo is None
 
 
 def test_finished_per_minute_counts_the_last_minutes_oldest_first(db):

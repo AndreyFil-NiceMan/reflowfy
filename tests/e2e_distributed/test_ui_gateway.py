@@ -190,6 +190,9 @@ def test_the_api_serves_the_console(manager: Manager):
         script = re.search(r'src="\./(assets/[^"]+\.js)"', page.text)
         assert script, page.text
         assert api.get(f"/ui/{script.group(1)}").status_code == 200
+        missing = api.get("/ui/assets/not-built.js")
+        assert missing.status_code == 404
+        assert missing.headers["content-security-policy"] == page.headers["content-security-policy"]
         if TOKEN:
             assert api.get("/executions").status_code == 401
 

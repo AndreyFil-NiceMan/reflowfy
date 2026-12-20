@@ -30,10 +30,6 @@ _ERROR_TYPE = Job.stats["error_type"].as_string()
 _FINISHED = (JobState.COMPLETED, JobState.FAILED, JobState.DEDUPLICATED)
 
 
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
 def naive_utc(moment: datetime) -> datetime:
     """Times are stored as naive UTC; a query value with an offset is converted."""
     if moment.tzinfo is None:

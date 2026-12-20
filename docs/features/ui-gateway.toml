@@ -64,7 +64,7 @@ logs = ["manager_proxy_failed"]
 
 [[cover]]
 what = """The API serves the web UI's built files at /ui, with a strict Content-Security-Policy
-and without the token (the data routes still need it): the console built into the wheel
+on every answer under it (a missing file's 404 and a write's 405 too) and without the token (the data routes still need it): the console built into the wheel
 (reflowfy/ui_dist, filled by scripts/build_ui.sh before python -m build, shipped as package data),
 or the folder REFLOWFY_UI_DIR names, or none when it says none/off; each outcome is logged;
 GET /config (version, whether a token is required, KIBANA_URL) behind the token, which the
@@ -72,6 +72,7 @@ UI's sign-in reads to check a token"""
 source = ["reflowfy/api/ui.py", "reflowfy/core/api_auth.py", "reflowfy/api/app.py"]
 unit = [
     "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_the_files_are_served_with_a_strict_policy_and_no_token",
+    "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_every_answer_under_the_ui_carries_the_policy_a_404_and_a_405_too",
     "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_a_path_that_only_starts_like_the_ui_still_needs_the_token",
     "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_unset_the_console_built_into_the_package_is_served",
     "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_the_setting_wins_over_the_bundled_console",
@@ -90,7 +91,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_ui_gateway.py::test_the_api_tells_the_ui_its_version_and_whether_a_token_is_needed",
     "tests/e2e_distributed/test_ui_gateway.py::test_the_api_serves_the_console",
 ]
-e2e_exempt = { "reflowfy/api/ui.py:56-56" = "REFLOWFY_UI_DIR=none: the e2e stack serves the bundled console, unit-tested with each off value", "reflowfy/api/ui.py:59-63" = "no index.html: the e2e wheel carries the console and sets no REFLOWFY_UI_DIR, unit-tested with an empty folder and a package without it", "reflowfy/api/ui.py:75-81" = "only when the UI is not served, which the e2e stack never is, unit-tested for each reason", "reflowfy/core/api_auth.py:56-56" = "only asked when a token is set; the e2e stack runs without REFLOWFY_API_TOKEN, unit-tested with one", "reflowfy/core/api_auth.py:72-72" = "only reached when a token is set; the e2e stack runs without REFLOWFY_API_TOKEN, unit-tested with one" }
+e2e_exempt = { "reflowfy/api/ui.py:67-67" = "REFLOWFY_UI_DIR=none: the e2e stack serves the bundled console, unit-tested with each off value", "reflowfy/api/ui.py:70-74" = "no index.html: the e2e wheel carries the console and sets no REFLOWFY_UI_DIR, unit-tested with an empty folder and a package without it", "reflowfy/api/ui.py:86-92" = "only when the UI is not served, which the e2e stack never is, unit-tested for each reason", "reflowfy/core/api_auth.py:56-56" = "only asked when a token is set; the e2e stack runs without REFLOWFY_API_TOKEN, unit-tested with one", "reflowfy/core/api_auth.py:72-72" = "only reached when a token is set; the e2e stack runs without REFLOWFY_API_TOKEN, unit-tested with one" }
 
 [cover.observability]
 logs = ["ui_served", "ui_not_served"]
@@ -262,7 +263,7 @@ minutes) in /executions/{id}/stats; /executions/{id}/jobs?compact=true cuts payl
 items and names them in _truncated; /executions/{id}/errors?group=error_type and GET /stats/errors
 (since, pipeline, error_type) group failed jobs by stats.error_type with a masked sample;
 /stats/overview?since= adds hourly jobs by outcome and records in/out; since is at most 31 days
-back; the API forwards group= and /stats/errors"""
+back from the database's now (the clock the buckets are cut on); the API forwards group= and /stats/errors"""
 source = [
     "reflowfy/reflow_manager/job_history.py",
     "reflowfy/reflow_manager/app.py",
@@ -273,7 +274,7 @@ source = [
     "reflowfy/api/execution_routes.py",
 ]
 unit = [
-    "tests/unit/test_job_history.py::test_naive_utc_and_now",
+    "tests/unit/test_job_history.py::test_naive_utc",
     "tests/unit/test_job_history.py::test_finished_per_minute_counts_the_last_minutes_oldest_first",
     "tests/unit/test_job_history.py::test_hourly_sums_jobs_and_records_per_hour",
     "tests/unit/test_job_history.py::test_error_groups_across_executions_and_pipelines",
@@ -288,6 +289,7 @@ unit = [
     "tests/unit/test_manager_app_routes.py::test_errors_grouped_of_an_unknown_execution_or_by_another_key",
     "tests/unit/test_stats_routes.py::test_overview_since_adds_hourly_counts",
     "tests/unit/test_stats_routes.py::test_since_more_than_31_days_back_is_422",
+    "tests/unit/test_stats_routes.py::test_since_is_bounded_on_the_databases_clock",
     "tests/unit/test_stats_routes.py::test_error_groups_across_executions",
     "tests/unit/test_stats_routes.py::test_error_groups_on_an_empty_database",
     "tests/unit/test_api_execution_routes.py::test_errors_grouping_is_forwarded",
@@ -621,6 +623,7 @@ unit = [
     "tests/unit/test_content_dedup_scheduler.py::test_a_sweep_purges_expired_hashes_and_executions_and_commits",
     "tests/unit/test_content_dedup_scheduler.py::test_the_start_line_states_both_execution_windows",
     "tests/unit/test_content_dedup_scheduler.py::test_a_run_kept_for_a_pending_child_request_is_logged",
+    "tests/unit/test_content_dedup_scheduler.py::test_the_purge_line_says_runs_with_failed_jobs_are_kept_forever",
     "tests/unit/test_db_hardening.py::test_adding_pipeline_starts_updated_at_backfills_it_in_the_same_transaction",
     "tests/unit/test_db_hardening.py::test_no_backfill_when_hooks_finished_at_exists",
     "tests/unit/test_log_trace_ids.py::test_a_line_inside_a_span_carries_its_ecs_ids",
@@ -636,7 +639,7 @@ e2e = [
     "tests/e2e/test_history_housekeeping.py::test_the_retention_sweep_keeps_a_run_with_failed_jobs",
     "tests/e2e/test_execution_lifecycle.py::TestCancelExecution::test_cancel_a_running_execution",
 ]
-e2e_exempt = { "reflowfy/store/db_clock.py:42-42" = "the SQLite form of utc_now: the services run on Postgres; it exists for the unit tests' SQLite (test_sqlite_reads_its_utc_now_with_milliseconds)", "reflowfy/reflow_manager/job_manager.py:322-322" = "update_job_state ends a job only for a message Kafka refuses (the drive loop's on_unsendable), distributed mode only; distributed test_a_job_over_the_kafka_message_limit_never_completes_with_data_missing and unit test_update_job_state_ends_a_job_on_the_database_clock", "reflowfy/reflow_manager/content_dedup_scheduler.py:98-98" = "EXECUTION_RETENTION_HOURS=0 (keep everything): the e2e stack runs the default 24 h; unit-tested (test_an_ordinary_window_of_zero_keeps_every_run_failed_or_not)" }
+e2e_exempt = { "reflowfy/store/db_clock.py:42-42" = "the SQLite form of utc_now: the services run on Postgres; it exists for the unit tests' SQLite (test_sqlite_reads_its_utc_now_with_milliseconds)", "reflowfy/reflow_manager/job_manager.py:322-322" = "update_job_state ends a job only for a message Kafka refuses (the drive loop's on_unsendable), distributed mode only; distributed test_a_job_over_the_kafka_message_limit_never_completes_with_data_missing and unit test_update_job_state_ends_a_job_on_the_database_clock", "reflowfy/reflow_manager/content_dedup_scheduler.py:110-110" = "EXECUTION_RETENTION_HOURS=0 (keep everything): the e2e stack runs the default 24 h; unit-tested (test_an_ordinary_window_of_zero_keeps_every_run_failed_or_not)", "reflowfy/reflow_manager/content_dedup_scheduler.py:85-85" = "FAILED_EXECUTION_RETENTION_HOURS=0 (keep failed runs forever): the e2e stack runs the default 168 h; unit-tested (test_zero_keeps_failed_runs_forever_and_the_others_go, test_the_purge_line_says_runs_with_failed_jobs_are_kept_forever)" }
 e2e_dist = [
     "tests/e2e_distributed/test_history_housekeeping.py::test_each_job_a_worker_ran_logs_the_ids_of_its_exported_span",
     "tests/e2e_distributed/test_history_housekeeping.py::test_a_child_runs_start_request_moves_its_updated_at",

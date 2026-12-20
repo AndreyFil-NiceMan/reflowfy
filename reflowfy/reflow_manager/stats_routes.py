@@ -12,7 +12,8 @@ from reflowfy.reflow_manager.database import get_db
 from reflowfy.store.models import Execution, Job, DLQJob, DLQJobArchive
 from reflowfy.store.states import DLQStatus, ExecutionState, JobState
 from reflowfy.core.secrets import mask_error_text
-from reflowfy.reflow_manager.job_history import error_groups, hourly, naive_utc, utc_now
+from reflowfy.reflow_manager.job_history import error_groups, hourly, naive_utc
+from reflowfy.store.db_clock import database_now
 
 router = APIRouter(prefix="/stats", tags=["Stats"])
 
@@ -96,17 +97,18 @@ async def get_overview_stats(
         "dlq": dlq_by_status,
     }
     if since is not None:
-        start = _since(since)
+        start = _since(since, db)
         overview["since"] = start.isoformat()
         overview["hourly"] = hourly(db, start)
     return overview
 
 
-def _since(moment: datetime) -> datetime:
+def _since(moment: datetime, db: Session) -> datetime:
     """A ``since`` at most 31 days back: the hourly buckets and the error groups read the
-    jobs table, which is not a history store."""
+    jobs table, which is not a history store. Back from the database's now, the clock the
+    buckets are cut on, not this process's."""
     start = naive_utc(moment)
-    if start < utc_now() - timedelta(days=MAX_SINCE_DAYS):
+    if start < database_now(db) - timedelta(days=MAX_SINCE_DAYS):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"since is at most {MAX_SINCE_DAYS} days back",
@@ -395,7 +397,7 @@ async def get_error_groups(
 ) -> Dict[str, Any]:
     """Failed jobs across executions, grouped by error type, the largest group first:
     count, the pipelines, the first and last failure and one job with its message."""
-    start = _since(since) if since is not None else None
+    start = _since(since, db) if since is not None else None
     groups = error_groups(db, pipeline=pipeline, error_type=error_type, since=start)
     return {
         "since": start.isoformat() if start else None,

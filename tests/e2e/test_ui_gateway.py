@@ -279,6 +279,13 @@ class TestUiGateway:
             assert answer.status_code == 200, asset
             assert answer.headers["x-content-type-options"] == "nosniff"
 
+        # A file that is not there, or a write, is answered with the same policy.
+        missing, posted = api.get("/ui/assets/not-built.js"), api.post("/ui/")
+        assert (missing.status_code, posted.status_code) == (404, 405)
+        for answer in (missing, posted):
+            assert answer.headers["content-security-policy"] == policy
+            assert answer.headers["x-content-type-options"] == "nosniff"
+
     def test_the_system_health_reads_the_real_postgres_through_the_api(self, api):
         # The local stack: no Kafka and no worker processes, jobs run in the manager.
         report = api.get("/system/health")

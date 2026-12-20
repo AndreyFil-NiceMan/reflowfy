@@ -210,7 +210,13 @@ def test_the_jobs_per_minute_read_back_on_the_database_clock(db, monkeypatch):
     """A manager behind the database must still count the job that just finished."""
     _execution(db)
     _job(db, "completed", completed_at=db.execute(select(utc_now())).scalar())
-    monkeypatch.setattr(job_history_mod, "utc_now", lambda: SKEWED)
+
+    class _Behind(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> "_Behind":  # this process's clock, an hour behind
+            return cls.fromtimestamp(SKEWED.replace(tzinfo=timezone.utc).timestamp(), tz)
+
+    monkeypatch.setattr(job_history_mod, "datetime", _Behind)
 
     assert job_history_mod.finished_per_minute(db, "e", minutes=3)[-1] == 1
     assert job_history_mod.hourly(db, _utc() - timedelta(hours=1))[-1]["completed"] == 1

@@ -66,6 +66,23 @@ class TestServingTheUi:
         assert client.get("/data").status_code == 401
         assert any(getattr(r, "event", "") == "ui_served" for r in caplog.records)
 
+    def test_every_answer_under_the_ui_carries_the_policy_a_404_and_a_405_too(
+        self, monkeypatch, ui_dir
+    ):
+        """StaticFiles raises for a missing file or a wrong method; its handler answers, so
+        headers set on the returned file never reached those answers."""
+        monkeypatch.setenv(ui.UI_DIR_ENV, str(ui_dir))
+        app = _app()
+        assert ui.mount_ui(app) is True
+        client = TestClient(app)
+
+        missing = client.get("/ui/assets/gone.js")
+        posted = client.post("/ui/")
+        assert (missing.status_code, posted.status_code) == (404, 405)
+        for answer in (missing, posted, client.get("/ui/")):
+            for name, value in ui.UI_HEADERS.items():
+                assert answer.headers[name] == value
+
     def test_a_path_that_only_starts_like_the_ui_still_needs_the_token(self, monkeypatch):
         monkeypatch.setenv("REFLOWFY_API_TOKEN", TOKEN)
         app = _app()

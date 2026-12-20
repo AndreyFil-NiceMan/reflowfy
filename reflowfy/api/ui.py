@@ -5,17 +5,19 @@ data), and an API installed from it serves it with no setting. ``REFLOWFY_UI_DIR
 another built UI instead (``npm run build`` in ``ui/`` writes ``ui/dist``), and ``none`` turns
 the UI off. A package built without the UI has no ``/ui``. The files are served without the API
 token: they hold no data, and the UI asks for the token before it calls the API. Every file is
-served with a strict Content-Security-Policy: the UI loads nothing from anywhere else.
+served, and every answer under it (a 404 too) carries, a strict Content-Security-Policy: the UI loads nothing from anywhere else.
 """
 
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict
+from typing import Dict
 
 from fastapi import FastAPI
+from starlette.exceptions import HTTPException
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
+from starlette.types import Scope
 
 from reflowfy.observability.logging import get_logger
 
@@ -42,8 +44,17 @@ UI_HEADERS: Dict[str, str] = {
 
 
 class _UiFiles(StaticFiles):
-    async def get_response(self, path: str, scope: Any) -> Response:
-        response = await super().get_response(path, scope)
+    """The UI's files, every answer with :data:`UI_HEADERS`. A missing file or a wrong method
+    is raised as an HTTPException and answered by the app's handler, outside this mount, so
+    the headers ride on the exception (the handler sends ``exc.headers``)."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        try:
+            response = await super().get_response(path, scope)
+        except HTTPException as exc:
+            raise HTTPException(
+                exc.status_code, exc.detail, headers={**(exc.headers or {}), **UI_HEADERS}
+            ) from exc
         response.headers.update(UI_HEADERS)
         return response
 

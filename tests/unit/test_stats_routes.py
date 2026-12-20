@@ -4,7 +4,7 @@ Each endpoint is checked on an empty database, on a database holding executions 
 every state, and with its pipeline filter, asserting that the counts add up.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict
 
@@ -370,9 +370,12 @@ def test_a_limit_below_one_is_a_422_not_a_500(client, mixed, path, params):
 # ----- since: hourly counts and error groups -------------------------------------------
 
 
-def _recent(db: Session) -> None:
-    from reflowfy.reflow_manager.job_history import utc_now
+def utc_now() -> datetime:
+    """This process's now, as naive UTC (sqlite's clock is this process's too)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
+
+def _recent(db: Session) -> None:
     now = utc_now()
     _execution(db, "r1", "alpha", "failed", 0)
     _execution(db, "r2", "beta", "failed", 0)
@@ -408,8 +411,6 @@ def _recent(db: Session) -> None:
 
 
 def test_overview_since_adds_hourly_counts(client, db):
-    from reflowfy.reflow_manager.job_history import utc_now
-
     _recent(db)
     since = (utc_now() - timedelta(hours=2)).isoformat()
 
@@ -426,17 +427,27 @@ def test_overview_since_adds_hourly_counts(client, db):
 
 
 def test_since_more_than_31_days_back_is_422(client):
-    from reflowfy.reflow_manager.job_history import utc_now
-
     since = (utc_now() - timedelta(days=40)).isoformat() + "+00:00"
     for path in ("/stats/overview", "/stats/errors"):
         response = client.get(path, params={"since": since})
         assert response.status_code == 422 and "31 days" in response.json()["detail"]
 
 
-def test_error_groups_across_executions(client, db):
-    from reflowfy.reflow_manager.job_history import utc_now
+def test_since_is_bounded_on_the_databases_clock(client, monkeypatch):
+    """The bound is counted back from the database's now, the clock the buckets are cut on:
+    with the database a year behind this process, 30 days before its now is still allowed."""
+    from reflowfy.reflow_manager import stats_routes
 
+    db_now = utc_now() - timedelta(days=365)
+    monkeypatch.setattr(stats_routes, "database_now", lambda db: db_now)
+    allowed = (db_now - timedelta(days=30)).isoformat()
+    refused = (db_now - timedelta(days=32)).isoformat()
+    for path in ("/stats/overview", "/stats/errors"):
+        assert client.get(path, params={"since": allowed}).status_code == 200
+        assert client.get(path, params={"since": refused}).status_code == 422
+
+
+def test_error_groups_across_executions(client, db):
     _recent(db)
 
     every = client.get("/stats/errors").json()

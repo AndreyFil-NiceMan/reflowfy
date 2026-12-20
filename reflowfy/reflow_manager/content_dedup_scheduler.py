@@ -78,6 +78,18 @@ class Purged(NamedTuple):
 EXECUTION_PURGE_CHUNK = 1000
 
 
+def failed_window_hours(failed_retention_hours: int, retention_hours: int) -> int:
+    """How long a finished run with a failed job is kept: ``failed_retention_hours``, never
+    less than the others' window; 0 keeps it forever."""
+    if failed_retention_hours <= 0:
+        return 0
+    return max(failed_retention_hours, retention_hours)
+
+
+def _hours(window: int) -> str:
+    return f"{window}h" if window > 0 else "forever"
+
+
 def purge_expired_executions(
     db: Session,
     retention_hours: int,
@@ -102,8 +114,8 @@ def purge_expired_executions(
     )
     # completed_at is only set on terminal executions, so running ones are never touched.
     windows = [(Execution.completed_at < now - timedelta(hours=retention_hours)) & ~has_failed_job]
-    if failed_retention_hours > 0:
-        failed_hours = max(failed_retention_hours, retention_hours)
+    failed_hours = failed_window_hours(failed_retention_hours, retention_hours)
+    if failed_hours:
         windows.append(
             (Execution.completed_at < now - timedelta(hours=failed_hours)) & has_failed_job
         )
@@ -163,18 +175,23 @@ class ContentDedupScheduler(PeriodicTask):
 
     def _log_started(self) -> None:
         logger.info(
-            "Content Dedup Sweeper started (every %ss, retain %sh; executions %sh, "
-            "with failed jobs %sh; 0 = forever)",
+            "Content Dedup Sweeper started (every %ss, retain %sh; executions %s, "
+            "with failed jobs %s)",
             self.sweep_interval,
             self.retention_hours,
-            self.execution_retention_hours,
-            self.failed_execution_retention_hours,
+            _hours(self.execution_retention_hours),
+            _hours(self._failed_window()),
             extra={
                 "event": "sweeper_start",
                 "sweep_interval_s": self.sweep_interval,
                 "execution_retention_hours": self.execution_retention_hours,
                 "failed_execution_retention_hours": self.failed_execution_retention_hours,
             },
+        )
+
+    def _failed_window(self) -> int:
+        return failed_window_hours(
+            self.failed_execution_retention_hours, self.execution_retention_hours
         )
 
     def tick(self) -> None:
@@ -196,11 +213,11 @@ class ContentDedupScheduler(PeriodicTask):
             if purged.executions:
                 logger.info(
                     "Retention sweeper purged %d execution(s) with their jobs (%d with "
-                    "failed jobs, kept %dh; the others %dh) and %d child-run request(s)",
+                    "failed jobs, kept %s; the others %s) and %d child-run request(s)",
                     purged.executions,
                     purged.with_failed_jobs,
-                    max(self.failed_execution_retention_hours, self.execution_retention_hours),
-                    self.execution_retention_hours,
+                    _hours(self._failed_window()),
+                    _hours(self.execution_retention_hours),
                     purged.pipeline_starts,
                     extra={
                         "event": "executions_purged",

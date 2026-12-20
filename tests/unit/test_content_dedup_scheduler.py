@@ -196,10 +196,23 @@ def test_the_module_singleton_starts_and_stops(sessions, monkeypatch):
     sweep_mod.stop_content_dedup_scheduler()
 
 
-def test_the_start_line_states_both_execution_windows(sessions, monkeypatch, caplog):
+@pytest.mark.parametrize(
+    "executions, failed, said",
+    [
+        (24, 72, "executions 24h, with failed jobs 72h"),
+        (24, 0, "executions 24h, with failed jobs forever"),
+        (48, 12, "executions 48h, with failed jobs 48h"),  # never less than the others
+        (0, 72, "executions forever, with failed jobs 72h"),
+    ],
+)
+def test_the_start_line_states_both_execution_windows(
+    sessions, monkeypatch, caplog, executions, failed, said
+):
     _count_sweeps(monkeypatch)
     scheduler = ContentDedupScheduler(
-        sweep_interval=900, execution_retention_hours=24, failed_execution_retention_hours=72
+        sweep_interval=900,
+        execution_retention_hours=executions,
+        failed_execution_retention_hours=failed,
     )
     stop = _stepped(scheduler)
     with caplog.at_level(logging.INFO, logger=sweep_mod.__name__):
@@ -211,13 +224,39 @@ def test_the_start_line_states_both_execution_windows(sessions, monkeypatch, cap
 
     (started,) = [r for r in caplog.records if getattr(r, "event", None) == "sweeper_start"]
     assert started.getMessage() == (
-        "Content Dedup Sweeper started (every 900s, retain 24h; executions 24h, "
-        "with failed jobs 72h; 0 = forever)"
+        f"Content Dedup Sweeper started (every 900s, retain 24h; {said})"
     )
     assert (started.execution_retention_hours, started.failed_execution_retention_hours) == (
-        24,
-        72,
+        executions,
+        failed,
     )
+
+
+def test_the_purge_line_says_runs_with_failed_jobs_are_kept_forever(sessions, caplog):
+    """FAILED_EXECUTION_RETENTION_HOURS=0 keeps them forever: the line said "kept 24h"."""
+    db = sessions()
+    old = _now() - timedelta(hours=48)
+    db.add(Execution(execution_id="done", pipeline_name="p", state="completed", completed_at=old))
+    db.add(Execution(execution_id="bad", pipeline_name="p", state="failed", completed_at=old))
+    db.add(Job(job_id="jb", execution_id="bad", job_payload={}, state="failed"))
+    db.commit()
+    scheduler = ContentDedupScheduler(
+        execution_retention_hours=24, failed_execution_retention_hours=0, sweep_interval=900
+    )
+    stop = _stepped(scheduler)
+    with caplog.at_level(logging.INFO, logger=sweep_mod.__name__):
+        scheduler.start()
+        try:
+            stop.wait_for_sweep()
+        finally:
+            scheduler.stop()
+
+    db.expire_all()
+    assert [e.execution_id for e in db.query(Execution)] == ["bad"]
+    assert (
+        "Retention sweeper purged 1 execution(s) with their jobs (0 with failed jobs, "
+        "kept forever; the others 24h) and 0 child-run request(s)"
+    ) in [r.getMessage() for r in caplog.records]
 
 
 def test_a_run_kept_for_a_pending_child_request_is_logged(sessions, caplog):
