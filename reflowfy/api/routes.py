@@ -9,23 +9,12 @@ import pydantic
 import json
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from pydantic import BaseModel
 
+from reflowfy.contracts import PipelineRunResponse
 from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS
 from reflowfy.store.states import ExecutionState
 
 logger = logging.getLogger(__name__)
-
-
-class PipelineRunResponse(BaseModel):
-    """Response model for pipeline execution."""
-
-    execution_id: str
-    pipeline_name: str
-    mode: str
-    rate_limit: float | None = None
-    record_rate_limit: float | None = None
-    status: Dict[str, Any]
 
 
 def _check_status(status: Any) -> None:

@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { fakeApi, noApi } from './fakeApi'
+import { errorGroup, fakeApi, noApi } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
 
 const section = () => screen.getByRole('region', { name: 'Error types' })
@@ -95,7 +95,7 @@ describe('Errors on the API', () => {
     await onSource('live')
     await waitFor(() => expect(api.sent('GET', /^\/stats\/errors$/).length).toBeGreaterThan(0))
     // A run fails after the poll read the day: the page shows it as soon as it opens.
-    api.db.day = { hourly: [], groups: [{ error_type: 'KeyError', count: 1, executions: 1, pipelines: ['orders_sync'], sample_error_message: 'KeyError: x' }] }
+    api.db.day = { hourly: [], groups: [errorGroup({ error_type: 'KeyError', sample_error_message: 'KeyError: x' })] }
     await router.navigate('/errors')
     await waitFor(() => expect(rowOf('KeyError')).toBeInTheDocument())
   })

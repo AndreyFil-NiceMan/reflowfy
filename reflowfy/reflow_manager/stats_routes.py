@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func, case, desc
 
+from reflowfy.contracts import ErrorReport, Overview
 from reflowfy.reflow_manager.database import get_db
 from reflowfy.store.models import Execution, Job, DLQJob, DLQJobArchive
 from reflowfy.store.states import DLQStatus, ExecutionState, JobState
@@ -19,7 +20,7 @@ router = APIRouter(prefix="/stats", tags=["Stats"])
 # ===== 1. Global Overview =====
 
 
-@router.get("/overview")
+@router.get("/overview", response_model=Overview, response_model_exclude_unset=True)
 async def get_overview_stats(
     since: Optional[datetime] = Query(
         None,
@@ -385,7 +386,7 @@ async def get_failure_stats(
     }
 
 
-@router.get("/errors")
+@router.get("/errors", response_model=ErrorReport, response_model_exclude_unset=True)
 async def get_error_groups(
     since: Optional[datetime] = Query(None, description="Failed at or after (UTC)"),
     pipeline: Optional[str] = None,

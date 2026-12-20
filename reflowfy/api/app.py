@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from reflowfy import __version__
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from reflowfy.contracts import ApiConfig, PipelineList
 from reflowfy.core.api_auth import api_token, auth_headers, install_api_auth
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.pipeline_discovery import discover_and_load_pipelines, project_problems
@@ -103,7 +104,7 @@ def create_app() -> FastAPI:
     # List all pipelines: where to run each, and what it is (``to_dict``, credentials redacted)
     # A plain def: to_dict calls the pipelines' own hooks (once each), which may block, so
     # FastAPI runs this in its threadpool instead of on the event loop.
-    @app.get("/pipelines")
+    @app.get("/pipelines", response_model=PipelineList, response_model_exclude_unset=True)
     def list_pipelines() -> Dict[str, Any]:
         pipelines = pipeline_registry.list_all()
         return {
@@ -121,7 +122,7 @@ def create_app() -> FastAPI:
             "problems": [mask_error_text(line) for line in project_problems()],
         }
 
-    @app.get("/config")
+    @app.get("/config", response_model=ApiConfig, response_model_exclude_unset=True)
     async def ui_config() -> Dict[str, Any]:
         """What a client of this API needs to know about it. Behind the token, so the UI's
         sign-in checks a token by reading it."""

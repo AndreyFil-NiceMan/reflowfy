@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, Iterator
 import httpx
 import pytest
 
+from tests.e2e.contract_answers import check_console_reads
 from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
 
 Params = Callable[..., Dict[str, Any]]
@@ -242,3 +243,23 @@ def test_the_platform_health_reads_the_kafka_lag_and_the_workers_through_the_api
     online = [w for w in body["workers"] if w["status"] == "online"]
     assert by_name["workers"]["online"] == len(online) > 0
     assert all(isinstance(w["job_outcomes"], dict) for w in body["workers"])
+
+
+def test_every_answer_the_console_reads_holds_its_contract_over_kafka(
+    manager: Manager, sink: Sink, channel: str, params: Params, ui: httpx.Client
+):
+    """The console's API types are generated from the contracts the routes declare: a
+    deployment with workers (their rows in /system/health, jobs a worker wrote the stats of)
+    must answer what they say."""
+    since = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    execution = manager.run(PIPELINE, params(total=100, per_job=25), mode="distributed")
+    assert manager.wait(execution)["state"] == "completed"
+    assert_exactly_once(sink, channel, range(1, 101))
+
+    answers = check_console_reads(ui, execution, since)
+
+    health = answers["/system/health?[]"]
+    assert health["mode"] == "distributed"
+    assert health["workers"], health
+    jobs = answers[f"/executions/{execution}/jobs?['compact']"]
+    assert [j["state"] for j in jobs] == ["completed"] * 4

@@ -11,12 +11,8 @@ from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import get_db
 from reflowfy.store.models import DLQJob
 from reflowfy.store.states import DLQStatus
-from reflowfy.reflow_manager.dlq_schemas import (
-    ScheduleDLQJobRequest,
-    DLQJobResponse,
-    DLQJobListResponse,
-    DispatchDLQResponse,
-)
+from reflowfy.contracts.dlq import DLQJobResponse, DLQJobListResponse, DispatchDLQResponse
+from reflowfy.reflow_manager.dlq_schemas import ScheduleDLQJobRequest
 from reflowfy.reflow_manager.dlq_scheduler import (
     get_dlq_scheduler,
     DLQ_DEFAULT_DELAY_MINUTES,

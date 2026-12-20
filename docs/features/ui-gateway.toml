@@ -39,7 +39,7 @@ body as sent, each listed route checked to exist on the manager; 400/404/409/422
 answer a 502 logged with the route template only"""
 source = ["reflowfy/api/manager_proxy.py", "reflowfy/api/app.py"]
 unit = [
-    "tests/unit/test_api_manager_proxy.py::test_every_forwarded_route_exists_on_the_manager",
+    "tests/unit/test_api_manager_proxy.py::test_every_forwarded_route_exists_on_the_manager_with_its_answer_model",
     "tests/unit/test_api_manager_proxy.py::test_a_read_is_forwarded_with_its_query_and_the_token",
     "tests/unit/test_api_manager_proxy.py::test_a_write_is_forwarded_with_its_body",
     "tests/unit/test_api_manager_proxy.py::test_a_path_value_is_percent_encoded",
@@ -291,7 +291,7 @@ unit = [
     "tests/unit/test_stats_routes.py::test_error_groups_across_executions",
     "tests/unit/test_stats_routes.py::test_error_groups_on_an_empty_database",
     "tests/unit/test_api_execution_routes.py::test_errors_grouping_is_forwarded",
-    "tests/unit/test_api_manager_proxy.py::test_every_forwarded_route_exists_on_the_manager",
+    "tests/unit/test_api_manager_proxy.py::test_every_forwarded_route_exists_on_the_manager_with_its_answer_model",
     "tests/unit/test_db_hardening.py::test_valid_indexes_in_place_are_left_alone",
 ]
 e2e = [
@@ -543,7 +543,7 @@ unit = [
     "tests/unit/test_kafka_destination_send.py::TestHealthCheck::test_group_without_commits_counts_the_whole_topic",
     "tests/unit/test_kafka_destination_send.py::TestHealthCheck::test_committed_ahead_of_end_never_goes_negative",
     "tests/unit/test_kafka_destination_send.py::TestHealthCheck::test_unknown_topic_waits_once_then_reports_no_lag",
-    "tests/unit/test_api_manager_proxy.py::test_every_forwarded_route_exists_on_the_manager",
+    "tests/unit/test_api_manager_proxy.py::test_every_forwarded_route_exists_on_the_manager_with_its_answer_model",
 ]
 e2e = [
     "tests/e2e/test_ui_gateway.py::TestUiGateway::test_the_system_health_reads_the_real_postgres_through_the_api",
@@ -645,3 +645,58 @@ e2e_dist = [
 
 [cover.observability]
 logs = ["executions_purged", "executions_kept_for_child_runs", "sweeper_start"]
+
+[[cover]]
+what = """Typed answers: reflowfy/contracts holds a pydantic model of every JSON object the console
+reads (executions, jobs, stats, errors, schedules, the DLQ and archive, pipelines, /config,
+/system/health); the manager's routes declare them as response_model with exclude_unset (each
+answer checked when it is made, keys it does not name kept, a value outside a one_of field's
+store.states values refused as a 500), the API declares the same models on the routes it serves
+and forwards (the forwarders pass the manager's bytes on: there the model is documentation), and
+scripts/gen_console_types.py writes ui/src/api/schema.ts from the API's OpenAPI document, which
+ui/src/api/client.ts call() and live.ts read (a stale file fails a unit test). A source whose
+describe() answers another shape than a type and settings is not describable, as one that raises."""
+source = [
+    "reflowfy/contracts/__init__.py",
+    "reflowfy/contracts/_base.py",
+    "reflowfy/contracts/dlq.py",
+    "reflowfy/contracts/executions.py",
+    "reflowfy/contracts/jobs.py",
+    "reflowfy/contracts/pipelines.py",
+    "reflowfy/contracts/schedules.py",
+    "reflowfy/contracts/stats.py",
+    "reflowfy/contracts/system.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/schemas.py",
+    "reflowfy/reflow_manager/dlq_schemas.py",
+    "reflowfy/reflow_manager/dlq_routes.py",
+    "reflowfy/reflow_manager/schedule_routes.py",
+    "reflowfy/reflow_manager/stats_routes.py",
+    "reflowfy/api/app.py",
+    "reflowfy/api/routes.py",
+    "reflowfy/api/manager_proxy.py",
+    "reflowfy/api/execution_routes.py",
+    "reflowfy/api/schedule_routes.py",
+    "reflowfy/core/abstract_pipeline.py",
+]
+unit = [
+    "tests/unit/test_contracts.py::test_a_documented_value_outside_its_values_is_refused",
+    "tests/unit/test_contracts.py::test_an_optional_documented_field_may_be_left_out_or_none",
+    "tests/unit/test_contracts.py::test_a_route_answers_exactly_the_keys_it_wrote_and_keeps_the_ones_the_model_does_not_name",
+    "tests/unit/test_contracts.py::test_a_route_whose_answer_breaks_its_contract_fails_instead_of_answering",
+    "tests/unit/test_console_types.py::test_the_committed_types_are_what_the_api_declares",
+    "tests/unit/test_console_types.py::test_check_says_whether_the_file_is_current",
+    "tests/unit/test_console_types.py::test_each_json_schema_has_its_typescript_type",
+    "tests/unit/test_console_types.py::test_a_model_is_an_interface_that_keeps_the_keys_it_does_not_name",
+    "tests/unit/test_console_types.py::test_the_run_routes_answer_is_among_the_schemas",
+    "tests/unit/test_console_metadata.py::test_a_source_described_in_another_shape_is_not_describable",
+    "tests/unit/test_console_metadata.py::test_a_source_described_without_settings_keeps_its_type",
+    "tests/unit/test_api_manager_proxy.py::test_every_forwarded_route_exists_on_the_manager_with_its_answer_model",
+    "tests/unit/test_dlq_routes.py::test_list_filters",
+    "tests/unit/test_layering.py::test_imports_point_down_the_stack",
+]
+e2e = ["tests/e2e/test_ui_gateway.py::TestTypedAnswers::test_every_answer_the_console_reads_holds_its_contract"]
+e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_every_answer_the_console_reads_holds_its_contract_over_kafka"]
+
+[cover.observability]
+none = "declares what existing routes answer: no new outcome, state or decision; an answer that breaks its contract is FastAPI's own 500, logged by uvicorn with the route"

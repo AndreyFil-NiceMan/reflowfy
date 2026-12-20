@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from reflowfy.contracts import ArchiveList, ScheduleChange, ScheduleList
+from reflowfy.contracts.schedules import ArchivedRun
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import get_db
 from reflowfy.reflow_manager.pipeline_scheduler import next_run_after
@@ -32,7 +34,7 @@ class PauseScheduleRequest(BaseModel):
 UPCOMING_MAX = 20
 
 
-@router.get("/schedules")
+@router.get("/schedules", response_model=ScheduleList, response_model_exclude_unset=True)
 def list_schedules(
     upcoming: int = Query(
         0,
@@ -244,7 +246,11 @@ def _changed_response(
     }
 
 
-@router.post("/schedules/{pipeline_name}/pause")
+@router.post(
+    "/schedules/{pipeline_name}/pause",
+    response_model=ScheduleChange,
+    response_model_exclude_unset=True,
+)
 def pause_pipeline_schedules(
     pipeline_name: str,
     request: Optional[PauseScheduleRequest] = Body(default=None),
@@ -258,13 +264,21 @@ def pause_pipeline_schedules(
     return _pause(db, pipeline_name, None, request.reason if request else None)
 
 
-@router.post("/schedules/{pipeline_name}/resume")
+@router.post(
+    "/schedules/{pipeline_name}/resume",
+    response_model=ScheduleChange,
+    response_model_exclude_unset=True,
+)
 def resume_pipeline_schedules(pipeline_name: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Resume every schedule of a pipeline; each next fires at its next cron time from now."""
     return _resume(db, pipeline_name, None)
 
 
-@router.post("/schedules/{pipeline_name}/{schedule_name}/pause")
+@router.post(
+    "/schedules/{pipeline_name}/{schedule_name}/pause",
+    response_model=ScheduleChange,
+    response_model_exclude_unset=True,
+)
 def pause_schedule(
     pipeline_name: str,
     schedule_name: str,
@@ -275,7 +289,11 @@ def pause_schedule(
     return _pause(db, pipeline_name, schedule_name, request.reason if request else None)
 
 
-@router.post("/schedules/{pipeline_name}/{schedule_name}/resume")
+@router.post(
+    "/schedules/{pipeline_name}/{schedule_name}/resume",
+    response_model=ScheduleChange,
+    response_model_exclude_unset=True,
+)
 def resume_schedule(
     pipeline_name: str, schedule_name: str, db: Session = Depends(get_db)
 ) -> Dict[str, Any]:
@@ -283,7 +301,7 @@ def resume_schedule(
     return _resume(db, pipeline_name, schedule_name)
 
 
-@router.get("/archive/jobs")
+@router.get("/archive/jobs", response_model=ArchiveList, response_model_exclude_unset=True)
 def list_archived_jobs(
     pipeline_name: Optional[str] = None,
     limit: int = Query(100, ge=1),
@@ -305,7 +323,7 @@ def list_archived_jobs(
     }
 
 
-@router.get("/archive/jobs/{job_id}")
+@router.get("/archive/jobs/{job_id}", response_model=ArchivedRun, response_model_exclude_unset=True)
 def get_archived_job(job_id: int, db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Get a single archived (permanently failed) DLQ job by ID."""
     job = db.query(DLQJobArchive).filter(DLQJobArchive.id == job_id).first()

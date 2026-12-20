@@ -20,7 +20,7 @@ passing.
 | 9 | Per-step job stats: `stats.steps` with records in/out, mode, time, concurrency and skip reasons | `worker/job_stats.py` | unit, e2e, distributed |
 | 10 | Live screens on the Postgres routes, polling (U3): runs, pause, resume, cancel, retry failed, push runs, schedules pause and resume, DLQ | `ui/src/api/live.ts` | Playwright live (32/32) |
 | 11 | The console is built into the wheel and served at `/ui` under a strict CSP (U7) | `api/ui.py`, `scripts/build_ui.sh` | unit, e2e, distributed, Playwright |
-| 12 | UI tests: 271 unit tests (vitest), 32 browser tests (Playwright, demo and live) | `ui/tests/` | — |
+| 12 | UI tests: 279 unit tests (vitest), 32 browser tests (Playwright, demo and live) | `ui/tests/` | — |
 | 13 | `executions.started_at`: the first move to `running`, kept by resume and `/retry-failed`; the header times the run from it | `reflow_manager/execution.py`, `ui/src/pages/ExecutionDetail.tsx` | unit, e2e, distributed, Playwright |
 | 14 | The run's window and rate: `max_in_flight` and `jobs_per_minute` in `/executions/{id}/stats`; `/jobs?compact=true` (payload lists cut to 20, named in `_truncated`; the totals per state come from `/stats`, so no count route); `/errors?group=error_type`; `GET /stats/errors` and `/stats/overview?since=` with hourly buckets over a new `jobs.completed_at` index. Overview and Errors read the last 24 h from them | `reflow_manager/job_history.py`, `stats_routes.py`, `ui/src/api/live.ts` | unit, e2e, distributed, Playwright |
 | 15 | What a job did: `stats.destination_type` (the class it sent to; a fan-out's chosen classes) and an `at` time on each `error_history` entry. The job drawer shows both | `worker/job_stats.py`, `worker/job_store.py` | unit, e2e, distributed |
@@ -29,6 +29,7 @@ passing.
 | 18 | Platform health: each worker writes its own `worker_processes` row (partitions, job in hand, counts) every 10 s; `GET /system/health` reports manager, Postgres, Kafka lag per partition and the workers (online, stale, stopped, partitions no worker holds). The System page lists the workers; the Overview strip shows every part | `worker/presence.py`, `reflow_manager/system_health.py`, `ui/src/pages/System.tsx` | unit, e2e, distributed, Playwright |
 | 19 | History housekeeping (the ClickHouse prerequisites): `completed_at` on jobs and executions is the database's UTC clock, not the writer's; `pipeline_starts.updated_at` moves on every status change (indexed); runs with a failed job are kept `FAILED_EXECUTION_RETENTION_HOURS` (168) so `/retry-failed` still has their jobs, and a purged run's child-run requests go with it; log lines carry ECS `trace.id` / `span.id` | `store/db_clock.py`, `reflow_manager/content_dedup_scheduler.py`, `observability/context.py` | unit, e2e, distributed |
 | 20 | The Executions page asks the manager for each page: the state, pipeline, trigger and range filters go to `GET /executions`, Next pages on its `before=` cursor (Previous goes back exactly; a link to a later page goes back to the newest), so a page is 15 rows whatever the history holds. The text box and the column sort work on the page shown; the state buttons no longer show counts (nothing counts them server-side) | `ui/src/api/store.ts` (`useExecutionPage`, `executionQuery`), `ui/src/pages/Executions.tsx` | UI unit, Playwright live |
+| 21 | Typed answers (U1): `reflowfy/contracts` models every JSON object the console reads; the manager's routes declare them (each answer checked when made, a state outside `store.states` refused) and the API's routes document them. `scripts/gen_console_types.py` writes `ui/src/api/schema.ts` from the API's OpenAPI document; `client.ts` `call('GET /path', …)` and `live.ts` read it, so a backend shape change fails `npm run build`, and a stale file fails a unit test. The UI unit tests are type-checked too | `reflowfy/contracts/`, `scripts/gen_console_types.py`, `ui/src/api/` | unit, e2e, distributed, UI unit, Playwright |
 
 ## Waiting on you
 
@@ -39,13 +40,9 @@ The UI CI job was skipped at your request: the UI tests are run by hand (`cd ui 
 | Add `./scripts/build_ui.sh` (and Node 22) before `python -m build` in the release workflow | Without it a released wheel has no `/ui` (the API logs `ui_not_served`, reason `not_bundled`). I may not edit workflows | snippet: `/tmp/claude-0/s/703330191690/scratchpad/release-ui-step.yml` |
 | Decide whether the `.claude/` Impeccable skill files (about 17k lines) stay on this branch | The reviewer flagged them as unrelated to the gateway; they could go in their own change | `.claude/skills/impeccable/`, `.claude/agents/impeccable-*` |
 
-## Next: phase 1 still open (useful without ClickHouse)
+## Next: phase 1 is done
 
-In the suggested order. Each item is a column or a stats key, plus its tests.
-
-| # | What | What it unlocks in the UI | Size |
-|---|---|---|---|
-| 4 | A typed client generated from the API's OpenAPI document (U1), replacing the hand-written mapping in `live.ts` | A backend shape change would fail the UI build. The reviewer noted that today it would not | M (UI) |
+Every phase-1 item is in the table above. Next are the ClickHouse phases.
 
 ## Later: ClickHouse phases
 

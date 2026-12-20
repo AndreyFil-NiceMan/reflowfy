@@ -1,0 +1,108 @@
+"""Jobs and their failures as the manager's routes answer them."""
+
+from typing import Dict, List, Optional
+
+from pydantic import Field
+
+from reflowfy.contracts._base import Answer, Json, Timestamp, one_of
+from reflowfy.store.states import JobState
+
+
+class StepStats(Answer):
+    """What one step did in a job (``worker.job_stats.step_entry``): counts and time."""
+
+    name: str
+    # Stored JSON: what the worker that ran the job wrote (sync, async, per_record, skipped,
+    # route, validate today).
+    mode: str = Field(description="How the step ran (AppliedStep.mode)")
+    records_in: int
+    records_out: int
+    duration_ms: float
+    concurrency: Optional[int] = None
+    skip_reasons: Optional[Dict[str, int]] = None
+
+
+class ErrorHistoryEntry(Answer):
+    """One earlier failure of a job that ``job_retry`` retried."""
+
+    type: str
+    message: str
+    at: Timestamp = None
+
+
+class StartedPipeline(Answer):
+    """The runs a job asked for of one target, and their records."""
+
+    runs: int
+    records: int
+
+
+class JobStats(Answer):
+    """A job's ``stats`` (``worker.job_stats.JobStats``): every key is optional, since a job
+    that has not finished, or one from an older worker, has fewer."""
+
+    records_input: Optional[int] = None
+    records_output: Optional[int] = None
+    records_skipped: Optional[int] = None
+    records_deduplicated: Optional[int] = None
+    record_skip_reasons: Optional[Dict[str, int]] = None
+    duration_seconds: Optional[float] = None
+    transformation_times: Optional[Dict[str, float]] = None
+    steps: Optional[List[StepStats]] = None
+    step_retries: Optional[Dict[str, int]] = None
+    retry_count: Optional[int] = None
+    error_history: Optional[List[ErrorHistoryEntry]] = None
+    retry_scheduled: Optional[bool] = None
+    retry_in_seconds: Optional[float] = None
+    skip_reason: Optional[str] = None
+    error_type: Optional[str] = None
+    started_pipelines: Optional[Dict[str, StartedPipeline]] = None
+    destinations: Optional[int] = None
+    destination_type: Optional[str] = None
+
+
+class JobRow(Answer):
+    """A job row (``Job.to_dict``, redacted). With ``compact=true`` every list in the payload
+    past 20 items is cut, and ``job_payload._truncated`` names the cut lists and their
+    lengths."""
+
+    job_id: str
+    execution_id: str
+    job_payload: Json
+    state: str = one_of(JobState.ALL, "The job's state (store.states.JobState)")
+    batch_number: Optional[int]
+    attempts: int
+    next_attempt_at: Timestamp = None
+    processed_records: Optional[int] = None
+    error_message: Optional[str] = None
+    error_traceback: Optional[str] = None
+    stats: Optional[JobStats] = None
+    created_at: Timestamp
+    updated_at: Timestamp
+    dispatched_at: Timestamp = None
+    completed_at: Timestamp = None
+
+
+class ErrorGroup(Answer):
+    """Failed jobs of one error type (``job_history.error_groups``), the largest first."""
+
+    # None: jobs with no type stored (failed by the lease sweep, or from an older worker).
+    error_type: Optional[str]
+    count: int
+    executions: int
+    pipelines: List[str]
+    first_failed_at: Timestamp
+    last_failed_at: Timestamp
+    sample_job_id: str
+    sample_execution_id: Optional[str]
+    sample_error_message: Optional[str]
+
+
+class FailedJob(Answer):
+    """One failed job of ``GET /executions/{id}/errors`` without ``group``."""
+
+    job_id: str
+    batch_number: Optional[int]
+    error_message: Optional[str]
+    error_traceback: Optional[str]
+    failed_at: Timestamp

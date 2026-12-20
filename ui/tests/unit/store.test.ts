@@ -2,17 +2,18 @@
 // polls the API and calls the real routes. Each test loads the store fresh.
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fakeApi, noApi, type FakeApi } from './fakeApi'
+import { archivedRow, dlqRow, errorGroup, fakeApi, jobRow, noApi, type FakeApi } from './fakeApi'
 
 type Store = typeof import('../../src/api/store')
 type Mock = typeof import('../../src/api/mockData')
+type State = import('../../src/api/store').State
 
-async function load(): Promise<{ store: Store; mock: Mock; state: () => ReturnType<Store['useStore']> }> {
+async function load(): Promise<{ store: Store; mock: Mock; state: () => State }> {
   vi.resetModules()
   const store = await import('../../src/api/store')
   const mock = await import('../../src/api/mockData')
   const hook = renderHook(() => store.useStore((s) => s))
-  return { store, mock, state: () => hook.result.current as never }
+  return { store, mock, state: () => hook.result.current }
 }
 
 /** The store started against no API: the mock. */
@@ -396,7 +397,7 @@ describe('the live store', () => {
     expect(state().archive[0]).toMatchObject({ job_id: '7', outcome: 'completed', execution_id: 'e-dlq-0009' })
     expect(state().executions.find((e) => e.execution_id === 'e-dlq-0009')?.triggered_by).toBe('dlq')
 
-    api.db.dlq.push({ id: 8, pipeline_name: 'orders_sync', status: 'pending', scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00', job_payload: {}, execution_id: null })
+    api.db.dlq.push(dlqRow({ id: 8, scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00' }))
     await act(async () => store.cancelDlq('8'))
     expect(state().archive.find((a) => a.job_id === '8')?.outcome).toBe('cancelled')
 
@@ -412,8 +413,8 @@ describe('the live store', () => {
 
   it('lists failed archive jobs beside the finished DLQ ones, newest first', async () => {
     const api = fakeApi()
-    api.db.archive.push({ id: 3, pipeline_name: 'orders_sync', archived_at: '2026-12-01T08:00:00', error_message: 'gone' })
-    api.db.dlq.push({ id: 4, pipeline_name: 'orders_sync', status: 'cancelled', scheduled_at: '2026-12-01T09:00:00', created_at: '2026-12-01T08:00:00', job_payload: {} })
+    api.db.archive.push(archivedRow({ id: 3, archived_at: '2026-12-01T08:00:00', error_message: 'gone' }))
+    api.db.dlq.push(dlqRow({ id: 4, status: 'cancelled', scheduled_at: '2026-12-01T09:00:00', created_at: '2026-12-01T08:00:00' }))
     const { state } = await liveStore(api)
     expect(state().archive.map((a) => [a.job_id, a.outcome])).toEqual([
       ['4', 'cancelled'],
@@ -474,7 +475,7 @@ describe('the live store', () => {
         { hour: '2026-12-01T09:00:00', completed: 5, failed: 1, deduplicated: 2, records_in: 40, records_out: 30 },
         { hour: '2026-12-01T10:00:00', completed: 1, failed: 0, deduplicated: 0, records_in: 4, records_out: 4 },
       ],
-      groups: [{ error_type: 'KeyError', count: 3, pipelines: ['orders_sync', 'enrich_users'], sample_job_id: 'j', sample_error_message: 'KeyError: x' }],
+      groups: [errorGroup({ error_type: 'KeyError', count: 3, pipelines: ['orders_sync', 'enrich_users'], sample_job_id: 'j', sample_error_message: 'KeyError: x' })],
     }
     const { store, state } = await liveStore(api)
     await waitFor(() => expect(state().day).not.toBeNull())
@@ -491,8 +492,8 @@ describe('the live store', () => {
   it('pages an execution\'s jobs from the API, again when the counts move', async () => {
     const api = fakeApi()
     api.db.jobs.set('e-run-0001', [
-      { job_id: 'j1', state: 'completed' },
-      { job_id: 'j2', state: 'failed', error_message: 'KeyError: x' },
+      jobRow({ job_id: 'j1' }),
+      jobRow({ job_id: 'j2', state: 'failed', error_message: 'KeyError: x' }),
     ])
     const { store, state } = await liveStore(api)
     const e = state().executions[0]

@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { ARCHIVE, DLQ } from '../../src/api/mockData'
-import { fakeApi, noApi } from './fakeApi'
+import { archivedRow, dlqRow, fakeApi, noApi } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
 const panel = () => screen.getByRole('tabpanel')
@@ -116,8 +116,8 @@ describe('The DLQ on the mock', () => {
 describe('The DLQ on the API', () => {
   it('queues, starts and cancels through the API', async () => {
     const api = fakeApi()
-    api.db.dlq.push({ id: 8, pipeline_name: 'enrich_users', status: 'cancelled', scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00', error_message: '', job_payload: {}, execution_id: null })
-    api.db.archive.push({ id: 9, pipeline_name: 'gone', archived_at: '2026-12-02T10:00:00', error_message: 'not registered', job_payload: { a: 1 }, execution_id: null })
+    api.db.dlq.push(dlqRow({ id: 8, pipeline_name: 'enrich_users', status: 'cancelled', scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00' }))
+    api.db.archive.push(archivedRow({ id: 9, pipeline_name: 'gone', archived_at: '2026-12-02T10:00:00', error_message: 'not registered', job_payload: { a: 1 } }))
     const { user } = await renderAt('/dlq')
     await onSource('live')
     await waitFor(() => expect(rows()).toHaveLength(1))

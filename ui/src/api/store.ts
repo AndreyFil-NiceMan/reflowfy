@@ -33,7 +33,7 @@ import type {
   SystemHealth,
 } from './types'
 
-interface State {
+export interface State {
   executions: Execution[]
   pipelines: Pipeline[]
   schedules: Schedule[]
@@ -512,10 +512,8 @@ async function pollCatalog() {
     schedules: sched,
     dlq: dlqRows.filter((d) => d.status === 'pending'),
     archive: [
-      ...dlqRows
-        .filter((d) => d.status !== 'pending')
-        .map((d) => live.toArchived({ ...d, id: d.job_id, error_message: d.reason, archived_at: d.scheduled_for, scheduled_at: d.scheduled_for }, d.status === 'cancelled' ? 'cancelled' : 'completed')),
-      ...archive.map((r) => live.toArchived(r, 'failed')),
+      ...dlq.filter((d) => d.status !== 'pending').map(live.toSettled),
+      ...archive.map(live.toArchived),
     ].sort((a, b) => b.archived_at.localeCompare(a.archived_at)),
     day,
     poll_error: null,

@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as live from '../../src/api/live'
 import type { Execution, Pipeline } from '../../src/api/types'
-import { PIPELINE, PUSH_PIPELINE, SCHEDULE, execution, fakeApi, stats, systemHealth } from './fakeApi'
+import { PIPELINE, PUSH_PIPELINE, SCHEDULE, archivedRow, dlqRow, errorGroup, execution, fakeApi, jobRow, listedPipeline, stats, systemHealth } from './fakeApi'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -45,25 +45,23 @@ describe('toPipeline', () => {
     const p = live.toPipeline(PUSH_PIPELINE, [])
     expect(p).toMatchObject({ folder: 'pipelines', kind: 'push', records_per_job: 50, job_retry: null, dedup_key: null, rate_limit: null, has_end_hook: false })
     // An API from before `steps`/`source`/`destination`: the names, and placeholders for the ends.
-    expect(live.toPipeline({ ...PUSH_PIPELINE, transformations: ['a'] }, [])).toMatchObject({
+    expect(live.toPipeline({ ...PUSH_PIPELINE, steps: null, source: null, destination: null, transformations: ['a'] }, [])).toMatchObject({
       transformations: [{ name: 'a', mode: 'batch' }],
       source: { type: 'source', summary: 'Source · set when the run plans' },
       destination: { type: 'destination', summary: 'Destination · chosen per job' },
     })
-    expect(live.toPipeline({ name: 'q', steps: [{ name: 's', mode: 'async' }, { name: 't', mode: 'odd' }], source: { type: 'list' } }, [])).toMatchObject({
-      transformations: [{ name: 's', mode: 'async' }, { name: 't', mode: 'batch' }],
+    expect(live.toPipeline(listedPipeline({ name: 'q', steps: [{ name: 's', mode: 'async' }, { name: 't', mode: 'per_record' }], source: { type: 'list' } }), [])).toMatchObject({
+      transformations: [{ name: 's', mode: 'async' }, { name: 't', mode: 'per_record' }],
       source: { type: 'list', summary: 'list' },
     })
     // `records` has its own box on the run form, so it is not one of the parameters.
     expect(p.parameters.map((x) => [x.name, x.type])).toEqual([['ratio', 'float']])
     // A pull pipeline's `records` is an ordinary parameter, and a type the console does not know is kept.
-    const pull = live.toPipeline({ name: 'z', parameters: [{ name: 'records', type: 'array' }, { name: 'when', type: 'date' }] }, [])
+    const pull = live.toPipeline(listedPipeline({ name: 'z', parameters: [{ name: 'records', type: 'array', required: false }, { name: 'when', type: 'date', required: false }] }), [])
     expect(pull.parameters.map((x) => [x.name, x.type])).toEqual([['records', 'list'], ['when', 'date']])
 
-    const bare = live.toPipeline({ name: 'x', parameters: [{}], transformations: 'nope' }, [])
-    expect(bare).toMatchObject({ run_path: '/pipelines/x/run', enable_duplicate_records: true, transformations: [] })
-    expect(bare.parameters[0]).toMatchObject({ name: '', type: 'str', required: false })
-    expect(live.toPipeline({ name: 'y', parameters: 'nope' }, []).parameters).toEqual([])
+    const bare = live.toPipeline(listedPipeline({ name: 'x' }), [])
+    expect(bare).toMatchObject({ folder: 'pipelines', run_path: '/pipelines/x/run', enable_duplicate_records: true, transformations: [], parameters: [] })
   })
 })
 
@@ -92,11 +90,11 @@ describe('toSchedule', () => {
   it('prefers the state the row carries, keeps an offset as it is, and knows a disabled one', () => {
     const s = live.toSchedule({ ...SCHEDULE, enabled: false, last_execution_id: 'gone', last_execution_state: 'completed', next_run_at: '2026-12-01T10:00:00+02:00' }, [])
     expect(s).toMatchObject({ enabled: false, last_state: 'completed', next_run_at: '2026-12-01T10:00:00+02:00' })
-    expect(live.toSchedule({ next_run_at: 5, upcoming_runs: [7, '2026-12-01T10:00:00'] }, [])).toMatchObject({
+    expect(live.toSchedule({ ...SCHEDULE, next_run_at: null, runtime_params: null, upcoming_runs: undefined }, [])).toMatchObject({
       next_run_at: '',
       last_state: null,
       params: {},
-      upcoming_runs: ['2026-12-01T10:00:00Z'],
+      upcoming_runs: [],
     })
   })
 })
@@ -129,7 +127,7 @@ describe('toExecution', () => {
   })
 
   it('reads when the run started, and none for a row that has not', () => {
-    const at = (started_at: unknown) => live.toExecution(execution({ started_at }), undefined, none, none).started_at
+    const at = (started_at: string | null | undefined) => live.toExecution(execution({ started_at }), undefined, none, none).started_at
     expect(at('2026-12-01T10:00:05')).toBe('2026-12-01T10:00:05Z')
     expect(at(null)).toBeNull()
     expect(at(undefined)).toBeNull()
@@ -151,7 +149,6 @@ describe('toExecution', () => {
     const at = (over: Record<string, unknown>, s = none) => live.toExecution(execution(over), undefined, s, none).triggered_by
     expect(at({ triggered_by: 'run_pipeline', parent_execution_id: 'p' })).toBe('run_pipeline')
     expect(at({ triggered_by: 'api' }, new Set(['e-run-0001']))).toBe('api')
-    expect(at({ triggered_by: 'cron' })).toBeNull() // not a trigger the manager writes
   })
 
   it('counts the jobs a cancelled run never started as cancelled', () => {
@@ -167,12 +164,14 @@ describe('toExecution', () => {
     const first = live.withStats(live.toExecution(execution(), undefined, none, none), stats(execution()))
     const same = live.toExecution(execution(), first, none, none)
     expect(same.jobs).toBe(first.jobs)
-    expect(same.rate_history.at(-1)).toBe(0)
-
     const moved = live.toExecution(execution({ jobs_completed: 7 }), first, none, none)
     expect(moved.jobs.completed).toBe(7)
-    expect(moved.rate_history.at(-1)).toBe(3)
     expect(moved.checkpoints_total).toBe(2)
+
+    // Before /stats gave the per-minute counts, the sparkline is the jobs finished per poll.
+    const listed = live.toExecution(execution(), undefined, none, none)
+    expect(live.toExecution(execution(), listed, none, none).rate_history.at(-1)).toBe(0)
+    expect(live.toExecution(execution({ jobs_completed: 7 }), listed, none, none).rate_history.at(-1)).toBe(3)
   })
 
   it('reads the hooks once they fired or failed', () => {
@@ -193,7 +192,7 @@ describe('withStats', () => {
       jobs_cancelled: 0,
       jobs_pending: 1,
       jobs_retry_scheduled: 2,
-      child_pipelines: { counts: { started: 1 }, runs: [{ execution_id: 'c1', pipeline_name: 'child', status: 'started', state: 'running', records: 5, depth: 1 }, 'junk'] },
+      child_pipelines: { counts: { started: 1 }, runs: [{ execution_id: 'c1', pipeline_name: 'child', status: 'started', state: 'running', records: 5, depth: 1 }] },
       hooks: { fired_at: '2026-12-01T10:00:00', finished_at: '2026-12-01T10:00:01', error: null },
       error_message: 'oops',
       mode: 'local',
@@ -217,13 +216,12 @@ describe('withStats', () => {
     })
     expect(e.children).toEqual([
       { execution_id: 'c1', pipeline_name: 'child', status: 'started', state: 'running', records: 5, depth: 1 },
-      { execution_id: '', pipeline_name: '', status: 'pending', state: null, records: 0, depth: 0 },
     ])
   })
 
   it('keeps what the row knew when /stats leaves it out', () => {
     const base = live.toExecution(execution({ hooks_fired_at: '2026-12-01T10:00:00' }), undefined, none, none)
-    const e = live.withStats(base, { jobs_dispatched: 0 })
+    const e = live.withStats(base, stats(execution(), { mode: null, plan_complete: undefined, records_in: null, checkpoints: [], hooks: { fired_at: null, finished_at: null, error: null } }))
     expect(e).toMatchObject({ state: 'running', mode: 'distributed', plan_complete: true, records_known: false, checkpoints_total: 0, children: [] })
     expect(e.hooks?.fired_at).toBe('2026-12-01T10:00:00Z')
   })
@@ -249,7 +247,7 @@ describe('splitError', () => {
 
 describe('toJob', () => {
   it('reads the stats the worker stored, and the slice of the source it read', () => {
-    const j = live.toJob({
+    const j = live.toJob(jobRow({
       job_id: 'j1',
       execution_id: 'e1',
       state: 'completed',
@@ -268,7 +266,7 @@ describe('toJob', () => {
         transformation_times: { add_tax: 0.5 },
         step_retries: { add_tax: 1 },
         retry_count: 1,
-        error_history: [{ type: 'TimeoutError', message: 'slow', at: '2026-12-01T09:59:00' }, 'junk'],
+        error_history: [{ type: 'TimeoutError', message: 'slow', at: '2026-12-01T09:59:00' }, { type: 'KeyError', message: 'x' }],
         retry_scheduled: false,
         retry_in_seconds: 30,
         skip_reason: null,
@@ -276,7 +274,7 @@ describe('toJob', () => {
         destinations: 2,
         destination_type: 'ApiDestination, KafkaDestination',
       },
-    })
+    }))
 
     expect(j).toMatchObject({
       job_id: 'j1',
@@ -300,46 +298,52 @@ describe('toJob', () => {
     })
     expect(j.stats.steps).toEqual([{ name: 'add_tax', mode: 'batch', records_in: 0, records_out: 0, duration_ms: 500, concurrency: null, skip_reasons: {} }])
     expect(
-      live.toJob({
+      live.toJob(jobRow({
         job_id: 'j2',
         stats: {
           steps: [
             { name: 'lookup', mode: 'per_record', records_in: 4, records_out: 3, duration_ms: 12.3, concurrency: 8, skip_reasons: { 'no match': 1 } },
-            { name: 'odd', mode: 'weird' },
+            // Stored by a worker of another version: a mode this console does not know.
+            { name: 'odd', mode: 'weird', records_in: 0, records_out: 0, duration_ms: 0 },
           ],
           transformation_times: { lookup: 0.0123 },
         },
-      }).stats.steps,
+      })).stats.steps,
     ).toEqual([
       { name: 'lookup', mode: 'per_record', records_in: 4, records_out: 3, duration_ms: 12.3, concurrency: 8, skip_reasons: { 'no match': 1 } },
       { name: 'odd', mode: 'sync', records_in: 0, records_out: 0, duration_ms: 0, concurrency: null, skip_reasons: {} },
     ])
     expect(j.stats.error_history).toEqual([
       { type: 'TimeoutError', message: 'slow', at: '2026-12-01T09:59:00Z' },
-      { type: '', message: '', at: '' },
+      { type: 'KeyError', message: 'x', at: '' },
     ])
   })
 
   it('times a job from its dispatch to its end without stats, and names its error', () => {
-    const j = live.toJob({ job_id: 'j2', dispatched_at: '2026-12-01T10:00:00', completed_at: '2026-12-01T10:00:03', state: 'failed', error_message: 'KeyError: order_id' })
+    const j = live.toJob(jobRow({ job_id: 'j2', dispatched_at: '2026-12-01T10:00:00', completed_at: '2026-12-01T10:00:03', state: 'failed', error_message: 'KeyError: order_id' }))
     expect(j).toMatchObject({ duration_ms: 3000, error_type: 'KeyError', error_message: 'KeyError: order_id', stats: { destinations: null, destination_type: null, retry_in_seconds: null } })
-    expect(live.toJob({ job_id: 'j3' })).toMatchObject({ duration_ms: null, error_type: null, state: 'pending', source: { type: '', slice: '' } })
+    expect(live.toJob(jobRow({ job_id: 'j3', state: 'pending', stats: null, dispatched_at: null, created_at: null, completed_at: null }))).toMatchObject({
+      duration_ms: null,
+      error_type: null,
+      state: 'pending',
+      source: { type: '', slice: '' },
+    })
   })
 })
 
 describe('toErrorGroups', () => {
   it('reads the manager\'s groups, and a type it did not store off the sample message', () => {
     const groups = live.toErrorGroups([
-      {
+      errorGroup({
         error_type: 'DestinationError',
         count: 4,
         first_failed_at: '2026-12-01T10:01:00',
         last_failed_at: '2026-12-01T10:09:00',
         sample_job_id: 'b',
         sample_error_message: 'DestinationError: 503',
-      },
-      { error_type: null, count: 1, sample_job_id: 'a', sample_error_message: 'reflowfy.core.KeyError: x' },
-      { error_type: null, count: 1, sample_job_id: 'c', sample_error_message: null },
+      }),
+      errorGroup({ error_type: null, sample_job_id: 'a', sample_error_message: 'reflowfy.core.KeyError: x', first_failed_at: null }),
+      errorGroup({ error_type: null, sample_job_id: 'c', sample_error_message: null, first_failed_at: null }),
     ])
     expect(groups[0]).toEqual({
       error_type: 'DestinationError',
@@ -358,11 +362,9 @@ describe('toErrorGroups', () => {
 
 describe('toThroughput', () => {
   it('counts each hour\'s finished jobs, a deduplicated one as done', () => {
-    expect(live.toThroughput([{ hour: '2026-12-01T10:00:00', completed: 3, deduplicated: 1, failed: 2 }, {}])).toEqual([
-      { at: '2026-12-01T10:00:00Z', completed: 4, failed: 2 },
-      { at: '', completed: 0, failed: 0 },
-    ])
-    expect(live.toThroughput(null)).toEqual([])
+    const hour = { hour: '2026-12-01T10:00:00', completed: 3, deduplicated: 1, failed: 2, records_in: 0, records_out: 0 }
+    expect(live.toThroughput([hour])).toEqual([{ at: '2026-12-01T10:00:00Z', completed: 4, failed: 2 }])
+    expect(live.toThroughput([])).toEqual([])
   })
 })
 
@@ -370,25 +372,23 @@ describe('the manager\'s numbers on an execution', () => {
   it('takes the window and the per-minute rate from /stats, and a list poll keeps them', () => {
     const e = live.toExecution(execution(), undefined, none, none)
     expect(e.max_in_flight).toBe(1000)
-    const watched = live.withStats(e, { state: 'running', max_in_flight: 50, jobs_per_minute: [1, 2, 3] })
+    const watched = live.withStats(e, stats(execution(), { max_in_flight: 50, jobs_per_minute: [1, 2, 3] }))
     expect(watched).toMatchObject({ max_in_flight: 50, rate_history: [1, 2, 3], rate_from_manager: true })
     const polled = live.toExecution(execution(), watched, none, none)
     expect(polled).toMatchObject({ max_in_flight: 50, rate_history: [1, 2, 3] })
-    // A manager from before the fields: the window as listed, the polls' deltas.
-    expect(live.withStats(e, { state: 'running' })).toMatchObject({ max_in_flight: 1000, rate_from_manager: false })
   })
 
   it('says which lists of a job it was sent cut short', () => {
-    expect(live.toJob({ job_id: 'j', job_payload: { _truncated: { 'source.config.records': 120 } } }).payload_truncated).toEqual({
+    expect(live.toJob(jobRow({ job_payload: { _truncated: { 'source.config.records': 120 } } })).payload_truncated).toEqual({
       'source.config.records': 120,
     })
-    expect(live.toJob({ job_id: 'j' }).payload_truncated).toEqual({})
+    expect(live.toJob(jobRow()).payload_truncated).toEqual({})
   })
 })
 
 describe('DLQ rows', () => {
-  it('reads a queued job and an archived one', () => {
-    const row = { id: 7, pipeline_name: 'orders_sync', status: 'pending', scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00', error_message: 'later', job_payload: { a: 1 }, execution_id: null }
+  it('reads a queued job, a settled one and an archived one', () => {
+    const row = dlqRow({ id: 7, scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00', error_message: 'later', job_payload: { a: 1 } })
     expect(live.toDlq(row)).toEqual({
       job_id: '7',
       pipeline_name: 'orders_sync',
@@ -399,10 +399,20 @@ describe('DLQ rows', () => {
       job_payload: { a: 1 },
       execution_id: null,
     })
-    expect(live.toArchived({ ...row, processed_at: '2026-12-01T11:00:00' }, 'failed')).toMatchObject({ job_id: '7', archived_at: '2026-12-01T11:00:00Z', outcome: 'failed' })
-    expect(live.toArchived({ id: 1, updated_at: '2026-12-01T12:00:00' }, 'cancelled').archived_at).toBe('2026-12-01T12:00:00Z')
-    expect(live.toArchived({ id: 1 }, 'completed').archived_at).toBe('')
-    expect(live.toDlq({ id: 2 })).toMatchObject({ status: 'pending', scheduled_for: '', created_at: '' })
+    // Settled when processed, else when the row last changed, else when it was due.
+    const ran = { ...row, status: 'completed' as const, execution_id: 'e-1' }
+    expect(live.toSettled({ ...ran, processed_at: '2026-12-01T11:00:00' })).toMatchObject({ job_id: '7', archived_at: '2026-12-01T11:00:00Z', outcome: 'completed', execution_id: 'e-1' })
+    expect(live.toSettled({ ...row, status: 'cancelled', updated_at: '2026-12-01T12:00:00' })).toMatchObject({ archived_at: '2026-12-01T12:00:00Z', outcome: 'cancelled' })
+    expect(live.toSettled(row).archived_at).toBe('2026-12-01T10:00:00Z')
+    expect(live.toArchived(archivedRow({ id: 3, archived_at: '2026-12-01T13:00:00', error_message: 'boom' }))).toEqual({
+      job_id: '3',
+      pipeline_name: 'orders_sync',
+      archived_at: '2026-12-01T13:00:00Z',
+      outcome: 'failed',
+      reason: 'boom',
+      execution_id: null,
+      job_payload: {},
+    })
   })
 })
 
@@ -424,8 +434,10 @@ describe('read', () => {
     expect(api.sent('GET', /\/errors$/)[0].query).toEqual({ group: 'error_type' })
     // The last 24 hours: null from a manager without the routes, else hours and groups.
     expect(await live.read.day()).toBeNull()
-    api.db.day = { hourly: [{ hour: '2026-12-01T10:00:00', completed: 2 }], groups: [{ error_type: 'KeyError', count: 1 }] }
-    expect(await live.read.day()).toEqual({ hourly: [{ hour: '2026-12-01T10:00:00', completed: 2 }], errors: [{ error_type: 'KeyError', count: 1 }] })
+    const hour = { hour: '2026-12-01T10:00:00', completed: 2, failed: 0, deduplicated: 0, records_in: 0, records_out: 0 }
+    const group = errorGroup({ error_type: 'KeyError' })
+    api.db.day = { hourly: [hour], groups: [group] }
+    expect(await live.read.day()).toEqual({ hourly: [hour], errors: [group] })
     const since = Date.parse(String(api.sent('GET', /^\/stats\/errors$/)[1].query.since))
     expect(Math.abs(Date.now() - 24 * 3_600_000 - since)).toBeLessThan(60_000)
     expect(await live.read.dlq()).toHaveLength(1)
@@ -482,8 +494,8 @@ describe('write', () => {
 
   it('pauses and resumes one schedule or all of a pipeline', async () => {
     const api = fakeApi()
-    expect(await live.write.pauseSchedules('orders_sync', 'nightly', 'maintenance')).toEqual({ changed: ['nightly'] })
-    expect(await live.write.resumeSchedules('orders_sync', null)).toEqual({ changed: ['nightly'] })
+    expect(await live.write.pauseSchedules('orders_sync', 'nightly', 'maintenance')).toMatchObject({ changed: ['nightly'] })
+    expect(await live.write.resumeSchedules('orders_sync', null)).toMatchObject({ changed: ['nightly'] })
     await live.write.pauseSchedules('orders_sync', null, '')
     await live.write.resumeSchedules('orders_sync', 'nightly')
 
@@ -528,23 +540,17 @@ describe('toHealth', () => {
     expect(h.workers[0].heartbeat_at).toMatch(/Z$/)
   })
 
-  it('reads anything unknown as the worst, and missing parts as empty', () => {
-    const h = live.toHealth({
-      status: 'exploded',
-      mode: 'local',
-      components: [{ name: 'postgres', status: 'starting' }, 'junk'],
-      workers: [
-        { worker_id: 'w', status: 'zombie', partitions: [1, 'x'] },
-        { worker_id: 'v', status: 'online', job_outcomes: { completed: 3, failed: 'x' } },
-      ],
-    })
-    expect([h.status, h.mode, h.online, h.partitions, h.checked_at]).toEqual(['down', 'local', 0, 0, null])
-    expect(h.components).toEqual([
-      { name: 'postgres', status: 'down', detail: '' },
-      { name: '', status: 'down', detail: '' },
-    ])
-    expect(h.workers[0]).toMatchObject({ status: 'stale', partitions: [1], job_outcomes: {}, heartbeat_at: null })
-    expect(h.workers[1].job_outcomes).toEqual({ completed: 3, failed: 0 })
-    expect(live.toHealth({})).toMatchObject({ mode: 'distributed', components: [], workers: [] })
+  it('reads missing parts as empty, and any mode but local as distributed', () => {
+    const h = live.toHealth(
+      systemHealth({
+        mode: 'kafka',
+        checked_at: 'yesterday',
+        components: [{ name: 'postgres', status: 'down' }],
+        workers: [],
+      }),
+    )
+    expect([h.mode, h.online, h.busy, h.partitions, h.checked_at]).toEqual(['distributed', 0, 0, 0, 'yesterdayZ'])
+    expect(h.components).toEqual([{ name: 'postgres', status: 'down', detail: '' }])
+    expect(live.toHealth(systemHealth({ mode: 'local' })).mode).toBe('local')
   })
 })

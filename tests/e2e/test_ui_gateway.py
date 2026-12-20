@@ -11,6 +11,8 @@ import httpx
 import pytest
 
 from reflowfy import __version__
+from reflowfy.contracts import RetryFailedAnswer
+from tests.e2e.contract_answers import check_console_reads
 
 API_URL = os.getenv("E2E_API_URL", "http://localhost:8003")
 PIPELINE = "e2e_ui_gateway"
@@ -288,3 +290,27 @@ class TestUiGateway:
         # Read from the server itself: this test's own client is one of the sessions.
         assert 0 < postgres["connections"] < postgres["max_connections"]
         assert by_name["workers"]["detail"] == "jobs run in the manager (local mode)"
+
+
+class TestTypedAnswers:
+    """The console's API types are generated from the contracts the routes declare: the
+    running services must answer what they say, for a run that failed a job too."""
+
+    def test_every_answer_the_console_reads_holds_its_contract(
+        self, api, reflow_client, wait_for_pipeline_completion
+    ):
+        since = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        ended = _run_to_end(reflow_client, wait_for_pipeline_completion, size=50, fail_on=30)
+        assert ended["state"] == "failed"
+        execution = ended["execution_id"]
+
+        answers = check_console_reads(api, execution, since)
+
+        stats = answers[f"/executions/{execution}/stats?[]"]
+        assert (stats["state"], stats["jobs_failed"], stats["jobs_completed"]) == ("failed", 1, 1)
+        assert answers["/system/health?[]"]["mode"] == "local"
+
+        retried = api.post(f"/executions/{execution}/retry-failed")
+        assert retried.status_code == 200, retried.text
+        assert RetryFailedAnswer.model_validate(retried.json()).requeued == 1
+        assert wait_for_pipeline_completion(execution)["state"] == "failed"

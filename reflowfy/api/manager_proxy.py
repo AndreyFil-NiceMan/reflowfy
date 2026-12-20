@@ -10,13 +10,27 @@ wrong); any other error, or no answer, is a 502.
 """
 
 import os
-from typing import Awaitable, Callable, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Tuple
 from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
+from reflowfy.contracts import (
+    ArchiveList,
+    DispatchDLQResponse,
+    DLQJobListResponse,
+    DLQJobResponse,
+    ErrorReport,
+    ExecutionAction,
+    ExecutionRow,
+    ExecutionStats,
+    JobRow,
+    Overview,
+    SystemHealth,
+)
+from reflowfy.contracts.schedules import ArchivedRun
 from reflowfy.core.api_auth import auth_headers
 from reflowfy.observability.logging import get_logger
 
@@ -24,34 +38,37 @@ logger = get_logger("api.manager_proxy")
 
 router = APIRouter()
 
-#: (method, path template) of every manager route the API forwards.
-FORWARDED: Tuple[Tuple[str, str], ...] = (
+#: (method, path template, answer model) of every manager route the API forwards. The
+#: model is the manager route's own ``response_model`` (``Dict[str, Any]`` where it names
+#: none): the manager checks its answers against it, the API only documents it, so the
+#: API's OpenAPI document (the console's generated client) says what is forwarded.
+FORWARDED: Tuple[Tuple[str, str, Any], ...] = (
     # Executions
-    ("GET", "/executions/{execution_id}/stats"),
-    ("GET", "/executions/{execution_id}/jobs"),
-    ("POST", "/executions/{execution_id}/cancel"),
-    ("POST", "/executions/{execution_id}/pause"),
-    ("POST", "/executions/{execution_id}/resume"),
-    ("PATCH", "/executions/{execution_id}/state"),
+    ("GET", "/executions/{execution_id}/stats", ExecutionStats),
+    ("GET", "/executions/{execution_id}/jobs", List[JobRow]),
+    ("POST", "/executions/{execution_id}/cancel", ExecutionAction),
+    ("POST", "/executions/{execution_id}/pause", ExecutionAction),
+    ("POST", "/executions/{execution_id}/resume", ExecutionAction),
+    ("PATCH", "/executions/{execution_id}/state", ExecutionRow),
     # Stats
-    ("GET", "/stats/overview"),
-    ("GET", "/stats/pipelines"),
-    ("GET", "/stats/pipelines/{pipeline_name}"),
-    ("GET", "/stats/failures"),
-    ("GET", "/stats/errors"),
-    ("GET", "/stats/dlq"),
-    ("GET", "/schedules/{pipeline_name}/stats"),
+    ("GET", "/stats/overview", Overview),
+    ("GET", "/stats/pipelines", Dict[str, Any]),
+    ("GET", "/stats/pipelines/{pipeline_name}", Dict[str, Any]),
+    ("GET", "/stats/failures", Dict[str, Any]),
+    ("GET", "/stats/errors", ErrorReport),
+    ("GET", "/stats/dlq", Dict[str, Any]),
+    ("GET", "/schedules/{pipeline_name}/stats", Dict[str, Any]),
     # Scheduled runs (the DLQ) and their archive
-    ("GET", "/dlq/jobs"),
-    ("GET", "/dlq/jobs/{job_id}"),
-    ("DELETE", "/dlq/jobs/{job_id}"),
-    ("POST", "/dlq/jobs/{job_id}/dispatch"),
-    ("POST", "/dlq/pipelines/{pipeline_name}/dispatch"),
-    ("POST", "/dlq/schedule"),
-    ("GET", "/archive/jobs"),
-    ("GET", "/archive/jobs/{job_id}"),
+    ("GET", "/dlq/jobs", DLQJobListResponse),
+    ("GET", "/dlq/jobs/{job_id}", DLQJobResponse),
+    ("DELETE", "/dlq/jobs/{job_id}", Dict[str, Any]),
+    ("POST", "/dlq/jobs/{job_id}/dispatch", DispatchDLQResponse),
+    ("POST", "/dlq/pipelines/{pipeline_name}/dispatch", DispatchDLQResponse),
+    ("POST", "/dlq/schedule", DLQJobResponse),
+    ("GET", "/archive/jobs", ArchiveList),
+    ("GET", "/archive/jobs/{job_id}", ArchivedRun),
     # The platform's health, part by part (manager, Postgres, Kafka, workers)
-    ("GET", "/system/health"),
+    ("GET", "/system/health", SystemHealth),
 )
 
 #: Manager answers passed on as they are; any other error becomes a 502.
@@ -104,10 +121,13 @@ def _forwarder(method: str, route: str) -> Callable[[Request], Awaitable[Respons
     return forward
 
 
-for _method, _route in FORWARDED:
+for _method, _route, _answer in FORWARDED:
+    # The forwarder returns the manager's own Response, which FastAPI sends as it is: the
+    # model is documentation here, checked where the answer is made.
     router.add_api_route(
         _route,
         _forwarder(_method, _route),
+        response_model=_answer,
         methods=[_method],
         tags=[_route.split("/")[1]],
         name=f"{_method.lower()}_{_route}",

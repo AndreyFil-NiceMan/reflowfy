@@ -1,5 +1,8 @@
 // The one way the console talks to Reflowfy: same-origin requests to the API (which forwards
 // the manager routes it allows), with the token from this tab's sessionStorage.
+import type { Answers, ApiConfig } from './schema'
+
+export type { ApiConfig }
 
 export const TOKEN_KEY = 'reflowfy.token'
 
@@ -48,6 +51,20 @@ function messageOf(status: number, body: unknown): string {
   return status === 502 ? 'The manager is unavailable' : `HTTP ${status}`
 }
 
+/** The `{name}`s of a route template. */
+type Params<R extends string> = R extends `${string}{${infer K}}${infer Rest}` ? K | Params<Rest> : never
+
+/** A route of the API by its OpenAPI name (`'GET /executions/{execution_id}/stats'`): what it
+ * answers is the generated `Answers` type, so a field the API does not declare fails the build. */
+export function call<R extends keyof Answers>(
+  route: R,
+  values: Record<Params<R>, string>,
+  rest: Omit<Call, 'method'> = {},
+): Promise<Answers[R]> {
+  const [method, template] = route.split(' ') as [NonNullable<Call['method']>, string]
+  return api<Answers[R]>(path(template, values), { ...rest, method })
+}
+
 export async function api<T>(route: string, call: Call = {}): Promise<T> {
   const token = call.token ?? sessionStorage.getItem(TOKEN_KEY)
   const headers: Record<string, string> = { Accept: 'application/json' }
@@ -78,12 +95,6 @@ export async function api<T>(route: string, call: Call = {}): Promise<T> {
   }
   if (!res.ok) throw new ApiError(res.status, messageOf(res.status, body))
   return body as T
-}
-
-export interface ApiConfig {
-  version: string
-  auth: boolean
-  kibana_url: string | null
 }
 
 /** `GET /config` answers only on the API; anything else (the static mock, a dev server with no

@@ -1,8 +1,38 @@
-"""Pydantic schemas for ReflowManager API."""
+"""Pydantic schemas for ReflowManager API: the request bodies here, and the answers of
+``app.py``'s routes from :mod:`reflowfy.contracts` (which the API declares too)."""
 
 from typing import Dict, Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from reflowfy.contracts import (
+    ExecutionAction,
+    ExecutionRow,
+    ExecutionStats,
+    ExecutionSummary,
+    ErrorGroup,
+    FailedJob,
+    JobRow,
+    PipelineInfo,
+    RetryFailedAnswer,
+    SystemHealth,
+)
+
+__all__ = [
+    "ChangeRateLimitsRequest",
+    "ErrorGroup",
+    "ExecutionAction",
+    "ExecutionRow",
+    "ExecutionStats",
+    "ExecutionSummary",
+    "FailedJob",
+    "JobRow",
+    "PipelineInfo",
+    "RetryFailedAnswer",
+    "RunPipelineRequest",
+    "SystemHealth",
+    "UpdateExecutionStateRequest",
+]
 
 
 class UpdateExecutionStateRequest(BaseModel):

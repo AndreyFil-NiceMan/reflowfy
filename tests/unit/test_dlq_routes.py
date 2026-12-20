@@ -241,7 +241,7 @@ def _seed(db: Session) -> None:
         ("a", "pending"),
         ("a", "completed"),
         ("b", "pending"),
-        ("b", "failed"),
+        ("b", "cancelled"),
     ]
     for i, (pipeline, status) in enumerate(rows):
         db.add(

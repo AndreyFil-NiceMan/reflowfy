@@ -1,7 +1,10 @@
 // The live deployment: what the API (and the manager routes it forwards) answers, mapped onto the
-// console's types. Fields the backend does not keep yet stay null or zero here, never invented;
+// console's types. The answers' types are generated from the API's OpenAPI document
+// (`schema.ts`, from reflowfy/contracts), so reading a field the API does not declare fails the
+// build. Fields the backend does not keep yet stay null or zero here, never invented;
 // BACKEND_GAPS.md lists them.
-import { api, path } from './client'
+import { api, call } from './client'
+import type * as A from './schema'
 import type {
   ArchivedDlqJob,
   ChildRun,
@@ -9,7 +12,6 @@ import type {
   ErrorGroup,
   Execution,
   ExecutionMode,
-  ExecutionState,
   HealthComponent,
   Job,
   JobState,
@@ -19,19 +21,12 @@ import type {
   StepStat,
   SystemHealth,
   ThroughputBucket,
-  Trigger,
   WorkerProcess,
 } from './types'
 
 type Row = Record<string, unknown>
 
 const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d)
-const nstr = (v: unknown): string | null => (typeof v === 'string' ? v : null)
-const int = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
-const outcomes = (v: unknown): Record<string, number> =>
-  v && typeof v === 'object' && !Array.isArray(v)
-    ? Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, n]) => [k, int(n)]))
-    : {}
 const obj = (v: unknown): Row => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : {})
 /** The manager writes naive UTC timestamps; read them as UTC, not local time. */
 const iso = (v: unknown): string | null => {
@@ -54,90 +49,85 @@ const PARAM_TYPES: Record<string, ParamType> = {
 // `describe_steps` says sync / async / per_record; a whole-batch sync step reads as batch here.
 const STEP_KINDS: Record<string, Pipeline['transformations'][number]['mode']> = { sync: 'batch', async: 'async', per_record: 'per_record' }
 
-function describeSource(raw: unknown): Pipeline['source'] {
+function describeSource(raw: A.SourceInfo | null | undefined): Pipeline['source'] {
   if (!raw) return { type: 'source', summary: 'Source · set when the run plans' }
-  const x = obj(raw)
-  const type = str(x.type, 'source')
-  const bits = Object.entries(obj(x.config))
+  const type = raw.type || 'source'
+  const bits = Object.entries(raw.config ?? {})
     .filter(([, v]) => v !== null && v !== '' && typeof v !== 'object')
     .slice(0, 3)
     .map(([k, v]) => `${k}=${String(v)}`)
   return { type, summary: [type, ...(bits.length ? [bits.join(' ')] : [])].join(' · ') }
 }
 
-function describeDestination(raw: unknown): Pipeline['destination'] {
-  const type = raw ? str(obj(raw).type, 'destination') : 'destination'
+function describeDestination(raw: A.DestinationInfo | null | undefined): Pipeline['destination'] {
+  const type = raw?.type || 'destination'
   return { type, summary: raw ? `${type} · define_destination` : 'Destination · chosen per job' }
 }
 
-export function toPipeline(r: Row, schedules: Schedule[]): Pipeline {
-  const name = str(r.name)
+export function toPipeline(r: A.ListedPipeline, schedules: Schedule[]): Pipeline {
+  const name = r.name
   const push = r.kind === 'push'
-  const retry = r.job_retry ? obj(r.job_retry) : null
+  const retry = r.job_retry
   return {
     name,
     // Root pipelines are tagged `pipelines` in Swagger too.
-    folder: str(r.folder) || 'pipelines',
+    folder: r.folder || 'pipelines',
     kind: push ? 'push' : 'pull',
-    description: str(r.description),
+    description: r.description ?? '',
     // `source` / `destination` are null when they can't be told without a run.
     source: describeSource(r.source),
     destination: describeDestination(r.destination),
-    transformations: (Array.isArray(r.steps) ? r.steps : (Array.isArray(r.transformations) ? r.transformations : []).map((name) => ({ name }))).map(
-      (t) => {
-        const x = obj(t)
-        return { name: str(x.name), mode: STEP_KINDS[str(x.mode)] ?? ('batch' as const) }
-      },
-    ),
+    transformations: (r.steps ?? (r.transformations ?? []).map((name) => ({ name, mode: 'sync' as const }))).map((t) => ({
+      name: t.name,
+      mode: STEP_KINDS[t.mode] ?? ('batch' as const),
+    })),
     // A push pipeline declares `records` for /run; the run form has its own box for them.
-    parameters: (Array.isArray(r.parameters) ? r.parameters : []).filter((p) => !(push && obj(p).name === 'records')).map((p) => {
-      const q = obj(p)
-      const type = str(q.type, 'string')
-      return {
-        name: str(q.name),
-        type: PARAM_TYPES[type] ?? (type as ParamType),
-        required: q.required === true,
-        description: str(q.description),
-        default: q.default as string | number | boolean | undefined,
-        choices: Array.isArray(q.choices) ? q.choices.map(String) : undefined,
-      }
-    }),
-    rate_limit: typeof r.rate_limit === 'number' ? r.rate_limit : null,
-    enable_duplicate_records: r.enable_duplicate_records !== false,
-    dedup_key: nstr(r.dedup_key),
+    parameters: r.parameters
+      .filter((p) => !(push && p.name === 'records'))
+      .map((p) => ({
+        name: p.name,
+        type: PARAM_TYPES[p.type] ?? (p.type as ParamType),
+        required: p.required,
+        description: p.description ?? '',
+        default: p.default as string | number | boolean | undefined,
+        choices: p.choices ? p.choices.map(String) : undefined,
+      })),
+    rate_limit: r.rate_limit ?? null,
+    enable_duplicate_records: r.enable_duplicate_records,
+    dedup_key: r.dedup_key ?? null,
     job_retry: retry
       ? {
-          max_retries: int(retry.max_retries),
-          backoff_seconds: int(retry.backoff_seconds),
-          multiplier: int(retry.multiplier),
-          max_backoff_seconds: int(retry.max_backoff_seconds),
+          max_retries: retry.max_retries,
+          backoff_seconds: retry.backoff_seconds,
+          multiplier: retry.multiplier,
+          max_backoff_seconds: retry.max_backoff_seconds,
         }
       : null,
-    records_per_job: typeof r.records_per_job === 'number' ? r.records_per_job : null,
-    has_end_hook: r.has_end_hook === true,
+    records_per_job: r.records_per_job ?? null,
+    has_end_hook: r.has_end_hook,
     schedules: schedules.filter((s) => s.pipeline_name === name),
-    run_path: str(r.run_path, `/pipelines/${name}/run`),
+    run_path: r.run_path,
   }
 }
 
-export function toSchedule(r: Row, executions: Execution[]): Schedule {
-  const last = nstr(r.last_execution_id)
+export function toSchedule(r: A.ScheduleRow, executions: Execution[]): Schedule {
+  const last = r.last_execution_id ?? null
   const e = last ? executions.find((x) => x.execution_id === last) : undefined
   return {
-    pipeline_name: str(r.pipeline_name),
-    schedule_name: str(r.schedule_name),
-    cron: str(r.cron_expression),
+    pipeline_name: r.pipeline_name,
+    schedule_name: r.schedule_name,
+    cron: r.cron_expression,
     description: '',
-    enabled: r.enabled !== false,
-    paused: r.paused === true,
+    enabled: r.enabled,
+    paused: r.paused,
     paused_at: iso(r.paused_at),
-    paused_reason: nstr(r.paused_reason),
+    paused_reason: r.paused_reason ?? null,
     next_run_at: iso(r.next_run_at) ?? '',
     last_run_at: iso(r.last_triggered_at),
     last_execution_id: last,
-    last_state: (nstr(r.last_execution_state) as ExecutionState | null) ?? e?.state ?? null,
-    params: obj(r.runtime_params),
-    upcoming_runs: (Array.isArray(r.upcoming_runs) ? r.upcoming_runs : []).map((t) => iso(t) ?? '').filter(Boolean),
+    last_state: r.last_execution_state ?? e?.state ?? null,
+    params: r.runtime_params ?? {},
+    upcoming_runs: (r.upcoming_runs ?? []).map((t) => iso(t) ?? '').filter(Boolean),
   }
 }
 
@@ -147,13 +137,13 @@ const ZERO_JOBS: Record<JobState, number> = { pending: 0, dispatched: 0, running
 
 /** A row of `GET /executions`. The list carries finished-job counts only; the in-flight split
  * comes from `/stats` once the execution is open (`withStats`). */
-export function toExecution(r: Row, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>): Execution {
-  const id = str(r.execution_id)
-  const state = str(r.state, 'pending') as ExecutionState
-  const total = int(r.total_jobs)
-  const completed = int(r.jobs_completed)
-  const failed = int(r.jobs_failed)
-  const deduplicated = int(r.deduplicated_jobs)
+export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.ExecutionRow['runtime_params'] }, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>): Execution {
+  const id = r.execution_id
+  const state = r.state
+  const total = r.total_jobs
+  const completed = r.jobs_completed
+  const failed = r.jobs_failed
+  const deduplicated = r.deduplicated_jobs
   const finished = completed + failed + deduplicated
   const rest = Math.max(0, total - finished)
   const open = state === 'running' || state === 'paused' || state === 'pending'
@@ -162,21 +152,21 @@ export function toExecution(r: Row, prev: Execution | undefined, scheduled: Set<
     prev && prev.total_jobs === total && prev.jobs.completed === completed && prev.jobs.failed === failed
       ? prev.jobs
       : { ...ZERO_JOBS, completed, failed, deduplicated, pending: open ? rest : 0, cancelled: state === 'cancelled' ? rest : 0 }
-  const parent = nstr(r.parent_execution_id)
+  const parent = r.parent_execution_id ?? null
   const hooks =
     r.hooks_fired_at || r.hook_error
-      ? { fired_at: iso(r.hooks_fired_at), finished_at: iso(r.hooks_finished_at), error: nstr(r.hook_error) }
+      ? { fired_at: iso(r.hooks_fired_at), finished_at: iso(r.hooks_finished_at), error: r.hook_error ?? null }
       : null
   // Jobs finished per poll, so the sparkline is what this tab watched, not a stored history.
   const delta = prev ? Math.max(0, finished - (prev.jobs.completed + prev.jobs.failed + prev.jobs.deduplicated)) : 0
   return {
     execution_id: id,
-    pipeline_name: str(r.pipeline_name),
+    pipeline_name: r.pipeline_name,
     state,
     mode: r.mode === 'local' || r.mode === 'distributed' ? r.mode : null,
     // The row says (executions.triggered_by); rows from before the column: a guess.
-    triggered_by: TRIGGERS.includes(r.triggered_by as Trigger)
-      ? (r.triggered_by as Trigger)
+    triggered_by: r.triggered_by
+      ? r.triggered_by
       : parent
         ? 'pipeline_start'
         : scheduled.has(id)
@@ -187,28 +177,28 @@ export function toExecution(r: Row, prev: Execution | undefined, scheduled: Set<
     created_at: iso(r.created_at) ?? '',
     started_at: iso(r.started_at),
     completed_at: iso(r.completed_at),
-    plan_complete: typeof r.plan_complete === 'boolean' ? r.plan_complete : total > 0 || !open,
+    plan_complete: r.plan_complete ?? (total > 0 || !open),
     total_jobs: total,
     jobs,
     jobs_retry_scheduled: prev?.jobs_retry_scheduled ?? 0,
     // NULL on executions from before the rollup: their totals were never kept.
     records_known: typeof r.records_in === 'number',
-    records_in: int(r.records_in),
-    records_out: int(r.records_out),
-    records_skipped: int(r.records_skipped),
-    records_deduplicated: int(r.records_deduplicated),
-    rate_limit: typeof r.rate_limit === 'number' ? r.rate_limit : null,
+    records_in: r.records_in ?? 0,
+    records_out: r.records_out ?? 0,
+    records_skipped: r.records_skipped ?? 0,
+    records_deduplicated: r.records_deduplicated ?? 0,
+    rate_limit: r.rate_limit ?? null,
     in_flight: jobs.dispatched + jobs.running,
     max_in_flight: prev?.max_in_flight ?? 1000,
     checkpoints_total: prev?.checkpoints_total ?? 0,
     checkpoints_done: prev?.checkpoints_done ?? 0,
-    depth: int(r.depth),
+    depth: r.depth ?? 0,
     parent_execution_id: parent,
     children: prev?.children ?? [],
     hooks,
-    error_message: nstr(r.error_message),
+    error_message: r.error_message ?? null,
     // A list row has no runtime_params: keep what /stats gave rather than blank them each poll.
-    runtime_params: r.runtime_params && typeof r.runtime_params === 'object' ? obj(r.runtime_params) : (prev?.runtime_params ?? {}),
+    runtime_params: r.runtime_params ?? prev?.runtime_params ?? {},
     // Once /stats gave the manager's per-minute counts, a list poll leaves them alone.
     rate_history: prev?.rate_from_manager ? prev.rate_history : [...(prev?.rate_history ?? Array<number>(30).fill(0)).slice(1), delta],
     rate_from_manager: prev?.rate_from_manager ?? false,
@@ -216,57 +206,50 @@ export function toExecution(r: Row, prev: Execution | undefined, scheduled: Set<
 }
 
 /** `GET /executions/{id}/stats`: the per-state split, checkpoints and child runs. */
-export function withStats(e: Execution, s: Row): Execution {
+export function withStats(e: Execution, s: A.ExecutionStats): Execution {
   const jobs: Record<JobState, number> = {
-    pending: int(s.jobs_pending),
+    pending: s.jobs_pending,
     // jobs_dispatched counts every job a message went out for; dispatched-and-unclaimed is
     // what is left once the later states are taken out.
-    dispatched: Math.max(
-      0,
-      int(s.jobs_dispatched) - int(s.jobs_running) - int(s.jobs_completed) - int(s.jobs_failed) - int(s.deduplicated_jobs) - int(s.jobs_cancelled),
-    ),
-    running: int(s.jobs_running),
-    completed: int(s.jobs_completed),
-    failed: int(s.jobs_failed),
-    deduplicated: int(s.deduplicated_jobs),
-    cancelled: int(s.jobs_cancelled),
+    dispatched: Math.max(0, s.jobs_dispatched - s.jobs_running - s.jobs_completed - s.jobs_failed - s.deduplicated_jobs - s.jobs_cancelled),
+    running: s.jobs_running,
+    completed: s.jobs_completed,
+    failed: s.jobs_failed,
+    deduplicated: s.deduplicated_jobs,
+    cancelled: s.jobs_cancelled,
   }
-  const checkpoints = Array.isArray(s.checkpoints) ? s.checkpoints.map(obj) : []
-  const child = obj(s.child_pipelines)
-  const children: ChildRun[] = (Array.isArray(child.runs) ? child.runs : []).map((c) => {
-    const x = obj(c)
-    return {
-      execution_id: str(x.execution_id),
-      pipeline_name: str(x.pipeline_name),
-      status: str(x.status, 'pending') as ChildRun['status'],
-      state: nstr(x.state) as ExecutionState | null,
-      records: int(x.records),
-      depth: int(x.depth),
-    }
-  })
-  const hooks = obj(s.hooks)
+  const children: ChildRun[] = s.child_pipelines.runs.map((c) => ({
+    execution_id: c.execution_id,
+    pipeline_name: c.pipeline_name,
+    status: c.status,
+    state: c.state ?? null,
+    records: c.records ?? 0,
+    depth: c.depth,
+  }))
+  const hooks = s.hooks
   return {
     ...e,
-    state: str(s.state, e.state) as ExecutionState,
+    state: s.state,
     jobs,
-    jobs_retry_scheduled: int(s.jobs_retry_scheduled),
+    jobs_retry_scheduled: s.jobs_retry_scheduled,
     in_flight: jobs.dispatched + jobs.running,
-    max_in_flight: typeof s.max_in_flight === 'number' ? s.max_in_flight : e.max_in_flight,
-    ...(Array.isArray(s.jobs_per_minute) ? { rate_history: s.jobs_per_minute.map(int), rate_from_manager: true } : {}),
-    checkpoints_total: checkpoints.length,
-    checkpoints_done: checkpoints.filter((c) => c.state === 'completed').length,
+    max_in_flight: s.max_in_flight,
+    rate_history: s.jobs_per_minute,
+    rate_from_manager: true,
+    checkpoints_total: s.checkpoints.length,
+    checkpoints_done: s.checkpoints.filter((c) => c.state === 'completed').length,
     children,
-    hooks: hooks.fired_at || hooks.error ? { fired_at: iso(hooks.fired_at), finished_at: iso(hooks.finished_at), error: nstr(hooks.error) } : e.hooks,
-    error_message: nstr(s.error_message),
+    hooks: hooks.fired_at || hooks.error ? { fired_at: iso(hooks.fired_at), finished_at: iso(hooks.finished_at), error: hooks.error } : e.hooks,
+    error_message: s.error_message ?? null,
     mode: s.mode === 'local' || s.mode === 'distributed' ? s.mode : e.mode,
-    plan_complete: typeof s.plan_complete === 'boolean' ? s.plan_complete : e.plan_complete,
+    plan_complete: s.plan_complete ?? e.plan_complete,
     records_known: typeof s.records_in === 'number',
-    records_in: int(s.records_in),
-    records_out: int(s.records_out),
-    records_skipped: int(s.records_skipped),
-    records_deduplicated: int(s.records_deduplicated),
+    records_in: s.records_in ?? 0,
+    records_out: s.records_out ?? 0,
+    records_skipped: s.records_skipped ?? 0,
+    records_deduplicated: s.records_deduplicated ?? 0,
     // List rows leave runtime_params out; /stats is the only route that carries them.
-    runtime_params: s.runtime_params && typeof s.runtime_params === 'object' ? obj(s.runtime_params) : e.runtime_params,
+    runtime_params: s.runtime_params ?? e.runtime_params,
   }
 }
 
@@ -299,33 +282,33 @@ function sliceOf(payload: Row): { type: string; slice: string } {
   return { type: str(source.type), slice: bits.join(' ') }
 }
 
-const TRIGGERS: Trigger[] = ['api', 'schedule', 'dlq', 'pipeline_start', 'run_pipeline']
+
 const STEP_MODES: StepStat['mode'][] = ['sync', 'async', 'per_record', 'skipped', 'route', 'validate']
 
-function toStep(raw: unknown): StepStat {
-  const x = obj(raw)
+function toStep(x: A.StepStats): StepStat {
   return {
-    name: str(x.name),
-    mode: STEP_MODES.includes(x.mode as StepStat['mode']) ? (x.mode as StepStat['mode']) : 'sync',
-    records_in: int(x.records_in),
-    records_out: int(x.records_out),
-    duration_ms: typeof x.duration_ms === 'number' ? x.duration_ms : 0,
-    concurrency: typeof x.concurrency === 'number' ? x.concurrency : null,
-    skip_reasons: obj(x.skip_reasons) as Record<string, number>,
+    name: x.name,
+    // Stored by the worker that ran the job: one of another version reads as sync.
+    mode: STEP_MODES.find((m) => m === x.mode) ?? 'sync',
+    records_in: x.records_in,
+    records_out: x.records_out,
+    duration_ms: x.duration_ms,
+    concurrency: x.concurrency ?? null,
+    skip_reasons: x.skip_reasons ?? {},
   }
 }
 
-export function toJob(r: Row): Job {
-  const s = obj(r.stats)
-  const times = obj(s.transformation_times)
+export function toJob(r: A.JobRow): Job {
+  const s: A.JobStats = r.stats ?? {}
+  const times = s.transformation_times ?? {}
   const started = iso(r.dispatched_at) ?? iso(r.created_at)
   const ended = iso(r.completed_at)
   return {
-    job_id: str(r.job_id),
-    execution_id: str(r.execution_id),
-    state: str(r.state, 'pending') as JobState,
-    batch_number: int(r.batch_number),
-    attempts: int(r.attempts),
+    job_id: r.job_id,
+    execution_id: r.execution_id,
+    state: r.state,
+    batch_number: r.batch_number ?? 0,
+    attempts: r.attempts,
     created_at: iso(r.created_at) ?? '',
     updated_at: iso(r.updated_at) ?? '',
     duration_ms:
@@ -334,98 +317,107 @@ export function toJob(r: Row): Job {
         : started && ended
           ? Date.parse(ended) - Date.parse(started)
           : null,
-    error_type: nstr(s.error_type) ?? (r.error_message ? splitError(nstr(r.error_message)).type : null),
-    error_message: nstr(r.error_message),
-    source: sliceOf(obj(r.job_payload)),
-    payload_truncated: obj(obj(r.job_payload)._truncated) as Record<string, number>,
+    error_type: s.error_type ?? (r.error_message ? splitError(r.error_message).type : null),
+    error_message: r.error_message ?? null,
+    source: sliceOf(r.job_payload),
+    payload_truncated: obj(r.job_payload._truncated) as Record<string, number>,
     stats: {
-      records_fetched: int(s.records_input),
-      records_sent: int(s.records_output),
-      records_skipped: int(s.records_skipped),
-      records_deduplicated: int(s.records_deduplicated),
-      record_skip_reasons: obj(s.record_skip_reasons) as Record<string, number>,
+      records_fetched: s.records_input ?? 0,
+      records_sent: s.records_output ?? 0,
+      records_skipped: s.records_skipped ?? 0,
+      records_deduplicated: s.records_deduplicated ?? 0,
+      record_skip_reasons: s.record_skip_reasons ?? {},
       // stats.steps (what each step did); jobs from before it kept only the times.
-      steps: Array.isArray(s.steps)
+      steps: s.steps
         ? s.steps.map(toStep)
         : Object.entries(times).map(([name, secs]) => ({
             name,
             mode: 'batch' as const,
             records_in: 0,
             records_out: 0,
-            duration_ms: Math.round(int(secs) * 1000),
+            duration_ms: Math.round(secs * 1000),
             concurrency: null,
             skip_reasons: {},
           })),
-      step_retries: obj(s.step_retries) as Record<string, number>,
-      retry_count: int(s.retry_count),
-      error_history: (Array.isArray(s.error_history) ? s.error_history : []).map((h) => {
-        const x = obj(h)
-        return { type: str(x.type), message: str(x.message), at: iso(x.at) ?? '' }
-      }),
+      step_retries: s.step_retries ?? {},
+      retry_count: s.retry_count ?? 0,
+      error_history: (s.error_history ?? []).map((h) => ({ type: h.type, message: h.message, at: iso(h.at) ?? '' })),
       retry_scheduled: s.retry_scheduled === true,
-      retry_in_seconds: typeof s.retry_in_seconds === 'number' ? s.retry_in_seconds : null,
-      skip_reason: nstr(s.skip_reason),
-      started_pipelines: obj(s.started_pipelines) as Record<string, { runs: number; records: number }>,
-      destinations: typeof s.destinations === 'number' ? s.destinations : null,
-      destination_type: nstr(s.destination_type),
+      retry_in_seconds: s.retry_in_seconds ?? null,
+      skip_reason: s.skip_reason ?? null,
+      started_pipelines: s.started_pipelines ?? {},
+      destinations: s.destinations ?? null,
+      destination_type: s.destination_type ?? null,
     },
   }
 }
 
 /** `GET /executions/{id}/errors?group=error_type` (and the groups of `/stats/errors`): one row
  * per error type. A type the worker did not store (older jobs) is read off the sample's message. */
-export function toErrorGroups(rows: Row[]): ErrorGroup[] {
+export function toErrorGroups(rows: A.ErrorGroup[]): ErrorGroup[] {
   return rows.map((r) => {
-    const { type, message } = splitError(nstr(r.sample_error_message))
+    const { type, message } = splitError(r.sample_error_message)
     return {
-      error_type: nstr(r.error_type) ?? type,
+      error_type: r.error_type ?? type,
       message,
-      count: int(r.count),
+      count: r.count,
       first_seen: iso(r.first_failed_at) ?? '',
       last_seen: iso(r.last_failed_at) ?? '',
-      sample_job_id: str(r.sample_job_id),
+      sample_job_id: r.sample_job_id,
     }
   })
 }
 
 /** `/stats/overview?since=` hourly buckets: the jobs finished in each hour, oldest first. */
-export function toThroughput(rows: unknown): ThroughputBucket[] {
-  return (Array.isArray(rows) ? rows : []).map((raw) => {
-    const x = obj(raw)
-    return { at: iso(x.hour) ?? '', completed: int(x.completed) + int(x.deduplicated), failed: int(x.failed) }
-  })
+export function toThroughput(rows: A.HourBucket[]): ThroughputBucket[] {
+  return rows.map((x) => ({ at: iso(x.hour) ?? '', completed: x.completed + x.deduplicated, failed: x.failed }))
 }
 
 /** What the manager says about the last 24 hours: `/stats/overview?since=` and `/stats/errors?since=`. */
 export interface Day {
-  hourly: Row[]
-  errors: Row[]
+  hourly: A.HourBucket[]
+  errors: A.ErrorGroup[]
 }
 
 // ---- DLQ -------------------------------------------------------------------------------------
 
-export function toDlq(r: Row): DlqJob {
+export function toDlq(r: A.DLQJobResponse): DlqJob {
   return {
     job_id: String(r.id),
-    pipeline_name: str(r.pipeline_name),
-    status: str(r.status, 'pending') as DlqJob['status'],
+    pipeline_name: r.pipeline_name,
+    status: r.status,
     scheduled_for: iso(r.scheduled_at) ?? '',
     created_at: iso(r.created_at) ?? '',
-    reason: str(r.error_message),
-    job_payload: obj(r.job_payload),
-    execution_id: nstr(r.execution_id),
+    reason: r.error_message ?? '',
+    job_payload: r.job_payload,
+    execution_id: r.execution_id ?? null,
   }
 }
 
-export function toArchived(r: Row, outcome: ArchivedDlqJob['outcome']): ArchivedDlqJob {
+/** A scheduled run that ran (or was cancelled) as the archive view shows it: settled when it
+ * was processed, else when its row last changed. */
+export function toSettled(r: A.DLQJobResponse): ArchivedDlqJob {
   return {
     job_id: String(r.id),
-    pipeline_name: str(r.pipeline_name),
-    archived_at: iso(r.archived_at) ?? iso(r.processed_at) ?? iso(r.updated_at) ?? '',
-    outcome,
-    reason: str(r.error_message),
-    execution_id: nstr(r.execution_id),
-    job_payload: obj(r.job_payload),
+    pipeline_name: r.pipeline_name,
+    archived_at: iso(r.processed_at) ?? iso(r.updated_at) ?? iso(r.scheduled_at) ?? '',
+    outcome: r.status === 'cancelled' ? 'cancelled' : 'completed',
+    reason: r.error_message ?? '',
+    execution_id: r.execution_id ?? null,
+    job_payload: r.job_payload,
+  }
+}
+
+/** A run moved to the archive after its last failed try (no execution: none started). */
+export function toArchived(r: A.ArchivedRun): ArchivedDlqJob {
+  return {
+    job_id: String(r.id),
+    pipeline_name: r.pipeline_name,
+    archived_at: iso(r.archived_at) ?? '',
+    outcome: 'failed',
+    reason: r.error_message ?? '',
+    execution_id: null,
+    job_payload: r.job_payload,
   }
 }
 
@@ -433,83 +425,81 @@ export function toArchived(r: Row, outcome: ArchivedDlqJob['outcome']): Archived
 
 // ---- System health ---------------------------------------------------------------------------
 
-const STATUS: Record<string, HealthComponent['status']> = { ok: 'ok', degraded: 'degraded', down: 'down' }
-const WORKER_STATUS: Record<string, WorkerProcess['status']> = { online: 'online', stale: 'stale', stopped: 'stopped' }
 
-export function toHealth(r: Row): SystemHealth {
-  const raw = (Array.isArray(r.components) ? r.components : []).map(obj)
-  const components = raw.map(
-    (c): HealthComponent => ({ name: str(c.name), status: STATUS[str(c.status)] ?? 'down', detail: str(c.detail) }),
-  )
-  const workerPart = obj(raw.find((c) => c.name === 'workers'))
-  const kafka = obj(raw.find((c) => c.name === 'kafka'))
-  const workers = (Array.isArray(r.workers) ? r.workers : []).map(obj).map(
+export function toHealth(r: A.SystemHealth): SystemHealth {
+  const components = r.components.map((c): HealthComponent => ({ name: c.name, status: c.status, detail: c.detail ?? '' }))
+  const workerPart = r.components.find((c) => c.name === 'workers')
+  const kafka = r.components.find((c) => c.name === 'kafka')
+  const workers = r.workers.map(
     (w): WorkerProcess => ({
-      worker_id: str(w.worker_id),
-      hostname: str(w.hostname),
-      version: str(w.version),
-      status: WORKER_STATUS[str(w.status)] ?? 'stale',
+      worker_id: w.worker_id,
+      hostname: w.hostname,
+      version: w.version ?? '',
+      status: w.status,
       started_at: iso(w.started_at),
       heartbeat_at: iso(w.heartbeat_at),
-      partitions: Array.isArray(w.partitions) ? w.partitions.filter((p): p is number => typeof p === 'number') : [],
-      current_job_id: nstr(w.current_job_id),
-      current_execution_id: nstr(w.current_execution_id),
-      job_outcomes: outcomes(w.job_outcomes),
+      partitions: w.partitions,
+      current_job_id: w.current_job_id ?? null,
+      current_execution_id: w.current_execution_id ?? null,
+      job_outcomes: w.job_outcomes,
     }),
   )
   return {
-    status: STATUS[str(r.status)] ?? 'down',
+    status: r.status,
     checked_at: iso(r.checked_at),
+    // EXECUTION_MODE as the manager has it: anything but local dispatches over Kafka.
     mode: r.mode === 'local' ? 'local' : 'distributed',
     components,
     workers,
-    online: int(workerPart.online),
-    busy: int(workerPart.busy),
-    partitions: Array.isArray(kafka.partitions) ? kafka.partitions.length : 0,
+    online: workerPart?.online ?? 0,
+    busy: workerPart?.busy ?? 0,
+    partitions: kafka?.partitions?.length ?? 0,
   }
 }
 
+const none = {}
+
 export const read = {
-  pipelines: () => api<{ pipelines: Row[] }>('/pipelines').then((r) => r.pipelines),
-  schedules: () => api<{ schedules: Row[] }>('/schedules?upcoming=4').then((r) => r.schedules),
+  pipelines: () => call('GET /pipelines', none).then((r) => r.pipelines),
+  schedules: () => call('GET /schedules', none, { query: { upcoming: 4 } }).then((r) => r.schedules),
   /** Newest first; the list is a plain array (`before` = the last id pages on from it). */
-  executions: (limit = 200) => api<Row[]>('/executions', { query: { limit } }),
+  executions: (limit = 200) => call('GET /executions', none, { query: { limit } }),
   /** One page of `GET /executions`: the filters as the manager reads them. */
-  executionPage: (query: Record<string, string | number | null>) => api<Row[]>('/executions', { query }),
-  stats: (id: string) => api<Row>(path('/executions/{id}/stats', { id })),
+  executionPage: (query: Record<string, string | number | null>) => call('GET /executions', none, { query }),
+  stats: (id: string) => call('GET /executions/{execution_id}/stats', { execution_id: id }),
   jobs: (id: string, state: JobState | 'all', offset: number, limit: number) =>
-    api<Row[]>(path('/executions/{id}/jobs', { id }), { query: { state: state === 'all' ? null : state, offset, limit, compact: 'true' } }),
-  errors: (id: string) => api<Row[]>(path('/executions/{id}/errors', { id }), { query: { group: 'error_type' } }),
+    call('GET /executions/{execution_id}/jobs', { execution_id: id }, { query: { state: state === 'all' ? null : state, offset, limit, compact: 'true' } }),
+  /** Grouped by type (`group=error_type`), so the answer is the ErrorGroup half of the route's. */
+  errors: (id: string) =>
+    call('GET /executions/{execution_id}/errors', { execution_id: id }, { query: { group: 'error_type' } }) as Promise<A.ErrorGroup[]>,
   /** The last 24 hours across every pipeline; null from a manager without these routes. */
   day: async (): Promise<Day | null> => {
     const since = new Date(Date.now() - 24 * 3_600_000).toISOString()
     try {
       const [overview, errors] = await Promise.all([
-        api<Row>('/stats/overview', { query: { since } }),
-        api<{ groups: Row[] }>('/stats/errors', { query: { since } }),
+        call('GET /stats/overview', none, { query: { since } }),
+        call('GET /stats/errors', none, { query: { since } }),
       ])
-      return { hourly: Array.isArray(overview.hourly) ? overview.hourly.map(obj) : [], errors: errors.groups.map(obj) }
+      return { hourly: overview.hourly ?? [], errors: errors.groups }
     } catch {
       return null
     }
   },
-  dlq: () => api<{ jobs: Row[] }>('/dlq/jobs', { query: { limit: 500 } }).then((r) => r.jobs),
-  archive: () => api<{ jobs: Row[] }>('/archive/jobs', { query: { limit: 200 } }).then((r) => r.jobs),
-  health: () => api<Row>('/system/health').then(toHealth),
+  dlq: () => call('GET /dlq/jobs', none, { query: { limit: 500 } }).then((r) => r.jobs),
+  archive: () => call('GET /archive/jobs', none, { query: { limit: 200 } }).then((r) => r.jobs),
+  health: () => call('GET /system/health', none).then(toHealth),
 }
 
 // ---- Writes ----------------------------------------------------------------------------------
 
-const exec = (route: string, id: string) => path(route, { id })
-
 export const write = {
-  cancel: (id: string) => api<Row>(exec('/executions/{id}/cancel', id), { method: 'POST' }),
-  pause: (id: string) => api<Row>(exec('/executions/{id}/pause', id), { method: 'POST' }),
-  resume: (id: string) => api<Row>(exec('/executions/{id}/resume', id), { method: 'POST' }),
+  cancel: (id: string) => call('POST /executions/{execution_id}/cancel', { execution_id: id }),
+  pause: (id: string) => call('POST /executions/{execution_id}/pause', { execution_id: id }),
+  resume: (id: string) => call('POST /executions/{execution_id}/resume', { execution_id: id }),
   retryFailed: (id: string, errorContains?: string) =>
-    api<{ requeued: number }>(exec('/executions/{id}/retry-failed', id), { method: 'POST', query: { error_contains: errorContains } }),
+    call('POST /executions/{execution_id}/retry-failed', { execution_id: id }, { query: { error_contains: errorContains } }),
   forceFail: (id: string, message: string) =>
-    api<Row>(exec('/executions/{id}/state', id), { method: 'PATCH', body: { state: 'failed', error_message: message || null } }),
+    call('PATCH /executions/{execution_id}/state', { execution_id: id }, { body: { state: 'failed', error_message: message || null } }),
   /** The typed run route: list/dict parameters in the body, everything else in the query. */
   run: (p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode, rateLimit: number | null) => {
     const bodyNames = new Set(p.parameters.filter((x) => !x.choices && (x.type === 'list' || x.type === 'dict')).map((x) => x.name))
@@ -521,28 +511,27 @@ export const write = {
       if (bodyNames.has(k)) body[k] = v
       else if (v !== undefined && v !== null && v !== '') query[k] = typeof v === 'object' ? JSON.stringify(v) : String(v)
     }
-    return api<{ execution_id: string }>(p.run_path, {
+    // Each pipeline's own route (not in the generated document: added once pipelines load).
+    return api<A.PipelineRunResponse>(p.run_path, {
       method: 'POST',
       query,
       body: bodyNames.size ? body : undefined,
     })
   },
-  pauseSchedules: (pipeline: string, schedule: string | null, reason: string) =>
-    api<{ changed: string[] }>(
-      schedule ? path('/schedules/{p}/{s}/pause', { p: pipeline, s: schedule }) : path('/schedules/{p}/pause', { p: pipeline }),
-      { method: 'POST', body: reason ? { reason } : {} },
-    ),
+  pauseSchedules: (pipeline: string, schedule: string | null, reason: string) => {
+    const body = reason ? { reason } : {}
+    return schedule
+      ? call('POST /schedules/{pipeline_name}/{schedule_name}/pause', { pipeline_name: pipeline, schedule_name: schedule }, { body })
+      : call('POST /schedules/{pipeline_name}/pause', { pipeline_name: pipeline }, { body })
+  },
   resumeSchedules: (pipeline: string, schedule: string | null) =>
-    api<{ changed: string[] }>(
-      schedule ? path('/schedules/{p}/{s}/resume', { p: pipeline, s: schedule }) : path('/schedules/{p}/resume', { p: pipeline }),
-      { method: 'POST' },
-    ),
-  cancelDlq: (id: string) => api<Row>(path('/dlq/jobs/{id}', { id }), { method: 'DELETE' }),
-  dispatchDlq: (id: string) =>
-    api<{ execution_id: string | null; execution_ids: string[] }>(path('/dlq/jobs/{id}/dispatch', { id }), { method: 'POST' }),
+    schedule
+      ? call('POST /schedules/{pipeline_name}/{schedule_name}/resume', { pipeline_name: pipeline, schedule_name: schedule })
+      : call('POST /schedules/{pipeline_name}/resume', { pipeline_name: pipeline }),
+  cancelDlq: (id: string) => call('DELETE /dlq/jobs/{job_id}', { job_id: id }),
+  dispatchDlq: (id: string) => call('POST /dlq/jobs/{job_id}/dispatch', { job_id: id }),
   scheduleDlq: (pipeline: string, payload: Record<string, unknown>, at: string) =>
-    api<Row>('/dlq/schedule', {
-      method: 'POST',
+    call('POST /dlq/schedule', none, {
       body: {
         pipeline_name: pipeline,
         job_payload: payload,

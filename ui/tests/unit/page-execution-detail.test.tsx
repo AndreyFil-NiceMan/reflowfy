@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
-import { fakeApi, noApi } from './fakeApi'
+import { fakeApi, jobRow, noApi } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
 const at = (i: number) => `/executions/${EXECUTIONS[i].execution_id}`
@@ -191,8 +191,8 @@ describe('An execution on the API', () => {
   it('reads its stats, jobs and errors, and acts on it', async () => {
     const api = fakeApi()
     api.db.jobs.set('e-done-0002', [
-      { job_id: 'j-ok', state: 'completed', batch_number: 1, stats: { records_input: 5, records_output: 5 } },
-      { job_id: 'j-bad', state: 'failed', batch_number: 1, error_message: 'httpx.ConnectError: refused' },
+      jobRow({ job_id: 'j-ok', execution_id: 'e-done-0002', batch_number: 1, stats: { records_input: 5, records_output: 5 } }),
+      jobRow({ job_id: 'j-bad', execution_id: 'e-done-0002', state: 'failed', batch_number: 1, error_message: 'httpx.ConnectError: refused' }),
     ])
     const { user } = await renderAt('/executions/e-done-0002?tab=errors')
     await onSource('live')
@@ -218,9 +218,9 @@ describe('An execution on the API', () => {
       triggered_by: 'run_pipeline',
     })
     api.db.jobs.set('e-done-0002', [
-      {
+      jobRow({
         job_id: 'j-steps',
-        state: 'completed',
+        execution_id: 'e-done-0002',
         batch_number: 1,
         stats: {
           records_input: 3,
@@ -229,7 +229,7 @@ describe('An execution on the API', () => {
           destination_type: 'ApiDestination, KafkaDestination',
           destinations: 2,
         },
-      },
+      }),
     ])
     const { user } = await renderAt('/executions/e-done-0002?tab=jobs')
     await onSource('live')
@@ -246,7 +246,7 @@ describe('An execution on the API', () => {
   it('says when a job\'s records were cut short for the view', async () => {
     const api = fakeApi()
     api.db.jobs.set('e-done-0002', [
-      { job_id: 'j-push', state: 'completed', batch_number: 1, job_payload: { source: { type: 'StaticSource', config: {} }, _truncated: { 'source.config.records': 250 } } },
+      jobRow({ job_id: 'j-push', execution_id: 'e-done-0002', batch_number: 1, job_payload: { source: { type: 'StaticSource', config: {} }, _truncated: { 'source.config.records': 250 } } }),
     ])
     const { user } = await renderAt('/executions/e-done-0002?tab=jobs')
     await onSource('live')

@@ -1167,10 +1167,24 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         try:
             # A custom source's own describe (or a config that is not a dict) can raise
             # too: that is "not describable" as well, not a 500 for the whole list.
-            return cast(Dict[str, Any], describe())
+            described: Any = describe()
         except Exception as exc:
             self._not_describable("source", exc)
             return None
+        # What /pipelines promises (contracts.SourceInfo): a type, and settings as a dict.
+        returned = type(cast(object, described)).__name__
+        shape: Dict[str, Any] = (
+            cast(Dict[str, Any], described) if isinstance(described, dict) else {}
+        )
+        if not isinstance(shape.get("type"), str) or not isinstance(
+            shape.get("config"), (dict, type(None))
+        ):
+            self._not_describable(
+                "source",
+                TypeError(f"describe() returned {returned}, not a type and config"),
+            )
+            return None
+        return shape
 
     def describe_destination(self) -> Optional[Dict[str, Any]]:
         """The classes ``define_destination`` returns with no records and the defaults

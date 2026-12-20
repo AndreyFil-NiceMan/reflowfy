@@ -31,6 +31,16 @@ from reflowfy.reflow_manager.factory import make_manager  # noqa: E402
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner  # noqa: E402
 from reflowfy.reflow_manager.schemas import (  # noqa: E402
     ChangeRateLimitsRequest,
+    ErrorGroup,
+    ExecutionAction,
+    ExecutionRow,
+    ExecutionStats,
+    ExecutionSummary,
+    FailedJob,
+    JobRow,
+    PipelineInfo,
+    RetryFailedAnswer,
+    SystemHealth,
     UpdateExecutionStateRequest,
     RunPipelineRequest,
 )
@@ -158,7 +168,7 @@ async def health_check() -> Any:
     }
 
 
-@app.get("/system/health")
+@app.get("/system/health", response_model=SystemHealth, response_model_exclude_unset=True)
 async def system_health() -> Dict[str, Any]:
     """The platform part by part: this manager, Postgres, Kafka and the workers
     (distributed mode), each ok / degraded / down (``system_health.py``)."""
@@ -204,7 +214,9 @@ async def system_health() -> Dict[str, Any]:
 
 # Plain defs: to_dict calls the pipeline's own hooks (once each), which may block, so
 # FastAPI runs these in its threadpool instead of on the event loop.
-@app.get("/pipelines/{pipeline_name}")
+@app.get(
+    "/pipelines/{pipeline_name}", response_model=PipelineInfo, response_model_exclude_unset=True
+)
 def get_pipeline(pipeline_name: str) -> Dict[str, Any]:
     """Get metadata for a registered pipeline by name."""
     from reflowfy.core.registry import pipeline_registry
@@ -221,7 +233,7 @@ def get_pipeline(pipeline_name: str) -> Dict[str, Any]:
     return pipeline.to_dict()
 
 
-@app.get("/pipelines")
+@app.get("/pipelines", response_model=List[PipelineInfo], response_model_exclude_unset=True)
 def list_pipelines() -> List[Dict[str, Any]]:
     """List all registered pipelines."""
     from reflowfy.core.registry import pipeline_registry
@@ -242,7 +254,11 @@ def _naive_utc(moment: datetime) -> datetime:
     return naive_utc(moment)
 
 
-@app.patch("/executions/{execution_id}/state")
+@app.patch(
+    "/executions/{execution_id}/state",
+    response_model=ExecutionRow,
+    response_model_exclude_unset=True,
+)
 async def update_execution_state(
     execution_id: str,
     request: UpdateExecutionStateRequest,
@@ -303,7 +319,11 @@ def _already_finished(execution_id: str) -> HTTPException:
     )
 
 
-@app.post("/executions/{execution_id}/cancel")
+@app.post(
+    "/executions/{execution_id}/cancel",
+    response_model=ExecutionAction,
+    response_model_exclude_unset=True,
+)
 async def cancel_execution(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),
@@ -364,7 +384,11 @@ async def change_rate_limits(
         raise HTTPException(status_code=e.status_code, detail=str(e)) from None
 
 
-@app.post("/executions/{execution_id}/pause")
+@app.post(
+    "/executions/{execution_id}/pause",
+    response_model=ExecutionAction,
+    response_model_exclude_unset=True,
+)
 async def pause_execution(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),
@@ -386,7 +410,11 @@ async def pause_execution(
     return {"message": "Execution paused", "execution": _live_row(manager, execution)}
 
 
-@app.post("/executions/{execution_id}/resume")
+@app.post(
+    "/executions/{execution_id}/resume",
+    response_model=ExecutionAction,
+    response_model_exclude_unset=True,
+)
 async def resume_execution(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),
@@ -415,7 +443,11 @@ async def resume_execution(
     return {"message": "Execution resumed", "execution": _live_row(manager, execution)}
 
 
-@app.post("/executions/{execution_id}/retry-failed")
+@app.post(
+    "/executions/{execution_id}/retry-failed",
+    response_model=RetryFailedAnswer,
+    response_model_exclude_unset=True,
+)
 async def retry_failed_jobs(
     execution_id: str,
     error_contains: Optional[str] = None,
@@ -466,7 +498,7 @@ def _listed(name: str, value: Optional[str], allowed: Tuple[str, ...]) -> List[s
     return values
 
 
-@app.get("/executions")
+@app.get("/executions", response_model=List[ExecutionSummary], response_model_exclude_unset=True)
 async def list_executions(
     pipeline: Optional[str] = None,
     state: Optional[str] = Query(None, description="One state, or several comma-separated"),
@@ -525,7 +557,11 @@ def _live_row(manager: ReflowManager, execution: Any) -> Dict[str, Any]:
 # ===== Jobs =====
 
 
-@app.get("/executions/{execution_id}/jobs")
+@app.get(
+    "/executions/{execution_id}/jobs",
+    response_model=List[JobRow],
+    response_model_exclude_unset=True,
+)
 async def get_jobs(
     execution_id: str,
     state: Optional[str] = None,
@@ -564,7 +600,11 @@ async def get_jobs(
     return rows
 
 
-@app.get("/executions/{execution_id}/errors")
+@app.get(
+    "/executions/{execution_id}/errors",
+    response_model=List[ErrorGroup] | List[FailedJob],
+    response_model_exclude_unset=True,
+)
 async def get_execution_errors(
     execution_id: str,
     group: Optional[Literal["error_type"]] = Query(
@@ -803,7 +843,11 @@ def _dispatch_pipeline_jobs(
 # ===== Statistics =====
 
 
-@app.get("/executions/{execution_id}/stats")
+@app.get(
+    "/executions/{execution_id}/stats",
+    response_model=ExecutionStats,
+    response_model_exclude_unset=True,
+)
 async def get_execution_stats(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),

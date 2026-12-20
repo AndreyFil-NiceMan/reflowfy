@@ -8,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Dict, List
 
+import pytest
+
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.runtime_params import RuntimeParams
@@ -433,6 +435,57 @@ def test_a_source_whose_describe_raises_is_not_describable_not_a_failed_list(
     assert pipeline.to_dict()["destination"] == {"type": "ConsoleDestination"}
     (logged,) = [r for r in caplog.records if getattr(r, "event", "") == "pipeline_not_describable"]
     assert (logged.part, logged.error_type) == ("source", "AttributeError")
+
+
+class _OddDescription:
+    """A duck source whose describe() answers something other than a type and settings."""
+
+    def __init__(self, described: Any) -> None:
+        self.described = described
+
+    def describe(self) -> Any:
+        return self.described
+
+
+class _SourceDescribedOddly(AbstractPipeline[RuntimeParams]):
+    name = "console_meta_source_described_oddly"
+    described: Any = None
+
+    def define_source(self, runtime_params: Any) -> Any:
+        return _OddDescription(type(self).described)
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        return console_destination()
+
+    def health_check(self) -> bool:
+        return True
+
+
+@pytest.mark.parametrize(
+    "described",
+    ["SqlSource", {"config": {}}, {"type": "Mine", "config": ["a"]}],
+)
+def test_a_source_described_in_another_shape_is_not_describable(
+    caplog: Any, described: Any
+) -> None:
+    """GET /pipelines promises a source as a type and its settings (contracts.SourceInfo),
+    and the API checks its answer: a describe() of another shape made the whole list a 500.
+    It is "not describable", like a describe() that raises."""
+    caplog.set_level("INFO")
+    _SourceDescribedOddly.described = described
+
+    assert _SourceDescribedOddly().describe_source() is None
+    (logged,) = [r for r in caplog.records if getattr(r, "event", "") == "pipeline_not_describable"]
+    assert (logged.part, logged.error_type) == ("source", "TypeError")
+
+
+def test_a_source_described_without_settings_keeps_its_type() -> None:
+    _SourceDescribedOddly.described = {"type": "Mine", "config": None}
+
+    assert _SourceDescribedOddly().describe_source() == {"type": "Mine", "config": None}
 
 
 def test_the_transformation_names_come_from_the_one_description() -> None:

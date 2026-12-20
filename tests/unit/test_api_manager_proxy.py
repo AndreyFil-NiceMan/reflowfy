@@ -46,16 +46,20 @@ def _manager(monkeypatch, sent: List[httpx.Request], handler: Handler) -> None:
     )
 
 
-def test_every_forwarded_route_exists_on_the_manager():
-    """The list names manager routes: a typo or a removed route would be a 404 for the UI."""
+def test_every_forwarded_route_exists_on_the_manager_with_its_answer_model():
+    """The list names manager routes: a typo or a removed route would be a 404 for the UI.
+    Each carries that route's own ``response_model``, so what the API's OpenAPI document
+    says it forwards is what the manager checks it answers."""
     served = {
-        (method, route.path)
+        (method, route.path): getattr(route, "response_model", None)
         for route in manager_app.app.routes
         if isinstance(route, Route)
         for method in (route.methods or set())
     }
-    missing = [entry for entry in manager_proxy.FORWARDED if entry not in served]
+    missing = [(m, r) for m, r, _ in manager_proxy.FORWARDED if (m, r) not in served]
     assert missing == []
+    other = [(m, r) for m, r, model in manager_proxy.FORWARDED if served[(m, r)] != model]
+    assert other == []
 
 
 def test_a_read_is_forwarded_with_its_query_and_the_token(client, monkeypatch, sent):
@@ -145,4 +149,4 @@ def test_a_route_not_listed_is_not_forwarded(client, monkeypatch, sent):
 def test_the_api_app_serves_the_forwarded_routes():
     paths = api_app.create_app().openapi()["paths"]
     served = {(method.upper(), path) for path, ops in paths.items() for method in ops}
-    assert set(manager_proxy.FORWARDED) <= served
+    assert {(m, r) for m, r, _ in manager_proxy.FORWARDED} <= served

@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
-import { fakeApi, noApi, stats } from './fakeApi'
+import { fakeApi, listedPipeline, noApi, stats } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
 const start = (name: string) => screen.getByRole('button', { name: `Start ${name}` })
@@ -231,7 +231,7 @@ describe('Running a pipeline on the API', () => {
 
   it('queues a push run in the DLQ', async () => {
     const api = fakeApi()
-    api.db.pipelines.push({ name: 'plain', kind: 'pull', parameters: [] })
+    api.db.pipelines.push(listedPipeline({ name: 'plain' }))
     const plain = await renderAt('/pipelines/plain/run')
     await onSource('live')
     await plain.user.click(await screen.findByLabelText(/Run later instead/))
