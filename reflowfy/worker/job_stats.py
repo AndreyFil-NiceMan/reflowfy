@@ -298,7 +298,10 @@ _SUMMED = (
     "record_rate_carried",
     "record_rate_wait_seconds",
 )
-_FIRST = ("start_time", "records_input", "transformation_times", "skip_reason")
+# The first delivery ran the job's steps over all its records (its route included: the
+# job runner routes every record before the job parks); a resumed one only re-routes its
+# window of records already routed, so adding its steps would count them twice.
+_FIRST = ("start_time", "records_input", "transformation_times", "steps", "skip_reason")
 
 
 def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) -> Dict[str, Any]:
@@ -306,8 +309,8 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
 
     ``previous`` is what the row held before this delivery (None or not a dict: this is
     the first). Counts are summed, the first delivery's fetch and transformation figures
-    kept (later ones neither fetch nor transform), skip reasons and step retries added
-    up, and the duration and throughput recomputed over the whole job.
+    and steps kept (later ones neither fetch nor transform), skip reasons and step retries
+    added up, and the duration and throughput recomputed over the whole job.
     """
     if not isinstance(previous, dict):
         return now

@@ -692,6 +692,9 @@ class TestParking:
         assert job["processed_records"] == 25
         # The run's totals count the whole job once, not its last slice.
         assert (stats["records_in"], stats["records_out"]) == (25, 25), stats
+        # The step the first delivery ran stays on the row after the resumed ones.
+        steps = [(s["name"], s["records_in"], s["records_out"]) for s in job["stats"]["steps"]]
+        assert ("record_rate_shape", 25, 25) in steps, job["stats"]
         assert stats["record_rate"]["jobs_parked"] == 1, stats["record_rate"]
         assert stats["record_rate"]["parks"] == 2, stats["record_rate"]
 

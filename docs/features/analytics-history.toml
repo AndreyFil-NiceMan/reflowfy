@@ -249,22 +249,3 @@ e2e_dist = [
 
 [cover.observability]
 none = "a race fix: the existing dispatch_skipped log now appears where the loop wrongly took the lease"
-
-[[cover]]
-what = """Merging main's record-rate parking with the execution record totals: a parked job's
-last delivery adds what the job's row stores (every delivery's stats, summed) to the
-execution's records_in/out/skipped/deduplicated. It used to add only its own delivery, so a
-job sent in three slices counted the last slice's records out and no records in."""
-source = ["reflowfy/worker/job_store.py"]
-unit = [
-    "tests/unit/test_record_rate_parking.py::test_a_long_job_is_sent_in_slices_over_several_deliveries",
-]
-e2e = [
-    "tests/e2e/test_record_rate_limit.py::TestParking::test_a_long_job_is_sent_in_slices_at_the_rate",
-]
-e2e_dist = [
-    "tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_long_job_moves_between_workers_and_keeps_its_rate",
-]
-
-[cover.observability]
-none = "a counting fix: the existing execution totals now hold the whole job; no new outcome"
