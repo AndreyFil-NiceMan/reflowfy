@@ -404,7 +404,7 @@ class JobStore:
                     return False
 
                 if retry_in is None and state in (JobState.COMPLETED, JobState.DEDUPLICATED):
-                    await self._add_record_counts(db, execution_id, stats)
+                    await self._add_record_counts(db, execution_id, stats_dict)
 
                 if stats.pipeline_starts and retry_in is None and stats.success:
                     # The child runs the job asked for, in the transaction that marks it
@@ -420,7 +420,9 @@ class JobStore:
                 raise
 
     @staticmethod
-    async def _add_record_counts(db: AsyncSession, execution_id: str, stats: JobStats) -> None:
+    async def _add_record_counts(
+        db: AsyncSession, execution_id: str, stats: Dict[str, Any]
+    ) -> None:
         """Add a finished job's records to its execution's totals, in the transaction that
         finishes the job: the update above matches only a ``running`` job (and, with a claim
         token, only this delivery's claim), so one delivery of a job gets here and each job
@@ -430,6 +432,7 @@ class JobStore:
         ``cancelled`` after it began sending (``RecordRateStopped``): the totals are those of
         the jobs that finished, so records_out can be below what reached the destination
         then. A job dropped by ``SkipJob`` is ``completed``: its records in, none out.
+        ``stats`` is what the row stores (a parked job's: every delivery's, summed).
         Totals still NULL (an execution from before the columns) stay NULL rather than show
         a fraction of the run."""
         from sqlalchemy import update
@@ -438,10 +441,11 @@ class JobStore:
             update(Execution)
             .where(Execution.execution_id == execution_id)
             .values(
-                records_in=Execution.records_in + stats.records_input,
-                records_out=Execution.records_out + stats.records_output,
-                records_skipped=Execution.records_skipped + stats.records_skipped,
-                records_deduplicated=Execution.records_deduplicated + stats.records_deduplicated,
+                records_in=Execution.records_in + (stats.get("records_input") or 0),
+                records_out=Execution.records_out + (stats.get("records_output") or 0),
+                records_skipped=Execution.records_skipped + (stats.get("records_skipped") or 0),
+                records_deduplicated=Execution.records_deduplicated
+                + (stats.get("records_deduplicated") or 0),
             )
         )
 

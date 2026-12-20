@@ -365,6 +365,9 @@ async def test_a_long_job_is_sent_in_slices_over_several_deliveries(
     assert "parked" not in job.stats
     assert JobManager(db).record_rate_totals("e")["jobs_parked"] == 1
     assert JobManager(db).record_rate_totals("e")["parks"] == 2
+    # The execution's totals count the whole job once, not its last slice.
+    execution = db.query(Execution).filter(Execution.execution_id == "e").one()
+    assert (execution.records_in, execution.records_out) == (12, 12)
 
 
 async def test_a_stale_copy_of_the_message_resumes_too(db, db_file, monkeypatch) -> None:

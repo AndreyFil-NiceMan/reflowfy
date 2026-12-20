@@ -130,9 +130,16 @@ unit = [
     "tests/unit/test_execution_summary_fields.py::test_the_planner_records_the_mode_it_dispatches_in",
     "tests/unit/test_execution_summary_fields.py::test_a_new_execution_starts_its_totals_at_zero",
     "tests/unit/test_execution_summary_fields.py::test_the_row_and_the_stats_carry_the_mode_and_the_records",
+    "tests/unit/test_record_rate_parking.py::test_a_long_job_is_sent_in_slices_over_several_deliveries",
 ]
-e2e = ["tests/e2e/test_ui_gateway.py::TestUiGateway::test_a_run_says_how_it_ran_and_how_many_records_it_moved"]
-e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_says_its_mode_and_the_records_its_workers_moved"]
+e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_a_run_says_how_it_ran_and_how_many_records_it_moved",
+    "tests/e2e/test_record_rate_limit.py::TestParking::test_a_long_job_is_sent_in_slices_at_the_rate",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_says_its_mode_and_the_records_its_workers_moved",
+    "tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_long_job_moves_between_workers_and_keeps_its_rate",
+]
 
 [cover.observability]
 logs = ["execution_mode"]
@@ -142,7 +149,8 @@ what = """The records rollup: each job that finishes completed or deduplicated a
 out, skipped and deduplicated to its execution, in the commit that finishes it (behind the
 claim fence, so once per job); a failed job adds nothing (a retry would count it twice);
 totals from before the columns stay NULL; new executions start at 0; the row and /stats show
-them"""
+them. A job parked by the record rate adds the row's stats (every delivery's, summed) when its
+last slice completes, not that delivery's slice alone"""
 source = [
     "reflowfy/worker/job_store.py",
     "reflowfy/store/models.py",
