@@ -1,7 +1,7 @@
 """``reflowfy analytics``: create and check the ClickHouse history schema."""
 
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Iterator
+from typing import TYPE_CHECKING, Generator
 
 import typer
 from rich.markup import escape
@@ -48,7 +48,7 @@ def _unreachable(what: str, exc: BaseException) -> "typer.Exit":
 
 
 @contextmanager
-def _session(settings: "AnalyticsSettings") -> Iterator["HistoryClient"]:
+def _session(settings: "AnalyticsSettings") -> Generator["HistoryClient", None, None]:
     """A connected client, closed after; ClickHouse failing then (gone, a statement
     refused) exits 1 as failing to connect does, naming the error's type."""
     from reflowfy.analytics.client import connect

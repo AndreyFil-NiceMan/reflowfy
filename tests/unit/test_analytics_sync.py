@@ -486,7 +486,12 @@ class TestTheRestOfTheManager:
         assert unsynced() == ["e1"]
 
     def test_failed_jobs_waiting(
-        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+        self,
+        factory: Any,
+        db: Session,
+        clickhouse: FakeClickHouse,
+        monkeypatch: Any,
+        caplog: Any,
     ) -> None:
         add_execution(db)
         add_job(db, "j1", state="failed")
@@ -500,7 +505,10 @@ class TestTheRestOfTheManager:
         # Connected, but the query fails (a timeout, a dropped table): it cannot tell
         # either, so it counts the job rather than raising (a 500, even with force)
         clickhouse.fail_queries = TimeoutError("timed out")
-        assert analytics_sync.unsynced_failed_jobs(db, "e1", clickhouse, cfg) == 1
+        with caplog.at_level(logging.WARNING, logger=analytics_sync.__name__):
+            assert analytics_sync.unsynced_failed_jobs(db, "e1", clickhouse, cfg) == 1
+        [logged] = [r for r in caplog.records if getattr(r, "event", "") == "analytics_unreachable"]
+        assert logged.error_type == "TimeoutError"
         clickhouse.fail_queries = None
         add_job(db, "j2", state="failed", seconds=5)
         assert analytics_sync.unsynced_failed_jobs(db, "e1", clickhouse, cfg) == 1
@@ -675,7 +683,7 @@ class TestEdges:
 
 
 class TestRecordCounts:
-    def test_a_start_without_a_list_of_records_counts_none(
+    def test_a_start_without_a_list_of_records_counts_zero(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse
     ) -> None:
         for child, records in [("c-list", [{"a": 1}, {"a": 2}, {"a": 3}]), ("c-none", None)]:
