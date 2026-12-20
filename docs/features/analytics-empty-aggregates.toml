@@ -3,17 +3,22 @@ feature = "Analytics API: an aggregate over no jobs is null"
 [[cover]]
 what = """A percentile ClickHouse computes over no rows is `nan`, which JSON cannot carry: the
 query layer answers it as null (`queries._float`). The check is now `math.isnan`; it was the
-comparison `number != number`, which reads as a mistake (SonarCloud S1764 on PR 157). The
-answers are unchanged: a pipeline whose runs planned no job has runs, no jobs and null
-percentiles (its success rate counts runs, so it is 1.0 when each completed)."""
+comparison `number != number`, which reads as a mistake (SonarCloud S1764 on PR 157). No answer
+changes. The `nan` case itself is unit-tested: the statements group by pipeline, step or time,
+so a real ClickHouse returns no row, not `nan`, where there are no jobs. End to end the tests
+show both sides of that: a finished run's percentiles pass through `_float` as numbers, and a
+pipeline whose runs planned no job has runs, no jobs and null percentiles (its success rate
+counts runs, so it is 1.0 when each completed)."""
 source = ["reflowfy/analytics/queries.py"]
 unit = [
     "tests/unit/test_analytics_queries.py::TestFloat::test_an_empty_aggregate_is_none_and_a_number_stays",
 ]
 e2e = [
+    "tests/e2e/test_analytics_api.py::TestAFinishedRun::test_its_pipelines_runs_and_jobs",
     "tests/e2e/test_analytics_api.py::test_a_pipeline_whose_runs_had_no_job_has_no_durations",
 ]
 e2e_dist = [
+    "tests/e2e_distributed/test_analytics_api.py::test_the_jobs_the_workers_ran_are_the_history_the_api_answers",
     "tests/e2e_distributed/test_analytics_api.py::test_a_pipeline_whose_runs_had_no_job_has_no_durations",
 ]
 

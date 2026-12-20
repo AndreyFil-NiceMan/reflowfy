@@ -123,7 +123,7 @@ def test_the_jobs_the_workers_ran_are_the_history_the_api_answers(
 def test_a_pipeline_whose_runs_had_no_job_has_no_durations(
     manager: Manager, api: httpx.Client
 ) -> None:
-    """A percentile over no job is ``nan`` in ClickHouse and null in the answer."""
+    """No job, so no row to take a percentile of: the answer is null, not a number."""
     since = _since()
     execution_id = manager.run("dist_analytics_idle", {})
     stats = manager.wait(execution_id, states=ENDED, timeout=60)

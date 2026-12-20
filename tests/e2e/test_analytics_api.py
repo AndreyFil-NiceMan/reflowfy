@@ -141,8 +141,7 @@ def _mine(api: httpx.Client, finished: Finished) -> Dict[str, Any]:
 
 
 def test_a_pipeline_whose_runs_had_no_job_has_no_durations(api: httpx.Client) -> None:
-    """ClickHouse answers a percentile over no job as ``nan``, which JSON cannot carry:
-    the API says null."""
+    """No job, so no row to take a percentile of: the API says null, not a number."""
     since = (_now() - timedelta(seconds=5)).isoformat()
     execution_id = _start("e2e_analytics_idle", {})
     stats = _ended(api, execution_id)

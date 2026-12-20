@@ -72,7 +72,7 @@ class E2EAnalyticsApi(PushPipeline[RuntimeParams]):
 
 class E2EAnalyticsIdle(AbstractPipeline[RuntimeParams]):
     """Runs that plan no job (``no_data``): in the history its pipeline has runs and no job
-    durations, so ClickHouse answers its percentiles as ``nan`` and the API as null."""
+    durations, so its percentiles are null."""
 
     name = "e2e_analytics_idle"
 
