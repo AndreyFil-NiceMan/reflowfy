@@ -162,3 +162,31 @@ class E2EUiGatewayDuckSourcePipeline(AbstractPipeline[RuntimeParams]):
         self, records: Records, runtime_params: RuntimeParams
     ) -> BaseDestination:
         return e2e_console()
+
+
+class _OddlyDescribedSource:
+    """A duck source whose describe() answers a name, not a type and its settings."""
+
+    def describe(self) -> Any:
+        return "MySource"
+
+
+class E2EUiGatewayOddlyDescribedPipeline(AbstractPipeline[RuntimeParams]):
+    """Never run: GET /pipelines promises a source as a type and settings, and the API
+    checks its answer, so a describe() of another shape is "needs a run" (None), not a 500
+    for the whole list."""
+
+    name = "e2e_ui_gateway_oddly_described"
+
+    def define_source(self, runtime_params: RuntimeParams) -> Any:
+        return _OddlyDescribedSource()
+
+    def define_transformations(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> Transformations:
+        return []
+
+    def define_destination(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> BaseDestination:
+        return e2e_console()

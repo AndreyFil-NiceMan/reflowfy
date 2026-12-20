@@ -203,6 +203,9 @@ class TestUiGateway:
         assert undescribable["destination"] == {"type": "ConsoleDestination"}, undescribable
         # One with no describe() at all: needs a run as well.
         assert listed["e2e_ui_gateway_duck_source"]["source"] is None
+        # One whose describe() answers another shape than a type and settings: the same.
+        oddly = listed["e2e_ui_gateway_oddly_described"]
+        assert (oddly["source"], oddly["destination"]) == (None, {"type": "ConsoleDestination"})
 
     def test_a_run_is_read_back_through_the_api(
         self, api, reflow_client, wait_for_pipeline_completion
