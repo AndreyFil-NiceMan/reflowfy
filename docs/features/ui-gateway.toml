@@ -57,7 +57,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_is_listed_and_read_back_through_the_api",
     "tests/e2e_distributed/test_ui_gateway.py::test_a_finished_run_cannot_be_cancelled_through_the_api",
 ]
-e2e_exempt = { "reflowfy/api/manager_proxy.py:83-90" = "the 502 answer: the e2e stack keeps the manager up and never answers 5xx, unit-tested with a refused connection and a 500", "reflowfy/api/manager_proxy.py:112-112" = "manager unreachable: the e2e stack keeps the manager up, unit-tested with a refused connection", "reflowfy/api/manager_proxy.py:114-114" = "manager 5xx: no e2e route makes the manager fail, unit-tested with a 500" }
+e2e_exempt = { "reflowfy/api/manager_proxy.py:83-90" = "the 502 answer: the e2e stack keeps the manager up and never answers 5xx, unit-tested with a refused connection and a 500", "reflowfy/api/manager_proxy.py:111-112" = "manager unreachable: the e2e stack keeps the manager up, unit-tested with a refused connection", "reflowfy/api/manager_proxy.py:114-114" = "manager 5xx: no e2e route makes the manager fail, unit-tested with a 500" }
 
 [cover.observability]
 logs = ["manager_proxy_failed"]
@@ -700,6 +700,7 @@ e2e = [
     "tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list",
 ]
 e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_every_answer_the_console_reads_holds_its_contract_over_kafka"]
+e2e_exempt = { "reflowfy/contracts/_base.py:30-30" = "an answer holding a state outside store.states: only a bug writes one, and no service does; unit-tested (test_contracts.py::test_a_documented_value_outside_its_values_is_refused, test_a_route_whose_answer_breaks_its_contract_fails_instead_of_answering)" }
 
 [cover.observability]
 none = "declares what existing routes answer: no new outcome, state or decision; an answer that breaks its contract is FastAPI's own 500, logged by uvicorn with the route"
