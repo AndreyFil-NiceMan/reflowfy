@@ -120,6 +120,22 @@ def test_the_jobs_the_workers_ran_are_the_history_the_api_answers(
     assert_exactly_once(sink, channel, [r["id"] for r in records if r["id"] not in (6, 7)])
 
 
+def test_a_pipeline_whose_runs_had_no_job_has_no_durations(
+    manager: Manager, api: httpx.Client
+) -> None:
+    """A percentile over no job is ``nan`` in ClickHouse and null in the answer."""
+    since = _since()
+    execution_id = manager.run("dist_analytics_idle", {})
+    stats = manager.wait(execution_id, states=ENDED, timeout=60)
+    assert (stats["state"], stats["no_data"]) == ("completed", True), stats
+    wait_until_copied([execution_id])
+
+    listed = _get(api, "/analytics/pipelines", **{"from": since})["pipelines"]
+    [idle] = [p for p in listed if p["pipeline"] == "dist_analytics_idle"]
+    assert idle["runs"] >= 1 and idle["jobs"] == 0
+    assert (idle["job_p50_ms"], idle["job_p95_ms"], idle["success_rate"]) == (None, None, None)
+
+
 def test_a_run_in_progress_is_live_and_ended_it_is_history_once(
     manager: Manager, sink: Sink, channel: str, params: Params, api: httpx.Client
 ) -> None:

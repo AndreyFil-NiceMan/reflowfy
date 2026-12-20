@@ -85,6 +85,15 @@ JOB = {
 }
 
 
+class TestFloat:
+    def test_an_empty_aggregate_is_none_and_a_number_stays(self) -> None:
+        """ClickHouse answers a percentile over no rows as ``nan``."""
+        assert queries_module._float(float("nan")) is None
+        assert queries_module._float("12.5") == 12.5
+        assert queries_module._float(0) == 0.0
+        assert queries_module._float(float("inf")) == float("inf")
+
+
 class TestTimeRange:
     def test_defaults_to_the_last_day(self) -> None:
         window = TimeRange.of(None, None, 30, now=T0)
