@@ -104,6 +104,18 @@ class _Failing(_Limited):
         return _Broken()
 
 
+class _Unhealthy(_Clocked):
+    async def health_check(self) -> bool:
+        return False
+
+
+class _FailsHealth(_Limited):
+    name = "cli_rr_unhealthy"
+
+    def define_destination(self, records: Any, params: Any) -> Any:
+        return _Unhealthy()
+
+
 class _JobLimited(AbstractPipeline[RuntimeParams]):
     name = "cli_rr_jobs"
     rate_limit = 600  # 10 jobs/s: a job always waits for the next token
@@ -356,6 +368,14 @@ def test_what_a_failed_send_waited_is_still_reported() -> None:
     assert not report.ok
     assert report.record_rate_tokens == 25
     assert report.record_rate_wait_seconds > 0
+
+
+def test_a_job_that_fails_its_health_check_paid_and_waited_for_nothing() -> None:
+    pipeline = _FailsHealth()
+    report = run_batch(pipeline, pipeline.define_jobs({}), {}, TestOptions())
+
+    assert not report.ok
+    assert (report.record_rate_tokens, report.record_rate_wait_seconds, SENT) == (0, 0.0, [])
 
 
 def test_a_batch_outside_a_run_makes_its_own_buckets() -> None:
