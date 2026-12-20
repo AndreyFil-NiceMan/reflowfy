@@ -57,7 +57,7 @@ from reflowfy.store.states import JobState
 from reflowfy.store.token_bucket import record_bucket_key
 
 from reflowfy.worker.job_stats import JobStats, destination_type, report_steps
-from reflowfy.worker.job_store import PAUSED_EXECUTION, JobStore
+from reflowfy.worker.job_store import PAUSED_EXECUTION
 from reflowfy.worker.parking import (
     JobParking,
     ParkPlan,
