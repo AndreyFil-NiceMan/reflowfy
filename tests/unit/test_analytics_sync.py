@@ -528,7 +528,11 @@ class TestTheRestOfTheManager:
         sync.client_factory = unreachable
         # j3 is past the watermark; j1 and j2 are within the overlap, where only
         # ClickHouse could tell: each counts
-        assert analytics_sync.failed_jobs_waiting(db, "e1") == 3
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=analytics_sync.__name__):
+            assert analytics_sync.failed_jobs_waiting(db, "e1") == 3
+        [down] = [r for r in caplog.records if getattr(r, "event", "") == "analytics_unreachable"]
+        assert down.error_type == "OSError"
 
     def test_a_retry_has_the_running_sync_copy_its_jobs_first(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any

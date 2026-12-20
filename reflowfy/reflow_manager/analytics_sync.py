@@ -714,10 +714,11 @@ def failed_jobs_waiting(
     client: Optional[HistoryClient] = None
     try:
         client = sync.client_factory(sync.settings)
-    except Exception:
+    except Exception as exc:
         logger.warning(
-            "ClickHouse unreachable while checking a retry",
-            extra={"event": "analytics_unreachable"},
+            "ClickHouse unreachable while checking a retry (%s)",
+            type(exc).__name__,
+            extra={"event": "analytics_unreachable", "error_type": type(exc).__name__},
         )
     try:
         waiting = unsynced_failed_jobs(db, execution_id, client, sync.settings, error_contains)

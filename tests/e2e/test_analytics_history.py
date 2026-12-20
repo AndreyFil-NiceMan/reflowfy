@@ -9,6 +9,7 @@ stack, tables made by ``reflowfy analytics init`` in scripts/e2e_lib.sh).
 - A job's child-run requests (``pipeline_starts``) are history too, and a retried job's
   error history.
 - A row ClickHouse lost behind the watermark is sent again (the overlap; serial).
+- A batch ClickHouse refused stays pending and is resent with its token (serial).
 - A history table gone: the sync names it, and a retry waits (renames a table: serial).
 - The history outlives the Postgres purge (restarts the manager: serial).
 - The real tables keep a batch inserted twice with one token once, rollup included.
@@ -559,3 +560,52 @@ def test_a_history_table_gone_is_named_and_a_retry_waits(client: httpx.Client) -
     finally:
         query(f"RENAME TABLE {DATABASE}.job_outcomes_away TO {DATABASE}.job_outcomes")
     wait_until_copied([j["job_id"] for j in _postgres_jobs(after)], "job_outcomes", "job_id")
+
+
+def _pending_executions_batch() -> Any:
+    engine = create_engine(DATABASE_URL)
+    try:
+        with engine.connect() as connection:
+            return connection.execute(
+                text("SELECT pending_ids FROM analytics_sync_state WHERE stream = 'executions'")
+            ).scalar_one()
+    finally:
+        engine.dispose()
+
+
+def test_a_batch_clickhouse_refused_is_resent_with_its_token(client: httpx.Client) -> None:
+    """ClickHouse refuses the insert (``parts_to_throw_insert`` = 1 on ``executions``,
+    which already holds a part) while it still answers: the batch, saved before the
+    insert, stays pending (whichever runs ended first: one batch at a time, this test's
+    run or a scheduled one); once inserts are taken again it is resent with the same ids
+    and token, and each of its runs is stored once. Changes a table setting: serial."""
+    query(f"ALTER TABLE {DATABASE}.executions MODIFY SETTING parts_to_throw_insert = 1")
+    try:
+        execution_id = _run(client, [{"id": 1}])
+        assert _ended(client, execution_id)["state"] == "completed"
+        # The runs that end next are saved as the pending batch, sent at the first
+        # insert ClickHouse refuses; nothing after it is sent while it waits
+        deadline = time.time() + 60
+        pending: Any = None
+        while time.time() < deadline and not pending:
+            pending = _pending_executions_batch()
+            time.sleep(POLL_INTERVAL)
+        assert pending, "no batch left pending while ClickHouse refused inserts"
+        assert not query(
+            f"SELECT execution_id FROM {DATABASE}.executions "
+            "WHERE has({ids:Array(String)}, execution_id)",
+            ids="[" + ",".join(f"'{i}'" for i in pending) + "]",
+        )
+    finally:
+        query(f"ALTER TABLE {DATABASE}.executions RESET SETTING parts_to_throw_insert")
+    wait_until_copied(pending)
+    deadline = time.time() + 30
+    while time.time() < deadline and _pending_executions_batch():
+        time.sleep(POLL_INTERVAL)
+    # Not FINAL: the stored rows themselves, one each
+    stored = query(
+        f"SELECT execution_id, count() AS n FROM {DATABASE}.executions "
+        "WHERE has({ids:Array(String)}, execution_id) GROUP BY execution_id",
+        ids="[" + ",".join(f"'{i}'" for i in pending) + "]",
+    )
+    assert {r["execution_id"]: int(r["n"]) for r in stored} == dict.fromkeys(pending, 1)

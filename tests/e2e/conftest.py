@@ -94,6 +94,7 @@ SERIAL = (
     "test_analytics_history.py::test_a_retry_waits_for_history_unless_forced",
     "test_analytics_history.py::test_the_purge_holds_a_run_history_lacks_for_at_most_the_hold",
     "test_analytics_history.py::test_a_row_clickhouse_lost_is_sent_again",
+    "test_analytics_history.py::test_a_batch_clickhouse_refused_is_resent_with_its_token",
     "test_analytics_history.py::test_a_history_table_gone_is_named_and_a_retry_waits",
     # `reflowfy build` / `run -d` on the workspace: run -d replaces the stack's
     # containers (the full run only; e2e_dev.sh deselects them).

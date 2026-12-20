@@ -62,6 +62,7 @@ e2e = [
     "tests/e2e/test_analytics_history.py::test_a_child_run_request_is_history",
     "tests/e2e/test_analytics_history.py::test_a_retried_jobs_error_history_is_history",
     "tests/e2e/test_analytics_history.py::test_a_row_clickhouse_lost_is_sent_again",
+    "tests/e2e/test_analytics_history.py::test_a_batch_clickhouse_refused_is_resent_with_its_token",
     "tests/e2e/test_analytics_history.py::test_a_history_table_gone_is_named_and_a_retry_waits",
 ]
 e2e_dist = [
