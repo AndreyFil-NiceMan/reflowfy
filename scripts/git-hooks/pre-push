@@ -4,4 +4,4 @@
 # Install once per clone: python3 scripts/feature_gate.py install-git-hook
 # git push --no-verify skips it.
 root="$(git rev-parse --show-toplevel)" || exit 1
-exec python3 "$root/scripts/feature_gate.py" verify
+exec python3 "$root/scripts/feature_gate.py" verify --before-push
