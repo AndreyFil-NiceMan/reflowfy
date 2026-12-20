@@ -235,13 +235,17 @@ def _send_job(
                     if inspect.isawaitable(closed):
                         await closed
 
-    try:
-        run_coroutine_sync(_send())
-    finally:
-        # Also for a send that failed part way: what it waited is reported, as on a worker.
-        if "started" in paced:
+    def settle() -> None:
+        if "started" in paced:  # not when it failed before (its health check)
             send_seconds = time.monotonic() - paced["started"]
             _report_rates(rates, pacer, paced["job_wait"], send_seconds, report, indent)
+
+    try:
+        run_coroutine_sync(_send())
+    except BaseException:
+        settle()  # a send that failed part way still says what it waited, as on a worker
+        raise
+    settle()
     report.sent = True
     report.sent_count += 1
     report.records_sent += len(records)
