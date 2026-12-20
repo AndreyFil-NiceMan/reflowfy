@@ -665,7 +665,212 @@ async def test_resuming_outside_a_job_has_no_start_buffer() -> None:
     stats = SimpleNamespace(parked_sent=1, record_rate_parks=0)
     executor = WorkerExecutor(database_url="sqlite+aiosqlite://")
     try:
-        left, routed, steps, destination = await executor._resume(plan, cast(Any, stats), pipe)
+        left, routed, steps, destination = await executor._resume(plan, cast(Any, stats), pipe, 5)
     finally:
         await executor.close()
     assert left == routed == [{"id": 2}] and steps == [] and destination is sent
+
+
+async def test_a_job_retry_retry_keeps_the_plan_and_sends_on(db, db_file, monkeypatch) -> None:
+    from reflowfy.core.exceptions import DestinationError
+    from reflowfy.core.job_retry import JobRetryConfig
+
+    destination = _Sent()
+    seen = _register(monkeypatch, destination)
+    payload = _payload()
+    payload["metadata"]["job_retry"] = JobRetryConfig(max_retries=2, backoff_seconds=0).to_dict()
+    assert await _run(db_file, payload) is True  # 0..4, parked at 5
+
+    destination.fail_after, destination.error = 6, DestinationError("sink", "down")
+    assert await _run(db_file, payload) is False
+    job = _job(db)
+    assert (job.state, job.parked_sent) == ("pending", 5)  # a retry, at its position
+    assert job.parked_records is not None and job.stats["retry_scheduled"] is True
+
+    destination.fail_after = None
+    db.query(Job).update({"next_attempt_at": None})
+    db.commit()
+    for _ in range(2):
+        assert await _run(db_file, payload) is True
+    # 5 once in the failed slice, then again by the retry: never 0..4.
+    assert _ids(destination.sent) == [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10, 11]
+    assert _job(db).state == "completed"
+
+
+async def test_the_retried_slice_sees_its_retry_count(db, db_file, monkeypatch) -> None:
+    from reflowfy.core.exceptions import DestinationError
+    from reflowfy.core.job_retry import JobRetryConfig
+
+    destination = _Sent()
+    counts: List[Any] = []
+
+    def define_destination(records: Any, params: Any) -> Any:
+        counts.append(params.get("retry_count"))
+        return destination
+
+    pipe = SimpleNamespace(
+        name=PIPE,
+        define_transformations=lambda records, params: [],
+        define_destination=define_destination,
+    )
+    real_get = pipeline_registry.get
+    monkeypatch.setattr(
+        pipeline_registry, "get", lambda name: pipe if name == PIPE else real_get(name)
+    )
+    payload = _payload()
+    payload["metadata"]["job_retry"] = JobRetryConfig(max_retries=2, backoff_seconds=0).to_dict()
+    assert await _run(db_file, payload) is True
+    destination.fail_after, destination.error = 5, DestinationError("sink", "down")
+    assert await _run(db_file, payload) is False
+    destination.fail_after = None
+    db.query(Job).update({"next_attempt_at": None})
+    db.commit()
+    assert await _run(db_file, payload) is True
+    assert counts[-1] == 1
+
+
+async def test_a_park_refused_because_the_run_ended_cancels_the_job(
+    db, db_file, monkeypatch, caplog
+) -> None:
+    caplog.set_level(logging.INFO)
+
+    class _CancelsTheRun(_Sent):
+        async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None):
+            await super().send(records, metadata)
+            # /cancel lands after the slice was sent, before the job parks.
+            db.query(Execution).update({"state": "cancelled"})
+            db.commit()
+
+    destination = _CancelsTheRun()
+    _register(monkeypatch, destination)
+    assert await _run(db_file, _payload()) is True
+    job = _job(db)
+    assert (job.state, job.parked_sent, job.parked_records) == ("cancelled", None, None)
+    assert "7 of its records were not sent" in (job.error_message or "")
+    assert _ids(destination.sent) == [0, 1, 2, 3, 4]
+    assert not _events(caplog, "job_parked")
+
+
+async def test_a_last_slice_other_jobs_sent_completes_the_job_and_keeps_its_starts(
+    db, db_file, monkeypatch
+) -> None:
+    db.add(Job(job_id="other", execution_id="e", job_payload={}, batch_number=1, state="pending"))
+    db.commit()
+    destination = _Sent()
+    _register(monkeypatch, destination, steps=[_AsksForAChild()])
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0")
+    other = _payload(records=12, dedup_check=True)
+    other["source"]["config"]["records"] = [{"id": i} for i in (10, 11)]
+    assert await _run(db_file, other, job_id="other") is True  # 10 and 11 sent already
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0.05")
+    db.query(PipelineStart).delete()
+    db.commit()
+    destination.sent.clear()
+
+    for _ in range(3):
+        assert await _run(db_file, _payload(dedup_check=True)) is True
+    assert _ids(destination.sent) == list(range(10))
+    job = _job(db)
+    assert job.state == "completed"
+    assert job.stats["records_deduplicated"] == 2 and job.stats["records_output"] == 10
+    db.expire_all()
+    assert db.query(PipelineStart).count() == 1
+
+
+async def test_a_resumed_delivery_routes_only_what_it_may_send(db, db_file, monkeypatch):
+    sent = _Sent()
+    routed: List[int] = []
+
+    @record_destination(per_record=True, name="record_rate_parking_counting_router")
+    def router(record: Any, params: Any) -> Any:
+        routed.append(record["id"])
+        return sent
+
+    _register(monkeypatch, router)
+    for _ in range(3):
+        assert await _run(db_file, _payload()) is True
+    # The first delivery routes the whole job (before it knows it will park); the
+    # next ones only the 5 and then the 2 records each may send.
+    assert routed == list(range(12)) + [5, 6, 7, 8, 9] + [10, 11]
+    assert _ids(sent.sent) == list(range(12))
+
+
+async def test_a_resumed_delivery_with_the_limit_lifted_sends_the_rest(
+    db, db_file, monkeypatch
+) -> None:
+    from reflowfy.store.models import RateLimitState
+
+    destination = _Sent()
+    _register(monkeypatch, destination)
+    assert await _run(db_file, _payload()) is True
+    db.query(RateLimitState).update({"refill_rate": 0.0})
+    db.commit()
+    assert await _run(db_file, _payload()) is True
+    assert _ids(destination.sent) == list(range(12))
+    assert _job(db).state == "completed"
+
+
+async def test_a_router_that_skips_records_still_moves_the_position(
+    db, db_file, monkeypatch
+) -> None:
+    from reflowfy.core.exceptions import SkipRecord
+
+    sent = _Sent()
+    flaky = {"on": False}
+
+    @record_destination(per_record=True, name="record_rate_parking_skipping_router")
+    def router(record: Any, params: Any) -> Any:
+        if flaky["on"] and record["id"] in (6, 9):
+            raise SkipRecord("gone")
+        return sent
+
+    _register(monkeypatch, router)
+    assert await _run(db_file, _payload()) is True
+    flaky["on"] = True  # the router now skips 6 and 9 (the last one of the window)
+    assert await _run(db_file, _payload()) is True
+    assert _job(db).parked_sent == 10
+    assert await _run(db_file, _payload()) is True
+    assert _ids(sent.sent) == [0, 1, 2, 3, 4, 5, 7, 8, 10, 11]
+
+
+def test_parked_jobs_hold_their_place_under_the_cap() -> None:
+    from reflowfy.reflow_manager.drive_loop import DriveLoop
+
+    jobs = [
+        SimpleNamespace(parked_sent=3),
+        SimpleNamespace(parked_sent=None),
+        SimpleNamespace(parked_sent=None),
+        SimpleNamespace(parked_sent=0),
+    ]
+    loop = SimpleNamespace(job_manager=SimpleNamespace(count_parked=lambda execution_id: 2))
+    # 3 free slots, 2 held by parked jobs: both parked ones go, and one new job.
+    kept = DriveLoop._within_cap(cast(Any, loop), "e", cast(Any, jobs), 3)
+    assert kept == [jobs[0], jobs[1], jobs[3]]
+    assert DriveLoop._within_cap(cast(Any, loop), "e", cast(Any, jobs), 1) == [jobs[0], jobs[3]]
+
+
+async def test_parked_jobs_are_counted_and_sent_first(db, db_file, monkeypatch) -> None:
+    db.add(Job(job_id="new", execution_id="e", job_payload={}, batch_number=0, state="pending"))
+    db.commit()
+    _register(monkeypatch, _Sent())
+    assert await _run(db_file, _payload()) is True
+    db.query(Job).filter(Job.job_id == "j").update({"next_attempt_at": None})
+    db.commit()
+    jobs = JobManager(db)
+    assert jobs.count_parked("e") == 1
+    assert [j.job_id for j in jobs.get_pending_jobs("e", limit=5)] == ["j", "new"]
+
+
+async def test_retry_failed_keeps_a_parked_jobs_stats(db, db_file, monkeypatch) -> None:
+    destination = _Sent()
+    _register(monkeypatch, destination)
+    assert await _run(db_file, _payload()) is True
+    destination.fail_after = 5
+    destination.error = PermanentDestinationError("api", "HTTP 400")
+    assert await _run(db_file, _payload()) is False
+    JobManager(db).requeue_failed("e")
+    assert _job(db).stats["records_output"] == 5
+    destination.fail_after = None
+    for _ in range(2):
+        assert await _run(db_file, _payload()) is True
+    assert _job(db).stats["records_output"] == 12

@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session
-from sqlalchemy import exists, func, insert, or_
+from sqlalchemy import case, exists, func, insert, null, or_
 from reflowfy.store.models import Execution, Job
 from reflowfy.store.states import ExecutionState, JobState
 
@@ -58,10 +58,24 @@ class JobManager:
                 Job.state == JobState.PENDING,
                 or_(Job.next_attempt_at.is_(None), Job.next_attempt_at <= now),
             )
-            .order_by(Job.batch_number, Job.created_at)
+            # A parked job first: it holds a place under a record limit's cap.
+            .order_by(Job.parked_sent.is_(None), Job.batch_number, Job.created_at)
             .limit(limit)
             .all()
         )
+
+    def count_parked(self, execution_id: str) -> int:
+        """Pending jobs parked between slices by their record rate limit."""
+        count: int = (
+            self.db.query(func.count(Job.job_id))
+            .filter(
+                Job.execution_id == execution_id,
+                Job.state == JobState.PENDING,
+                Job.parked_sent.isnot(None),
+            )
+            .scalar()
+        ) or 0
+        return count
 
     def count_scheduled_retries(self, execution_id: str) -> int:
         """Pending jobs waiting for a ``job_retry`` backoff to pass (not parked ones)."""
@@ -253,7 +267,7 @@ class JobManager:
                     "state": JobState.CANCELLED,
                     "completed_at": now,
                     "updated_at": now,
-                    "parked_records": None,
+                    "parked_records": null(),
                 },
                 synchronize_session=False,
             )
@@ -284,7 +298,8 @@ class JobManager:
                 "error_message": None,
                 "error_traceback": None,
                 "completed_at": None,
-                "stats": None,
+                # A parked job sends on from its position: its stats so far stay with it.
+                "stats": case((Job.parked_sent.isnot(None), Job.stats), else_=null()),
                 "updated_at": datetime.now(timezone.utc).replace(tzinfo=None),
             },
             synchronize_session=False,

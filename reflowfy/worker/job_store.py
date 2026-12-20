@@ -40,6 +40,10 @@ logger = get_logger("worker.executor")
 PAUSED_EXECUTION = "execution_paused"
 
 
+# Job states that end a parked job's plan (failed and pending ones send on from it).
+_PLAN_DONE = (JobState.COMPLETED, JobState.DEDUPLICATED, JobState.CANCELLED)
+
+
 class JobStore:
     """A worker's database session factory and every write it makes about a job."""
 
@@ -315,7 +319,7 @@ class JobStore:
             try:
                 from datetime import timedelta
 
-                from sqlalchemy import select, update
+                from sqlalchemy import null, select, update
 
                 state = stats.stored_state
                 now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -341,10 +345,10 @@ class JobStore:
                         parked_sent=stats.parked_sent,
                         next_attempt_at=now + timedelta(seconds=stats.resume_in_seconds),
                     )
-                elif stats.parked_sent is not None and state != JobState.FAILED:
-                    # Done with its saved records (a failed one keeps them: run again,
-                    # by job_retry or /retry-failed, it sends on from where it stopped).
-                    update_data.update(parked_records=None, parked_sent=None)
+                elif stats.parked_sent is not None and state in _PLAN_DONE:
+                    # Done with its saved records. A failed one keeps them, and so does one
+                    # job_retry sends again (pending): run again, it sends on from its position.
+                    update_data.update(parked_records=null(), parked_sent=None)
                 if retry_in is not None:
                     update_data.update(
                         completed_at=None,

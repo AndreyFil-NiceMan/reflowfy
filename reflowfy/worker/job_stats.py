@@ -268,6 +268,9 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
     if not isinstance(previous, dict):
         return now
     merged = dict(now)
+    if not now.get("success", True):
+        # A failed delivery's slice did not arrive: it is not output (the retry sends it).
+        now = {**now, "records_output": 0}
     for key in _SUMMED:
         if key in previous or key in now:
             total = (previous.get(key) or 0) + (now.get(key) or 0)

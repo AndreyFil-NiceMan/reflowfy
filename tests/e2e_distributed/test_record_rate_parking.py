@@ -79,7 +79,9 @@ class TestTheWorkersStayFree:
                 sink.reset(f"{channel}-{i}")
             sink.reset(free_channel)
         for execution in limited:
-            assert manager.wait(execution, timeout=60)["state"] == "cancelled"
+            assert (
+                manager.wait(execution, states=("cancelled",), timeout=60)["state"] == "cancelled"
+            )
 
 
 class TestSlicesKeepTheRate:
