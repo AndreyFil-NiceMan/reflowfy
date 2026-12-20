@@ -71,6 +71,9 @@ def test_stats_say_whether_the_run_had_no_data(db, no_data):
 
 
 def test_stats_say_what_the_record_rate_limit_did(db):
+    _execution(db, "running", eid="unlimited")
+    unlimited = _manager(db).get_execution_stats("unlimited")
+    assert unlimited is not None and unlimited["record_rate"] is None  # not even summed
     _execution(db, "running", record_rate_limit=600.0)
     _jobs(db, 1, completed=1)
     before = _manager(db).get_execution_stats("e")

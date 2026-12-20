@@ -44,10 +44,15 @@ MAX_IN_FLIGHT_JOBS = int(os.getenv("MAX_IN_FLIGHT_JOBS", "1000"))
 # An execution with a record rate limit keeps far fewer: its jobs wait for tokens inside
 # the worker, and a worker runs one job at a time, so a full window of them held every
 # worker of the pool asleep while other executions' jobs queued behind them on the shared
-# topic. The limit is the execution's total, and one job's pacer takes up to LEASE_MAX
-# tokens a second (6000 records/min), so it gets this many jobs in flight per 6000
-# records/min of its rate (at least this many): one sending, one queued behind it.
+# topic. It keeps about RECORD_RATE_BACKLOG_SECONDS of its rate in flight, counted in its
+# jobs' size (the tokens its finished jobs took, read every RECORD_RATE_SIZE_SECONDS), so a
+# message of another execution waits at most about that long behind its jobs while the
+# limited run still gets its whole rate (the backlog outlasts the loop's 2 s poll). Never
+# fewer than RECORD_RATE_JOBS_IN_FLIGHT per 6000 records/min (one job's pacer leases up
+# to LEASE_MAX tokens a second): one sending and one queued behind it.
+RECORD_RATE_BACKLOG_SECONDS = float(os.getenv("RECORD_RATE_BACKLOG_SECONDS", "5"))
 RECORD_RATE_JOBS_IN_FLIGHT = int(os.getenv("RECORD_RATE_JOBS_IN_FLIGHT", "2"))
+RECORD_RATE_SIZE_SECONDS = 30.0
 
 # Job leases (store/leases.py). A job a worker claimed (running) with no heartbeat
 # for the running lease lost its worker and goes back to pending, or fails after
@@ -91,16 +96,23 @@ DRIVER_LEASE_SECONDS = float(os.getenv("DRIVER_LEASE_SECONDS", "60"))
 DRIVER_RETRY_SECONDS = 15.0
 
 
-def in_flight_cap(record_rate_limit: Optional[float]) -> int:
+def in_flight_cap(
+    record_rate_limit: Optional[float], records_per_job: Optional[float] = None
+) -> int:
     """The jobs an execution may have dispatched or running at once.
 
     ``MAX_IN_FLIGHT_JOBS``, or for a record rate limit (records/min; None or 0: none)
-    ``RECORD_RATE_JOBS_IN_FLIGHT`` per 6000 records/min, never more than the former.
+    ``RECORD_RATE_BACKLOG_SECONDS`` of the rate in jobs of ``records_per_job`` (None:
+    not known yet), at least ``RECORD_RATE_JOBS_IN_FLIGHT`` per 6000 records/min, never
+    more than ``MAX_IN_FLIGHT_JOBS``.
     """
     if not record_rate_limit or record_rate_limit <= 0:
         return MAX_IN_FLIGHT_JOBS
-    leases = max(1, math.ceil(record_rate_limit / (LEASE_MAX * 60)))
-    return max(1, min(MAX_IN_FLIGHT_JOBS, RECORD_RATE_JOBS_IN_FLIGHT * leases))
+    cap = RECORD_RATE_JOBS_IN_FLIGHT * max(1, math.ceil(record_rate_limit / (LEASE_MAX * 60)))
+    if records_per_job:
+        backlog = record_rate_limit / 60 * RECORD_RATE_BACKLOG_SECONDS
+        cap = max(cap, math.ceil(backlog / records_per_job))
+    return max(1, min(MAX_IN_FLIGHT_JOBS, cap))
 
 
 def _finished_count(completed: int, failed: int, deduplicated: int) -> int:
@@ -334,19 +346,38 @@ class DriveLoop:
         return rate if changed else (planned or None)
 
     def _in_flight_cap(self, execution_id: str, track: Dict[str, float]) -> int:
-        """:func:`in_flight_cap` at the execution's record rate now (a PATCH may change it),
-        logged when it is first applied and whenever it changes."""
+        """:func:`in_flight_cap` at the execution's record rate now (a PATCH may change it)
+        and the size of its finished jobs; logged when it is first applied and whenever it
+        changes, so a run held below its rate by the cap says so."""
         record_rate = self.execution_manager.get_record_rate_limit(execution_id)
-        cap = in_flight_cap(record_rate)
+        if not record_rate:
+            cap = in_flight_cap(None)
+            if cap != track.get("in_flight_cap", float(MAX_IN_FLIGHT_JOBS)):
+                logger.info(
+                    "No record rate limit now: up to %d jobs in flight again",
+                    cap,
+                    extra={"event": "record_rate_in_flight_uncapped", "in_flight_cap": cap},
+                )
+            track["in_flight_cap"] = float(cap)
+            return cap
+        now = time.time()
+        if now - track.get("sized_at", 0.0) >= RECORD_RATE_SIZE_SECONDS:
+            totals = self.job_manager.record_rate_totals(execution_id)
+            track["records_per_job"] = totals["records"] / totals["jobs_limited"] if totals else 0.0
+            track["sized_at"] = now
+        records_per_job = track["records_per_job"] or None
+        cap = in_flight_cap(record_rate, records_per_job)
         if cap != track.get("in_flight_cap", float(MAX_IN_FLIGHT_JOBS)):
             logger.info(
-                "Keeping at most %d jobs in flight (record rate limit %s/min)",
+                "Keeping at most %d jobs in flight for the record rate limit of %g/min",
                 cap,
-                f"{record_rate:g}" if record_rate else "none",
+                record_rate,
                 extra={
                     "event": "record_rate_in_flight_capped",
                     "in_flight_cap": cap,
-                    "record_rate_limit": record_rate or None,
+                    "record_rate_limit": record_rate,
+                    "records_per_job": (round(records_per_job, 1) if records_per_job else None),
+                    "backlog_seconds": RECORD_RATE_BACKLOG_SECONDS,
                     "max_in_flight_jobs": MAX_IN_FLIGHT_JOBS,
                 },
             )
@@ -702,39 +733,7 @@ class DriveLoop:
         )
         if no_data:
             self._report_no_data(settled.pipeline_name, expected_total)
-        self._report_record_rate(execution_id, settled.record_rate_limit)
         return dispatched, completed, failed
-
-    def _report_record_rate(self, execution_id: str, record_rate_limit: Optional[float]) -> None:
-        """At the end of a run, one line on what its record rate limit did (best effort)."""
-        try:
-            totals = self.job_manager.record_rate_totals(execution_id)
-        except Exception:
-            logger.warning(
-                "Could not sum what the record rate limit did to the jobs",
-                exc_info=True,
-                extra={"event": "record_rate_summary_error"},
-            )
-            self.job_manager.db.rollback()
-            return
-        if totals is None:
-            return
-        logger.info(
-            "Record rate limit: %d records in %d jobs, %d of them waited %.1fs in all",
-            totals["records"],
-            totals["jobs_limited"],
-            totals["jobs_waited"],
-            totals["wait_seconds"],
-            extra={
-                "event": "record_rate_summary",
-                "record_rate_limit": record_rate_limit,
-                "record_rate_jobs_limited": totals["jobs_limited"],
-                "record_rate_jobs_waited": totals["jobs_waited"],
-                "record_rate_jobs_stopped": totals["jobs_stopped"],
-                "record_rate_records": totals["records"],
-                "record_rate_wait_seconds": totals["wait_seconds"],
-            },
-        )
 
     def _any_records_fetched(self, execution_id: str) -> bool:
         """``JobManager.any_records_fetched``, but an error there must not stop the

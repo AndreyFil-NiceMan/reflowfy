@@ -316,7 +316,7 @@ class WorkerExecutor(JobStore):
         if pacer.wait_seconds > 0:
             per_minute = pacer.tokens / max(send_seconds, 0.001) * 60
             logger.info(
-                "Job paced by its record rate limit (%g/min): %d records in %.2fs, " "waited %.2fs",
+                "Job paced by its record rate limit (%g/min): %d records in %.2fs, waited %.2fs",
                 stats.record_rate_limit,
                 pacer.tokens,
                 send_seconds,

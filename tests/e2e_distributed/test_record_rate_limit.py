@@ -133,13 +133,32 @@ class TestChangingTheRateMidRun:
         assert all(j["stats"]["record_rate_tokens"] == 20 for j in paced), paced
 
 
+def _most_at_once(jobs: List[Dict[str, Any]], skew: float = 0.05) -> int:
+    """The most jobs whose [start_time, end_time] overlap (as the workers stamped them).
+
+    A job ends (end_time) before its row says so, and the manager sends the next one only
+    then, so the overlap is at most what the manager keeps in flight. ``skew`` allows for
+    the workers' clocks.
+    """
+    edges = sorted(
+        [(j["stats"]["start_time"] + skew, 1) for j in jobs]
+        + [(j["stats"]["end_time"] - skew, -1) for j in jobs]
+    )
+    most = now = 0
+    for _, step in edges:
+        now += step
+        most = max(most, now)
+    return most
+
+
 class TestOtherRunsAreNotStarved:
     def test_a_limited_run_keeps_two_jobs_in_flight_and_a_free_run_passes_it(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
         # 240 records at 1200/min in 12 jobs: 12 s or more. Its jobs wait for tokens inside
-        # the workers, so it keeps only 2 in flight (1200/min is under one job's 6000/min);
-        # it used to send all 12 at once and hold six workers asleep.
+        # the workers, so until its jobs' size is read (30 s) it keeps 2 in flight (1200/min
+        # is under one job's 6000/min); it used to send all 12 at once and hold six workers
+        # asleep while other runs' jobs queued behind them.
         limited = manager.run(PIPELINE, params(total=240, per_job=20))
         free_channel = f"{channel}-free"
         try:
@@ -167,6 +186,7 @@ class TestOtherRunsAreNotStarved:
 
         assert stats["state"] == "completed", stats
         assert max(in_flight) <= 2, in_flight
+        assert _most_at_once(manager.jobs(limited)) <= 2
         assert_exactly_once(sink, channel, range(1, 241))
         assert stats["record_rate"]["jobs_limited"] == 12, stats["record_rate"]
         assert stats["record_rate"]["records"] == 240, stats["record_rate"]
