@@ -91,7 +91,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_analytics_api.py::test_the_jobs_the_workers_ran_are_the_history_the_api_answers",
     "tests/e2e_distributed/test_analytics_api.py::test_with_clickhouse_down_the_history_is_a_503_and_the_status_answers",
 ]
-e2e_exempt = { "reflowfy/analytics/queries.py:691-693" = "a run with more than 500 child runs (MAX_LINEAGE); e2e runs start two; unit-tested (test_more_children_than_listed_is_truncated)", "reflowfy/analytics/queries.py:807" = "a clickhouse-connect that reads a named tuple as a plain one; the installed release reads it as a dict; unit-tested (test_every_attempt_with_its_steps)", "reflowfy/reflow_manager/analytics_routes.py:89" = "the e2e stack runs with ANALYTICS_ENABLED; analytics off is unit-tested (test_every_route_says_how_to_turn_it_on)" }
+e2e_exempt = { "reflowfy/analytics/queries.py:691-693" = "a run with more than 500 child runs (MAX_LINEAGE); e2e runs start two; unit-tested (test_more_children_than_listed_is_truncated)", "reflowfy/analytics/queries.py:807" = "a clickhouse-connect that reads a named tuple as a plain one; the installed release reads it as a dict; unit-tested (test_every_attempt_with_its_steps)", "reflowfy/reflow_manager/analytics_routes.py:95" = "the e2e stack runs with ANALYTICS_ENABLED; analytics off is unit-tested (test_every_route_says_how_to_turn_it_on)" }
 
 [cover.observability]
 logs = [
