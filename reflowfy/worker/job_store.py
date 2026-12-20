@@ -26,6 +26,7 @@ from reflowfy.execution.content_dedup import (
 )
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
+from reflowfy.store.db_clock import utc_now
 from reflowfy.store.db_settings import async_connect_args
 from reflowfy.store.db_settings import database_url as env_database_url
 from reflowfy.store.models import Execution, Job, PipelineStart
@@ -325,7 +326,7 @@ class JobStore:
                 update_data: Dict[str, Any] = {
                     "state": state,
                     "updated_at": now,
-                    "completed_at": now,
+                    "completed_at": utc_now(),  # the database's clock, not this worker's
                     "processed_records": stats.records_output,
                     "stats": stats.to_dict(),
                 }

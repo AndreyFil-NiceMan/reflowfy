@@ -332,6 +332,9 @@ configure_workspace() {
     # The generated docker-compose.yml forwards these from .env via ${VAR} interpolation,
     # so we set them in .env rather than as compose keys (avoids duplicate-key errors).
     printf '\nLOG_DESTINATION=elastic\nELASTIC_LOG_URL=http://reflofy-e2e-elasticsearch:9200\n' >> .env
+    # Trace as production does with a collector: the services export their spans to
+    # the mock HTTP server's OTLP receiver (/v1/traces), and log lines carry trace.id.
+    printf 'OTEL_EXPORTER_OTLP_ENDPOINT=http://reflofy-e2e-mock-http:8091\n' >> .env
 
     # Point Kafka to the internal e2e-kafka container
     sed -i "s|KAFKA_BOOTSTRAP_SERVERS: 'ignored:9092'|KAFKA_BOOTSTRAP_SERVERS: 'reflofy-e2e-kafka:29092'|g" docker-compose.yml

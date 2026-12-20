@@ -134,6 +134,9 @@ def _apply_column_migrations() -> None:
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL "
         "DEFAULT FALSE",
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused_at TIMESTAMP",
+        # When a child-run request last changed status (database clock); backfilled below
+        "ALTER TABLE pipeline_starts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP "
+        "NOT NULL DEFAULT (timezone('UTC', statement_timestamp()))",
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused_reason TEXT",
         # Bulk retention deletes leave dead tuples; vacuum at 2% instead of the 20% default
         "ALTER TABLE jobs SET (autovacuum_vacuum_scale_factor = 0.02, "
@@ -151,6 +154,11 @@ def _apply_column_migrations() -> None:
         ("executions", "hooks_finished_at"): (
             "UPDATE executions SET hooks_finished_at = hooks_fired_at "
             "WHERE hooks_fired_at IS NOT NULL"
+        ),
+        # The ADD COLUMN gave every older row the time of the migration: their last
+        # change is when they were started or failed, else when they were asked for.
+        ("pipeline_starts", "updated_at"): (
+            "UPDATE pipeline_starts SET updated_at = coalesce(started_at, created_at)"
         ),
     }
 
@@ -200,6 +208,8 @@ INDEXES = {
     "idx_executions_pipeline_created_at": (
         "ON executions(pipeline_name, created_at DESC, execution_id DESC)"
     ),
+    # Child-run requests changed since a point, in a stable order (the history sync)
+    "idx_pipeline_starts_updated_at": "ON pipeline_starts(updated_at, execution_id)",
 }
 
 # Session advisory lock held by the one process building indexes ("reflowfy" + "idx")

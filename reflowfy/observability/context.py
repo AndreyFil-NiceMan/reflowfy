@@ -3,6 +3,11 @@
 A record factory (not a logger Filter) is used so the fields land on records from
 *any* logger, including children like 'reflowfy.worker.executor', regardless of
 propagation.
+
+The same factory adds the current span's ECS ``trace.id`` and ``span.id`` when one is
+recording, so a line in Elasticsearch carries the id of the trace it belongs to. Taken
+when the record is made, in the caller's context: the Elasticsearch handler formats
+on a thread of its own, where no span is current.
 """
 
 import contextvars
@@ -11,6 +16,8 @@ import inspect
 import logging
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Generator, TypeVar
+
+from opentelemetry import trace
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -39,6 +46,14 @@ class _ContextFieldsDict(Dict[str, Any]):
         return super().__contains__(key)
 
 
+def _trace_fields() -> Dict[str, str]:
+    """The current span's ECS ids (hex, as Elastic APM and OTLP write them), if any."""
+    span = trace.get_current_span().get_span_context()
+    if not span.is_valid:
+        return {}
+    return {"trace.id": format(span.trace_id, "032x"), "span.id": format(span.span_id, "016x")}
+
+
 def install_context_filter() -> None:
     """Install the context-injecting record factory. Idempotent."""
     global _installed
@@ -49,6 +64,9 @@ def install_context_filter() -> None:
     def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
         record = old_factory(*args, **kwargs)
         fields = _ctx.get()
+        trace_fields = _trace_fields()
+        if trace_fields:
+            fields = {**fields, **trace_fields}
         if fields:
             values = _ContextFieldsDict(record.__dict__)
             values.update(fields)

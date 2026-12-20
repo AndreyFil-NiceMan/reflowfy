@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
 )
+from reflowfy.store.db_clock import utc_now
 from reflowfy.store.states import DLQStatus, PipelineStartStatus, ScheduleEnabled
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -431,6 +432,13 @@ class PipelineStart(Base):
         nullable=False,
     )
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Set on insert and on every change (pending -> started | failed), on the database's
+    # clock: a reader of the rows changed since a point sees a start again once it has
+    # started or failed. ``onupdate`` covers the poller's writes, the default the
+    # worker's insert. Older rows are backfilled by the migration that adds it.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now(), onupdate=utc_now()
+    )
 
     def to_dict(self) -> Dict[str, Any]:
         """The row without its records (they can be large): their count instead."""
@@ -447,6 +455,7 @@ class PipelineStart(Base):
             "error": self.error,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "started_at": self.started_at.isoformat() if self.started_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
 
 

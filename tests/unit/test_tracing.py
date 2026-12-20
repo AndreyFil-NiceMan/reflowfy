@@ -1,6 +1,6 @@
 """init_tracing / instrument_fastapi: on with an OTLP endpoint, inert without one.
 
-The OTel globals (tracer provider, logging instrumentation) are process-wide and
+The OTel globals (the tracer provider) are process-wide and
 set-once, so every test stubs the pieces init_tracing would install rather than
 installing them for real.
 """
@@ -12,7 +12,6 @@ from fastapi import FastAPI
 
 import opentelemetry.exporter.otlp.proto.http.trace_exporter as otlp_exporter
 import opentelemetry.instrumentation.fastapi as otel_fastapi
-import opentelemetry.instrumentation.logging as otel_logging
 import opentelemetry.sdk.trace.export as sdk_export
 from reflowfy.observability import tracing
 
@@ -41,19 +40,13 @@ class _FakeProcessor:
 
 @pytest.fixture
 def otel(monkeypatch) -> Dict[str, List[Any]]:
-    """Stub exporter, processor, provider install and logging instrumentation."""
-    seen: Dict[str, List[Any]] = {"providers": [], "logging": []}
+    """Stub exporter, processor and provider install."""
+    seen: Dict[str, List[Any]] = {"providers": []}
 
     monkeypatch.setattr(tracing, "_initialized", False)
     monkeypatch.setattr(otlp_exporter, "OTLPSpanExporter", _FakeExporter)
     monkeypatch.setattr(sdk_export, "BatchSpanProcessor", _FakeProcessor)
     monkeypatch.setattr(tracing.trace, "set_tracer_provider", seen["providers"].append)
-
-    class _FakeLoggingInstrumentor:
-        def instrument(self, **kwargs: Any) -> None:
-            seen["logging"].append(kwargs)
-
-    monkeypatch.setattr(otel_logging, "LoggingInstrumentor", _FakeLoggingInstrumentor)
     return seen
 
 
@@ -62,7 +55,6 @@ class TestInitTracing:
         monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
         tracing.init_tracing("api")
         assert otel["providers"] == []
-        assert otel["logging"] == []
         assert tracing._initialized is False
 
     def test_blank_endpoint_counts_as_disabled(self, monkeypatch, otel):
@@ -82,7 +74,6 @@ class TestInitTracing:
         processors = provider._active_span_processor._span_processors
         assert [type(p) for p in processors] == [_FakeProcessor]
         assert isinstance(processors[0].exporter, _FakeExporter)
-        assert otel["logging"] == [{"set_logging_format": False}]
         assert tracing._initialized is True
 
     def test_otel_service_name_env_wins(self, monkeypatch, otel):
@@ -96,19 +87,6 @@ class TestInitTracing:
         tracing.init_tracing("api")
         tracing.init_tracing("api")
         assert len(otel["providers"]) == 1
-
-    def test_logging_instrumentation_failure_does_not_break_init(self, monkeypatch, otel):
-        class _Broken:
-            def instrument(self, **kwargs: Any) -> None:
-                raise RuntimeError("already instrumented")
-
-        monkeypatch.setattr(otel_logging, "LoggingInstrumentor", _Broken)
-        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://apm:4318")
-
-        tracing.init_tracing("api")
-
-        assert len(otel["providers"]) == 1
-        assert tracing._initialized is True
 
 
 class TestInstrumentFastapi:

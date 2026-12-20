@@ -28,16 +28,9 @@ def init_tracing(service_name: str = "reflowfy") -> None:
     )
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
     trace.set_tracer_provider(provider)
-    try:
-        from opentelemetry.instrumentation.logging import LoggingInstrumentor
-
-        LoggingInstrumentor().instrument(set_logging_format=False)
-    except ImportError:
-        pass  # optional package: trace ids are not added to log records
-    except Exception:
-        logging.getLogger(__name__).warning(
-            "Log trace correlation not enabled", exc_info=True, extra={"event": "tracing_error"}
-        )
+    # Log lines carry trace.id / span.id from the log record factory
+    # (observability.context), not from opentelemetry-instrumentation-logging, whose
+    # otelTraceID / otelSpanID fields are not the ECS names Kibana correlates on.
     _initialized = True
 
 

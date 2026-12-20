@@ -328,7 +328,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_says_what_started_it_and_what_each_workers_steps_did",
     "tests/e2e_distributed/test_cov_c_destinations.py::TestRetryAfter::test_job_retry_waits_what_retry_after_says",
 ]
-e2e_exempt = { "reflowfy/worker/job_store.py:524-524" = "the failed job's earlier retries could not be read (a database error between the job's own writes); unit-tested (test_job_retry_worker.py::test_no_retry_is_scheduled_when_earlier_retries_cannot_be_read)" }
+e2e_exempt = { "reflowfy/worker/job_store.py:525-525" = "the failed job's earlier retries could not be read (a database error between the job's own writes); unit-tested (test_job_retry_worker.py::test_no_retry_is_scheduled_when_earlier_retries_cannot_be_read)" }
 
 [cover.observability]
 stats = ["destination_type", "error_history"]
@@ -551,8 +551,81 @@ e2e = [
     "tests/e2e/destinations/test_kafka_lag_health_check.py::TestKafkaLagHealthCheck::test_low_lag_allows_dispatch",
     "tests/e2e/destinations/test_kafka_lag_health_check.py::TestKafkaLagHealthCheck::test_a_topic_with_no_partitions_yet_counts_no_lag",
 ]
-e2e_exempt = { "reflowfy/worker/presence.py:1-173" = "the worker process only exists in distributed mode; the local e2e stack has none and never imports this module. Distributed: test_the_workers_hold_every_partition_and_report_the_jobs_they_ran; unit: test_worker_presence.py", "reflowfy/worker/consumer.py:14-14" = "KafkaJobConsumer runs only in a distributed worker, never imported by the local e2e stack; distributed test and test_worker_presence.py::TestTheConsumerBeats", "reflowfy/worker/consumer.py:19-19" = "KafkaJobConsumer runs only in a distributed worker, never imported by the local e2e stack; distributed test and test_worker_presence.py::TestTheConsumerBeats", "reflowfy/worker/consumer.py:82-83" = "KafkaJobConsumer runs only in a distributed worker, never imported by the local e2e stack; distributed test and test_worker_presence.py::TestTheConsumerBeats", "reflowfy/worker/consumer.py:163-173" = "the heartbeat task around the consume loop of a distributed worker; distributed test and test_worker_presence.py::TestTheConsumerBeats::test_a_drained_worker_registered_then_stopped_before_its_engine_closed", "reflowfy/worker/consumer.py:250-254" = "the job in hand of a distributed worker's message; distributed test and test_worker_presence.py::TestTheConsumerBeats", "reflowfy/worker/consumer.py:302-307" = "the partitions a distributed worker's consumer group gave it; distributed test and test_worker_presence.py::TestTheConsumerBeats", "reflowfy/worker/executor.py:231-231" = "only the Kafka consumer sets on_outcome (its presence row); the local e2e stack runs jobs through LocalDispatcher, which sets none; distributed test and test_worker_presence.py::TestTheConsumerBeats", "reflowfy/worker/job_store.py:84-84" = "the session factory the consumer hands its presence row; only a distributed worker asks for it; test_worker_presence.py::TestTheConsumerBeats", "reflowfy/store/models.py:549-549" = "a worker_processes row turned into a dict: the local e2e stack has no worker process to write one; distributed test and test_rows_are_online_stale_or_stopped_and_old_ones_are_not_listed", "reflowfy/reflow_manager/app.py:172-172" = "the manager reporting itself down while its database is not initialized yet: no e2e test asks /system/health during a manager start whose Postgres is unreachable; unit-tested (test_the_manager_route_reports_its_mode_and_state)", "reflowfy/reflow_manager/app.py:174-174" = "the manager reporting a component that failed to start (scheduler, poller): no e2e test makes one fail; unit-tested (test_the_manager_route_reports_its_mode_and_state)", "reflowfy/reflow_manager/system_health.py:52-62" = "a health probe that raises: no e2e test takes Postgres or Kafka down while it asks; unit-tested (test_kafka_down_is_down_and_logged, test_postgres_down_makes_the_workers_unknown)", "reflowfy/reflow_manager/system_health.py:72-73" = "a database that is not PostgreSQL: the e2e stack runs Postgres; unit-tested on SQLite (test_a_round_trip_on_another_database)", "reflowfy/reflow_manager/system_health.py:86-86" = "90 % of max_connections in use: the e2e stack uses a few of 100; unit-tested (test_connections_of_max_on_postgresql)", "reflowfy/reflow_manager/system_health.py:101-109" = "a worker_processes row: the local e2e stack has no worker process to write one; distributed test and test_rows_are_online_stale_or_stopped_and_old_ones_are_not_listed", "reflowfy/reflow_manager/system_health.py:117-142" = "the workers component of distributed mode (local mode says the manager runs the jobs); distributed test and TestWorkers", "reflowfy/reflow_manager/system_health.py:147-165" = "the Kafka probe of distributed mode: the local e2e manager has no job topic; distributed test and TestKafka", "reflowfy/reflow_manager/system_health.py:169-172" = "the guarded Kafka probe of distributed mode; distributed test and test_kafka_down_is_down_and_logged", "reflowfy/reflow_manager/system_health.py:181-182" = "Postgres failing the probe: no e2e test takes Postgres down while it asks; unit-tested (test_postgres_down_makes_the_workers_unknown)", "reflowfy/reflow_manager/system_health.py:185-187" = "worker rows that cannot be read: e2e runs against a migrated schema; unit-tested (test_unreadable_worker_rows)", "reflowfy/reflow_manager/system_health.py:205-210" = "the Kafka probe beside the database part, distributed mode only; distributed test and test_distributed_mode_checks_partitions_against_the_workers", "reflowfy/reflow_manager/system_health.py:216-216" = "the kafka component, distributed mode only; distributed test and test_distributed_mode_checks_partitions_against_the_workers", "reflowfy/reflow_manager/system_health.py:222-231" = "the workers of distributed mode; distributed test, test_postgres_down_makes_the_workers_unknown and test_distributed_mode_checks_partitions_against_the_workers" }
+e2e_exempt = { "reflowfy/worker/presence.py:1-173" = "the worker process only exists in distributed mode; the local e2e stack has none and never imports this module. Distributed: test_the_workers_hold_every_partition_and_report_the_jobs_they_ran; unit: test_worker_presence.py", "reflowfy/worker/consumer.py:14-14" = "KafkaJobConsumer runs only in a distributed worker, never imported by the local e2e stack; distributed test and test_worker_presence.py::TestTheConsumerBeats", "reflowfy/worker/consumer.py:19-19" = "KafkaJobConsumer runs only in a distributed worker, never imported by the local e2e stack; distributed test and test_worker_presence.py::TestTheConsumerBeats", "reflowfy/worker/consumer.py:82-83" = "KafkaJobConsumer runs only in a distributed worker, never imported by the local e2e stack; distributed test and test_worker_presence.py::TestTheConsumerBeats", "reflowfy/worker/consumer.py:163-173" = "the heartbeat task around the consume loop of a distributed worker; distributed test and test_worker_presence.py::TestTheConsumerBeats::test_a_drained_worker_registered_then_stopped_before_its_engine_closed", "reflowfy/worker/consumer.py:250-254" = "the job in hand of a distributed worker's message; distributed test and test_worker_presence.py::TestTheConsumerBeats", "reflowfy/worker/consumer.py:302-307" = "the partitions a distributed worker's consumer group gave it; distributed test and test_worker_presence.py::TestTheConsumerBeats", "reflowfy/worker/executor.py:231-231" = "only the Kafka consumer sets on_outcome (its presence row); the local e2e stack runs jobs through LocalDispatcher, which sets none; distributed test and test_worker_presence.py::TestTheConsumerBeats", "reflowfy/worker/job_store.py:85-85" = "the session factory the consumer hands its presence row; only a distributed worker asks for it; test_worker_presence.py::TestTheConsumerBeats", "reflowfy/store/models.py:558-558" = "a worker_processes row turned into a dict: the local e2e stack has no worker process to write one; distributed test and test_rows_are_online_stale_or_stopped_and_old_ones_are_not_listed", "reflowfy/reflow_manager/app.py:172-172" = "the manager reporting itself down while its database is not initialized yet: no e2e test asks /system/health during a manager start whose Postgres is unreachable; unit-tested (test_the_manager_route_reports_its_mode_and_state)", "reflowfy/reflow_manager/app.py:174-174" = "the manager reporting a component that failed to start (scheduler, poller): no e2e test makes one fail; unit-tested (test_the_manager_route_reports_its_mode_and_state)", "reflowfy/reflow_manager/system_health.py:52-62" = "a health probe that raises: no e2e test takes Postgres or Kafka down while it asks; unit-tested (test_kafka_down_is_down_and_logged, test_postgres_down_makes_the_workers_unknown)", "reflowfy/reflow_manager/system_health.py:72-73" = "a database that is not PostgreSQL: the e2e stack runs Postgres; unit-tested on SQLite (test_a_round_trip_on_another_database)", "reflowfy/reflow_manager/system_health.py:86-86" = "90 % of max_connections in use: the e2e stack uses a few of 100; unit-tested (test_connections_of_max_on_postgresql)", "reflowfy/reflow_manager/system_health.py:101-109" = "a worker_processes row: the local e2e stack has no worker process to write one; distributed test and test_rows_are_online_stale_or_stopped_and_old_ones_are_not_listed", "reflowfy/reflow_manager/system_health.py:117-142" = "the workers component of distributed mode (local mode says the manager runs the jobs); distributed test and TestWorkers", "reflowfy/reflow_manager/system_health.py:147-165" = "the Kafka probe of distributed mode: the local e2e manager has no job topic; distributed test and TestKafka", "reflowfy/reflow_manager/system_health.py:169-172" = "the guarded Kafka probe of distributed mode; distributed test and test_kafka_down_is_down_and_logged", "reflowfy/reflow_manager/system_health.py:181-182" = "Postgres failing the probe: no e2e test takes Postgres down while it asks; unit-tested (test_postgres_down_makes_the_workers_unknown)", "reflowfy/reflow_manager/system_health.py:185-187" = "worker rows that cannot be read: e2e runs against a migrated schema; unit-tested (test_unreadable_worker_rows)", "reflowfy/reflow_manager/system_health.py:205-210" = "the Kafka probe beside the database part, distributed mode only; distributed test and test_distributed_mode_checks_partitions_against_the_workers", "reflowfy/reflow_manager/system_health.py:216-216" = "the kafka component, distributed mode only; distributed test and test_distributed_mode_checks_partitions_against_the_workers", "reflowfy/reflow_manager/system_health.py:222-231" = "the workers of distributed mode; distributed test, test_postgres_down_makes_the_workers_unknown and test_distributed_mode_checks_partitions_against_the_workers" }
 e2e_dist = ["tests/e2e_distributed/test_manager_routes.py::TestSystemHealth::test_the_workers_hold_every_partition_and_report_the_jobs_they_ran", "tests/e2e_distributed/test_ui_gateway.py::test_the_platform_health_reads_the_kafka_lag_and_the_workers_through_the_api"]
 
 [cover.observability]
 logs = ["worker_registered", "worker_heartbeat_failed", "worker_heartbeat_restored", "worker_stopped", "worker_stop_not_recorded", "system_health_probe_failed"]
+
+[[cover]]
+what = """History prerequisites (batch 3, item 2; the ClickHouse design's phase 1, items 4-6, 9
+and 10). One clock for completed_at: every write of jobs.completed_at (the worker's outcome,
+the manager's cancel, its lease sweep, update_job_state) and executions.completed_at (any
+terminal transition) is the database's UTC time (store/db_clock.py utc_now:
+timezone('UTC', statement_timestamp()) on Postgres), so a worker whose clock runs behind no
+longer stamps its jobs out of order. pipeline_starts.updated_at, set by the database on insert
+and on every status change (column default/onupdate), migrated with a backfill
+(coalesce(started_at, created_at)) and indexed (updated_at, execution_id), returned with the
+row. FAILED_EXECUTION_RETENTION_HOURS (168): the retention sweep keeps an execution with a
+failed job that long, never less than EXECUTION_RETENTION_HOURS (0 keeps them forever), so
+/retry-failed still has its jobs; the sweep deletes in chunks of 1000 executions and takes a
+purged run's finished pipeline_starts rows, which were never deleted (a pending one is the
+poller's). Log lines carry the current span's ECS trace.id / span.id, taken by the log record
+factory when the record is made (the Elasticsearch handler formats on its own thread),
+replacing opentelemetry-instrumentation-logging's otelTraceID fields (dependency removed). The
+e2e stacks export their spans to an OTLP receiver in the mock HTTP server, and the distributed
+workers ship their logs to Elasticsearch too."""
+source = [
+    "reflowfy/store/db_clock.py",
+    "reflowfy/store/models.py",
+    "reflowfy/worker/job_store.py",
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/content_dedup_scheduler.py",
+    "reflowfy/observability/context.py",
+    "reflowfy/observability/logging.py",
+    "reflowfy/observability/tracing.py",
+]
+unit = [
+    "tests/unit/test_db_clock.py::TestTheConstruct::test_postgres_reads_the_utc_wall_time_of_the_statement",
+    "tests/unit/test_db_clock.py::TestTheConstruct::test_sqlite_reads_its_utc_now_with_milliseconds",
+    "tests/unit/test_db_clock.py::TestTheManagersWrites::test_an_execution_ends_on_the_database_clock",
+    "tests/unit/test_db_clock.py::TestTheManagersWrites::test_a_cancelled_job_ends_on_the_database_clock",
+    "tests/unit/test_db_clock.py::TestTheManagersWrites::test_a_job_failed_by_the_lease_sweep_ends_on_the_database_clock",
+    "tests/unit/test_db_clock.py::TestTheManagersWrites::test_update_job_state_ends_a_job_on_the_database_clock",
+    "tests/unit/test_db_clock.py::test_a_worker_whose_clock_runs_behind_stamps_the_database_time",
+    "tests/unit/test_db_clock.py::TestPipelineStartsUpdatedAt::test_an_insert_stamps_it",
+    "tests/unit/test_db_clock.py::TestPipelineStartsUpdatedAt::test_every_status_change_moves_it",
+    "tests/unit/test_content_dedup_sweep.py::test_purge_executions_removes_old_finished_with_jobs",
+    "tests/unit/test_content_dedup_sweep.py::TestFailedRunsAreKeptLonger::test_a_run_with_a_failed_job_outlives_the_others_until_its_own_window",
+    "tests/unit/test_content_dedup_sweep.py::TestFailedRunsAreKeptLonger::test_its_window_is_never_shorter_than_the_ordinary_one",
+    "tests/unit/test_content_dedup_sweep.py::TestFailedRunsAreKeptLonger::test_zero_keeps_failed_runs_forever_and_the_others_go",
+    "tests/unit/test_content_dedup_sweep.py::TestFailedRunsAreKeptLonger::test_an_ordinary_window_of_zero_keeps_every_run_failed_or_not",
+    "tests/unit/test_content_dedup_sweep.py::test_the_start_requests_of_a_purged_run_go_with_it_unless_still_pending",
+    "tests/unit/test_content_dedup_sweep.py::test_expired_runs_are_purged_in_chunks_until_none_is_left",
+    "tests/unit/test_content_dedup_scheduler.py::test_a_sweep_purges_expired_hashes_and_executions_and_commits",
+    "tests/unit/test_content_dedup_scheduler.py::test_the_start_line_states_both_execution_windows",
+    "tests/unit/test_log_trace_ids.py::test_a_line_inside_a_span_carries_its_ecs_ids",
+    "tests/unit/test_log_trace_ids.py::test_a_line_outside_any_span_carries_none",
+    "tests/unit/test_log_trace_ids.py::test_the_ids_sit_beside_the_bound_context",
+    "tests/unit/test_log_trace_ids.py::test_a_record_formatted_on_another_thread_keeps_the_callers_ids",
+    "tests/unit/test_log_trace_ids.py::test_the_factory_is_installed_once",
+    "tests/unit/test_tracing.py::TestInitTracing::test_enabled_installs_provider_named_after_service",
+    "tests/unit/test_database.py",
+]
+e2e = [
+    "tests/e2e/test_history_housekeeping.py::test_a_jobs_log_lines_carry_the_ids_of_the_spans_it_exported",
+    "tests/e2e/test_history_housekeeping.py::test_a_start_requests_updated_at_moves_when_it_is_started",
+    "tests/e2e/test_history_housekeeping.py::test_the_retention_sweep_keeps_a_run_with_failed_jobs",
+    "tests/e2e/test_execution_lifecycle.py::TestCancelExecution::test_cancel_a_running_execution",
+]
+e2e_exempt = { "reflowfy/store/db_clock.py:38-38" = "the SQLite form of utc_now: the services run on Postgres; it exists for the unit tests' SQLite (test_sqlite_reads_its_utc_now_with_milliseconds)", "reflowfy/reflow_manager/job_manager.py:322-322" = "update_job_state ends a job only for a message Kafka refuses (the drive loop's on_unsendable), distributed mode only; distributed test_a_job_over_the_kafka_message_limit_never_completes_with_data_missing and unit test_update_job_state_ends_a_job_on_the_database_clock", "reflowfy/reflow_manager/content_dedup_scheduler.py:93-94" = "EXECUTION_RETENTION_HOURS=0 (keep everything): the e2e stack runs the default 24 h; unit-tested (test_an_ordinary_window_of_zero_keeps_every_run_failed_or_not)" }
+e2e_dist = [
+    "tests/e2e_distributed/test_history_housekeeping.py::test_each_job_a_worker_ran_logs_the_ids_of_its_exported_span",
+    "tests/e2e_distributed/test_history_housekeeping.py::test_a_child_runs_start_request_moves_its_updated_at",
+    "tests/e2e_distributed/test_abstract_pipelines.py::TestDelivery::test_a_job_over_the_kafka_message_limit_never_completes_with_data_missing",
+]
+
+[cover.observability]
+logs = ["executions_purged", "sweeper_start"]

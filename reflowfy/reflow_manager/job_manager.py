@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import exists, func, insert, or_
+from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Execution, Job
 from reflowfy.store.states import ExecutionState, JobState
 
@@ -194,7 +195,7 @@ class JobManager:
             self.db.query(Job)
             .filter(Job.execution_id == execution_id, Job.state.in_(JobState.UNSTARTED))
             .update(
-                {"state": JobState.CANCELLED, "completed_at": now, "updated_at": now},
+                {"state": JobState.CANCELLED, "completed_at": utc_now(), "updated_at": now},
                 synchronize_session=False,
             )
         )
@@ -272,7 +273,7 @@ class JobManager:
                         f"Worker lost: no result within {running_lease_seconds:.0f}s, "
                         f"{max_attempts} attempt(s)"
                     ),
-                    "completed_at": now,
+                    "completed_at": utc_now(),
                     "updated_at": now,
                 },
                 synchronize_session=False,
@@ -318,7 +319,7 @@ class JobManager:
         }
 
         if state in JobState.FINISHED:  # deduplicated is finished too
-            update_data["completed_at"] = datetime.now(timezone.utc).replace(tzinfo=None)
+            update_data["completed_at"] = utc_now()
         if processed_records is not None:
             update_data["processed_records"] = processed_records
         if error_message:

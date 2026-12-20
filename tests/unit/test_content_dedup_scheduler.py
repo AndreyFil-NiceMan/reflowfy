@@ -155,7 +155,13 @@ def test_a_sweep_purges_expired_hashes_and_executions_and_commits(sessions, capl
     assert [j.job_id for j in db.query(Job)] == ["jl"]
     messages = [r.getMessage() for r in caplog.records]
     assert "Content Dedup Sweeper purged 1 expired hash(es)" in messages
-    assert any("purged 1 execution(s) older than 24h" in m for m in messages)
+    assert (
+        "Retention sweeper purged 1 execution(s) with their jobs (0 with failed jobs, "
+        "kept 168h; the others 24h) and 0 child-run request(s)"
+    ) in messages
+    (purged,) = [r for r in caplog.records if getattr(r, "event", None) == "executions_purged"]
+    assert (purged.executions_purged, purged.failed_executions_purged) == (1, 0)
+    assert purged.pipeline_starts_purged == 0
 
 
 def test_start_and_stop_are_idempotent(sessions, monkeypatch):
@@ -188,3 +194,27 @@ def test_the_module_singleton_starts_and_stops(sessions, monkeypatch):
     assert sweep_mod._sweeper is None
     assert not sweeper._running
     sweep_mod.stop_content_dedup_scheduler()
+
+
+def test_the_start_line_states_both_execution_windows(sessions, monkeypatch, caplog):
+    _count_sweeps(monkeypatch)
+    scheduler = ContentDedupScheduler(
+        sweep_interval=900, execution_retention_hours=24, failed_execution_retention_hours=72
+    )
+    stop = _stepped(scheduler)
+    with caplog.at_level(logging.INFO, logger=sweep_mod.__name__):
+        scheduler.start()
+        try:
+            stop.wait_for_sweep()
+        finally:
+            scheduler.stop()
+
+    (started,) = [r for r in caplog.records if getattr(r, "event", None) == "sweeper_start"]
+    assert started.getMessage() == (
+        "Content Dedup Sweeper started (every 900s, retain 24h; executions 24h, "
+        "with failed jobs 72h; 0 = forever)"
+    )
+    assert (started.execution_retention_hours, started.failed_execution_retention_hours) == (
+        24,
+        72,
+    )

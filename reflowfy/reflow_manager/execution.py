@@ -4,6 +4,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Any, List, Mapping, Optional, Tuple, cast
+from reflowfy.store.db_clock import utc_now
 from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.orm import Session
 from reflowfy.store.models import Execution, Job
@@ -322,7 +323,7 @@ class ExecutionManager:
             # The first time only: a resume or a reopen keeps when the run began.
             values["started_at"] = func.coalesce(Execution.started_at, now)
         if state in self.TERMINAL_STATES:
-            values["completed_at"] = now
+            values["completed_at"] = utc_now()  # one clock for every manager
             # Written on every end, so the flag always describes the latest one (a run
             # reopened by /retry-failed that then fetches records is no longer no_data).
             values["no_data"] = no_data

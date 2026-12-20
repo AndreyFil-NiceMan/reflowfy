@@ -8,12 +8,13 @@ worker that crashed between claiming a hash and finishing the send.
 import logging
 import os
 from datetime import datetime, timezone, timedelta
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, exists, or_, select
 from sqlalchemy.orm import Session
 
-from reflowfy.store.models import Execution, Job, ProcessedRecord
+from reflowfy.store.models import Execution, Job, PipelineStart, ProcessedRecord
+from reflowfy.store.states import JobState, PipelineStartStatus
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.periodic import PeriodicTask
 
@@ -22,6 +23,9 @@ logger = logging.getLogger(__name__)
 CONTENT_DEDUP_RETENTION_HOURS = int(os.getenv("CONTENT_DEDUP_RETENTION_HOURS", "24"))
 # Default 24h; 0 = keep executions/jobs forever.
 EXECUTION_RETENTION_HOURS = int(os.getenv("EXECUTION_RETENTION_HOURS", "24"))
+# An execution with failed jobs is kept this long instead (default 7 days), so
+# /executions/{id}/retry-failed still has its jobs to requeue; 0 = keep them forever.
+FAILED_EXECUTION_RETENTION_HOURS = int(os.getenv("FAILED_EXECUTION_RETENTION_HOURS", "168"))
 CONTENT_DEDUP_SWEEP_INTERVAL = int(os.getenv("CONTENT_DEDUP_SWEEP_INTERVAL_SECONDS", "3600"))
 
 
@@ -59,20 +63,67 @@ def purge_expired_content(
     )
 
 
+class Purged(NamedTuple):
+    """What one retention sweep deleted."""
+
+    executions: int
+    with_failed_jobs: int  # of those, executions kept for the failed-run window
+    pipeline_starts: int  # the start requests those executions' jobs made
+
+
+# Executions per DELETE round (their ids are read first, then their rows deleted).
+EXECUTION_PURGE_CHUNK = 1000
+
+
 def purge_expired_executions(
-    db: Session, retention_hours: int, now: Optional[datetime] = None
-) -> int:
-    """Delete finished executions (and their jobs) older than retention_hours. Returns count."""
+    db: Session,
+    retention_hours: int,
+    now: Optional[datetime] = None,
+    failed_retention_hours: int = FAILED_EXECUTION_RETENTION_HOURS,
+    chunk: int = EXECUTION_PURGE_CHUNK,
+) -> Purged:
+    """Delete finished executions older than their window, with their jobs and the
+    ``pipeline_starts`` rows they asked for, committing every ``chunk`` executions.
+
+    ``retention_hours`` 0 keeps every execution. One with a failed job is kept
+    ``failed_retention_hours`` instead, so its retry stays possible, and never less
+    than the others (0 keeps those forever). A start request still ``pending`` is left
+    to the poller, which starts or fails it within seconds; the next sweep takes it.
+    """
     if retention_hours <= 0:
-        return 0
+        return Purged(0, 0, 0)
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
-    # completed_at is only set on terminal executions, so running ones are never touched.
-    expired = select(Execution.execution_id).where(
-        Execution.completed_at < now - timedelta(hours=retention_hours)
+    has_failed_job = exists().where(
+        Job.execution_id == Execution.execution_id, Job.state == JobState.FAILED
     )
-    db.execute(delete(Job).where(Job.execution_id.in_(expired)))
-    result = db.execute(delete(Execution).where(Execution.execution_id.in_(expired)))
-    return getattr(result, "rowcount", 0) or 0
+    # completed_at is only set on terminal executions, so running ones are never touched.
+    windows = [(Execution.completed_at < now - timedelta(hours=retention_hours)) & ~has_failed_job]
+    if failed_retention_hours > 0:
+        failed_hours = max(failed_retention_hours, retention_hours)
+        windows.append(
+            (Execution.completed_at < now - timedelta(hours=failed_hours)) & has_failed_job
+        )
+    expired_query = select(Execution.execution_id, has_failed_job).where(or_(*windows))
+    executions = with_failed = starts = 0
+    while True:
+        expired = db.execute(expired_query.limit(chunk)).all()
+        if not expired:
+            return Purged(executions, with_failed, starts)
+        ids = [row[0] for row in expired]
+        deleted_starts = db.execute(
+            delete(PipelineStart).where(
+                PipelineStart.parent_execution_id.in_(ids),
+                PipelineStart.status != PipelineStartStatus.PENDING,
+            )
+        )
+        db.execute(delete(Job).where(Job.execution_id.in_(ids)))
+        deleted = db.execute(delete(Execution).where(Execution.execution_id.in_(ids)))
+        db.commit()
+        executions += getattr(deleted, "rowcount", 0) or 0
+        with_failed += sum(1 for row in expired if row[1])
+        starts += getattr(deleted_starts, "rowcount", 0) or 0
+        if len(expired) < chunk:
+            return Purged(executions, with_failed, starts)
 
 
 class ContentDedupScheduler(PeriodicTask):
@@ -86,9 +137,11 @@ class ContentDedupScheduler(PeriodicTask):
         retention_hours: int = CONTENT_DEDUP_RETENTION_HOURS,
         sweep_interval: int = CONTENT_DEDUP_SWEEP_INTERVAL,
         execution_retention_hours: int = EXECUTION_RETENTION_HOURS,
+        failed_execution_retention_hours: int = FAILED_EXECUTION_RETENTION_HOURS,
     ):
         super().__init__()
         self.execution_retention_hours = execution_retention_hours
+        self.failed_execution_retention_hours = failed_execution_retention_hours
         self.retention_hours = retention_hours
         self.sweep_interval = sweep_interval
 
@@ -98,17 +151,29 @@ class ContentDedupScheduler(PeriodicTask):
 
     def _log_started(self) -> None:
         logger.info(
-            "Content Dedup Sweeper started (every %ss, retain %sh)",
+            "Content Dedup Sweeper started (every %ss, retain %sh; executions %sh, "
+            "with failed jobs %sh; 0 = forever)",
             self.sweep_interval,
             self.retention_hours,
-            extra={"event": "sweeper_start", "sweep_interval_s": self.sweep_interval},
+            self.execution_retention_hours,
+            self.failed_execution_retention_hours,
+            extra={
+                "event": "sweeper_start",
+                "sweep_interval_s": self.sweep_interval,
+                "execution_retention_hours": self.execution_retention_hours,
+                "failed_execution_retention_hours": self.failed_execution_retention_hours,
+            },
         )
 
     def tick(self) -> None:
         db = SessionLocal()
         try:
             deleted = purge_expired_content(db, self.retention_hours)
-            executions = purge_expired_executions(db, self.execution_retention_hours)
+            purged = purge_expired_executions(
+                db,
+                self.execution_retention_hours,
+                failed_retention_hours=self.failed_execution_retention_hours,
+            )
             db.commit()
             if deleted:
                 logger.info(
@@ -116,12 +181,21 @@ class ContentDedupScheduler(PeriodicTask):
                     deleted,
                     extra={"event": "dedup_hashes_purged", "hashes_purged": deleted},
                 )
-            if executions:
+            if purged.executions:
                 logger.info(
-                    "Retention sweeper purged %d execution(s) older than %dh with their jobs",
-                    executions,
+                    "Retention sweeper purged %d execution(s) with their jobs (%d with "
+                    "failed jobs, kept %dh; the others %dh) and %d child-run request(s)",
+                    purged.executions,
+                    purged.with_failed_jobs,
+                    max(self.failed_execution_retention_hours, self.execution_retention_hours),
                     self.execution_retention_hours,
-                    extra={"event": "executions_purged", "executions_purged": executions},
+                    purged.pipeline_starts,
+                    extra={
+                        "event": "executions_purged",
+                        "executions_purged": purged.executions,
+                        "failed_executions_purged": purged.with_failed_jobs,
+                        "pipeline_starts_purged": purged.pipeline_starts,
+                    },
                 )
         except Exception:
             db.rollback()

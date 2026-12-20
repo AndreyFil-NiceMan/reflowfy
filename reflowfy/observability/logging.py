@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple, cast
 
 from reflowfy.core.secrets import mask_url_passwords_in_text
+from reflowfy.observability.context import install_context_filter
 
 # Attributes every LogRecord has. Anything else on a record came from `extra=` or the
 # log_context() record factory, and is emitted — so a field passed to a log call can
@@ -144,6 +145,9 @@ def setup_logging(service_name: str = "reflowfy") -> logging.Logger:
     Honors LOG_DESTINATION (stdout|elastic|both), LOG_LEVEL, LOG_JSON.
     """
     logger = logging.getLogger("reflowfy")
+    # log_context fields and the current span's trace.id / span.id on every record,
+    # not only once something has called log_context.
+    install_context_filter()
     level = getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO)
     logger.setLevel(level)
 
