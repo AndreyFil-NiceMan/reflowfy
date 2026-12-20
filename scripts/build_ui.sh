@@ -17,7 +17,7 @@ if ! command -v npm >/dev/null 2>&1; then
 fi
 
 cd "$UI"
-if [ "${1:-}" != "--no-install" ]; then
+if [[ "${1:-}" != "--no-install" ]]; then
     # Exactly package-lock.json; no install scripts run.
     npm ci --ignore-scripts --no-audit --no-fund
 fi

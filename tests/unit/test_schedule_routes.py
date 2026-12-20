@@ -131,6 +131,15 @@ def test_list_schedules_with_the_next_fire_times(client, scheduled, db):
     assert rows[("nightly", "daily")]["upcoming_runs"] == []  # no longer declared: skipped too
 
 
+def test_the_fire_time_helper_bounds_itself_whoever_calls_it(db, scheduled):
+    from reflowfy.reflow_manager.schedule_routes import UPCOMING_MAX, _upcoming
+
+    row = db.query(PipelineSchedule).filter_by(pipeline_name="other").one()
+
+    assert len(_upcoming(row, 1000)) == UPCOMING_MAX
+    assert len(_upcoming(row, 1)) == 1
+
+
 @pytest.mark.parametrize("upcoming", [-1, 21])
 def test_list_schedules_upcoming_out_of_range_is_422(client, upcoming):
     assert client.get("/schedules", params={"upcoming": upcoming}).status_code == 422

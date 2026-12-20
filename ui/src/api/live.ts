@@ -36,7 +36,7 @@ const obj = (v: unknown): Row => (v && typeof v === 'object' && !Array.isArray(v
 /** The manager writes naive UTC timestamps; read them as UTC, not local time. */
 const iso = (v: unknown): string | null => {
   if (typeof v !== 'string') return null
-  return /[zZ]|[+-]\d\d:?\d\d$/.test(v) ? v : `${v}Z`
+  return /(?:[zZ]|[+-]\d\d:?\d\d)$/.test(v) ? v : `${v}Z`
 }
 
 // ---- Pipelines -----------------------------------------------------------------------------
@@ -272,12 +272,20 @@ export function withStats(e: Execution, s: Row): Execution {
 
 // ---- Jobs and errors -----------------------------------------------------------------------
 
+const ERROR_WORDS = /Error|Exception|Exit|Interrupt|Timeout/
+
 /** "Type: message" (the type may carry its module path) is how a job's error reads; anything
  * else is grouped under its first line. */
 export function splitError(text: string | null, fallbackType?: string | null): { type: string; message: string } {
   const first = (text ?? '').split('\n')[0].trim()
-  const m = /^((?:[a-z_]\w*\.)*[A-Z]\w*(?:Error|Exception|Exit|Interrupt|Timeout)\w*):\s*(.*)$/.exec(first)
-  if (m) return { type: m[1].split('.').pop() ?? m[1], message: m[2] }
+  const colon = first.indexOf(':')
+  const parts = colon > 0 ? first.slice(0, colon).split('.') : []
+  const type = parts.pop() ?? ''
+  // Module segments, then a class name holding one of the words after its first letter.
+  const modules = parts.every((m) => /^[a-z_]\w*$/.test(m))
+  if (modules && /^[A-Z]\w*$/.test(type) && ERROR_WORDS.test(type.slice(1))) {
+    return { type, message: first.slice(colon + 1).trim() }
+  }
   return { type: fallbackType || 'Error', message: first || 'No message' }
 }
 

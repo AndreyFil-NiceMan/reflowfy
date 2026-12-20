@@ -107,7 +107,7 @@ export function stationCodes(names: string[]): Map<string, string> {
   if (hit) return hit
   const used = new Set<string>()
   const out = new Map<string, string>()
-  for (const name of [...names].sort()) {
+  for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
     const parts = name.split('_').filter(Boolean)
     const letters = parts.join('').toUpperCase()
     const initials = parts.map((w) => w[0].toUpperCase()).join('')

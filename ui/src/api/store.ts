@@ -119,7 +119,7 @@ function mock_cancelExecution(id: string): { jobs_cancelled: number } {
   const n = e.jobs.pending + e.jobs.dispatched
   patchExecution(id, (x) => ({
     ...x,
-    state: x.jobs.running > 0 ? 'cancelled' : 'cancelled',
+    state: 'cancelled',
     completed_at: nowIso(),
     in_flight: x.jobs.running,
     error_message: 'Cancelled by operator',
@@ -795,7 +795,7 @@ export function overview(s: { executions: Execution[]; day?: live.Day | null; he
     : Array.from({ length: 36 }, (_, i) => {
         const from = start0 + i * BUCKET
         const ended = s.executions.filter((e) => {
-          const t = e.completed_at ? Date.parse(e.completed_at) : NaN
+          const t = e.completed_at ? Date.parse(e.completed_at) : Number.NaN
           return t >= from && t < from + BUCKET
         })
         return {

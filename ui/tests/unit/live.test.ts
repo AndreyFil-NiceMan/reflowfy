@@ -237,6 +237,14 @@ describe('splitError', () => {
     expect(live.splitError('plain', 'KeyError')).toEqual({ type: 'KeyError', message: 'plain' })
     expect(live.splitError(null)).toEqual({ type: 'Error', message: 'No message' })
   })
+
+  it('takes a type only from lower-case module segments and a class name holding the word', () => {
+    expect(live.splitError('Module.ValueError: bad')).toEqual({ type: 'Error', message: 'Module.ValueError: bad' })
+    expect(live.splitError('Error: bare')).toEqual({ type: 'Error', message: 'Error: bare' })
+    expect(live.splitError('valueError: lower case')).toEqual({ type: 'Error', message: 'valueError: lower case' })
+    expect(live.splitError('KeyboardInterrupt:')).toEqual({ type: 'KeyboardInterrupt', message: '' })
+    expect(live.splitError(': no type')).toEqual({ type: 'Error', message: ': no type' })
+  })
 })
 
 describe('toJob', () => {

@@ -65,11 +65,12 @@ def list_schedules(
 def _upcoming(row: PipelineSchedule, count: int) -> List[str]:
     """The schedule's next ``count`` fire times: ``next_run_at`` and the cron times after
     it. Empty for a paused schedule (the poll skips it; resume picks a new time) and for one
-    no longer declared in code (``enabled`` false: the poll skips it too)."""
+    no longer declared in code (``enabled`` false: the poll skips it too). At most
+    ``UPCOMING_MAX``, whoever calls it: the bound is this function's, not only the route's."""
     if row.paused or row.enabled != ScheduleEnabled.TRUE:
         return []
     times = [row.next_run_at]
-    while len(times) < count:
+    for _ in range(min(count, UPCOMING_MAX) - 1):
         times.append(next_run_after(row.cron_expression, times[-1]))
     return [t.isoformat() for t in times]
 

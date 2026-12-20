@@ -627,7 +627,7 @@ export function jobAt(e: Execution, index: number): Job {
         records_in: n,
         records_out: out,
         duration_ms: Math.round((t.mode === 'async' ? 900 : 120) + rand() * 700),
-        concurrency: t.mode === 'async' ? 16 : t.mode === 'per_record' ? null : null,
+        concurrency: t.mode === 'async' ? 16 : null,
         skip_reasons: ti === 0 ? skipReasons : {},
       })
       n = out
