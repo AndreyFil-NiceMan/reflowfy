@@ -6,7 +6,9 @@ history the manager syncs into ``reflowfy`` is left alone.
 - `init` creates it, a second `init` says it is up to date, `status` is ready;
 - a retention other than the tables' is marked (`!`) and moved by the next `init`;
 - `--print-sql` prints the statements and connects to nothing;
-- an unreachable server is exit 1, settings that cannot work exit 2.
+- a table that would keep a retried batch twice is named and `status` exits 1;
+- an unreachable server is exit 1, settings that cannot work (a URL that is not ClickHouse's
+  HTTP interface, a count that is not one) exit 2 naming the variable.
 """
 
 import uuid
@@ -85,3 +87,22 @@ def test_unreachable_and_unusable_settings_exit_non_zero(project: Project, datab
     enabled = _env(database, CLICKHOUSE_URL="", ANALYTICS_ENABLED="true")
     broken = project.cli("analytics", "status", env=enabled)
     assert broken.code == 2 and "CLICKHOUSE_URL is not" in broken.text, str(broken)
+
+    not_http = project.cli("analytics", "status", env=_env(database, CLICKHOUSE_URL="ftp://ch"))
+    assert not_http.code == 2 and "HTTP interface" in not_http.text, str(not_http)
+
+    for value, said in (("soon", "is not a whole number"), ("0", "is below 1")):
+        bad = project.cli("analytics", "init", env=_env(database, ANALYTICS_RETENTION_DAYS=value))
+        assert bad.code == 2 and "ANALYTICS_RETENTION_DAYS" in bad.text, str(bad)
+        assert said in bad.text, str(bad)
+
+
+def test_a_table_that_keeps_a_retried_batch_twice_is_named(project: Project, database: str) -> None:
+    assert project.cli("analytics", "init", env=_env(database)).code == 0
+    query(
+        f"ALTER TABLE {database}.job_steps MODIFY SETTING non_replicated_deduplication_window = 0"
+    )
+
+    found = project.cli("analytics", "status", env=_env(database))
+    assert found.code == 1, str(found)
+    assert "job_steps does not deduplicate retried inserts" in found.text, str(found)

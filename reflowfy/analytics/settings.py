@@ -3,6 +3,7 @@
 import os
 from dataclasses import dataclass
 from typing import Mapping, Optional
+from urllib.parse import urlsplit
 
 TRUE = frozenset({"1", "true", "yes", "on"})
 
@@ -24,18 +25,16 @@ def _int(env: Mapping[str, str], name: str, default: int, minimum: int = 0) -> i
 class AnalyticsSettings:
     """Where history goes and how it is copied.
 
-    ``url`` is ClickHouse's HTTP interface (``https://ch.internal:8443``). The writer
-    credentials are the sync's; the query user is for the read routes (phase 3), and
-    falls back to the writer's. ``cluster`` set means a replicated cluster: tables are
-    created ``ON CLUSTER`` with the ``Replicated`` engines.
+    ``url`` is ClickHouse's HTTP interface (``https://ch.internal:8443``), checked when
+    the settings are made: a URL that cannot work is a settings error naming it, not a
+    failed connect. ``cluster`` set means a replicated cluster: tables are created ``ON
+    CLUSTER`` with the ``Replicated`` engines.
     """
 
     enabled: bool = False
     url: str = ""
     user: str = "default"
     password: str = ""
-    query_user: str = ""
-    query_password: str = ""
     database: str = "reflowfy"
     cluster: str = ""
     ca_certs: str = ""
@@ -46,6 +45,15 @@ class AnalyticsSettings:
     lease_seconds: int = 60
     max_hold_hours: int = 72
     traceback_max_chars: int = 4000
+
+    def __post_init__(self) -> None:
+        if self.url:
+            parts = urlsplit(self.url)
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                raise ValueError(
+                    "CLICKHOUSE_URL must be http(s)://host[:port] (ClickHouse's HTTP "
+                    f"interface), not {self.url!r}"
+                )
 
     @property
     def request_timeout_seconds(self) -> int:
@@ -62,8 +70,6 @@ class AnalyticsSettings:
             url=env.get("CLICKHOUSE_URL", "").strip(),
             user=env.get("CLICKHOUSE_USER", "").strip() or "default",
             password=env.get("CLICKHOUSE_PASSWORD", ""),
-            query_user=env.get("CLICKHOUSE_QUERY_USER", "").strip(),
-            query_password=env.get("CLICKHOUSE_QUERY_PASSWORD", ""),
             database=env.get("CLICKHOUSE_DATABASE", "").strip() or "reflowfy",
             cluster=env.get("CLICKHOUSE_CLUSTER", "").strip(),
             ca_certs=env.get("CLICKHOUSE_CA_CERTS", "").strip(),

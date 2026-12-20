@@ -11,8 +11,7 @@ log names what is wrong and says to run `reflowfy analytics init`; checked again
 failed stream, so a table dropped later is named too). Rows are redacted as the
 routes show them; a push run's records are a count (a failed job's traceback cut to
 ANALYTICS_TRACEBACK_MAX_CHARS). Postgres stays the truth: a failed insert backs off and never
-touches a run. The client speaks HTTP or HTTPS (CLICKHOUSE_CA_CERT), reads with
-CLICKHOUSE_QUERY_USER when set; with CLICKHOUSE_CLUSTER the tables are Replicated, made ON
+touches a run. The client speaks HTTP or HTTPS (CLICKHOUSE_CA_CERTS), the URL checked with the settings; with CLICKHOUSE_CLUSTER the tables are Replicated, made ON
 CLUSTER, and a retention change runs on every node. A stopping manager releases the lease, so
 the next one copies at once."""
 source = [
@@ -49,8 +48,7 @@ unit = [
     "tests/unit/test_analytics_facts.py::test_an_execution_row_counts_jobs_by_outcome",
     "tests/unit/test_analytics_schema.py::TestClient::test_the_wrapper_passes_the_dedup_settings_and_token",
     "tests/unit/test_analytics_schema.py::TestSettings::test_enabled_without_a_url_is_refused",
-    "tests/unit/test_analytics_schema.py::TestClient::test_https_url_with_a_ca_and_the_query_user",
-    "tests/unit/test_analytics_schema.py::TestClient::test_query_without_a_query_user_uses_the_writer",
+    "tests/unit/test_analytics_schema.py::TestClient::test_https_url_with_a_ca",
     "tests/unit/test_analytics_schema.py::TestRender::test_a_cluster_gets_replicated_engines_and_on_cluster",
     "tests/unit/test_analytics_schema.py::TestInit::test_on_a_cluster_the_ttl_change_runs_on_every_node",
     "tests/unit/test_analytics_schema.py::TestStatus::test_replicated_tables_need_no_window_setting",
@@ -62,12 +60,16 @@ e2e = [
     "tests/e2e/test_analytics_history.py::test_a_batch_inserted_twice_with_its_token_is_stored_once",
     "tests/e2e/test_history_housekeeping.py::test_a_start_requests_updated_at_moves_when_it_is_started",
     "tests/e2e/test_analytics_history.py::test_a_child_run_request_is_history",
+    "tests/e2e/test_analytics_history.py::test_a_retried_jobs_error_history_is_history",
+    "tests/e2e/test_analytics_history.py::test_a_row_clickhouse_lost_is_sent_again",
+    "tests/e2e/test_analytics_history.py::test_a_history_table_gone_is_named_and_a_retry_waits",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_analytics_history.py::test_every_job_a_worker_ran_is_in_the_history_once",
     "tests/e2e_distributed/test_analytics_history.py::test_a_manager_restart_mid_run_copies_each_job_once",
     "tests/e2e_distributed/test_analytics_history.py::test_a_child_run_request_is_history",
 ]
+e2e_exempt = { "reflowfy/analytics/client.py:96" = "a CA bundle is for a ClickHouse served over HTTPS; the e2e ClickHouse speaks HTTP; unit-tested (test_https_url_with_a_ca)", "reflowfy/analytics/facts.py:28" = "an aware time only comes from a JSON field written with an offset; Postgres and the worker write naive UTC; unit-tested", "reflowfy/analytics/facts.py:40" = "invariant: the stream selects only finished rows, which have the time; unit-tested", "reflowfy/analytics/facts.py:151" = "defensive: the worker writes every stats.steps entry as an object; unit-tested", "reflowfy/analytics/schema.py:286-289" = "Replicated engines need a ClickHouse cluster (CLICKHOUSE_CLUSTER); the e2e ClickHouse is one node; unit-tested (test_a_cluster_gets_replicated_engines_and_on_cluster)", "reflowfy/reflow_manager/analytics_sync.py:117-120" = "abstract methods of the stream base class; every stream overrides them", "reflowfy/reflow_manager/analytics_sync.py:228" = "invariant: finished() selects only rows with a completion time", "reflowfy/reflow_manager/analytics_sync.py:265-266" = "two managers making the state rows at once; the e2e stack runs one manager; unit-tested", "reflowfy/reflow_manager/analytics_sync.py:345" = "catch_up with the sync thread not running: the e2e manager always runs it; unit-tested (test_failed_jobs_waiting)", "reflowfy/reflow_manager/analytics_sync.py:366" = "another manager holds the lease: the e2e stack runs one manager; unit-tested (TestLease)", "reflowfy/reflow_manager/analytics_sync.py:379" = "the lease lost in the middle of a drain needs a second manager; unit-tested (test_a_lease_lost_mid_drain_stops_the_drain)", "reflowfy/reflow_manager/analytics_sync.py:521-524" = "a backlog of a full ANALYTICS_SYNC_BATCH (10 000) rows in one stream; e2e runs make far fewer; unit-tested (test_a_backlog_drains_in_full_batches_in_one_tick)", "reflowfy/reflow_manager/analytics_sync.py:532" = "ANALYTICS_SYNC_OVERLAP_SECONDS=0 turns the overlap off; the e2e stack keeps the default; unit-tested", "reflowfy/reflow_manager/analytics_sync.py:752-756" = "the e2e stack runs with ANALYTICS_ENABLED and one manager; analytics off is unit-tested (test_off_it_starts_nothing, the retention tests without a sync)", "reflowfy/reflow_manager/analytics_sync.py:768" = "the e2e stack runs with ANALYTICS_ENABLED and one manager; analytics off is unit-tested (test_off_it_starts_nothing, the retention tests without a sync)", "reflowfy/store/json_sql.py:31-32" = "the SQLite form of the JSON list length; the services run on Postgres; unit tests run on SQLite" }
 
 [cover.observability]
 logs = [
@@ -108,6 +110,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_analytics_history.py::test_the_history_outlives_the_postgres_purge",
     "tests/e2e_distributed/test_analytics_history.py::test_the_purge_holds_a_run_history_lacks_for_at_most_the_hold",
 ]
+e2e_exempt = { "reflowfy/reflow_manager/content_dedup_scheduler.py:286" = "the e2e stack runs with ANALYTICS_ENABLED and one manager; analytics off is unit-tested (test_off_it_starts_nothing, the retention tests without a sync)" }
 
 [cover.observability]
 logs = ["retention_waiting_for_analytics", "analytics_history_dropped"]
@@ -147,6 +150,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_analytics_history.py::test_retrying_a_failure_right_away_adds_a_second_row",
     "tests/e2e_distributed/test_analytics_history.py::test_with_clickhouse_down_a_retry_waits_unless_forced",
 ]
+e2e_exempt = { "reflowfy/reflow_manager/analytics_sync.py:661" = "no jobs watermark yet: a fresh history before its first copy; the e2e sync has copied jobs before any retry test; unit-tested (test_failed_jobs_waiting)", "reflowfy/reflow_manager/analytics_sync.py:713" = "the e2e stack runs with ANALYTICS_ENABLED and one manager; analytics off is unit-tested (test_off_it_starts_nothing, the retention tests without a sync)" }
 
 [cover.observability]
 logs = ["analytics_retry_waiting_for_sync", "analytics_history_skipped", "analytics_unreachable"]
@@ -156,7 +160,8 @@ metrics = ['reflowfy_analytics_rows_dropped_total{stream="jobs"}']
 what = """`reflowfy analytics init` creates the history database and tables (or prints the
 statements for a DBA with --print-sql) and moves a changed retention; `reflowfy analytics
 status` checks them (missing tables, no dedup window, retention) and exits 1 unless ready.
-Bad settings exit 2, an unreachable server 1 (also one that fails after the connect: gone,
+Bad settings exit 2 (a URL that is not ClickHouse's HTTP interface included, checked with
+the settings), an unreachable server 1 (also one that fails after the connect: gone,
 or a statement refused; the client is closed and the error named by type). The e2e and distributed stacks make their
 tables with it."""
 source = ["reflowfy/cli/commands/analytics_cmd.py", "reflowfy/cli/main.py"]
@@ -174,10 +179,12 @@ e2e = [
     "tests/e2e/cli/test_analytics_cli.py::test_a_changed_retention_is_marked_then_moved",
     "tests/e2e/cli/test_analytics_cli.py::test_print_sql_connects_to_nothing",
     "tests/e2e/cli/test_analytics_cli.py::test_unreachable_and_unusable_settings_exit_non_zero",
+    "tests/e2e/cli/test_analytics_cli.py::test_a_table_that_keeps_a_retried_batch_twice_is_named",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_analytics_history.py::test_every_job_a_worker_ran_is_in_the_history_once",
 ]
+e2e_exempt = { "reflowfy/cli/commands/analytics_cmd.py:65-66" = "ClickHouse failing between the connect and the end of a command cannot be timed from a test; unit-tested (test_a_server_failing_after_the_connect_exits_1_and_closes_the_client)" }
 
 [cover.observability]
 logs = ["analytics_schema_initialized", "analytics_unreachable"]

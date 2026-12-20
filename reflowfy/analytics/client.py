@@ -75,19 +75,11 @@ class ClickHouseClient:
 CONNECT_TIMEOUT_SECONDS = 5
 
 
-def connection_kwargs(settings: AnalyticsSettings, *, query: bool = False) -> Dict[str, Any]:
-    """``clickhouse_connect.get_client`` arguments for ``settings.url``: the writer's
-    credentials, or with ``query`` the read user's (the writer's when none is set)."""
-    parts = urlsplit(settings.url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError(
-            f"CLICKHOUSE_URL must be http(s)://host[:port] (ClickHouse's HTTP interface), "
-            f"not {settings.url!r}"
-        )
+def connection_kwargs(settings: AnalyticsSettings) -> Dict[str, Any]:
+    """``clickhouse_connect.get_client`` arguments for ``settings.url``."""
+    parts = urlsplit(settings.url)  # checked when the settings were made
     secure = parts.scheme == "https"
     user, password = settings.user, settings.password
-    if query and settings.query_user:
-        user, password = settings.query_user, settings.query_password
     kwargs: Dict[str, Any] = {
         "host": parts.hostname,
         "port": parts.port or (8443 if secure else 8123),
@@ -105,9 +97,9 @@ def connection_kwargs(settings: AnalyticsSettings, *, query: bool = False) -> Di
     return kwargs
 
 
-def connect(settings: AnalyticsSettings, *, query: bool = False) -> HistoryClient:
+def connect(settings: AnalyticsSettings) -> HistoryClient:
     import clickhouse_connect
 
     return ClickHouseClient(
-        clickhouse_connect.get_client(**connection_kwargs(settings, query=query))
+        clickhouse_connect.get_client(**connection_kwargs(settings))
     )

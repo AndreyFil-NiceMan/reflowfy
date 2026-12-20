@@ -35,8 +35,6 @@ class TestSettings:
                 "CLICKHOUSE_URL": " https://ch:8443 ",
                 "CLICKHOUSE_USER": "writer",
                 "CLICKHOUSE_PASSWORD": "pw",
-                "CLICKHOUSE_QUERY_USER": "reader",
-                "CLICKHOUSE_QUERY_PASSWORD": "rpw",
                 "CLICKHOUSE_DATABASE": "hist",
                 "CLICKHOUSE_CLUSTER": "main",
                 "CLICKHOUSE_CA_CERTS": "/ca.pem",
@@ -54,8 +52,6 @@ class TestSettings:
             url="https://ch:8443",
             user="writer",
             password="pw",
-            query_user="reader",
-            query_password="rpw",
             database="hist",
             cluster="main",
             ca_certs="/ca.pem",
@@ -99,31 +95,25 @@ class TestClient:
         found = connection_kwargs(settings(url="http://ch", lease_seconds=lease))
         assert found["send_receive_timeout"] == expected
 
-    def test_https_url_with_a_ca_and_the_query_user(self) -> None:
+    def test_https_url_with_a_ca(self) -> None:
         found = connection_kwargs(
-            settings(
-                url="https://ch.internal",
-                query_user="reader",
-                query_password="r",
-                ca_certs="/ca.pem",
-            ),
-            query=True,
+            settings(url="https://ch.internal", user="w", password="p", ca_certs="/ca.pem")
         )
         assert found["port"] == 8443 and found["secure"] is True
-        assert (found["username"], found["password"], found["ca_cert"]) == (
-            "reader",
-            "r",
-            "/ca.pem",
-        )
+        assert (found["username"], found["password"], found["ca_cert"]) == ("w", "p", "/ca.pem")
 
-    def test_query_without_a_query_user_uses_the_writer(self) -> None:
-        found = connection_kwargs(settings(url="http://ch:9000", user="w"), query=True)
+    def test_an_explicit_port_is_kept(self) -> None:
+        found = connection_kwargs(settings(url="http://ch:9000", user="w"))
         assert (found["username"], found["port"]) == ("w", 9000)
 
     @pytest.mark.parametrize("url", ["ch:8123", "tcp://ch:9000", "http://"])
-    def test_anything_but_an_http_url_is_refused(self, url: str) -> None:
+    def test_anything_but_an_http_url_is_refused_when_the_settings_are_made(
+        self, url: str
+    ) -> None:
         with pytest.raises(ValueError, match="HTTP interface"):
-            connection_kwargs(settings(url=url))
+            settings(url=url)
+        with pytest.raises(ValueError, match="HTTP interface"):
+            AnalyticsSettings.from_env({"CLICKHOUSE_URL": url})
 
     def test_the_wrapper_passes_the_dedup_settings_and_token(self) -> None:
         calls: List[Any] = []

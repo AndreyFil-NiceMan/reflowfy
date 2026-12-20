@@ -6,7 +6,10 @@ stack, tables made by ``reflowfy analytics init`` in scripts/e2e_lib.sh).
 - ``/retry-failed`` right after the end has the sync copy the failure first: the
   re-run's failure is a second row. With ClickHouse down it answers 409, and
   ``force=true`` retries all the same (ClickHouse stopped: serial).
-- A job's child-run requests (``pipeline_starts``) are history too.
+- A job's child-run requests (``pipeline_starts``) are history too, and a retried job's
+  error history.
+- A row ClickHouse lost behind the watermark is sent again (the overlap; serial).
+- A history table gone: the sync names it, and a retry waits (renames a table: serial).
 - The history outlives the Postgres purge (restarts the manager: serial).
 - The real tables keep a batch inserted twice with one token once, rollup included.
 """
@@ -157,8 +160,14 @@ def test_a_retried_failure_adds_a_second_row(client: httpx.Client) -> None:
     [failed] = [j["job_id"] for j in _postgres_jobs(execution_id) if j["state"] == "failed"]
 
     # Right after the end, before the sync's next round: the retry has it copy the
-    # failure first (catch_up), then requeues; no 409 to wait out
-    response = client.post(f"/executions/{execution_id}/retry-failed")
+    # failure first (catch_up), then requeues; no 409 to wait out. Through the public API,
+    # which forwards error_contains: the check and the requeue take the same jobs.
+    from tests.e2e.conftest import API_URL
+
+    with httpx.Client(base_url=API_URL, timeout=60.0) as api:
+        response = api.post(
+            f"/executions/{execution_id}/retry-failed", params={"error_contains": "missing_field"}
+        )
     assert response.status_code == 200, response.text
     assert response.json()["requeued"] == 1
     # The failure was copied before the requeue overwrote its row
@@ -296,10 +305,18 @@ def test_a_retry_waits_for_history_unless_forced(client: httpx.Client) -> None:
 
     api = httpx.Client(base_url=API_URL, timeout=60.0)
     dropped_before = _dropped(client, "jobs")
+    # One failure copied while ClickHouse was up: unreachable, it cannot be confirmed
+    # (the overlap behind the watermark is asked of ClickHouse), so it is waited for too
+    copied = _run(client, [{"id": 1, "fail": True}])
+    assert _ended(client, copied)["state"] == "failed"
+    wait_until_copied([j["job_id"] for j in _postgres_jobs(copied)], "job_outcomes", "job_id")
     subprocess.run(
         ["docker", "stop", CLICKHOUSE_CONTAINER], check=True, capture_output=True, timeout=60
     )
     try:
+        unconfirmed = api.post(f"/executions/{copied}/retry-failed")
+        assert unconfirmed.status_code == 409, unconfirmed.text
+
         execution_id = _run(client, [{"id": 1, "fail": True}, {"id": 2}])
         assert _ended(client, execution_id)["state"] == "failed"
         [failed] = [j["job_id"] for j in _postgres_jobs(execution_id) if j["state"] == "failed"]
@@ -459,3 +476,86 @@ def test_the_purge_holds_a_run_history_lacks_for_at_most_the_hold(client: httpx.
             assert _dropped(client, "executions") >= 1
     finally:
         _clickhouse_up()
+
+
+def _sync_errors(client: httpx.Client, stream: str) -> float:
+    """``reflowfy_analytics_sync_errors_total{stream=...}`` on the manager."""
+    for line in client.get("/metrics").text.splitlines():
+        if line.startswith(f'reflowfy_analytics_sync_errors_total{{stream="{stream}"}}'):
+            return float(line.rsplit(" ", 1)[1])
+    return 0.0
+
+
+def test_a_retried_jobs_error_history_is_history(client: httpx.Client) -> None:
+    """A job that failed, was retried by ``job_retry`` and then completed carries its
+    earlier error in ``error_history``, in Postgres and in ClickHouse."""
+    run = f"history-retry-{uuid.uuid4().hex[:8]}"
+    response = client.post(
+        "/run",
+        json={"pipeline_name": "e2e_gaps_retry", "runtime_params": {"run": run, "fail_first": 1}},
+    )
+    assert response.status_code == 202, response.text
+    execution_id = str(response.json()["execution_id"])
+    assert _ended(client, execution_id)["state"] == "completed"
+    [job] = client.get(f"/executions/{execution_id}/jobs").json()
+    wait_until_copied([job["job_id"]], "job_outcomes", "job_id")
+
+    [row] = query(
+        f"SELECT error_history FROM {DATABASE}.job_outcomes FINAL WHERE job_id = {{id:String}}",
+        id=job["job_id"],
+    )
+    stored = job["stats"]["error_history"]
+    # Named tuples come back as objects in JSON
+    assert [(e["type"], e["message"]) for e in row["error_history"]] == [
+        (e["type"], e["message"]) for e in stored
+    ], (row, stored)
+    assert len(stored) == 1
+
+
+def test_a_row_clickhouse_lost_is_sent_again(client: httpx.Client) -> None:
+    """A job row missing from ClickHouse behind the watermark (as a transaction that
+    committed after a later one was copied leaves it) is found in the overlap and sent
+    again. A later run moves the watermark past it first. Serial: a tick with nothing
+    new is the one that only resends."""
+    first = _run(client, [{"id": 1}, {"id": 2}, {"id": 3}])
+    assert _ended(client, first)["state"] == "completed"
+    jobs = [j["job_id"] for j in _postgres_jobs(first)]
+    wait_until_copied(jobs, "job_outcomes", "job_id")
+    later = _run(client, [{"id": 1}])
+    assert _ended(client, later)["state"] == "completed"
+    wait_until_copied([j["job_id"] for j in _postgres_jobs(later)], "job_outcomes", "job_id")
+
+    lost = jobs[0]
+    query(
+        f"ALTER TABLE {DATABASE}.job_outcomes DELETE WHERE job_id = {{id:String}} "
+        "SETTINGS mutations_sync = 1",
+        id=lost,
+    )
+    assert not [o for o in _outcomes(first) if o["job_id"] == lost]
+    wait_until_copied([lost], "job_outcomes", "job_id", timeout=30)
+    assert sorted(o["job_id"] for o in _outcomes(first)) == sorted(jobs)
+
+
+def test_a_history_table_gone_is_named_and_a_retry_waits(client: httpx.Client) -> None:
+    """``job_outcomes`` renamed away: a retry of a failure already copied cannot confirm
+    it (the query fails), so it answers 409; the next job insert fails, the sync checks
+    the schema again and fails on it (counted under stream "schema"), and once the table
+    is back the jobs are copied. Renames a table: serial."""
+    failed = _run(client, [{"id": 1, "fail": True}])
+    assert _ended(client, failed)["state"] == "failed"
+    wait_until_copied([j["job_id"] for j in _postgres_jobs(failed)], "job_outcomes", "job_id")
+    schema_errors = _sync_errors(client, "schema")
+    query(f"RENAME TABLE {DATABASE}.job_outcomes TO {DATABASE}.job_outcomes_away")
+    try:
+        refused = client.post(f"/executions/{failed}/retry-failed")
+        assert refused.status_code == 409, refused.text
+
+        after = _run(client, [{"id": 1}])
+        assert _ended(client, after)["state"] == "completed"
+        deadline = time.time() + 60
+        while time.time() < deadline and _sync_errors(client, "schema") <= schema_errors:
+            time.sleep(POLL_INTERVAL)
+        assert _sync_errors(client, "schema") > schema_errors
+    finally:
+        query(f"RENAME TABLE {DATABASE}.job_outcomes_away TO {DATABASE}.job_outcomes")
+    wait_until_copied([j["job_id"] for j in _postgres_jobs(after)], "job_outcomes", "job_id")
