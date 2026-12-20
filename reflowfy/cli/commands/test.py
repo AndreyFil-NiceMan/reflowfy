@@ -291,7 +291,7 @@ def run_batch(
     try:
         if rates.resolve(pipeline, flat_params):
             _say_rates(rates, indent)
-    except Exception as bad_limit:  # noqa: BLE001 — fails the run, as planning does
+    except Exception as bad_limit:  # a bad limit fails the run, as planning does
         report.error = bad_limit
         return report
     report.rate_limit = rates.rate_limit
