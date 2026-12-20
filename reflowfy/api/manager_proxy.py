@@ -6,7 +6,8 @@ body — with the API token. Only the routes listed in :data:`FORWARDED` are: ne
 catch-all, so a manager route added later is not exposed until it is listed here.
 
 A 400, 404, 409 or 422 from the manager is passed on (they say what the caller did
-wrong); any other error, or no answer, is a 502.
+wrong), and a 503 (a store behind the manager not answering); any other error, or no
+answer, is a 502.
 """
 
 import os
@@ -29,6 +30,21 @@ from reflowfy.contracts import (
     JobRow,
     Overview,
     SystemHealth,
+)
+from reflowfy.contracts.analytics import (
+    AnalyticsOverview,
+    AnalyticsStatus,
+    HistoryExecutionDetail,
+    HistoryExecutionPage,
+    HistoryJobDetail,
+    HistoryJobPage,
+    Lineage,
+    NotAvailable,
+    PipelineErrors,
+    PipelineHistoryList,
+    PipelineSkipReasons,
+    PipelineSteps,
+    TimeSeries,
 )
 from reflowfy.contracts.schedules import ArchivedRun
 from reflowfy.core.api_auth import auth_headers
@@ -69,10 +85,26 @@ FORWARDED: Tuple[Tuple[str, str, Any], ...] = (
     ("GET", "/archive/jobs/{job_id}", ArchivedRun),
     # The platform's health, part by part (manager, Postgres, Kafka, workers)
     ("GET", "/system/health", SystemHealth),
+    # Run history from ClickHouse (404 while analytics is off, 503 while it does not answer)
+    ("GET", "/analytics/status", AnalyticsStatus),
+    ("GET", "/analytics/overview", AnalyticsOverview),
+    ("GET", "/analytics/pipelines", PipelineHistoryList),
+    ("GET", "/analytics/pipelines/{pipeline_name}/timeseries", TimeSeries),
+    ("GET", "/analytics/pipelines/{pipeline_name}/errors", PipelineErrors),
+    ("GET", "/analytics/pipelines/{pipeline_name}/steps", PipelineSteps),
+    ("GET", "/analytics/pipelines/{pipeline_name}/skip-reasons", PipelineSkipReasons),
+    ("GET", "/analytics/executions", HistoryExecutionPage),
+    ("GET", "/analytics/executions/{execution_id}", HistoryExecutionDetail),
+    ("GET", "/analytics/executions/{execution_id}/jobs", HistoryJobPage),
+    ("GET", "/analytics/executions/{execution_id}/lineage", Lineage),
+    ("GET", "/analytics/jobs/{job_id}", HistoryJobDetail),
+    ("GET", "/analytics/jobs/{job_id}/trace", NotAvailable),
+    ("GET", "/analytics/system", NotAvailable),
 )
 
-#: Manager answers passed on as they are; any other error becomes a 502.
-PASSED_ON = frozenset({400, 404, 409, 422})
+#: Manager answers passed on as they are; any other error becomes a 502. A 503 is the
+#: manager up and a store behind it not answering (the history's ClickHouse).
+PASSED_ON = frozenset({400, 404, 409, 422, 503})
 
 #: Seconds to wait for the manager: stats over a large run can take a while.
 MANAGER_TIMEOUT_SECONDS = 30.0

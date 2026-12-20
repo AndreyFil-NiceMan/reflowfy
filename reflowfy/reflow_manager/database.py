@@ -138,6 +138,10 @@ def _apply_column_migrations() -> None:
         "DEFAULT FALSE",
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused_at TIMESTAMP",
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused_reason TEXT",
+        # The history sync's last failure, on its lease row (GET /analytics/status)
+        "ALTER TABLE analytics_sync_state ADD COLUMN IF NOT EXISTS last_error_type VARCHAR(255)",
+        "ALTER TABLE analytics_sync_state ADD COLUMN IF NOT EXISTS last_error_stream VARCHAR(32)",
+        "ALTER TABLE analytics_sync_state ADD COLUMN IF NOT EXISTS last_error_at TIMESTAMP",
         # When a child-run request last changed status (database clock); backfilled below
         "ALTER TABLE pipeline_starts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP "
         "NOT NULL DEFAULT (timezone('UTC', statement_timestamp()))",

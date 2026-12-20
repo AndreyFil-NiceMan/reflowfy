@@ -166,3 +166,16 @@ analytics_rows_dropped_total = Counter(
     "History rows lost before they reached ClickHouse",
     ["stream"],
 )
+# The /analytics/* routes' ClickHouse reads (analytics/queries.py); query: the statement's
+# name (a fixed set), never a value.
+analytics_query_seconds = Histogram(
+    "reflowfy_analytics_query_seconds",
+    "Time a history query took in ClickHouse",
+    ["query"],
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10),
+)
+analytics_query_errors_total = Counter(
+    "reflowfy_analytics_query_errors_total",
+    "History queries ClickHouse did not answer",
+    ["query"],
+)

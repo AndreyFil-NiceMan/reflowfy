@@ -1,7 +1,7 @@
 """The analytics settings, read from the environment once per use."""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Mapping, Optional
 from urllib.parse import urlsplit
 
@@ -47,6 +47,16 @@ class AnalyticsSettings:
     traceback_max_chars: int = 4000
     #: Seconds one ClickHouse request may take; 0: half the lease (``request_timeout_seconds``).
     request_timeout: float = 0
+    #: The ``/analytics/*`` routes' ClickHouse user (``CLICKHOUSE_QUERY_USER``): a read-only
+    #: one, separate from the writer the sync uses. Unset: the writer's.
+    query_user: str = ""
+    query_password: str = ""
+    #: The widest time range one ``/analytics/*`` request may ask for; 0: the retention.
+    max_range_days: int = 0
+    #: Seconds one ``/analytics/*`` query may run (ClickHouse's ``max_execution_time``).
+    query_timeout_seconds: int = 10
+    #: Rows one ``/analytics/*`` query may return before ClickHouse refuses it.
+    max_result_rows: int = 100_000
 
     def __post_init__(self) -> None:
         if self.url:
@@ -66,6 +76,23 @@ class AnalyticsSettings:
         once."""
         return self.request_timeout or max(1, min(30, self.lease_seconds // 2))
 
+    @property
+    def range_days(self) -> int:
+        """The widest range a query may cover: ``max_range_days``, else the retention
+        (older rows are gone)."""
+        return self.max_range_days or self.retention_days
+
+    def reader(self) -> "AnalyticsSettings":
+        """These settings as the query routes' client sees them: the query user (the
+        writer when none is set), each request given the query timeout."""
+        own = bool(self.query_user)
+        return replace(
+            self,
+            user=self.query_user if own else self.user,
+            password=self.query_password if own else self.password,
+            request_timeout=self.query_timeout_seconds + 5,
+        )
+
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "AnalyticsSettings":
         env = os.environ if env is None else env
@@ -84,6 +111,11 @@ class AnalyticsSettings:
             lease_seconds=_int(env, "ANALYTICS_SYNC_LEASE_SECONDS", 60, minimum=1),
             max_hold_hours=_int(env, "ANALYTICS_MAX_HOLD_HOURS", 72),
             traceback_max_chars=_int(env, "ANALYTICS_TRACEBACK_MAX_CHARS", 4000),
+            query_user=env.get("CLICKHOUSE_QUERY_USER", "").strip(),
+            query_password=env.get("CLICKHOUSE_QUERY_PASSWORD", ""),
+            max_range_days=_int(env, "ANALYTICS_MAX_RANGE_DAYS", 0),
+            query_timeout_seconds=_int(env, "ANALYTICS_QUERY_TIMEOUT_SECONDS", 10, minimum=1),
+            max_result_rows=_int(env, "ANALYTICS_MAX_RESULT_ROWS", 100_000, minimum=1),
         )
         if settings.enabled and not settings.url:
             raise ValueError("ANALYTICS_ENABLED is set but CLICKHOUSE_URL is not")

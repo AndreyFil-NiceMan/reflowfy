@@ -103,6 +103,17 @@ app.include_router(dlq_router)
 app.include_router(stats_router)
 app.include_router(schedule_router)
 
+
+def _include_analytics_routes() -> None:
+    """``/analytics/*`` (run history from ClickHouse); each answers 404 while analytics
+    is off."""
+    from reflowfy.reflow_manager.analytics_routes import router as analytics_router
+
+    app.include_router(analytics_router)
+
+
+_include_analytics_routes()
+
 # Observability: expose Prometheus /metrics and instrument tracing.
 from fastapi import Response  # noqa: E402
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest  # noqa: E402

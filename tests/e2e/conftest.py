@@ -98,6 +98,7 @@ SERIAL = (
     "test_analytics_history.py::test_a_history_table_gone_is_named_and_a_retry_waits",
     "test_analytics_history.py::test_a_manager_killed_and_restarted_copies_at_once",
     "test_analytics_history.py::test_a_retry_with_clickhouse_not_answering_is_a_409_in_time",
+    "test_analytics_api.py::test_clickhouse_not_answering_is_a_503_and_the_status_says_why",
     # `reflowfy build` / `run -d` on the workspace: run -d replaces the stack's
     # containers (the full run only; e2e_dev.sh deselects them).
     "cli/test_cli_against_services.py::test_build_builds_the_three_images",

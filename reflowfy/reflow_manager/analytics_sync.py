@@ -86,13 +86,20 @@ def _ms(moment: datetime) -> int:
     return int(facts.utc(moment).timestamp() * 1000)
 
 
-def _after(
+def after_key(
     ts_column: QueryableAttribute[Any], id_column: QueryableAttribute[Any], key: Optional[Key]
 ) -> ColumnElement[bool]:
     """Rows past ``key`` in ``(time, id)`` order (every row when there is none)."""
     if key is None:
         return ts_column.is_not(None)
     return or_(ts_column > key[0], and_(ts_column == key[0], id_column > key[1]))
+
+
+def before_key(
+    ts_column: QueryableAttribute[Any], id_column: QueryableAttribute[Any], key: Key
+) -> ColumnElement[bool]:
+    """Rows before ``key`` in ``(time, id)`` order (a page after a keyset cursor)."""
+    return or_(ts_column < key[0], and_(ts_column == key[0], id_column < key[1]))
 
 
 def _at_or_before(
@@ -373,7 +380,7 @@ class AnalyticsSync(PeriodicTask):
                 try:
                     self._check_schema()
                 except Exception as exc:
-                    self._failed(SCHEMA, exc)
+                    self._failed(db, SCHEMA, exc)
                     self._report_lag(db)
                     return
             for name in STREAMS:
@@ -389,10 +396,11 @@ class AnalyticsSync(PeriodicTask):
                     # Checked again next tick: a table dropped since is then named, with
                     # what to run, instead of failing every insert by type alone
                     self._schema_ready = False
-                    self._failed(name, exc)
+                    self._failed(db, name, exc)
                     self._report_lag(db)
                     return
             self._failures = 0
+            self._clear_error(db)
         finally:
             db.close()
 
@@ -407,23 +415,8 @@ class AnalyticsSync(PeriodicTask):
         schema not ready, a stream failing): nothing more is copied, so the oldest row
         past each watermark keeps ageing, and the gauge must say so for an alert to fire
         (it used to keep the last value a copy set, 0 once caught up)."""
-        now = database_now(db)
-        for name in STREAMS:
-            stream = self._streams[name]
-            state = self._state(db, name)
-            watermark: Optional[Key] = (
-                (state.watermark_ts, state.watermark_id or "")
-                if state.watermark_ts is not None
-                else None
-            )
-            oldest = db.execute(
-                select(func.min(stream.ts)).where(
-                    stream.finished(), _after(stream.ts, stream.id, watermark)
-                )
-            ).scalar()
-            metrics.analytics_sync_lag_seconds.labels(stream=name).set(
-                max((now - oldest).total_seconds(), 0.0) if oldest is not None else 0.0
-            )
+        for name, lag in stream_lags(db).items():
+            metrics.analytics_sync_lag_seconds.labels(stream=name).set(lag)
         db.commit()
 
     def _connected(self) -> HistoryClient:
@@ -443,8 +436,9 @@ class AnalyticsSync(PeriodicTask):
             )
         self._schema_ready = True
 
-    def _failed(self, stream: str, exc: BaseException) -> None:
+    def _failed(self, db: Session, stream: str, exc: BaseException) -> None:
         self._failures += 1
+        self._record_error(db, stream, exc)
         metrics.analytics_sync_errors_total.labels(stream=stream).inc()
         if self._client is not None:
             self._client.close()
@@ -466,6 +460,44 @@ class AnalyticsSync(PeriodicTask):
                     "retry_in_seconds": self.interval_seconds,
                 },
             )
+
+    def _record_error(self, db: Session, stream: str, exc: BaseException) -> None:
+        """Keep the failure on the lease row for ``/analytics/status``, which any manager
+        answers (this one's memory is its own). Its type only: a message may hold row
+        values. Postgres may be what failed: then nothing is kept, and the log says so."""
+        try:
+            db.execute(
+                update(AnalyticsSyncState)
+                .where(AnalyticsSyncState.stream == LEASE, AnalyticsSyncState.owner == self.owner)
+                .values(
+                    last_error_type=type(exc).__name__,
+                    last_error_stream=stream,
+                    last_error_at=utc_now(),
+                )
+            )
+            db.commit()
+        except Exception as write_error:
+            db.rollback()
+            logger.debug(
+                "Analytics sync failure not recorded (%s)",
+                type(write_error).__name__,
+                extra={
+                    "event": "analytics_error_not_recorded",
+                    "error_type": type(write_error).__name__,
+                },
+            )
+
+    @staticmethod
+    def _clear_error(db: Session) -> None:
+        """A tick copied every stream: the last failure is over."""
+        db.execute(
+            update(AnalyticsSyncState)
+            .where(
+                AnalyticsSyncState.stream == LEASE, AnalyticsSyncState.last_error_type.is_not(None)
+            )
+            .values(last_error_type=None, last_error_stream=None, last_error_at=None)
+        )
+        db.commit()
 
     def _state(self, db: Session, stream: str) -> AnalyticsSyncState:
         return db.execute(
@@ -548,7 +580,7 @@ class AnalyticsSync(PeriodicTask):
             else None
         )
         batch = self.settings.sync_batch
-        new = stream.read(db, _after(stream.ts, stream.id, watermark), batch)
+        new = stream.read(db, after_key(stream.ts, stream.id, watermark), batch)
         late = self._late(db, stream, watermark) if watermark is not None else []
         if new:
             end = new[-1].key
@@ -684,6 +716,31 @@ def watermarks(db: Session) -> Dict[str, Optional[Key]]:
     return found
 
 
+#: How each stream is read, for the lag (``_Stream.ts``/``id``/``finished`` only).
+_LAG_STREAMS: Dict[str, _Stream] = {
+    EXECUTIONS: _Executions(),
+    JOBS: _Jobs(traceback_max_chars=0),
+    STARTS: _Starts(),
+}
+
+
+def stream_lags(db: Session) -> Dict[str, float]:
+    """Seconds since the oldest finished row past each stream's watermark ended (0 when
+    caught up), by the database's clock: the sync's lag gauge and ``/analytics/status``."""
+    now = database_now(db)
+    marks = watermarks(db)
+    lags: Dict[str, float] = {}
+    for name in STREAMS:
+        stream = _LAG_STREAMS[name]
+        oldest = db.execute(
+            select(func.min(stream.ts)).where(
+                stream.finished(), after_key(stream.ts, stream.id, marks[name])
+            )
+        ).scalar()
+        lags[name] = max((now - oldest).total_seconds(), 0.0) if oldest is not None else 0.0
+    return lags
+
+
 def unsynced_execution(db: Session) -> ColumnElement[bool]:
     """True for an execution part of whose history is past its stream's watermark (not
     copied yet): itself, one of its jobs, or a child-run request it made. The retention
@@ -695,14 +752,14 @@ def unsynced_execution(db: Session) -> ColumnElement[bool]:
     job_after = exists().where(
         Job.execution_id == Execution.execution_id,
         Job.state.in_(FINISHED_JOB_STATES),
-        _after(Job.completed_at, Job.job_id, marks[JOBS]),
+        after_key(Job.completed_at, Job.job_id, marks[JOBS]),
     )
     start_after = exists().where(
         PipelineStart.parent_execution_id == Execution.execution_id,
-        _after(PipelineStart.updated_at, PipelineStart.execution_id, marks[STARTS]),
+        after_key(PipelineStart.updated_at, PipelineStart.execution_id, marks[STARTS]),
     )
     return or_(
-        _after(Execution.completed_at, Execution.execution_id, marks[EXECUTIONS]),
+        after_key(Execution.completed_at, Execution.execution_id, marks[EXECUTIONS]),
         job_after,
         start_after,
     )
@@ -725,7 +782,7 @@ def unsynced_failed_jobs(
         return int(db.execute(select(func.count()).where(*failed)).scalar_one())
     after = int(
         db.execute(
-            select(func.count()).where(*failed, _after(Job.completed_at, Job.job_id, mark))
+            select(func.count()).where(*failed, after_key(Job.completed_at, Job.job_id, mark))
         ).scalar_one()
     )
     low = mark[0] - timedelta(seconds=settings.sync_overlap_seconds)
@@ -849,3 +906,40 @@ def stop_analytics_sync() -> None:
     _sync.stop()
     _sync.release()
     _sync = None
+
+
+def _stamp(moment: Optional[datetime]) -> Optional[str]:
+    return None if moment is None else facts.utc(moment).isoformat()
+
+
+def sync_status(db: Session, settings: AnalyticsSettings) -> Dict[str, Any]:
+    """``GET /analytics/status``: each stream's watermark, when it last moved, its lag and
+    the batch being sent, who copies and the last failure, all from Postgres (any manager
+    answers it, and it answers while ClickHouse is down)."""
+    ensure_state_rows(db)
+    states = {state.stream: state for state in db.execute(select(AnalyticsSyncState)).scalars()}
+    lags = stream_lags(db)
+    db.commit()
+    lease = states[LEASE]
+    return {
+        "enabled": True,
+        "database": settings.database,
+        "retention_days": settings.retention_days,
+        "max_range_days": settings.range_days,
+        "telemetry": False,
+        "sync_owner": lease.owner,
+        "sync_heartbeat_at": _stamp(lease.heartbeat_at),
+        "last_error_type": lease.last_error_type,
+        "last_error_stream": lease.last_error_stream,
+        "last_error_at": _stamp(lease.last_error_at),
+        "streams": [
+            {
+                "stream": name,
+                "synced_until": _stamp(states[name].watermark_ts),
+                "last_copied_at": _stamp(states[name].synced_at),
+                "lag_seconds": round(lags[name], 3),
+                "pending_rows": len(states[name].pending_ids or []),
+            }
+            for name in STREAMS
+        ],
+    }

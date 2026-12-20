@@ -235,8 +235,10 @@ clickhouse:
   database: reflowfy
   users:
     writer: reflowfy_writer    # the manager's sync: INSERT and SELECT on the database
+    reader: ''                 # /analytics/* reads: SELECT only (blank: the writer reads)
   writerPassword: ''           # stored in a chart-managed Secret (<release>-clickhouse)
-  existingSecret: ''           # or a pre-created Secret with key writer-password
+  readerPassword: ''           # same Secret, key reader-password
+  existingSecret: ''           # or a pre-created Secret: writer-password (+ reader-password)
   caSecret: ''                 # a Secret with key ca.crt: a private CA for https
 
 analytics:                     # the manager copies finished runs to ClickHouse
@@ -246,6 +248,8 @@ analytics:                     # the manager copies finished runs to ClickHouse
   syncIntervalSeconds: 10
   syncBatch: 10000
   maxHoldHours: 72             # Postgres keeps a run not yet copied this long past its purge
+  maxRangeDays: 0              # widest range one /analytics/* request may ask; 0: retentionDays
+  queryTimeoutSeconds: 10      # one /analytics/* query's time in ClickHouse
 
 # API authentication. When a token is set, the API and the reflow-manager require
 # "Authorization: Bearer <token>" on every route except /health and /metrics (probes

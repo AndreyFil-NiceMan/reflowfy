@@ -42,6 +42,15 @@ class HistoryClient(Protocol):
     def close(self) -> None: ...
 
 
+class QueryClient(Protocol):
+    """What the ``/analytics/*`` routes ask ClickHouse through (``queries.py``): one
+    statement, its values as server-side parameters, rows by column name."""
+
+    def query_named(self, sql: str, parameters: Dict[str, Any]) -> List[Dict[str, Any]]: ...
+
+    def close(self) -> None: ...
+
+
 class ClickHouseClient:
     """:class:`HistoryClient` over ``clickhouse-connect``'s HTTP client."""
 
@@ -53,6 +62,11 @@ class ClickHouseClient:
 
     def query_rows(self, sql: str, parameters: Dict[str, Any]) -> List[Tuple[Any, ...]]:
         return [tuple(row) for row in self._client.query(sql, parameters=parameters).result_rows]
+
+    def query_named(self, sql: str, parameters: Dict[str, Any]) -> List[Dict[str, Any]]:
+        result = self._client.query(sql, parameters=parameters)
+        names = list(result.column_names)
+        return [dict(zip(names, row)) for row in result.result_rows]
 
     def insert(
         self,
@@ -101,3 +115,28 @@ def connect(settings: AnalyticsSettings) -> HistoryClient:
     import clickhouse_connect
 
     return ClickHouseClient(clickhouse_connect.get_client(**connection_kwargs(settings)))
+
+
+def reader_settings(settings: AnalyticsSettings) -> Dict[str, Any]:
+    """The ClickHouse settings every query of the ``/analytics/*`` routes runs under:
+    ``readonly=2`` (no writes, whoever the user is), its time and its rows bounded (a
+    result past ``max_result_rows`` is refused, not cut)."""
+    return {
+        "readonly": 2,
+        "max_execution_time": settings.query_timeout_seconds,
+        "max_result_rows": settings.max_result_rows,
+        "result_overflow_mode": "throw",
+    }
+
+
+def connect_reader(settings: AnalyticsSettings) -> QueryClient:
+    """A client for the query routes: the query user (``AnalyticsSettings.reader``),
+    every query bounded by :func:`reader_settings`."""
+    import clickhouse_connect
+
+    reader = settings.reader()
+    return ClickHouseClient(
+        clickhouse_connect.get_client(
+            **connection_kwargs(reader), settings=reader_settings(settings)
+        )
+    )

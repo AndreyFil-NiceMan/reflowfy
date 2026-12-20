@@ -14,6 +14,7 @@ from reflowfy import (
     Records,
     RuntimeParams,
     SkipJob,
+    SkipRecord,
     Transformations,
     transformation,
 )
@@ -41,6 +42,28 @@ class E2EAnalyticsHistory(PushPipeline[RuntimeParams]):
 
     def define_transformations(self, records: Any, runtime_params: Any) -> Transformations:
         return [e2e_history_check(), e2e_history_stamp()]
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Destinations:
+        return e2e_console(max_records_display=1)
+
+
+@transformation("e2e_history_price", per_record=True)
+def e2e_history_price(record: Dict[str, Any], runtime_params: Dict[str, Any]) -> Dict[str, Any]:
+    if record.get("drop"):
+        raise SkipRecord("no price")
+    return record
+
+
+class E2EAnalyticsApi(PushPipeline[RuntimeParams]):
+    """The same jobs under a name of its own, so ``tests/e2e/test_analytics_api.py`` reads
+    this pipeline's history and no other test's. A record with ``"drop": true`` is skipped
+    by a per-record step (``SkipRecord``)."""
+
+    name = "e2e_analytics_api"
+    records_per_job = 2
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Transformations:
+        return [e2e_history_check(), e2e_history_price(), e2e_history_stamp()]
 
     def define_destination(self, records: Any, runtime_params: Any) -> Destinations:
         return e2e_console(max_records_display=1)

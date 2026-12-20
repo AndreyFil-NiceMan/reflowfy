@@ -290,9 +290,10 @@ existing Secret is configured: unset, both services run without authentication).
 {{- end -}}
 
 {{/*
-The manager's history sync to ClickHouse (analytics.enabled). The writer's password
-comes from clickhouse.existingSecret (key writer-password) or the chart's
-<release>-clickhouse Secret.
+The manager's history sync to ClickHouse and its /analytics/* reads (analytics.enabled).
+The writer's password comes from clickhouse.existingSecret (key writer-password) or the
+chart's <release>-clickhouse Secret; the reader's (clickhouse.users.reader, read-only,
+for /analytics/*) from the same Secret, key reader-password.
 */}}
 {{- define "reflowfy.analytics.env" -}}
 {{- if .Values.analytics.enabled }}
@@ -309,6 +310,17 @@ comes from clickhouse.existingSecret (key writer-password) or the chart's
     secretKeyRef:
       name: {{ $ch.existingSecret | default (printf "%s-clickhouse" $.Release.Name) }}
       key: writer-password
+{{- end }}
+{{- if $ch.users.reader }}
+- name: CLICKHOUSE_QUERY_USER
+  value: {{ $ch.users.reader | quote }}
+{{- if or $ch.existingSecret $ch.readerPassword }}
+- name: CLICKHOUSE_QUERY_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $ch.existingSecret | default (printf "%s-clickhouse" $.Release.Name) }}
+      key: reader-password
+{{- end }}
 {{- end }}
 - name: CLICKHOUSE_DATABASE
   value: {{ $ch.database | quote }}
@@ -331,6 +343,10 @@ comes from clickhouse.existingSecret (key writer-password) or the chart's
   value: {{ .maxHoldHours | quote }}
 - name: ANALYTICS_TRACEBACK_MAX_CHARS
   value: {{ .tracebackMaxChars | quote }}
+- name: ANALYTICS_MAX_RANGE_DAYS
+  value: {{ .maxRangeDays | quote }}
+- name: ANALYTICS_QUERY_TIMEOUT_SECONDS
+  value: {{ .queryTimeoutSeconds | quote }}
 {{- end }}
 {{- end }}
 {{- end -}}

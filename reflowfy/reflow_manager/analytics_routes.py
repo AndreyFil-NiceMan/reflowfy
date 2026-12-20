@@ -1,0 +1,471 @@
+"""``/analytics/*``: run history from ClickHouse (``ANALYTICS_ENABLED``), for the console.
+
+Each route asks one function of :mod:`reflowfy.analytics.queries`; nothing a request holds
+becomes SQL. Runs still going live in Postgres, so ``GET /analytics/executions`` merges
+them in: a run that is open, or that ended after the sync's watermark (not copied yet),
+comes from Postgres (``source: live``), every other from ClickHouse (``source:
+history``), and a run in both is shown once, as Postgres has it.
+
+With analytics off every route answers 404 saying how to turn it on; ClickHouse not
+answering is a 503. Traces and platform metrics need telemetry (phase 4): their routes
+answer ``available: false`` until then, so the console hides those panels.
+
+The routes are plain ``def``: FastAPI runs them in its threadpool, so a ClickHouse read
+never blocks the event loop.
+"""
+
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import Session
+
+from reflowfy.analytics.client import connect_reader
+from reflowfy.analytics.queries import (
+    DEFAULT_PAGE,
+    MAX_PAGE,
+    HistoryUnavailable,
+    Queries,
+    QueryError,
+    TimeRange,
+    decode_cursor,
+    encode_cursor,
+    to_ms,
+)
+from reflowfy.analytics.settings import AnalyticsSettings
+from reflowfy.contracts.analytics import (
+    AnalyticsOverview,
+    AnalyticsStatus,
+    HistoryExecutionDetail,
+    HistoryExecutionPage,
+    HistoryJobDetail,
+    HistoryJobPage,
+    Lineage,
+    NotAvailable,
+    PipelineErrors,
+    PipelineHistoryList,
+    PipelineSkipReasons,
+    PipelineSteps,
+    TimeSeries,
+)
+from reflowfy.core.pipeline_starts import max_depth
+from reflowfy.core.secrets import mask_error_text
+from reflowfy.reflow_manager.database import get_db
+from reflowfy.reflow_manager.redaction import redact_row
+from reflowfy.store.models import Execution
+from reflowfy.store.states import ExecutionState, ExecutionTrigger
+
+router = APIRouter(prefix="/analytics", tags=["Analytics"])
+
+T = TypeVar("T")
+
+OFF = (
+    "Analytics is off: set ANALYTICS_ENABLED=true and CLICKHOUSE_URL on the manager, "
+    "and run `reflowfy analytics init` once"
+)
+NO_TELEMETRY = "telemetry not enabled"
+
+FROM = Query(None, alias="from", description="Start of the range (UTC); default: a day before `to`")
+TO = Query(None, alias="to", description="End of the range (UTC, exclusive); default: now")
+
+
+def get_settings() -> AnalyticsSettings:
+    """The settings, or a 404 saying how to turn analytics on."""
+    settings = AnalyticsSettings.from_env()
+    if not settings.enabled:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=OFF)
+    return settings
+
+
+def get_queries(settings: AnalyticsSettings = Depends(get_settings)) -> Queries:
+    return Queries(settings.database, lambda: connect_reader(settings))
+
+
+def _window(
+    settings: AnalyticsSettings, start: Optional[datetime], end: Optional[datetime]
+) -> TimeRange:
+    try:
+        return TimeRange.of(start, end, settings.range_days)
+    except QueryError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+def _ask(call: Callable[[], T]) -> T:
+    """``call``'s answer; a request the history cannot answer as asked is a 422, a
+    ClickHouse that does not answer a 503."""
+    try:
+        return call()
+    except QueryError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except HistoryUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+
+
+def _cursor(cursor: Optional[str]) -> Optional[Tuple[datetime, str]]:
+    return None if cursor is None else _ask(lambda: decode_cursor(cursor))
+
+
+def _states(state: Optional[str]) -> List[str]:
+    states = [s for s in (state or "").split(",") if s]
+    unknown = [s for s in states if s not in ExecutionState.ALL]
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=f"state is one or more of {', '.join(ExecutionState.ALL)}",
+        )
+    return states
+
+
+def _history_execution(queries: Queries, execution_id: str) -> Dict[str, Any]:
+    found = _ask(lambda: queries.execution(execution_id))
+    if found is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=(
+                "Execution not in the history: still running, not copied yet (see "
+                "/analytics/status) or past the retention"
+            ),
+        )
+    return found
+
+
+# ----- status -----------------------------------------------------------------------
+
+
+@router.get("/status", response_model=AnalyticsStatus, response_model_exclude_unset=True)
+def analytics_status(
+    settings: AnalyticsSettings = Depends(get_settings), db: Session = Depends(get_db)
+) -> Dict[str, Any]:
+    """How far the history is behind Postgres, stream by stream, and the sync's last
+    failure. Read from Postgres: it answers while ClickHouse is down."""
+    from reflowfy.reflow_manager.analytics_sync import sync_status
+
+    return sync_status(db, settings)
+
+
+# ----- across pipelines -------------------------------------------------------------
+
+
+@router.get("/overview", response_model=AnalyticsOverview, response_model_exclude_unset=True)
+def analytics_overview(
+    start: Optional[datetime] = FROM,
+    end: Optional[datetime] = TO,
+    settings: AnalyticsSettings = Depends(get_settings),
+    queries: Queries = Depends(get_queries),
+) -> Dict[str, Any]:
+    """Every pipeline's jobs by outcome, records sent and failures over the range, hour by
+    hour, and the pipelines that failed most."""
+    window = _window(settings, start, end)
+    return _ask(lambda: queries.overview(window))
+
+
+@router.get("/pipelines", response_model=PipelineHistoryList, response_model_exclude_unset=True)
+def analytics_pipelines(
+    start: Optional[datetime] = FROM,
+    end: Optional[datetime] = TO,
+    settings: AnalyticsSettings = Depends(get_settings),
+    queries: Queries = Depends(get_queries),
+) -> Dict[str, Any]:
+    """Per pipeline: runs that ended in the range by state, success rate, records, job
+    time (p50/p95), the last run and jobs per day."""
+    window = _window(settings, start, end)
+    return _ask(lambda: queries.pipelines(window))
+
+
+# ----- one pipeline -----------------------------------------------------------------
+
+
+@router.get(
+    "/pipelines/{pipeline_name}/timeseries",
+    response_model=TimeSeries,
+    response_model_exclude_unset=True,
+)
+def analytics_timeseries(
+    pipeline_name: str,
+    metric: str = Query("jobs", description="jobs, records_out, failures or p95_duration"),
+    interval: str = Query("1h", description="5m, 15m, 1h, 6h or 1d"),
+    start: Optional[datetime] = FROM,
+    end: Optional[datetime] = TO,
+    settings: AnalyticsSettings = Depends(get_settings),
+    queries: Queries = Depends(get_queries),
+) -> Dict[str, Any]:
+    """One metric of the pipeline's jobs per interval (an hour or more from the hourly
+    rollup, shorter from the jobs)."""
+    window = _window(settings, start, end)
+    return _ask(lambda: queries.timeseries(pipeline_name, metric, interval, window))
+
+
+@router.get(
+    "/pipelines/{pipeline_name}/errors",
+    response_model=PipelineErrors,
+    response_model_exclude_unset=True,
+)
+def analytics_pipeline_errors(
+    pipeline_name: str,
+    start: Optional[datetime] = FROM,
+    end: Optional[datetime] = TO,
+    settings: AnalyticsSettings = Depends(get_settings),
+    queries: Queries = Depends(get_queries),
+) -> Dict[str, Any]:
+    """The pipeline's failures by error type: counts, runs affected, first and last seen,
+    the latest message (masked) and the job it came from."""
+    window = _window(settings, start, end)
+    return _ask(lambda: queries.errors(pipeline_name, window))
+
+
+@router.get(
+    "/pipelines/{pipeline_name}/steps",
+    response_model=PipelineSteps,
+    response_model_exclude_unset=True,
+)
+def analytics_pipeline_steps(
+    pipeline_name: str,
+    start: Optional[datetime] = FROM,
+    end: Optional[datetime] = TO,
+    settings: AnalyticsSettings = Depends(get_settings),
+    queries: Queries = Depends(get_queries),
+) -> Dict[str, Any]:
+    """Each step's time (p50/p95/p99), records in and out and skip rate, slowest first."""
+    window = _window(settings, start, end)
+    return _ask(lambda: queries.steps(pipeline_name, window))
+
+
+@router.get(
+    "/pipelines/{pipeline_name}/skip-reasons",
+    response_model=PipelineSkipReasons,
+    response_model_exclude_unset=True,
+)
+def analytics_skip_reasons(
+    pipeline_name: str,
+    start: Optional[datetime] = FROM,
+    end: Optional[datetime] = TO,
+    settings: AnalyticsSettings = Depends(get_settings),
+    queries: Queries = Depends(get_queries),
+) -> Dict[str, Any]:
+    """Why records were skipped (by step) and jobs dropped (``SkipJob``), most first."""
+    window = _window(settings, start, end)
+    return _ask(lambda: queries.skip_reasons(pipeline_name, window))
+
+
+# ----- runs -------------------------------------------------------------------------
+
+
+def _live_row(execution: Execution) -> Dict[str, Any]:
+    """A Postgres run in the shape of a history one, its times at ClickHouse's
+    precision so the two order alike."""
+    row = redact_row(execution.summary_dict())
+
+    def ms(value: Any) -> Optional[str]:
+        return None if value is None else to_ms(datetime.fromisoformat(str(value))).isoformat()
+
+    return {
+        "execution_id": row["execution_id"],
+        "pipeline_name": row["pipeline_name"],
+        "state": row["state"],
+        "source": "live",
+        "triggered_by": execution.triggered_by,
+        "mode": row.get("mode"),
+        "parent_execution_id": row.get("parent_execution_id"),
+        "depth": row.get("depth") or 0,
+        "total_jobs": row.get("total_jobs") or 0,
+        "records_in": execution.records_in,
+        "records_out": execution.records_out,
+        "error_message": mask_error_text(row.get("error_message")),
+        "created_at": ms(row["created_at"]),
+        "started_at": ms(row.get("started_at")),
+        "completed_at": ms(row.get("completed_at")),
+    }
+
+
+def _live_executions(
+    db: Session,
+    window: TimeRange,
+    *,
+    pipeline: Optional[str],
+    states: Sequence[str],
+    triggered_by: Optional[str],
+    before: Optional[Tuple[datetime, str]],
+    limit: int,
+) -> List[Dict[str, Any]]:
+    """The runs of the range history does not have yet: open ones, and ended ones past
+    the executions stream's watermark."""
+    from reflowfy.reflow_manager.analytics_sync import (
+        EXECUTIONS,
+        after_key,
+        before_key,
+        watermarks,
+    )
+
+    def naive(moment: datetime) -> datetime:
+        return moment.replace(tzinfo=None)  # stored as naive UTC
+
+    mark = watermarks(db)[EXECUTIONS]
+    not_copied = or_(
+        Execution.state.in_(ExecutionState.ACTIVE),
+        and_(
+            Execution.state.in_(ExecutionState.TERMINAL),
+            after_key(Execution.completed_at, Execution.execution_id, mark),
+        ),
+    )
+    query = select(Execution).where(
+        not_copied,
+        Execution.created_at >= naive(window.start),
+        Execution.created_at < naive(window.end),
+    )
+    if pipeline:
+        query = query.where(Execution.pipeline_name == pipeline)
+    if states:
+        query = query.where(Execution.state.in_(states))
+    if triggered_by:
+        query = query.where(Execution.triggered_by == triggered_by)
+    if before is not None:
+        query = query.where(
+            before_key(Execution.created_at, Execution.execution_id, (naive(before[0]), before[1]))
+        )
+    query = query.order_by(Execution.created_at.desc(), Execution.execution_id.desc())
+    rows = [_live_row(e) for e in db.execute(query.limit(limit)).scalars()]
+    db.commit()
+    return rows
+
+
+@router.get("/executions", response_model=HistoryExecutionPage, response_model_exclude_unset=True)
+def analytics_executions(
+    pipeline: Optional[str] = Query(None, description="Only this pipeline's runs"),
+    state: Optional[str] = Query(None, description="Comma-separated execution states"),
+    triggered_by: Optional[str] = Query(
+        None, description=f"Only runs started this way: {', '.join(ExecutionTrigger.ALL)}"
+    ),
+    start: Optional[datetime] = FROM,
+    end: Optional[datetime] = TO,
+    cursor: Optional[str] = Query(None, description="`next_cursor` of the page before"),
+    limit: int = Query(DEFAULT_PAGE, ge=1, le=MAX_PAGE),
+    settings: AnalyticsSettings = Depends(get_settings),
+    queries: Queries = Depends(get_queries),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Every run created in the range, newest first, open ones from Postgres and finished
+    ones from ClickHouse, each once."""
+    window = _window(settings, start, end)
+    states = _states(state)
+    before = _cursor(cursor)
+    filters: Dict[str, Any] = {
+        "pipeline": pipeline,
+        "states": states,
+        "triggered_by": triggered_by,
+        "before": before,
+        "limit": limit + 1,
+    }
+    live = _live_executions(db, window, **filters)
+    history = _ask(lambda: queries.executions(window, **filters))
+    merged: Dict[str, Dict[str, Any]] = {row["execution_id"]: row for row in history}
+    merged.update({row["execution_id"]: row for row in live})
+    ordered = sorted(
+        merged.values(),
+        key=lambda row: (datetime.fromisoformat(row["created_at"]), row["execution_id"]),
+        reverse=True,
+    )
+    page = ordered[:limit]
+    more = len(ordered) > limit
+    return {
+        "window": window.window(),
+        "executions": page,
+        "next_cursor": (
+            encode_cursor(page[-1]["created_at"], page[-1]["execution_id"]) if more else None
+        ),
+    }
+
+
+@router.get(
+    "/executions/{execution_id}",
+    response_model=HistoryExecutionDetail,
+    response_model_exclude_unset=True,
+)
+def analytics_execution(
+    execution_id: str, queries: Queries = Depends(get_queries)
+) -> Dict[str, Any]:
+    """A finished run as history keeps it: its jobs by latest outcome, failures, the
+    spread of job times and the slowest jobs."""
+    execution = _history_execution(queries, execution_id)
+    return _ask(lambda: queries.execution_detail(execution))
+
+
+@router.get(
+    "/executions/{execution_id}/jobs",
+    response_model=HistoryJobPage,
+    response_model_exclude_unset=True,
+)
+def analytics_execution_jobs(
+    execution_id: str,
+    outcome: Optional[str] = Query(
+        None, description="completed, failed, deduplicated, cancelled or skipped"
+    ),
+    error_type: Optional[str] = Query(None, description="Only failures of this error type"),
+    cursor: Optional[str] = Query(None, description="`next_cursor` of the page before"),
+    limit: int = Query(DEFAULT_PAGE, ge=1, le=MAX_PAGE),
+    queries: Queries = Depends(get_queries),
+) -> Dict[str, Any]:
+    """The run's finished job attempts, newest first: found after Postgres purged them."""
+    execution = _history_execution(queries, execution_id)
+    before = _cursor(cursor)
+    rows = _ask(
+        lambda: queries.execution_jobs(
+            execution, outcome=outcome, error_type=error_type, before=before, limit=limit + 1
+        )
+    )
+    page = rows[:limit]
+    return {
+        "execution_id": execution_id,
+        "jobs": page,
+        "next_cursor": (
+            encode_cursor(page[-1]["completed_at"], page[-1]["job_id"])
+            if len(rows) > limit
+            else None
+        ),
+    }
+
+
+@router.get(
+    "/executions/{execution_id}/lineage",
+    response_model=Lineage,
+    response_model_exclude_unset=True,
+)
+def analytics_lineage(execution_id: str, queries: Queries = Depends(get_queries)) -> Dict[str, Any]:
+    """Every run started from this one (``start_pipeline``), level by level, with each
+    request's status and the child run's state."""
+    return _ask(lambda: queries.lineage(execution_id, max_depth()))
+
+
+# ----- one job ----------------------------------------------------------------------
+
+
+@router.get("/jobs/{job_id}", response_model=HistoryJobDetail, response_model_exclude_unset=True)
+def analytics_job(
+    job_id: str,
+    execution_id: Optional[str] = Query(
+        None, description="The job's run: the read then uses the tables' keys"
+    ),
+    queries: Queries = Depends(get_queries),
+) -> Dict[str, Any]:
+    """Every finished attempt of the job, newest first, with its steps, error history and
+    traceback (cut, masked)."""
+    execution = _history_execution(queries, execution_id) if execution_id else None
+    attempts = _ask(lambda: queries.job(job_id, execution))
+    if not attempts:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not in the history")
+    return {"job_id": job_id, "attempts": attempts}
+
+
+@router.get("/jobs/{job_id}/trace", response_model=NotAvailable, response_model_exclude_unset=True)
+def analytics_job_trace(
+    job_id: str, settings: AnalyticsSettings = Depends(get_settings)
+) -> Dict[str, Any]:
+    """The job's span tree. Needs telemetry, which this version does not collect yet."""
+    return {"available": False, "reason": NO_TELEMETRY}
+
+
+@router.get("/system", response_model=NotAvailable, response_model_exclude_unset=True)
+def analytics_system(settings: AnalyticsSettings = Depends(get_settings)) -> Dict[str, Any]:
+    """Workers, DLQ depth and pod resources over time. Needs telemetry, which this version
+    does not collect yet (``GET /system/health`` has the platform as it is now)."""
+    return {"available": False, "reason": NO_TELEMETRY}

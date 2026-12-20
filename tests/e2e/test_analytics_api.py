@@ -1,0 +1,495 @@
+"""E2E: ``/analytics/*`` through the public API, answered from the e2e ClickHouse by a
+user that may only SELECT (``CLICKHOUSE_QUERY_USER`` in scripts/e2e_lib.sh).
+
+- A finished run reads the same from history as from Postgres: its pipeline's runs,
+  jobs over time, errors, steps, skip reasons, the run's breakdown, its jobs (paged) and
+  a job's attempts with their steps.
+- A run still open is in the list from Postgres (``source: live``); once it ended and
+  was copied, from ClickHouse (``source: history``), each once.
+- A failure retried with ``/retry-failed`` is two failures and one failed job.
+- A run's child runs are its lineage.
+- ``/analytics/status`` says how far the sync is; traces and platform metrics answer
+  ``available: false``; a request that cannot be answered as asked is a 422.
+- ClickHouse stopped, or a table gone: 503, and the status (from Postgres) names the
+  sync's failure until it copies again (stops ClickHouse, renames a table: serial).
+"""
+
+import subprocess
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, Iterator, List, Optional
+
+import httpx
+import pytest
+
+from tests.e2e.clickhouse_history import DATABASE, query, wait_until_copied, wait_until_up
+from tests.e2e.conftest import API_URL
+from tests.e2e.polling import POLL_INTERVAL
+from tests.e2e.test_analytics_history import (
+    CLICKHOUSE_CONTAINER,
+    REFLOW_MANAGER_URL,
+    _postgres_jobs,
+)
+
+PIPELINE = "e2e_analytics_api"
+TERMINAL = ("completed", "failed", "cancelled")
+
+
+@pytest.fixture(scope="module")
+def api(check_reflow_manager: Any) -> Iterator[httpx.Client]:
+    with httpx.Client(base_url=API_URL, timeout=60.0) as client:
+        yield client
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _run(api: httpx.Client, records: List[Dict[str, Any]], **body: Any) -> str:
+    return _start(PIPELINE, {"records": records}, **body)
+
+
+def _start(pipeline: str, params: Dict[str, Any], **body: Any) -> str:
+    """Runs are started on the manager, as every e2e test starts them; what is under test
+    here, the history, is read through the API."""
+    response = httpx.post(
+        f"{REFLOW_MANAGER_URL}/run",
+        json={"pipeline_name": pipeline, "runtime_params": params, **body},
+        timeout=60,
+    )
+    assert response.status_code == 202, response.text
+    return str(response.json()["execution_id"])
+
+
+def _ended(api: httpx.Client, execution_id: str, max_wait: float = 120) -> Dict[str, Any]:
+    deadline = time.time() + max_wait
+    stats: Dict[str, Any] = {}
+    while time.time() < deadline:
+        stats = api.get(f"/executions/{execution_id}/stats").json()
+        if stats.get("state") in TERMINAL:
+            return stats
+        time.sleep(POLL_INTERVAL)
+    raise TimeoutError(f"{execution_id} did not end: {stats}")
+
+
+def _eventually(read: Callable[[], Any], accept: Callable[[Any], bool], timeout: float = 60) -> Any:
+    """``read()`` once ``accept`` takes it (the sync copies a run about a second after it
+    ends); the last answer fails the caller's assertion otherwise."""
+    deadline = time.time() + timeout
+    answer = read()
+    while not accept(answer) and time.time() < deadline:
+        time.sleep(POLL_INTERVAL)
+        answer = read()
+    return answer
+
+
+def _get(api: httpx.Client, path: str, **params: Any) -> Dict[str, Any]:
+    response = api.get(path, params=params)
+    assert response.status_code == 200, f"{path}: {response.status_code} {response.text}"
+    return dict(response.json())
+
+
+def _copied(execution_id: str) -> List[Dict[str, Any]]:
+    """The run's Postgres jobs, once the run, its jobs and their steps are in ClickHouse."""
+    jobs = _postgres_jobs(execution_id)
+    wait_until_copied([execution_id])
+    wait_until_copied([j["job_id"] for j in jobs], "job_outcomes", "job_id")
+    with_steps = [j["job_id"] for j in jobs if j["steps"]]
+    wait_until_copied(with_steps, "job_steps", "job_id")
+    return jobs
+
+
+class Finished:
+    """One run of every outcome, ended and copied: three jobs of two records."""
+
+    def __init__(self, api: httpx.Client) -> None:
+        self.since = (_now() - timedelta(seconds=5)).isoformat()
+        self.execution_id = _run(
+            api,
+            [
+                {"id": 1},
+                {"id": 2, "drop": True},
+                {"id": 3, "fail": True},
+                {"id": 4},
+                {"id": 5, "skip": True},
+                {"id": 6},
+            ],
+        )
+        self.stats = _ended(api, self.execution_id)
+        jobs = _copied(self.execution_id)
+        self.by_state = {
+            ("skipped" if j["state"] == "completed" and j["skip_reason"] else j["state"]): j[
+                "job_id"
+            ]
+            for j in jobs
+        }
+
+
+@pytest.fixture(scope="module")
+def finished(api: httpx.Client) -> Finished:
+    run = Finished(api)
+    assert run.stats["state"] == "failed"
+    assert sorted(run.by_state) == ["completed", "failed", "skipped"]
+    return run
+
+
+def _mine(api: httpx.Client, finished: Finished) -> Dict[str, Any]:
+    listed = _get(api, "/analytics/pipelines", **{"from": finished.since})["pipelines"]
+    [mine] = [p for p in listed if p["pipeline"] == PIPELINE]
+    return dict(mine)
+
+
+class TestAFinishedRun:
+    def test_its_pipelines_runs_and_jobs(self, api: httpx.Client, finished: Finished) -> None:
+        mine = _mine(api, finished)
+        assert mine["runs"] >= 1 and mine["runs_by_state"]["failed"] >= 1
+        assert mine["jobs"] >= 3 and mine["last_run_at"] is not None
+        assert mine["job_p95_ms"] >= mine["job_p50_ms"] >= 0
+        assert sum(day["jobs"] for day in mine["daily_jobs"]) == mine["jobs"]
+        assert 0 <= mine["success_rate"] < 1
+
+    def test_the_overview_counts_its_jobs(self, api: httpx.Client, finished: Finished) -> None:
+        overview = _get(api, "/analytics/overview", **{"from": finished.since})
+        by_outcome = overview["jobs_by_outcome"]
+        assert min(by_outcome[o] for o in ("completed", "failed", "skipped")) >= 1
+        assert overview["jobs"] == sum(by_outcome.values())
+        assert overview["failures"] == by_outcome["failed"]
+        assert sum(sum(h["jobs"].values()) for h in overview["hourly"]) == overview["jobs"]
+        assert (
+            PIPELINE in [p["pipeline"] for p in overview["top_failing"]]
+            or len(overview["top_failing"]) == 10
+        )
+
+    def test_jobs_over_time_from_the_jobs_and_from_the_rollup(
+        self, api: httpx.Client, finished: Finished
+    ) -> None:
+        path = f"/analytics/pipelines/{PIPELINE}/timeseries"
+        # under an hour: the jobs themselves, so exactly what ended since the run began
+        fine = _get(api, path, metric="jobs", interval="5m", **{"from": finished.since})
+        assert sum(p["value"] for p in fine["points"]) >= 3
+        failures = _get(api, path, metric="failures", interval="5m", **{"from": finished.since})
+        records = _get(api, path, metric="records_out", interval="5m", **{"from": finished.since})
+        mine = [e for e in _history(api, finished.since) if e["state"] in TERMINAL]
+        assert sum(p["value"] for p in records["points"]) == sum(e["records_out"] for e in mine)
+        assert sum(p["value"] for p in failures["points"]) >= 1
+        # an hour or more: the hourly rollup holds the same jobs
+        hourly = _get(api, path, metric="jobs", interval="1h", **{"from": finished.since})
+        assert sum(p["value"] for p in hourly["points"]) >= sum(p["value"] for p in fine["points"])
+        slow = _get(api, path, metric="p95_duration", interval="1d", **{"from": finished.since})
+        assert slow["points"] and all(p["value"] >= 0 for p in slow["points"])
+
+    def test_its_errors(self, api: httpx.Client, finished: Finished) -> None:
+        answer = _get(api, f"/analytics/pipelines/{PIPELINE}/errors", **{"from": finished.since})
+        [error] = [e for e in answer["errors"] if e["error_type"] == "KeyError"]
+        assert error["failures"] >= 1 and error["failed_jobs"] >= 1 and error["runs"] >= 1
+        assert "missing_field" in error["sample_message"]
+        assert error["first_seen"] <= error["last_seen"]
+
+    def test_its_steps(self, api: httpx.Client, finished: Finished) -> None:
+        answer = _get(api, f"/analytics/pipelines/{PIPELINE}/steps", **{"from": finished.since})
+        steps = {s["step"]: s for s in answer["steps"]}
+        price = steps["e2e_history_price"]
+        assert price["mode"] == "per_record"
+        assert price["records_in"] - price["records_out"] == price["records_skipped"] >= 1
+        assert 0 < price["skip_rate"] <= 0.5
+        assert price["p99_ms"] >= price["p95_ms"] >= price["p50_ms"] >= 0
+        assert steps["e2e_history_stamp"]["records_skipped"] == 0
+        p95 = [s["p95_ms"] for s in answer["steps"]]
+        assert p95 == sorted(p95, reverse=True)
+
+    def test_why_records_and_jobs_were_skipped(self, api: httpx.Client, finished: Finished) -> None:
+        answer = _get(
+            api, f"/analytics/pipelines/{PIPELINE}/skip-reasons", **{"from": finished.since}
+        )
+        [record] = answer["records"]
+        assert (record["step"], record["reason"]) == ("e2e_history_price", "no price")
+        [job] = answer["jobs"]
+        assert (job["step"], job["reason"]) == (None, "asked to skip")
+        assert record["count"] >= 1 and job["count"] >= 1
+
+    def test_the_runs_breakdown(self, api: httpx.Client, finished: Finished) -> None:
+        detail = _get(api, f"/analytics/executions/{finished.execution_id}")
+        execution = detail["execution"]
+        assert (execution["state"], execution["source"]) == ("failed", "history")
+        assert (execution["pipeline_name"], execution["triggered_by"]) == (PIPELINE, "api")
+        assert execution["total_jobs"] == 3 and execution["mode"] == "local"
+        # the totals history keeps are the ones Postgres reports
+        assert execution["records_in"] == finished.stats["records_in"]
+        assert execution["records_out"] == finished.stats["records_out"]
+        assert detail["jobs_by_outcome"] == {"completed": 1, "failed": 1, "skipped": 1}
+        assert detail["failures"] == 1
+        spread = detail["durations"]
+        assert spread["min_ms"] <= spread["p50_ms"] <= spread["p99_ms"] <= spread["max_ms"]
+        slowest = detail["slowest_jobs"]
+        assert sorted(j["job_id"] for j in slowest) == sorted(finished.by_state.values())
+        assert slowest[0]["duration_ms"] == spread["max_ms"]
+
+    def test_its_jobs_filtered_and_paged(self, api: httpx.Client, finished: Finished) -> None:
+        path = f"/analytics/executions/{finished.execution_id}/jobs"
+        failed = _get(api, path, outcome="failed", error_type="KeyError")
+        assert [j["job_id"] for j in failed["jobs"]] == [finished.by_state["failed"]]
+        assert failed["next_cursor"] is None
+        assert "missing_field" in failed["jobs"][0]["error_message"]
+        assert _get(api, path, outcome="failed", error_type="ValueError")["jobs"] == []
+
+        first = _get(api, path, limit=2)
+        assert len(first["jobs"]) == 2 and first["next_cursor"]
+        last = _get(api, path, limit=2, cursor=first["next_cursor"])
+        assert len(last["jobs"]) == 1 and last["next_cursor"] is None
+        paged = [j["job_id"] for j in first["jobs"] + last["jobs"]]
+        assert sorted(paged) == sorted(finished.by_state.values())
+        ended = [j["completed_at"] for j in first["jobs"] + last["jobs"]]
+        assert ended == sorted(ended, reverse=True)
+        skipped = _get(api, path, outcome="skipped")["jobs"]
+        assert [j["skip_reason"] for j in skipped] == ["asked to skip"]
+
+    def test_a_jobs_attempts_with_their_steps(self, api: httpx.Client, finished: Finished) -> None:
+        job_id = finished.by_state["completed"]
+        found = _get(api, f"/analytics/jobs/{job_id}")
+        [attempt] = found["attempts"]
+        assert (attempt["outcome"], attempt["execution_id"]) == ("completed", finished.execution_id)
+        assert (attempt["records_input"], attempt["records_output"]) == (2, 1)
+        assert attempt["records_skipped"] == 1 and attempt["error_history"] == []
+        assert [
+            (s["index"], s["name"], s["records_in"], s["records_out"]) for s in attempt["steps"]
+        ] == [
+            (0, "e2e_history_check", 2, 2),
+            (1, "e2e_history_price", 2, 1),
+            (2, "e2e_history_stamp", 1, 1),
+        ]
+        assert attempt["steps"][1]["skip_reasons"] == {"no price": 1}
+        # with its run named, the same job by the tables' keys
+        keyed = _get(api, f"/analytics/jobs/{job_id}", execution_id=finished.execution_id)
+        assert keyed == found
+        failed = _get(api, f"/analytics/jobs/{finished.by_state['failed']}")["attempts"][0]
+        assert failed["error_type"] == "KeyError" and "KeyError" in failed["error_traceback"]
+
+
+def _history(api: httpx.Client, since: str, **params: Any) -> List[Dict[str, Any]]:
+    """Every run of the pipeline created since, through every page."""
+    rows: List[Dict[str, Any]] = []
+    cursor: Optional[str] = None
+    while True:
+        extra = {"cursor": cursor} if cursor else {}
+        page = _get(
+            api, "/analytics/executions", pipeline=PIPELINE, **{"from": since}, **params, **extra
+        )
+        rows += page["executions"]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            return rows
+
+
+class TestTheList:
+    def test_an_open_run_is_live_and_once_copied_it_is_history(self, api: httpx.Client) -> None:
+        since = (_now() - timedelta(seconds=5)).isoformat()
+        # 12 jobs at 30 a minute: open long enough to be seen and paused
+        execution_id = _run(api, [{"id": i} for i in range(24)], rate_limit=30.0)
+        paused = api.post(f"/executions/{execution_id}/pause")
+        assert paused.status_code == 200, paused.text
+        [row] = [e for e in _history(api, since) if e["execution_id"] == execution_id]
+        assert (row["source"], row["state"], row["completed_at"]) == ("live", "paused", None)
+        assert [e["execution_id"] for e in _history(api, since, state="paused")] == [execution_id]
+        assert _history(api, since, state="completed,failed", triggered_by="schedule") == []
+
+        cancelled = api.post(f"/executions/{execution_id}/cancel")
+        assert cancelled.status_code == 200, cancelled.text
+        assert _ended(api, execution_id)["state"] == "cancelled"
+
+        def mine() -> List[Dict[str, Any]]:
+            return [e for e in _history(api, since) if e["execution_id"] == execution_id]
+
+        rows = _eventually(mine, lambda found: [e["source"] for e in found] == ["history"])
+        assert [(e["source"], e["state"]) for e in rows] == [("history", "cancelled")]
+        assert rows[0]["completed_at"] is not None
+
+    def test_pages_hold_every_run_once_newest_first(
+        self, api: httpx.Client, finished: Finished
+    ) -> None:
+        since = _now().isoformat()  # the host's clock is the containers'
+        made = [_run(api, [{"id": i}]) for i in range(3)]
+        for execution_id in made:
+            assert _ended(api, execution_id)["state"] == "completed"
+        whole = _history(api, since, limit=200)
+        paged = _history(api, since, limit=2)
+        assert [e["execution_id"] for e in paged] == [e["execution_id"] for e in whole]
+        assert sorted(e["execution_id"] for e in whole) == sorted(made)
+        created = [e["created_at"] for e in whole]
+        assert created == sorted(created, reverse=True)
+        # the run that ended before this test is not in its range
+        assert finished.execution_id not in [e["execution_id"] for e in whole]
+
+
+class TestARetriedFailure:
+    def test_it_is_two_failures_and_one_failed_job(self, api: httpx.Client) -> None:
+        execution_id = _run(api, [{"id": 1, "fail": True}])
+        assert _ended(api, execution_id)["state"] == "failed"
+        [job] = _copied(execution_id)
+        retried = api.post(f"/executions/{execution_id}/retry-failed")
+        assert retried.status_code == 200, retried.text
+
+        def attempts() -> List[Dict[str, Any]]:
+            answer = api.get(f"/analytics/jobs/{job['job_id']}")
+            return list(answer.json()["attempts"]) if answer.status_code == 200 else []
+
+        found = _eventually(attempts, lambda rows: len(rows) == 2)
+        assert [a["outcome"] for a in found] == ["failed", "failed"]
+        assert found[0]["completed_at"] > found[1]["completed_at"]
+        assert _ended(api, execution_id)["state"] == "failed"
+        detail = _eventually(
+            lambda: _get(api, f"/analytics/executions/{execution_id}"),
+            lambda answer: answer["failures"] == 2,
+        )
+        assert (detail["failures"], detail["jobs_by_outcome"]) == (2, {"failed": 1})
+
+
+class TestLineage:
+    def test_a_runs_child_runs_with_their_states(self, api: httpx.Client) -> None:
+        parent = _start("e2e_start_parent", {})
+        assert _ended(api, parent)["state"] == "completed"
+
+        def lineage() -> Dict[str, Any]:
+            return _get(api, f"/analytics/executions/{parent}/lineage")
+
+        answer = _eventually(
+            lineage,
+            lambda found: len(found["children"]) == 2
+            and all(c["state"] == "completed" for c in found["children"]),
+        )
+        children = {c["pipeline"]: c for c in answer["children"]}
+        assert sorted(children) == ["e2e_start_child", "e2e_start_plain_child"], answer
+        assert not answer["truncated"]
+        child = children["e2e_start_child"]
+        assert (child["status"], child["state"], child["depth"]) == ("started", "completed", 1)
+        assert (child["records"], child["parent_execution_id"]) == (5, parent)
+        # a child is a run of its own: its history names its parent
+        detail = _get(api, f"/analytics/executions/{child['execution_id']}")
+        assert detail["execution"]["parent_execution_id"] == parent
+        assert detail["execution"]["triggered_by"] == "pipeline_start"
+        assert _get(api, f"/analytics/executions/{child['execution_id']}/lineage")["children"] == []
+
+
+class TestStatusAndLimits:
+    def test_the_status_says_how_far_the_sync_is(
+        self, api: httpx.Client, finished: Finished
+    ) -> None:
+        status = _eventually(
+            lambda: _get(api, "/analytics/status"),
+            lambda answer: answer["last_error_type"] is None
+            and all(s["lag_seconds"] < 30 for s in answer["streams"]),
+        )
+        assert status["enabled"] is True and status["telemetry"] is False
+        assert (status["database"], status["retention_days"]) == (DATABASE, 30)
+        assert status["max_range_days"] == 30 and status["sync_owner"]
+        streams = {s["stream"]: s for s in status["streams"]}
+        assert sorted(streams) == ["executions", "jobs", "pipeline_starts"]
+        assert streams["jobs"]["synced_until"] is not None
+        assert streams["executions"]["last_copied_at"] is not None
+        assert status["last_error_type"] is None, status
+
+    @pytest.mark.parametrize("path", ["/analytics/jobs/any-job/trace", "/analytics/system"])
+    def test_what_needs_telemetry_says_it_is_not_there(self, api: httpx.Client, path: str) -> None:
+        assert _get(api, path) == {"available": False, "reason": "telemetry not enabled"}
+
+    @pytest.mark.parametrize(
+        ("path", "params", "said"),
+        [
+            ("/analytics/overview", {"from": "2020-01-01T00:00:00"}, "at most 30 days"),
+            (
+                "/analytics/overview",
+                {"from": "2026-01-02T00:00:00", "to": "2026-01-01T00:00:00"},
+                "from must be before to",
+            ),
+            (f"/analytics/pipelines/{PIPELINE}/timeseries", {"metric": "rows"}, "metric is one of"),
+            (
+                f"/analytics/pipelines/{PIPELINE}/timeseries",
+                {"interval": "1s"},
+                "interval is one of",
+            ),
+            ("/analytics/executions", {"state": "done"}, "state is one or more of"),
+            ("/analytics/executions", {"cursor": "%%%"}, "cursor"),
+        ],
+    )
+    def test_a_request_that_cannot_be_answered_as_asked_is_a_422(
+        self, api: httpx.Client, path: str, params: Dict[str, str], said: str
+    ) -> None:
+        response = api.get(path, params=params)
+        assert response.status_code == 422, response.text
+        assert said in response.json()["detail"]
+
+    def test_too_many_points_is_a_422(self, api: httpx.Client) -> None:
+        response = api.get(
+            f"/analytics/pipelines/{PIPELINE}/timeseries",
+            params={"interval": "5m", "from": (_now() - timedelta(days=29)).isoformat()},
+        )
+        assert response.status_code == 422 and "at most 2000 points" in response.json()["detail"]
+
+    def test_what_history_does_not_hold_is_a_404(self, api: httpx.Client) -> None:
+        for path in (
+            "/analytics/executions/no-such-run",
+            "/analytics/executions/no-such-run/jobs",
+            "/analytics/jobs/no-such-job",
+            "/analytics/jobs/no-such-job?execution_id=no-such-run",
+        ):
+            response = api.get(path)
+            assert response.status_code == 404, f"{path}: {response.text}"
+        assert _get(api, "/analytics/executions/no-such-run/lineage")["children"] == []
+
+    def test_the_reader_cannot_write(self) -> None:
+        """The stack's query user is what a deployment's is: SELECT only."""
+        from tests.e2e.clickhouse_history import CLICKHOUSE_PASSWORD, CLICKHOUSE_URL
+
+        refused = httpx.post(
+            CLICKHOUSE_URL,
+            content=f"TRUNCATE TABLE {DATABASE}.job_steps",
+            auth=("reflowfy_reader", CLICKHOUSE_PASSWORD),
+            timeout=30,
+        )
+        assert refused.status_code >= 400 and "ACCESS_DENIED" in refused.text
+
+
+def test_clickhouse_not_answering_is_a_503_and_the_status_says_why(
+    api: httpx.Client, finished: Finished
+) -> None:
+    """ClickHouse stopped: a history route answers 503 through the API (not its 502: the
+    manager is up), and the status, read from Postgres, still answers and names the
+    sync's failure once a run ended that it could not copy. Back up, the failure clears
+    and the run is history. A table renamed away: the route that reads it is a 503, the
+    others answer. Stops ClickHouse and renames a table: serial."""
+    subprocess.run(
+        ["docker", "stop", CLICKHOUSE_CONTAINER], check=True, capture_output=True, timeout=60
+    )
+    try:
+        down = api.get("/analytics/overview")
+        assert down.status_code == 503, down.text
+        assert "ClickHouse did not answer" in down.json()["detail"]
+        assert api.get(f"/analytics/executions/{finished.execution_id}").status_code == 503
+        execution_id = _run(api, [{"id": 1}])
+        assert _ended(api, execution_id)["state"] == "completed"
+        status = _eventually(
+            lambda: _get(api, "/analytics/status"), lambda answer: answer["last_error_type"]
+        )
+        assert status["last_error_type"] and status["last_error_at"], status
+        assert status["last_error_stream"] in ("schema", "executions", "jobs")
+        # not copied, so the list still has it from Postgres... once ClickHouse answers
+        assert api.get("/analytics/executions", params={"pipeline": PIPELINE}).status_code == 503
+    finally:
+        subprocess.run(
+            ["docker", "start", CLICKHOUSE_CONTAINER], check=True, capture_output=True, timeout=60
+        )
+        wait_until_up()
+    wait_until_copied([execution_id])
+    cleared = _eventually(
+        lambda: _get(api, "/analytics/status"), lambda answer: answer["last_error_type"] is None
+    )
+    assert cleared["last_error_type"] is None, cleared
+    assert _get(api, f"/analytics/executions/{execution_id}")["execution"]["state"] == "completed"
+
+    query(f"RENAME TABLE {DATABASE}.job_steps TO {DATABASE}.job_steps_away")
+    try:
+        gone = api.get(f"/analytics/pipelines/{PIPELINE}/steps")
+        assert gone.status_code == 503, gone.text
+        assert api.get(f"/analytics/pipelines/{PIPELINE}/errors").status_code == 200
+    finally:
+        query(f"RENAME TABLE {DATABASE}.job_steps_away TO {DATABASE}.job_steps")
+    assert api.get(f"/analytics/pipelines/{PIPELINE}/steps").status_code == 200

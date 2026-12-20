@@ -31,6 +31,7 @@ passing.
 | 20 | The Executions page asks the manager for each page: the state, pipeline, trigger and range filters go to `GET /executions`, Next pages on its `before=` cursor (Previous goes back exactly; a link to a later page goes back to the newest), so a page is 15 rows whatever the history holds. The text box and the column sort work on the page shown; the state buttons no longer show counts (nothing counts them server-side) | `ui/src/api/store.ts` (`useExecutionPage`, `executionQuery`), `ui/src/pages/Executions.tsx` | UI unit, Playwright live |
 | 21 | Typed answers (U1): `reflowfy/contracts` models every JSON object the console reads; the manager's routes declare them (each answer checked when made, a state outside `store.states` refused) and the API's routes document them. `scripts/gen_console_types.py` writes `ui/src/api/schema.ts` from the API's OpenAPI document; `client.ts` `call('GET /path', …)` and `live.ts` read it, so a backend shape change fails `npm run build`, and a stale file fails a unit test. The UI unit tests are type-checked too | `reflowfy/contracts/`, `scripts/gen_console_types.py`, `ui/src/api/` | unit, e2e, distributed, UI unit, Playwright |
 | 22 | History sync (ClickHouse phase 2, T1): with `ANALYTICS_ENABLED` the manager copies every ended execution, job outcome, step and child-run request to the customer's ClickHouse (one sync per deployment by a lease; watermark + overlap; a batch re-sent after a crash carries its dedup token, so each job is stored once). The purge keeps a run until it is copied (at most 72 h more); `/retry-failed` answers 409 until the run's failures are copied (`?force=true` to go anyway). `reflowfy analytics init` / `status` make and check the tables; Helm and compose wire it. Also fixed on the way: a rate change racing the run's start (a 500), and a standing-by drive loop taking a cancelled run's stale lease | `reflow_manager/analytics_sync.py`, `analytics/`, `cli/commands/analytics_cmd.py`, `content_dedup_scheduler.py` | unit, e2e, distributed |
+| 23 | History read back (ClickHouse phase 3): `/analytics/*` on the manager, forwarded by the API. Overview, per-pipeline runs, jobs over time, errors, steps, skip reasons, the run list (live rows from Postgres merged with history), one run's breakdown, jobs and child runs, one job's attempts, and `/analytics/status` (how far the sync is, its last failure). Fixed statements with server-side parameters, bounded ranges and pages, a SELECT-only query user; off is a 404, ClickHouse down a 503 | `analytics/queries.py`, `reflow_manager/analytics_routes.py`, `contracts/analytics.py`, `api/manager_proxy.py` | unit, e2e, distributed |
 
 ## Waiting on you
 
@@ -43,7 +44,7 @@ The UI CI job was skipped at your request: the UI tests are run by hand (`cd ui 
 
 ## Next: phase 1 is done
 
-Every phase-1 item is in the table above, and ClickHouse phase 2 (row 22). Next is phase 3, `/analytics/*`.
+Every phase-1 item is in the table above, ClickHouse phase 2 (row 22) and phase 3 (row 23). Next is U4, the history panels in the console, then phase 4 (telemetry).
 
 ## Later: ClickHouse phases
 
