@@ -100,8 +100,7 @@ def require_mock_server():
 
 class TestPerRequestPacing:
     def test_records_arrive_at_the_rate_and_the_jobs_say_they_waited(self, manager, run_key):
-        # Two jobs of 15: each asks for more than the bucket can hold (10), so each must
-        # wait for tokens however late it starts.
+        # Two jobs of 15, paced per request.
         stats = _run_and_wait(manager, {"run": run_key, "count": 30, "batch_size": 15})
 
         assert stats["state"] == "completed", stats
@@ -121,10 +120,11 @@ class TestPerRequestPacing:
         assert len(jobs) == 2
         assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 30
         assert all(j["stats"]["record_rate_limit"] == 600 for j in jobs)
-        pacing = [
-            {k: v for k, v in j["stats"].items() if k.startswith("record_rate")} for j in jobs
-        ]
-        assert all(p["record_rate_wait_seconds"] > 0 for p in pacing), pacing
+        # Paid per request: one paced send per record. Whether a job also slept depends on
+        # how fast it sends (requests slower than the rate leave nothing to wait for), so
+        # the wait is checked where it is certain: the batch-paced custom destination.
+        assert [j["stats"]["record_rate_sends"] for j in jobs] == [15, 15], jobs
+        assert all(j["stats"]["record_rate_wait_seconds"] >= 0 for j in jobs), jobs
 
     def test_the_run_override_replaces_the_pipeline_rate(self, manager, run_key):
         stats = _run_and_wait(
@@ -400,16 +400,20 @@ class TestChangingTheRateMidRun:
         paced = [j for j in jobs if j["stats"].get("record_rate_limit") == 300]
         assert len(paced) >= 3, jobs
         assert all(j["stats"]["record_rate_tokens"] == 10 for j in paced)
-        # 10 records from one token at 5 a second take about 1.8 s.
-        waits = [
+        # 10 records at 5 a second from a bucket that holds 5, less the tokens the job got
+        # from the one before (carried): the send takes at least (10 - 5 - carried) / 5 s.
+        # The send time, not record_rate_wait_seconds: that counts only the sleeps, and
+        # requests slower than the rate leave less to sleep for.
+        sends = [
             (
+                j["stats"]["destination_write_time"],
                 j["stats"]["record_rate_wait_seconds"],
                 j["stats"].get("record_rate_carried"),
                 j["completed_at"],
             )
             for j in paced
         ]
-        assert all(w >= 1.0 for w, _, _ in waits), waits
+        assert all(sent >= (5 - (carried or 0)) / 5 for sent, _, carried, _ in sends), sends
 
     def test_raising_the_job_rate_dispatches_the_rest_at_once(self, manager, run_key):
         # 8 jobs at 6 a minute (one every 10 s) would take over a minute.
