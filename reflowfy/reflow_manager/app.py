@@ -477,7 +477,8 @@ async def retry_failed_jobs(
             detail=f"Execution '{execution_id}' is paused; resume it first",
         )
 
-    await _check_history_synced(manager, execution_id, error_contains, force)
+    # The stored row's id, not the request's: it is logged (log injection, Sonar S5145).
+    await _check_history_synced(manager, execution.execution_id, error_contains, force)
     requeued = manager.job_manager.requeue_failed(execution_id, error_contains)
     # Requeue first, then reopen (compare-and-set, terminal -> running). An execution
     # that is still open keeps its loop, which sees the requeued jobs (it cannot settle
