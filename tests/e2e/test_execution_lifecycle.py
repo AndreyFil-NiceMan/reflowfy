@@ -234,9 +234,15 @@ class TestResumeExecution:
                     text("SELECT driver_id FROM executions WHERE execution_id = :id"),
                     {"id": execution_id},
                 ).scalar_one()
+                # The run's job and record buckets are gone, not left by the loop.
+                buckets = conn.execute(
+                    text("SELECT pipeline_name FROM rate_limit_state WHERE pipeline_name LIKE :k"),
+                    {"k": f"%:{execution_id}%"},
+                ).all()
         finally:
             engine.dispose()
         assert driver == "another-manager:e2e"  # never claimed by the standing-by loop
+        assert buckets == []
         assert client.get(f"/executions/{execution_id}/stats").json()["state"] == "cancelled"
 
     def test_resume_nonexistent_execution(self, client):

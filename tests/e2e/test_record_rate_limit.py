@@ -124,7 +124,6 @@ class TestPerRequestPacing:
         # how fast it sends (requests slower than the rate leave nothing to wait for), so
         # the wait is checked where it is certain: the batch-paced custom destination.
         assert [j["stats"]["record_rate_sends"] for j in jobs] == [15, 15], jobs
-        assert all(j["stats"]["record_rate_wait_seconds"] >= 0 for j in jobs), jobs
 
     def test_the_run_override_replaces_the_pipeline_rate(self, manager, run_key):
         stats = _run_and_wait(
