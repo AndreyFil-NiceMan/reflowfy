@@ -25,11 +25,14 @@ database error is waited out (with backoff): the limit is never exceeded.
 """
 
 import asyncio
+import math
 import os
+import threading
 import time
-from typing import Any, Awaitable, Callable, Dict, Optional, Set, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from reflowfy.core.record_rate import RecordRateStopped
+from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
 from reflowfy.store import token_bucket
 
@@ -49,6 +52,46 @@ DB_BACKOFF_MAX_SECONDS = 30.0
 RATE_CACHE_SECONDS = 1.0  # how long a worker reuses a run's rate before reading it again
 RATE_CACHE_PRUNE_SIZE = 256  # runs remembered before expired entries are dropped
 HOLD_SECONDS = 1.0  # how long a worker keeps a run's unused tokens for its next job
+
+
+def tokens_for(destination: Any, records: List[Any]) -> int:
+    """Record-rate tokens a send takes: one per record per destination it goes to (a
+    ``pipeline_destination``, paced ``none``, takes none)."""
+    if isinstance(destination, RecordDestination):
+        return sum(
+            sum(1 for d in destination.destinations_for(record) if d.record_pacing != "none")
+            for record in records
+        )
+    return 0 if destination.record_pacing == "none" else len(records)
+
+
+class LocalBucket:
+    """An in-process token bucket with the semantics of the run's ``rate_limit_state`` row.
+
+    For a run with no database (``reflowfy test``): it starts with one token, holds at
+    most a second's worth (at least one), and :meth:`take` grants whole tokens, maybe
+    fewer than asked, as :func:`~reflowfy.store.token_bucket.take` does. So a
+    :class:`JobPacer` on it sends at the rate the workers of an execution would.
+    """
+
+    def __init__(self, rate_per_minute: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self.rate_per_second = rate_per_minute / 60.0
+        self.capacity = max(1.0, self.rate_per_second)
+        self._tokens = 1.0
+        self._clock = clock
+        self._at = clock()
+        self._lock = threading.Lock()  # a child run may take from another thread
+
+    async def take(self, key: str, want: int) -> Optional[Tuple[int, float]]:
+        """Up to ``want`` tokens now, and the rate in tokens/s (``key`` is not used)."""
+        with self._lock:
+            now = self._clock()
+            elapsed = max(0.0, now - self._at)
+            self._tokens = min(self._tokens + elapsed * self.rate_per_second, self.capacity)
+            self._at = now
+            granted = min(want, math.floor(self._tokens))
+            self._tokens -= granted
+            return granted, self.rate_per_second
 
 
 def database_take(session_factory: Callable[[], Any]) -> Take:

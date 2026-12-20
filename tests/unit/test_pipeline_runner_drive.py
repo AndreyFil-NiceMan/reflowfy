@@ -1358,3 +1358,137 @@ def test_the_lease_sweep_interval_comes_from_the_environment(
         check=True,
     ).stdout
     assert float(out.strip().splitlines()[-1]) == expected
+
+
+# ----- the in-flight cap of a record-limited execution -------------------------------
+
+
+@pytest.mark.parametrize(
+    "rate, per_job, expected",
+    [
+        (None, None, 1000),
+        (0.0, 20.0, 1000),  # lifted mid-run
+        (60.0, None, 2),  # size not known yet: one sending, one queued
+        (6000.0, None, 2),  # one job's lease a second
+        (6001.0, None, 4),
+        (60000.0, None, 20),
+        (600.0, 10.0, 5),  # 5 s of 10/s in jobs of 10
+        (6000.0, 20.0, 25),  # 5 s of 100/s in jobs of 20: the rate, not 2 jobs per poll
+        (600.0, 1000.0, 2),  # big jobs: the floor
+        (10**9, 1.0, 1000),  # never above MAX_IN_FLIGHT_JOBS
+    ],
+)
+def test_a_record_limit_keeps_a_few_seconds_of_its_rate_in_flight(
+    monkeypatch, rate, per_job, expected
+):
+    monkeypatch.setattr(loop_mod, "MAX_IN_FLIGHT_JOBS", 1000)
+    monkeypatch.setattr(loop_mod, "RECORD_RATE_JOBS_IN_FLIGHT", 2)
+    monkeypatch.setattr(loop_mod, "RECORD_RATE_BACKLOG_SECONDS", 5.0)
+    assert loop_mod.in_flight_cap(rate, per_job) == expected
+
+
+def test_the_cap_is_at_least_one_job(monkeypatch):
+    monkeypatch.setattr(loop_mod, "RECORD_RATE_JOBS_IN_FLIGHT", 0)
+    assert loop_mod.in_flight_cap(60.0) == 1
+
+
+def _events(caplog: Any, event: str) -> List[Any]:
+    return [r for r in caplog.records if getattr(r, "event", None) == event]
+
+
+def _limited_stats(tokens: int, wait: float, **extra: Any) -> Dict[str, Any]:
+    return {
+        "records_input": tokens,
+        "record_rate_limit": 600.0,
+        "record_rate_tokens": tokens,
+        "record_rate_wait_seconds": wait,
+        **extra,
+    }
+
+
+def test_a_record_limited_execution_sends_only_its_cap_and_follows_a_change(
+    db, monkeypatch, caplog
+):
+    """Its jobs sleep in the workers, so a full window of them held every worker."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(loop_mod, "MAX_IN_FLIGHT_JOBS", 50)
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=600.0)
+    pending = _add_jobs(db, 20)
+    dispatcher = _Dispatcher(db, complete=False)
+    runner = _runner(db, dispatcher)
+    track = _track(time.time())
+
+    assert _step(runner, track) is None
+    assert dispatcher.sent == pending[:2]  # no job finished: its size is not known yet
+    assert _step(runner, track) is None
+    assert dispatcher.sent == pending[:2]  # both still in flight: nothing more
+    (capped,) = _events(caplog, "record_rate_in_flight_capped")  # once, not every pass
+    assert getattr(capped, "in_flight_cap") == 2
+    assert getattr(capped, "record_rate_limit") == 600.0
+    assert getattr(capped, "records_per_job") is None
+
+    # Both finished with 10 records each: the next pass reads their size (read on every
+    # pass until one is known). 5 s of 10 records a second is 5 jobs of 10.
+    db.query(Job).filter(Job.job_id.in_(pending[:2])).update(
+        {"state": "completed", "stats": _limited_stats(10, 0.5)}, synchronize_session=False
+    )
+    db.commit()
+    assert _step(runner, track) is None
+    assert dispatcher.sent == pending[:7]
+    capped = _events(caplog, "record_rate_in_flight_capped")[-1]
+    assert getattr(capped, "in_flight_cap") == 5
+    assert getattr(capped, "records_per_job") == 10.0
+
+    # Once known, the size is read again only every 30 s: bigger jobs (100 records) bring
+    # the cap back to the floor then, not before.
+    db.query(Job).filter(Job.job_id.in_(pending[2:7])).update(
+        {"state": "completed", "stats": _limited_stats(100, 0.5)}, synchronize_session=False
+    )
+    db.commit()
+    assert _step(runner, track) is None
+    assert dispatcher.sent == pending[:12]  # still 5
+    track["sized_at"] -= loop_mod.RECORD_RATE_SIZE_SECONDS
+    db.query(Job).filter(Job.job_id.in_(pending[7:12])).update(
+        {"state": "completed", "stats": _limited_stats(100, 0.5)}, synchronize_session=False
+    )
+    db.commit()
+    assert _step(runner, track) is None
+    assert dispatcher.sent == pending[:14]  # 2: (2·10 + 10·100) / 12 records per job
+    assert getattr(_events(caplog, "record_rate_in_flight_capped")[-1], "in_flight_cap") == 2
+
+    # PATCH …/rate-limit lifted it (0): the whole window again, and said so.
+    db.query(Execution).update({"record_rate_limit": 0.0})
+    db.commit()
+    assert _step(runner, track) is None
+    assert dispatcher.sent == pending
+    (lifted,) = _events(caplog, "record_rate_in_flight_uncapped")
+    assert getattr(lifted, "in_flight_cap") == 50
+    assert _step(runner, track) is None
+    assert len(_events(caplog, "record_rate_in_flight_uncapped")) == 1
+
+
+def test_an_execution_with_no_record_limit_logs_no_cap(db, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    _execution(db, driver_id="me", driver_heartbeat_at=_now())
+    _add_jobs(db, 3)
+    _step(_runner(db, _Dispatcher(db, complete=False)), _track(time.time()))
+    assert not _events(caplog, "record_rate_in_flight_capped")
+    assert not _events(caplog, "record_rate_in_flight_uncapped")
+
+
+def test_the_totals_count_stopped_jobs_and_are_none_without_a_limit(db):
+    _execution(db)
+    ids = _add_jobs(db, 2, state="completed")
+    jobs = JobManager(db)
+    assert jobs.record_rate_totals("e") is None
+    db.query(Job).filter(Job.job_id == ids[0]).update(
+        {"stats": _limited_stats(3, 2.0, record_rate_stopped=True)}
+    )
+    db.commit()
+    assert jobs.record_rate_totals("e") == {
+        "jobs_limited": 1,
+        "jobs_waited": 1,
+        "jobs_stopped": 1,
+        "records": 3,
+        "wait_seconds": 2.0,
+    }
