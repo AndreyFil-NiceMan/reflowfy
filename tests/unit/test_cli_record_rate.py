@@ -90,9 +90,23 @@ class _Batch(_Limited):
         return _Refused()
 
 
+class _Broken(_Clocked):
+    async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
+        if len(SENT) + len(records) >= 25:  # the last slice, once every token was paid
+            raise ValueError("broken")
+        await super().send(records, metadata)
+
+
+class _Failing(_Limited):
+    name = "cli_rr_failing"
+
+    def define_destination(self, records: Any, params: Any) -> Any:
+        return _Broken()
+
+
 class _JobLimited(AbstractPipeline[RuntimeParams]):
     name = "cli_rr_jobs"
-    rate_limit = 1200  # 20 jobs/s
+    rate_limit = 600  # 10 jobs/s: a job always waits for the next token
 
     def define_jobs(self, params: Any) -> Any:
         return [job([{"n": i}]) for i in range(6)]
@@ -302,9 +316,10 @@ def test_a_job_rate_limit_spaces_the_jobs(monkeypatch: pytest.MonkeyPatch) -> No
     run_pipeline_test(_JobLimited(), {}, TestOptions())
 
     assert out["batches"][0]["jobs"] == 6
-    assert out["batches"][0]["rate_limit"]["jobs_per_minute"] == 1200
-    assert SENT[-1] - SENT[0] >= 0.2  # five more jobs at 20/s
-    assert events["rate_limit_paced"][0]["rate_limit"] == 1200
+    assert out["batches"][0]["rate_limit"]["jobs_per_minute"] == 600
+    assert out["batches"][0]["rate_limit"]["wait_seconds"] > 0
+    assert SENT[-1] - SENT[0] >= 0.45  # five more jobs at 10/s
+    assert events["rate_limit_paced"][0]["rate_limit"] == 600
 
 
 def test_the_jobs_of_a_push_run_share_one_bucket() -> None:
@@ -325,11 +340,22 @@ def test_a_started_pipeline_has_its_own_limit_not_the_override() -> None:
     assert child["record_rate"]["records_per_minute"] == 6000
 
 
-def test_a_dry_run_resolves_and_waits_for_nothing() -> None:
-    report = run_batch(_BadLimit(), _BadLimit().define_jobs({}), {}, TestOptions(dry_run=True))
+def test_a_dry_run_checks_the_limit_and_waits_for_nothing() -> None:
+    bad = run_batch(_BadLimit(), _BadLimit().define_jobs({}), {}, TestOptions(dry_run=True))
+    limited = run_batch(_Limited(), _Limited().define_jobs({}), {}, TestOptions(dry_run=True))
 
-    assert report.ok
-    assert report.record_rate_limit is None
+    assert "must be positive" in str(bad.error)
+    assert limited.ok and limited.record_rate_limit == 6000
+    assert (limited.record_rate_tokens, SENT) == (0, [])
+
+
+def test_what_a_failed_send_waited_is_still_reported() -> None:
+    pipeline = _Failing()
+    report = run_batch(pipeline, pipeline.define_jobs({}), {}, TestOptions())
+
+    assert not report.ok
+    assert report.record_rate_tokens == 25
+    assert report.record_rate_wait_seconds > 0
 
 
 def test_a_batch_outside_a_run_makes_its_own_buckets() -> None:

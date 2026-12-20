@@ -211,7 +211,7 @@ def _send_job(
     console.print(f"{indent}[bold]📤 Destination:[/bold] {summarize(destination, opts.verbose)}")
     rates = rates if rates is not None else RunRates()
     pacer = rates.record_pacer(destination, records)
-    paced: List[float] = []  # the job's rate wait, then its send time
+    paced: Dict[str, float] = {}  # the job's rate wait, when its send started
 
     async def _send() -> None:
         # Closed in the same loop that sent: a Kafka producer belongs to its loop,
@@ -223,11 +223,10 @@ def _send_job(
                     healthy = await destination.health_check()
                 if not healthy:
                     raise PipelineError(unhealthy_message(reasons))
-                paced.append(await rates.wait_for_job())
-                started = time.monotonic()
+                paced["job_wait"] = await rates.wait_for_job()
+                paced["started"] = time.monotonic()
                 with record_rate_scope(pacer):
                     await destination.send_with_retry(records, job_params)
-                paced.append(time.monotonic() - started)
             finally:
                 # A duck-typed destination may have no close().
                 close = getattr(destination, "close", None)
@@ -236,8 +235,13 @@ def _send_job(
                     if inspect.isawaitable(closed):
                         await closed
 
-    run_coroutine_sync(_send())
-    _report_rates(rates, pacer, paced[0], paced[1], report, indent)
+    try:
+        run_coroutine_sync(_send())
+    finally:
+        # Also for a send that failed part way: what it waited is reported, as on a worker.
+        if "started" in paced:
+            send_seconds = time.monotonic() - paced["started"]
+            _report_rates(rates, pacer, paced["job_wait"], send_seconds, report, indent)
     report.sent = True
     report.sent_count += 1
     report.records_sent += len(records)
@@ -282,13 +286,14 @@ def run_batch(
 
     report = BatchReport(label=label)
     rates = _run_rates.get() or RunRates(opts.record_rate_limit)
-    if not opts.dry_run:
-        try:
-            if rates.resolve(pipeline, flat_params):
-                _say_rates(rates, indent)
-        except Exception as bad_limit:  # noqa: BLE001 — fails the run, as planning does
-            report.error = bad_limit
-            return report
+    # A dry run checks the limits too (planning would refuse a bad one); it sends nothing,
+    # so it waits for nothing.
+    try:
+        if rates.resolve(pipeline, flat_params):
+            _say_rates(rates, indent)
+    except Exception as bad_limit:  # noqa: BLE001 — fails the run, as planning does
+        report.error = bad_limit
+        return report
     report.rate_limit = rates.rate_limit
     report.record_rate_limit = rates.record_rate_limit
 
@@ -579,7 +584,8 @@ def register(app: typer.Typer) -> None:
             "--record-rate-limit",
             min=0,
             help="Records per minute to send at, as /run's record_rate_limit "
-            "(0: no limit). Default: the pipeline's.",
+            "(0: no limit). Default: the pipeline's. The jobs/min rate_limit is always the "
+            "pipeline's.",
         ),
         follow: bool = typer.Option(
             True,

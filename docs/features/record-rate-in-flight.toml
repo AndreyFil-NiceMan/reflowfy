@@ -78,7 +78,10 @@ own JobPacer and record_rate_scope, so a destination pays as it does on a worker
 per request, a token per destination of a fan_out, a batch api_destination refused). A
 pipeline it starts is a run of its own, with its own buckets. --record-rate-limit N replaces
 the pipeline's record limit for the run (the /run record_rate_limit; 0 = none). A dry run
-resolves nothing and waits for nothing. tokens_for moved from the worker to
+checks the limits (a bad one fails it) and waits for nothing. A send that fails part way still
+reports what it waited. Known difference: a job takes its jobs/min token at its send, so a
+job that sends nothing (empty, dropped, failed before the send) takes none, where the manager
+takes one per dispatched job. tokens_for moved from the worker to
 execution/record_rate.py, unchanged, so both count tokens the same way."""
 source = [
     "reflowfy/cli/commands/test.py",
@@ -101,7 +104,8 @@ unit = [
     "tests/unit/test_cli_record_rate.py::test_a_job_rate_limit_spaces_the_jobs",
     "tests/unit/test_cli_record_rate.py::test_the_jobs_of_a_push_run_share_one_bucket",
     "tests/unit/test_cli_record_rate.py::test_a_started_pipeline_has_its_own_limit_not_the_override",
-    "tests/unit/test_cli_record_rate.py::test_a_dry_run_resolves_and_waits_for_nothing",
+    "tests/unit/test_cli_record_rate.py::test_a_dry_run_checks_the_limit_and_waits_for_nothing",
+    "tests/unit/test_cli_record_rate.py::test_what_a_failed_send_waited_is_still_reported",
     "tests/unit/test_cli_record_rate.py::test_a_batch_outside_a_run_makes_its_own_buckets",
     "tests/unit/test_record_rate_limit.py::test_a_limited_job_is_paced_and_says_so",
 ]
@@ -111,9 +115,9 @@ e2e = [
     "tests/e2e/test_record_rate_limit.py::TestReflowfyTest::test_the_preview_sends_to_the_real_webhook_at_the_rate",
     "tests/e2e/test_record_rate_limit.py::TestReflowfyTest::test_the_flag_replaces_the_pipelines_rate",
 ]
-# The CLI never runs on workers; tokens_for (moved here) does: the pool shares one rate.
+# The CLI never runs on workers; tokens_for (moved here) does: a fan-out pays per destination.
 e2e_dist = [
-    "tests/e2e_distributed/test_record_rate_limit.py::TestOneRateForThePool::test_the_workers_share_the_rate_and_deliver_every_record_once",
+    "tests/e2e_distributed/test_record_rate_limit.py::TestTokensPerDestination::test_a_fan_out_pays_a_token_per_destination_on_the_workers",
 ]
 
 [cover.observability]

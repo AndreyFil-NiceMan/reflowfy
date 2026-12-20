@@ -191,3 +191,33 @@ class TestOtherRunsAreNotStarved:
         assert stats["record_rate"]["jobs_limited"] == 12, stats["record_rate"]
         assert stats["record_rate"]["records"] == 240, stats["record_rate"]
         assert stats["record_rate"]["jobs_stopped"] == 0, stats["record_rate"]
+
+
+class TestTokensPerDestination:
+    def test_a_fan_out_pays_a_token_per_destination_on_the_workers(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        """The workers count tokens with ``tokens_for`` (shared with ``reflowfy test``): a
+        record sent to two destinations costs two, so 60 records at 1200 a minute (20
+        tokens a second) take 120 tokens and about six seconds, not three."""
+        second = f"{channel}-b"
+        sink.reset(second)
+        try:
+            execution = manager.run(
+                "dist_rr_bench",
+                params(total=60, per_job=20, shape="fan_out"),
+                record_rate_limit=1200,
+            )
+
+            stats = manager.wait(execution)
+
+            assert stats["state"] == "completed", stats
+            assert_exactly_once(sink, channel, range(1, 61))
+            assert_exactly_once(sink, second, range(1, 61))
+            jobs = manager.jobs(execution)
+            assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 120
+            times = [b["at"] for c in (channel, second) for b in sink.batches(c)]
+            # 120 tokens at 20 a second, less the bucket (20) and six workers' leases.
+            assert max(times) - min(times) >= 2.0, max(times) - min(times)
+        finally:
+            sink.reset(second)
