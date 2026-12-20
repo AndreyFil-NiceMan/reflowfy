@@ -25,6 +25,8 @@ htmlcov/
 .tox/
 .env
 .venv
+# run_e2e_tests.sh's host venv (the built wheel goes there, not into .venv)
+.venv-e2e/
 env/
 venv/
 ENV/
