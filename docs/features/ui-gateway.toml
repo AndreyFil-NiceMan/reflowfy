@@ -307,7 +307,8 @@ none = "read-only routes over rows the services already write: no new outcome, d
 what = """What a job did, for the console's job view: stats.destination_type (the destination class the
 job sent to; for a fan-out or per-record router, the classes it chose, comma-separated; not set
 for a job fully deduplicated before its send) and an
-`at` time on each error_history entry (worker clock, naive UTC like the job's own times)"""
+`at` time on each error_history entry (naive UTC, the database's clock like completed_at: read with the
+job's earlier retries; none when that read fails)"""
 source = [
     "reflowfy/worker/job_stats.py",
     "reflowfy/worker/executor.py",
@@ -328,7 +329,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_says_what_started_it_and_what_each_workers_steps_did",
     "tests/e2e_distributed/test_cov_c_destinations.py::TestRetryAfter::test_job_retry_waits_what_retry_after_says",
 ]
-e2e_exempt = { "reflowfy/worker/job_store.py:525-525" = "the failed job's earlier retries could not be read (a database error between the job's own writes); unit-tested (test_job_retry_worker.py::test_no_retry_is_scheduled_when_earlier_retries_cannot_be_read)" }
+e2e_exempt = { "reflowfy/worker/job_store.py:535-535" = "the failed job's earlier retries could not be read (a database error between the job's own writes); unit-tested (test_job_retry_worker.py::test_no_retry_is_scheduled_when_earlier_retries_cannot_be_read)" }
 
 [cover.observability]
 stats = ["destination_type", "error_history"]
@@ -561,7 +562,7 @@ logs = ["worker_registered", "worker_heartbeat_failed", "worker_heartbeat_restor
 what = """History prerequisites (batch 3, item 2; the ClickHouse design's phase 1, items 4-6, 9
 and 10). One clock for completed_at: every write of jobs.completed_at (the worker's outcome,
 the manager's cancel, its lease sweep, update_job_state) and executions.completed_at (any
-terminal transition) is the database's UTC time (store/db_clock.py utc_now:
+terminal transition), and error_history[].at, is the database's UTC time (store/db_clock.py utc_now:
 timezone('UTC', statement_timestamp()) on Postgres), so a worker whose clock runs behind no
 longer stamps its jobs out of order. pipeline_starts.updated_at, set by the database on insert
 and on every status change (column default/onupdate), migrated with a backfill
@@ -595,6 +596,7 @@ unit = [
     "tests/unit/test_db_clock.py::TestTheManagersWrites::test_a_job_failed_by_the_lease_sweep_ends_on_the_database_clock",
     "tests/unit/test_db_clock.py::TestTheManagersWrites::test_update_job_state_ends_a_job_on_the_database_clock",
     "tests/unit/test_db_clock.py::test_a_worker_whose_clock_runs_behind_stamps_the_database_time",
+    "tests/unit/test_db_clock.py::test_a_retried_errors_time_is_the_databases_too",
     "tests/unit/test_db_clock.py::TestPipelineStartsUpdatedAt::test_an_insert_stamps_it",
     "tests/unit/test_db_clock.py::TestPipelineStartsUpdatedAt::test_every_status_change_moves_it",
     "tests/unit/test_content_dedup_sweep.py::test_purge_executions_removes_old_finished_with_jobs",

@@ -9,7 +9,7 @@ worker's writes"). ``WorkerExecutor`` (``executor``) runs the job on top of this
 import asyncio
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple, cast
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
@@ -278,8 +278,8 @@ class JobStore:
         if stats.job_retry_enabled and stats.retry_count is None:
             # Not a failure (those set it): keep what earlier runs of this job recorded.
             previous = await self._previous_retries(job_id)
-            if previous is not None and previous[0]:
-                stats.retry_count, stats.error_history = previous
+            if previous is not None and previous.count:
+                stats.retry_count, stats.error_history = previous.count, previous.history
         for attempt, delay in enumerate((*self._save_retry_delays, None), start=1):
             try:
                 return await self._write_job_row(execution_id, job_id, stats, retry_in)
@@ -452,8 +452,9 @@ class JobStore:
             .on_conflict_do_nothing(index_elements=["execution_id"])
         )
 
-    async def _previous_retries(self, job_id: str) -> Optional[Tuple[int, List[Dict[str, str]]]]:
-        """The retry count and error history earlier runs of this job left in its stats.
+    async def _previous_retries(self, job_id: str) -> Optional["PreviousRetries"]:
+        """The retry count and error history earlier runs of this job left in its stats,
+        and the database's time, read in the same statement, for a new history entry.
 
         ``None`` when they cannot be read: the caller must not guess. Counting from
         zero made every failure look like the first, so ``max_retries`` was never
@@ -463,9 +464,16 @@ class JobStore:
 
         try:
             async with self._async_session() as db:
-                previous: Any = (
-                    await db.execute(select(Job.stats).where(Job.job_id == job_id))
-                ).scalar_one_or_none()
+                read = (
+                    await db.execute(
+                        select(
+                            utc_now(),
+                            select(Job.stats).where(Job.job_id == job_id).scalar_subquery(),
+                        )
+                    )
+                ).one()
+                now: datetime = read[0]
+                previous: Any = read[1]
         except Exception:
             logger.warning(
                 "Could not read the job's earlier retries",
@@ -473,18 +481,20 @@ class JobStore:
                 extra={"event": "job_retry_read_error"},
             )
             return None
+        at = now.isoformat()
         if not isinstance(previous, dict):
-            return 0, []
+            return PreviousRetries(0, [], at)
         stats_dict = cast(Dict[str, Any], previous)
         count: Any = stats_dict.get("retry_count")
         history: Any = stats_dict.get("error_history")
-        return (
+        return PreviousRetries(
             count if isinstance(count, int) and not isinstance(count, bool) else 0,
             (
                 [cast(Dict[str, str], h) for h in cast(List[Any], history) if isinstance(h, dict)]
                 if isinstance(history, list)
                 else []
             ),
+            at,
         )
 
     async def _finish_failed_job(
@@ -522,12 +532,14 @@ class JobStore:
                 failure_type(error),
                 extra={"event": "job_retry_exhausted", "error_type": failure_type(error)},
             )
-            stats.error_history = [_history_entry(error)]
+            stats.error_history = [_history_entry(error, at=None)]  # no database time
             await self._update_job_in_db(execution_id, job_id, stats)
             return
-        previous_count, history = previous
+        previous_count, history = previous.count, previous.history
         stats.retry_count = previous_count
-        stats.error_history = (history + [_history_entry(error)])[-ERROR_HISTORY_MAX:]
+        stats.error_history = (history + [_history_entry(error, at=previous.at)])[
+            -ERROR_HISTORY_MAX:
+        ]
         error_type = failure_type(error)
         if retry.should_retry(error) and previous_count < retry.max_retries:
             retry_number = previous_count + 1
@@ -691,10 +703,16 @@ class JobStore:
             )
 
 
-def _history_entry(error: BaseException) -> Dict[str, str]:
+class PreviousRetries(NamedTuple):
+    """What earlier runs of a job left in its stats, and the database's time now."""
+
+    count: int
+    history: List[Dict[str, str]]
+    at: str  # naive UTC ISO time, from the database's clock like completed_at
+
+
+def _history_entry(error: BaseException, at: Optional[str]) -> Dict[str, str]:
     """One ``error_history`` entry: the error's type and short message, and when it
-    failed (UTC, ``at``). Entries from before ``at`` was kept have none."""
-    return {
-        **describe_error(error),
-        "at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
-    }
+    failed (``at``, the database's UTC time). Without one (the read failed, or an entry
+    from before ``at`` was kept) the entry has no ``at``: never this process's clock."""
+    return {**describe_error(error), **({"at": at} if at is not None else {})}

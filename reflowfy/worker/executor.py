@@ -338,8 +338,8 @@ class WorkerExecutor(JobStore):
         if not stats.job_retry_enabled:
             return
         previous = await self._previous_retries(job_id)
-        if previous is not None and previous[0]:
-            runtime_params["retry_count"] = previous[0]
+        if previous is not None and previous.count:
+            runtime_params["retry_count"] = previous.count
             runtime_params["is_retry"] = True
 
     async def _execute_job_inner(

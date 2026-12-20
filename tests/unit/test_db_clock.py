@@ -163,6 +163,23 @@ def test_a_worker_whose_clock_runs_behind_stamps_the_database_time(db, db_path, 
     assert row.updated_at == SKEWED
 
 
+def test_a_retried_errors_time_is_the_databases_too(db, db_path, monkeypatch):
+    """error_history[].at sits on the console's timeline beside completed_at."""
+    _execution(db)
+    _job(db, "running", stats={"retry_count": 1, "error_history": []})
+    worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_path}")
+    monkeypatch.setattr(job_store_mod, "datetime", _BehindClock)
+    before = _utc()
+    try:
+        previous = asyncio.run(worker._previous_retries("j"))
+    finally:
+        asyncio.run(worker.close())
+
+    assert previous is not None and previous.count == 1
+    entry = job_store_mod._history_entry(KeyError("k"), at=previous.at)
+    _on_the_database_clock(datetime.fromisoformat(entry["at"]), before)
+
+
 class TestPipelineStartsUpdatedAt:
     """``pipeline_starts.updated_at``: set when the row is written and whenever its
     status changes, on the database's clock."""

@@ -363,24 +363,32 @@ async def test_no_retry_is_scheduled_when_earlier_retries_cannot_be_read(
     assert job.state == "failed"
     assert not job.stats.get("retry_scheduled")
     assert "earlier retries could not be read" in caplog.text
-    # The history it could not read is lost; this failure is kept, with its time.
+    # The history it could not read is lost; this failure is kept, without a time
+    # (the database's could not be read, and this process's clock is not stamped).
     (entry,) = job.stats["error_history"]
     assert entry["type"] == "DestinationError"
-    assert datetime.fromisoformat(entry["at"])
+    assert "at" not in entry
 
 
 async def test_previous_retries_ignore_malformed_stats(db, db_file):
     executor = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_file}")
     try:
-        assert await executor._previous_retries("j") == (0, [])  # no stats yet
+
+        async def read() -> Any:
+            previous = await executor._previous_retries("j")
+            assert previous is not None
+            assert abs((datetime.fromisoformat(previous.at) - _now()).total_seconds()) < 60
+            return previous.count, previous.history
+
+        assert await read() == (0, [])  # no stats yet
         db.query(Job).update(
             {"stats": {"retry_count": True, "error_history": ["x", {"type": "A", "message": ""}]}}
         )
         db.commit()
-        assert await executor._previous_retries("j") == (0, [{"type": "A", "message": ""}])
+        assert await read() == (0, [{"type": "A", "message": ""}])
         db.query(Job).update({"stats": {"retry_count": 3, "error_history": "x"}})
         db.commit()
-        assert await executor._previous_retries("j") == (3, [])
+        assert await read() == (3, [])
     finally:
         await executor.close()
 
