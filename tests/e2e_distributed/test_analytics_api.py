@@ -133,7 +133,8 @@ def test_a_pipeline_whose_runs_had_no_job_has_no_durations(
     listed = _get(api, "/analytics/pipelines", **{"from": since})["pipelines"]
     [idle] = [p for p in listed if p["pipeline"] == "dist_analytics_idle"]
     assert idle["runs"] >= 1 and idle["jobs"] == 0
-    assert (idle["job_p50_ms"], idle["job_p95_ms"], idle["success_rate"]) == (None, None, None)
+    assert (idle["job_p50_ms"], idle["job_p95_ms"]) == (None, None)
+    assert idle["success_rate"] == 1.0  # of its runs: each completed
 
 
 def test_a_run_in_progress_is_live_and_ended_it_is_history_once(

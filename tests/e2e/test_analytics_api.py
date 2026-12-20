@@ -142,7 +142,7 @@ def _mine(api: httpx.Client, finished: Finished) -> Dict[str, Any]:
 
 def test_a_pipeline_whose_runs_had_no_job_has_no_durations(api: httpx.Client) -> None:
     """ClickHouse answers a percentile over no job as ``nan``, which JSON cannot carry:
-    the API says null, and the rate of no jobs is null too."""
+    the API says null."""
     since = (_now() - timedelta(seconds=5)).isoformat()
     execution_id = _start("e2e_analytics_idle", {})
     stats = _ended(api, execution_id)
@@ -152,7 +152,8 @@ def test_a_pipeline_whose_runs_had_no_job_has_no_durations(api: httpx.Client) ->
     listed = _get(api, "/analytics/pipelines", **{"from": since})["pipelines"]
     [idle] = [p for p in listed if p["pipeline"] == "e2e_analytics_idle"]
     assert idle["runs"] >= 1 and idle["jobs"] == 0
-    assert (idle["job_p50_ms"], idle["job_p95_ms"], idle["success_rate"]) == (None, None, None)
+    assert (idle["job_p50_ms"], idle["job_p95_ms"]) == (None, None)
+    assert idle["success_rate"] == 1.0  # of its runs: each completed
 
 
 class TestAFinishedRun:
