@@ -17,6 +17,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, TypeGuard, cast
@@ -32,8 +33,10 @@ from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
+from reflowfy.core.record_rate import record_rate_scope
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import RecordDestination
+from reflowfy.execution.record_rate import JobPacer, LocalBucket, tokens_for
 from reflowfy.sources.static import StaticSource
 from reflowfy.observability.logging import get_logger, setup_logging
 from reflowfy.core.exceptions import TransformationError
@@ -73,6 +76,122 @@ def _shell_set(name: str) -> bool:
     return name in SHELL_ENV
 
 
+class RunRates:
+    """A preview run's rate limits, kept for the whole run as the manager keeps an
+    execution's: one bucket for its jobs (``rate_limit``, jobs/min) and one for its
+    records (``record_rate_limit``). Every job of the run (each batch of a push run)
+    takes from them right before its send, so the preview sends at the rate an
+    execution's workers would, and a run with a record limit is as slow here as there.
+
+    ``record_override`` is ``--record-rate-limit`` (the ``/run`` ``record_rate_limit``):
+    it replaces the pipeline's for the run it was given to, not for pipelines it starts.
+    """
+
+    def __init__(self, record_override: Optional[float] = None) -> None:
+        self.record_override = record_override
+        self.resolved = False
+        self.rate_limit: Optional[float] = None
+        self.record_rate_limit: Optional[float] = None
+        self._jobs: Optional[LocalBucket] = None
+        self._records: Optional[LocalBucket] = None
+
+    def resolve(self, pipeline: "AbstractPipeline[Any]", flat_params: Dict[str, Any]) -> bool:
+        """Resolve the limits once per run, as planning does. True the first time."""
+        if self.resolved:
+            return False
+        from reflowfy.reflow_manager.rate_limiter import (
+            resolve_rate_limit,
+            resolve_record_rate_limit,
+        )
+
+        self.rate_limit = resolve_rate_limit(pipeline, flat_params)
+        self.record_rate_limit = resolve_record_rate_limit(
+            pipeline, flat_params, persisted=self.record_override
+        )
+        self._jobs = LocalBucket(self.rate_limit) if self.rate_limit else None
+        self._records = LocalBucket(self.record_rate_limit) if self.record_rate_limit else None
+        self.resolved = True
+        return True
+
+    async def wait_for_job(self) -> float:
+        """Take the job's token (``rate_limit``); the seconds it waited."""
+        if self._jobs is None or self.rate_limit is None:
+            return 0.0
+        pacer = JobPacer("jobs", self.rate_limit, self._jobs.take, 1)
+        await pacer.acquire(1)
+        return pacer.wait_seconds
+
+    def record_pacer(self, destination: Any, records: List[Any]) -> Optional[JobPacer]:
+        """The job's record pacer, as a worker builds it; None without a record limit."""
+        if self._records is None or self.record_rate_limit is None:
+            return None
+        return JobPacer(
+            "records",
+            self.record_rate_limit,
+            self._records.take,
+            tokens_for(destination, records),
+        )
+
+
+#: The rates of the run in progress in this context (each run_pipeline_test sets its
+#: own: a started pipeline is an execution of its own, with its own buckets).
+_run_rates: ContextVar[Optional[RunRates]] = ContextVar("reflowfy_test_rates", default=None)
+
+
+def _report_rates(
+    rates: RunRates,
+    pacer: Optional[JobPacer],
+    job_wait: float,
+    send_seconds: float,
+    report: BatchReport,
+    indent: str,
+) -> None:
+    """Say what the rate limits cost this job, as the worker logs it."""
+    report.rate_wait_seconds += job_wait
+    if job_wait > 0:
+        console.print(
+            f"{indent}[dim]⏱  Waited {job_wait:.2f}s for its rate limit "
+            f"({rates.rate_limit:g} jobs/min)[/dim]"
+        )
+        logger.info(
+            "Job waited %.2fs for its rate limit (%g jobs/min)",
+            job_wait,
+            rates.rate_limit,
+            extra={
+                "event": "rate_limit_paced",
+                "rate_limit": rates.rate_limit,
+                "wait_seconds": round(job_wait, 3),
+            },
+        )
+    if pacer is None:
+        return
+    report.record_rate_tokens += pacer.tokens
+    report.record_rate_wait_seconds += pacer.wait_seconds
+    if pacer.wait_seconds <= 0:
+        return
+    per_minute = pacer.tokens / max(send_seconds, 0.001) * 60
+    console.print(
+        f"{indent}[dim]⏱  Paced by its record rate limit ({rates.record_rate_limit:g}/min): "
+        f"{pacer.tokens} records in {send_seconds:.2f}s, waited {pacer.wait_seconds:.2f}s[/dim]"
+    )
+    logger.info(
+        "Job paced by its record rate limit (%g/min): %d records in %.2fs, waited %.2fs",
+        rates.record_rate_limit,
+        pacer.tokens,
+        send_seconds,
+        pacer.wait_seconds,
+        extra={
+            "event": "record_rate_paced",
+            "record_rate_limit": rates.record_rate_limit,
+            "record_rate_tokens": pacer.tokens,
+            "record_rate_sends": pacer.sends,
+            "wait_seconds": round(pacer.wait_seconds, 3),
+            "send_seconds": round(send_seconds, 3),
+            "records_per_minute": round(per_minute, 1),
+        },
+    )
+
+
 def _send_job(
     destination: Any,
     records: List[Any],
@@ -80,6 +199,7 @@ def _send_job(
     opts: TestOptions,
     report: BatchReport,
     indent: str = "",
+    rates: Optional[RunRates] = None,
 ) -> None:
     """Send one job's records to its own resolved destination.
 
@@ -89,6 +209,9 @@ def _send_job(
     job and stops the batch.
     """
     console.print(f"{indent}[bold]📤 Destination:[/bold] {summarize(destination, opts.verbose)}")
+    rates = rates if rates is not None else RunRates()
+    pacer = rates.record_pacer(destination, records)
+    paced: Dict[str, float] = {}  # the job's rate wait, when its send started
 
     async def _send() -> None:
         # Closed in the same loop that sent: a Kafka producer belongs to its loop,
@@ -100,7 +223,10 @@ def _send_job(
                     healthy = await destination.health_check()
                 if not healthy:
                     raise PipelineError(unhealthy_message(reasons))
-                await destination.send_with_retry(records, job_params)
+                paced["job_wait"] = await rates.wait_for_job()
+                paced["started"] = time.monotonic()
+                with record_rate_scope(pacer):
+                    await destination.send_with_retry(records, job_params)
             finally:
                 # A duck-typed destination may have no close().
                 close = getattr(destination, "close", None)
@@ -109,7 +235,17 @@ def _send_job(
                     if inspect.isawaitable(closed):
                         await closed
 
-    run_coroutine_sync(_send())
+    def settle() -> None:
+        if "started" in paced:  # not when it failed before (its health check)
+            send_seconds = time.monotonic() - paced["started"]
+            _report_rates(rates, pacer, paced["job_wait"], send_seconds, report, indent)
+
+    try:
+        run_coroutine_sync(_send())
+    except BaseException:
+        settle()  # a send that failed part way still says what it waited, as on a worker
+        raise
+    settle()
     report.sent = True
     report.sent_count += 1
     report.records_sent += len(records)
@@ -153,9 +289,20 @@ def run_batch(
     from reflowfy.testing.runner import execute, private_copy
 
     report = BatchReport(label=label)
+    rates = _run_rates.get() or RunRates(opts.record_rate_limit)
+    # A dry run checks the limits too (planning would refuse a bad one); it sends nothing,
+    # so it waits for nothing.
+    try:
+        if rates.resolve(pipeline, flat_params):
+            _say_rates(rates, indent)
+    except Exception as bad_limit:  # a bad limit fails the run, as planning does
+        report.error = bad_limit
+        return report
+    report.rate_limit = rates.rate_limit
+    report.record_rate_limit = rates.record_rate_limit
 
     def send(destination: Any, records: List[Any], job_params: Dict[str, Any]) -> None:
-        _send_job(destination, records, job_params, opts, report, indent)
+        _send_job(destination, records, job_params, opts, report, indent, rates)
 
     def go(session: Session) -> None:
         # A private copy: the run instruments define_transformations on it.
@@ -202,6 +349,20 @@ def run_batch(
         elif exc.records_in:
             report.fetched = exc.records_in
     return report
+
+
+def _say_rates(rates: RunRates, indent: str) -> None:
+    """Say, once per run, which rate limits its sends wait for."""
+    limits: List[str] = []
+    if rates.record_rate_limit:
+        limits.append(f"{rates.record_rate_limit:g} records/min")
+    if rates.rate_limit:
+        limits.append(f"{rates.rate_limit:g} jobs/min")
+    if limits:
+        console.print(
+            f"{indent}[bold]⏱  Rate limit:[/bold] {', '.join(limits)} "
+            "(sends wait for it, as on the workers)"
+        )
 
 
 # Whether this command has said how a followed start is timed (a set: no `global`).
@@ -422,6 +583,14 @@ def register(app: typer.Typer) -> None:
         max_body_kb: int = typer.Option(
             256, "--max-body-kb", help="With --save-fixture: largest HTTP response stored"
         ),
+        record_rate_limit: Optional[float] = typer.Option(
+            None,
+            "--record-rate-limit",
+            min=0,
+            help="Records per minute to send at, as /run's record_rate_limit "
+            "(0: no limit). Default: the pipeline's. The jobs/min rate_limit is always the "
+            "pipeline's.",
+        ),
         follow: bool = typer.Option(
             True,
             "--follow-starts/--no-follow-starts",
@@ -447,6 +616,7 @@ def register(app: typer.Typer) -> None:
             fail_fast=fail_fast,
             as_json=as_json,
             follow_starts=follow,
+            record_rate_limit=record_rate_limit,
         )
 
         # Wire up logging BEFORE importing the pipeline file, so the user sees both
@@ -729,9 +899,13 @@ def run_pipeline_test(
         _follow_noted.clear()
         with follow_starts(lambda request, at: follow_start(request, at, opts)):
             return run_pipeline_test(pipeline, params, opts, depth, indent)
-    if runs_push_batches(pipeline):
-        return run_push_batches(pipeline, params, opts, depth, indent)
-    return [run_single(pipeline, params, opts, depth, indent)]
+    token = _run_rates.set(RunRates(opts.record_rate_limit if depth == 0 else None))
+    try:
+        if runs_push_batches(pipeline):
+            return run_push_batches(pipeline, params, opts, depth, indent)
+        return [run_single(pipeline, params, opts, depth, indent)]
+    finally:
+        _run_rates.reset(token)
 
 
 def runs_push_batches(pipeline: "AbstractPipeline[Any]") -> TypeGuard["PushPipeline[Any]"]:

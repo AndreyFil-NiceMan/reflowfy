@@ -70,6 +70,36 @@ def test_stats_say_whether_the_run_had_no_data(db, no_data):
     assert stats is not None and stats["no_data"] is no_data
 
 
+def test_stats_say_what_the_record_rate_limit_did(db):
+    _execution(db, "running", eid="unlimited")
+    unlimited = _manager(db).get_execution_stats("unlimited")
+    assert unlimited is not None and unlimited["record_rate"] is None  # not even summed
+    _execution(db, "running", record_rate_limit=600.0)
+    _jobs(db, 1, completed=1)
+    before = _manager(db).get_execution_stats("e")
+    assert before is not None and before["record_rate"] is None
+    db.query(Job).update(
+        {
+            "stats": {
+                "record_rate_limit": 600.0,
+                "record_rate_tokens": 40,
+                "record_rate_wait_seconds": 3.25,
+            }
+        }
+    )
+    db.commit()
+    stats = _manager(db).get_execution_stats("e")
+    assert stats is not None and stats["record_rate"] == {
+        "jobs_limited": 1,
+        "jobs_waited": 1,
+        "jobs_stopped": 0,
+        "records": 40,
+        "wait_seconds": 3.25,
+        "jobs_parked": 0,
+        "parks": 0,
+    }
+
+
 def test_batch_states_across_several_batches(db):
     _execution(db)
     _jobs(db, 1, completed=3)  # all done

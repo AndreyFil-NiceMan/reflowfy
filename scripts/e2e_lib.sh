@@ -20,15 +20,20 @@
 # is exactly that — uv finds the OUTER pyproject.toml and installs into the outer
 # project's venv, silently replacing its dependencies. Naming the environment
 # explicitly stops the search from ever mattering.
-export UV_PROJECT_ENVIRONMENT="$PROJECT_ROOT/.venv"
+#
+# E2E_HOST_VENV picks the venv (default this repo's .venv). run_e2e_tests.sh sets its own,
+# .venv-e2e: it force-installs the built wheel there, which in .venv clashed with anything
+# else using it at the same time (the feature gates' unit/ci runs, `run fast`).
+E2E_HOST_VENV="${E2E_HOST_VENV:-$PROJECT_ROOT/.venv}"
+export UV_PROJECT_ENVIRONMENT="$E2E_HOST_VENV"
 # `uv pip` ignores UV_PROJECT_ENVIRONMENT: it resolves VIRTUAL_ENV first, then
 # searches cwd and its parents for a .venv. `uv pip install --force-reinstall`
 # on the built wheel is the call that rewrites dependencies, so it needs the
 # same pin or the upward search is back.
-export VIRTUAL_ENV="$PROJECT_ROOT/.venv"
+export VIRTUAL_ENV="$E2E_HOST_VENV"
 # pytest is invoked bare, which otherwise requires the caller to have activated a
 # venv first. Putting this venv's bin on PATH is what activation does.
-export PATH="$PROJECT_ROOT/.venv/bin:$PATH"
+export PATH="$E2E_HOST_VENV/bin:$PATH"
 
 # Fixed names the tests and the compose edits rely on. (Some are used only by
 # e2e_dev.sh: SC2034 is disabled for this file at the top.)
@@ -290,7 +295,7 @@ scaffold_workspace() {
     log_info "Running reflowfy init..."
     # --no-lock: the full run makes the lock once the reflowfy pin is relaxed; the dev
     # stack builds no service image, so it needs none.
-    # --no-sync on every `uv run`: UV_PROJECT_ENVIRONMENT points at this repo's .venv,
+    # --no-sync on every `uv run`: UV_PROJECT_ENVIRONMENT points at the host venv,
     # so a syncing `uv run` re-syncs it to whichever project it finds (the repo's, or
     # the workspace's with reflowfy from PyPI) and replaces what is installed there.
     uv run --no-sync python -m reflowfy.cli.main init . --name e2e_pipeline --no-lock || {
@@ -326,7 +331,7 @@ configure_workspace() {
     sed -i "s/'5050:80'/'5051:80'/g" docker-compose.yml
 
     # Add environment variables for E2E test sources (elasticsearch, sql, mock servers)
-    sed -i '/EXECUTION_MODE: local/a\      ELASTICSEARCH_URL: http://reflofy-e2e-elasticsearch:9200\n      SQL_CONNECTION_URL: postgresql://reflowfy:reflowfy@postgres:5432/reflowfy\n      MOCK_HTTP_URL: http://reflofy-e2e-mock-http:8091/webhook\n      MOCK_API_URL: http://reflofy-e2e-mock-api:8092\n      DLQ_POLL_INTERVAL_SECONDS: 5\n      PIPELINE_SCHEDULER_POLL_INTERVAL_SECONDS: 2' docker-compose.yml
+    sed -i '/EXECUTION_MODE: local/a\      ELASTICSEARCH_URL: http://reflofy-e2e-elasticsearch:9200\n      SQL_CONNECTION_URL: postgresql://reflowfy:reflowfy@postgres:5432/reflowfy\n      MOCK_HTTP_URL: http://reflofy-e2e-mock-http:8091/webhook\n      MOCK_API_URL: http://reflofy-e2e-mock-api:8092\n      DLQ_POLL_INTERVAL_SECONDS: 5\n      PIPELINE_SCHEDULER_POLL_INTERVAL_SECONDS: 2\n      RECORD_RATE_PARK_SECONDS: 10' docker-compose.yml
 
     # Ship logs to the e2e Elasticsearch so the observability suite can assert on them.
     # The generated docker-compose.yml forwards these from .env via ${VAR} interpolation,

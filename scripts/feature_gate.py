@@ -16,6 +16,7 @@ changed. The unit gate also requires every changed line under reflowfy/ to be ru
     python3 scripts/feature_gate.py run quality        # ruff, black, pyright, mypy
     python3 scripts/feature_gate.py run ponytail --notes <file>   # record the /ponytail-review
     python3 scripts/feature_gate.py run review         # independent reviewer (claude -p, read-only)
+    python3 scripts/feature_gate.py run review --notes <file>   # where claude -p cannot run
     python3 scripts/feature_gate.py run unit           # unit suite, mapped tests, changed-line coverage
     python3 scripts/feature_gate.py run ci             # what CI runs beyond that: tests/cli, and the
                                                        # unit suite on CI's other Pythons
@@ -24,6 +25,8 @@ changed. The unit gate also requires every changed line under reflowfy/ to be ru
     python3 scripts/feature_gate.py run docs --pages docs/x.md,...   # pages changed in reflowfy-docs
     python3 scripts/feature_gate.py run docs --none "<why no docs change>"
     python3 scripts/feature_gate.py run all            # sync, quality, review, unit, ci, e2e, e2e-dist
+    python3 scripts/feature_gate.py run fast [--notes <review>]   # sync, then side by side:
+                                                       # quality->unit->ci | e2e | review
     python3 scripts/feature_gate.py run pr             # after the push: the PR is open at HEAD,
                                                        # mergeable, and every check on it passed
     python3 scripts/feature_gate.py verify             # exit 1 listing what is missing
@@ -42,7 +45,8 @@ Settings (environment, set by the user in .claude/settings.json ``env``, never b
   REFLOWFY_GATE_BASE            base ref to diff against, default merge-base with origin/main
   REFLOWFY_GATE_ALLOW_MARKERS=1 allow added skip/xfail/type: ignore/noqa/no-cover markers
   REFLOWFY_GATE_ALLOW_CONFIG=1  allow changes to pyproject's [tool.*] check settings
-  REFLOWFY_GATE_MAX_BLOCKS      Stop blocks in a row before letting the agent stop, default 3
+  REFLOWFY_GATE_MAX_BLOCKS      Stop blocks per state of the work (changes + what is missing)
+                                before letting the agent stop, default 1
 """
 
 from __future__ import annotations
@@ -55,6 +59,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import xml.etree.ElementTree as ET
@@ -352,10 +357,27 @@ def write_stamp(gate: str, fp: str, base: str, detail: str) -> None:
     stamp_path(gate).write_text(json.dumps(stamp, indent=2) + "\n")
 
 
+def is_prose(name: str) -> bool:
+    """A Markdown file no gate checks: CLAUDE.md, docs/**/*.md, a notes file. The ones under
+    reflowfy/ (the shipped SKILL.md, AGENTS.md) and tests/ are checked, so they count."""
+    return name.endswith(".md") and not name.startswith((*SOURCE_PREFIXES, "tests/"))
+
+
+def checked_files(files: list[str]) -> list[str]:
+    """The changed files a gate's result depends on: all but prose and the graphify graph.
+    Updating CLAUDE.md after the gates passed (stage 11) used to make every gate stale."""
+    return [f for f in files if not is_prose(f) and not f.startswith("graphify-out/")]
+
+
+def files_fp(gate: str, files: list[str]) -> str:
+    return fingerprint(files if gate == "pr" else checked_files(files))
+
+
 def gate_fp(gate: str, files: list[str]) -> str:
-    """What a gate's stamp is tied to: the changed files, and for sync also the origin/main
-    it was checked against (main moving on makes sync stale, not the other gates)."""
-    fp = fingerprint(files)
+    """What a gate's stamp is tied to: the changed files it depends on (all of them for pr,
+    which needs the pushed HEAD), and for sync also the origin/main it was checked against
+    (main moving on makes sync stale, not the other gates)."""
+    fp = files_fp(gate, files)
     return f"{fp}:{git('rev-parse', 'origin/main')}" if gate == "sync" else fp
 
 
@@ -481,7 +503,9 @@ def gate_unit(files: list[str]) -> tuple[bool, str]:
     report, cov = STAMPS / "unit-junit.xml", STAMPS / "unit-coverage.xml"
     report.unlink(missing_ok=True)
     ok = run(
-        ["uv", "run", "--all-extras", "pytest", "tests/unit", "-q", "--cov",
+        # -n auto: 143 s serial -> 51 s on 4 cores, the same coverage XML and junit ids
+        # (pytest-cov combines the workers' data), as CI runs it.
+        ["uv", "run", "--all-extras", "pytest", "tests/unit", "-q", "-n", "auto", "--cov",
          "--cov-report=term", f"--cov-report=xml:{cov}",
          "--timeout=300", "--timeout-method=thread", f"--junitxml={report}"]
     )
@@ -647,14 +671,52 @@ Check, reading the code and the tests themselves:
 Verdict "fail" if there is any blocker, else "pass". Name files and lines in `where`."""
 
 
-def gate_review(files: list[str]) -> tuple[bool, str]:
+REVIEW_NOTES = STAMPS / "review-notes.md"
+
+
+def review_from_notes(notes: str, why: str) -> tuple[bool, str]:
+    """Where `claude -p` cannot run (not installed, or not signed in, as in a Claude Code
+    cloud container), a read-only subagent reviewer's report, given with --notes. It must
+    end its findings with a `verdict: pass` line and hold no `[blocker]` finding."""
+    # Only a file in this checkout or the temp dir: the path comes from the command line.
+    path = (ROOT / notes).resolve()
+    if not any(path.is_relative_to(d) for d in (ROOT, Path(tempfile.gettempdir()).resolve())):
+        return False, f"{notes}: give a review file inside the repo or {tempfile.gettempdir()}"
+    text = path.read_text() if path.is_file() else ""
+    if len(text.strip()) < 200:
+        return False, f"{notes}: missing or too short to be a review"
+    lines = [ln.strip().lower() for ln in text.splitlines()]
+    if any(ln.lstrip("-* ").startswith("[blocker]") for ln in lines):
+        return False, f"{notes}: the review lists blockers; fix them and review again"
+    if not any(ln.replace(" ", "") == "verdict:pass" for ln in lines):
+        return False, f"{notes}: no `verdict: pass` line"
+    STAMPS.mkdir(exist_ok=True)
+    REVIEW_NOTES.write_text(text)
+    return True, f"subagent review recorded from {notes} ({why})"
+
+
+def claude_unavailable(reply: dict[str, Any]) -> bool:
+    """`claude -p` answered, but cannot work here: it is not signed in."""
+    return bool(reply.get("is_error")) and bool(
+        re.search(r"sign(ed)?[ -]in|log(ged)?[ -]in|authenticat", str(reply.get("result")), re.I))
+
+
+REVIEW_FALLBACK = ("have a read-only subagent review the diff with the checks in REVIEW_PROMPT "
+                   "(scripts/feature_gate.py), write "
+                   "its findings ([blocker]/[minor] lines, then `verdict: pass|fail`) to a file, "
+                   "and run `run review --notes <file>`")
+
+
+def gate_review(files: list[str], notes: str | None = None) -> tuple[bool, str]:
     base = base_ref()
     map_path, _, problems_ = load_map(files)
     if problems_:
         return False, "coverage map: " + "; ".join(problems_)
     claude = shutil.which("claude")
     if claude is None:
-        return False, "the claude CLI is not installed: the review gate needs it"
+        if notes:
+            return review_from_notes(notes, "the claude CLI is not installed")
+        return False, "the claude CLI is not installed: " + REVIEW_FALLBACK
     cmd = [
         claude, "-p", REVIEW_PROMPT.format(base=base, map_path=map_path),
         "--output-format", "json", "--json-schema", json.dumps(REVIEW_SCHEMA),
@@ -671,6 +733,10 @@ def gate_review(files: list[str]) -> tuple[bool, str]:
                          env={**os.environ, "REFLOWFY_GATE_REVIEWER": "1"})
     try:
         reply = json.loads(out.stdout)
+        if claude_unavailable(reply):
+            if notes:
+                return review_from_notes(notes, "claude -p is not signed in here")
+            return False, "claude -p is not signed in here: " + REVIEW_FALLBACK
         result = reply.get("structured_output") or json.loads(reply.get("result") or "{}")
         verdict, findings = result["verdict"], result.get("findings", [])
     except (ValueError, KeyError, TypeError):
@@ -851,7 +917,6 @@ GATES: dict[str, Callable[[list[str]], tuple[bool, str]]] = {
     "unit": gate_unit,
     "e2e": gate_e2e,
     "e2e-dist": gate_e2e_dist,
-    "review": gate_review,
 }
 
 
@@ -924,6 +989,7 @@ def problems(before_push: bool = False) -> list[str]:
         if state == "passed":
             continue
         hint = {"ponytail": " --notes <review file>",
+                "review": " (or --notes <subagent review> where claude -p cannot run)",
                 "docs": " --pages <reflowfy-docs pages> | --none \"<why>\""}.get(gate, "")
         found.append(f"gate '{gate}' {state}: run "
                      f"`python3 scripts/feature_gate.py run {gate}{hint}`")
@@ -942,17 +1008,19 @@ def cmd_run(gate: str, notes: str | None, pages: list[str], none: str | None) ->
     for name in order:
         base = base_ref()
         files = changed_files(base)
-        fp = fingerprint(files)
+        fp = files_fp(name, files)
         if name == "ponytail":
             ok, detail = gate_ponytail(files, notes)
         elif name == "docs":
             ok, detail = gate_docs(pages, none)
+        elif name == "review":
+            ok, detail = gate_review(files, notes)
         elif name in GATES:
             ok, detail = GATES[name](files)
         else:
-            print(f"unknown gate {name!r}; one of {', '.join(ALL_GATES)}, all")
+            print(f"unknown gate {name!r}; one of {', '.join(ALL_GATES)}, all, fast")
             return 2
-        if ok and fingerprint(changed_files(base)) != fp:
+        if ok and files_fp(name, changed_files(base)) != fp:
             ok, detail = False, "files changed while the gate ran; run it again"
         print(f"\n[{'PASS' if ok else 'FAIL'}] {name}: {detail}")
         if not ok:
@@ -960,6 +1028,56 @@ def cmd_run(gate: str, notes: str | None, pages: list[str], none: str | None) ->
         # gate_fp after the gate: sync's fetch may have moved origin/main.
         write_stamp(name, gate_fp(name, files), base, detail)
     return 0
+
+
+# `run fast`: sync, then these lanes side by side. Each lane runs its gates in order and
+# stops at its first failure. e2e mostly waits on Docker (image builds, service start-up,
+# teardown), so it overlaps the CPU-bound lane; ci stays after unit in one lane because
+# both use every core. e2e-dist is not here: it needs its own stack, which shares the e2e
+# containers' names, so it runs after.
+FAST_LANES = (("quality", "unit", "ci"), ("e2e",), ("review",))
+
+
+def cmd_fast(notes: str | None) -> int:
+    if cmd_run("sync", None, [], None) != 0:
+        return 1
+    logs = STAMPS / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    lanes = [[g for g in lane if g in required_gates()] for lane in FAST_LANES]
+    script = str(Path(__file__).resolve())
+    started = time.time()
+
+    def lane_cmd(lane: list[str]) -> str:
+        # One shell per lane: `a && b && c`, each gate's output in its own log.
+        steps = []
+        for gate in lane:
+            extra = f" --notes {json.dumps(notes)}" if gate == "review" and notes else ""
+            steps.append(f"{json.dumps(sys.executable)} {json.dumps(script)} run {gate}{extra}"
+                         f" > {json.dumps(str(logs / (gate + '.log')))} 2>&1")
+        return " && ".join(steps)
+
+    procs = [(lane, subprocess.Popen(["bash", "-c", lane_cmd(lane)], cwd=ROOT))
+             for lane in lanes if lane]
+    for lane, _ in procs:
+        print(f"lane {' -> '.join(lane)}: logs in {logs.relative_to(ROOT)}/", flush=True)
+    for _, proc in procs:
+        proc.wait()
+    files = changed_files(base_ref())
+    failed = False
+    for lane, _ in procs:
+        for gate in lane:
+            state = gate_state(gate, files)
+            detail = (read_stamp(gate) or {}).get("detail", "") if state == "passed" else ""
+            if state != "passed":
+                log = logs / f"{gate}.log"
+                tail = log.read_text(errors="replace").strip().splitlines()[-1:] \
+                    if log.is_file() else []
+                detail = tail[0] if tail else "did not run (an earlier gate in its lane failed)"
+                failed = True
+            print(f"[{'PASS' if state == 'passed' else 'FAIL'}] {gate}: {detail}")
+    print(f"\nrun fast: {time.time() - started:.0f} s after sync"
+          + ("; next: e2e-dist, ponytail, docs" if not failed else ""))
+    return 1 if failed else 0
 
 
 def cmd_status() -> int:
@@ -1085,15 +1203,23 @@ def hook_stop() -> int:
                           "running. The agent runs `feature_gate.py run pr` again when CI "
                           "reports."}))
         return 0
-    blocks = int(counter.read_text()) if counter.is_file() else 0
-    limit = int(os.environ.get("REFLOWFY_GATE_MAX_BLOCKS", "3"))
+    # Block once per state of the work (the changes and what is missing), not on every turn:
+    # while a gate cannot pass yet, blocking each reply 3 times made the agent loop on every
+    # message. A new edit, or a gate passing or going stale, is a new state and blocks again.
+    key = hashlib.sha256((fingerprint(changed_files(base_ref())) + "\n" + "\n".join(issues))
+                         .encode()).hexdigest()
+    try:
+        seen = json.loads(counter.read_text())
+    except (OSError, ValueError):
+        seen = {}
+    blocks = int(seen.get("blocks", 0)) if isinstance(seen, dict) and seen.get("key") == key else 0
+    limit = int(os.environ.get("REFLOWFY_GATE_MAX_BLOCKS", "1"))
     STAMPS.mkdir(exist_ok=True)
     if blocks >= limit:
-        counter.unlink(missing_ok=True)
-        print(json.dumps({"systemMessage": "Feature gates NOT satisfied; the agent stopped "
-                          "after " + str(limit) + " attempts:\n- " + "\n- ".join(issues)}))
+        print(json.dumps({"systemMessage": "Feature gates NOT satisfied (nothing changed since "
+                          "the agent was last stopped for this):\n- " + "\n- ".join(issues)}))
         return 0
-    counter.write_text(str(blocks + 1))
+    counter.write_text(json.dumps({"key": key, "blocks": blocks + 1}))
     print(json.dumps({"decision": "block", "reason": (
         "The feature is not done: the feature gates (docs/feature-workflow.md) are not "
         "satisfied.\n- " + "\n- ".join(issues) + "\nPass them, or tell the user exactly which "
@@ -1111,6 +1237,8 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 2
     cmd, rest = argv[0], argv[1:]
+    if cmd == "run" and rest[:1] == ["fast"]:
+        return cmd_fast(option(rest, "--notes"))
     if cmd == "run" and rest:
         pages = [p.strip() for p in (option(rest, "--pages") or "").split(",") if p.strip()]
         return cmd_run(rest[0], option(rest, "--notes"), pages, option(rest, "--none"))

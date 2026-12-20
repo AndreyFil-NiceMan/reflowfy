@@ -110,7 +110,15 @@ class _FakeEngine:
 
 def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
     columns = {
-        "jobs": ["job_id", "error_traceback", "attempts", "next_attempt_at", "claimed_by"],
+        "jobs": [
+            "job_id",
+            "error_traceback",
+            "attempts",
+            "next_attempt_at",
+            "parked_records",
+            "parked_sent",
+            "claimed_by",
+        ],
         "executions": [
             "execution_id",
             "deduplicated_jobs",

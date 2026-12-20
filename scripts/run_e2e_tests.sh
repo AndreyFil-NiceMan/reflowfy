@@ -27,6 +27,10 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORKSPACE="$PROJECT_ROOT/e2e_workspace"
 DIST_DIR="$PROJECT_ROOT/dist"
 
+# The host side (wheel install, pytest) gets a venv of its own, so this run never changes
+# the repo's .venv: the unit and ci gates can run in it at the same time (`feature_gate.py
+# run fast`). Built from uv.lock, so its versions are the dev venv's.
+E2E_HOST_VENV="$PROJECT_ROOT/.venv-e2e"
 # shellcheck source=scripts/e2e_lib.sh
 source "$PROJECT_ROOT/scripts/e2e_lib.sh"
 
@@ -84,7 +88,6 @@ cleanup() {
         log_info "  And: cd $WORKSPACE && docker compose -f docker-compose.e2e-infra.yml down --remove-orphans"
         log_info "Removing dist folder only (keeping workspace)..."
         rm -rf "$DIST_DIR"
-        restore_dev_env
         log_success "Cleanup complete (Docker left running)"
         timer_report "run_e2e_tests"
         return
@@ -102,20 +105,8 @@ cleanup() {
     rm -rf "$WORKSPACE"
     rm -rf "$DIST_DIR"
 
-    restore_dev_env
-
     log_success "Cleanup complete"
     timer_report "run_e2e_tests"
-}
-
-# The run installs the built wheel into this project's venv with
-# --force-reinstall, which resolves only the wheel's runtime dependencies and
-# so drops dev-only ones (opentelemetry-sdk, for instance). Without this, a
-# perfectly good `uv run pytest tests/unit/` fails with ModuleNotFoundError
-# right after an E2E run, and the cause is nowhere near the symptom.
-restore_dev_env() {
-    log_info "Restoring dev dependencies (the wheel install replaced them)..."
-    uv sync --all-extras --quiet 2>/dev/null || log_warning "uv sync failed; run 'uv sync --all-extras' by hand"
 }
 
 ensure_workspace() {
@@ -195,7 +186,7 @@ log_info "Building package..."
 # `build` lives in the dev extra: a bare `uv run` syncs the venv without it. Install
 # the dependencies from wheels only (--no-build: no package's setup code runs here),
 # then build without syncing again.
-uv sync --extra dev --no-install-project --no-build --inexact && \
+uv sync --all-extras --no-install-project --no-build --inexact && \
 uv run --no-sync --no-build python -m build || {
     log_error "Failed to build package. Make sure 'build' is installed (uv pip install build)"
     exit 1

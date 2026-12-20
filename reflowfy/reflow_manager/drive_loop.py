@@ -8,6 +8,7 @@ redelivery". Planning is ``pipeline_runner``; resuming after a crash, ``recovery
 
 import asyncio
 import logging
+import math
 import os
 import socket
 import threading
@@ -19,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.exc import DBAPIError
 
+from reflowfy.execution.record_rate import LEASE_MAX
 from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
 from reflowfy.reflow_manager.dispatcher import BaseDispatcher, DispatchUnavailable
@@ -39,6 +41,19 @@ CHECKPOINT_POLL_INTERVAL = 2.0  # seconds between drive-loop polls when nothing 
 # the throughput lever the batch size used to be — enough queued work for KEDA to
 # see lag and scale, bounded so a stalled worker pool can't absorb the whole plan.
 MAX_IN_FLIGHT_JOBS = int(os.getenv("MAX_IN_FLIGHT_JOBS", "1000"))
+
+# An execution with a record rate limit keeps far fewer: its jobs wait for tokens inside
+# the worker, and a worker runs one job at a time, so a full window of them held every
+# worker of the pool asleep while other executions' jobs queued behind them on the shared
+# topic. It keeps about RECORD_RATE_BACKLOG_SECONDS of its rate in flight, counted in its
+# jobs' size (the tokens its finished jobs took, read every RECORD_RATE_SIZE_SECONDS), so a
+# message of another execution waits at most about that long behind its jobs while the
+# limited run still gets its whole rate (the backlog outlasts the loop's 2 s poll). Never
+# fewer than RECORD_RATE_JOBS_IN_FLIGHT per 6000 records/min (one job's pacer leases up
+# to LEASE_MAX tokens a second): one sending and one queued behind it.
+RECORD_RATE_BACKLOG_SECONDS = float(os.getenv("RECORD_RATE_BACKLOG_SECONDS", "5"))
+RECORD_RATE_JOBS_IN_FLIGHT = int(os.getenv("RECORD_RATE_JOBS_IN_FLIGHT", "2"))
+RECORD_RATE_SIZE_SECONDS = 30.0
 
 # Job leases (store/leases.py). A job a worker claimed (running) with no heartbeat
 # for the running lease lost its worker and goes back to pending, or fails after
@@ -106,6 +121,25 @@ def _hand_over() -> None:
         "The manager is stopping; this dispatch loop hands its run over",
         extra={"event": "dispatch_handed_over"},
     )
+
+
+def in_flight_cap(
+    record_rate_limit: Optional[float], records_per_job: Optional[float] = None
+) -> int:
+    """The jobs an execution may have dispatched or running at once.
+
+    ``MAX_IN_FLIGHT_JOBS``, or for a record rate limit (records/min; None or 0: none)
+    ``RECORD_RATE_BACKLOG_SECONDS`` of the rate in jobs of ``records_per_job`` (None:
+    not known yet), at least ``RECORD_RATE_JOBS_IN_FLIGHT`` per 6000 records/min, never
+    more than ``MAX_IN_FLIGHT_JOBS``.
+    """
+    if not record_rate_limit or record_rate_limit <= 0:
+        return MAX_IN_FLIGHT_JOBS
+    cap = RECORD_RATE_JOBS_IN_FLIGHT * max(1, math.ceil(record_rate_limit / (LEASE_MAX * 60)))
+    if records_per_job:
+        backlog = record_rate_limit / 60 * RECORD_RATE_BACKLOG_SECONDS
+        cap = max(cap, math.ceil(backlog / records_per_job))
+    return max(1, min(MAX_IN_FLIGHT_JOBS, cap))
 
 
 def _finished_count(completed: int, failed: int, deduplicated: int) -> int:
@@ -276,6 +310,7 @@ class DriveLoop:
             "progress_at": started,
             "warned_at": started,
             "lease_checked_at": 0.0,
+            "parked_sent": 0.0,
         }
         db_backoff = 0.0
         try:
@@ -350,6 +385,79 @@ class DriveLoop:
         changes it (then the execution's, read again about once a second)."""
         changed, rate = self.execution_manager.changed_rate_limit(execution_id)
         return rate if changed else (planned or None)
+
+    def _within_cap(self, execution_id: str, jobs: List[Job], free_slots: int) -> List[Job]:
+        """Under a record limit, a parked job (pending between its slices) still counts
+        against the cap: it is sent again whenever it is due, and a job not started yet
+        only takes a slot neither it nor a job in flight holds. Else every job of the run
+        would be fetched, transformed and parked in turn, its records all saved in the
+        database while it waited for tokens."""
+        parked = self.job_manager.count_parked(execution_id)
+        fresh = max(0, free_slots - parked)
+        kept: List[Job] = []
+        for job in jobs:
+            if job.parked_sent is not None:
+                kept.append(job)
+            elif fresh > 0:
+                kept.append(job)
+                fresh -= 1
+        return kept
+
+    def _parked_progressed(self, execution_id: str, track: Dict[str, float], now: float) -> bool:
+        """Whether the execution's parked jobs sent records since the last look.
+
+        A job parked by its record rate limit finishes nothing while it moves on slice
+        by slice (a long one for hours), which is not the stall the warning is about.
+        Asked only when the warning is due, so a run that never parks pays nothing.
+        """
+        sent = float(self.job_manager.parked_progress(execution_id))
+        if sent == track.get("parked_sent", 0.0):
+            return False
+        track["parked_sent"], track["progress_at"] = sent, now
+        return True
+
+    def _in_flight_cap(self, execution_id: str, track: Dict[str, float]) -> int:
+        """:func:`in_flight_cap` at the execution's record rate now (a PATCH may change it)
+        and the size of its finished jobs; logged when it is first applied and whenever it
+        changes, so a run held below its rate by the cap says so."""
+        record_rate = self.execution_manager.get_record_rate_limit(execution_id)
+        if not record_rate:
+            cap = in_flight_cap(None)
+            if cap != track.get("in_flight_cap", float(MAX_IN_FLIGHT_JOBS)):
+                logger.info(
+                    "No record rate limit now: up to %d jobs in flight again",
+                    cap,
+                    extra={"event": "record_rate_in_flight_uncapped", "in_flight_cap": cap},
+                )
+            track["in_flight_cap"] = float(cap)
+            return cap
+        now = time.time()
+        # Read on every pass until a job has finished under the limit, then every 30 s: a
+        # run of small jobs must not sit at the floor for its first 30 s.
+        if not track.get("records_per_job") or (
+            now - track.get("sized_at", 0.0) >= RECORD_RATE_SIZE_SECONDS
+        ):
+            totals = self.job_manager.record_rate_totals(execution_id)
+            track["records_per_job"] = totals["records"] / totals["jobs_limited"] if totals else 0.0
+            track["sized_at"] = now
+        records_per_job = track["records_per_job"] or None
+        cap = in_flight_cap(record_rate, records_per_job)
+        if cap != track.get("in_flight_cap", float(MAX_IN_FLIGHT_JOBS)):
+            logger.info(
+                "Keeping at most %d jobs in flight for the record rate limit of %g/min",
+                cap,
+                record_rate,
+                extra={
+                    "event": "record_rate_in_flight_capped",
+                    "in_flight_cap": cap,
+                    "record_rate_limit": record_rate,
+                    "records_per_job": (round(records_per_job, 1) if records_per_job else None),
+                    "backlog_seconds": RECORD_RATE_BACKLOG_SECONDS,
+                    "max_in_flight_jobs": MAX_IN_FLIGHT_JOBS,
+                },
+            )
+        track["in_flight_cap"] = float(cap)
+        return cap
 
     def _set_job_bucket(self, key: str, rate: Optional[float]) -> None:
         """Start the job bucket at this loop's rate (a resume may bring a new override):
@@ -440,7 +548,9 @@ class DriveLoop:
         )
         if finished != track["finished"]:
             track["finished"], track["progress_at"] = finished, now
-        elif now - max(track["progress_at"], track["warned_at"]) >= STALL_WARN_SECONDS:
+        elif now - max(track["progress_at"], track["warned_at"]) >= STALL_WARN_SECONDS and (
+            not self._parked_progressed(execution_id, track, now)
+        ):
             # No batch timeout fails the run any more, so say so when it's stuck.
             retrying = self.job_manager.count_scheduled_retries(execution_id)
             logger.warning(
@@ -460,12 +570,15 @@ class DriveLoop:
             )
             track["warned_at"] = now
 
-        free_slots = MAX_IN_FLIGHT_JOBS - in_flight
+        cap = self._in_flight_cap(execution_id, track)
+        free_slots = cap - in_flight
         sent = 0
         if counts[JobState.PENDING] and free_slots > 0:
             jobs = self.job_manager.get_pending_jobs(
                 execution_id, limit=min(free_slots, DISPATCH_FETCH_LIMIT)
             )
+            if cap < MAX_IN_FLIGHT_JOBS:
+                jobs = self._within_cap(execution_id, jobs, cap - in_flight)
             sent = await self._send_jobs(
                 execution_id, rate_limit_key, effective_rate_limit, driver_id, jobs
             )

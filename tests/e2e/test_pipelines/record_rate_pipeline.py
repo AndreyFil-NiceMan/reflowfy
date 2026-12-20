@@ -11,7 +11,9 @@ minute, 10 a second, unless ``/run`` overrides it):
 - ``console``: ``console_destination`` (sliced too; nothing to check but completion);
 - ``custom``: a destination of the user's own (one token per record, then one send);
 - ``batch_api``: a batch ``api_destination``, which cannot follow a record limit and fails
-  the job.
+  the job;
+- ``fan_out``: every record to ``PUT /items/<run>/<id>`` and ``PUT /items/<run>-b/<id>`` (two
+  tokens a record).
 """
 
 import os
@@ -23,6 +25,7 @@ from typing_extensions import Annotated, Literal, NotRequired, Required
 from reflowfy import (
     AbstractPipeline,
     BaseDestination,
+    Destinations,
     Param,
     Records,
     RuntimeParams,
@@ -50,7 +53,7 @@ class RecordRateParams(RuntimeParams, total=False):
     count: Annotated[NotRequired[int], Param("Records to generate", default=30)]
     batch_size: Annotated[NotRequired[int], Param("Records per job", default=10)]
     dest: Annotated[
-        NotRequired[Literal["api", "kafka", "console", "custom", "batch_api"]],
+        NotRequired[Literal["api", "kafka", "console", "custom", "batch_api", "fan_out"]],
         Param("Where the records go", default="api"),
     ]
 
@@ -78,6 +81,17 @@ class ItemsOneByOne(BaseDestination):
         return True
 
 
+def _items(run: str) -> BaseDestination:
+    """One ``PUT /items/<run>/<id>`` per record to the mock webhook server."""
+    return api_destination(
+        url=f"{MOCK_BASE_URL}/items/{run}/{{id}}",
+        method="PUT",
+        auth_type="bearer",
+        auth_token=TOKEN,
+        per_record=True,
+    )
+
+
 class E2ERecordRatePipeline(AbstractPipeline[RecordRateParams]):
     """E2E pipeline for ``record_rate_limit`` (records per minute)."""
 
@@ -97,7 +111,7 @@ class E2ERecordRatePipeline(AbstractPipeline[RecordRateParams]):
 
     def define_destination(
         self, records: Records, runtime_params: RecordRateParams
-    ) -> BaseDestination:
+    ) -> Destinations:
         run = runtime_params["run"]
         dest = runtime_params.get("dest", "api")
         if dest == "kafka":
@@ -106,6 +120,8 @@ class E2ERecordRatePipeline(AbstractPipeline[RecordRateParams]):
             return console_destination(max_records_display=1)
         if dest == "custom":
             return ItemsOneByOne(run)
+        if dest == "fan_out":
+            return [_items(run), _items(f"{run}-b")]
         return api_destination(
             url=(
                 f"{MOCK_BASE_URL}/items/{run}/{{id}}"
