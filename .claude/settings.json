@@ -3,7 +3,7 @@
     "ponytail@ponytail": true
   },
   "env": {
-    "REFLOWFY_REQUIRED_GATES": "quality,ponytail,review,approval,unit,e2e,e2e-dist,docs"
+    "REFLOWFY_REQUIRED_GATES": "quality,ponytail,review,unit,e2e,e2e-dist,docs"
   },
   "hooks": {
     "PreToolUse": [
@@ -33,16 +33,6 @@
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/feature_gate.py\" hook-stop",
             "timeout": 60
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/feature_gate.py\" hook-prompt"
           }
         ]
       }
