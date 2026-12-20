@@ -7,9 +7,8 @@ below):
 
 | Hook | What it does |
 |---|---|
-| `Stop` | Blocks the agent from finishing while a gate is missing or stale, the coverage map is incomplete, or a check was weakened. When everything before the approval passed and the approval is what's missing, it lets the agent stop and tells the user the feature is ready for approval. After 3 blocks in a row it lets the agent stop with a loud `NOT satisfied` message, so a gate that can't run in this environment doesn't trap the agent in a loop. |
-| `UserPromptSubmit` | A message from the user that starts with `approve` approves the change (stage 5). |
-| `PreToolUse` Bash | Blocks `git push` until the gates pass. Blocks `pytest` and `run_e2e_tests.sh` until the user approves. Blocks shell writes to the gate files, and running the `hook-*` commands by hand. |
+| `Stop` | Blocks the agent from finishing while a gate is missing or stale, the coverage map is incomplete, or a check was weakened. After 3 blocks in a row it lets the agent stop with a loud `NOT satisfied` message, so a gate that can't run in this environment doesn't trap the agent in a loop. |
+| `PreToolUse` Bash | Blocks `git push` until the gates pass. Blocks shell writes to the gate files, and running the `hook-*` commands by hand. |
 | `PreToolUse` Edit/Write | Blocks edits to `scripts/feature_gate.py`, the Claude settings files, `.github/workflows/` and `.feature-gates/`. |
 
 A gate stamp is tied to a fingerprint of every file changed since the base branch: **any
@@ -78,9 +77,8 @@ The gates enforce the map:
 
 ### 2. Implement
 - **In:** the plan.
-- **Out:** code, with unit, e2e and distributed tests added or extended. **Write the tests,
-  but don't run them yet:** `pytest` and `run_e2e_tests.sh` are refused until the user
-  approves (stage 5).
+- **Out:** code, with unit, e2e and distributed tests added or extended. Run them as you
+  go; the gates below run them again on the final code.
 - **Check:** none yet. Never add `skip`/`xfail`, `# type: ignore`, `# pyright: ignore`,
   `# noqa` or `pragma: no cover`, and never touch `[tool.coverage|mypy|pyright|ruff|pytest]`
   in `pyproject.toml`. The gates reject all of these unless the user allows them
@@ -104,26 +102,12 @@ The gates enforce the map:
   `.feature-gates/review.json`. A run takes about 20 s to a few minutes and costs API
   usage. `REFLOWFY_REVIEW_MODEL` picks the model.
 
-### 5. The user's approval
-- **The agent stops here.** It summarizes the change for the user: what it does, the files,
-  the coverage map, the observability, and anything the review flagged. Then it ends its
-  turn. The `Stop` hook lets it stop at this point (it does not block) and tells the user the
-  feature is ready for approval.
-- **The user approves by sending a message that starts with `approve`** (for example
-  `approve` or `approve, but rename the flag`). A `UserPromptSubmit` hook stamps the approval
-  to the code as it stands. Only a message the user types reaches that hook, so an agent
-  cannot approve for them.
-- **Until then nothing runs tests:** `run unit`/`e2e`/`e2e-dist`/`docs` fail, and `pytest`
-  and `run_e2e_tests.sh` are refused.
-- **What keeps the approval:** a change under `tests/` (fixing a test after a failing run).
-  Any other change, to source, the coverage map or anything else, needs approving again.
-
-### 6. Unit: `run unit`
+### 5. Unit: `run unit`
 - The whole unit suite with coverage (`fail_under` 99, line + branch). The map's unit tests
   must pass, and every changed line under `reflowfy/` must be covered (the gate lists the
   `file:line`s that are not).
 
-### 7. E2E, local mode: `run e2e`
+### 6. E2E, local mode: `run e2e`
 - Runs every test file the map's `e2e` tests are in, in one
   `./scripts/run_e2e_tests.sh --test-file A --test-file B …` (builds the wheel and the
   Docker stack once), and checks that every mapped test passed. Needs Docker.
@@ -133,7 +117,7 @@ The gates enforce the map:
   data with the test process's, maps `site-packages/reflowfy/` back to `reflowfy/`, and
   lists the changed lines no e2e run reached (other than the `e2e_exempt` ones).
 
-### 8. E2E, distributed: `run e2e-dist`
+### 7. E2E, distributed: `run e2e-dist`
 - Runs exactly the map's `e2e_dist` tests against a distributed stack, and checks that each
   one passed. A new distributed pipeline goes in `tests/e2e_distributed/pipelines/` and must be
   copied into the stack before the run. Bring one up locally as CLAUDE.md "Distributed E2E suite"
@@ -142,7 +126,7 @@ The gates enforce the map:
   then `export E2E_DIST_MANAGER_URL=http://localhost:8002 E2E_DIST_SINK_URL=http://localhost:8090`.
   With no deployment reachable the tests skip, and a skipped mapped test fails the gate.
 
-### 9. User docs: `run docs`
+### 8. User docs: `run docs`
 - The user-facing docs live in the **reflowfy-docs** repository (a Docusaurus site:
   `docs/getting-started/`, `docs/core-concepts/`, `docs/sources/`, `docs/destinations/`,
   `docs/cli/`, `docs/deployment/`). Ask whether a user would read about this change: a new
@@ -158,12 +142,12 @@ The gates enforce the map:
 - The gate looks for the docs clone at `../reflowfy-docs` (beside this repo) or at
   `REFLOWFY_DOCS_DIR`.
 
-### 10. Done
+### 9. Done
 - `python3 scripts/feature_gate.py verify` passes. Update CLAUDE.md for anything a future
   agent needs, run `graphify update .`, commit, push.
 
-`python3 scripts/feature_gate.py run all` runs quality → review before the approval, and
-unit → e2e → e2e-dist after it, stopping at the first failure. Ponytail and docs are separate
+`python3 scripts/feature_gate.py run all` runs quality → review → unit → e2e → e2e-dist,
+stopping at the first failure. Ponytail and docs are separate
 because they need your notes / pages.
 
 ## Outside Claude Code
@@ -204,10 +188,6 @@ them, edit them yourself (for example on GitHub), or switch the hooks off for on
     {"hooks": [{"type": "command",
                 "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/feature_gate.py\" hook-stop",
                 "timeout": 60}]}
-  ],
-  "UserPromptSubmit": [
-    {"hooks": [{"type": "command",
-                "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/feature_gate.py\" hook-prompt"}]}
   ]
 }
 ```

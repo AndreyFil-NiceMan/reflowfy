@@ -108,10 +108,6 @@ metrics and job stats the behaviour added (each must be in the added code; see "
 below) or gives `none = "<reason>"`. The stages, in order:
 - quality: ruff, black, pyright and mypy, plus a `/ponytail-review`;
 - review: an independent read-only `claude -p` reviewer finds no blocker;
-- **the user's approval:** stop, summarize the change, and wait. The user approves by sending
-  a message that starts with `approve`. Until then no test runs (`pytest`,
-  `run_e2e_tests.sh` and the test gates are refused). A change under `tests/` keeps the
-  approval; any other change needs it again;
 - unit: the mapped tests pass, and every changed line and branch under `reflowfy/` is covered;
 - e2e: the mapped `tests/e2e` tests pass on Docker, and every changed line under `reflowfy/`
   is reached in the services (coverage measured in the containers; `e2e_exempt` lists lines
@@ -122,7 +118,7 @@ below) or gives `none = "<reason>"`. The stages, in order:
 
 Finish only when `python3 scripts/feature_gate.py verify` passes. Any edit makes every
 passed gate stale. Where `verify` is enforced:
-- `Stop`, `git push` and the approval (Claude Code hooks in `.claude/settings.json`);
+- `Stop` and `git push` (Claude Code hooks in `.claude/settings.json`);
 - the git `pre-push` hook (`feature_gate.py install-git-hook`).
 Never edit the gate files or add skip/xfail/ignore markers to get past them. If a gate can't
 run here (no Docker, no distributed stack), say so plainly.

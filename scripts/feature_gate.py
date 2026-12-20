@@ -12,30 +12,25 @@ changed. The unit gate also requires every changed line under reflowfy/ to be ru
 (and each changed branch taken both ways) by the unit suite.
 
     python3 scripts/feature_gate.py status             # what is required, what is stale
-  Before the user's approval:
     python3 scripts/feature_gate.py run quality        # ruff, black, pyright, mypy
     python3 scripts/feature_gate.py run ponytail --notes <file>   # record the /ponytail-review
     python3 scripts/feature_gate.py run review         # independent reviewer (claude -p, read-only)
-  The user approves: a message from them that starts with `approve` (UserPromptSubmit hook).
-  No test runs before that, and a change outside tests/ needs approving again.
-  After it:
     python3 scripts/feature_gate.py run unit           # unit suite, mapped tests, changed-line coverage
     python3 scripts/feature_gate.py run e2e            # mapped tests/e2e tests, Docker stack
     python3 scripts/feature_gate.py run e2e-dist       # mapped distributed tests, live stack
     python3 scripts/feature_gate.py run docs --pages docs/x.md,...   # pages changed in reflowfy-docs
     python3 scripts/feature_gate.py run docs --none "<why no docs change>"
-    python3 scripts/feature_gate.py run all            # quality+review before approval, tests after
+    python3 scripts/feature_gate.py run all            # quality, review, unit, e2e, e2e-dist
     python3 scripts/feature_gate.py verify             # exit 1 listing what is missing
     python3 scripts/feature_gate.py check              # verify minus stamps (the diff checks only)
     python3 scripts/feature_gate.py install-git-hook   # git pre-push runs verify (any tool)
 
-The hooks in .claude/settings.json call ``hook-edit``, ``hook-bash``, ``hook-stop`` and
-``hook-prompt``.
+The hooks in .claude/settings.json call ``hook-edit``, ``hook-bash`` and ``hook-stop``.
 Workflow: docs/feature-workflow.md. Stdlib only; runs on the system python3 (3.11+).
 
 Settings (environment, set by the user in .claude/settings.json ``env``, never by an agent):
-  REFLOWFY_REQUIRED_GATES       comma list, default all: quality,ponytail,review,approval,
-                                unit,e2e,e2e-dist,docs
+  REFLOWFY_REQUIRED_GATES       comma list, default all: quality,ponytail,review,unit,e2e,
+                                e2e-dist,docs
   REFLOWFY_DOCS_DIR             reflowfy-docs clone for the docs gate, default ../reflowfy-docs
   REFLOWFY_REVIEW_MODEL         model for the review gate's reviewer, default the CLI's
   REFLOWFY_GATE_BASE            base ref to diff against, default merge-base with origin/main
@@ -62,18 +57,10 @@ from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 STAMPS = ROOT / ".feature-gates"
-# Stages in order. The user approves the change after the review stages and before any
-# test runs: nothing in AFTER_APPROVAL runs until they have.
-BEFORE_APPROVAL = ("quality", "ponytail", "review")
-AFTER_APPROVAL = ("unit", "e2e", "e2e-dist", "docs")
-ALL_GATES = (*BEFORE_APPROVAL, "approval", *AFTER_APPROVAL)
-# A change to these keeps the user's approval (fixing a test after a failing run does not
-# need approving again); any other change needs it again.
-APPROVAL_KEEPS = ("tests/",)
-# The user approves by sending a message that starts with this word.
-APPROVE_WORD = re.compile(r"\s*approve\b", re.IGNORECASE)
-# Commands that run tests: refused until the user has approved.
-TEST_COMMANDS = re.compile(r"\bpytest\b|run_e2e_tests\.sh")
+# Stages in order.
+ALL_GATES = ("quality", "ponytail", "review", "unit", "e2e", "e2e-dist", "docs")
+# Gates that no longer exist: still accepted in REFLOWFY_REQUIRED_GATES, and ignored.
+REMOVED_GATES = ("approval",)
 # A change under these paths is a feature (or fix) that the gates cover.
 SOURCE_PREFIXES = ("reflowfy/", "reflowfy_pytest/", "pipelines/")
 # Agents may not edit these: they are the gates themselves.
@@ -142,7 +129,8 @@ def source_changed(files: list[str]) -> bool:
 
 def required_gates() -> list[str]:
     raw = os.environ.get("REFLOWFY_REQUIRED_GATES", ",".join(ALL_GATES))
-    gates = [g.strip() for g in raw.split(",") if g.strip()]
+    gates = [g.strip() for g in raw.split(",")
+             if g.strip() and g.strip() not in REMOVED_GATES]
     unknown = [g for g in gates if g not in ALL_GATES]
     if unknown:
         sys.exit(f"REFLOWFY_REQUIRED_GATES names unknown gates: {unknown}")
@@ -353,32 +341,11 @@ def write_stamp(gate: str, fp: str, base: str, detail: str) -> None:
     stamp_path(gate).write_text(json.dumps(stamp, indent=2) + "\n")
 
 
-def approval_fingerprint(files: list[str]) -> str:
-    return fingerprint([f for f in files if not f.startswith(APPROVAL_KEEPS)])
-
-
-def gate_fp(gate: str, files: list[str]) -> str:
-    """What a gate's stamp is tied to: every changed file, except that the approval
-    survives changes under tests/."""
-    return approval_fingerprint(files) if gate == "approval" else fingerprint(files)
-
-
 def gate_state(gate: str, fp: str) -> str:
     stamp = read_stamp(gate)
     if stamp is None:
         return "missing"
     return "passed" if stamp.get("fingerprint") == fp else "stale"
-
-
-def approved(files: list[str]) -> bool:
-    """The user approved this change, or approval is not a required gate."""
-    if "approval" not in required_gates():
-        return True
-    return gate_state("approval", approval_fingerprint(files)) == "passed"
-
-
-APPROVAL_HINT = ("waiting for the user's approval: summarize the change for them and stop; "
-                 "they approve by sending a message that starts with `approve`")
 
 
 # --------------------------------------------------------------------------- checks
@@ -595,7 +562,7 @@ def gate_e2e_dist(files: list[str]) -> tuple[bool, str]:
     if missing:
         return False, (
             f"{', '.join(missing)} not set: bring up the distributed stack "
-            "(docs/feature-workflow.md, stage 6) and export them"
+            "(docs/feature-workflow.md, stage 7) and export them"
         )
     STAMPS.mkdir(exist_ok=True)
     report = STAMPS / "e2e-dist-junit.xml"
@@ -819,11 +786,8 @@ def problems() -> list[str]:
     for gate in ALL_GATES:
         if gate not in required_gates():
             continue
-        state = gate_state(gate, gate_fp(gate, files))
+        state = gate_state(gate, fingerprint(files))
         if state == "passed":
-            continue
-        if gate == "approval":
-            found.append(f"gate 'approval' {state}: {APPROVAL_HINT}")
             continue
         hint = {"ponytail": " --notes <review file>",
                 "docs": " --pages <reflowfy-docs pages> | --none \"<why>\""}.get(gate, "")
@@ -832,37 +796,19 @@ def problems() -> list[str]:
     return found
 
 
-def waiting_for_approval() -> bool:
-    """Everything before the approval passed and the approval is what is missing: the
-    agent should stop and let the user look, not be told to go on."""
-    base = base_ref()
-    files = changed_files(base)
-    if not source_changed(files) or approved(files) or static_problems(base, files):
-        return False
-    return all(gate_state(g, fingerprint(files)) == "passed"
-               for g in BEFORE_APPROVAL if g in required_gates())
-
-
 # --------------------------------------------------------------------------- commands
 
 
 def cmd_run(gate: str, notes: str | None, pages: list[str], none: str | None) -> int:
-    if gate == "approval":
-        print("only the user approves: they send a message that starts with `approve`")
-        return 2
-    # `all` stops at the approval; after it, it runs the tests (docs needs its own call).
+    # `all` runs the checks in order; ponytail and docs need their own call.
     if gate == "all":
-        order = ["unit", "e2e", "e2e-dist"] if approved(changed_files(base_ref())) \
-            else ["quality", "review"]
+        order = ["quality", "review", "unit", "e2e", "e2e-dist"]
     else:
         order = [gate]
     for name in order:
         base = base_ref()
         files = changed_files(base)
         fp = fingerprint(files)
-        if name in AFTER_APPROVAL and not approved(files):
-            print(f"\n[FAIL] {name}: {APPROVAL_HINT}")
-            return 1
         if name == "ponytail":
             ok, detail = gate_ponytail(files, notes)
         elif name == "docs":
@@ -878,8 +824,6 @@ def cmd_run(gate: str, notes: str | None, pages: list[str], none: str | None) ->
         if not ok:
             return 1
         write_stamp(name, fp, base, detail)
-    if gate == "all" and order[0] == "quality":
-        print(f"\nnext: ponytail (run ponytail --notes <file>), then {APPROVAL_HINT}")
     return 0
 
 
@@ -891,7 +835,7 @@ def cmd_status() -> int:
     for gate in ALL_GATES:
         stamp = read_stamp(gate) or {}
         mark = "required" if gate in required else "optional"
-        state = gate_state(gate, gate_fp(gate, files))
+        state = gate_state(gate, fingerprint(files))
         print(f"  {gate:9} {state:8} {mark:9} {stamp.get('detail', '')}")
     for issue in problems():
         print(f"  ! {issue}")
@@ -979,11 +923,6 @@ def hook_bash() -> int:
         return deny("the hook-* commands are run by Claude Code itself, not by hand.")
     # Running the gate script is fine; only another mention of a gate file counts.
     rest = INVOCATION.sub(" ", command)
-    if TEST_COMMANDS.search(rest):
-        files = changed_files(base_ref())
-        if source_changed(files) and not approved(files):
-            return deny("tests run only after the user approves the change "
-                        f"(docs/feature-workflow.md, stage 4): {APPROVAL_HINT}.")
     touched = [p for p in PROTECTED if p.rstrip("/") in rest]
     touched += [str(u) for u in USER_SETTINGS if str(u) in rest or "~/.claude/settings" in rest]
     if touched and WRITE_OPS.search(rest):
@@ -1005,12 +944,6 @@ def hook_stop() -> int:
     if not issues:
         counter.unlink(missing_ok=True)
         return 0
-    if waiting_for_approval():
-        counter.unlink(missing_ok=True)
-        print(json.dumps({"systemMessage": "Feature ready for your approval. Review the "
-                          "change, then send a message starting with `approve` to let the "
-                          "agent run the unit, e2e and distributed tests and update the docs."}))
-        return 0
     blocks = int(counter.read_text()) if counter.is_file() else 0
     limit = int(os.environ.get("REFLOWFY_GATE_MAX_BLOCKS", "3"))
     STAMPS.mkdir(exist_ok=True)
@@ -1025,28 +958,6 @@ def hook_stop() -> int:
         "satisfied.\n- " + "\n- ".join(issues) + "\nPass them, or tell the user exactly which "
         "gate you cannot run here and why. Never edit the gates or weaken a test to pass."
     )}))
-    return 0
-
-
-def hook_prompt() -> int:
-    """UserPromptSubmit: a message from the user that starts with `approve` approves the
-    change as it stands. Only the user's own message reaches this hook."""
-    prompt = str(hook_input().get("prompt", ""))
-    if not APPROVE_WORD.match(prompt):
-        return 0
-    base = base_ref()
-    files = changed_files(base)
-    if not source_changed(files):
-        print("Feature gates: nothing to approve (no change under reflowfy/, "
-              "reflowfy_pytest/ or pipelines/).")
-        return 0
-    words = prompt.strip().splitlines()[0][:200]
-    write_stamp("approval", approval_fingerprint(files), base, f"approved by the user: {words}")
-    (STAMPS / "stop-blocks").unlink(missing_ok=True)
-    print("Feature gates: the user approved this change. Now run, in order, "
-          "`python3 scripts/feature_gate.py run unit`, `run e2e`, `run e2e-dist`, then update "
-          "the reflowfy-docs pages this change affects and `run docs --pages ...` (or "
-          "`run docs --none \"<why>\"`). A change outside tests/ needs approving again.")
     return 0
 
 
@@ -1070,7 +981,6 @@ def main(argv: list[str]) -> int:
         "hook-edit": hook_edit,
         "hook-bash": hook_bash,
         "hook-stop": hook_stop,
-        "hook-prompt": hook_prompt,
     }
     if cmd in handlers:
         return handlers[cmd]()
