@@ -691,6 +691,8 @@ class TestParking:
         assert job["stats"]["records_input"] == job["stats"]["records_output"] == 25
         assert job["stats"]["record_rate_tokens"] == 25
         assert job["processed_records"] == 25
+        # The run's totals count the whole job once, not its last slice.
+        assert (stats["records_in"], stats["records_out"]) == (25, 25), stats
         assert stats["record_rate"]["jobs_parked"] == 1, stats["record_rate"]
         assert stats["record_rate"]["parks"] == 2, stats["record_rate"]
 

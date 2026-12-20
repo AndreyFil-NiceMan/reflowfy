@@ -103,6 +103,8 @@ class TestSlicesKeepTheRate:
         assert job["stats"]["record_rate_tokens"] == 60
         assert job["processed_records"] == 60
         assert job["parked_sent"] is None
+        # The run's totals count the whole job once, not its last slice.
+        assert (stats["records_in"], stats["records_out"]) == (60, 60), stats
         assert stats["record_rate"]["parks"] == 2, stats["record_rate"]
 
 
