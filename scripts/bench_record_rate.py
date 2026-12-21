@@ -13,6 +13,8 @@ message timestamps. For each scenario it reports
 
     ./scripts/e2e_dev.sh up --distributed
     uv run python scripts/bench_record_rate.py [--only name,name] > out.jsonl
+    uv run python scripts/bench_record_rate.py --profile scheduler
+    uv run python scripts/bench_record_rate.py --profile slow  # 100 records at 5/min
 
 Exit 1 when a scenario breaks its bound, loses or duplicates records, or reaches less than
 ``--min-fraction`` (0.8) of its rate.
@@ -34,6 +36,7 @@ import httpx
 
 MANAGER = os.getenv("E2E_DIST_MANAGER_URL", "http://localhost:8002")
 SINK = os.getenv("E2E_DIST_SINK_URL", "http://localhost:8090")
+SINK_INTERNAL = os.getenv("E2E_DIST_SINK_INTERNAL_URL", "http://e2e-sink:8080")
 KAFKA = os.getenv("E2E_KAFKA_SERVERS", "127.0.0.1:9095")
 WORKERS = int(os.getenv("BENCH_WORKERS", "6"))
 LEASE_MAX = 100
@@ -256,7 +259,7 @@ def _beside_a_free_run(bench: Bench, execution_id: str, channel: str) -> Dict[st
     started = time.time()
     free_id = bench.run(
         "dist_rr_bench",
-        {"run": free, "sink_url": "http://e2e-sink:8080", "total": 120, "per_job": 20},
+        {"run": free, "sink_url": SINK_INTERNAL, "total": 120, "per_job": 20},
         record_rate_limit=0,
     )
     stats = bench.wait(free_id)
@@ -291,7 +294,7 @@ def _two_more_limited_runs(bench: Bench, execution_id: str, channel: str) -> Dic
                     "dist_rr_bench",
                     {
                         "run": channel + suffix,
-                        "sink_url": "http://e2e-sink:8080",
+                        "sink_url": SINK_INTERNAL,
                         "total": 200,
                         "per_job": 20,
                     },
@@ -362,7 +365,21 @@ SCENARIOS: List[Scenario] = [
 ]
 
 
-def run_scenario(bench: Bench, scenario: Scenario, min_fraction: float) -> Dict[str, Any]:
+PROFILES = {
+    "all": SCENARIOS,
+    "scheduler": [
+        Scenario("medium_jobs", 600, 100, 20),
+        Scenario("high_rate", 6000, 1000, 50),
+        Scenario("singletons", 600, 100, 1),
+        Scenario("shared_rate", 1200, 240, 20),
+    ],
+    "slow": [Scenario("five_per_minute", 5, 100, 100)],
+}
+
+
+def run_scenario(
+    bench: Bench, scenario: Scenario, min_fraction: float, *, scheduler: bool = False
+) -> Dict[str, Any]:
     run = f"rrb-{scenario.name}-{uuid.uuid4().hex[:6]}"
     channels = [run + suffix for suffix in scenario.channels]
     for channel in channels:
@@ -370,9 +387,12 @@ def run_scenario(bench: Bench, scenario: Scenario, min_fraction: float) -> Dict[
         if scenario.sink_rules:
             bench.rules(channel, scenario.sink_rules)
     expected = list(range(1, scenario.total + 1))
-    params: Dict[str, Any] = {"run": run, "sink_url": "http://e2e-sink:8080", **scenario.params}
+    params: Dict[str, Any] = {"run": run, "sink_url": SINK_INTERNAL, **scenario.params}
     body: Dict[str, Any] = {"record_rate_limit": scenario.rate, **scenario.extra}
-    if scenario.push:
+    if scheduler:
+        params.update(total=scenario.total, per_job=scenario.per_job)
+        execution_id = bench.run("dist_record_rate", params, **body)
+    elif scenario.push:
         execution_id = bench.run(
             "dist_rr_bench_push", {**params, "records": [{"id": i} for i in expected]}, **body
         )
@@ -380,7 +400,9 @@ def run_scenario(bench: Bench, scenario: Scenario, min_fraction: float) -> Dict[
         params.update(total=scenario.total, per_job=scenario.per_job, shape=scenario.shape)
         execution_id = bench.run("dist_rr_bench", params, **body)
     during = scenario.during(bench, execution_id, channels[0]) if scenario.during else {}
-    stats = bench.wait(execution_id)
+    stats = bench.wait(
+        execution_id, timeout=max(900, 120 * scenario.total / scenario.rate) if scheduler else 900
+    )
     if scenario.shape == "kafka":
         arrivals = bench.kafka_arrivals(f"rr-bench-{run}", scenario.total)
     else:
@@ -419,6 +441,15 @@ def run_scenario(bench: Bench, scenario: Scenario, min_fraction: float) -> Dict[
             result = report(scenario, arrivals, stats, expected, rate, min_fraction)
     jobs = bench.jobs(execution_id)
     result["jobs"] = len(jobs)
+    if scheduler:
+        result["execution_id"] = execution_id
+        for metric in ("record_rate_refills", "record_rate_preallocated", "record_rate_parks"):
+            result[metric] = sum((j.get("stats") or {}).get(metric, 0) for j in jobs)
+        timestamps = sorted(t for t, _, _ in arrivals)
+        gaps = sorted(b - a for a, b in zip(timestamps, timestamps[1:]))
+        if gaps:
+            result["p95_gap_seconds"] = round(gaps[math.ceil(0.95 * len(gaps)) - 1], 3)
+            result["max_gap_seconds"] = round(gaps[-1], 3)
     result["jobs_waited"] = sum(
         1 for j in jobs if (j.get("stats") or {}).get("record_rate_wait_seconds")
     )
@@ -439,18 +470,23 @@ def run_scenario(bench: Bench, scenario: Scenario, min_fraction: float) -> Dict[
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--profile", choices=PROFILES, default="all")
     parser.add_argument("--only", help="comma-separated scenario names")
     parser.add_argument("--min-fraction", type=float, default=0.8)
     args = parser.parse_args()
     wanted = set(args.only.split(",")) if args.only else None
+    if wanted and wanted - {s.name for s in PROFILES[args.profile]}:
+        parser.error("Unknown scenario for selected profile")
     bench = Bench()
     failed = 0
-    for scenario in SCENARIOS:
+    for scenario in PROFILES[args.profile]:
         if wanted and scenario.name not in wanted:
             continue
         started = time.time()
         try:
-            result = run_scenario(bench, scenario, args.min_fraction)
+            result = run_scenario(
+                bench, scenario, args.min_fraction, scheduler=args.profile != "all"
+            )
         except Exception as exc:  # a scenario that breaks is a result too
             result = {"scenario": scenario.name, "ok": False, "problems": [repr(exc)]}
         result["wall_seconds"] = round(time.time() - started, 1)

@@ -226,11 +226,18 @@ async def test_run_retries_a_register_that_failed(
 
     monkeypatch.setattr(WorkerPresence, "register", register)
     task = asyncio.ensure_future(presence.run(lambda: []))
-    while not await _rows(sessions):
-        await asyncio.sleep(0.01)
+
+    # The row is committed before run() logs that it is back: waiting for the row alone
+    # could cancel the task between the two.
+    async def restored() -> None:
+        while "worker_heartbeat_restored" not in events:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(restored(), timeout=10)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
 
+    assert await _rows(sessions)
     assert len(attempts) == 2
     assert events[:3] == [
         "worker_heartbeat_failed",

@@ -15,6 +15,7 @@ from reflowfy.core.record_rate import RecordRateNotSupported
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.fan_out import fan_out
 from reflowfy.execution.record_rate import LocalBucket, tokens_for
+from reflowfy.store.token_bucket import Grant
 from reflowfy.sources.static import StaticSource
 from reflowfy.transformations.decorators import transformation
 
@@ -209,10 +210,10 @@ async def test_the_bucket_starts_with_one_token_and_refills_at_its_rate() -> Non
     clock = _Clock()
     bucket = LocalBucket(600, clock=clock)  # 10/s
 
-    assert await bucket.take("k", 5) == (1, 10.0)
-    assert await bucket.take("k", 5) == (0, 10.0)
+    assert await bucket.take("k", 5) == Grant(1, 10.0)
+    assert await bucket.take("k", 5) == Grant(0, 10.0)
     clock.now += 0.35
-    assert await bucket.take("k", 5) == (3, 10.0)
+    assert await bucket.take("k", 5) == Grant(3, 10.0, pytest.approx(0.5))
 
 
 async def test_the_bucket_holds_a_second_at_most_and_one_token_at_least() -> None:
@@ -222,8 +223,8 @@ async def test_the_bucket_holds_a_second_at_most_and_one_token_at_least() -> Non
     await slow.take("k", 1)
     clock.now += 60
 
-    assert await fast.take("k", 100) == (10, 10.0)
-    assert await slow.take("k", 100) == (1, 0.1)
+    assert await fast.take("k", 100) == Grant(10, 10.0)
+    assert await slow.take("k", 100) == Grant(1, 0.1)
 
 
 def test_tokens_are_one_per_record_per_destination() -> None:
@@ -384,3 +385,16 @@ def test_a_batch_outside_a_run_makes_its_own_buckets() -> None:
 
     assert report.record_rate_limit == 6000
     assert report.record_rate_tokens == 25
+
+
+def test_live_cli_observes_each_success_and_dry_run_observes_none(monkeypatch):
+    observed = []
+
+    def observe(self, record, name, params):
+        observed.append((record["n"], name))
+
+    monkeypatch.setattr(_Limited, "on_record_sent", observe)
+    run_pipeline_test(_Limited(), {}, TestOptions(dry_run=True))
+    assert observed == []
+    run_pipeline_test(_Limited(), {}, TestOptions())
+    assert observed == [(i, "_Clocked") for i in range(25)]

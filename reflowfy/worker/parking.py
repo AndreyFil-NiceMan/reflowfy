@@ -35,7 +35,7 @@ from typing import Any, Dict, List, Optional, cast
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.destinations.pipeline import PipelineDestination
 from reflowfy.destinations.record import RecordDestination
-from reflowfy.execution.record_rate import tokens_for
+from reflowfy.execution.record_rate import SINGLE_SLOT_RPM, tokens_for
 from reflowfy.observability.logging import get_logger
 from reflowfy.store.models import Job
 from reflowfy.worker.job_store import JobStore
@@ -70,12 +70,17 @@ def why_not_parked(destination: Any) -> Optional[str]:
     return None
 
 
+def window_size(rate: float, seconds: float) -> int:
+    """Bound work on a slow run to a single delivery slot."""
+    return 1 if rate <= SINGLE_SLOT_RPM else max(1, int(rate / 60.0 * seconds))
+
+
 def slice_size(destination: Any, records: List[Any], rate_per_minute: float, seconds: float) -> int:
     """How many of ``records`` (from the front) to send before parking: about ``seconds``
     of tokens at ``rate_per_minute``, at least one record (``len(records)``: all)."""
     if seconds <= 0 or rate_per_minute <= 0:
         return len(records)
-    budget = max(1, int(rate_per_minute / 60.0 * seconds))
+    budget = window_size(rate_per_minute, seconds)
     if not isinstance(destination, RecordDestination):
         return min(len(records), budget) if tokens_for(destination, records[:1]) else len(records)
     spent = 0
@@ -103,10 +108,19 @@ class ParkPlan:
     starts: List[StartRequest]
     previous_stats: Optional[Dict[str, Any]] = None
 
+    offset: int = 0
+    plan_size: Optional[int] = None
+    records_input: Optional[int] = None
+
+    @property
+    def total(self) -> int:
+        return self.plan_size if self.plan_size is not None else len(self.records)
+
     def to_json(self) -> Dict[str, Any]:
         """The column's value; raises TypeError/ValueError for what JSON cannot hold."""
         value = {
             "records": self.records,
+            "records_input": self.records_input,
             "runtime_params": self.runtime_params,
             "starts": [asdict(s) for s in self.starts],
         }
@@ -128,6 +142,7 @@ class ParkPlan:
         return cls(
             records=cast(List[Any], records),
             runtime_params=cast(Dict[str, Any], params),
+            records_input=raw.get("records_input"),
             starts=[StartRequest(**cast(Dict[str, Any], s)) for s in cast(List[Any], starts)],
             previous_stats=(
                 cast(Dict[str, Any], previous_stats) if isinstance(previous_stats, dict) else None
@@ -172,11 +187,38 @@ class JobParking(JobStore):
         # No row (an untracked job) or no longer ours: nothing to resume from.
         return (getattr(result, "rowcount", 0) or 0) == 1
 
-    async def _load_park_plan(self, job_id: str) -> Optional[ParkPlan]:
+    async def _load_park_plan(
+        self, job_id: str, offset: int = 0, limit: Optional[int] = None
+    ) -> Optional[ParkPlan]:
         """The plan a parked job resumes from, with the stats its deliveries saved."""
-        from sqlalchemy import select
+        from sqlalchemy import JSON, Integer, select, text
 
         async with self._async_session() as db:
+            if limit is not None and self._engine.dialect.name == "postgresql":
+                # Project only the requested window over the wire. Keep the original
+                # JSON and total intact for retries, a changed rate or another worker.
+                stmt = text("""
+                    SELECT json_build_object(
+                        'records', (SELECT json_agg(piece.value ORDER BY piece.ord)
+                            FROM (SELECT value, ord
+                                  FROM json_array_elements(parked_records->'records')
+                                       WITH ORDINALITY AS parts(value, ord)
+                                  ORDER BY ord OFFSET :start LIMIT :count) AS piece),
+                        'records_input', parked_records->'records_input',
+                        'runtime_params', parked_records->'runtime_params',
+                        'starts', parked_records->'starts'
+                    ) AS plan, stats, json_array_length(parked_records->'records') AS total
+                    FROM jobs WHERE job_id = :job_id
+                """).columns(plan=JSON, stats=JSON, total=Integer)
+                page = (
+                    await db.execute(stmt, {"job_id": job_id, "start": offset, "count": limit})
+                ).first()
+                if page is None:
+                    return None
+                plan = ParkPlan.from_json(page[0], page[1])
+                if plan is not None:
+                    plan.offset, plan.plan_size = offset, page[2]
+                return plan
             row: Any = (
                 await db.execute(select(Job.parked_records, Job.stats).where(Job.job_id == job_id))
             ).first()

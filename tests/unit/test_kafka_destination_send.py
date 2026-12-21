@@ -729,7 +729,17 @@ class TestRetryResumes:
         dest = _dest(retry_config=RetryConfig(max_attempts=2, min_wait_seconds=0))
         records = [{"n": n} for n in range(5)]
 
-        await dest.send_with_retry(records)
+        from types import SimpleNamespace
+        from reflowfy.core.record_rate import record_rate_scope
+
+        acknowledged = []
+
+        def observe(record, name, params):
+            acknowledged.append(record["n"])
+
+        with record_rate_scope(None, pipeline=SimpleNamespace(on_record_sent=observe)):
+            await dest.send_with_retry(records)
+        assert sorted(acknowledged) == list(range(5))
 
         # The failed ack evicts the producer: the retry sends through a new one.
         sent = [json.loads(m["value"])["n"] for p in fake_producer.instances for m in p.sent]
