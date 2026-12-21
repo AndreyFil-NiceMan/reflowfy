@@ -60,6 +60,7 @@ EXECUTION = {
     "jobs_completed": 1,
     "jobs_failed": 1,
     "jobs_deduplicated": 0,
+    "jobs_skipped": 1,
     "records_in": 5,
     "records_out": 3,
     "records_skipped": 1,
@@ -403,8 +404,19 @@ class TestRuns:
             WINDOW, pipeline=None, states=[], triggered_by=None, before=None, limit=5
         )
         assert "jobs_failed" in client.asked[0][0] and "jobs_deduplicated" in client.asked[0][0]
-        assert (row["jobs_completed"], row["jobs_failed"], row["deduplicated_jobs"]) == (1, 1, 0)
+        assert (row["jobs_completed"], row["jobs_failed"], row["deduplicated_jobs"]) == (2, 1, 0)
         assert (row["records_skipped"], row["records_deduplicated"]) == (1, 0)
+
+    def test_completed_counts_what_the_execution_row_counts(self) -> None:
+        """History keeps the jobs by outcome; the live list's ``jobs_completed`` also holds
+        the jobs dropped by ``SkipJob`` and the deduplicated ones (so do the rows of
+        ``GET /executions``): a run's numbers stay the same once it is read from history."""
+        ended = {**EXECUTION, "jobs_completed": 3, "jobs_skipped": 2, "jobs_deduplicated": 4}
+        queries, _ = asking([ended])
+        (row,) = queries.executions(
+            WINDOW, pipeline=None, states=[], triggered_by=None, before=None, limit=5
+        )
+        assert (row["jobs_completed"], row["jobs_failed"], row["deduplicated_jobs"]) == (9, 1, 4)
 
     def test_the_first_page_has_no_position(self) -> None:
         queries, client = asking([])

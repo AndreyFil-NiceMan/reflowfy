@@ -17,7 +17,7 @@ from reflowfy.analytics.queries import HistoryUnavailable, Queries, decode_curso
 from reflowfy.reflow_manager import analytics_routes
 from reflowfy.reflow_manager.analytics_routes import get_queries, get_settings
 from reflowfy.reflow_manager.database import get_db
-from reflowfy.store.models import AnalyticsSyncState, Base, Execution
+from reflowfy.store.models import AnalyticsSyncState, Base, Execution, Job
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 
@@ -356,20 +356,19 @@ class TestExecutions:
     def test_a_live_run_carries_its_jobs_and_records_as_a_history_one_does(
         self, client: TestClient, queries: FakeQueries, db: Session
     ) -> None:
+        """Counted from the jobs table, as ``GET /executions`` counts: the row's own
+        counters are written at drive-loop checkpoints only (none yet, here)."""
         add_execution(
-            db,
-            "open",
-            "running",
-            ago(minutes=3),
-            jobs_completed=4,
-            jobs_failed=1,
-            deduplicated_jobs=2,
-            records_skipped=3,
-            records_deduplicated=5,
+            db, "open", "running", ago(minutes=3), records_skipped=3, records_deduplicated=5
         )
+        states = ["completed"] * 2 + ["deduplicated"] * 2 + ["failed", "running"]
+        for n, state in enumerate(states):
+            db.add(Job(job_id=f"j{n}", execution_id="open", job_payload={}, state=state))
+        db.commit()
         (row,) = client.get("/analytics/executions").json()["executions"]
         assert (row["jobs_completed"], row["jobs_failed"], row["deduplicated_jobs"]) == (4, 1, 2)
         assert (row["records_skipped"], row["records_deduplicated"]) == (3, 5)
+        assert row["triggered_by"] == "api"
 
     def test_a_run_in_both_is_shown_once_as_postgres_has_it(
         self, client: TestClient, queries: FakeQueries, db: Session

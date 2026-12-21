@@ -66,6 +66,8 @@ from reflowfy.contracts.analytics import (
 from reflowfy.core.pipeline_starts import max_depth
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.database import get_db
+from reflowfy.reflow_manager.execution import with_live_counts
+from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.redaction import redact_row
 from reflowfy.store.models import Execution
 from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
@@ -280,10 +282,12 @@ def analytics_skip_reasons(
 # ----- runs -------------------------------------------------------------------------
 
 
-def _live_row(execution: Execution) -> Dict[str, Any]:
-    """A Postgres run in the shape of a history one, its times at ClickHouse's
-    precision so the two order alike."""
-    row = redact_row(execution.summary_dict())
+def _live_row(summary: Dict[str, Any], job_counts: Mapping[str, int]) -> Dict[str, Any]:
+    """A Postgres run (its ``summary_dict``) in the shape of a history one, its times at
+    ClickHouse's precision so the two order alike. Its job counters are read from the jobs
+    table (``job_counts``, per state), as ``GET /executions`` reads them: the row's own are
+    written only at drive-loop checkpoints, so a running run would list none finished."""
+    row = redact_row(with_live_counts(summary, job_counts))
 
     def ms(value: Any) -> Optional[str]:
         return None if value is None else to_ms(datetime.fromisoformat(str(value))).isoformat()
@@ -293,7 +297,7 @@ def _live_row(execution: Execution) -> Dict[str, Any]:
         "pipeline_name": row["pipeline_name"],
         "state": row["state"],
         "source": "live",
-        "triggered_by": execution.triggered_by,
+        "triggered_by": row.get("triggered_by"),
         "mode": row.get("mode"),
         "parent_execution_id": row.get("parent_execution_id"),
         "depth": row.get("depth") or 0,
@@ -301,10 +305,10 @@ def _live_row(execution: Execution) -> Dict[str, Any]:
         "jobs_completed": row.get("jobs_completed") or 0,
         "jobs_failed": row.get("jobs_failed") or 0,
         "deduplicated_jobs": row.get("deduplicated_jobs") or 0,
-        "records_in": execution.records_in,
-        "records_out": execution.records_out,
-        "records_skipped": execution.records_skipped,
-        "records_deduplicated": execution.records_deduplicated,
+        "records_in": row.get("records_in"),
+        "records_out": row.get("records_out"),
+        "records_skipped": row.get("records_skipped"),
+        "records_deduplicated": row.get("records_deduplicated"),
         "error_message": mask_error_text(row.get("error_message")),
         "created_at": ms(row["created_at"]),
         "started_at": ms(row.get("started_at")),
@@ -377,7 +381,10 @@ def _live_executions(
             Execution.created_at >= last, Execution.created_at < last + MILLISECOND
         )
         found.update({e.execution_id: e for e in db.execute(same_millisecond).scalars()})
-    rows = [_live_row(e) for e in found.values()]
+    # The summaries first: the count below expires every loaded row.
+    summaries = {execution_id: e.summary_dict() for execution_id, e in found.items()}
+    counts = JobManager(db).counts_by_execution(list(summaries))
+    rows = [_live_row(row, counts.get(execution_id, {})) for execution_id, row in summaries.items()]
     db.commit()
     return sorted(rows, key=_list_key, reverse=True)[:limit]
 

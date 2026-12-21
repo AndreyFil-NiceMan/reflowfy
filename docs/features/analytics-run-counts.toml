@@ -3,11 +3,21 @@ feature = "Analytics API: a run's job and record counts on every row"
 [[cover]]
 what = """A run read from `/analytics/executions` and `/analytics/executions/{id}` carries
 `jobs_completed`, `jobs_failed`, `deduplicated_jobs`, `records_skipped` and
-`records_deduplicated`, under the names the live `GET /executions` rows use, whether the row
-comes from Postgres (`source: live`) or ClickHouse (`history`). The console's run list and its
-page for a run Postgres no longer holds read them; before, a history row had only `total_jobs`
-and records in/out, so a purged run's failures could not be shown. Both statements read one
-column list (`RUN_COLUMNS`)."""
+`records_deduplicated`, under the names of the live `GET /executions` rows and counted as that
+list counts, whether the row comes from Postgres (`source: live`) or ClickHouse (`history`):
+- history keeps the jobs by outcome, so `jobs_completed` adds back the jobs dropped by `SkipJob`
+  and the deduplicated ones, which the execution row's counter holds (`execution.count_columns`);
+- a live row's counters are read from the jobs table (`with_live_counts`), since the row's own are
+  written only when the drive loop pauses or ends.
+So a run's numbers do not change when it moves from Postgres to the history. Both statements read
+one column list (`RUN_COLUMNS`). Before, a history row had only `total_jobs` and records in/out.
+
+The console reads them (outside the feature gates, same change): the Executions list on
+`/analytics/executions` and the page of a run Postgres no longer holds
+(`ui/src/pages/ExecutionHistory.tsx`), with the Errors, pipeline and System history panels
+(`ui/src/api/history.ts`, `useHistory.ts`, `store.ts`). Their tests: `ui/tests/unit/history.test.ts`,
+`store.test.ts`, `page-executions`, `page-execution-detail`, `page-errors`, `page-pipeline-detail`,
+`page-system` (vitest), and `ui/tests/e2e/live/live.spec.ts` in a browser against the e2e stack."""
 source = [
     "reflowfy/analytics/queries.py",
     "reflowfy/reflow_manager/analytics_routes.py",
@@ -15,6 +25,7 @@ source = [
 ]
 unit = [
     "tests/unit/test_analytics_queries.py::TestRuns::test_a_run_carries_its_jobs_and_records_under_the_live_lists_names",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_completed_counts_what_the_execution_row_counts",
     "tests/unit/test_analytics_routes.py::TestExecutions::test_a_live_run_carries_its_jobs_and_records_as_a_history_one_does",
 ]
 e2e = [
