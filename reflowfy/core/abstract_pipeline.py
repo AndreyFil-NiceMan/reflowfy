@@ -640,6 +640,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     # (overridable per-request via define_record_rate_limit and /run's record_rate_limit).
     # Applied by the workers as they send: each record costs a token its first time.
     record_rate_limit: Optional[float] = None
+    # Opt in only when routing can work independently on each delivery window.
+    record_rate_windowed_routing: bool = False
 
     # Additional configuration
     config: Dict[str, Any] = {}
@@ -985,7 +987,9 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         Called per destination with its class name and the transformed record. Treat
         inputs as read-only. Requests may complete concurrently. Batches report after
         success. A job replay can report a write again. Keep this hook short and use
-        it for observation only: errors are logged and never retry the write.
+        it for observation only. A bounded queue drains before job completion.
+        Errors never retry a write. A five-second timeout skips the remaining
+        callbacks in this delivery. A timed-out synchronous thread may finish later.
         """
 
     def define_record_rate_limit(self, runtime_params: P) -> Optional[float]:

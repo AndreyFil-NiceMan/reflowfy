@@ -27,6 +27,7 @@ database error is waited out (with backoff): the limit is never exceeded.
 import asyncio
 import math
 import os
+import random
 import threading
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
@@ -46,6 +47,7 @@ RateOf = Callable[[str], Awaitable[Optional[float]]]
 # Puts n unused tokens back in a bucket (nothing if it is gone or unlimited).
 GiveBack = Callable[[str, int], Awaitable[None]]
 
+SINGLE_SLOT_RPM = 12.0  # At least five seconds between successive records.
 LEASE_MAX = 100  # tokens taken per request, at most (about a second's worth below 6000/min)
 MAX_SLEEP_SECONDS = 5.0  # between two asks while waiting (so an ended run is noticed)
 DB_BACKOFF_MAX_SECONDS = 30.0
@@ -169,6 +171,7 @@ class _Held:
         self.count = count
         self.since = since
         self.expiry = expiry
+        self.rate: Optional[float] = None
 
 
 class HeldTokens:
@@ -187,10 +190,15 @@ class HeldTokens:
         self._held: Dict[str, _Held] = {}
         self._returning: Set["asyncio.Task[None]"] = set()
 
-    def take(self, key: str, n: int) -> Tuple[int, float]:
+    def take(self, key: str, n: int, rate: Optional[float] = None) -> Tuple[int, float]:
         """Up to ``n`` of the run's tokens, and when they were taken from the bucket."""
         held = self._held.get(key)
         if held is None:
+            return 0, 0.0
+        if rate is not None and held.rate is not None and not math.isclose(rate, held.rate):
+            # Never credit a previous rate's surplus to a new, potentially slower bucket.
+            held.expiry.cancel()
+            del self._held[key]
             return 0, 0.0
         # A delayed event loop can run the next job before the expiry callback.
         if asyncio.get_running_loop().time() >= held.since + self._hold_seconds:
@@ -204,7 +212,7 @@ class HeldTokens:
             del self._held[key]
         return got, held.since
 
-    def keep(self, key: str, n: int, since: float) -> None:
+    def keep(self, key: str, n: int, since: float, rate: Optional[float] = None) -> None:
         """Keep ``n`` tokens taken from the bucket at ``since`` (loop time) for the run."""
         held = self._held.get(key)
         if held is not None:
@@ -213,6 +221,7 @@ class HeldTokens:
         loop = asyncio.get_running_loop()
         delay = max(0.0, since + self._hold_seconds - loop.time())
         self._held[key] = _Held(n, since, loop.call_later(delay, self._expire, key))
+        self._held[key].rate = rate
 
     def _expire(self, key: str) -> None:
         held = self._held.pop(key)
@@ -288,6 +297,7 @@ class JobPacer:
         self.sends = 0
         self.carried = 0
         self._next_wait_log = 0.0
+        self._next_take = 0.0
 
     def progress(
         self, window: List[Any], offset: int, total: int
@@ -370,12 +380,24 @@ class JobPacer:
 
     async def acquire(self, n: int) -> None:
         """Return once ``n`` tokens are held; the job's coroutines are served in order."""
+        await self._acquire(n, shrink=False)
+
+    async def acquire_slice(self, n: int) -> int:
+        """Allow a rate decrease to shrink the current slice before its first write."""
+        return await self._acquire(n, shrink=True)
+
+    async def _acquire(self, n: int, *, shrink: bool) -> int:
         if n <= 0:
-            return
+            return 0
         async with self._lock:
             backoff = 0.0
+            misses = 0
+            # Expire only surplus from a previous send. A single atomic batch can
+            # take many seconds to assemble and must keep its partial payments.
+            if self._held and asyncio.get_running_loop().time() - self._held_since >= HOLD_SECONDS:
+                self._held = 0
             if self._carry is not None and self._held < n:
-                carried, since = self._carry.take(self.key, n - self._held)
+                carried, since = self._carry.take(self.key, n - self._held, self.rate_per_second)
                 self.carried += carried
                 self._hold(carried, since)
             while self._held < n:
@@ -386,6 +408,12 @@ class JobPacer:
                     # Ahead of this send, only what the job will still ask for.
                     ahead = max(0, self._expected - self.tokens - n)
                     want = max(missing, min(self._lease, missing + ahead))
+                # A successful grant tells us when another whole token is possible.
+                # Do not immediately lock the row again just to get an empty grant.
+                delay = self._next_take - time.monotonic()
+                self._next_take = 0.0
+                if delay > 0:
+                    await self._wait(delay)
                 taken_at = asyncio.get_running_loop().time()
                 try:
                     got = await self._take(self.key, want)
@@ -410,10 +438,35 @@ class JobPacer:
                         "the rest of its records were not sent"
                     )
                 self._follow(got.rate)
+                if shrink:
+                    n = min(n, self._lease)
                 self._hold(got.count, taken_at)
+                if got.observed_at is not None and got.rate > 0:
+                    misses = 0 if got.count else misses + 1
+                    if self._held >= n and got.remaining < 1:
+                        # Group fast single requests into leases of up to 50 ms.
+                        target = min(want, max(1, int(got.rate * 0.05)))
+                        # Give an already waiting worker first chance at the next
+                        # refill. Keep this grace period below 3 ms and 3% of a slot.
+                        grace = min(0.003, 0.03 / got.rate)
+                        self._next_take = got.observed_at + min(
+                            1.0, got.refill_delay(target) + grace
+                        )
                 if self._held < n and got.rate > 0:
                     # Another worker may take these tokens first. Always recheck.
                     wait = min(MAX_SLEEP_SECONDS, got.refill_delay(n - self._held))
+                    if got.observed_at is not None:
+                        wait -= time.monotonic() - got.observed_at
+                        # Stagger workers that repeatedly lose the same refill. Bound
+                        # the penalty so a lone worker recovers quickly after contention.
+                        if 2 <= misses < 5 and got.rate >= 2:
+                            # Retry on a whole slot boundary, never halfway between
+                            # tokens. After four misses stop skipping slots, giving
+                            # older waiters priority over recently successful workers.
+                            slots = min(2 ** min(misses - 1, 3), int(got.rate / 2))
+                            wait = min(
+                                MAX_SLEEP_SECONDS, wait + random.randint(0, slots) / got.rate
+                            )
                     wait = max(1e-6, wait)  # timestamp resolution of the stored balance
                     now = time.monotonic()
                     if wait >= 1 and now >= self._next_wait_log:
@@ -440,6 +493,7 @@ class JobPacer:
             self._held -= n
             self.tokens += n
             self.sends += 1
+            return n
 
     def _hold(self, n: int, since: float) -> None:
         if n <= 0:
@@ -454,7 +508,7 @@ class JobPacer:
         counted, and given back they would add a burst to a limit put back meanwhile.
         """
         if self._carry is not None and self._held > 0 and self.rate_per_second > 0:
-            self._carry.keep(self.key, self._held, self._held_since)
+            self._carry.keep(self.key, self._held, self._held_since, self.rate_per_second)
         self._held = 0
 
     async def _wait(self, seconds: float) -> None:

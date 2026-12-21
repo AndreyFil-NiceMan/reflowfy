@@ -4,7 +4,8 @@ feature = "A record-limited execution keeps a few seconds of its rate in flight,
 what = """The in-flight cap. A record-limited job waits for tokens inside its worker, which runs
 one job at a time, so a full MAX_IN_FLIGHT_JOBS window of a limited run held every worker
 asleep while other executions' jobs queued behind them on the shared reflow.jobs topic. The
-drive loop now keeps about RECORD_RATE_BACKLOG_SECONDS (5) of the execution's record rate in
+drive loop allows one job at up to 12 records per minute and checks the next token before dispatch.
+Above that rate it keeps about RECORD_RATE_BACKLOG_SECONDS (5) of the execution's record rate in
 flight, in jobs of the size its finished jobs had (tokens per job, read from their stats every
 RECORD_RATE_SIZE_SECONDS = 30 s), never fewer than RECORD_RATE_JOBS_IN_FLIGHT (2) per 6000
 records/min (one job's pacer leases up to LEASE_MAX = 100 a second) and never more than

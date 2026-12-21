@@ -133,3 +133,28 @@ class TestChaos:
         finally:
             for run in runs:
                 sink.reset(run)
+
+
+def test_lift_wakes_a_parked_job_without_waiting_for_the_old_slot(
+    manager: Manager, sink: Sink, channel: str, params: Params
+) -> None:
+    execution = manager.run(PIPELINE, params(total=5, per_job=5), record_rate_limit=1)
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            jobs = manager.jobs(execution)
+            if jobs and jobs[0]["state"] == "pending" and jobs[0]["parked_sent"] == 1:
+                break
+            time.sleep(0.25)
+        else:
+            pytest.fail("job did not park after the first record")
+        assert sink.ids(channel) == [1]
+        response = manager.http.patch(
+            f"/executions/{execution}/rate-limit", json={"record_rate_limit": 0}
+        )
+        assert response.status_code == 200, response.text
+        assert manager.wait(execution, timeout=25)["state"] == "completed"
+        assert_exactly_once(sink, channel, range(1, 6))
+    finally:
+        if manager.stats(execution)["state"] == "running":
+            manager.post(f"/executions/{execution}/cancel")

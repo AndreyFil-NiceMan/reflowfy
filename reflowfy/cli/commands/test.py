@@ -33,7 +33,7 @@ from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
-from reflowfy.core.record_rate import record_rate_scope
+from reflowfy.core.record_rate import delivery_scope
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import JobPacer, LocalBucket, tokens_for
@@ -227,7 +227,7 @@ def _send_job(
                 paced["job_wait"] = await rates.wait_for_job()
                 paced["started"] = time.monotonic()
                 progress = pacer.progress(records, 0, len(records)) if pacer else None
-                with record_rate_scope(pacer, progress, pipeline=pipeline):
+                async with delivery_scope(pacer, progress, pipeline=pipeline):
                     await destination.send_with_retry(records, job_params)
             finally:
                 # A duck-typed destination may have no close().

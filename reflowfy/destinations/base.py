@@ -226,8 +226,12 @@ class BaseDestination(ABC):
         start = 0
         while start < len(records):
             size = pacer.slice_size if self.record_pacing == "slices" else len(records)
+            size = min(size, len(records) - start)
+            if self.record_pacing == "slices":
+                size = await pacer.acquire_slice(size)
+            else:
+                await pacer.acquire(size)
             part = records[start : start + size]
-            await pacer.acquire(len(part))
             await self._send_retrying(part, metadata)
             if not self.reports_acks and observing_sends():
                 await report_sent(type(self).__name__, part, metadata)

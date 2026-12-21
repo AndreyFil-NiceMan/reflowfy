@@ -11,10 +11,11 @@ Only a record's first attempt costs a token: :func:`first_attempts` marks one se
 (retries included) and :func:`pay_once` skips a request that already paid in it.
 """
 
+import asyncio
 import logging
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from typing import Any, Callable, Generator, List, Optional, Protocol, Set
+from typing import Any, AsyncGenerator, Callable, Generator, List, Optional, Protocol, Set
 
 from reflowfy.core.async_utils import call_hook
 from reflowfy.core.exceptions import PipelineError
@@ -28,6 +29,10 @@ class RecordPacer(Protocol):
     @property
     def slice_size(self) -> int:
         """Records a sliceable destination sends per token request (about a second's worth)."""
+        ...
+
+    async def acquire_slice(self, n: int) -> int:
+        """Acquire up to n for a destination supporting variable sized slices."""
         ...
 
     async def acquire(self, n: int) -> None:
@@ -105,6 +110,75 @@ def record_rate_scope(
         _sent_hook.reset(callback)
         _progress.reset(observer)
         _pacer.reset(token)
+
+
+HOOK_QUEUE_SIZE = 32
+HOOK_TIMEOUT_SECONDS = 5.0
+
+
+@asynccontextmanager
+async def delivery_scope(
+    pacer: Optional[RecordPacer], progress: Optional[Progress], pipeline: Any
+) -> AsyncGenerator[None, None]:
+    """Keep observation off the send path, with bounded buffering and an ordered drain."""
+    with record_rate_scope(pacer, progress, pipeline=pipeline):
+        hook = _sent_hook.get()
+        if hook is None:
+            yield
+            return
+        queue: asyncio.Queue[Optional[tuple[Any, str, Any]]] = asyncio.Queue(HOOK_QUEUE_SIZE)
+
+        async def enqueue(record: Any, name: str, params: Any) -> None:
+            await queue.put((record, name, params))
+
+        async def observe() -> None:
+            # Do not recursively observe sends made from the callback.
+            disabled = False
+            with record_rate_scope(None):
+                while (item := await queue.get()) is not None:
+                    if disabled:
+                        continue
+                    try:
+                        await asyncio.wait_for(call_hook(hook, *item), HOOK_TIMEOUT_SECONDS)
+                    except asyncio.CancelledError:
+                        # A callback can cancel itself. Never strand the producer on
+                        # a full queue when the callback exits in this way.
+                        if shutting_down.is_set():
+                            raise
+                        disabled = True
+                        logger.warning(
+                            "on_record_sent cancelled itself",
+                            extra={"event": "record_sent_hook_cancelled"},
+                        )
+                    except asyncio.TimeoutError:
+                        disabled = True
+                        logger.warning(
+                            "on_record_sent timed out, skipping remaining callbacks for this delivery",
+                            extra={"event": "record_sent_hook_timeout"},
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "on_record_sent failed after a successful %s write (%s)",
+                            item[1],
+                            type(exc).__name__,
+                            extra={"event": "record_sent_hook_failed", "destination_type": item[1]},
+                        )
+
+        shutting_down = asyncio.Event()
+        token = _sent_hook.set(enqueue)
+        consumer = asyncio.create_task(observe())
+        try:
+            yield
+        finally:
+            _sent_hook.reset(token)
+            try:
+                await queue.put(None)
+                await asyncio.shield(consumer)
+            finally:
+                if not consumer.done():
+                    shutting_down.set()
+                    consumer.cancel()
+                    await asyncio.gather(consumer, return_exceptions=True)
 
 
 def current_pacer() -> Optional[RecordPacer]:

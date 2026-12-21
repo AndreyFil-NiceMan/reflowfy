@@ -544,6 +544,10 @@ class _Recorder:
     def __init__(self) -> None:
         self.acquired: List[int] = []
 
+    async def acquire_slice(self, n: int) -> int:
+        await self.acquire(n)
+        return n
+
     async def acquire(self, n: int) -> None:
         self.acquired.append(n)
 
@@ -1587,3 +1591,128 @@ async def test_recovery_error_exposes_driver_sqlstate(caplog):
     await pacer.acquire(1)
     assert sleeps.slept == [1]
     assert any(getattr(r, "db_sqlstate", None) == "57P03" for r in caplog.records)
+
+
+async def test_expired_active_lease_rechecks_deleted_bucket():
+    bucket = _Bucket(10, None)
+    pacer, _ = _pacer(bucket)
+    await pacer.acquire(1)
+    pacer._held_since -= record_rate_mod.HOLD_SECONDS + 1
+    with pytest.raises(RecordRateStopped):
+        await pacer.acquire(1)
+    assert pacer.tokens == 1 and len(bucket.asked) == 2
+
+
+async def test_changed_rate_invalidates_worker_surplus():
+    held = HeldTokens(_GivenBack())
+    held.keep("k", 7, _now(), rate=10)
+    assert held.take("k", 1, rate=0.1) == (0, 0.0)
+    assert held.take("k", 1) == (0, 0.0)
+    await held.close()
+
+
+async def test_first_failure_interrupts_pending_payments_but_drains_active_requests(monkeypatch):
+    started = []
+    finished = []
+    blocked = asyncio.Event()
+    second_started = asyncio.Event()
+
+    class Slow(_Recorder):
+        async def acquire(self, n):
+            self.acquired.append(n)
+            if len(self.acquired) > 2:
+                blocked.set()
+                await asyncio.Event().wait()
+
+    async def request(url, body, params, headers=None):
+        started.append(body)
+        await blocked.wait()
+        if body == 1:
+            await second_started.wait()
+            raise DestinationError("api", "bad")
+        second_started.set()
+        await asyncio.sleep(0)
+        finished.append(body)
+
+    dest = ApiDestination(
+        url="http://example.test", per_record=True, retry_config=RetryConfig(max_attempts=1)
+    )
+    dest.send_concurrency = 4
+    monkeypatch.setattr(dest, "_request", request)
+    with record_rate_scope(Slow()), pytest.raises(DestinationError):
+        await asyncio.wait_for(dest.send_with_retry([1, 2, 3, 4]), 1)
+    assert started == [1, 2] and finished == [2]
+
+
+async def test_hook_does_not_hold_up_next_send_and_drains_in_order():
+    from reflowfy.core.record_rate import delivery_scope
+
+    sent = []
+    both = asyncio.Event()
+
+    class Destination(_Collect):
+        async def send(self, records, metadata=None):
+            await super().send(records, metadata)
+            if len(self.calls) == 2:
+                both.set()
+
+    async def hook(record, name, params):
+        await asyncio.wait_for(both.wait(), 1)
+        sent.append(record)
+
+    dest = Destination("slices")
+    async with delivery_scope(_Recorder(), None, SimpleNamespace(on_record_sent=hook)):
+        await dest.send_with_retry([1, 2, 3])
+    assert sent == [1, 2, 3]
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_hook_timeout_or_self_cancellation_does_not_strand_writes(
+    monkeypatch, caplog, cancel
+):
+    from reflowfy.core import record_rate
+
+    monkeypatch.setattr(record_rate, "HOOK_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(record_rate, "HOOK_QUEUE_SIZE", 2)
+
+    async def hook(record, name, params):
+        if cancel:
+            raise asyncio.CancelledError()
+        await asyncio.Event().wait()
+
+    dest = _Collect()
+
+    async def run():
+        async with record_rate.delivery_scope(None, None, SimpleNamespace(on_record_sent=hook)):
+            await dest.send_with_retry(list(range(50)))
+
+    await asyncio.wait_for(run(), 1)
+    assert len(dest.calls) == 1
+    expected = "record_sent_hook_cancelled" if cancel else "record_sent_hook_timeout"
+    assert any(getattr(r, "event", None) == expected for r in caplog.records)
+
+
+async def test_database_refill_hint_avoids_an_empty_query_without_spending_early():
+    start = _now()
+    grants = [
+        token_bucket.Grant(1, 10, observed_at=record_rate_mod.time.monotonic()),
+        token_bucket.Grant(1, 10),
+    ]
+
+    async def take(key, want):
+        return grants.pop(0)
+
+    pacer = JobPacer("k", 600, take, 2)
+    await pacer.acquire(1)
+    await pacer.acquire(1)
+    assert _now() - start >= 0.09
+    assert not grants
+
+
+async def test_a_rate_cut_shrinks_the_pending_slice():
+    pacer, sleeps = _pacer(_Bucket((1, 1.0), 1, 1), rate=600, expected=3)
+    dest = _Collect("slices")
+    with record_rate_scope(pacer):
+        await dest.send_with_retry([1, 2, 3])
+    assert dest.calls == [[1], [2], [3]]
+    assert not sleeps.slept

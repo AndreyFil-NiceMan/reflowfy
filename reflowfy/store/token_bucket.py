@@ -10,7 +10,8 @@ whose ``refill_rate`` is 0 is a run whose record limit was lifted mid-run
 """
 
 import math
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -59,6 +60,8 @@ class Grant:
     count: int
     rate: float
     remaining: float = 0.0
+    # Local monotonic observation, before the database commit/rollback round trip.
+    observed_at: Optional[float] = field(default=None, compare=False)
 
     def refill_delay(self, missing: int) -> float:
         """Wait for the next useful grant, never longer than a full bucket refill."""
@@ -91,16 +94,17 @@ async def take(session: AsyncSession, key: str, want: int) -> Optional[Grant]:
     if rate <= 0:
         await session.rollback()  # the limit was lifted: nothing to count
         return Grant(want, 0.0)
+    observed = time.monotonic()
     now = utc_now()
     available = refill(row.tokens, row.last_update, now, row.refill_rate, row.max_tokens)
     granted = min(want, math.floor(available))
     if granted <= 0:
         await session.rollback()  # nothing taken: the refill is recomputed next time
-        return Grant(0, rate, available)
+        return Grant(0, rate, available, observed)
     row.tokens = available - granted
     row.last_update = now
     await session.commit()
-    return Grant(granted, rate, available - granted)
+    return Grant(granted, rate, available - granted, observed)
 
 
 async def give_back(session: AsyncSession, key: str, n: int) -> None:

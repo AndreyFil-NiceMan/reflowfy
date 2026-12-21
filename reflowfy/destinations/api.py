@@ -14,7 +14,7 @@ from reflowfy.core.http_errors import (
     log_response_body,
     retry_after_seconds,
 )
-from reflowfy.core.record_rate import observing_sends, pay_once, report_sent
+from reflowfy.core.record_rate import current_pacer, observing_sends, pay_once, report_sent
 from reflowfy.destinations.delivered import mark_written, still_to_send
 from reflowfy.core.record_templates import fill, fill_value, has_placeholders
 from reflowfy.destinations.base import BaseDestination, RetryConfig
@@ -298,13 +298,28 @@ class ApiDestination(BaseDestination):
         pending = still_to_send(self, total, "api_destination")
 
         failures: List[DestinationError] = []
+        # Only token waiters may be interrupted. A request already on the wire must
+        # settle and be marked written before retrying the remaining requests.
+        waiting: set[asyncio.Task[None]] = set()
 
         async def send_one(_: int, index: int) -> None:
             if failures:
                 return
             request = requests[index]
             # The record rate limit, if any: one token per request, its first attempt only.
-            await pay_once(index)
+            if current_pacer() is not None:
+                payment = asyncio.create_task(pay_once(index))
+                waiting.add(payment)
+                try:
+                    await payment
+                except asyncio.CancelledError:
+                    if failures and payment.cancelled():
+                        return
+                    raise
+                finally:
+                    waiting.discard(payment)
+                if failures:
+                    return
             try:
                 if budget is None:
                     await self._request(
@@ -313,6 +328,8 @@ class ApiDestination(BaseDestination):
                 else:
                     # A record destination's limit covers all its destinations together.
                     async with budget:
+                        if failures:
+                            return
                         await self._request(
                             request.url, request.payload, request.params, request.headers
                         )
@@ -327,6 +344,8 @@ class ApiDestination(BaseDestination):
                 )
                 failure.__cause__ = e
                 failures.append(failure)
+                for waiter in waiting:
+                    waiter.cancel()
                 return
             mark_written(self, index)
             if observing_sends():

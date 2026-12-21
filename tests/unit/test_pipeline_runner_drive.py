@@ -1508,3 +1508,32 @@ def test_idle_parked_run_does_not_rescan_stats_or_rewrite_counts(db, monkeypatch
     track["sized_at"] -= loop_mod.RECORD_RATE_SIZE_SECONDS
     assert _step(runner, track) is None
     assert reads == ["e", "e"]
+
+
+def test_manager_defers_low_rate_work_until_near_the_token(db, monkeypatch):
+    from reflowfy.store.models import RateLimitState
+
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=5.0)
+    _add_jobs(db, 3)
+    db.add(
+        RateLimitState(
+            pipeline_name="p:e:records",
+            tokens=0,
+            max_tokens=1,
+            refill_rate=5 / 60,
+            last_update=_now(),
+        )
+    )
+    db.commit()
+    dispatcher = _Dispatcher(db, complete=False)
+    runner = _runner(db, dispatcher)
+    track = _track(time.time())
+    assert _step(runner, track) is None and not dispatcher.sent
+    assert _step(runner, track) is None and not dispatcher.sent
+    db.query(RateLimitState).update({"tokens": 1.0})
+    db.commit()
+    track["slot_due"] = 0
+    assert _step(runner, track) is None and len(dispatcher.sent) == 1
+    db.query(Execution).update({"record_rate_limit": 0})
+    db.commit()
+    assert _step(runner, track) is None and len(dispatcher.sent) == 3
