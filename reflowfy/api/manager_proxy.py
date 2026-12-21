@@ -38,12 +38,13 @@ from reflowfy.contracts.analytics import (
     HistoryExecutionPage,
     HistoryJobDetail,
     HistoryJobPage,
+    JobTrace,
     Lineage,
-    NotAvailable,
     PipelineErrors,
     PipelineHistoryList,
     PipelineSkipReasons,
     PipelineSteps,
+    SystemUsage,
     TimeSeries,
 )
 from reflowfy.contracts.schedules import ArchivedRun
@@ -98,8 +99,8 @@ FORWARDED: Tuple[Tuple[str, str, Any], ...] = (
     ("GET", "/analytics/executions/{execution_id}/jobs", HistoryJobPage),
     ("GET", "/analytics/executions/{execution_id}/lineage", Lineage),
     ("GET", "/analytics/jobs/{job_id}", HistoryJobDetail),
-    ("GET", "/analytics/jobs/{job_id}/trace", NotAvailable),
-    ("GET", "/analytics/system", NotAvailable),
+    ("GET", "/analytics/jobs/{job_id}/trace", JobTrace),
+    ("GET", "/analytics/system", SystemUsage),
 )
 
 #: Manager answers passed on as they are; any other error becomes a 502. A 503 is the

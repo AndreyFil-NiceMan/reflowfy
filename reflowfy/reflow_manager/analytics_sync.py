@@ -420,11 +420,8 @@ class AnalyticsSync(PeriodicTask):
     def _check_schema(self) -> None:
         found = schema.status(self._connected(), self.settings)
         if not found.ready:
-            problems = found.missing_tables + [
-                f"{table} (no dedup window)" for table in found.without_dedup_window
-            ]
             raise SchemaNotReady(
-                f"{self.settings.database} is not ready ({', '.join(problems)}): "
+                f"{self.settings.database} is not ready ({', '.join(found.problems())}): "
                 "run `reflowfy analytics init`"
             )
         self._schema_ready = True

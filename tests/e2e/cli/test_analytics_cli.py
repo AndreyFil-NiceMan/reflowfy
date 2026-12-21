@@ -4,6 +4,8 @@ history the manager syncs into ``reflowfy`` is left alone.
 
 - `status` on a database never initialised names the missing tables and exits 1;
 - `init` creates it, a second `init` says it is up to date, `status` is ready;
+- a database an older Reflowfy made is named as not ready, and brought up to date;
+- telemetry's tables are made and checked in a database of their own;
 - a retention other than the tables' is marked (`!`) and moved by the next `init`;
 - `--print-sql` prints the statements and connects to nothing;
 - a table that would keep a retried batch twice is named and `status` exits 1;
@@ -66,6 +68,44 @@ def test_a_changed_retention_is_marked_then_moved(project: Project, database: st
     assert moved.code == 0, str(moved)
     assert "set to 7 days" in moved.text
     assert "kept 7 days" in project.cli("analytics", "status", env=seven).text
+
+
+def test_a_database_of_an_older_version_is_brought_up_to_date(
+    project: Project, database: str
+) -> None:
+    assert project.cli("analytics", "init", env=_env(database)).code == 0
+    for column in ("trace_id", "trace_kept", "error_trace_ids"):
+        query(f"ALTER TABLE {database}.job_outcomes DROP COLUMN {column}")
+    query(
+        f"ALTER TABLE {database}.schema_migrations DELETE WHERE version = 2 "
+        "SETTINGS mutations_sync = 1"
+    )
+    behind = project.cli("analytics", "status", env=_env(database))
+    assert behind.code == 1 and "version 2 not applied" in behind.text, str(behind)
+
+    assert "Applied version(s) [2]" in project.cli("analytics", "init", env=_env(database)).text
+    assert project.cli("analytics", "status", env=_env(database)).code == 0
+    assert query(f"SELECT trace_id, trace_kept, error_trace_ids FROM {database}.job_outcomes") == []
+
+
+def test_telemetry_has_a_database_of_its_own(project: Project, database: str) -> None:
+    spans = f"{database}_otel"
+    on = _env(
+        database,
+        TELEMETRY_ENABLED="true",
+        TELEMETRY_DATABASE=spans,
+        TELEMETRY_RETENTION_DAYS="9",
+    )
+    try:
+        assert project.cli("analytics", "init", env=_env(database)).code == 0
+        missing = project.cli("analytics", "status", env=on)
+        assert missing.code == 1 and "telemetry table otel_traces" in missing.text, str(missing)
+        assert project.cli("analytics", "init", env=on).code == 0
+        ready = project.cli("analytics", "status", env=on)
+        assert ready.code == 0 and "otel_traces: kept 9 days" in ready.text, str(ready)
+        assert "executions: kept 30 days" in ready.text
+    finally:
+        query(f"DROP DATABASE IF EXISTS {spans}")
 
 
 def test_print_sql_connects_to_nothing(project: Project, database: str) -> None:

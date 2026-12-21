@@ -24,6 +24,7 @@ def test_creates_the_project(project):
         "Dockerfile.worker",
         "Dockerfile.reflow-manager",
         "docker-compose.yml",
+        "otel-collector.yaml",
         ".env",
         ".dockerignore",
         ".gitignore",

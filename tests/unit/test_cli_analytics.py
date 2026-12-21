@@ -64,11 +64,11 @@ def test_print_sql_needs_no_connection(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_init_applies_once_and_logs(clickhouse: FakeClickHouse, logged: Any) -> None:
     first = run("init")
-    assert first.exit_code == 0 and "Applied version(s) [1]" in first.output
+    assert first.exit_code == 0 and "Applied version(s) [1, 2]" in first.output
     again = run("init")
     assert again.exit_code == 0 and "Schema up to date" in again.output
     [event, _] = [r for r in logged if getattr(r, "event", "") == "analytics_schema_initialized"]
-    assert event.versions_applied == [1]
+    assert event.versions_applied == [1, 2]
     assert clickhouse.closed == 2
 
 
@@ -104,6 +104,29 @@ def test_status_names_a_table_that_would_keep_a_batch_twice(clickhouse: FakeClic
     result = run("status")
     assert result.exit_code == 1
     assert "job_steps does not deduplicate retried inserts" in result.output
+
+
+def test_status_names_a_version_left_to_apply(clickhouse: FakeClickHouse) -> None:
+    run("init")
+    clickhouse.versions.discard(2)
+    result = run("status")
+    assert result.exit_code == 1 and "version 2 not applied" in result.output
+
+
+def test_telemetry_tables_are_made_checked_and_logged(
+    clickhouse: FakeClickHouse, monkeypatch: pytest.MonkeyPatch, logged: Any
+) -> None:
+    run("init")
+    monkeypatch.setenv("TELEMETRY_ENABLED", "true")
+    monkeypatch.setenv("TELEMETRY_RETENTION_DAYS", "9")
+    missing = run("status")
+    assert missing.exit_code == 1 and "missing telemetry table otel_traces" in missing.output
+    assert run("init").exit_code == 0
+    assert [r.telemetry for r in logged if hasattr(r, "telemetry")] == [False, True]
+    ready = run("status")
+    assert ready.exit_code == 0, ready.output
+    assert "✓ otel_traces: kept 9 days" in ready.output
+    assert "✓ executions: kept 30 days" in ready.output
 
 
 def test_status_marks_a_retention_other_than_configured(

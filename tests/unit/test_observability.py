@@ -389,14 +389,14 @@ def test_extra_may_repeat_a_bound_context_field():
 
 
 def test_traceparent_roundtrips_through_metadata():
-    from opentelemetry import trace
     from opentelemetry.sdk.trace import TracerProvider
 
     from reflowfy.observability.tracing import inject_trace_context, linked_span
 
-    trace.set_tracer_provider(TracerProvider())
+    # A tracer of its own: a global provider cannot be removed, and traces later tests.
+    tracer = TracerProvider().get_tracer("t")
     meta: dict = {}
-    with trace.get_tracer("test").start_as_current_span("dispatch") as span:
+    with tracer.start_as_current_span("dispatch") as span:
         inject_trace_context(meta)
     linked = linked_span(meta)
     assert linked is not None and linked.span_id == span.get_span_context().span_id
@@ -405,14 +405,14 @@ def test_traceparent_roundtrips_through_metadata():
 
 
 def test_build_job_payload_carries_traceparent(monkeypatch):
-    from opentelemetry import trace
     from opentelemetry.sdk.trace import TracerProvider
 
     from reflowfy.reflow_manager import pipeline_runner as pr
 
-    trace.set_tracer_provider(TracerProvider())
+    # A tracer of its own: a global provider cannot be removed, and traces later tests.
+    tracer = TracerProvider().get_tracer("t")
     monkeypatch.setattr(pr.SourceFactory, "serialize", lambda s, **_: {"type": "x", "config": {}})
-    with trace.get_tracer("t").start_as_current_span("run"):
+    with tracer.start_as_current_span("run"):
         payload = pr.build_job_payload("e", "j", "p", object(), {"foo": 1})
     assert "traceparent" in payload["metadata"]
     assert payload["metadata"]["foo"] == 1

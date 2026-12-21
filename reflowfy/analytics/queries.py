@@ -21,6 +21,7 @@ import math
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from itertools import zip_longest
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
 from reflowfy.analytics.client import QueryClient
@@ -108,7 +109,7 @@ class TimeRange:
         return {"start": at(self.start), "end": at(self.end)}
 
     def window(self) -> Dict[str, str]:
-        return {"start": _iso(self.start), "end": _iso(self.end)}
+        return {"start": iso(self.start), "end": iso(self.end)}
 
 
 def at(moment: datetime) -> str:
@@ -132,19 +133,19 @@ def to_ms(moment: datetime) -> datetime:
     return moment.replace(microsecond=moment.microsecond // 1000 * 1000)
 
 
-def _iso(moment: datetime) -> str:
+def iso(moment: datetime) -> str:
     return _aware(moment).isoformat()
 
 
 def _maybe_iso(moment: Any) -> Optional[str]:
-    return None if moment is None else _iso(moment)
+    return None if moment is None else iso(moment)
 
 
 def _blank_none(value: Any) -> Optional[str]:
     return None if value in (None, "") else str(value)
 
 
-def _float(value: Any) -> Optional[float]:
+def float_or_none(value: Any) -> Optional[float]:
     """A ClickHouse aggregate as a float; None for an empty one (``nan``)."""
     number = float(value)
     return None if math.isnan(number) else number
@@ -167,7 +168,7 @@ class Queries:
         if client is not None:
             client.close()
 
-    def _rows(self, name: str, sql: str, parameters: Mapping[str, Any]) -> List[Row]:
+    def rows(self, name: str, sql: str, parameters: Mapping[str, Any]) -> List[Row]:
         started = time.monotonic()
         try:
             if self._client is None:
@@ -212,7 +213,7 @@ class Queries:
     # ----- across pipelines ---------------------------------------------------------
 
     def overview(self, window: TimeRange) -> Dict[str, Any]:
-        hourly = self._rows(
+        hourly = self.rows(
             "overview",
             """SELECT hour, outcome, countMerge(jobs) AS jobs,
        sumMerge(records_output) AS records_out
@@ -223,7 +224,7 @@ GROUP BY hour, outcome
 ORDER BY hour""",
             window.params(),
         )
-        failing = self._rows(
+        failing = self.rows(
             "overview_failing",
             """SELECT pipeline_name, countMerge(jobs) AS failures
 FROM {db}.pipeline_hourly
@@ -242,7 +243,7 @@ LIMIT 10""",
             outcome, jobs = str(row["outcome"]), int(row["jobs"])
             by_outcome[outcome] = by_outcome.get(outcome, 0) + jobs
             bucket = hours.setdefault(
-                _iso(row["hour"]), {"hour": _iso(row["hour"]), "jobs": {}, "records_out": 0}
+                iso(row["hour"]), {"hour": iso(row["hour"]), "jobs": {}, "records_out": 0}
             )
             bucket["jobs"][outcome] = jobs
             bucket["records_out"] += int(row["records_out"])
@@ -264,7 +265,7 @@ LIMIT 10""",
         }
 
     def pipelines(self, window: TimeRange) -> Dict[str, Any]:
-        runs = self._rows(
+        runs = self.rows(
             "pipelines_runs",
             """SELECT pipeline_name, state, count() AS runs,
        sum(records_in) AS records_in, sum(records_out) AS records_out,
@@ -274,7 +275,7 @@ WHERE completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateT
 GROUP BY pipeline_name, state""",
             window.params(),
         )
-        last = self._rows(
+        last = self.rows(
             "pipelines_last",
             """SELECT pipeline_name, argMax(state, completed_at) AS last_state
 FROM {db}.executions FINAL
@@ -282,7 +283,7 @@ WHERE completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateT
 GROUP BY pipeline_name""",
             window.params(),
         )
-        jobs = self._rows(
+        jobs = self.rows(
             "pipelines_jobs",
             """SELECT pipeline_name, toStartOfDay(hour) AS day, countMerge(jobs) AS jobs,
        quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_ms) AS q
@@ -293,7 +294,7 @@ GROUP BY pipeline_name, day
 ORDER BY day""",
             window.params(),
         )
-        spread = self._rows(
+        spread = self.rows(
             "pipelines_spread",
             """SELECT pipeline_name, quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_ms) AS q
 FROM {db}.pipeline_hourly
@@ -329,17 +330,19 @@ GROUP BY pipeline_name""",
             item["runs_by_state"][str(row["state"])] = int(row["runs"])
             item["records_in"] += int(row["records_in"])
             item["records_out"] += int(row["records_out"])
-            item["last_run_at"] = max(item["last_run_at"] or "", _iso(row["last_run_at"]))
+            item["last_run_at"] = max(item["last_run_at"] or "", iso(row["last_run_at"]))
         for row in last:
             entry(str(row["pipeline_name"]))["last_state"] = str(row["last_state"])
         for row in jobs:
             item = entry(str(row["pipeline_name"]))
             item["jobs"] += int(row["jobs"])
-            item["daily_jobs"].append({"day": _iso(row["day"]), "jobs": int(row["jobs"])})
+            item["daily_jobs"].append({"day": iso(row["day"]), "jobs": int(row["jobs"])})
         for row in spread:
             item = entry(str(row["pipeline_name"]))
             quantiles = cast(Sequence[Any], row["q"])
-            item["job_p50_ms"], item["job_p95_ms"] = _float(quantiles[0]), _float(quantiles[1])
+            item["job_p50_ms"], item["job_p95_ms"] = float_or_none(quantiles[0]), float_or_none(
+                quantiles[1]
+            )
         for item in found.values():
             if item["runs"]:
                 completed = item["runs_by_state"].get(ExecutionState.COMPLETED, 0)
@@ -385,17 +388,17 @@ WHERE pipeline_name = {{pipeline:String}}
   AND completed_at < {{end:DateTime64(3, 'UTC')}}{only}
 GROUP BY at
 ORDER BY at"""
-        rows = self._rows(f"timeseries_{metric}", sql, params)
+        rows = self.rows(f"timeseries_{metric}", sql, params)
         return {
             "window": window.window(),
             "pipeline": pipeline,
             "metric": metric,
             "interval": interval,
-            "points": [{"at": _iso(r["at"]), "value": _float(r["value"])} for r in rows],
+            "points": [{"at": iso(r["at"]), "value": float_or_none(r["value"])} for r in rows],
         }
 
     def errors(self, pipeline: str, window: TimeRange) -> Dict[str, Any]:
-        rows = self._rows(
+        rows = self.rows(
             "pipeline_errors",
             """SELECT error_type, count() AS failures, uniqExact(job_id) AS failed_jobs,
        uniqExact(execution_id) AS runs, min(completed_at) AS first_seen,
@@ -421,8 +424,8 @@ LIMIT 50""",
                     "failures": int(r["failures"]),
                     "failed_jobs": int(r["failed_jobs"]),
                     "runs": int(r["runs"]),
-                    "first_seen": _iso(r["first_seen"]),
-                    "last_seen": _iso(r["last_seen"]),
+                    "first_seen": iso(r["first_seen"]),
+                    "last_seen": iso(r["last_seen"]),
                     "sample_message": mask_error_text(_blank_none(r["sample_message"])),
                     "sample_job_id": str(r["sample_job_id"]),
                     "sample_execution_id": str(r["sample_execution_id"]),
@@ -432,7 +435,7 @@ LIMIT 50""",
         }
 
     def steps(self, pipeline: str, window: TimeRange) -> Dict[str, Any]:
-        rows = self._rows(
+        rows = self.rows(
             "pipeline_steps",
             """SELECT step_name, mode, count() AS runs,
        quantilesTDigest(0.5, 0.95, 0.99)(duration_ms) AS q,
@@ -455,9 +458,9 @@ LIMIT 100""",
                     "step": str(r["step_name"]),
                     "mode": str(r["mode"]),
                     "runs": int(r["runs"]),
-                    "p50_ms": _float(quantiles[0]) or 0.0,
-                    "p95_ms": _float(quantiles[1]) or 0.0,
-                    "p99_ms": _float(quantiles[2]) or 0.0,
+                    "p50_ms": float_or_none(quantiles[0]) or 0.0,
+                    "p95_ms": float_or_none(quantiles[1]) or 0.0,
+                    "p99_ms": float_or_none(quantiles[2]) or 0.0,
                     "records_in": records_in,
                     "records_out": int(r["records_out"]),
                     "records_skipped": int(r["records_skipped"]),
@@ -470,7 +473,7 @@ LIMIT 100""",
 
     def skip_reasons(self, pipeline: str, window: TimeRange) -> Dict[str, Any]:
         params = {**window.params(), "pipeline": pipeline}
-        records = self._rows(
+        records = self.rows(
             "skip_reasons_records",
             """SELECT step_name, reason, sum(n) AS count, max(completed_at) AS last_seen
 FROM {db}.job_steps
@@ -482,7 +485,7 @@ ORDER BY count DESC, step_name, reason
 LIMIT 100""",
             params,
         )
-        jobs = self._rows(
+        jobs = self.rows(
             "skip_reasons_jobs",
             """SELECT skip_reason AS reason, count() AS count, max(completed_at) AS last_seen
 FROM {db}.job_outcomes
@@ -502,7 +505,7 @@ LIMIT 100""",
                     "step": str(r["step_name"]),
                     "reason": str(r["reason"]),
                     "count": int(r["count"]),
-                    "last_seen": _iso(r["last_seen"]),
+                    "last_seen": iso(r["last_seen"]),
                 }
                 for r in records
             ],
@@ -511,7 +514,7 @@ LIMIT 100""",
                     "step": None,
                     "reason": str(r["reason"]),
                     "count": int(r["count"]),
-                    "last_seen": _iso(r["last_seen"]),
+                    "last_seen": iso(r["last_seen"]),
                 }
                 for r in jobs
             ],
@@ -541,7 +544,7 @@ LIMIT 100""",
             "before_id": before[1] if before else "",
             "paged": 1 if before else 0,
         }
-        rows = self._rows(
+        rows = self.rows(
             "executions",
             """SELECT """ + RUN_COLUMNS + """
 FROM {db}.executions FINAL
@@ -559,7 +562,7 @@ LIMIT {limit:UInt32}""",
         return [history_execution(r) for r in rows]
 
     def execution(self, execution_id: str) -> Optional[Dict[str, Any]]:
-        rows = self._rows(
+        rows = self.rows(
             "execution",
             """SELECT """ + RUN_COLUMNS + """
 FROM {db}.executions FINAL
@@ -577,7 +580,7 @@ LIMIT 1""",
             "pipeline": execution["pipeline_name"],
             "failed": JobState.FAILED,
         }
-        latest = self._rows(
+        latest = self.rows(
             "execution_outcomes",
             """SELECT outcome, count() AS jobs FROM (
     SELECT job_id, argMax(outcome, completed_at) AS outcome
@@ -588,7 +591,7 @@ LIMIT 1""",
 GROUP BY outcome""",
             params,
         )
-        spread = self._rows(
+        spread = self.rows(
             "execution_spread",
             """SELECT countIf(outcome = {failed:String}) AS failures,
        min(duration_ms) AS min_ms, quantiles(0.5, 0.9, 0.99)(duration_ms) AS q,
@@ -597,7 +600,7 @@ FROM {db}.job_outcomes
 WHERE pipeline_name = {pipeline:String} AND execution_id = {execution_id:String}""",
             params,
         )
-        slowest = self._rows(
+        slowest = self.rows(
             "execution_slowest",
             """SELECT job_id, outcome, duration_ms, records_output, completed_at
 FROM {db}.job_outcomes
@@ -614,11 +617,11 @@ LIMIT 10""",
             "jobs_by_outcome": {str(r["outcome"]): int(r["jobs"]) for r in latest},
             "failures": int(row["failures"]),
             "durations": {
-                "min_ms": _float(row["min_ms"]) if attempts else None,
-                "p50_ms": _float(quantiles[0]) if attempts else None,
-                "p90_ms": _float(quantiles[1]) if attempts else None,
-                "p99_ms": _float(quantiles[2]) if attempts else None,
-                "max_ms": _float(row["max_ms"]) if attempts else None,
+                "min_ms": float_or_none(row["min_ms"]) if attempts else None,
+                "p50_ms": float_or_none(quantiles[0]) if attempts else None,
+                "p90_ms": float_or_none(quantiles[1]) if attempts else None,
+                "p99_ms": float_or_none(quantiles[2]) if attempts else None,
+                "max_ms": float_or_none(row["max_ms"]) if attempts else None,
             },
             "slowest_jobs": [
                 {
@@ -626,7 +629,7 @@ LIMIT 10""",
                     "outcome": str(r["outcome"]),
                     "duration_ms": float(r["duration_ms"]),
                     "records_output": int(r["records_output"]),
-                    "completed_at": _iso(r["completed_at"]),
+                    "completed_at": iso(r["completed_at"]),
                 }
                 for r in slowest
             ],
@@ -641,7 +644,7 @@ LIMIT 10""",
         before: Optional[Tuple[datetime, str]],
         limit: int,
     ) -> List[Dict[str, Any]]:
-        rows = self._rows(
+        rows = self.rows(
             "execution_jobs",
             f"""SELECT {_JOB_FIELDS}
 FROM {{db}}.job_outcomes
@@ -674,7 +677,7 @@ LIMIT {{limit:UInt32}}""",
         parents = [execution_id]
         truncated = False
         for _ in range(max_depth):
-            rows = self._rows(
+            rows = self.rows(
                 "lineage",
                 """SELECT s.child_execution_id AS execution_id, s.parent_execution_id,
        s.parent_job_id, s.target, s.status, s.records, s.depth, s.error,
@@ -729,10 +732,10 @@ LIMIT {limit:UInt32}""",
             params.update(
                 pipeline=execution["pipeline_name"], execution_id=execution["execution_id"]
             )
-        attempts = self._rows(
+        attempts = self.rows(
             "job",
             f"""SELECT {_JOB_FIELDS}, error_traceback, error_history, step_retries,
-       started_pipelines
+       started_pipelines, trace_id, trace_kept, error_trace_ids
 FROM {{db}}.job_outcomes
 WHERE {where}
 ORDER BY completed_at DESC
@@ -744,7 +747,7 @@ LIMIT 20""",
         # The attempts name the job's run and when they ended: the steps are read by the
         # table's keys, whichever way the job was found.
         ended = [a["completed_at"] for a in attempts]
-        steps = self._rows(
+        steps = self.rows(
             "job_steps",
             """SELECT completed_at, step_index, step_name, mode, concurrency, duration_ms,
        records_in, records_out, records_skipped, skip_reasons
@@ -765,7 +768,7 @@ ORDER BY completed_at DESC, step_index""",
         )
         by_attempt: Dict[str, List[Dict[str, Any]]] = {}
         for s in steps:
-            by_attempt.setdefault(_iso(s["completed_at"]), []).append(
+            by_attempt.setdefault(iso(s["completed_at"]), []).append(
                 {
                     "index": int(s["step_index"]),
                     "name": str(s["step_name"]),
@@ -786,7 +789,13 @@ ORDER BY completed_at DESC, step_index""",
             attempt = history_job(r)
             attempt.update(
                 error_traceback=mask_error_text(_blank_none(r["error_traceback"])),
-                error_history=[_error_entry(entry) for entry in r["error_history"]],
+                error_history=[
+                    {**_error_entry(entry), "trace_id": _blank_none(trace_id)}
+                    # Rows copied before the column was added have no trace ids.
+                    for entry, trace_id in zip_longest(r["error_history"], r["error_trace_ids"])
+                ],
+                trace_id=_blank_none(r["trace_id"]),
+                trace_kept=bool(r["trace_kept"]),
                 step_retries=_counts(r["step_retries"]),
                 started_pipelines=_counts(r["started_pipelines"]),
                 steps=by_attempt.get(attempt["completed_at"], []),
@@ -847,7 +856,7 @@ def history_execution(row: Mapping[str, Any]) -> Dict[str, Any]:
         "records_skipped": int(row["records_skipped"]),
         "records_deduplicated": int(row["records_deduplicated"]),
         "error_message": mask_error_text(_blank_none(row["error_message"])),
-        "created_at": _iso(row["created_at"]),
+        "created_at": iso(row["created_at"]),
         "started_at": _maybe_iso(row["started_at"]),
         "completed_at": _maybe_iso(row["completed_at"]),
     }
@@ -870,8 +879,8 @@ def history_job(row: Mapping[str, Any]) -> Dict[str, Any]:
         "destination_type": _blank_none(row["destination_type"]),
         "duration_ms": float(row["duration_ms"]),
         "skip_reason": _blank_none(row["skip_reason"]),
-        "created_at": _iso(row["created_at"]),
-        "completed_at": _iso(row["completed_at"]),
+        "created_at": iso(row["created_at"]),
+        "completed_at": iso(row["completed_at"]),
     }
 
 

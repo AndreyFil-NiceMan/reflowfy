@@ -258,9 +258,11 @@ init_clickhouse() {
     if [ "${1:-}" = --fresh ]; then
         curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" \
             --data-binary 'DROP DATABASE IF EXISTS reflowfy SYNC' > /dev/null || return 1
+        curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" \
+            --data-binary 'DROP DATABASE IF EXISTS otel SYNC' > /dev/null || return 1
     fi
     CLICKHOUSE_URL="$E2E_CLICKHOUSE_URL" CLICKHOUSE_PASSWORD="$E2E_CLICKHOUSE_PASSWORD" \
-        uv run --no-sync python -m reflowfy.cli.main analytics init > /dev/null || {
+        TELEMETRY_ENABLED=true uv run --no-sync python -m reflowfy.cli.main analytics init > /dev/null || {
         log_error "reflowfy analytics init failed"
         return 1
     }
@@ -269,7 +271,13 @@ init_clickhouse() {
         "CREATE USER IF NOT EXISTS reflowfy_reader IDENTIFIED BY '$E2E_CLICKHOUSE_PASSWORD'" \
         > /dev/null || return 1
     curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" --data-binary \
-        'GRANT SELECT ON reflowfy.* TO reflowfy_reader' > /dev/null || return 1
+        'GRANT SELECT ON reflowfy.*, SELECT ON otel.* TO reflowfy_reader' > /dev/null || return 1
+    # The collector's user may insert, and read only what the trace-id view selects
+    curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" --data-binary \
+        "CREATE USER IF NOT EXISTS reflowfy_collector IDENTIFIED BY '$E2E_CLICKHOUSE_PASSWORD'" \
+        > /dev/null || return 1
+    curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" --data-binary \
+        'GRANT INSERT ON otel.*, SELECT(TraceId, Timestamp) ON otel.otel_traces TO reflowfy_collector' > /dev/null || return 1
     log_success "ClickHouse history tables ready"
 }
 
@@ -361,9 +369,11 @@ configure_workspace() {
     # The generated docker-compose.yml forwards these from .env via ${VAR} interpolation,
     # so we set them in .env rather than as compose keys (avoids duplicate-key errors).
     printf '\nLOG_DESTINATION=elastic\nELASTIC_LOG_URL=http://reflofy-e2e-elasticsearch:9200\n' >> .env
-    # Trace as production does with a collector: the services export their spans to
-    # the mock HTTP server's OTLP receiver (/v1/traces), and log lines carry trace.id.
-    printf 'OTEL_EXPORTER_OTLP_ENDPOINT=http://reflofy-e2e-mock-http:8091\n' >> .env
+    # Trace as production does: the services export their spans to the collector, which
+    # writes them to ClickHouse and (tests/e2e/otel-collector.e2e.yaml) to the mock HTTP
+    # server's OTLP receiver (/v1/traces); log lines carry trace.id.
+    printf 'OTEL_EXPORTER_OTLP_ENDPOINT=http://reflofy-e2e-otel-collector:4318\n' >> .env
+    printf 'OTLP_TOKEN=e2e-token\nTELEMETRY_ENABLED=true\n' >> .env
     # Half of the ordinary jobs' traces, so the tests see kept and dropped ones; a
     # job of 5 s or more is always kept, and one with more than 20 sends drops spans.
     printf 'REFLOWFY_TRACE_SAMPLE_RATIO=0.5\nREFLOWFY_TRACE_SLOW_JOB_SECONDS=5\n' >> .env

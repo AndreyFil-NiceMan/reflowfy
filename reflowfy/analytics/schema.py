@@ -14,9 +14,10 @@ stored twice (and counted twice by the hourly rollup).
 """
 
 import re
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Dict, List, Mapping, NamedTuple, Optional, Tuple
 
+from reflowfy.analytics import telemetry
 from reflowfy.analytics.client import HistoryClient
 from reflowfy.analytics.settings import AnalyticsSettings
 
@@ -79,6 +80,9 @@ JOB_COLUMNS: Tuple[str, ...] = (
     "created_at",
     "dispatched_at",
     "completed_at",
+    "trace_id",
+    "trace_kept",
+    "error_trace_ids",
 )
 STEP_COLUMNS: Tuple[str, ...] = (
     "job_id",
@@ -120,12 +124,12 @@ TABLES: Tuple[str, ...] = (
     "pipeline_hourly",
     "pipeline_hourly_mv",
 )
-#: The tables with a retention TTL, and the column it counts from.
+#: The tables with a retention TTL, and the moment it counts from.
 TTL_COLUMNS: Dict[str, str] = {
-    "executions": "completed_at",
-    "job_outcomes": "completed_at",
-    "job_steps": "completed_at",
-    "pipeline_starts": "created_at",
+    "executions": "toDateTime(completed_at)",
+    "job_outcomes": "toDateTime(completed_at)",
+    "job_steps": "toDateTime(completed_at)",
+    "pipeline_starts": "toDateTime(created_at)",
     "pipeline_hourly": "hour",
 }
 DEDUP_WINDOW = 1000
@@ -274,6 +278,14 @@ SELECT
 FROM {db}.job_outcomes
 GROUP BY pipeline_name, hour, outcome""",
     ],
+    # The trace of the job's last run, and of each failed run in error_history (beside it
+    # by position; blank: not kept).
+    2: [
+        """ALTER TABLE {db}.job_outcomes{on_cluster}
+    ADD COLUMN IF NOT EXISTS trace_id String,
+    ADD COLUMN IF NOT EXISTS trace_kept Bool,
+    ADD COLUMN IF NOT EXISTS error_trace_ids Array(String)""",
+    ],
 }
 
 _ENGINE = re.compile(r"\{engine:(\w+)(?::(\w+))?\}")
@@ -322,6 +334,23 @@ ORDER BY version""",
     ]
 
 
+def _telemetry(settings: AnalyticsSettings) -> List[str]:
+    """The collector's tables: no version of their own, every statement is ``IF NOT
+    EXISTS``. None with telemetry off."""
+    if not settings.telemetry:
+        return []
+    own = replace(
+        settings,
+        database=settings.telemetry_database,
+        retention_days=settings.telemetry_retention_days,
+    )
+    on_cluster = f" ON CLUSTER {settings.cluster}" if settings.cluster else ""
+    return [
+        f"CREATE DATABASE IF NOT EXISTS {own.database}{on_cluster}",
+        *(render(statement, own) for statement in telemetry.STATEMENTS),
+    ]
+
+
 def statements(settings: AnalyticsSettings) -> List[str]:
     """Everything ``init`` runs on an empty ClickHouse, in order (``--print-sql``)."""
     rendered = _bootstrap(settings)
@@ -330,7 +359,7 @@ def statements(settings: AnalyticsSettings) -> List[str]:
         rendered.append(
             f"INSERT INTO {settings.database}.schema_migrations (version) VALUES ({version})"
         )
-    return rendered
+    return rendered + _telemetry(settings)
 
 
 def print_sql(settings: AnalyticsSettings) -> str:
@@ -340,7 +369,7 @@ def print_sql(settings: AnalyticsSettings) -> str:
 @dataclass
 class InitResult:
     applied: List[int] = field(default_factory=list[int])
-    retention_moved: List[str] = field(default_factory=list[str])
+    retention_moved: Dict[str, int] = field(default_factory=dict[str, int])
 
 
 def applied_versions(client: HistoryClient, settings: AnalyticsSettings) -> List[int]:
@@ -367,32 +396,54 @@ def init(client: HistoryClient, settings: AnalyticsSettings) -> InitResult:
             f"INSERT INTO {settings.database}.schema_migrations (version) VALUES ({version})"
         )
         result.applied.append(version)
+    for statement in _telemetry(settings):
+        client.command(statement)
     on_cluster = f" ON CLUSTER {settings.cluster}" if settings.cluster else ""
-    for table, days in ttl_days(client, settings).items():
-        if days != settings.retention_days:
-            column = TTL_COLUMNS[table]
-            moment = column if table == "pipeline_hourly" else f"toDateTime({column})"
+    for kept in _retentions(settings):
+        for table, days in ttl_days(client, kept.database, kept.moments).items():
+            if days == kept.days:
+                continue
             # Only new parts get the new TTL at once; existing ones on their next merge
             # (a full rewrite of 30 days of history is not what a setting change asks).
             client.command(
-                f"ALTER TABLE {settings.database}.{table}{on_cluster} MODIFY TTL "
-                f"{moment} + INTERVAL {settings.retention_days} DAY "
+                f"ALTER TABLE {kept.database}.{table}{on_cluster} MODIFY TTL "
+                f"{kept.moments[table]} + INTERVAL {kept.days} DAY "
                 f"SETTINGS materialize_ttl_after_modify = 0"
             )
-            result.retention_moved.append(table)
+            result.retention_moved[table] = kept.days
     return result
 
 
-def ttl_days(client: HistoryClient, settings: AnalyticsSettings) -> Dict[str, int]:
-    """Each TTL table's retention in days, read from its definition."""
+class _Retention(NamedTuple):
+    database: str
+    moments: Mapping[str, str]
+    days: int
+
+
+def _retentions(settings: AnalyticsSettings) -> List[_Retention]:
+    """Each database's TTL tables, and the days they are kept."""
+    kept = [_Retention(settings.database, TTL_COLUMNS, settings.retention_days)]
+    if settings.telemetry:
+        kept.append(
+            _Retention(
+                settings.telemetry_database,
+                telemetry.TTL_MOMENTS,
+                settings.telemetry_retention_days,
+            )
+        )
+    return kept
+
+
+def ttl_days(client: HistoryClient, database: str, tables: Mapping[str, str]) -> Dict[str, int]:
+    """The retention in days of each of ``tables``, read from its definition."""
     rows = client.query_rows(
         "SELECT name, engine_full FROM system.tables WHERE database = {db:String}",
-        {"db": settings.database},
+        {"db": database},
     )
     found: Dict[str, int] = {}
     for name, engine_full in rows:
         match = _TTL_DAYS.search(str(engine_full))
-        if name in TTL_COLUMNS and match:
+        if name in tables and match:
             found[str(name)] = int(match.group(1) or match.group(2))
     return found
 
@@ -406,11 +457,24 @@ class Status:
     missing_tables: List[str]
     without_dedup_window: List[str]
     retention_days: Dict[str, int]
+    missing_telemetry: List[str]
+
+    @property
+    def pending(self) -> List[int]:
+        return [version for version in sorted(MIGRATIONS) if version not in self.applied]
 
     @property
     def ready(self) -> bool:
-        latest = max(MIGRATIONS)
-        return latest in self.applied and not self.missing_tables and not self.without_dedup_window
+        """Whether the sync can write. The telemetry tables are the collector's."""
+        return not self.pending and not self.missing_tables and not self.without_dedup_window
+
+    def problems(self) -> List[str]:
+        """What keeps the sync from writing, each in a few words."""
+        return [
+            *self.missing_tables,
+            *(f"{table} (no dedup window)" for table in self.without_dedup_window),
+            *(f"version {version} not applied" for version in self.pending),
+        ]
 
 
 def status(client: HistoryClient, settings: AnalyticsSettings) -> Status:
@@ -428,10 +492,26 @@ def status(client: HistoryClient, settings: AnalyticsSettings) -> Status:
         if not by_name[t][0].startswith("Replicated")
         and f"non_replicated_deduplication_window = {DEDUP_WINDOW}" not in by_name[t][1]
     ]
+    kept: Dict[str, int] = {}
+    for one in _retentions(settings):
+        kept.update(ttl_days(client, one.database, one.moments))
+    missing_telemetry = (
+        [t for t in telemetry.TABLES if t not in _table_names(client, settings.telemetry_database)]
+        if settings.telemetry
+        else []
+    )
     return Status(
         server_version=version,
         applied=applied,
         missing_tables=[t for t in TABLES if t not in by_name],
         without_dedup_window=without,
-        retention_days=ttl_days(client, settings) if by_name else {},
+        retention_days=kept,
+        missing_telemetry=missing_telemetry,
     )
+
+
+def _table_names(client: HistoryClient, database: str) -> List[str]:
+    rows = client.query_rows(
+        "SELECT name FROM system.tables WHERE database = {db:String}", {"db": database}
+    )
+    return [str(name) for (name,) in rows]

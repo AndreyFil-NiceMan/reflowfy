@@ -94,10 +94,10 @@ JOB = {
 class TestFloat:
     def test_an_empty_aggregate_is_none_and_a_number_stays(self) -> None:
         """ClickHouse answers a percentile over no rows as ``nan``."""
-        assert queries_module._float(float("nan")) is None
-        assert queries_module._float("12.5") == 12.5
-        assert queries_module._float(0) == 0.0
-        assert queries_module._float(float("inf")) == float("inf")
+        assert queries_module.float_or_none(float("nan")) is None
+        assert queries_module.float_or_none("12.5") == 12.5
+        assert queries_module.float_or_none(0) == 0.0
+        assert queries_module.float_or_none(float("inf")) == float("inf")
 
 
 class TestTimeRange:
@@ -542,6 +542,9 @@ class TestJob:
             **JOB,
             "error_traceback": "Traceback ... postgresql://u:pw@h/db",
             "error_history": [{"type": "KeyError", "message": "'x'", "at": first}],
+            "trace_id": "t2",
+            "trace_kept": True,
+            "error_trace_ids": ["t1"],
             "step_retries": {"source:Sql": 2},
             "started_pipelines": {"child": 1},
         }
@@ -559,7 +562,15 @@ class TestJob:
         queries, client = asking(
             [
                 {**attempt, "completed_at": second, "outcome": "completed"},
-                {**attempt, "completed_at": first, "error_history": [("KeyError", "'y'", None)]},
+                {
+                    **attempt,
+                    "completed_at": first,
+                    "error_history": [("KeyError", "'y'", None)],
+                    # a row copied before these columns were added
+                    "trace_id": "",
+                    "trace_kept": False,
+                    "error_trace_ids": [],
+                },
             ],
             [
                 {**step, "completed_at": second},
@@ -583,7 +594,7 @@ class TestJob:
         assert latest["steps"][0]["skip_reasons"] == {"no price": 1}
         assert latest["steps"][1]["concurrency"] == 8
         assert latest["error_history"] == [
-            {"type": "KeyError", "message": "'x'", "at": first.isoformat()}
+            {"type": "KeyError", "message": "'x'", "at": first.isoformat(), "trace_id": "t1"}
         ]
         assert "pw" not in latest["error_traceback"]
         assert (latest["step_retries"], latest["started_pipelines"]) == (
@@ -592,7 +603,11 @@ class TestJob:
         )
         # the earlier attempt ran no step that was stored; a plain tuple reads the same
         assert earlier["steps"] == []
-        assert earlier["error_history"] == [{"type": "KeyError", "message": "'y'", "at": None}]
+        assert earlier["error_history"] == [
+            {"type": "KeyError", "message": "'y'", "at": None, "trace_id": None}
+        ]
+        assert (latest["trace_id"], latest["trace_kept"]) == ("t2", True)
+        assert (earlier["trace_id"], earlier["trace_kept"]) == (None, False)
 
     def test_with_its_run_the_read_uses_the_keys(self) -> None:
         queries, client = asking([])

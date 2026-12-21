@@ -64,8 +64,9 @@ services:
       ELASTIC_LOG_URL: http://reflofy-e2e-elasticsearch:9200
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_JSON: 'false'
-      # Spans to the mock HTTP server's OTLP receiver, as the other services (e2e_lib.sh)
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://reflofy-e2e-mock-http:8091
+      # Spans to the collector, as the other services (e2e_lib.sh)
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://reflofy-e2e-otel-collector:4318
+      OTEL_EXPORTER_OTLP_HEADERS: authorization=Bearer%20e2e-token
       REFLOWFY_TRACE_SAMPLE_RATIO: "0.5"  # so the tests see kept and dropped traces
       JOB_HEARTBEAT_SECONDS: "3"  # see reflow-manager
       JOB_RUNNING_LEASE_SECONDS: "15"

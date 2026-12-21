@@ -8,8 +8,8 @@ user that may only SELECT (``CLICKHOUSE_QUERY_USER`` in scripts/e2e_lib.sh).
   was copied, from ClickHouse (``source: history``), each once.
 - A failure retried with ``/retry-failed`` is two failures and one failed job.
 - A run's child runs are its lineage.
-- ``/analytics/status`` says how far the sync is; traces and platform metrics answer
-  ``available: false``; a request that cannot be answered as asked is a 422.
+- ``/analytics/status`` says how far the sync is; a request that cannot be answered as
+  asked is a 422 (traces and platform metrics: test_telemetry.py).
 - ClickHouse stopped, or a table gone: 503, and the status (from Postgres) names the
   sync's failure until it copies again (stops ClickHouse, renames a table: serial).
 """
@@ -459,9 +459,20 @@ class TestStatusAndLimits:
         assert streams["executions"]["last_copied_at"] is not None
         assert status["last_error_type"] is None, status
 
-    @pytest.mark.parametrize("path", ["/analytics/jobs/any-job/trace", "/analytics/system"])
-    def test_what_needs_telemetry_says_it_is_not_there(self, api: httpx.Client, path: str) -> None:
-        assert _get(api, path) == {"available": False, "reason": "telemetry not enabled"}
+    def test_what_needs_telemetry_says_it_is_not_there(self, api: httpx.Client) -> None:
+        """A job cancelled before a worker had it was never traced: not an empty trace."""
+        params = {"run": f"untraced-{uuid.uuid4().hex[:8]}", "jobs": 60, "plan_seconds": 0.5}
+        run = f"{REFLOW_MANAGER_URL}/executions/{_start('e2e_traces', params)}"
+        assert httpx.post(f"{run}/pause", timeout=60).status_code == 200
+        waiting: List[Dict[str, Any]] = []
+        deadline = time.time() + 60
+        while not waiting and time.time() < deadline:
+            time.sleep(POLL_INTERVAL)
+            found = httpx.get(f"{run}/jobs", params={"limit": 100}, timeout=60).json()
+            waiting = [j for j in found if j["state"] == "pending"]
+        assert httpx.post(f"{run}/cancel", timeout=60).status_code == 200
+        answer = _get(api, f"/analytics/jobs/{waiting[-1]['job_id']}/trace")
+        assert answer == {"available": False, "reason": "the job was not traced", "traces": []}
 
     @pytest.mark.parametrize(
         ("path", "params", "said"),

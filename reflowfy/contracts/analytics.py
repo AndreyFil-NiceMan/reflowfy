@@ -286,6 +286,8 @@ class ErrorEntry(Answer):
     type: str
     message: str
     at: Timestamp
+    #: The failed run's trace, when it was kept.
+    trace_id: Optional[str]
 
 
 class HistoryJobAttempt(HistoryJob):
@@ -293,6 +295,8 @@ class HistoryJobAttempt(HistoryJob):
     error_history: List[ErrorEntry]
     step_retries: Dict[str, int]
     started_pipelines: Dict[str, int]
+    trace_id: Optional[str]
+    trace_kept: bool
     steps: List[HistoryStep]
 
 
@@ -304,11 +308,71 @@ class HistoryJobDetail(Answer):
     attempts: List[HistoryJobAttempt]
 
 
-class NotAvailable(Answer):
-    """An answer that needs telemetry (traces, platform metrics) while it is off."""
+class SpanEvent(Answer):
+    """A retry, or a record whose call failed. ``offset_ms`` counts from the trace's start."""
+
+    name: str
+    offset_ms: float
+    attributes: Dict[str, str]
+
+
+class TraceSpan(Answer):
+    span_id: str
+    parent_span_id: Optional[str]
+    name: str
+    service: str
+    started_at: str
+    offset_ms: float
+    duration_ms: float
+    failed: bool
+    attributes: Dict[str, str]
+    events: List[SpanEvent]
+
+
+class TraceRef(Answer):
+    """One run of the job that has a trace; ``error_type`` for a run that failed."""
+
+    trace_id: str
+    error_type: Optional[str]
+
+
+class JobTrace(Answer):
+    """``GET /analytics/jobs/{job_id}/trace``. ``available`` false: ``reason`` says why
+    there are no spans to show (telemetry off, the trace not kept, or not arrived)."""
 
     available: bool
-    reason: str
+    reason: Optional[str] = None
+    trace_id: Optional[str] = None
+    traces: Optional[List[TraceRef]] = None
+    spans: Optional[List[TraceSpan]] = None
+    truncated: Optional[bool] = None
+
+
+class SystemPoint(Answer):
+    at: str
+    value: Optional[float]
+
+
+class ProcessUsage(Answer):
+    """One process of the platform: CPU in cores, resident memory in bytes."""
+
+    service: str
+    instance: str
+    last_seen_at: str
+    logs_dropped: int
+    cpu_cores: List[SystemPoint]
+    memory_bytes: List[SystemPoint]
+
+
+class SystemUsage(Answer):
+    """``GET /analytics/system``; only ``available`` and ``reason`` with telemetry off."""
+
+    available: bool
+    reason: Optional[str] = None
+    window: Optional[TimeWindow] = None
+    step_seconds: Optional[int] = None
+    processes: Optional[List[ProcessUsage]] = None
+    dlq_depth: Optional[List[SystemPoint]] = None
 
 
 class StreamStatus(Answer):

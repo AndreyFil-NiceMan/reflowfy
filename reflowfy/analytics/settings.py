@@ -57,6 +57,11 @@ class AnalyticsSettings:
     query_timeout_seconds: int = 10
     #: Rows one ``/analytics/*`` query may return before ClickHouse refuses it.
     max_result_rows: int = 100_000
+    #: Spans and metrics the collector writes to this ClickHouse (``telemetry.py``): their
+    #: tables are made by ``analytics init`` and read by the trace and system routes.
+    telemetry: bool = False
+    telemetry_database: str = "otel"
+    telemetry_retention_days: int = 30
 
     def __post_init__(self) -> None:
         if self.url:
@@ -116,6 +121,9 @@ class AnalyticsSettings:
             max_range_days=_int(env, "ANALYTICS_MAX_RANGE_DAYS", 0),
             query_timeout_seconds=_int(env, "ANALYTICS_QUERY_TIMEOUT_SECONDS", 10, minimum=1),
             max_result_rows=_int(env, "ANALYTICS_MAX_RESULT_ROWS", 100_000, minimum=1),
+            telemetry=env.get("TELEMETRY_ENABLED", "").strip().lower() in TRUE,
+            telemetry_database=env.get("TELEMETRY_DATABASE", "").strip() or "otel",
+            telemetry_retention_days=_int(env, "TELEMETRY_RETENTION_DAYS", 30, minimum=1),
         )
         if settings.enabled and not settings.url:
             raise ValueError("ANALYTICS_ENABLED is set but CLICKHOUSE_URL is not")

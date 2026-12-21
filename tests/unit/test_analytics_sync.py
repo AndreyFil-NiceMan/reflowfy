@@ -581,6 +581,10 @@ class TestFailures:
     def test_a_table_without_its_dedup_window_stops_the_sync(
         self, factory: Any, clickhouse: FakeClickHouse
     ) -> None:
+        clickhouse.versions.discard(2)
+        with pytest.raises(SchemaNotReady, match="version 2 not applied.*analytics init"):
+            make_sync(factory, clickhouse)._check_schema()
+        clickhouse.versions.add(2)
         engine, full = clickhouse.tables["job_steps"]
         clickhouse.tables["job_steps"] = (engine, full.replace("non_replicated", "x"))
         with pytest.raises(SchemaNotReady, match="job_steps \\(no dedup window\\)"):

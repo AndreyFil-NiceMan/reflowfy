@@ -244,6 +244,7 @@ class {class_name}(AbstractPipeline):
                 "Dockerfile.reflow-manager",
                 "Dockerfile.worker",
                 "docker-compose.yml",
+                "otel-collector.yaml",
             ]:
                 src_file = src_path / dockerfile
                 dest_file = target_dir / dockerfile

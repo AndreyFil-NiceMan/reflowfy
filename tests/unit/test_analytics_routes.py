@@ -13,9 +13,10 @@ from sqlalchemy.pool import StaticPool
 
 import reflowfy.reflow_manager.app as app_module
 from analytics_support import settings
+from reflowfy.analytics import telemetry_queries
 from reflowfy.analytics.queries import HistoryUnavailable, Queries, decode_cursor
 from reflowfy.reflow_manager import analytics_routes
-from reflowfy.reflow_manager.analytics_routes import get_queries, get_settings
+from reflowfy.reflow_manager.analytics_routes import get_queries, get_settings, get_telemetry
 from reflowfy.reflow_manager.database import get_db
 from reflowfy.store.models import AnalyticsSyncState, Base, Execution, Job
 
@@ -32,6 +33,41 @@ class _NoRows:
 
     def close(self) -> None:
         pass
+
+
+class _Telemetry:
+    """The telemetry database's client: each query gets the next scripted answer."""
+
+    def __init__(self) -> None:
+        self.answers: List[List[Dict[str, Any]]] = []
+        self.asked: List[Dict[str, Any]] = []
+        self.sql: List[str] = []
+        self.closed = 0
+
+    def query_named(self, sql: str, parameters: Dict[str, Any]) -> List[Dict[str, Any]]:
+        self.sql.append(sql)
+        self.asked.append(parameters)
+        return self.answers.pop(0)
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+def span(span_id: str, parent: str = "", nanos: int = 0, failed: bool = False) -> Dict[str, Any]:
+    return {
+        "span_id": span_id,
+        "parent": parent,
+        "name": "process_job",
+        "service": "worker",
+        "started_at": NOW,
+        "nanos": 10**18 + nanos,
+        "duration": 2_000_000,
+        "status": "Error" if failed else "Unset",
+        "attributes": {"reflowfy.records_in": "4", "http": "x"},
+        "event_names": ["retry"],
+        "event_attributes": [{"reflowfy.attempt": "1"}],
+        "event_nanos": [10**18 + 1_000_000],
+    }
 
 
 class FakeQueries:
@@ -579,6 +615,8 @@ class TestOneJob:
             "error_history": [],
             "step_retries": {},
             "started_pipelines": {},
+            "trace_id": None,
+            "trace_kept": False,
             "steps": [],
         }
         queries.attempts = [attempt]
@@ -599,8 +637,144 @@ class TestTelemetry:
         response = client.get(path)
         assert (response.status_code, response.json()) == (
             200,
-            {"available": False, "reason": "telemetry not enabled"},
+            {"available": False, "reason": analytics_routes.NO_TELEMETRY},
         )
+
+    @pytest.fixture
+    def on(self, client: TestClient) -> _Telemetry:
+        """Telemetry on, its database answering with what the test scripts."""
+        reader = _Telemetry()
+        overrides = app_module.app.dependency_overrides
+        overrides[get_settings] = lambda: settings(telemetry=True)
+        overrides[get_telemetry] = lambda: Queries("otel", lambda: reader)
+        return reader
+
+    def _job(self, db: Session, **stats: Any) -> None:
+        db.add(Execution(execution_id="e1", pipeline_name="orders", state="completed"))
+        db.add(Job(job_id="j1", execution_id="e1", job_payload={}, state="completed", stats=stats))
+        db.commit()
+
+    def test_a_live_jobs_newest_trace_then_the_failed_runs_before_it(
+        self, client: TestClient, db: Session, on: _Telemetry
+    ) -> None:
+        history = [{"type": "OSError", "trace_id": "t1"}, {"type": "KeyError"}]
+        self._job(db, trace_id="t2", trace_kept=True, error_history=history)
+        on.answers = [[span("s1"), span("s2", parent="s1", nanos=5_000_000, failed=True)]]
+        body = client.get("/analytics/jobs/j1/trace").json()
+        assert body["available"] and body["trace_id"] == "t2" and not body["truncated"]
+        assert body["traces"] == [
+            {"trace_id": "t2", "error_type": None},
+            {"trace_id": "t1", "error_type": "OSError"},
+        ]
+        assert on.asked[0]["trace_id"] == "t2"
+        top, child = body["spans"]
+        assert (top["parent_span_id"], top["offset_ms"], top["failed"]) == (None, 0.0, False)
+        assert (child["parent_span_id"], child["offset_ms"], child["failed"]) == ("s1", 5.0, True)
+        assert top["duration_ms"] == 2.0 and top["attributes"] == {"records_in": "4", "http": "x"}
+        assert top["events"] == [
+            {"name": "retry", "offset_ms": 1.0, "attributes": {"attempt": "1"}}
+        ]
+
+    def test_an_earlier_run_is_asked_for_by_its_trace(
+        self, client: TestClient, db: Session, on: _Telemetry
+    ) -> None:
+        # A job that failed for good: its last run is in both places, listed once.
+        history = [{"type": "OSError", "trace_id": "t1"}, {"type": "KeyError", "trace_id": "t2"}]
+        self._job(db, trace_id="t2", trace_kept=True, error_type="KeyError", error_history=history)
+        on.answers = [[span("s1")]]
+        body = client.get("/analytics/jobs/j1/trace", params={"trace_id": "t1"}).json()
+        assert body["trace_id"] == "t1" == on.asked[0]["trace_id"]
+        assert [t["trace_id"] for t in body["traces"]] == ["t2", "t1"]
+        other = client.get("/analytics/jobs/j1/trace", params={"trace_id": "someone-elses"})
+        assert other.status_code == 422
+
+    @pytest.mark.parametrize(
+        ("stats", "said"),
+        [
+            ({"trace_id": "t1", "trace_kept": False}, "not kept"),
+            ({}, "not traced"),
+        ],
+    )
+    def test_a_job_without_a_kept_trace_says_why(
+        self, client: TestClient, db: Session, on: _Telemetry, stats: Any, said: str
+    ) -> None:
+        self._job(db, **stats)
+        body = client.get("/analytics/jobs/j1/trace").json()
+        assert body["available"] is False and said in body["reason"] and body["traces"] == []
+        assert on.asked == []
+
+    def test_a_trace_that_did_not_arrive_is_not_an_empty_one(
+        self, client: TestClient, db: Session, on: _Telemetry
+    ) -> None:
+        self._job(db, trace_id="t1", trace_kept=True)
+        on.answers = [[]]
+        body = client.get("/analytics/jobs/j1/trace").json()
+        assert body["available"] is False and "not arrived" in body["reason"]
+        assert body["trace_id"] == "t1" and "spans" not in body
+
+    def test_a_long_trace_is_cut_and_says_so(
+        self, client: TestClient, db: Session, on: _Telemetry, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(telemetry_queries, "MAX_SPANS", 1)
+        self._job(db, trace_id="t1", trace_kept=True)
+        on.answers = [[span("s1"), span("s2")]]
+        body = client.get("/analytics/jobs/j1/trace").json()
+        assert len(body["spans"]) == 1 and body["truncated"] is True
+
+    def test_a_purged_jobs_traces_come_from_its_history(
+        self, client: TestClient, queries: FakeQueries, on: _Telemetry
+    ) -> None:
+        kept = {"trace_id": "t2", "trace_kept": True}
+        unkept = {"trace_id": "t0", "trace_kept": False}
+        error = {"type": "OSError", "message": "", "at": None, "trace_id": "t1"}
+        queries.attempts = [
+            {**history_job("j1", NOW), **kept, "error_history": [error]},
+            {**history_job("j1", NOW), **unkept, "error_history": []},
+        ]
+        on.answers = [[span("s1")]]
+        body = client.get("/analytics/jobs/j1/trace").json()
+        assert [t["trace_id"] for t in body["traces"]] == ["t2", "t1"]
+        queries.attempts = [{**history_job("j1", NOW), **unkept, "error_history": []}]
+        assert "not kept" in client.get("/analytics/jobs/j1/trace").json()["reason"]
+        queries.attempts = []
+        assert client.get("/analytics/jobs/j1/trace").status_code == 404
+
+    def test_system_per_process_with_cpu_over_the_time_observed(
+        self, client: TestClient, on: _Telemetry
+    ) -> None:
+        w1 = {"service": "worker", "instance": "w-1", "at": NOW}
+        counted = [
+            {**w1, "metric": "process_cpu_seconds_total", "growth": 15.0, "seconds": 30},
+            {**w1, "metric": "process_cpu_seconds_total", "growth": 0.0, "seconds": 0},
+            {**w1, "metric": "reflowfy_logs_dropped_total", "growth": 3.0, "seconds": 30},
+            {**w1, "instance": "no-memory", "metric": "x", "growth": 1.0, "seconds": 1},
+        ]
+        on.answers = [counted, [{**w1, "value": 5.0, "seen": NOW}], [{"at": NOW, "value": 2.0}]]
+        body = client.get("/analytics/system", params={"from": ago(hours=1).isoformat()}).json()
+        assert body["available"] and body["step_seconds"] == 60
+        at = NOW.isoformat()
+        assert body["processes"] == [
+            {
+                "service": "worker",
+                "instance": "w-1",
+                "last_seen_at": at,
+                "logs_dropped": 3,
+                "cpu_cores": [{"at": at, "value": 0.5}],
+                "memory_bytes": [{"at": at, "value": 5.0}],
+            }
+        ]
+        assert body["dlq_depth"] == [{"at": at, "value": 2.0}]
+
+    def test_the_telemetry_reader_reads_its_own_database_and_is_closed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reader = _Telemetry()
+        monkeypatch.setattr(analytics_routes, "connect_reader", lambda _: reader)
+        reader.answers = [[]]
+        given = get_telemetry(settings(telemetry=True, telemetry_database="spans"))
+        assert telemetry_queries.spans(next(given), "t1") == ([], False)
+        assert "FROM spans.otel_traces" in reader.sql[0]
+        assert list(given) == [] and reader.closed == 1
 
 
 class TestStatus:

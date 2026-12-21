@@ -86,6 +86,17 @@ def _error_history(value: Any) -> List[Tuple[str, str, Optional[datetime]]]:
     return entries
 
 
+def _error_trace_ids(value: Any) -> List[str]:
+    """The trace of each failed run of ``_error_history``, by position (blank: none)."""
+    if not isinstance(value, list):
+        return []
+    return [
+        _str(cast(Mapping[str, Any], entry).get("trace_id"))
+        for entry in cast(List[Any], value)
+        if isinstance(entry, Mapping)
+    ]
+
+
 def _started_runs(value: Any) -> Dict[str, int]:
     """``started_pipelines: {target: {runs, records}}`` as runs per target."""
     if not isinstance(value, Mapping):
@@ -135,6 +146,9 @@ def job_outcome_row(
         _required_time(row.get("created_at"), "created_at"),
         _time(row.get("dispatched_at")),
         _required_time(row.get("completed_at"), "completed_at"),
+        _str(stats.get("trace_id")),
+        bool(stats.get("trace_kept")),
+        _error_trace_ids(stats.get("error_history")),
     )
 
 

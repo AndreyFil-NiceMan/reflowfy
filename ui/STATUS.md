@@ -33,6 +33,7 @@ passing.
 | 22 | History sync (ClickHouse phase 2, T1): with `ANALYTICS_ENABLED` the manager copies every ended execution, job outcome, step and child-run request to the customer's ClickHouse (one sync per deployment by a lease; watermark + overlap; a batch re-sent after a crash carries its dedup token, so each job is stored once). The purge keeps a run until it is copied (at most 72 h more); `/retry-failed` answers 409 until the run's failures are copied (`?force=true` to go anyway). `reflowfy analytics init` / `status` make and check the tables; Helm and compose wire it. Also fixed on the way: a rate change racing the run's start (a 500), and a standing-by drive loop taking a cancelled run's stale lease | `reflow_manager/analytics_sync.py`, `analytics/`, `cli/commands/analytics_cmd.py`, `content_dedup_scheduler.py` | unit, e2e, distributed |
 | 23 | History read back (ClickHouse phase 3): `/analytics/*` on the manager, forwarded by the API. Overview, per-pipeline runs, jobs over time, errors, steps, skip reasons, the run list (live rows from Postgres merged with history), one run's breakdown, jobs and child runs, one job's attempts, and `/analytics/status` (how far the sync is, its last failure). Fixed statements with server-side parameters, bounded ranges and pages, a SELECT-only query user; off is a 404, ClickHouse down a 503 | `analytics/queries.py`, `reflow_manager/analytics_routes.py`, `contracts/analytics.py`, `api/manager_proxy.py` | unit, e2e, distributed |
 | 24 | History in the console (U4): with `/analytics/status` answering, the rail says how far the sync is, the range pickers go as far back as the deployment keeps, Errors and a pipeline's days, steps and errors read `/analytics/pipelines/*`, the Executions list reads `/analytics/executions` (live and history rows, one cursor), System lists the sync's streams and its last failure, and a run Postgres no longer holds opens from history (its jobs by outcome, no actions). For that, a run's row from `/analytics/executions` now carries its job and record counts | `ui/src/api/history.ts`, `useHistory.ts`, `ui/src/pages/ExecutionHistory.tsx`, `analytics/queries.py` | unit, e2e, distributed, UI unit |
+| 25 | Telemetry (ClickHouse phase 4b): an OpenTelemetry collector (compose profile `telemetry`, Helm `telemetry.enabled`) writes spans and scraped metrics to ClickHouse; `GET /analytics/jobs/{id}/trace` answers a job's span tree (and its failed runs'), `GET /analytics/system` CPU, memory and dropped log lines per process | `analytics/telemetry.py`, `analytics/telemetry_queries.py`, `reflow_manager/analytics_routes.py`, `templates/otel-collector.yaml` |
 
 ## Waiting on you
 
@@ -45,7 +46,7 @@ The UI CI job was skipped at your request: the UI tests are run by hand (`cd ui 
 
 ## Next: phase 1 is done
 
-Every phase-1 item is in the table above, ClickHouse phase 2 (row 22), phase 3 (row 23) and the console's history panels (U4, row 24). Still on the live routes: the Pipelines list's success rate and the Overview. Next is phase 4 (telemetry).
+Every phase-1 item is in the table above, ClickHouse phase 2 (row 22), phase 3 (row 23) and the console's history panels (U4, row 24). Still on the live routes: the Pipelines list's success rate and the Overview. Next is the console on telemetry (U5).
 
 ## Later: ClickHouse phases
 
