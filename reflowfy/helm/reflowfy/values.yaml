@@ -55,9 +55,19 @@ postgresql:
     password: 'reflowfy'
     database: 'reflowfy'
   primary:
+    # Explicit resources replace the Bitnami nano preset.
+    resourcesPreset: "none"
+    resources:
+      requests:
+        cpu: 500m
+        memory: 1Gi
+      limits:
+        cpu: "2"
+        memory: 2Gi
     persistence:
       enabled: true
-      size: 1Gi
+      # Existing StatefulSet claims require a separate volume migration or resize.
+      size: 10Gi
     # OpenShift compatible
     podSecurityContext:
       enabled: false

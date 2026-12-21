@@ -33,7 +33,7 @@ from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
-from reflowfy.core.record_rate import record_rate_scope
+from reflowfy.core.record_rate import delivery_scope
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import JobPacer, LocalBucket, tokens_for
@@ -200,6 +200,7 @@ def _send_job(
     report: BatchReport,
     indent: str = "",
     rates: Optional[RunRates] = None,
+    pipeline: Any = None,
 ) -> None:
     """Send one job's records to its own resolved destination.
 
@@ -225,7 +226,8 @@ def _send_job(
                     raise PipelineError(unhealthy_message(reasons))
                 paced["job_wait"] = await rates.wait_for_job()
                 paced["started"] = time.monotonic()
-                with record_rate_scope(pacer):
+                progress = pacer.progress(records, 0, len(records)) if pacer else None
+                async with delivery_scope(pacer, progress, pipeline=pipeline):
                     await destination.send_with_retry(records, job_params)
             finally:
                 # A duck-typed destination may have no close().
@@ -302,12 +304,14 @@ def run_batch(
     report.record_rate_limit = rates.record_rate_limit
 
     def send(destination: Any, records: List[Any], job_params: Dict[str, Any]) -> None:
-        _send_job(destination, records, job_params, opts, report, indent, rates)
+        _send_job(destination, records, job_params, opts, report, indent, rates, job_pipeline)
+
+    # Use the same instance for routing and observing the write.
+    job_pipeline = private_copy(pipeline)
 
     def go(session: Session) -> None:
-        # A private copy: the run instruments define_transformations on it.
         result = execute(
-            private_copy(pipeline),
+            job_pipeline,
             flat_params,
             lambda: source,
             session,

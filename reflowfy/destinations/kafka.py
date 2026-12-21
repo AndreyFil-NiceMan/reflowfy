@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Uni
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError
 from reflowfy.core.kafka_settings import connection_kwargs
+from reflowfy.core.record_rate import observing_sends, report_sent
 from reflowfy.core.record_templates import fill
 from reflowfy.destinations.delivered import mark_written, still_to_send
 from reflowfy.destinations.base import BaseDestination, RetryConfig
@@ -81,6 +82,7 @@ class KafkaDestination(BaseDestination):
 
     # A record rate limit sends the job in slices of about a second's worth of records.
     record_pacing = "slices"
+    reports_acks = True
 
     def __init__(
         self,
@@ -382,6 +384,14 @@ class KafkaDestination(BaseDestination):
                 for index, result in zip(pending, results):
                     if not isinstance(result, BaseException):
                         mark_written(self, index)
+                if observing_sends():
+                    acknowledged = [
+                        records[i]
+                        for i, result in zip(pending, results)
+                        if not isinstance(result, BaseException)
+                    ]
+                    if acknowledged:
+                        await report_sent(type(self).__name__, acknowledged, metadata)
             for index, result in zip(pending, results):
                 if isinstance(result, BaseException):
                     await self._evict(producer)

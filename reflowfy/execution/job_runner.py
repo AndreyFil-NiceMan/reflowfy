@@ -326,6 +326,8 @@ async def run_job_records_async(
     pipeline: Any,
     runtime_params: Dict[str, Any],
     limit: Optional[int] = None,
+    *,
+    routing_window: Optional[Tuple[int, List[Any]]] = None,
 ) -> Tuple[List[Any], List[Any], List[AppliedStep], Any]:
     """Run the v2 per-job core for one (already-narrowed) source.
 
@@ -380,6 +382,10 @@ async def run_job_records_async(
         )
         applied = checks + applied
         steps = applied
+        if routing_window is not None:
+            size, remainder = routing_window
+            remainder.extend(transformed_records[size:])
+            transformed_records = transformed_records[:size]
         transformed_records, destination, route = await resolve_destination_async(
             pipeline, transformed_records, runtime_params
         )

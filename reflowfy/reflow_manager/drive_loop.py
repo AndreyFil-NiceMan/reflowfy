@@ -19,16 +19,16 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.exc import DBAPIError
 
-from reflowfy.execution.record_rate import LEASE_MAX
+from reflowfy.execution.record_rate import LEASE_MAX, SINGLE_SLOT_RPM
 from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
 from reflowfy.reflow_manager.dispatcher import BaseDispatcher, DispatchUnavailable
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
-from reflowfy.store.models import Job
+from reflowfy.store.models import Job, RateLimitState
 from reflowfy.reflow_manager.rate_limiter import execution_bucket_key
 from reflowfy.store.leases import JobLeases
-from reflowfy.store.token_bucket import RECORDS_SUFFIX, record_bucket_key
+from reflowfy.store.token_bucket import RECORDS_SUFFIX, record_bucket_key, refill, utc_now
 from reflowfy.store.states import JobState, ExecutionState
 
 logger = logging.getLogger(__name__)
@@ -108,6 +108,10 @@ def in_flight_cap(
     """
     if not record_rate_limit or record_rate_limit <= 0:
         return MAX_IN_FLIGHT_JOBS
+    if record_rate_limit <= SINGLE_SLOT_RPM:
+        # A token takes at least five seconds. The scheduler has time to dispatch
+        # the next job between tokens without tying up a second worker.
+        return 1
     cap = RECORD_RATE_JOBS_IN_FLIGHT * max(1, math.ceil(record_rate_limit / (LEASE_MAX * 60)))
     if records_per_job:
         backlog = record_rate_limit / 60 * RECORD_RATE_BACKLOG_SECONDS
@@ -381,6 +385,7 @@ class DriveLoop:
         and the size of its finished jobs; logged when it is first applied and whenever it
         changes, so a run held below its rate by the cap says so."""
         record_rate = self.execution_manager.get_record_rate_limit(execution_id)
+        track["record_rate"] = record_rate or 0.0
         if not record_rate:
             cap = in_flight_cap(None)
             if cap != track.get("in_flight_cap", float(MAX_IN_FLIGHT_JOBS)):
@@ -392,11 +397,17 @@ class DriveLoop:
             track["in_flight_cap"] = float(cap)
             return cap
         now = time.time()
-        # Read on every pass until a job has finished under the limit, then every 30 s: a
-        # run of small jobs must not sit at the floor for its first 30 s.
-        if not track.get("records_per_job") or (
-            now - track.get("sized_at", 0.0) >= RECORD_RATE_SIZE_SECONDS
+        # Avoid aggregating every job's JSON stats on every idle poll. Sample again
+        # at the first completion, and periodically for parked or retried jobs.
+        first_completion = not track.get("records_per_job") and track.get("finished") != track.get(
+            "sized_finished"
+        )
+        if (
+            "sized_at" not in track
+            or first_completion
+            or now - track["sized_at"] >= RECORD_RATE_SIZE_SECONDS
         ):
+            track["sized_finished"] = track.get("finished", 0.0)
             totals = self.job_manager.record_rate_totals(execution_id)
             track["records_per_job"] = totals["records"] / totals["jobs_limited"] if totals else 0.0
             track["sized_at"] = now
@@ -460,6 +471,36 @@ class DriveLoop:
                 exc_info=True,
                 extra={"event": "rate_bucket_cleanup_error"},
             )
+
+    def _record_slot_ready(self, key: str, track: Dict[str, float]) -> bool:
+        """Admit very slow runs just before the next durable token becomes due.
+
+        A hint only. The worker still checks the authoritative bucket after routing.
+        Rate changes invalidate the cached deadline and failover recomputes it.
+        """
+        rate = track.get("record_rate", 0.0)
+        if not 0 < rate <= SINGLE_SLOT_RPM:
+            track.pop("slot_due", None)
+            return True
+        now = time.monotonic()
+        if track.get("slot_rate") == rate and track.get("slot_due", 0.0) > now:
+            return False
+        row = (
+            self.job_manager.db.query(
+                RateLimitState.tokens,
+                RateLimitState.last_update,
+                RateLimitState.refill_rate,
+                RateLimitState.max_tokens,
+            )
+            .filter(RateLimitState.pipeline_name == key)
+            .first()
+        )
+        if row is None or row.refill_rate <= 0:
+            return True
+        balance = refill(row.tokens, row.last_update, utc_now(), row.refill_rate, row.max_tokens)
+        delay = (1 - balance) / row.refill_rate - CHECKPOINT_POLL_INTERVAL
+        track.update(slot_rate=rate, slot_due=now + delay)
+        return bool(delay <= 0)
 
     async def _drive_step(
         self,
@@ -533,16 +574,21 @@ class DriveLoop:
         cap = self._in_flight_cap(execution_id, track)
         free_slots = cap - in_flight
         sent = 0
-        if counts[JobState.PENDING] and free_slots > 0:
+        if (
+            counts[JobState.PENDING]
+            and free_slots > 0
+            and self._record_slot_ready(record_bucket_key(pipeline_name, execution_id), track)
+        ):
             jobs = self.job_manager.get_pending_jobs(
                 execution_id, limit=min(free_slots, DISPATCH_FETCH_LIMIT)
             )
-            if cap < MAX_IN_FLIGHT_JOBS:
+            if jobs and cap < MAX_IN_FLIGHT_JOBS:
                 jobs = self._within_cap(execution_id, jobs, cap - in_flight)
-            sent = await self._send_jobs(
-                execution_id, rate_limit_key, effective_rate_limit, driver_id, jobs
-            )
-            self._sync_counts_from_db(execution_id)
+            if jobs:
+                sent = await self._send_jobs(
+                    execution_id, rate_limit_key, effective_rate_limit, driver_id, jobs
+                )
+                self._sync_counts_from_db(execution_id)
         if not sent:
             # Window full, nothing pending, or the send failed: wait, but return the
             # pooled connection first (the count query opened a transaction; holding it

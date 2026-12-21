@@ -5,8 +5,8 @@ from typing import Any, Dict, Optional, Sequence
 from sqlalchemy import delete, exists
 from sqlalchemy.orm import Session
 from reflowfy.core.exceptions import pipeline_step
-from reflowfy.store.models import Execution, RateLimitState
-from reflowfy.store.states import ExecutionState
+from reflowfy.store.models import Execution, Job, RateLimitState
+from reflowfy.store.states import ExecutionState, JobState
 from reflowfy.observability.logging import get_logger
 from reflowfy.store.token_bucket import record_bucket_key, refill, utc_now
 
@@ -431,6 +431,18 @@ def change_rate_limits(
         # as the run having ended. Nothing to keep when there was never a limit.
         if new["record_rate_limit"] or exists_now:
             limiter.set_bucket_rate(record_key, float(new["record_rate_limit"] or 0), commit=False)
+        # Wake rate parks on an increase or lift. Never bypass job_retry backoff.
+        if old["record_rate_limit"] and (
+            not new["record_rate_limit"]
+            or float(new["record_rate_limit"]) > float(old["record_rate_limit"])
+        ):
+            db.query(Job).filter(
+                Job.execution_id == execution_id,
+                Job.state == JobState.PENDING,
+                Job.parked_sent.isnot(None),
+                Job.stats["parked"].as_boolean().is_(True),
+                Job.next_attempt_at.isnot(None),
+            ).update({"next_attempt_at": None}, synchronize_session=False)
     db.commit()
     for field in sorted(changes):
         logger.info(
