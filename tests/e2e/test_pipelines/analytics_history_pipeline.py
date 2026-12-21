@@ -6,9 +6,10 @@ complete through two steps to the console. The history in ClickHouse is compared
 the job rows in Postgres.
 """
 
-from typing import Any, Dict
+from typing import Any, Dict, Iterable
 
 from reflowfy import (
+    AbstractPipeline,
     Destinations,
     PushPipeline,
     Records,
@@ -64,6 +65,22 @@ class E2EAnalyticsApi(PushPipeline[RuntimeParams]):
 
     def define_transformations(self, records: Any, runtime_params: Any) -> Transformations:
         return [e2e_history_check(), e2e_history_price(), e2e_history_stamp()]
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Destinations:
+        return e2e_console(max_records_display=1)
+
+
+class E2EAnalyticsIdle(AbstractPipeline[RuntimeParams]):
+    """Runs that plan no job (``no_data``): in the history its pipeline has runs and no job
+    durations, so its percentiles are null."""
+
+    name = "e2e_analytics_idle"
+
+    def define_jobs(self, runtime_params: RuntimeParams) -> Iterable[Any]:
+        return ()
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Transformations:
+        return []
 
     def define_destination(self, records: Any, runtime_params: Any) -> Destinations:
         return e2e_console(max_records_display=1)

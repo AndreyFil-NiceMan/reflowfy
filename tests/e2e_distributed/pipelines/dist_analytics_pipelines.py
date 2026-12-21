@@ -5,14 +5,25 @@ dist_analytics  a PushPipeline: ``records_per_job`` records per job, each delive
                 fails its job (``KeyError``, never retried), so a run has one outcome of each
                 kind the history keeps apart.
 
+dist_analytics_idle  plans no job, so its runs end ``no_data``: a pipeline with runs and no
+                job durations in the history.
+
 Copy into a project with ``sync_pipelines.sh`` like the other ``dist_*.py`` files.
 """
 
-from typing import Any, Dict
+from typing import Any, Dict, Iterable
 
 from typing_extensions import Annotated, NotRequired, Required
 
-from reflowfy import BaseDestination, Param, PushPipeline, Records, RuntimeParams, Transformations
+from reflowfy import (
+    AbstractPipeline,
+    BaseDestination,
+    Param,
+    PushPipeline,
+    Records,
+    RuntimeParams,
+    Transformations,
+)
 from reflowfy.destinations.api import api_destination
 from reflowfy.transformations.decorators import transformation
 
@@ -50,3 +61,21 @@ class DistAnalytics(PushPipeline[DistAnalyticsParams]):
         body: Dict[str, Any] = {"records": [{"id": r["id"]} for r in records]}
         url = f"{runtime_params.get('sink_url', SINK)}/ingest/{runtime_params['run']}"
         return api_destination(url=url, body=body)
+
+
+class DistAnalyticsIdle(AbstractPipeline[RuntimeParams]):
+    name = "dist_analytics_idle"
+    description = "Distributed E2E: runs with no job, for the history's empty aggregates"
+
+    def define_jobs(self, runtime_params: RuntimeParams) -> Iterable[Any]:
+        return ()
+
+    def define_transformations(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> Transformations:
+        return []
+
+    def define_destination(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> BaseDestination:
+        return api_destination(url=f"{SINK}/ingest/unused", body={})

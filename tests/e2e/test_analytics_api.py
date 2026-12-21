@@ -140,6 +140,21 @@ def _mine(api: httpx.Client, finished: Finished) -> Dict[str, Any]:
     return dict(mine)
 
 
+def test_a_pipeline_whose_runs_had_no_job_has_no_durations(api: httpx.Client) -> None:
+    """No job, so no row to take a percentile of: the API says null, not a number."""
+    since = (_now() - timedelta(seconds=5)).isoformat()
+    execution_id = _start("e2e_analytics_idle", {})
+    stats = _ended(api, execution_id)
+    assert (stats["state"], stats["no_data"]) == ("completed", True)
+    wait_until_copied([execution_id])
+
+    listed = _get(api, "/analytics/pipelines", **{"from": since})["pipelines"]
+    [idle] = [p for p in listed if p["pipeline"] == "e2e_analytics_idle"]
+    assert idle["runs"] >= 1 and idle["jobs"] == 0
+    assert (idle["job_p50_ms"], idle["job_p95_ms"]) == (None, None)
+    assert idle["success_rate"] == 1.0  # of its runs: each completed
+
+
 class TestAFinishedRun:
     def test_its_pipelines_runs_and_jobs(self, api: httpx.Client, finished: Finished) -> None:
         mine = _mine(api, finished)

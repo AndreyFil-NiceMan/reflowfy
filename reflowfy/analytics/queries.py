@@ -17,6 +17,7 @@ attempt and are read as stored.
 import base64
 import binascii
 import logging
+import math
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -139,7 +140,7 @@ def _blank_none(value: Any) -> Optional[str]:
 def _float(value: Any) -> Optional[float]:
     """A ClickHouse aggregate as a float; None for an empty one (``nan``)."""
     number = float(value)
-    return None if number != number else number
+    return None if math.isnan(number) else number
 
 
 class Queries:
