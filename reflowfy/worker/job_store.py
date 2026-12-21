@@ -29,6 +29,7 @@ from reflowfy.observability.logging import get_logger
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.db_settings import async_connect_args
 from reflowfy.store.db_settings import database_url as env_database_url
+from reflowfy.store.rate_budget import version
 from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.store.leases import JobLeases
 from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
@@ -118,6 +119,26 @@ class JobStore:
         )
         try:
             async with self._async_session() as db:
+                if stats is not None and stats.scheduler_url:
+                    # Read the reservation under the same lock as the claim. The
+                    # subsequent UPDATE consumes it even on a stale Kafka delivery.
+                    snapshot = (
+                        await db.execute(
+                            select(
+                                Job.claimed_by,
+                                Execution.record_rate_limit,
+                                Execution.rate_limit_changed_at,
+                            )
+                            .join(Execution, Job.execution_id == Execution.execution_id)
+                            .where(Job.job_id == job_id, Job.execution_id == stats.run_id)
+                            .with_for_update(of=Job)
+                        )
+                    ).first()
+                    if snapshot is None:
+                        raise RuntimeError("Scheduled job has no matching execution")
+                    stats.saved_reservation = snapshot[0]
+                    stats.scheduled_rate = snapshot[1] or 0.0
+                    stats.revision = version(snapshot[2])
                 # A pending job whose job_retry backoff has not passed is not claimed: an
                 # old message delivered again must not cut the backoff short. Nor is a
                 # job of a paused execution (below).
@@ -168,6 +189,8 @@ class JobStore:
                 await db.commit()
                 return state
         except Exception:
+            if stats is not None and stats.scheduler_url:
+                raise
             logger.warning(
                 "Could not claim job (database error); running it anyway",
                 exc_info=True,

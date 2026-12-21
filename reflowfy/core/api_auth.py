@@ -3,7 +3,7 @@
 Set ``REFLOWFY_API_TOKEN`` and every route of both services except ``/health`` and
 ``/metrics`` (probes and Prometheus) requires ``Authorization: Bearer <token>``. Unset
 or empty, nothing changes. The API forwards the same token to the manager
-(:func:`auth_headers`), so both services are given the same value.
+(:func:`auth_headers`). Workers can use a separate credential for budget refills.
 """
 
 import hmac
@@ -15,6 +15,13 @@ from typing import Any, Awaitable, Callable, Dict, MutableMapping, Optional, cas
 logger = logging.getLogger(__name__)
 
 API_TOKEN_ENV = "REFLOWFY_API_TOKEN"
+BUDGET_PATH = "/internal/record-budget"
+
+
+def scheduler_token() -> Optional[str]:
+    """The worker credential is valid only for a manager refill request."""
+    return os.getenv("REFLOWFY_RATE_SCHEDULER_TOKEN", "").strip() or None
+
 
 #: Paths served without a token: liveness/readiness probes and the metrics scrape.
 OPEN_PATHS = frozenset({"/health", "/metrics"})
@@ -65,6 +72,12 @@ class BearerTokenMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         token = api_token()
+        if (
+            self.service == "reflow-manager"
+            and scope.get("method") == "POST"
+            and scope.get("path") == BUDGET_PATH
+        ):
+            token = scheduler_token() or token
         if (
             token is None
             or scope.get("type") != "http"

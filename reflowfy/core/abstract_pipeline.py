@@ -112,6 +112,7 @@ ASYNC_CAPABLE_HOOKS: Tuple[str, ...] = (
     "define_transformations",
     "define_destination",
     "should_apply_transformation",
+    "on_record_sent",
 )
 """Pipeline hooks that may be ``async def``: the job runner awaits them."""
 
@@ -641,6 +642,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     # (overridable per-request via define_record_rate_limit and /run's record_rate_limit).
     # Applied by the workers as they send: each record costs a token its first time.
     record_rate_limit: Optional[float] = None
+    # Opt in only when routing can work independently on each delivery window.
+    record_rate_windowed_routing: bool = False
 
     # Additional configuration
     config: Dict[str, Any] = {}
@@ -857,6 +860,10 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         """
         Define the destination to use based on post-transformation records and runtime params.
 
+        This hook plans routing before record_rate_limit applies. It may see the entire
+        job and run again on resume or after deduplication. Keep side effects out of
+        it. Watch record_rate_sent for successful destination calls during paced sends.
+
         May be ``async def`` (awaited on the worker's loop); a regular def runs in a thread.
         A ``@destination(per_record=True)`` without options may be returned bare
         (``return route_by_region``) or called (``route_by_region()``). A list sends
@@ -973,6 +980,19 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             ...     return 6000  # 100 jobs/s for dev
         """
         return self.rate_limit
+
+    def on_record_sent(
+        self, record: Any, destination: str, runtime_params: P
+    ) -> "None | Awaitable[None]":
+        """Observe a successful write in a worker or a live CLI test (sync or async).
+
+        Called per destination with its class name and the transformed record. Treat
+        inputs as read-only. Requests may complete concurrently. Batches report after
+        success. A job replay can report a write again. Keep this hook short and use
+        it for observation only. A bounded queue drains before job completion.
+        Errors never retry a write. A five-second timeout skips the remaining
+        callbacks in this delivery. A timed-out synchronous thread may finish later.
+        """
 
     def define_record_rate_limit(self, runtime_params: P) -> Optional[float]:
         """Records sent per minute for this run, every worker together (None: no limit).

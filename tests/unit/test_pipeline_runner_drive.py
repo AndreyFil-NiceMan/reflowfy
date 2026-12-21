@@ -1494,3 +1494,114 @@ def test_the_totals_count_stopped_jobs_and_are_none_without_a_limit(db):
         "jobs_parked": 0,
         "parks": 0,
     }
+
+
+def test_idle_parked_run_does_not_rescan_stats_or_rewrite_counts(db, monkeypatch):
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=5.0)
+    _add_jobs(db, 1, parked_sent=2, next_attempt_at=_now() + timedelta(minutes=1))
+    runner = _runner(db)
+    track = _track(time.time())
+    reads = []
+    monkeypatch.setattr(runner.job_manager, "record_rate_totals", lambda key: reads.append(key))
+    monkeypatch.setattr(runner, "_sync_counts_from_db", lambda key: pytest.fail("idle write"))
+    for _ in range(10):
+        assert _step(runner, track) is None
+    assert reads == ["e"]
+    track["sized_at"] -= loop_mod.RECORD_RATE_SIZE_SECONDS
+    assert _step(runner, track) is None
+    assert reads == ["e", "e"]
+
+
+def test_manager_defers_low_rate_work_until_near_the_token(db, monkeypatch):
+    from reflowfy.store.models import RateLimitState
+
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=5.0)
+    _add_jobs(db, 3)
+    db.add(
+        RateLimitState(
+            pipeline_name="p:e:records",
+            tokens=0,
+            max_tokens=1,
+            refill_rate=5 / 60,
+            last_update=_now(),
+        )
+    )
+    db.commit()
+    dispatcher = _Dispatcher(db, complete=False)
+    runner = _runner(db, dispatcher)
+    track = _track(time.time())
+    assert _step(runner, track) is None and not dispatcher.sent
+    assert _step(runner, track) is None and not dispatcher.sent
+    db.query(RateLimitState).update({"tokens": 1.0})
+    db.commit()
+    track["slot_due"] = 0
+    assert _step(runner, track) is None and len(dispatcher.sent) == 1
+    db.query(Execution).update({"record_rate_limit": 0})
+    db.commit()
+    assert _step(runner, track) is None and len(dispatcher.sent) == 3
+
+
+def test_scheduled_dispatch_wakes_at_refill_without_polling_extra_columns(db, monkeypatch):
+    from sqlalchemy import event
+    from reflowfy.store.models import RateLimitState
+
+    monkeypatch.setenv("REFLOWFY_RATE_SCHEDULER", "1")
+    monkeypatch.setattr(loop_mod, "CHECKPOINT_POLL_INTERVAL", 2)
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=5.0)
+    _add_jobs(db, 1)
+    clock = _now()
+    monkeypatch.setattr(loop_mod, "utc_now", lambda: clock)
+    db.add(
+        RateLimitState(
+            pipeline_name="p:e:records",
+            tokens=0,
+            max_tokens=1,
+            refill_rate=5 / 60,
+            last_update=clock - timedelta(seconds=11),
+        )
+    )
+    db.commit()
+    delays = []
+
+    async def record_sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(loop_mod.asyncio, "sleep", record_sleep)
+    reads = []
+
+    def count(conn, cursor, sql, params, context, many):
+        if sql.startswith("SELECT executions."):
+            reads.append(sql)
+
+    event.listen(db.get_bind(), "before_cursor_execute", count)
+    dispatcher = _Dispatcher(db, complete=False)
+    runner = _runner(db, dispatcher)
+    track = _track(time.time())
+    try:
+        assert _step(runner, track) is None
+        assert not dispatcher.sent and not reads
+        assert len(delays) == 1 and 0 < delays[0] <= 1.01
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", count)
+    db.query(Execution).update({"record_rate_limit": 0.0})
+    db.commit()
+    assert _step(runner, track) is None and len(dispatcher.sent) == 1
+
+
+def test_scheduler_bounds_initial_size_probes(db, monkeypatch):
+    monkeypatch.setenv("REFLOWFY_RATE_SCHEDULER", "1")
+    monkeypatch.setattr(loop_mod, "CHECKPOINT_POLL_INTERVAL", 2)
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=600)
+    _add_jobs(db, 2, state="running")
+    _add_jobs(db, 3)
+    waits = []
+
+    async def remember(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(loop_mod.asyncio, "sleep", remember)
+    runner = _runner(db)
+    track = _track(time.time())
+    for _ in range(3):
+        assert _step(runner, track) is None
+    assert waits == [0.5, 0.75, 2]
