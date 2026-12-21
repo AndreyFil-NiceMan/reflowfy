@@ -288,10 +288,16 @@ async def gap_log(run: str, name: str):
 # ============================================================================
 # The e2e services export their spans here (OTEL_EXPORTER_OTLP_ENDPOINT, set by
 # scripts/e2e_lib.sh), as they would to a collector. Kept: each span's trace id (hex,
-# as log lines carry it in trace.id), name and service. The newest MAX_SPANS only.
+# as log lines carry it in trace.id), name, service, parent, links, attributes, status and
+# events. The newest MAX_SPANS only.
 
 MAX_SPANS = 100_000
-received_spans: List[Dict[str, str]] = []
+received_spans: List[Dict[str, Any]] = []
+
+
+def _otlp_attributes(attributes: Any) -> Dict[str, Any]:
+    """OTLP key/values as a dict (scalars only; the services set no other kind)."""
+    return {a.key: getattr(a.value, a.value.WhichOneof("value")) for a in attributes}
 
 
 @app.post("/v1/traces")
@@ -321,6 +327,14 @@ async def receive_traces(request: Request):
                         "span_id": span.span_id.hex(),
                         "name": span.name,
                         "service": service,
+                        "parent_id": span.parent_span_id.hex(),
+                        "links": [f"{x.trace_id.hex()}-{x.span_id.hex()}" for x in span.links],
+                        "attributes": _otlp_attributes(span.attributes),
+                        "failed": span.status.code == 2,
+                        "events": [
+                            {"name": e.name, **_otlp_attributes(e.attributes)} for e in span.events
+                        ],
+                        "start": span.start_time_unix_nano,
                     }
                 )
     del received_spans[:-MAX_SPANS]

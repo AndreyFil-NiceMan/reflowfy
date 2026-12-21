@@ -16,7 +16,7 @@ import subprocess
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 import httpx
 import pytest
@@ -25,6 +25,7 @@ from sqlalchemy.orm import sessionmaker
 
 from tests.e2e.clickhouse_history import wait_for_watermark
 from tests.e2e.polling import POLL_INTERVAL
+from tests.e2e.received_traces import root, wait_for_span
 from tests.e2e.test_kafka_down_at_start import ELASTICSEARCH_URL, _log_line
 from tests.e2e.test_reflow_manager import DATABASE_URL
 from tests.e2e.test_start_pipeline import _children, _run, _wait
@@ -34,12 +35,12 @@ MOCK_HTTP_URL = os.getenv("E2E_MOCK_HTTP_URL", "http://localhost:8091")
 MANAGER_CONTAINER = os.getenv("E2E_MANAGER_CONTAINER", "reflofy-e2e-reflow-manager")
 
 
-def _kept_line_since(moment: datetime, timeout: float = 60) -> Dict[str, Any]:
-    """The manager's executions_kept_for_child_runs line logged after ``moment``."""
+def _line_since(action: str, moment: datetime, timeout: float = 60) -> Dict[str, Any]:
+    """A line of that ``event.action`` logged after ``moment``."""
     query = {
         "bool": {
             "filter": [
-                {"match_phrase": {"event.action": "executions_kept_for_child_runs"}},
+                {"match_phrase": {"event.action": action}},
                 {"range": {"@timestamp": {"gte": moment.isoformat()}}},
             ]
         }
@@ -56,7 +57,7 @@ def _kept_line_since(moment: datetime, timeout: float = 60) -> Dict[str, Any]:
         if hits:
             return dict(hits[0]["_source"])
         time.sleep(1)
-    raise AssertionError("no executions_kept_for_child_runs line after the restart")
+    raise AssertionError(f"no {action} line after the restart")
 
 
 @pytest.fixture(scope="module")
@@ -65,35 +66,19 @@ def client(check_reflow_manager: Any) -> Any:
         yield c
 
 
-def _spans_of(trace_id: str, timeout: float = 45) -> List[Dict[str, str]]:
-    """The spans of one trace the receiver got (the exporter sends every 5 s)."""
-    deadline = time.time() + timeout
-    spans: List[Dict[str, str]] = []
-    while time.time() < deadline:
-        response = httpx.get(
-            f"{MOCK_HTTP_URL}/v1/traces/received", params={"trace_id": trace_id}, timeout=10
-        )
-        assert response.status_code == 200, response.text
-        spans = response.json()["spans"]
-        if any(s["name"] == "process_job" for s in spans):
-            return spans
-        time.sleep(1)
-    raise AssertionError(f"no process_job span of trace {trace_id} exported: {spans}")
-
-
 def test_a_jobs_log_lines_carry_the_ids_of_the_spans_it_exported(client: httpx.Client) -> None:
-    execution = _run(client, "e2e_start_parent")
-    assert _wait(client, execution)["state"] == "completed"
+    # A failed job: its trace is kept whatever the sample (test_job_traces.py).
+    execution = _run(client, "e2e_start_bad_call")
+    assert _wait(client, execution)["state"] == "failed"
 
-    line = _log_line("job_completed", execution)
+    line = _log_line("job_failed", execution)
     trace_id, span_id = line["trace.id"], line["span.id"]
     assert re.fullmatch(r"[0-9a-f]{32}", trace_id), line
     assert re.fullmatch(r"[0-9a-f]{16}", span_id), line
     assert not any(key.startswith("otel") for key in line)  # the old otelTraceID fields
 
-    spans = _spans_of(trace_id)
-    job_span = [s for s in spans if s["name"] == "process_job"]
-    assert [s["span_id"] for s in job_span] == [span_id]  # the line is the job span's
+    spans = wait_for_span(trace_id, "process_job")
+    assert root(spans)["span_id"] == span_id  # the line is the job span's
 
 
 def _at(value: str) -> datetime:
@@ -228,7 +213,7 @@ def test_the_retention_sweep_keeps_a_run_with_failed_jobs(client: httpx.Client) 
         assert jobs == {f"ret-failed-{tag}-0", f"ret-failed-{tag}-1", f"ret-waiting-{tag}-0"}
         assert session.get(PipelineStart, f"ret-child-{tag}") is None
         assert session.get(PipelineStart, f"ret-pending-{tag}") is not None
-        kept = _kept_line_since(restarted_at)
+        kept = _line_since("executions_kept_for_child_runs", restarted_at)
         assert kept["executions_kept"] >= 1, kept
     finally:
         if holder is not None:

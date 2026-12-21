@@ -97,6 +97,7 @@ SERIAL = (
     "test_analytics_history.py::test_a_batch_clickhouse_refused_is_resent_with_its_token",
     "test_analytics_history.py::test_a_history_table_gone_is_named_and_a_retry_waits",
     "test_analytics_history.py::test_a_manager_killed_and_restarted_copies_at_once",
+    "test_job_traces.py::test_the_manager_says_what_it_keeps_and_flushes_when_it_stops",
     "test_analytics_history.py::test_a_retry_with_clickhouse_not_answering_is_a_409_in_time",
     "test_analytics_api.py::test_clickhouse_not_answering_is_a_503_and_the_status_says_why",
     # `reflowfy build` / `run -d` on the workspace: run -d replaces the stack's

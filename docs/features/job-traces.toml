@@ -1,0 +1,152 @@
+feature = "Job traces: a span per step, kept for every failed job"
+
+[[cover]]
+what = """A job is one trace: process_job over a span per step (fetch, record check, each
+transformation, routing, dedup, the send and each destination of a fan-out), with retries and
+records whose call raised as events, and counts, names and error types as attributes; never a record
+value, an error message or a credential. The steps can be turned off (REFLOWFY_TRACE_STEPS)."""
+source = [
+    "reflowfy/core/spans.py",
+    "reflowfy/core/retry.py",
+    "reflowfy/transformations/base.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/execution/transformation_runner.py",
+    "reflowfy/destinations/base.py",
+    "reflowfy/destinations/kafka.py",
+    "reflowfy/destinations/api.py",
+    "reflowfy/destinations/pipeline.py",
+    "reflowfy/destinations/record.py",
+    "reflowfy/worker/executor.py",
+]
+unit = [
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_the_tree_from_the_fetch_to_each_destination",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_failed_job_is_kept_whatever_the_sample",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_job_left_out_of_the_sample_exports_nothing_and_says_so",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_an_unhealthy_destination_is_a_destination_error",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_dropped_job_does_not_read_as_a_success_or_a_failure",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_job_stopped_by_a_cancel_did_not_fail",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_target_that_cannot_be_read_does_not_fail_the_job",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_send_cut_short_by_anothers_failure_is_not_a_failure",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_record_whose_router_raised_is_an_event_on_the_route",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_dedup_is_a_step",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_the_job_links_to_its_plan_in_a_trace_of_its_own",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_steps_can_be_turned_off",
+    "tests/unit/test_job_spans.py::TestOpenSpan::test_an_error_the_caller_is_handling_is_not_the_spans",
+    "tests/unit/test_job_spans.py::TestOpenSpan::test_close_ends_once_and_restores_the_span_around_it",
+    "tests/unit/test_job_spans.py::TestOpenSpan::test_events_are_capped_and_the_rest_counted",
+    "tests/unit/test_job_spans.py::TestOpenSpan::test_a_destination_is_not_asked_for_a_span_nobody_records",
+    "tests/unit/test_job_spans.py::test_where_a_destination_writes_never_holds_a_credential",
+]
+e2e = [
+    "tests/e2e/test_job_traces.py::test_a_kept_job_shows_every_step",
+    "tests/e2e/test_job_traces.py::test_a_dropped_job_reads_as_neither_a_success_nor_a_failure",
+    "tests/e2e/test_job_traces.py::test_the_failed_jobs_trace_is_there_and_names_the_step",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_job_traces.py::test_the_rows_say_which_traces_the_workers_exported",
+]
+e2e_exempt = { "reflowfy/core/spans.py:118" = "REFLOWFY_TRACE_STEPS=false, a setting of the whole process: the e2e stack keeps the steps; unit-tested (TestAJobsTrace::test_steps_can_be_turned_off)", "reflowfy/core/spans.py:163-164" = "a user destination whose span_target raises; no connector's does; unit-tested (TestAJobsTrace::test_a_target_that_cannot_be_read_does_not_fail_the_job)", "reflowfy/core/spans.py:160" = "a send outside a recorded span: tracing off, and the e2e stack always exports; unit-tested (TestOpenSpan::test_a_destination_is_not_asked_for_a_span_nobody_records)" }
+
+[cover.observability]
+logs = ["span_not_described"]
+
+[[cover]]
+what = """Which jobs' traces are exported is decided when the job ends: failed, slow, or in the
+sample. The job row says so (stats.trace_id, stats.trace_kept), and what a process still holds
+is sent when it stops. The deploy files (Helm, compose, .env) carry the settings."""
+source = [
+    "reflowfy/observability/tracing.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/worker/job_store.py",
+    "reflowfy/worker/main.py",
+    "reflowfy/api/app.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/helm/reflowfy/templates/_helpers.tpl",
+    "reflowfy/helm/reflowfy/values.yaml",
+    "reflowfy/templates/docker-compose.yml",
+    "reflowfy/templates/.env.template",
+]
+unit = [
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_failed_slow_or_sampled",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_settings_from_the_environment",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_a_setting_that_is_no_number_is_said_and_left_out",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_a_jobs_spans_past_the_cap_are_counted_on_its_root",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_past_the_cap_the_steps_and_the_failure_are_still_there",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_undecided_a_job_is_kept_by_how_its_span_ended",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_once_kept_a_trace_stays_kept",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_outside_a_job_there_is_nothing_to_decide",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_without_tracing",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_flush_and_shutdown_reach_the_exporter",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_requests_follow_the_standard_sampler_and_jobs_do_not",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_a_parked_job_points_at_a_trace_that_was_kept",
+    "tests/unit/test_tracing.py::TestInitTracing::test_disabled_without_endpoint",
+    "tests/unit/test_tracing.py::TestInitTracing::test_blank_endpoint_counts_as_disabled",
+    "tests/unit/test_tracing.py::TestInitTracing::test_enabled_installs_provider_named_after_service",
+    "tests/unit/test_tracing.py::TestInitTracing::test_otel_service_name_env_wins",
+    "tests/unit/test_tracing.py::TestInitTracing::test_second_call_is_a_no_op",
+    "tests/unit/test_tracing.py::TestShutdownTracing::test_sends_what_is_queued_once",
+    "tests/unit/test_tracing.py::TestShutdownTracing::test_a_collector_that_is_gone_does_not_stop_the_shutdown",
+    "tests/unit/test_tracing.py::TestShutdownTracing::test_the_api_starts_it_after_logging_and_flushes_when_it_stops",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_no_op_without_endpoint",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_instruments_app_when_enabled",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_only_the_probes_are_left_out",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_instrumentation_error_is_swallowed",
+    "tests/unit/test_tracing_deploy.py::test_the_chart_passes_them_on",
+    "tests/unit/test_packaging.py::test_helm_lint_and_template",
+    "tests/unit/test_tracing_deploy.py::test_the_scaffolded_compose_forwards_them_from_env",
+    "tests/unit/test_worker_main.py::test_the_spans_of_the_drained_job_are_sent_before_it_exits",
+    "tests/unit/test_job_retry_worker.py::test_a_failed_run_keeps_its_trace_id_after_a_retry_that_was_not_kept",
+    "tests/unit/test_manager_startup.py::test_shutdown_hands_the_runs_over_once_nothing_starts_one",
+]
+e2e = [
+    "tests/e2e/test_job_traces.py::test_some_ordinary_jobs_are_kept_and_the_row_says_which",
+    "tests/e2e/test_job_traces.py::test_the_probes_make_no_spans",
+    "tests/e2e/test_job_traces.py::test_the_manager_says_what_it_keeps_and_flushes_when_it_stops",
+    "tests/e2e/test_job_traces.py::test_past_the_cap_a_job_keeps_its_steps_and_counts_the_rest",
+    "tests/e2e/test_job_traces.py::test_a_retried_jobs_failed_run_can_still_be_found",
+    "tests/e2e/test_job_traces.py::test_a_job_stopped_by_a_cancel_did_not_fail",
+    "tests/e2e/test_record_rate_limit.py::TestParking::test_a_long_job_is_sent_in_slices_at_the_rate",
+    "tests/e2e/test_history_housekeeping.py::test_a_jobs_log_lines_carry_the_ids_of_the_spans_it_exported",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_job_traces.py::test_the_rows_say_which_traces_the_workers_exported",
+    "tests/e2e_distributed/test_history_housekeeping.py::test_a_job_a_worker_ran_logs_the_ids_of_its_exported_span",
+]
+e2e_exempt = { "reflowfy/observability/tracing.py:51-52" = "a setting that is not a number: the e2e stack's are; unit-tested (TestWhichTracesAreKept::test_a_setting_that_is_no_number_is_said_and_left_out)", "reflowfy/observability/tracing.py:55-61" = "a setting that is not a number: the e2e stack's are; unit-tested (TestWhichTracesAreKept::test_a_setting_that_is_no_number_is_said_and_left_out)", "reflowfy/observability/tracing.py:73" = "a sampler other than traceidratio, which the scaffold names; unit-tested (TestWhichTracesAreKept::test_settings_from_the_environment)", "reflowfy/observability/tracing.py:172-174" = "a delivery that writes no outcome (a message delivered again, a claim lost before the send), which local mode, one process and no Kafka, does not have; unit-tested (TestWhichTracesAreKept::test_undecided_a_job_is_kept_by_how_its_span_ended)", "reflowfy/observability/tracing.py:187" = "tracing off or no job's trace: the e2e stack always exports; unit-tested (TestWhichTracesAreKept::test_outside_a_job_there_is_nothing_to_decide)", "reflowfy/observability/tracing.py:203" = "the SDK's force_flush, which no service calls (they shut down); unit-tested (TestWhichTracesAreKept::test_flush_and_shutdown_reach_the_exporter)", "reflowfy/observability/tracing.py:230" = "the sampler's description, required by the SDK's interface and never read; unit-tested (TestWhichTracesAreKept::test_requests_follow_the_standard_sampler_and_jobs_do_not)", "reflowfy/observability/tracing.py:287" = "tracing off or no job's trace: the e2e stack always exports; unit-tested (TestWhichTracesAreKept::test_without_tracing)", "reflowfy/observability/tracing.py:291-295" = "an exporter whose shutdown raises; the OTLP one logs instead; unit-tested (TestShutdownTracing::test_a_collector_that_is_gone_does_not_stop_the_shutdown)", "reflowfy/observability/tracing.py:307-310" = "tracing off or no job's trace: the e2e stack always exports; unit-tested (TestWhichTracesAreKept::test_without_tracing)", "reflowfy/observability/tracing.py:318" = "tracing off or no job's trace: the e2e stack always exports; unit-tested (TestWhichTracesAreKept::test_without_tracing)", "reflowfy/worker/job_store.py:596" = "the earlier retries could not be read: needs Postgres to fail between two statements; unit-tested (test_job_retry_worker.py)", "reflowfy/worker/job_stats.py:392" = "a parked job whose earlier delivery was kept and this one not: the sample is drawn by random trace id; unit-tested (TestWhichTracesAreKept::test_a_parked_job_points_at_a_trace_that_was_kept)", "reflowfy/worker/main.py:15" = "no worker process in local mode; run by the distributed suite and tests/unit/test_worker_main.py", "reflowfy/worker/main.py:36" = "no worker process in local mode; run by the distributed suite and tests/unit/test_worker_main.py", "reflowfy/worker/main.py:119" = "no worker process in local mode; run by the distributed suite and tests/unit/test_worker_main.py" }
+
+[cover.observability]
+logs = ["tracing_enabled", "tracing_flushed", "tracing_error", "tracing_setting_invalid"]
+stats = ["trace_id", "trace_kept"]
+
+[[cover]]
+what = """A run's planning is a span of its own on the manager that every job of the run links
+to, across Kafka; the plan of a run started by start_pipeline links to the job that asked
+(pipeline_starts.traceparent)."""
+source = [
+    "reflowfy/reflow_manager/pipeline_runner.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/store/models.py",
+]
+unit = [
+    "tests/unit/test_job_spans.py::TestAPlansTrace::test_one_span_per_run_that_every_job_names",
+    "tests/unit/test_job_spans.py::TestAPlansTrace::test_a_plan_that_failed_is_a_failed_span",
+    "tests/unit/test_job_spans.py::TestAPlansTrace::test_a_plan_cut_short_by_a_cancel_says_so",
+    "tests/unit/test_job_spans.py::TestAPlansTrace::test_a_child_runs_plan_links_to_the_job_that_asked",
+    "tests/unit/test_job_spans.py::TestAPlansTrace::test_a_child_asked_for_without_tracing_links_to_nothing",
+    "tests/unit/test_pipeline_starts_worker.py::test_a_start_keeps_the_span_of_the_job_that_asked",
+    "tests/unit/test_pipeline_starts_worker.py::test_an_untraced_start_does_not_name_the_managers_new_column",
+    "tests/unit/test_db_hardening.py::test_a_missing_start_request_traceparent_column_is_added",
+    "tests/unit/test_db_hardening.py::test_adding_pipeline_starts_updated_at_backfills_it_in_the_same_transaction",
+]
+e2e = [
+    "tests/e2e/test_job_traces.py::test_every_job_links_to_the_runs_plan",
+    "tests/e2e/test_job_traces.py::test_a_plan_cut_short_by_a_cancel_says_so",
+    "tests/e2e/test_job_traces.py::test_a_child_runs_plan_links_to_the_job_that_asked",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_job_traces.py::test_a_child_runs_plan_links_to_the_workers_job_that_asked",
+]
+e2e_exempt = { "reflowfy/reflow_manager/pipeline_runner.py:305" = "a cancel landing between /run's answer and the planner's first write: a race the stack cannot time; unit-tested (TestAPlansTrace::test_a_plan_cut_short_by_a_cancel_says_so)" }
+
+[cover.observability]
+none = "The plan span and its links are the observability; planning's outcomes are already logged."

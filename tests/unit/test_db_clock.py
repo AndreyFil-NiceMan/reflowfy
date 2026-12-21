@@ -202,7 +202,7 @@ def test_a_retried_errors_time_is_the_databases_too(db, db_path, monkeypatch):
         asyncio.run(worker.close())
 
     assert previous is not None and previous.retries == 1
-    entry = job_store_mod._history_entry(KeyError("k"), at=previous.at)
+    entry = job_store_mod._history_entry(KeyError("k"), previous.at, JobStats())
     _on_the_database_clock(datetime.fromisoformat(entry["at"]), before)
 
 

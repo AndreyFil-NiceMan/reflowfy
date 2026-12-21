@@ -13,7 +13,10 @@ from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.observability import metrics
 from reflowfy.observability.metrics import JobOutcome
 from reflowfy.observability.logging import get_logger
+from reflowfy.observability.tracing import decide_job_trace, job_spans_dropped
 from reflowfy.core.record_steps import count_skip_reason
+from reflowfy.core.exceptions import DestinationError
+from reflowfy.core.spans import OpenSpan
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.store.states import JobState
@@ -116,6 +119,10 @@ class JobStats:
         self.records_left = 0
         self.resume_in_seconds = 0.0
         self.record_rate_parks = 0
+        # This delivery's trace, and whether its spans were kept (exported) or dropped by
+        # the sample (observability/tracing.py). None without tracing.
+        self.trace_id: Optional[str] = None
+        self.trace_kept: Optional[bool] = None
         # The row's stats before this delivery of a parked job (merged into what it saves).
         self.previous_stats: Optional[Dict[str, Any]] = None
 
@@ -239,7 +246,42 @@ class JobStats:
             ),
             # Only when the job started pipelines, so other jobs' stats keep their shape.
             **({"started_pipelines": self.started_pipelines} if self.started_pipelines else {}),
+            # Only with tracing on: where the job's spans are, if they were kept.
+            **(
+                {"trace_id": self.trace_id, "trace_kept": bool(self.trace_kept)}
+                if self.trace_id
+                else {}
+            ),
         }
+
+    @property
+    def failed(self) -> bool:
+        """Whether the job ended by an error. Stopped because its run was ended (a cancel
+        while it waited for its record rate), it has a message but did not fail."""
+        return not self.success and not self.record_rate_stopped
+
+    def decide_trace(self) -> None:
+        """Decide whether this job's trace is kept, and note it to be stored.
+
+        Called as the outcome is written, so the row always carries the decision."""
+        ended = self.end_time if self.end_time is not None else time.time()
+        decided = decide_job_trace(failed=self.failed, seconds=ended - self.start_time)
+        if decided is not None:
+            self.trace_id, self.trace_kept = decided
+
+
+def describe_outcome(span: OpenSpan, stats: JobStats) -> None:
+    """Put a job's outcome on its root span, so a dropped or failed job reads as one."""
+    span.set(
+        outcome=stats.outcome,
+        records_in=stats.records_input,
+        records_out=stats.records_output,
+        records_skipped=stats.records_skipped or None,
+        spans_dropped=job_spans_dropped() or None,
+    )
+    if stats.error and stats.failed:
+        # A health check that failed raised nothing: it counts as a DestinationError.
+        span.failed(stats.error_type or DestinationError.__name__)
 
 
 def report_steps(applied: List[AppliedStep], stats: "JobStats", pipeline_name: str) -> None:
@@ -345,6 +387,9 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
     for key in _FIRST:
         if key in previous:
             merged[key] = previous[key]
+    if previous.get("trace_kept") and not now.get("trace_kept"):
+        # Each delivery is a trace of its own: point at one that can be opened.
+        merged.update(trace_id=previous.get("trace_id"), trace_kept=True)
     for key in ("record_skip_reasons", "step_retries"):
         summed: Dict[str, int] = dict(previous.get(key) or {})
         current: Dict[str, int] = now.get(key) or {}

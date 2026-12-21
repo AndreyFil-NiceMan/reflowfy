@@ -25,6 +25,7 @@ from reflowfy.core.record_rate import RecordRateStopped, delivery_scope
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.retry import count_retries
 from reflowfy.core.secrets import mask_error_text
+from reflowfy.core.spans import JOB_KIND, root_span, step_span
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_DESTINATION,
     collect_starts,
@@ -57,11 +58,16 @@ from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.observability import metrics
 from reflowfy.observability.context import log_context
 from reflowfy.observability.logging import get_logger
-from reflowfy.observability.tracing import extract_and_attach
+from reflowfy.observability.tracing import linked_span
 from reflowfy.store.states import JobState
 from reflowfy.store.token_bucket import record_bucket_key
 
-from reflowfy.worker.job_stats import JobStats, destination_type, report_steps
+from reflowfy.worker.job_stats import (
+    JobStats,
+    describe_outcome,
+    destination_type,
+    report_steps,
+)
 from reflowfy.worker.job_store import PAUSED_EXECUTION
 from reflowfy.worker.parking import (
     JobParking,
@@ -225,11 +231,8 @@ class WorkerExecutor(JobParking):
         stats.reservation = job_payload.get("record_budget")
 
         try:
-            from opentelemetry import trace
-
             # Inside try so a malformed trace carrier can't skip metric recording.
             metadata: Dict[str, Any] = job_payload.get("metadata") or {}
-            parent = extract_and_attach(metadata)
             # Log the count of pushed_records, never the records: they can be huge
             # and hold record values.
             job_params: Dict[str, Any] = metadata.get("runtime_params") or {}
@@ -242,16 +245,27 @@ class WorkerExecutor(JobParking):
                     len(cast(List[Any], pushed)) if isinstance(pushed, list) else None
                 ),
             ):
-                with trace.get_tracer("worker").start_as_current_span(
-                    "process_job", context=parent
-                ):
+                # A trace of its own per job, linked to the run's plan: one trace for a
+                # run of 10,000 jobs is one no viewer can open.
+                with root_span(
+                    "process_job",
+                    JOB_KIND,
+                    pipeline=pipeline_name,
+                    execution_id=execution_id,
+                    job_id=job_id,
+                    batch=metadata.get("batch_number"),
+                ) as job_span:
+                    job_span.follows(linked_span(metadata))
                     # Step retries made during the job land on its stats as they happen;
                     # pipelines the job asks to start are collected, saved with its outcome.
                     stats.start_depth = _depth_of(metadata)
                     with count_retries(stats.step_retries), collect_starts(stats.start_depth):
-                        return await self._execute_job_inner(
-                            job_payload, stats, execution_id, job_id, pipeline_name
-                        )
+                        try:
+                            return await self._execute_job_inner(
+                                job_payload, stats, execution_id, job_id, pipeline_name
+                            )
+                        finally:
+                            describe_outcome(job_span, stats)
         finally:
             self.record_job_metrics(pipeline_name, stats)
             if self.on_outcome is not None:
@@ -788,17 +802,21 @@ class WorkerExecutor(JobParking):
             # Nothing to send (transformations filtered everything) is not a duplicate.
             if job_payload.get("dedup_check", False) and transformed_records:
                 job_params: Optional[Dict[str, Any]] = job_payload.get("job_params") or None
-                kept, claimed_record_hashes = await self._claim_records(
-                    pipeline,
-                    pipeline_name,
-                    job_id,
-                    transformed_records,
-                    job_params,
-                    destination,
-                    runtime_params,
-                    claimed_for,
-                )
-                stats.records_deduplicated = len(transformed_records) - len(kept)
+                with step_span("dedup", records_in=len(transformed_records)) as dedup:
+                    kept, claimed_record_hashes = await self._claim_records(
+                        pipeline,
+                        pipeline_name,
+                        job_id,
+                        transformed_records,
+                        job_params,
+                        destination,
+                        runtime_params,
+                        claimed_for,
+                    )
+                    stats.records_deduplicated = len(transformed_records) - len(kept)
+                    dedup.set(
+                        records_out=len(kept), records_deduplicated=stats.records_deduplicated
+                    )
                 if not kept and more:
                     # This slice was sent by other jobs; the rest of the job still waits.
                     stats.records_output = 0
@@ -912,8 +930,13 @@ class WorkerExecutor(JobParking):
                 dest_start = time.time()
                 try:
                     progress = pacer.progress(window, offset, plan_total) if pacer else None
-                    async with delivery_scope(pacer, progress, pipeline=pipeline):
-                        await destination.send_with_retry(transformed_records, runtime_params)
+                    with step_span(
+                        "destination.send",
+                        destination=stats.destination_type,
+                        records=len(transformed_records),
+                    ):
+                        async with delivery_scope(pacer, progress, pipeline=pipeline):
+                            await destination.send_with_retry(transformed_records, runtime_params)
                 finally:
                     if pacer is not None:
                         self._report_pacing(stats, pacer, time.time() - dest_start)

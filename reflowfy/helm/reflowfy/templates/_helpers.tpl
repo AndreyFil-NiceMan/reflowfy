@@ -269,6 +269,22 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
   value: "traceidratio"
 - name: OTEL_TRACES_SAMPLER_ARG
   value: {{ .tracesSamplerArg | default "0.1" | quote }}
+{{- with .jobs }}
+{{- if not (or (kindIs "invalid" .sampleRatio) (eq (toString .sampleRatio) "")) }}
+- name: REFLOWFY_TRACE_SAMPLE_RATIO
+  value: {{ .sampleRatio | quote }}
+{{- end }}
+- name: REFLOWFY_TRACE_KEEP_ERRORS
+  value: {{ .keepErrors | quote }}
+{{- if .slowJobSeconds }}
+- name: REFLOWFY_TRACE_SLOW_JOB_SECONDS
+  value: {{ .slowJobSeconds | quote }}
+{{- end }}
+- name: REFLOWFY_TRACE_STEPS
+  value: {{ .steps | quote }}
+- name: REFLOWFY_TRACE_MAX_BUFFERED_SPANS
+  value: {{ .maxBufferedSpans | default 500 | quote }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end -}}

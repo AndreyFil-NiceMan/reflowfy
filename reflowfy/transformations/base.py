@@ -23,6 +23,7 @@ from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.query_loader import QueryLoaderMixin
 from reflowfy.core.async_utils import wait_for
 from reflowfy.core.retry import RetryConfig, retry_async, retry_sync
+from reflowfy.core.spans import add_event
 from reflowfy.core.record_steps import (
     count_skip_reason,
     default_record_concurrency,
@@ -392,6 +393,7 @@ class RecordTransformation(AsyncTransformation):
         if isinstance(exc, SkipRecord):
             log_record_skipped(logger, self.name, index, str(exc), exc.extra)
             return _Skipped(str(exc))
+        add_event("record_failed", record_index=index, error_type=type(exc).__name__)
         if self.on_error == "skip":
             return _Skipped(type(exc).__name__)
         raise RecordFailure(index, record, exc) from exc

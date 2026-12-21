@@ -238,7 +238,14 @@ observability:
     existingSecretPasswordKey: password
   otel:
     endpoint: ''               # e.g. http://apm-server:8200 — blank disables tracing
-    tracesSamplerArg: '0.1'    # 10% head sampling
+    tracesSamplerArg: '0.1'    # 10% of requests and jobs
+    # A job's trace is kept or dropped when the job ends, so a failed one is always there.
+    jobs:
+      sampleRatio: ''          # share of ordinary jobs kept (0.05, 0); blank: as above
+      keepErrors: true         # keep every failed job's trace
+      slowJobSeconds: ''       # also keep jobs at least this long; blank: off
+      steps: true              # a span per step; false: one span per job
+      maxBufferedSpans: 500    # spans held per job, besides its steps
 
 # Run history in ClickHouse: the customer's ClickHouse (Reflowfy never deploys it).
 # Make its tables first with `reflowfy analytics init` (a DDL user), or have a DBA run

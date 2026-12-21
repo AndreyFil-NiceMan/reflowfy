@@ -392,14 +392,16 @@ def test_traceparent_roundtrips_through_metadata():
     from opentelemetry import trace
     from opentelemetry.sdk.trace import TracerProvider
 
-    from reflowfy.observability.tracing import extract_and_attach, inject_trace_context
+    from reflowfy.observability.tracing import inject_trace_context, linked_span
 
     trace.set_tracer_provider(TracerProvider())
     meta: dict = {}
-    with trace.get_tracer("test").start_as_current_span("dispatch"):
+    with trace.get_tracer("test").start_as_current_span("dispatch") as span:
         inject_trace_context(meta)
-    assert "traceparent" in meta
-    assert extract_and_attach(meta) is not None
+    linked = linked_span(meta)
+    assert linked is not None and linked.span_id == span.get_span_context().span_id
+    # A job message with no trace, or a malformed one, links to nothing.
+    assert linked_span(None) is None and linked_span({"traceparent": "junk"}) is None
 
 
 def test_build_job_payload_carries_traceparent(monkeypatch):

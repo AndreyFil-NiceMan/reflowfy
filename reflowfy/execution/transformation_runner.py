@@ -20,6 +20,7 @@ from reflowfy.core.async_utils import call_hook
 from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import RetryConfig, retry_async
+from reflowfy.core.spans import open_step
 from reflowfy.observability.logging import get_logger
 from reflowfy.transformations.output_type import step_output_type
 from reflowfy.transformations.base import (
@@ -355,6 +356,8 @@ async def _apply_steps(
                     "records_in": records_in,
                 },
             )
+            declined = f"transform {step_name(transformation)}"
+            open_step(declined, mode=SKIPPED_MODE, records_in=records_in).close()
             applied.append(
                 AppliedStep(
                     name=step_name(transformation),
@@ -366,6 +369,7 @@ async def _apply_steps(
             )
             applied_count += 1
             continue
+        span = open_step(f"transform {step_name(transformation)}", records_in=records_in)
         try:
             if isinstance(transformation, RecordTransformation):
                 # A sync per-record step runs its records one at a time in a thread:
@@ -390,7 +394,7 @@ async def _apply_steps(
             # A per-record step retries each record itself; a batch step is
             # retried here, on the batch it was given.
             retry = None if mode == StepMode.PER_RECORD else _step_retry(transformation)
-            step_input = transformed
+            step_input: List[Any] = transformed
             if isinstance(transformation, AsyncTransformation):
                 async_step = transformation
                 result = await retry_async(
@@ -425,6 +429,8 @@ async def _apply_steps(
                 await asyncio.to_thread(
                     _check_step_output, transformation, transformed, applied_count, applied
                 )
+            skipped = sum(skip_reasons.values()) if skip_reasons else None
+            span.set(records_out=len(transformed), records_skipped=skipped)
         except SkipJob as exc:
             if exc.step_skip_reasons:
                 # A per-record step stopped part way: the records it had already
@@ -485,6 +491,8 @@ async def _apply_steps(
                 # whole chain up to the break rather than just the break.
                 applied_steps=list(applied),
             )
+        finally:
+            span.close(mode=mode, concurrency=concurrency)
         applied.append(
             AppliedStep(
                 name=step_name(transformation),

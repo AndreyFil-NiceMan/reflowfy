@@ -475,6 +475,9 @@ class KafkaDestination(BaseDestination):
         """
         return {k: v for k, v in self.config.items() if k not in ("headers", "key")}
 
+    def span_target(self) -> Dict[str, Any]:
+        return {"topic": self.config["topic"]}
+
     def health_key(self) -> Optional[str]:
         """One check per cluster per job; per topic and group when it measures lag."""
         if self.config.get("lag_health_check_enabled") and self.config.get("consumer_group_id"):

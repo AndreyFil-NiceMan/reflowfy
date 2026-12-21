@@ -44,6 +44,7 @@ from typing import (
     cast,
 )
 
+from reflowfy.core.spans import add_event
 from reflowfy.core.start_buffer import attempt_scope
 from reflowfy.core.exceptions import (
     DestinationError,
@@ -242,6 +243,13 @@ def _next_wait(
     counts = _current_counts.get()
     if counts is not None:
         counts.add(step)
+    add_event(
+        "retry",
+        step=step,
+        attempt=attempt,
+        max_attempts=config.max_attempts,
+        error_type=type(error).__name__,
+    )
     # The type only: a message can carry record values.
     logger.log(
         log_level,

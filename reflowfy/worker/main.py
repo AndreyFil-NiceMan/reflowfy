@@ -12,7 +12,7 @@ from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
 from reflowfy.observability import metrics
 from reflowfy.observability.logging import setup_logging
-from reflowfy.observability.tracing import init_tracing
+from reflowfy.observability.tracing import init_tracing, shutdown_tracing
 from reflowfy.worker.consumer import KafkaJobConsumer
 
 from prometheus_client import start_http_server
@@ -115,6 +115,8 @@ def main() -> None:
         sys.exit(1)
     finally:
         metrics.active_workers.set(0)
+        # The drained job's spans are still queued.
+        shutdown_tracing()
 
 
 if __name__ == "__main__":

@@ -145,6 +145,8 @@ def _apply_column_migrations() -> None:
         # When a child-run request last changed status (database clock); backfilled below
         "ALTER TABLE pipeline_starts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP "
         "NOT NULL DEFAULT (timezone('UTC', statement_timestamp()))",
+        # The span of the job that asked for a child run (observability.tracing)
+        "ALTER TABLE pipeline_starts ADD COLUMN IF NOT EXISTS traceparent VARCHAR(64)",
         # Bulk retention deletes leave dead tuples; vacuum at 2% instead of the 20% default
         "ALTER TABLE jobs SET (autovacuum_vacuum_scale_factor = 0.02, "
         "autovacuum_analyze_scale_factor = 0.02)",

@@ -1,5 +1,6 @@
 """FastAPI application factory."""
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -20,7 +21,7 @@ from reflowfy.observability import (  # noqa: F401  (register families)
     metrics as _metrics,  # pyright: ignore[reportUnusedImport]
 )
 from reflowfy.observability.logging import setup_logging
-from reflowfy.observability.tracing import init_tracing, instrument_fastapi
+from reflowfy.observability.tracing import init_tracing, instrument_fastapi, shutdown_tracing
 from reflowfy.api.routes import create_pipeline_routes, pipeline_folder, pipeline_route_base
 from reflowfy.api.manager_proxy import router as manager_router
 from reflowfy.api.execution_routes import router as execution_router
@@ -46,6 +47,7 @@ def create_app() -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         """Initialize pipelines on startup."""
         setup_logging(service_name="api")
+        init_tracing(service_name="api")  # after logging: it logs its settings
         logger.info(
             "Starting Reflowfy API (version %s)", __version__, extra={"event": "service_start"}
         )
@@ -57,6 +59,8 @@ def create_app() -> FastAPI:
         setup_pipeline_routes(app)
 
         yield
+        # In a thread: sending what is queued must not freeze this loop.
+        await asyncio.to_thread(shutdown_tracing)
 
     app = FastAPI(
         title="Reflowfy API",
@@ -83,8 +87,7 @@ def create_app() -> FastAPI:
     def metrics_endpoint() -> Response:
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
-    init_tracing(service_name="api")
-    instrument_fastapi(app)
+    instrument_fastapi(app)  # its spans go to the tracer the lifespan sets
 
     # Read schedules and pause/resume cron runs (forwarded to the manager)
     app.include_router(schedule_router)

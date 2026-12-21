@@ -231,11 +231,11 @@ async def test_a_job_names_the_destination_it_sent_to() -> None:
 
 
 def test_each_retried_error_says_when_it_failed() -> None:
-    entry = _history_entry(KeyError("k"), at="2026-12-20T10:00:00.123000")
+    entry = _history_entry(KeyError("k"), "2026-12-20T10:00:00.123000", JobStats())
 
     assert entry == {"type": "KeyError", "message": "'k'", "at": "2026-12-20T10:00:00.123000"}
     # Without the database's time the entry says nothing rather than this clock.
-    assert "at" not in _history_entry(KeyError("k"), at=None)
+    assert "at" not in _history_entry(KeyError("k"), None, JobStats())
 
 
 class _NestedLists(BaseSource):

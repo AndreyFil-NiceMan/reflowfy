@@ -447,6 +447,8 @@ class PipelineStart(Base):
         nullable=False,
     )
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # The asking job's span (W3C): the child run's plan span links to it. None untraced.
+    traceparent: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     # Set on insert and on every change (pending -> started | failed), on the database's
     # clock: a reader of the rows changed since a point sees a start again once it has
     # started or failed. ``onupdate`` covers the poller's writes, the default the

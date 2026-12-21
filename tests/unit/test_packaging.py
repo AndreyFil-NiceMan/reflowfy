@@ -98,6 +98,12 @@ def test_helm_charts_are_in_package_data_and_manifest():
 
 
 _helm = shutil.which("helm")
+HELM_VALUES = (
+    "kafka.sasl.password=smoke",
+    "observability.otel.endpoint=http://collector:4318",
+    "observability.otel.jobs.sampleRatio=0",
+    "observability.otel.jobs.keepErrors=false",
+)
 
 
 @pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
@@ -109,13 +115,22 @@ def test_helm_lint_and_template(chart: Path):
     # The umbrella chart refuses to render with SASL on (its default) and no password,
     # by design; give it one. Subcharts ignore the value.
     rendered = subprocess.run(
-        [_helm, "template", "smoke", str(chart), "--set", "kafka.sasl.password=smoke"],
+        [_helm, "template", "smoke", str(chart), "--set", ",".join(HELM_VALUES)],
         capture_output=True,
         text=True,
         timeout=120,
     )
     assert rendered.returncode == 0, rendered.stdout + rendered.stderr
     assert re.search(r"^kind: ", rendered.stdout, re.MULTILINE)
+    # Which traces are kept: 0 and false are settings, a blank one is left out.
+    env = re.findall(r"- name: (REFLOWFY_TRACE_\w+)\n\s+value: (.*)", rendered.stdout)
+    if chart.name == "reflowfy":
+        assert set(env) == {
+            ("REFLOWFY_TRACE_SAMPLE_RATIO", '"0"'),
+            ("REFLOWFY_TRACE_KEEP_ERRORS", '"false"'),
+            ("REFLOWFY_TRACE_STEPS", '"true"'),
+            ("REFLOWFY_TRACE_MAX_BUFFERED_SPANS", '"500"'),
+        }
 
 
 # --- CLI -------------------------------------------------------------------------
