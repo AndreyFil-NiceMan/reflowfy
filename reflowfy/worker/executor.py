@@ -37,6 +37,7 @@ from reflowfy.execution.record_rate import (
     JobPacer,
     RateOf,
     cached_rate_of,
+    database_error_fields,
     database_give_back,
     database_rate_of,
     database_take,
@@ -268,12 +269,12 @@ class WorkerExecutor(JobParking):
         planned = _record_rate_of(metadata)
         try:
             rate = await self._record_rates(key)
-        except Exception:
+        except Exception as exc:
             # Fails open like the claim: no job waits on a lookup of a limit it may not have.
             logger.warning(
                 "Could not read the run's record rate limit; sending at the planned rate",
                 exc_info=True,
-                extra={"event": "record_rate_lookup_failed"},
+                extra={"event": "record_rate_lookup_failed", **database_error_fields(exc)},
             )
             rate = None
         if (rate is None and planned is None) or rate == 0:
@@ -859,7 +860,7 @@ class WorkerExecutor(JobParking):
                 dest_start = time.time()
                 try:
                     progress = pacer.progress(window, offset, plan_total) if pacer else None
-                    with record_rate_scope(pacer, progress):
+                    with record_rate_scope(pacer, progress, pipeline=pipeline):
                         await destination.send_with_retry(transformed_records, runtime_params)
                 finally:
                     if pacer is not None:

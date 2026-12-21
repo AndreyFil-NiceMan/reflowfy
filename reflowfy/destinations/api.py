@@ -14,7 +14,7 @@ from reflowfy.core.http_errors import (
     log_response_body,
     retry_after_seconds,
 )
-from reflowfy.core.record_rate import current_pacer, pay_once, report_sent
+from reflowfy.core.record_rate import observing_sends, pay_once, report_sent
 from reflowfy.destinations.delivered import mark_written, still_to_send
 from reflowfy.core.record_templates import fill, fill_value, has_placeholders
 from reflowfy.destinations.base import BaseDestination, RetryConfig
@@ -197,6 +197,7 @@ class ApiDestination(BaseDestination):
         }
         super().__init__(config, retry_config)
         # A record rate limit: one token per request; a single batch request cannot follow one.
+        self.reports_acks = bool(per_record)
         self.record_pacing = "per_request" if per_record else "refuse"
         # A function is not config: its repr is an address (like Kafka's headers=).
         self._headers_fn = headers_fn
@@ -272,11 +273,13 @@ class ApiDestination(BaseDestination):
             ValueError: If a per-record URL names a field a record lacks.
         """
         if self.config.get("per_record"):
-            await self._send_per_record(records)
+            await self._send_per_record(records, metadata)
             return
         await self._request(self.config["url"], self.config.get("body"), self.config.get("params"))
 
-    async def _send_per_record(self, records: List[Any]) -> None:
+    async def _send_per_record(
+        self, records: List[Any], metadata: Optional[Dict[str, Any]] = None
+    ) -> None:
         """One request per record, many in flight; the first failure stops the rest.
 
         Every request is built first, so a record whose URL, params or headers cannot
@@ -326,8 +329,8 @@ class ApiDestination(BaseDestination):
                 failures.append(failure)
                 return
             mark_written(self, index)
-            if current_pacer() is not None:
-                report_sent(type(self).__name__, [records[index]])
+            if observing_sends():
+                await report_sent(type(self).__name__, [records[index]], metadata)
 
         await for_each_concurrently(pending, concurrency, send_one)
         if failures:

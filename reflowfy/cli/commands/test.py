@@ -200,6 +200,7 @@ def _send_job(
     report: BatchReport,
     indent: str = "",
     rates: Optional[RunRates] = None,
+    pipeline: Any = None,
 ) -> None:
     """Send one job's records to its own resolved destination.
 
@@ -226,7 +227,7 @@ def _send_job(
                 paced["job_wait"] = await rates.wait_for_job()
                 paced["started"] = time.monotonic()
                 progress = pacer.progress(records, 0, len(records)) if pacer else None
-                with record_rate_scope(pacer, progress):
+                with record_rate_scope(pacer, progress, pipeline=pipeline):
                     await destination.send_with_retry(records, job_params)
             finally:
                 # A duck-typed destination may have no close().
@@ -303,12 +304,14 @@ def run_batch(
     report.record_rate_limit = rates.record_rate_limit
 
     def send(destination: Any, records: List[Any], job_params: Dict[str, Any]) -> None:
-        _send_job(destination, records, job_params, opts, report, indent, rates)
+        _send_job(destination, records, job_params, opts, report, indent, rates, job_pipeline)
+
+    # Use the same instance for routing and observing the write.
+    job_pipeline = private_copy(pipeline)
 
     def go(session: Session) -> None:
-        # A private copy: the run instruments define_transformations on it.
         result = execute(
-            private_copy(pipeline),
+            job_pipeline,
             flat_params,
             lambda: source,
             session,

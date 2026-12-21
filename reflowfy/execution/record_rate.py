@@ -54,6 +54,13 @@ RATE_CACHE_PRUNE_SIZE = 256  # runs remembered before expired entries are droppe
 HOLD_SECONDS = 1.0  # how long a worker keeps a run's unused tokens for its next job
 
 
+def database_error_fields(error: Exception) -> Dict[str, str]:
+    """Extract the driver's SQLSTATE without serializing SQL, parameters or the DSN."""
+    driver = getattr(error, "orig", error)
+    state = getattr(driver, "sqlstate", None) or getattr(driver, "pgcode", None)
+    return {"db_error_type": type(driver).__name__, "db_sqlstate": str(state or "unknown")}
+
+
 def tokens_for(destination: Any, records: List[Any]) -> int:
     """Record-rate tokens a send takes: one per record per destination it goes to (a
     ``pipeline_destination``, paced ``none``, takes none)."""
@@ -216,12 +223,16 @@ class HeldTokens:
     async def _return(self, key: str, n: int) -> None:
         try:
             await self._give_back(key, n)
-        except Exception:
+        except Exception as exc:
             logger.warning(
                 "Could not give %d unused record-rate tokens back (database error)",
                 n,
                 exc_info=True,
-                extra={"event": "record_rate_give_back_failed", "tokens": n},
+                extra={
+                    "event": "record_rate_give_back_failed",
+                    "tokens": n,
+                    **database_error_fields(exc),
+                },
             )
 
     async def close(self) -> None:
@@ -378,13 +389,17 @@ class JobPacer:
                 taken_at = asyncio.get_running_loop().time()
                 try:
                     got = await self._take(self.key, want)
-                except Exception:
+                except Exception as exc:
                     backoff = min(max(backoff * 2, 1.0), DB_BACKOFF_MAX_SECONDS)
                     logger.warning(
                         "Could not take record-rate tokens (database error); retrying in %.0fs",
                         backoff,
                         exc_info=True,
-                        extra={"event": "record_rate_db_error", "retry_in_seconds": backoff},
+                        extra={
+                            "event": "record_rate_db_error",
+                            "retry_in_seconds": backoff,
+                            **database_error_fields(exc),
+                        },
                     )
                     await self._wait(backoff)
                     continue

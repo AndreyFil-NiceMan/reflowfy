@@ -1492,3 +1492,19 @@ def test_the_totals_count_stopped_jobs_and_are_none_without_a_limit(db):
         "jobs_parked": 0,
         "parks": 0,
     }
+
+
+def test_idle_parked_run_does_not_rescan_stats_or_rewrite_counts(db, monkeypatch):
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=5.0)
+    _add_jobs(db, 1, parked_sent=2, next_attempt_at=_now() + timedelta(minutes=1))
+    runner = _runner(db)
+    track = _track(time.time())
+    reads = []
+    monkeypatch.setattr(runner.job_manager, "record_rate_totals", lambda key: reads.append(key))
+    monkeypatch.setattr(runner, "_sync_counts_from_db", lambda key: pytest.fail("idle write"))
+    for _ in range(10):
+        assert _step(runner, track) is None
+    assert reads == ["e"]
+    track["sized_at"] -= loop_mod.RECORD_RATE_SIZE_SECONDS
+    assert _step(runner, track) is None
+    assert reads == ["e", "e"]

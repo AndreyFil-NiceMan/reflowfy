@@ -385,3 +385,16 @@ def test_a_batch_outside_a_run_makes_its_own_buckets() -> None:
 
     assert report.record_rate_limit == 6000
     assert report.record_rate_tokens == 25
+
+
+def test_live_cli_observes_each_success_and_dry_run_observes_none(monkeypatch):
+    observed = []
+
+    def observe(self, record, name, params):
+        observed.append((record["n"], name))
+
+    monkeypatch.setattr(_Limited, "on_record_sent", observe)
+    run_pipeline_test(_Limited(), {}, TestOptions(dry_run=True))
+    assert observed == []
+    run_pipeline_test(_Limited(), {}, TestOptions())
+    assert observed == [(i, "_Clocked") for i in range(25)]

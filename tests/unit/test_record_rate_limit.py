@@ -663,8 +663,14 @@ async def test_an_optional_fan_out_target_does_not_hide_the_rate_limit(error) ->
 
 async def test_a_fan_out_takes_a_token_per_record_and_destination() -> None:
     a, b, recorder = _Collect(tag="a"), _Collect(tag="b"), _Recorder()
-    with record_rate_scope(recorder):
+    writes = []
+
+    async def observe(record, name, params):
+        writes.append(record["id"])
+
+    with record_rate_scope(recorder, pipeline=SimpleNamespace(on_record_sent=observe)):
         await fan_out(a, b).send_with_retry([{"id": 1}, {"id": 2}])
+    assert sorted(writes) == [1, 1, 2, 2]
     assert sorted(recorder.acquired) == [2, 2]
 
 
@@ -1526,3 +1532,58 @@ async def test_api_progress_only_after_success(monkeypatch, caplog):
         for r in caplog.records
         if getattr(r, "event", None) == "record_rate_sent"
     ] == [[1], [2]]
+
+
+async def test_worker_hook_sees_success_and_cannot_retry_a_write(
+    worker_db, db_file, monkeypatch, caplog
+):
+    destination = _Sent()
+    _register(monkeypatch, destination)
+    observed = []
+
+    async def observe(record, name, params):
+        assert record in destination.sent
+        observed.append((record["id"], name))
+        if record["id"] == 1:
+            raise RuntimeError("private value")
+
+    monkeypatch.setattr(pipeline_registry.get(PIPE), "on_record_sent", observe, raising=False)
+    RateLimiter(worker_db).ensure_bucket(record_bucket_key(PIPE, "e"), 6000)
+    assert await _run(db_file, _payload(6000))
+    assert observed == [(0, "_Sent"), (1, "_Sent"), (2, "_Sent")]
+    assert len(destination.sent) == 3
+    assert "private value" not in caplog.text
+    assert any(getattr(r, "event", None) == "record_sent_hook_failed" for r in caplog.records)
+
+
+async def test_hook_skips_failed_requests_and_does_not_leak(monkeypatch):
+    observed = []
+    attempts = []
+    dest = ApiDestination(url="http://x/items", per_record=True, retry_config=_NO_WAIT)
+    dest.send_concurrency = 1
+
+    async def request(url, body, params, headers=None):
+        attempts.append(body["id"])
+        if len(attempts) == 1:
+            raise DestinationError("api", "HTTP 503")
+
+    def observe(record, name, params):
+        observed.append((record["id"], name, params["tag"]))
+
+    monkeypatch.setattr(dest, "_request", request)
+    with record_rate_scope(None, pipeline=SimpleNamespace(on_record_sent=observe)):
+        await dest.send_with_retry([{"id": 1}, {"id": 2}], {"tag": "a"})
+    await dest.send_with_retry([{"id": 3}])
+    assert attempts == [1, 1, 2, 3]
+    assert observed == [(1, "ApiDestination", "a"), (2, "ApiDestination", "a")]
+
+
+async def test_recovery_error_exposes_driver_sqlstate(caplog):
+    class Unavailable(RuntimeError):
+        orig = SimpleNamespace(sqlstate="57P03")
+
+    error = Unavailable("database unavailable")
+    pacer, sleeps = _pacer(_Bucket(error, 1))
+    await pacer.acquire(1)
+    assert sleeps.slept == [1]
+    assert any(getattr(r, "db_sqlstate", None) == "57P03" for r in caplog.records)

@@ -110,6 +110,7 @@ ASYNC_CAPABLE_HOOKS: Tuple[str, ...] = (
     "define_transformations",
     "define_destination",
     "should_apply_transformation",
+    "on_record_sent",
 )
 """Pipeline hooks that may be ``async def``: the job runner awaits them."""
 
@@ -975,6 +976,17 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             ...     return 6000  # 100 jobs/s for dev
         """
         return self.rate_limit
+
+    def on_record_sent(
+        self, record: Any, destination: str, runtime_params: P
+    ) -> "None | Awaitable[None]":
+        """Observe a successful write in a worker or a live CLI test (sync or async).
+
+        Called per destination with its class name and the transformed record. Treat
+        inputs as read-only. Requests may complete concurrently. Batches report after
+        success. A job replay can report a write again. Keep this hook short and use
+        it for observation only: errors are logged and never retry the write.
+        """
 
     def define_record_rate_limit(self, runtime_params: P) -> Optional[float]:
         """Records sent per minute for this run, every worker together (None: no limit).

@@ -11,11 +11,15 @@ Only a record's first attempt costs a token: :func:`first_attempts` marks one se
 (retries included) and :func:`pay_once` skips a request that already paid in it.
 """
 
+import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Generator, List, Optional, Protocol, Set
 
+from reflowfy.core.async_utils import call_hook
 from reflowfy.core.exceptions import PipelineError
+
+logger = logging.getLogger(__name__)
 
 
 class RecordPacer(Protocol):
@@ -54,23 +58,51 @@ Progress = Callable[[str, List[Any]], None]
 _progress: ContextVar[Optional[Progress]] = ContextVar("reflowfy_record_progress", default=None)
 
 
-def report_sent(destination: str, records: List[Any]) -> None:
+_sent_hook: ContextVar[Optional[Callable[..., Any]]] = ContextVar("record_sent_hook", default=None)
+
+
+def observing_sends() -> bool:
+    return _sent_hook.get() is not None or _progress.get() is not None
+
+
+async def report_sent(destination: str, records: List[Any], params: Any) -> None:
     """A successful destination call, independent of token acquisition and retries."""
     progress = _progress.get()
     if progress is not None:
         progress(destination, records)
+    hook = _sent_hook.get()
+    if hook is not None:
+        for record in records:
+            try:
+                await call_hook(hook, record, destination, params)
+            except Exception as exc:
+                # The write already succeeded. Never put it back into retry handling.
+                logger.warning(
+                    "on_record_sent failed after a successful %s write (%s)",
+                    destination,
+                    type(exc).__name__,
+                    extra={"event": "record_sent_hook_failed", "destination_type": destination},
+                )
 
 
 @contextmanager
 def record_rate_scope(
-    pacer: Optional[RecordPacer], progress: Optional[Progress] = None
+    pacer: Optional[RecordPacer], progress: Optional[Progress] = None, *, pipeline: Any = None
 ) -> Generator[None, None, None]:
     """Make ``pacer`` the one destinations take tokens from inside this block (None: none)."""
+    hook = getattr(pipeline, "on_record_sent", None)
+    if hook is not None:
+        from reflowfy.core.abstract_pipeline import AbstractPipeline
+
+        if getattr(hook, "__func__", None) is AbstractPipeline.on_record_sent:
+            hook = None
+    callback = _sent_hook.set(hook)
     token = _pacer.set(pacer)
     observer = _progress.set(progress if pacer is not None else None)
     try:
         yield
     finally:
+        _sent_hook.reset(callback)
         _progress.reset(observer)
         _pacer.reset(token)
 

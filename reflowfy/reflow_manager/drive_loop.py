@@ -392,11 +392,17 @@ class DriveLoop:
             track["in_flight_cap"] = float(cap)
             return cap
         now = time.time()
-        # Read on every pass until a job has finished under the limit, then every 30 s: a
-        # run of small jobs must not sit at the floor for its first 30 s.
-        if not track.get("records_per_job") or (
-            now - track.get("sized_at", 0.0) >= RECORD_RATE_SIZE_SECONDS
+        # Avoid aggregating every job's JSON stats on every idle poll. Sample again
+        # at the first completion, and periodically for parked or retried jobs.
+        first_completion = not track.get("records_per_job") and track.get("finished") != track.get(
+            "sized_finished"
+        )
+        if (
+            "sized_at" not in track
+            or first_completion
+            or now - track["sized_at"] >= RECORD_RATE_SIZE_SECONDS
         ):
+            track["sized_finished"] = track.get("finished", 0.0)
             totals = self.job_manager.record_rate_totals(execution_id)
             track["records_per_job"] = totals["records"] / totals["jobs_limited"] if totals else 0.0
             track["sized_at"] = now
@@ -537,12 +543,13 @@ class DriveLoop:
             jobs = self.job_manager.get_pending_jobs(
                 execution_id, limit=min(free_slots, DISPATCH_FETCH_LIMIT)
             )
-            if cap < MAX_IN_FLIGHT_JOBS:
+            if jobs and cap < MAX_IN_FLIGHT_JOBS:
                 jobs = self._within_cap(execution_id, jobs, cap - in_flight)
-            sent = await self._send_jobs(
-                execution_id, rate_limit_key, effective_rate_limit, driver_id, jobs
-            )
-            self._sync_counts_from_db(execution_id)
+            if jobs:
+                sent = await self._send_jobs(
+                    execution_id, rate_limit_key, effective_rate_limit, driver_id, jobs
+                )
+                self._sync_counts_from_db(execution_id)
         if not sent:
             # Window full, nothing pending, or the send failed: wait, but return the
             # pooled connection first (the count query opened a transaction; holding it

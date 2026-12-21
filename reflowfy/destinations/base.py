@@ -20,6 +20,7 @@ from reflowfy.core.record_rate import (
     RecordRateNotSupported,
     current_pacer,
     first_attempts,
+    observing_sends,
     report_sent,
 )
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
@@ -56,6 +57,7 @@ class BaseDestination(ABC):
     """
 
     record_pacing: RecordPacing = "batch"
+    reports_acks = False  # API and Kafka observe individual successes, even on partial failure
 
     def __init__(self, config: Dict[str, Any], retry_config: Optional[RetryConfig] = None):
         """
@@ -200,6 +202,13 @@ class BaseDestination(ABC):
         pacer = current_pacer()
         if pacer is None or self.record_pacing == "none" or not records:
             await self._send_retrying(records, metadata)
+            if (
+                records
+                and not self.reports_acks
+                and self.record_pacing != "none"
+                and observing_sends()
+            ):
+                await report_sent(type(self).__name__, records, metadata)
             return
         if self.record_pacing == "refuse":
             raise RecordRateNotSupported(
@@ -220,7 +229,8 @@ class BaseDestination(ABC):
             part = records[start : start + size]
             await pacer.acquire(len(part))
             await self._send_retrying(part, metadata)
-            report_sent(type(self).__name__, part)
+            if not self.reports_acks and observing_sends():
+                await report_sent(type(self).__name__, part, metadata)
             start += len(part)
 
     async def _send_retrying(self, records: List[Any], metadata: Optional[Dict[str, Any]]) -> None:
