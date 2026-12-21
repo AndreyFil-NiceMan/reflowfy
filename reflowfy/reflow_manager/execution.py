@@ -2,8 +2,8 @@
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Dict, Any, List, Mapping, Optional, Tuple, cast
-from sqlalchemy import and_, exists, or_
+from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Tuple, cast
+from sqlalchemy import and_, exists, or_, update
 from sqlalchemy.orm import Session
 from reflowfy.store.models import Execution, Job
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
@@ -77,6 +77,18 @@ def with_live_counts(row: Dict[str, Any], counts: Mapping[str, int]) -> Dict[str
     the end), so a running execution listed 0 jobs completed while its jobs finished.
     """
     return {**row, **count_columns(counts)}
+
+
+class DriverSnapshot(NamedTuple):
+    """Execution controls observed at the same instant as the lease renewal."""
+
+    state: str
+    changed: bool
+    job_rate: Optional[float]
+    record_rate: Optional[float]
+
+    def dispatch_rate(self, planned: Optional[float]) -> Optional[float]:
+        return (self.job_rate if self.changed else planned) or None
 
 
 class ExecutionManager:
@@ -492,14 +504,26 @@ class ExecutionManager:
 
     def heartbeat_driver(self, execution_id: str, driver_id: str) -> bool:
         """Refresh this driver's lease. False if another loop has taken over."""
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        alive = (
-            self.db.query(Execution)
-            .filter(Execution.execution_id == execution_id, Execution.driver_id == driver_id)
-            .update({"driver_heartbeat_at": now}, synchronize_session=False)
-        )
+        return self.heartbeat_snapshot(execution_id, driver_id) is not None
+
+    def heartbeat_snapshot(self, execution_id: str, driver_id: str) -> Optional[DriverSnapshot]:
+        """Renew the lease and read both limits without three follow-up SELECTs."""
+        row = self.db.execute(
+            update(Execution)
+            .where(Execution.execution_id == execution_id, Execution.driver_id == driver_id)
+            .values(driver_heartbeat_at=datetime.now(timezone.utc).replace(tzinfo=None))
+            .returning(
+                Execution.state,
+                Execution.rate_limit_changed_at,
+                Execution.rate_limit,
+                Execution.record_rate_limit,
+            )
+            .execution_options(synchronize_session=False)
+        ).first()
         self.db.commit()
-        return alive == 1
+        if row is None:
+            return None
+        return DriverSnapshot(row[0], row[1] is not None, row[2], row[3])
 
     def release_drivers_on_host(self, hostname: str) -> int:
         """Free every lease held on ``hostname``: a dispatch loop's (``<host>:<pid>:<rand>``),

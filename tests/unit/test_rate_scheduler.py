@@ -211,3 +211,86 @@ async def test_temporary_outage_retries_without_granting_a_free_send(sessions):
         pacer = JobPacer("k", 60, BudgetClient(client, JobStats()), 1, sleep=wait)
         await pacer.acquire(1)
         assert waits == [1] and len(calls) == 2 and pacer.tokens == 1
+
+
+async def test_fifo_time_is_not_spent_from_the_lifetime_of_a_new_grant(monkeypatch):
+    loop = asyncio.get_running_loop()
+    before = loop.time
+    elapsed = 0
+    monkeypatch.setattr(loop, "time", lambda: before() + elapsed)
+    calls = []
+
+    async def take(key, want):
+        nonlocal elapsed
+        calls.append(want)
+        elapsed += 3
+        return Grant(2, 10, revision=1, observed_at=before())
+
+    pacer = JobPacer("k", 600, take, 2)
+    await pacer.acquire(1)
+    await pacer.acquire(1)
+    assert calls == [2]
+    assert pacer.wait_seconds == pytest.approx(3, abs=0.1)
+
+
+async def test_a_scheduled_batch_requeues_immediately_after_partial_grants():
+    async def no_worker_sleep(seconds):
+        pytest.fail(f"Worker added a second delay of {seconds}")
+
+    async def take(key, want):
+        return Grant(min(25, want), 100, revision=0)
+
+    pacer = JobPacer("k", 6000, take, 100, sleep=no_worker_sleep)
+    await pacer.acquire(100)
+    assert pacer.tokens == 100
+
+
+def test_hints_limit_queue_delay_and_never_request_more_than_needed(monkeypatch):
+    budget = service.Budget(count=1, rate=100, remaining=0, revision=0)
+    monkeypatch.setattr(service.time, "monotonic", lambda: budget._observed)
+    assert budget.delay(100, 2) == pytest.approx(0.25)
+    assert budget.delay(100, 6) == pytest.approx(0.10)
+    assert budget.delay(1, 6) == pytest.approx(0.01)
+    budget.remaining = 12
+    assert budget.delay(100, 6) == 0
+    budget.rate = 0
+    assert budget.delay(1, 1) == 0
+
+
+async def test_cached_refill_time_never_authorizes_a_replaced_claim(sessions):
+    with sessions() as db:
+        running(db)
+    scheduler = RateScheduler(sessions)
+    hint = service.Budget(count=1, rate=100, remaining=0, revision=1)
+    scheduler.hints.update({str(i): hint for i in range(1024)})
+    await scheduler.refill(request_for())
+    assert len(scheduler.hints) == 1024 and "0" not in scheduler.hints
+    scheduler.hints["e"] = hint
+    with sessions() as db:
+        db.get(Job, "a").claimed_by = "replacement"
+        db.commit()
+    with pytest.raises(HTTPException) as exc:
+        await scheduler.refill(request_for())
+    assert exc.value.status_code == 409 and "e" not in scheduler.hints
+
+
+async def test_cancelled_fifo_waiter_releases_its_place():
+    queue = service._RefillQueue()
+    seen = []
+
+    async def enter():
+        async with queue.turn() as depth:
+            seen.append(depth)
+
+    async with queue.turn() as first:
+        assert first == 1
+        aborted = asyncio.create_task(enter())
+        other = asyncio.create_task(enter())
+        await asyncio.sleep(0)
+        assert queue.depth == 3
+        aborted.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await aborted
+        assert queue.depth == 2
+    await other
+    assert seen == [1] and queue.depth == 0

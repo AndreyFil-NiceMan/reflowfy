@@ -73,3 +73,45 @@ For rolling upgrades, deploy compatible manager and worker images with the flag
 disabled first, then enable it. Keep the manager endpoint reachable until scheduled
 workers have drained on rollback. Disabling scheduling restores direct worker
 access to the shared bucket. No schema migration is required.
+
+### What the scheduler waits for
+
+The manager remembers the latest balance and observation time for up to 1,024
+executions. It uses that information only to decide when to try the next refill.
+Every grant still requires a current claim and a locked PostgreSQL balance.
+With more than two waiting requests, it aims for shorter turns to share capacity.
+The manager releases database connections while sleeping. Workers can immediately
+request another partial grant for an atomic batch. The lifetime of a new grant
+starts on receipt. Scheduled wait statistics include refill round trips.
+
+On slow runs the manager wakes at the predicted token deadline and checks for
+rate changes at the usual poll interval. It reads both limits and execution
+state from the lease renewal. For faster runs, two early polls help estimate the
+job size while the first jobs are running. The normal polling interval resumes
+after these probes.
+
+### Reproducing the measurements
+
+For an isolated pacing test use a disposable PostgreSQL database with Reflowfy's
+schema. Set `DATABASE_URL` and run `PYTHONPATH=. python scripts/bench_rate_scheduler.py --repeat 3`.
+The script creates and removes its own executions. It compares direct access
+and a loopback HTTP manager with the same empty starting balance. It counts
+SQL statements against the bucket using SQLAlchemy events during acquisition.
+A sender is an asynchronous task. The test excludes Kafka, parking, destination
+latency and the initial dispatch reservation. Results include time until the
+last sender receives its first grant. Larger batches and contention can make
+that latency higher even when aggregate throughput is close to target.
+
+For full delivery timing, use a disposable distributed stack with six workers,
+the test sink and the `dist_record_rate` pipeline. Set `E2E_DIST_MANAGER_URL`,
+`E2E_DIST_SINK_URL` and `E2E_DIST_SINK_INTERNAL_URL` as needed.
+
+- `python scripts/bench_record_rate.py --profile scheduler` tests four workloads
+  covering 1, 20 and 50 records per job.
+- `python scripts/bench_record_rate.py --profile slow` sends 100 records in one
+  job at five per minute. Allow about 20 minutes.
+
+Compare runs with the same worker count, polling and deployment settings.
+Each JSON result includes delivery gaps, refill and park counts, missing IDs
+and duplicates. The sink's elapsed time starts at the first receipt. The
+reported wall time also includes setup and waiting for the final job state.

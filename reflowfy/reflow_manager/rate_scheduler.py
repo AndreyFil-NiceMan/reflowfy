@@ -2,11 +2,14 @@
 
 import asyncio
 import math
-from typing import Callable, Dict, List, Optional
+import time
+from collections import OrderedDict
+from contextlib import asynccontextmanager
+from typing import AsyncGenerator, Callable, Dict, List, Optional
 from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 from sqlalchemy.orm import Session, load_only
 
 from reflowfy.core.api_auth import BUDGET_PATH
@@ -15,6 +18,23 @@ from reflowfy.store.models import Execution, Job, RateLimitState
 from reflowfy.store.rate_budget import reserve, version
 from reflowfy.store.states import ExecutionState, JobState
 from reflowfy.store.token_bucket import RECORDS_SUFFIX, record_bucket_key, refill, utc_now
+
+
+class _RefillQueue:
+    """Track queued requests including the current holder, even on cancellation."""
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.depth = 0
+
+    @asynccontextmanager
+    async def turn(self) -> AsyncGenerator[int, None]:
+        self.depth += 1
+        try:
+            async with self.lock:
+                yield self.depth
+        finally:
+            self.depth -= 1
 
 
 class RequestBudget(BaseModel):
@@ -29,6 +49,22 @@ class Budget(BaseModel):
     rate: float
     revision: int
     remaining: float
+    _observed: float = PrivateAttr(default_factory=time.monotonic)
+
+    def delay(self, want: int, depth: int) -> float:
+        """When a useful grant should be available. Never authorize from a hint."""
+        if self.rate <= 0:
+            return 0.0
+        # Let a queue of competitors rotate sooner. Keep two-token turns
+        # when possible so moderate rates still amortize the HTTP/SQL cost.
+        target = max(1, int(self.rate / 4))
+        # Aim for a rotation in 600 ms across the active queue. One or two
+        # callers still get the full quarter-second turn.
+        if depth > 2:
+            target = min(target, max(2, int(self.rate * 0.6 / depth)))
+        target = min(want, LEASE_MAX, target)
+        due = self._observed + (target - self.remaining) / self.rate
+        return max(0.0, due - time.monotonic())
 
 
 def _available(row: RateLimitState) -> float:
@@ -43,7 +79,9 @@ class RateScheduler:
 
     def __init__(self, sessions: Callable[[], Session]) -> None:
         self.sessions = sessions
-        self.queues: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        # Keep only timing hints. Every grant still locks and validates its claim.
+        self.hints: OrderedDict[str, Budget] = OrderedDict()
+        self.queues: WeakValueDictionary[str, _RefillQueue] = WeakValueDictionary()
 
     @staticmethod
     def allocate(db: Session, execution_id: str, ids: List[str], estimate: float) -> Dict[str, str]:
@@ -134,18 +172,26 @@ class RateScheduler:
             return result
 
     async def refill(self, request: RequestBudget) -> Budget:
-        queue = self.queues.setdefault(request.execution_id, asyncio.Lock())
-        async with queue:
+        queue = self.queues.setdefault(request.execution_id, _RefillQueue())
+        async with queue.turn() as depth:
+            key = request.execution_id
+            hint = self.hints.pop(key, None)
+            delay = hint.delay(request.want, depth) if hint else 0.0
+            if 0 < delay <= 0.25:
+                # Queue in arrival order without holding a database connection.
+                await asyncio.sleep(delay)
             result = await asyncio.to_thread(self._take, request)
             if result is not None and not result.count:
-                target = min(request.want, max(1, int(result.rate / 4)))
-                delay = (target - result.remaining) / result.rate
-                if delay <= 0.5:
-                    # Keep our place in line, release every DB lock and connection.
-                    await asyncio.sleep(delay)
+                # A cold manager or competing replica may have changed the balance.
+                retry = result.delay(request.want, depth)
+                if 0 < retry <= 0.5 - min(delay, 0.25):
+                    await asyncio.sleep(retry)
                     result = await asyncio.to_thread(self._take, request)
             if result is None:
                 raise HTTPException(409, "Record budget no longer available for this claim")
+            self.hints[key] = result
+            if len(self.hints) > 1024:
+                self.hints.popitem(last=False)
             return result
 
 

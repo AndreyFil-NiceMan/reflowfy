@@ -447,16 +447,24 @@ class JobPacer:
                     if self._revision is not None and self._revision != got.revision:
                         self._held = 0
                     self._revision = got.revision
+                    # The manager can wait in a FIFO before issuing a grant. A
+                    # newly issued grant must not expire during that queue wait.
+                    received = asyncio.get_running_loop().time()
+                    if got.observed_at is not None:
+                        self.wait_seconds += received - taken_at
+                    taken_at = received
                 self._follow(got.rate)
                 if shrink:
                     n = min(n, self._lease)
                 self._hold(got.count, taken_at)
+                if got.revision is not None and got.count:
+                    # Rejoin the FIFO as soon as more is needed. Sleeping again
+                    # here penalizes batched sends and workers at the tail.
+                    continue
                 if got.observed_at is not None and got.rate > 0:
                     misses = 0 if got.count else misses + 1
                     if self._held >= n and got.remaining < 1:
-                        # Amortize the scheduler round trip over a quarter-second grant.
-                        horizon = 0.25 if got.revision is not None else 0.05
-                        target = min(want, max(1, int(got.rate * horizon)))
+                        target = min(want, max(1, int(got.rate * 0.05)))
                         # Give an already waiting worker first chance at the next
                         # refill. Keep this grace period below 3 ms and 3% of a slot.
                         grace = min(0.003, 0.03 / got.rate)
