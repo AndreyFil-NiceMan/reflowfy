@@ -374,16 +374,22 @@ def test_refill_accrues_and_is_capped() -> None:
     assert token_bucket.refill(1.0, later, later - timedelta(seconds=5), 10.0, 10.0) == 1.0
 
 
-async def test_take_grants_what_it_holds_and_says_when_the_bucket_is_gone(db, db_file) -> None:
+async def test_take_grants_what_it_holds_and_says_when_the_bucket_is_gone(
+    db, db_file, monkeypatch
+) -> None:
     RateLimiter(db).ensure_bucket("k", 60.0)  # 1 token/s, starts with 1, capacity 1
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
     take = database_take(async_sessionmaker(engine, expire_on_commit=False))
     try:
-        assert await take("k", 5) == (1, 1.0)  # a partial grant, and the bucket's rate
-        assert await take("k", 5) == (0, 1.0)  # empty until a token accrues
+        now = token_bucket.utc_now()
+        monkeypatch.setattr(token_bucket, "utc_now", lambda: now)
+        assert await take("k", 5) == token_bucket.Grant(1, 1.0)
+        assert await take("k", 5) == token_bucket.Grant(0, 1.0)
+        now += timedelta(milliseconds=750)
+        assert await take("k", 5) == token_bucket.Grant(0, 1.0, 0.75)
         assert await take("missing", 1) is None
         RateLimiter(db).set_bucket_rate("k", 0.0)  # the limit lifted mid-run
-        assert await take("k", 500) == (500, 0.0)  # grants anything, counts nothing
+        assert await take("k", 500) == token_bucket.Grant(500, 0.0)
         rate_of = database_rate_of(async_sessionmaker(engine, expire_on_commit=False))
         assert await rate_of("k") == 0.0
         assert await rate_of("missing") is None
@@ -403,7 +409,7 @@ class _Bucket:
         self.asked: List[int] = []
         self.rate: Optional[float] = None
 
-    async def __call__(self, key: str, want: int) -> Optional[Tuple[int, float]]:
+    async def __call__(self, key: str, want: int) -> Optional[token_bucket.Grant]:
         self.asked.append(want)
         grant = self.grants.pop(0) if self.grants else want
         if isinstance(grant, BaseException):
@@ -415,7 +421,7 @@ class _Bucket:
         else:
             n = grant
         assert self.rate is not None
-        return min(n, want), self.rate
+        return token_bucket.Grant(min(n, want), self.rate)
 
 
 class _Sleeps:
@@ -1441,3 +1447,32 @@ async def test_closing_a_worker_that_never_paced_reads_nothing() -> None:
     executor = WorkerExecutor(database_url="sqlite+aiosqlite:///:memory:")
     await executor.close()
     assert "_held_tokens" not in executor.__dict__
+
+
+@pytest.mark.parametrize(
+    "rpm, count, elapsed, expected_wait",
+    [(60, 1, 0.9, 0.1), (600, 100, 0.0, 10.0), (6, 1, 8.0, 2.0)],
+)
+async def test_pacer_waits_only_for_available_capacity(rpm, count, elapsed, expected_wait):
+    now = 0.0
+
+    async def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    bucket = record_rate_mod.LocalBucket(rpm, clock=lambda: now)
+    await bucket.take("k", 1)
+    now += elapsed
+    pacer = JobPacer("k", rpm, bucket.take, count, sleep=sleep)
+    await pacer.acquire(count)
+    assert pacer.wait_seconds == pytest.approx(expected_wait)
+    assert pacer.tokens == count
+
+
+async def test_expired_tokens_cannot_be_spent_before_the_timer_runs() -> None:
+    given = _GivenBack()
+    held = HeldTokens(given, hold_seconds=1)
+    held.keep("k", 3, _now() - 2)
+    assert held.take("k", 1) == (0, 0.0)
+    await held.close()
+    assert given.returned == [("k", 3)]

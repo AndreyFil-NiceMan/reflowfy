@@ -10,8 +10,9 @@ whose ``refill_rate`` is 0 is a run whose record limit was lifted mid-run
 """
 
 import math
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional, Tuple
+from typing import Optional
 
 from sqlalchemy import case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,10 +52,25 @@ async def rate_of(session: AsyncSession, key: str) -> Optional[float]:
     return None if rate is None else float(rate)
 
 
-async def take(session: AsyncSession, key: str, want: int) -> Optional[Tuple[int, float]]:
+@dataclass(frozen=True)
+class Grant:
+    """Whole tokens taken and the bucket balance observed in the same operation."""
+
+    count: int
+    rate: float
+    remaining: float = 0.0
+
+    def refill_delay(self, missing: int) -> float:
+        """Wait for the next useful grant, never longer than a full bucket refill."""
+        # Capacity is max(1, rate). Only whole tokens can be withdrawn.
+        target = min(missing, max(1, int(self.rate)))
+        return max(0.0, target - self.remaining) / self.rate
+
+
+async def take(session: AsyncSession, key: str, want: int) -> Optional[Grant]:
     """Take up to ``want`` whole tokens from the bucket ``key``.
 
-    Returns how many it gave (maybe 0) and the bucket's rate in tokens per second as it
+    Returns the grant, remaining balance and rate in tokens per second as it
     is now, so a caller follows a rate changed mid-run. A rate of 0 means no limit: all
     of ``want`` is granted.
 
@@ -74,17 +90,17 @@ async def take(session: AsyncSession, key: str, want: int) -> Optional[Tuple[int
     rate = float(row.refill_rate)
     if rate <= 0:
         await session.rollback()  # the limit was lifted: nothing to count
-        return want, 0.0
+        return Grant(want, 0.0)
     now = utc_now()
     available = refill(row.tokens, row.last_update, now, row.refill_rate, row.max_tokens)
     granted = min(want, math.floor(available))
     if granted <= 0:
         await session.rollback()  # nothing taken: the refill is recomputed next time
-        return 0, rate
+        return Grant(0, rate, available)
     row.tokens = available - granted
     row.last_update = now
     await session.commit()
-    return granted, rate
+    return Grant(granted, rate, available - granted)
 
 
 async def give_back(session: AsyncSession, key: str, n: int) -> None:

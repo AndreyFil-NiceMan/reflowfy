@@ -40,7 +40,7 @@ logger = get_logger("worker.record_rate")
 
 # Takes up to n tokens from a bucket: how many it gave and the bucket's rate (tokens/s,
 # 0 = no limit now), or None if the bucket is gone.
-Take = Callable[[str, int], Awaitable[Optional[Tuple[int, float]]]]
+Take = Callable[[str, int], Awaitable[Optional[token_bucket.Grant]]]
 # The bucket's rate in tokens/s (0 = no limit now), or None if there is no bucket.
 RateOf = Callable[[str], Awaitable[Optional[float]]]
 # Puts n unused tokens back in a bucket (nothing if it is gone or unlimited).
@@ -82,7 +82,7 @@ class LocalBucket:
         self._at = clock()
         self._lock = threading.Lock()  # a child run may take from another thread
 
-    async def take(self, key: str, want: int) -> Optional[Tuple[int, float]]:
+    async def take(self, key: str, want: int) -> Optional[token_bucket.Grant]:
         """Up to ``want`` tokens now, and the rate in tokens/s (``key`` is not used)."""
         with self._lock:
             now = self._clock()
@@ -91,13 +91,13 @@ class LocalBucket:
             self._at = now
             granted = min(want, math.floor(self._tokens))
             self._tokens -= granted
-            return granted, self.rate_per_second
+            return token_bucket.Grant(granted, self.rate_per_second, self._tokens)
 
 
 def database_take(session_factory: Callable[[], Any]) -> Take:
     """A :data:`Take` that uses a session from ``session_factory`` per call."""
 
-    async def take(key: str, want: int) -> Optional[Tuple[int, float]]:
+    async def take(key: str, want: int) -> Optional[token_bucket.Grant]:
         async with session_factory() as session:
             return await token_bucket.take(session, key, want)
 
@@ -184,6 +184,11 @@ class HeldTokens:
         """Up to ``n`` of the run's tokens, and when they were taken from the bucket."""
         held = self._held.get(key)
         if held is None:
+            return 0, 0.0
+        # A delayed event loop can run the next job before the expiry callback.
+        if asyncio.get_running_loop().time() >= held.since + self._hold_seconds:
+            held.expiry.cancel()
+            self._expire(key)
             return 0, 0.0
         got = min(n, held.count)
         held.count -= got
@@ -326,11 +331,12 @@ class JobPacer:
                         "The execution ended while this job waited for its record rate limit; "
                         "the rest of its records were not sent"
                     )
-                granted, rate = got
-                self._follow(rate)
-                self._hold(granted, taken_at)
-                if self._held < n and rate > 0:
-                    wait = min(MAX_SLEEP_SECONDS, (n - self._held) / self.rate_per_second)
+                self._follow(got.rate)
+                self._hold(got.count, taken_at)
+                if self._held < n and got.rate > 0:
+                    # Another worker may take these tokens first. Always recheck.
+                    wait = min(MAX_SLEEP_SECONDS, got.refill_delay(n - self._held))
+                    wait = max(1e-6, wait)  # timestamp resolution of the stored balance
                     logger.debug(
                         "Waiting %.2fs for %d record-rate tokens",
                         wait,
