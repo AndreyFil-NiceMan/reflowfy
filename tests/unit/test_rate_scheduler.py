@@ -1,0 +1,296 @@
+"""Budget fencing across dispatch, claim, retries and rate revisions."""
+
+import asyncio
+from datetime import datetime
+
+import httpx
+import pytest
+from fastapi import FastAPI, HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from reflowfy.execution.record_rate import JobPacer
+from reflowfy.reflow_manager import rate_scheduler as service
+from reflowfy.reflow_manager.rate_limiter import RateLimiter, change_rate_limits
+from reflowfy.reflow_manager.rate_scheduler import RateScheduler, RequestBudget
+from reflowfy.store.models import Base, Execution, Job, RateLimitState
+from reflowfy.store.rate_budget import reserve, redeem, version
+from reflowfy.store.token_bucket import Grant, record_bucket_key
+from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_stats import JobStats
+from reflowfy.worker.rate_budget import BudgetClient
+
+pytestmark = pytest.mark.real_claim
+
+
+@pytest.fixture
+def sessions(tmp_path, monkeypatch):
+    monkeypatch.setenv("REFLOWFY_RATE_SCHEDULER_URL", "http://manager")
+    engine = create_engine(f"sqlite:///{tmp_path}/jobs.db")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    with factory() as db:
+        db.add(
+            Execution(execution_id="e", pipeline_name="p", state="running", record_rate_limit=600)
+        )
+        for key in ("a", "b", "c"):
+            db.add(Job(job_id=key, execution_id="e", job_payload={}, state="pending"))
+        RateLimiter(db).ensure_bucket(record_bucket_key("p", "e"), 600)
+        db.query(RateLimitState).update({"tokens": 10})
+        db.commit()
+    yield factory
+    engine.dispose()
+
+
+def request_for(claim="owner", job="a", want=10):
+    return RequestBudget(execution_id="e", job_id=job, claim=claim, want=want)
+
+
+def running(db, key="a"):
+    job = db.get(Job, key)
+    job.state = "running"
+    job.claimed_by = "owner"
+    db.commit()
+
+
+def test_dispatch_shares_a_durable_balance_and_protects_existing_owners(sessions):
+    with sessions() as db:
+        running(db, "c")
+        markers = RateScheduler.allocate(db, "e", ["a", "b", "c"], 10)
+        assert set(markers) == {"a", "b"}
+    with sessions() as db:
+        assert db.query(RateLimitState).one().tokens == 0
+        assert db.get(Job, "c").claimed_by == "owner"
+        for key, marker in markers.items():
+            assert redeem(marker, db.get(Job, key).claimed_by, 0) == 5
+            assert len(marker) <= 64
+        db.get(Execution, "e").state = "paused"
+        db.commit()
+        assert RateScheduler.allocate(db, "e", ["a"], 3) == {}
+
+
+def test_only_the_current_unexpired_marker_can_be_spent():
+    epoch = version(datetime(2026, 1, 1))
+    marker = reserve(3, epoch)
+    assert redeem(marker, marker, epoch) == 3
+    assert not redeem(marker, marker, epoch + 1)
+    assert not redeem(marker, reserve(3, epoch), epoch)
+    expired = reserve(3, epoch, ttl=-1)
+    assert not redeem(expired, expired, epoch)
+
+
+async def test_claim_consumes_reservation_even_if_the_message_is_replayed(sessions):
+    with sessions() as db:
+        db_url = str(db.bind.url).replace("sqlite:", "sqlite+aiosqlite:")
+        marker = RateScheduler.allocate(db, "e", ["a"], 3)["a"]
+    executor = WorkerExecutor(database_url=db_url)
+    try:
+        stats = JobStats()
+        stats.run_id, stats.budget_job_id, stats.reservation = "e", "a", marker
+        assert await executor._claim_job("a", stats) is None
+        assert stats.scheduled_rate == 600
+        pacer = await executor._pacer_for(stats, "p", "e", {}, lambda: 3)
+        await asyncio.wait_for(pacer.acquire(3), 2)
+        assert stats.preallocated == 3 and stats.refills == 0
+        assert stats.reservation is None
+        with sessions() as db:
+            assert db.get(Job, "a").claimed_by == stats.claim_token
+            db.get(Job, "a").state = "pending"
+            db.commit()
+        again = JobStats()
+        again.run_id = "e"
+        assert await executor._claim_job("a", again) is None
+        assert redeem(marker, again.saved_reservation, again.revision) == 0
+        assert RateScheduler(sessions)._take(request_for(stats.claim_token)) is None
+        with pytest.raises(RuntimeError):
+            await executor._claim_job("missing", again)
+    finally:
+        await executor.close()
+
+
+async def test_http_refill_validates_claim_and_follows_lifts_and_cancellation(
+    sessions, monkeypatch
+):
+    with sessions() as db:
+        running(db)
+    monkeypatch.setattr(service, "scheduler", RateScheduler(sessions))
+    app = FastAPI()
+    app.include_router(service.router)
+    stats = JobStats()
+    stats.run_id, stats.budget_job_id, stats.claim_token = "e", "a", "wrong"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://manager"
+    ) as client:
+        take = BudgetClient(client, stats)
+        assert await take("k", 10) is None
+        stats.claim_token = "owner"
+        grant = await take("k", 10)
+        assert grant.count == 3 and grant.rate == 10
+        with sessions() as db:
+            change_rate_limits(db, "e", {"record_rate_limit": 0})
+        lifted = await take("k", 10)
+        assert lifted.count == 10 and lifted.rate == 0 and lifted.revision > grant.revision
+        with sessions() as db:
+            db.get(Execution, "e").state = "cancelled"
+            db.commit()
+        assert await take("k", 10) is None
+        assert stats.refills == 2
+
+
+async def test_fifo_refills_release_connections_and_check_ownership_again(sessions):
+    scheduler = RateScheduler(sessions)
+    with sessions() as db:
+        running(db)
+        db.query(RateLimitState).update({"tokens": 0, "last_update": datetime(2099, 1, 1)})
+        db.commit()
+    task = asyncio.create_task(scheduler.refill(request_for(want=1)))
+    await asyncio.sleep(0.03)
+    with sessions() as db:
+        db.get(Job, "a").claimed_by = "different"
+        db.commit()
+    with pytest.raises(HTTPException) as exc:
+        await task
+    assert exc.value.status_code == 409
+
+
+async def test_partial_payment_from_an_old_revision_is_discarded():
+    grants = [Grant(1, 10, revision=1), Grant(1, 10, revision=2), Grant(1, 10, revision=2)]
+
+    async def take(key, want):
+        return grants.pop(0)
+
+    pacer = JobPacer("k", 600, take, 2, sleep=lambda _: asyncio.sleep(0))
+    await pacer.acquire(2)
+    assert not grants and pacer.tokens == 2
+
+
+async def test_scheduler_credential_is_scoped_and_auth_errors_are_permanent(sessions, monkeypatch):
+    from reflowfy.core.api_auth import BUDGET_PATH, install_api_auth
+    from reflowfy.core.exceptions import PipelineError
+
+    with sessions() as db:
+        running(db)
+    monkeypatch.setenv("REFLOWFY_API_TOKEN", "general")
+    monkeypatch.setenv("REFLOWFY_RATE_SCHEDULER_TOKEN", "worker")
+    monkeypatch.setattr(service, "scheduler", RateScheduler(sessions))
+    app = FastAPI()
+    install_api_auth(app, service="reflow-manager")
+    app.include_router(service.router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://manager"
+    ) as client:
+        assert (await client.post(BUDGET_PATH, json={})).status_code == 401
+        assert (
+            await client.get("/executions", headers={"Authorization": "Bearer worker"})
+        ).status_code == 401
+        stats = JobStats()
+        stats.run_id, stats.budget_job_id, stats.claim_token = "e", "a", "owner"
+        assert (await BudgetClient(client, stats)("k", 1)).count == 1
+        monkeypatch.setattr("reflowfy.worker.rate_budget.scheduler_token", lambda: "wrong")
+        with pytest.raises(PipelineError, match="401"):
+            await asyncio.wait_for(JobPacer("k", 600, BudgetClient(client, stats), 1).acquire(1), 2)
+
+
+async def test_temporary_outage_retries_without_granting_a_free_send(sessions):
+    calls = []
+
+    async def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"count": 1, "rate": 1, "remaining": 0, "revision": 1})
+
+    waits = []
+
+    async def wait(seconds):
+        waits.append(seconds)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://manager"
+    ) as client:
+        pacer = JobPacer("k", 60, BudgetClient(client, JobStats()), 1, sleep=wait)
+        await pacer.acquire(1)
+        assert waits == [1] and len(calls) == 2 and pacer.tokens == 1
+
+
+async def test_fifo_time_is_not_spent_from_the_lifetime_of_a_new_grant(monkeypatch):
+    loop = asyncio.get_running_loop()
+    before = loop.time
+    elapsed = 0
+    monkeypatch.setattr(loop, "time", lambda: before() + elapsed)
+    calls = []
+
+    async def take(key, want):
+        nonlocal elapsed
+        calls.append(want)
+        elapsed += 3
+        return Grant(2, 10, revision=1, observed_at=before())
+
+    pacer = JobPacer("k", 600, take, 2)
+    await pacer.acquire(1)
+    await pacer.acquire(1)
+    assert calls == [2]
+    assert pacer.wait_seconds == pytest.approx(3, abs=0.1)
+
+
+async def test_a_scheduled_batch_requeues_immediately_after_partial_grants():
+    async def no_worker_sleep(seconds):
+        pytest.fail(f"Worker added a second delay of {seconds}")
+
+    async def take(key, want):
+        return Grant(min(25, want), 100, revision=0)
+
+    pacer = JobPacer("k", 6000, take, 100, sleep=no_worker_sleep)
+    await pacer.acquire(100)
+    assert pacer.tokens == 100
+
+
+def test_hints_limit_queue_delay_and_never_request_more_than_needed(monkeypatch):
+    budget = service.Budget(count=1, rate=100, remaining=0, revision=0)
+    monkeypatch.setattr(service.time, "monotonic", lambda: budget._observed)
+    assert budget.delay(100, 2) == pytest.approx(0.25)
+    assert budget.delay(100, 6) == pytest.approx(0.10)
+    assert budget.delay(1, 6) == pytest.approx(0.01)
+    budget.remaining = 12
+    assert budget.delay(100, 6) == 0
+    budget.rate = 0
+    assert budget.delay(1, 1) == 0
+
+
+async def test_cached_refill_time_never_authorizes_a_replaced_claim(sessions):
+    with sessions() as db:
+        running(db)
+    scheduler = RateScheduler(sessions)
+    hint = service.Budget(count=1, rate=100, remaining=0, revision=1)
+    scheduler.hints.update({str(i): hint for i in range(1024)})
+    await scheduler.refill(request_for())
+    assert len(scheduler.hints) == 1024 and "0" not in scheduler.hints
+    scheduler.hints["e"] = hint
+    with sessions() as db:
+        db.get(Job, "a").claimed_by = "replacement"
+        db.commit()
+    with pytest.raises(HTTPException) as exc:
+        await scheduler.refill(request_for())
+    assert exc.value.status_code == 409 and "e" not in scheduler.hints
+
+
+async def test_cancelled_fifo_waiter_releases_its_place():
+    queue = service._RefillQueue()
+    seen = []
+
+    async def enter():
+        async with queue.turn() as depth:
+            seen.append(depth)
+
+    async with queue.turn() as first:
+        assert first == 1
+        aborted = asyncio.create_task(enter())
+        other = asyncio.create_task(enter())
+        await asyncio.sleep(0)
+        assert queue.depth == 3
+        aborted.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await aborted
+        assert queue.depth == 2
+    await other
+    assert seen == [1] and queue.depth == 0

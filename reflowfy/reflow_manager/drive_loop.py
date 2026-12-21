@@ -24,6 +24,7 @@ from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
 from reflowfy.reflow_manager.dispatcher import BaseDispatcher, DispatchUnavailable
 from reflowfy.reflow_manager.execution import ExecutionManager
+from reflowfy.reflow_manager.rate_scheduler import RateScheduler
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Job, RateLimitState
 from reflowfy.reflow_manager.rate_limiter import execution_bucket_key
@@ -380,11 +381,12 @@ class DriveLoop:
         track["parked_sent"], track["progress_at"] = sent, now
         return True
 
-    def _in_flight_cap(self, execution_id: str, track: Dict[str, float]) -> int:
+    def _in_flight_cap(
+        self, execution_id: str, track: Dict[str, float], record_rate: Optional[float]
+    ) -> int:
         """:func:`in_flight_cap` at the execution's record rate now (a PATCH may change it)
         and the size of its finished jobs; logged when it is first applied and whenever it
         changes, so a run held below its rate by the cap says so."""
-        record_rate = self.execution_manager.get_record_rate_limit(execution_id)
         track["record_rate"] = record_rate or 0.0
         if not record_rate:
             cap = in_flight_cap(None)
@@ -498,7 +500,11 @@ class DriveLoop:
         if row is None or row.refill_rate <= 0:
             return True
         balance = refill(row.tokens, row.last_update, utc_now(), row.refill_rate, row.max_tokens)
-        delay = (1 - balance) / row.refill_rate - CHECKPOINT_POLL_INTERVAL
+        delay = (1 - balance) / row.refill_rate
+        # A scheduler can attach the first token at dispatch. Dispatching early
+        # leaves a worker waiting for a refill and costs another database trip.
+        if os.getenv("REFLOWFY_RATE_SCHEDULER") != "1":
+            delay -= CHECKPOINT_POLL_INTERVAL
         track.update(slot_rate=rate, slot_due=now + delay)
         return bool(delay <= 0)
 
@@ -512,14 +518,15 @@ class DriveLoop:
         track: Dict[str, float],
     ) -> Optional[Tuple[int, int, int]]:
         """One pass of the drive loop. Returns the final counts when the loop should end."""
-        if not self.execution_manager.heartbeat_driver(execution_id, driver_id):
+        snapshot = self.execution_manager.heartbeat_snapshot(execution_id, driver_id)
+        if snapshot is None:
             # Our heartbeat went stale (a long stall) and another loop took over.
             logger.warning(
                 "Another dispatch loop took over; this one stops",
                 extra={"event": "driver_replaced"},
             )
             return self._sync_counts_from_db(execution_id)
-        state = self._execution_state(execution_id)
+        state = snapshot.state
         if state != ExecutionState.RUNNING:
             # Paused (or settled elsewhere): stop sending. In-flight jobs still finish;
             # POST /executions/{id}/resume starts a new loop.
@@ -530,7 +537,7 @@ class DriveLoop:
             )
             return self._sync_counts_from_db(execution_id)
         # A PATCH …/rate-limit may have changed it since the last pass.
-        effective_rate_limit = self._rate_now(execution_id, effective_rate_limit)
+        effective_rate_limit = snapshot.dispatch_rate(effective_rate_limit)
 
         now = time.time()
         if now - track["lease_checked_at"] >= LEASE_CHECK_INTERVAL:
@@ -571,7 +578,7 @@ class DriveLoop:
             )
             track["warned_at"] = now
 
-        cap = self._in_flight_cap(execution_id, track)
+        cap = self._in_flight_cap(execution_id, track, snapshot.record_rate)
         free_slots = cap - in_flight
         sent = 0
         if (
@@ -585,8 +592,11 @@ class DriveLoop:
             if jobs and cap < MAX_IN_FLIGHT_JOBS:
                 jobs = self._within_cap(execution_id, jobs, cap - in_flight)
             if jobs:
+                estimate = None
+                if track.get("record_rate") and os.getenv("REFLOWFY_RATE_SCHEDULER") == "1":
+                    estimate = track.get("records_per_job", 1)
                 sent = await self._send_jobs(
-                    execution_id, rate_limit_key, effective_rate_limit, driver_id, jobs
+                    execution_id, rate_limit_key, effective_rate_limit, driver_id, jobs, estimate
                 )
                 self._sync_counts_from_db(execution_id)
         if not sent:
@@ -595,7 +605,26 @@ class DriveLoop:
             # across the sleep pins a connection per execution and exhausts the pool
             # when schedules overlap).
             self.job_manager.db.commit()
-            await asyncio.sleep(CHECKPOINT_POLL_INTERVAL)
+            sleep_for = CHECKPOINT_POLL_INTERVAL
+            scheduled = os.getenv("REFLOWFY_RATE_SCHEDULER") == "1"
+            probes = track.get("size_probes", 0.0)
+            if (
+                scheduled
+                and counts[JobState.PENDING]
+                and in_flight
+                and track.get("record_rate", 0) > SINGLE_SLOT_RPM
+                and not track.get("records_per_job")
+                and probes < 2
+            ):
+                # Learn the job size before an idle full bucket wastes more
+                # than one second of capacity. Bound the extra polls for slow jobs.
+                track["size_probes"] = probes + 1
+                sleep_for = min(sleep_for, 0.5 if probes == 0 else 0.75)
+            if scheduled and "slot_due" in track:
+                remaining = track["slot_due"] - time.monotonic()
+                if remaining > 0:
+                    sleep_for = min(sleep_for, remaining)
+            await asyncio.sleep(sleep_for)
         return None
 
     async def _send_jobs(
@@ -605,6 +634,7 @@ class DriveLoop:
         effective_rate_limit: Optional[float],
         driver_id: str,
         jobs: List[Job],
+        estimate: Optional[float] = None,
     ) -> int:
         """Send jobs in order, marking each dispatched right after its send.
 
@@ -638,13 +668,12 @@ class DriveLoop:
             if now - last_check >= 1.0:
                 last_check = now
                 # Heartbeat here too: a chunk can outlast many drive-loop passes.
-                stop = (
-                    not self.execution_manager.heartbeat_driver(execution_id, driver_id)
-                    or self._execution_state(execution_id) != ExecutionState.RUNNING
-                )
-                # A rate changed mid-run ends the chunk: the next pass sends at the new one.
+                current = self.execution_manager.heartbeat_snapshot(execution_id, driver_id)
+                stop = current is None or current.state != ExecutionState.RUNNING
+                # A rate change ends this chunk. The next pass uses the new rate.
                 rate_changed = (
-                    self._rate_now(execution_id, effective_rate_limit) != effective_rate_limit
+                    current is not None
+                    and current.dispatch_rate(effective_rate_limit) != effective_rate_limit
                 )
             return stop or (chunk and rate_changed)
 
@@ -663,9 +692,18 @@ class DriveLoop:
             metrics.count_job(payload.get("pipeline_name", "unknown"), metrics.JobOutcome.FAILED)
 
         total_batches = self._batches_of(execution_id)
+        # Snapshot payloads before allocation commits and expires the ORM objects.
+        messages = [_with_total_batches(job.job_payload, total_batches) for job in jobs]
+        if estimate is not None:
+            ids = [job.job_id for job in jobs]
+            reservations = RateScheduler.allocate(self.job_manager.db, execution_id, ids, estimate)
+            messages = [
+                {**message, "record_budget": reservations[key]} if key in reservations else message
+                for key, message in zip(ids, messages)
+            ]
         try:
             sent: int = await self.dispatcher.dispatch_jobs_batch(
-                jobs=[_with_total_batches(job.job_payload, total_batches) for job in jobs],
+                jobs=messages,
                 pipeline_name=rate_limit_key,
                 rate_limit=effective_rate_limit,
                 on_sent=on_sent,

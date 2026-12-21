@@ -23,6 +23,7 @@ from reflowfy.reflow_manager.redaction import public_row, redact_row  # noqa: E4
 from reflowfy.observability.context import bind_log_context  # noqa: E402
 from reflowfy.observability.logging import setup_logging  # noqa: E402
 from reflowfy.reflow_manager.database import get_db, init_db, engine, SessionLocal  # noqa: E402
+from reflowfy.reflow_manager.rate_scheduler import router as budget_router  # noqa: E402
 from reflowfy.reflow_manager.manager import ReflowManager  # noqa: E402
 from reflowfy.reflow_manager.execution import ExecutionManager  # noqa: E402
 from reflowfy.reflow_manager import lifecycle  # noqa: E402
@@ -89,6 +90,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(budget_router)
 app.include_router(dlq_router)
 app.include_router(stats_router)
 app.include_router(schedule_router)

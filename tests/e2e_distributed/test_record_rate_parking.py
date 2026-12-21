@@ -124,6 +124,7 @@ class TestChaos:
             chaos.kill_worker()
             finished = [manager.wait(e, timeout=300) for e in executions]
             assert all(s["state"] == "completed" for s in finished), finished
+            assert all(_job(manager, e)["stats"]["records_input"] == 60 for e in executions)
             twice: List[Any] = []
             for run in runs:
                 counts = Counter(sink.ids(run))

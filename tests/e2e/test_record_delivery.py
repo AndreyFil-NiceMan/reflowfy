@@ -118,6 +118,7 @@ async def test_worker_resumes_an_http_delivery_after_a_retry(
                     batch_number=1,
                 )
             )
+            bucket_started = time.monotonic()
             RateLimiter(db).ensure_bucket(key, rate)
             for iteration in range(3):
                 # A fresh worker must resume only its window, even after a rate change.
@@ -149,11 +150,81 @@ async def test_worker_resumes_an_http_delivery_after_a_retry(
                 t >= dict(receipts)[i] and dest == "ApiDestination" for i, t, dest in observed
             )
             if not lift:
-                assert receipts[-1][1] - receipts[0][1] >= 0.65
+                # One initial token, four refills. Worker setup and the HTTP retry
+                # can accrue tokens before the first successful response.
+                assert job.stats["record_rate_tokens"] == 5
+                assert receipts[-1][1] - bucket_started >= 4 * 60 / rate - 0.01
     finally:
         with Session(engine) as cleanup:
             cleanup.query(RateLimitState).filter_by(pipeline_name=key).delete()
             cleanup.query(Job).filter_by(job_id=run).delete()
             cleanup.query(Execution).filter_by(execution_id=run).delete()
             cleanup.commit()
+        engine.dispose()
+
+
+async def test_managers_share_one_budget_across_restarts_and_reject_an_old_claim(check_postgres):
+    """Two independent scheduler queues must never spend the same PostgreSQL balance."""
+    from fastapi import HTTPException
+    from sqlalchemy.orm import sessionmaker
+
+    from reflowfy.reflow_manager.rate_scheduler import RateScheduler, RequestBudget
+    from reflowfy.store.rate_budget import redeem
+
+    run = uuid4().hex
+    key = record_bucket_key("budget", run)
+    ids = [f"{run}-{i}" for i in range(4)]
+    engine = create_engine(SQL_CONNECTION_URL)
+    sessions = sessionmaker(bind=engine)
+    try:
+        with sessions() as db:
+            db.add(
+                Execution(
+                    execution_id=run,
+                    pipeline_name="budget",
+                    state="running",
+                    record_rate_limit=12,
+                    plan_complete=True,
+                )
+            )
+            db.flush()
+            db.add_all(
+                Job(job_id=j, execution_id=run, state="pending", job_payload={}) for j in ids
+            )
+            RateLimiter(db).ensure_bucket(key, 12)
+            first = RateScheduler.allocate(db, run, ids, 1)
+            assert list(first) == ids[:1]
+            assert redeem(first[ids[0]], db.get(Job, ids[0]).claimed_by, 0) == 1
+        # A new manager sees the committed debit. Refill a single token for
+        # concurrent requests with five seconds until the next token is due.
+        with sessions() as db:
+            assert RateScheduler.allocate(db, run, ids[1:], 1) == {}
+            db.query(Job).filter(Job.execution_id == run).update(
+                {"state": "running", "claimed_by": "original"}
+            )
+            db.query(RateLimitState).filter_by(pipeline_name=key).update({"tokens": 1})
+            db.commit()
+        owners = [RateScheduler(sessions), RateScheduler(sessions)]
+        requests = [
+            RequestBudget(execution_id=run, job_id=j, claim="original", want=1) for j in ids
+        ]
+        grants = await asyncio.gather(
+            *(owners[i % 2].refill(req) for i, req in enumerate(requests))
+        )
+        assert sum(g.count for g in grants) == 1
+        with sessions() as db:
+            db.get(Job, ids[0]).claimed_by = "replacement"
+            db.commit()
+            change_rate_limits(db, run, {"record_rate_limit": 0})
+        with pytest.raises(HTTPException) as stopped:
+            await owners[0].refill(requests[0])
+        assert stopped.value.status_code == 409
+        lifted = await owners[1].refill(requests[1])
+        assert lifted.rate == 0 and lifted.count == 1 and lifted.revision > 0
+    finally:
+        with sessions() as db:
+            db.query(Job).filter_by(execution_id=run).delete()
+            db.query(RateLimitState).filter_by(pipeline_name=key).delete()
+            db.query(Execution).filter_by(execution_id=run).delete()
+            db.commit()
         engine.dispose()

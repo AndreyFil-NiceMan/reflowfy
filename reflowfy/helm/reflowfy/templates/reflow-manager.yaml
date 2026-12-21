@@ -78,6 +78,15 @@ spec:
           env:
             {{- include "reflowfy.observability.env" . | nindent 12 }}
             {{- include "reflowfy.auth.env" . | nindent 12 }}
+            {{- if .Values.reflowManager.rateScheduler }}
+            - name: REFLOWFY_RATE_SCHEDULER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.reflowManager.rateSchedulerSecret | default (printf "%s-rate-scheduler" .Release.Name) | quote }}
+                  key: token
+            - name: REFLOWFY_RATE_SCHEDULER
+              value: "1"
+            {{- end }}
             - name: HOST
               value: "0.0.0.0"
             - name: PORT

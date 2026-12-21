@@ -1,6 +1,7 @@
 """What a worker records about one job: ``JobStats`` (stored as the job row's
 ``stats`` JSON) and how the applied steps land in it."""
 
+import os
 import time
 from typing import Any, Dict, List, Optional
 
@@ -85,6 +86,15 @@ class JobStats:
         self.record_rate_limit: Optional[float] = None
         self.record_rate_tokens = 0
         self.record_rate_sends = 0
+        self.scheduler_url = os.getenv("REFLOWFY_RATE_SCHEDULER_URL", "").strip()
+        self.run_id = ""
+        self.budget_job_id = ""
+        self.reservation: Optional[str] = None
+        self.saved_reservation: Optional[str] = None
+        self.scheduled_rate = 0.0
+        self.revision = 0
+        self.preallocated = 0
+        self.refills = 0
         self.record_rate_carried = 0
         self.record_rate_wait_seconds = 0.0
         self.record_rate_stopped = False
@@ -189,6 +199,14 @@ class JobStats:
                     "record_rate_tokens": self.record_rate_tokens,
                     "record_rate_sends": self.record_rate_sends,
                     "record_rate_carried": self.record_rate_carried,
+                    **(
+                        {
+                            "record_rate_preallocated": self.preallocated,
+                            "record_rate_refills": self.refills,
+                        }
+                        if self.scheduler_url
+                        else {}
+                    ),
                     "record_rate_wait_seconds": round(self.record_rate_wait_seconds, 3),
                 }
                 if self.record_rate_limit is not None
@@ -252,6 +270,8 @@ _SUMMED = (
     "record_rate_tokens",
     "record_rate_sends",
     "record_rate_carried",
+    "record_rate_preallocated",
+    "record_rate_refills",
     "record_rate_wait_seconds",
 )
 _FIRST = ("start_time", "records_input", "transformation_times", "skip_reason")

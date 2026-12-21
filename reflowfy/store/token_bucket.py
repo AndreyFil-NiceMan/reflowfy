@@ -63,6 +63,8 @@ class Grant:
     # Local monotonic observation, before the database commit/rollback round trip.
     observed_at: Optional[float] = field(default=None, compare=False)
 
+    revision: Optional[int] = field(default=None, compare=False)
+
     def refill_delay(self, missing: int) -> float:
         """Wait for the next useful grant, never longer than a full bucket refill."""
         # Capacity is max(1, rate). Only whole tokens can be withdrawn.

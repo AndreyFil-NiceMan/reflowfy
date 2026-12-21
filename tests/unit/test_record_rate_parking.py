@@ -948,3 +948,17 @@ def test_rate_raise_wakes_parked_work_without_cutting_short_job_retry(db):
     change_rate_limits(db, "e", {"record_rate_limit": 600})
     assert _job(db).next_attempt_at is None
     assert _job(db, "retry").next_attempt_at == future
+
+
+async def test_crash_before_first_park_preserves_source_count(db, db_file, monkeypatch):
+    destination = _Sent(fail_after=2, error=SystemExit())
+    _register(monkeypatch, destination)
+    with pytest.raises(SystemExit):
+        await _run(db_file, _payload())
+    assert _job(db).parked_sent == 0
+    db.query(Job).update({"state": "pending"})
+    db.commit()
+    destination.fail_after = None
+    for _ in range(3):
+        assert await _run(db_file, _payload())
+    assert _job(db).stats["records_input"] == 12

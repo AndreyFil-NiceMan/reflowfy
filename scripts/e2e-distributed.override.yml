@@ -23,6 +23,7 @@ services:
   reflow-manager:
     environment:
       EXECUTION_MODE: distributed
+      REFLOWFY_RATE_SCHEDULER: "1"
       # Short leases, so the chaos tests (a killed worker, a killed manager) recover in
       # seconds rather than the production 5 min / 1 min. Heartbeats stay 5x inside.
       JOB_HEARTBEAT_SECONDS: "3"
@@ -68,6 +69,7 @@ services:
       # A rate-limited job parks after 10 s of records instead of 30 (tests/e2e_distributed
       # test_record_rate_parking.py): the tests see several parks in seconds.
       RECORD_RATE_PARK_SECONDS: "10"
+      REFLOWFY_RATE_SCHEDULER_URL: http://reflow-manager:8001
     networks:
       - reflowfy-network
     restart: unless-stopped
