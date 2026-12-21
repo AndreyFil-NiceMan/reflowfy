@@ -345,7 +345,7 @@ class WorkerExecutor(JobParking):
         if pacer.wait_seconds > 0:
             per_minute = pacer.tokens / max(send_seconds, 0.001) * 60
             logger.info(
-                "Job paced by its record rate limit (%g/min): %d records in %.2fs, waited %.2fs",
+                "Job paced by its record rate limit (%g/min): %d tokens used in %.2fs, waited %.2fs",
                 stats.record_rate_limit,
                 pacer.tokens,
                 send_seconds,
@@ -710,6 +710,7 @@ class WorkerExecutor(JobParking):
             )
             report_steps(applied, stats, pipeline_name)
 
+            plan_total = len(plan.records) if plan is not None else len(transformed_records)
             # Too long to send at the run's record rate limit: send a slice, park the rest.
             if resume is None or plan is None:
                 transformed_records, more = await self._park_slice(
@@ -728,6 +729,9 @@ class WorkerExecutor(JobParking):
                 )
             stats.records_output = len(transformed_records)
 
+            # Keep the original positions even if dedup or routing drops some records.
+            offset = stats.parked_sent or 0
+            window = records if plan is not None else transformed_records
             # Worker-side per-record deduplication (enable_duplicate_records=False).
             # Nothing to send (transformations filtered everything) is not a duplicate.
             if job_payload.get("dedup_check", False) and transformed_records:
@@ -854,7 +858,8 @@ class WorkerExecutor(JobParking):
                 )
                 dest_start = time.time()
                 try:
-                    with record_rate_scope(pacer):
+                    progress = pacer.progress(window, offset, plan_total) if pacer else None
+                    with record_rate_scope(pacer, progress):
                         await destination.send_with_retry(transformed_records, runtime_params)
                 finally:
                     if pacer is not None:

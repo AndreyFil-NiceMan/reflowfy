@@ -354,6 +354,13 @@ async def test_a_long_job_is_sent_in_slices_over_several_deliveries(
     assert job.state == "completed"
     assert (job.parked_sent, job.parked_records) == (None, None)
     assert _ids(destination.sent) == list(range(12))
+    writes = _events(caplog, "record_rate_sent")
+    assert [event.record_positions for event in writes] == [
+        [1, 2, 3, 4, 5],
+        [6, 7, 8, 9, 10],
+        [11, 12],
+    ]
+    assert all(event.plan_records == 12 for event in writes)
     assert all(r["t"] for r in destination.sent)
     assert _Counted.calls == 1
     assert seen == ["yes", "yes", "yes"]  # the steps' runtime params came back each time
@@ -676,7 +683,7 @@ async def test_a_job_retry_retry_keeps_the_plan_and_sends_on(db, db_file, monkey
     from reflowfy.core.job_retry import JobRetryConfig
 
     destination = _Sent()
-    seen = _register(monkeypatch, destination)
+    _register(monkeypatch, destination)
     payload = _payload()
     payload["metadata"]["job_retry"] = JobRetryConfig(max_retries=2, backoff_seconds=0).to_dict()
     assert await _run(db_file, payload) is True  # 0..4, parked at 5

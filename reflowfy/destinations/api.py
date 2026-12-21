@@ -14,7 +14,7 @@ from reflowfy.core.http_errors import (
     log_response_body,
     retry_after_seconds,
 )
-from reflowfy.core.record_rate import pay_once
+from reflowfy.core.record_rate import current_pacer, pay_once, report_sent
 from reflowfy.destinations.delivered import mark_written, still_to_send
 from reflowfy.core.record_templates import fill, fill_value, has_placeholders
 from reflowfy.destinations.base import BaseDestination, RetryConfig
@@ -326,6 +326,8 @@ class ApiDestination(BaseDestination):
                 failures.append(failure)
                 return
             mark_written(self, index)
+            if current_pacer() is not None:
+                report_sent(type(self).__name__, [records[index]])
 
         await for_each_concurrently(pending, concurrency, send_one)
         if failures:

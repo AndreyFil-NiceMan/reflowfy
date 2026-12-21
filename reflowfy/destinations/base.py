@@ -20,6 +20,7 @@ from reflowfy.core.record_rate import (
     RecordRateNotSupported,
     current_pacer,
     first_attempts,
+    report_sent,
 )
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
@@ -219,6 +220,7 @@ class BaseDestination(ABC):
             part = records[start : start + size]
             await pacer.acquire(len(part))
             await self._send_retrying(part, metadata)
+            report_sent(type(self).__name__, part)
             start += len(part)
 
     async def _send_retrying(self, records: List[Any], metadata: Optional[Dict[str, Any]]) -> None:

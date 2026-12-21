@@ -855,6 +855,10 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         """
         Define the destination to use based on post-transformation records and runtime params.
 
+        This hook plans routing before record_rate_limit applies. It may see the entire
+        job and run again on resume or after deduplication. Keep side effects out of
+        it. Watch record_rate_sent for successful destination calls during paced sends.
+
         May be ``async def`` (awaited on the worker's loop); a regular def runs in a thread.
         A ``@destination(per_record=True)`` without options may be returned bare
         (``return route_by_region``) or called (``route_by_region()``). A list sends

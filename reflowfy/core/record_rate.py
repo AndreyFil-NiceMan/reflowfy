@@ -13,7 +13,7 @@ Only a record's first attempt costs a token: :func:`first_attempts` marks one se
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Generator, Optional, Protocol, Set
+from typing import Any, Callable, Generator, List, Optional, Protocol, Set
 
 from reflowfy.core.exceptions import PipelineError
 
@@ -50,13 +50,28 @@ _pacer: ContextVar[Optional[RecordPacer]] = ContextVar("reflowfy_record_pacer", 
 _paid: ContextVar[Optional[Set[int]]] = ContextVar("reflowfy_record_paid", default=None)
 
 
+Progress = Callable[[str, List[Any]], None]
+_progress: ContextVar[Optional[Progress]] = ContextVar("reflowfy_record_progress", default=None)
+
+
+def report_sent(destination: str, records: List[Any]) -> None:
+    """A successful destination call, independent of token acquisition and retries."""
+    progress = _progress.get()
+    if progress is not None:
+        progress(destination, records)
+
+
 @contextmanager
-def record_rate_scope(pacer: Optional[RecordPacer]) -> Generator[None, None, None]:
+def record_rate_scope(
+    pacer: Optional[RecordPacer], progress: Optional[Progress] = None
+) -> Generator[None, None, None]:
     """Make ``pacer`` the one destinations take tokens from inside this block (None: none)."""
     token = _pacer.set(pacer)
+    observer = _progress.set(progress if pacer is not None else None)
     try:
         yield
     finally:
+        _progress.reset(observer)
         _pacer.reset(token)
 
 

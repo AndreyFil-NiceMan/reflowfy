@@ -276,6 +276,69 @@ class JobPacer:
         self.wait_seconds = 0.0
         self.sends = 0
         self.carried = 0
+        self._next_wait_log = 0.0
+
+    def progress(
+        self, window: List[Any], offset: int, total: int
+    ) -> Optional[Callable[[str, List[Any]], None]]:
+        """Track successful writes against positions in the routed plan, before dedup."""
+        # Avoid two extra log lines and a position map per tiny, fast job.
+        if total == len(window) and self.expected_seconds() < 1:
+            return None
+        positions: Dict[int, int] = {}
+        for index, record in enumerate(window, offset + 1):
+            # A repeated object (e.g. an interned integer) has no unique position.
+            positions[id(record)] = 0 if id(record) in positions else index
+        confirmed = 0
+        next_log = 0.0
+        logger.info(
+            "Destination resolved for %d records. Starting paced delivery at %g/min "
+            "(%d writes planned for this delivery)",
+            total,
+            self.rate_per_second * 60,
+            self._expected,
+            extra={
+                "event": "record_rate_planned",
+                "plan_records": total,
+                "planned_writes": self._expected,
+                "record_rate_limit": self.rate_per_second * 60,
+            },
+        )
+
+        def sent(destination: str, records: List[Any]) -> None:
+            nonlocal confirmed, next_log
+            confirmed += len(records)
+            now = time.monotonic()
+            if self.rate_per_second > 1 and now < next_log and confirmed < self._expected:
+                return
+            next_log = now + 10.0
+            indices = [positions.get(id(record), 0) for record in records]
+            label = f"{len(records)} records"
+            if (
+                indices
+                and all(indices)
+                and indices[-1] - indices[0] + 1 == len(indices)
+                and all(value == indices[0] + i for i, value in enumerate(indices))
+            ):
+                span = str(indices[0]) if len(indices) == 1 else f"{indices[0]}-{indices[-1]}"
+                label = f"{'record' if len(indices) == 1 else 'records'} {span} of {total}"
+            logger.info(
+                "%s sent %s (%d/%d writes succeeded in this delivery)",
+                destination,
+                label,
+                confirmed,
+                self._expected,
+                extra={
+                    "event": "record_rate_sent",
+                    "destination_type": destination,
+                    "plan_records": total,
+                    "record_positions": indices if len(indices) <= 100 and all(indices) else [],
+                    "successful_writes": confirmed,
+                    "planned_writes": self._expected,
+                },
+            )
+
+        return sent
 
     def _follow(self, rate_per_second: float) -> None:
         """Take on the bucket's rate (it may change mid-run); 0 means no limit now."""
@@ -337,6 +400,21 @@ class JobPacer:
                     # Another worker may take these tokens first. Always recheck.
                     wait = min(MAX_SLEEP_SECONDS, got.refill_delay(n - self._held))
                     wait = max(1e-6, wait)  # timestamp resolution of the stored balance
+                    now = time.monotonic()
+                    if wait >= 1 and now >= self._next_wait_log:
+                        self._next_wait_log = now + 15
+                        logger.info(
+                            "Waiting for the next send at %g/min (tokens needed: %d, "
+                            "checking again in %.1fs)",
+                            got.rate * 60,
+                            n - self._held,
+                            wait,
+                            extra={
+                                "event": "record_rate_waiting",
+                                "tokens_needed": n - self._held,
+                                "record_rate_limit": got.rate * 60,
+                            },
+                        )
                     logger.debug(
                         "Waiting %.2fs for %d record-rate tokens",
                         wait,

@@ -225,7 +225,8 @@ def _send_job(
                     raise PipelineError(unhealthy_message(reasons))
                 paced["job_wait"] = await rates.wait_for_job()
                 paced["started"] = time.monotonic()
-                with record_rate_scope(pacer):
+                progress = pacer.progress(records, 0, len(records)) if pacer else None
+                with record_rate_scope(pacer, progress):
                     await destination.send_with_retry(records, job_params)
             finally:
                 # A duck-typed destination may have no close().

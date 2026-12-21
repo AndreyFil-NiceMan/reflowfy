@@ -1476,3 +1476,53 @@ async def test_expired_tokens_cannot_be_spent_before_the_timer_runs() -> None:
     assert held.take("k", 1) == (0, 0.0)
     await held.close()
     assert given.returned == [("k", 3)]
+
+
+async def test_progress_reports_actual_sends_at_five_per_minute(caplog):
+    caplog.set_level(logging.INFO)
+    now = 0.0
+    records = [{"private": "never-print-this", "id": i} for i in range(100)]
+    dest = _Collect("slices", fail=[2])
+
+    def events(name):
+        return [r for r in caplog.records if getattr(r, "event", None) == name]
+
+    async def sleep(seconds: float) -> None:
+        nonlocal now
+        assert len(events("record_rate_sent")) == pacer.tokens
+        now += seconds
+
+    bucket = record_rate_mod.LocalBucket(5, clock=lambda: now)
+    pacer = JobPacer("k", 5, bucket.take, 100, sleep=sleep)
+    with record_rate_scope(pacer, pacer.progress(records, 0, 100)):
+        assert not events("record_rate_sent")
+        await dest.send_with_retry(records)
+    assert events("record_rate_waiting")
+    assert len(dest.calls) == 101
+    assert [r.record_positions for r in events("record_rate_sent")] == [[i] for i in range(1, 101)]
+    assert now == pytest.approx(1188)
+    assert "never-print-this" not in caplog.text
+
+
+async def test_api_progress_only_after_success(monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    records = [{"id": 1}, {"id": 2}]
+    dest = ApiDestination(url="http://x/items", per_record=True, retry_config=_NO_WAIT)
+    dest.send_concurrency = 1
+    attempts = []
+
+    async def request(url, body, params, headers=None):
+        attempts.append(body["id"])
+        if len(attempts) == 1:
+            raise DestinationError("api", "HTTP 503")
+
+    monkeypatch.setattr(dest, "_request", request)
+    pacer, _ = _pacer(_Bucket(), rate=5, expected=2)
+    with record_rate_scope(pacer, pacer.progress(records, 0, 2)):
+        await dest.send_with_retry(records)
+    assert attempts == [1, 1, 2]
+    assert [
+        getattr(r, "record_positions")
+        for r in caplog.records
+        if getattr(r, "event", None) == "record_rate_sent"
+    ] == [[1], [2]]
