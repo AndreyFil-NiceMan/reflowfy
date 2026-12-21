@@ -72,7 +72,7 @@ from reflowfy.core.exceptions import PipelineError, SkipJob, SkipRecord
 from reflowfy.destinations.base import BaseDestination, ConnectionPool, check_concurrency
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.observability.logging import get_logger
-from reflowfy.core.spans import add_event, step_span
+from reflowfy.core.spans import add_event, open_step
 from reflowfy.core.record_steps import (
     count_skip_reason,
     default_record_concurrency,
@@ -453,7 +453,7 @@ class RecordDestination(BaseDestination):
                 return
             try:
                 if retry:
-                    with step_span(
+                    with open_step(
                         f"send {type(destination).__name__}",
                         records=len(batch),
                         optional=not self._group_required[index],

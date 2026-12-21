@@ -279,7 +279,7 @@ def describe_outcome(span: OpenSpan, stats: JobStats) -> None:
         records_skipped=stats.records_skipped or None,
         spans_dropped=job_spans_dropped() or None,
     )
-    if stats.error and stats.failed:
+    if stats.failed and (stats.error_type or stats.error):  # neither: not this delivery's
         # A health check that failed raised nothing: it counts as a DestinationError.
         span.failed(stats.error_type or DestinationError.__name__)
 

@@ -24,7 +24,7 @@ from reflowfy.core.exceptions import RecordValidationError, SkipJob, pipeline_st
 from reflowfy.core.planning import PlannedJob
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
-from reflowfy.core.spans import step_span
+from reflowfy.core.spans import open_step
 from reflowfy.core.start_buffer import ORIGIN_DEFINE_DESTINATION, origin_scope
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.destinations.fan_out import as_destination
@@ -309,7 +309,7 @@ async def resolve_destination_async(
     if not isinstance(destination, RecordDestination) or not records:
         return records, destination, None
     start = time.time()
-    with step_span(f"route {destination.name}", records_in=len(records)) as routing:
+    with open_step(f"route {destination.name}", records_in=len(records)) as routing:
         routed = await destination.route(records, runtime_params)
         routing.set(
             records_out=len(routed.records),
@@ -370,7 +370,7 @@ async def run_job_records_async(
     steps: List[AppliedStep] = []  # what ran so far, reported even if the job is dropped
     try:
         with (
-            step_span("source.fetch", source=type(source).__name__) as fetched,
+            open_step("source.fetch", source=type(source).__name__) as fetched,
             pipeline_step("source fetch", name),
         ):
             records = await fetch_records(source, runtime_params)
@@ -386,7 +386,7 @@ async def run_job_records_async(
         checked = records
         checks: List[AppliedStep] = []
         if getattr(pipeline, "record_type", None) is not None:
-            with step_span("record_type.validate", records_in=len(records)) as validated:
+            with open_step("record_type.validate", records_in=len(records)) as validated:
                 checked, check = await asyncio.to_thread(check_record_type, pipeline, records)
                 validated.set(records_out=len(checked), records_skipped=check.records_skipped)
             checks.append(check)

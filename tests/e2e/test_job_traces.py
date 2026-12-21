@@ -233,7 +233,7 @@ def test_a_child_runs_plan_links_to_the_job_that_asked(run: Run, client: httpx.C
 
 def test_the_probes_make_no_spans(client: httpx.Client) -> None:
     """The compose health checks alone would fill the collector."""
-    for _ in range(60):  # one request in ten is sampled
+    for _ in range(150):  # one request in ten is sampled
         assert client.get("/health").status_code == 200
         assert client.get("/metrics").status_code == 200
         assert client.get("/schedules").status_code == 200

@@ -33,7 +33,6 @@ from reflowfy.core.spans import JOB_KIND, ROOT_KIND
 
 logger = logging.getLogger(__name__)
 
-_initialized = False
 _provider: Optional[Any] = None
 _buffer: Optional["JobSpanBuffer"] = None
 
@@ -79,7 +78,7 @@ class TraceSettings(NamedTuple):
     #: The share of ordinary jobs whose trace is kept (``REFLOWFY_TRACE_SAMPLE_RATIO``;
     #: unset, what the standard ``OTEL_TRACES_SAMPLER`` / ``_ARG`` say, which used to
     #: decide for jobs too).
-    sample_ratio: float = 0.1
+    sample_ratio: float
     #: Every failed job's trace is kept (``REFLOWFY_TRACE_KEEP_ERRORS``).
     keep_errors: bool = True
     #: A job at least this long is kept (``REFLOWFY_TRACE_SLOW_JOB_SECONDS``; None: off).
@@ -106,7 +105,9 @@ class TraceSettings(NamedTuple):
             return True
         if self.slow_job_seconds is not None and seconds >= self.slow_job_seconds:
             return True
-        return (trace_id & ((1 << 64) - 1)) < int(self.sample_ratio * (1 << 64))
+        return (trace_id & TraceIdRatioBased.TRACE_ID_LIMIT) < TraceIdRatioBased(
+            self.sample_ratio
+        ).bound
 
 
 class _Job:
@@ -140,7 +141,8 @@ class _Job:
 
 class JobSpanBuffer(SpanProcessor):
     """Holds each job's finished spans until its root span ends, then exports all of
-    them or none (:meth:`TraceSettings.keeps`). Spans of no job pass straight through."""
+    them or none (:meth:`TraceSettings.keeps`). Spans of no job pass straight through, and
+    so does one that ends after its job did (the user's own, in a thread left behind)."""
 
     def __init__(self, export: SpanProcessor, settings: TraceSettings) -> None:
         self._export = export
@@ -168,10 +170,9 @@ class JobSpanBuffer(SpanProcessor):
                 del self._jobs[context.trace_id]
                 kept = job.kept
                 if kept is None:
-                    # Nothing decided (a delivery that wrote no outcome): by the span.
-                    seconds = ((span.end_time or 0) - (span.start_time or 0)) / 1e9
+                    # A delivery that wrote no outcome did no work worth timing.
                     failed = span.status.status_code is StatusCode.ERROR
-                    kept = self.settings.keeps(context.trace_id, failed, seconds)
+                    kept = self.settings.keeps(context.trace_id, failed, 0.0)
                 held = [*job.spans, span] if kept else []
         for finished in held or ():
             self._export.on_end(finished)
@@ -195,8 +196,6 @@ class JobSpanBuffer(SpanProcessor):
             return job.dropped if job is not None else 0
 
     def shutdown(self) -> None:
-        with self._lock:
-            self._jobs.clear()
         self._export.shutdown()
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
@@ -240,8 +239,8 @@ def init_tracing(service_name: str = "reflowfy") -> None:
 
     No-op when OTEL_EXPORTER_OTLP_ENDPOINT is blank (tracing disabled).
     """
-    global _initialized, _provider, _buffer
-    if _initialized or not os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"):
+    global _provider, _buffer
+    if _provider is not None or not os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"):
         return
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
     from opentelemetry.sdk.resources import Resource
@@ -260,7 +259,6 @@ def init_tracing(service_name: str = "reflowfy") -> None:
     # Log lines carry trace.id / span.id from the log record factory
     # (observability.context), not from opentelemetry-instrumentation-logging, whose
     # otelTraceID / otelSpanID fields are not the ECS names Kibana correlates on.
-    _initialized = True
     logger.info(
         "Tracing on: job traces kept for failures=%s, slow>=%s s, and %.0f%% of the rest",
         settings.keep_errors,
@@ -281,11 +279,10 @@ def shutdown_tracing() -> None:
     The batch exporter sends every 5 s, and the SDK's own flush is an ``atexit`` hook:
     uvicorn ends its process by re-raising the signal, which runs none.
     """
-    global _initialized, _provider, _buffer
+    global _provider, _buffer
     provider, _provider, _buffer = _provider, None, None
     if provider is None:
         return
-    _initialized = False
     try:
         provider.shutdown()
     except Exception:
@@ -303,7 +300,7 @@ def decide_job_trace(failed: bool, seconds: float) -> Optional[Tuple[str, bool]]
     None without tracing, or outside a job's trace."""
     buffer = _buffer
     context = trace.get_current_span().get_span_context()
-    if buffer is None or not context.is_valid:
+    if buffer is None:
         return None
     kept = buffer.decide(context.trace_id, failed, seconds)
     if kept is None:

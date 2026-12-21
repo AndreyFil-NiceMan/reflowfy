@@ -25,7 +25,7 @@ from reflowfy.core.record_rate import RecordRateStopped, delivery_scope
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.retry import count_retries
 from reflowfy.core.secrets import mask_error_text
-from reflowfy.core.spans import JOB_KIND, root_span, step_span
+from reflowfy.core.spans import JOB_KIND, open_root, open_step
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_DESTINATION,
     collect_starts,
@@ -247,7 +247,7 @@ class WorkerExecutor(JobParking):
             ):
                 # A trace of its own per job, linked to the run's plan: one trace for a
                 # run of 10,000 jobs is one no viewer can open.
-                with root_span(
+                with open_root(
                     "process_job",
                     JOB_KIND,
                     pipeline=pipeline_name,
@@ -802,7 +802,7 @@ class WorkerExecutor(JobParking):
             # Nothing to send (transformations filtered everything) is not a duplicate.
             if job_payload.get("dedup_check", False) and transformed_records:
                 job_params: Optional[Dict[str, Any]] = job_payload.get("job_params") or None
-                with step_span("dedup", records_in=len(transformed_records)) as dedup:
+                with open_step("dedup", records_in=len(transformed_records)) as dedup:
                     kept, claimed_record_hashes = await self._claim_records(
                         pipeline,
                         pipeline_name,
@@ -930,7 +930,7 @@ class WorkerExecutor(JobParking):
                 dest_start = time.time()
                 try:
                     progress = pacer.progress(window, offset, plan_total) if pacer else None
-                    with step_span(
+                    with open_step(
                         "destination.send",
                         destination=stats.destination_type,
                         records=len(transformed_records),

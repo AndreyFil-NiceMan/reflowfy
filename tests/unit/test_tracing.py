@@ -15,6 +15,11 @@ from fastapi.testclient import TestClient
 import opentelemetry.exporter.otlp.proto.http.trace_exporter as otlp_exporter
 import opentelemetry.instrumentation.fastapi as otel_fastapi
 import opentelemetry.sdk.trace.export as sdk_export
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+from reflowfy.core import spans
 from reflowfy.observability import tracing
 from test_worker_executor_paths import capture_logs
 
@@ -46,7 +51,6 @@ def otel(monkeypatch) -> Dict[str, List[Any]]:
     """Stub exporter, processor and provider install."""
     seen: Dict[str, List[Any]] = {"providers": []}
 
-    monkeypatch.setattr(tracing, "_initialized", False)
     monkeypatch.setattr(tracing, "_provider", None)
     monkeypatch.setattr(tracing, "_buffer", None)
     monkeypatch.setattr(otlp_exporter, "OTLPSpanExporter", _FakeExporter)
@@ -60,7 +64,7 @@ class TestInitTracing:
         monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
         tracing.init_tracing("api")
         assert otel["providers"] == []
-        assert tracing._initialized is False
+        assert tracing._provider is None
 
     def test_blank_endpoint_counts_as_disabled(self, monkeypatch, otel):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
@@ -81,7 +85,7 @@ class TestInitTracing:
         assert isinstance(buffer, tracing.JobSpanBuffer)
         assert isinstance(buffer._export, _FakeProcessor)
         assert isinstance(buffer._export.exporter, _FakeExporter)
-        assert tracing._initialized is True
+        assert tracing._provider is provider
 
     def test_otel_service_name_env_wins(self, monkeypatch, otel):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://apm:4318")
@@ -106,7 +110,22 @@ class TestShutdownTracing:
             tracing.shutdown_tracing()
             tracing.shutdown_tracing()
         assert stopped == ["sent"] and logs == ["Tracing stopped; queued spans exported"]
-        assert tracing._initialized is False
+        assert tracing._provider is None
+
+    def test_a_kept_jobs_spans_arrive_though_the_exporter_was_not_due(self, monkeypatch):
+        arrived = InMemorySpanExporter()
+        waiting = BatchSpanProcessor(arrived, schedule_delay_millis=600_000)
+        buffer = tracing.JobSpanBuffer(waiting, tracing.TraceSettings(sample_ratio=1.0))
+        provider = TracerProvider()
+        provider.add_span_processor(buffer)
+        monkeypatch.setattr(tracing, "_provider", provider)
+        monkeypatch.setattr(tracing, "_buffer", buffer)
+        monkeypatch.setattr(spans, "_tracer", lambda: provider.get_tracer("t"))
+        with spans.open_root("process_job", spans.JOB_KIND), spans.open_step("dedup"):
+            pass
+        assert arrived.get_finished_spans() == ()
+        tracing.shutdown_tracing()
+        assert [s.name for s in arrived.get_finished_spans()] == ["dedup", "process_job"]
 
     def test_a_collector_that_is_gone_does_not_stop_the_shutdown(self, monkeypatch, otel):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://apm:4318")
@@ -126,11 +145,11 @@ class TestShutdownTracing:
         order: List[str] = []
         monkeypatch.setattr(api_app, "discover_and_load_pipelines", lambda: None)
         monkeypatch.setattr(api_app, "setup_logging", lambda **_: order.append("logging"))
-        monkeypatch.setattr(api_app, "init_tracing", lambda **_: order.append("tracing"))
+        monkeypatch.setattr(api_app, "init_tracing", lambda **k: order.append(k["service_name"]))
         monkeypatch.setattr(api_app, "shutdown_tracing", lambda: order.append("flushed"))
         with TestClient(api_app.create_app()):
             order.append("served")
-        assert order == ["logging", "tracing", "served", "flushed"]
+        assert order == ["logging", "api", "served", "flushed"]
 
 
 class TestInstrumentFastapi:

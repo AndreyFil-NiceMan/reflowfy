@@ -95,7 +95,7 @@ there. Set these where jobs run (the workers; the manager in local mode):
 | `REFLOWFY_TRACE_KEEP_ERRORS` | `true` | Keep every failed job's trace. |
 | `REFLOWFY_TRACE_SLOW_JOB_SECONDS` | _(blank: off)_ | Also keep a job that ran at least this long. |
 | `REFLOWFY_TRACE_STEPS` | `true` | A span per step; `false`: one span per job, without the steps' events. |
-| `REFLOWFY_TRACE_MAX_BUFFERED_SPANS` | `500` | Spans held per job besides its steps (and as many failed ones again); the rest are dropped and counted on the job's span (`reflowfy.spans_dropped`). |
+| `REFLOWFY_TRACE_MAX_BUFFERED_SPANS` | `500` | Spans held per job besides its steps (and as many failed ones again); the rest are dropped and counted on the job's span (`reflowfy.spans_dropped`). Above about 1500, raise the standard `OTEL_BSP_MAX_QUEUE_SIZE` (2048) with it: a kept job's spans are queued at once. |
 
 The job's row says which trace is its own and whether it was kept: `trace_id` and `trace_kept`
 in its `stats` (`GET /executions/{id}/jobs`); with `job_retry`, each `error_history` entry has the

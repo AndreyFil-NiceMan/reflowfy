@@ -17,14 +17,13 @@ import asyncio
 import logging
 import os
 import sys
-from contextlib import contextmanager
-from typing import Any, Callable, Generator, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace import Span, SpanContext, Status, StatusCode, Tracer
 
-from reflowfy.core.exceptions import SkipJob, SkipRecord, failure_type
+from reflowfy.core.exceptions import SkipJob, failure_type
 from reflowfy.core.record_rate import RecordRateStopped
 
 logger = logging.getLogger(__name__)
@@ -57,24 +56,28 @@ def set_attributes(span: Span, attributes: Mapping[str, Any]) -> None:
 def mark_failed(span: Span, error: BaseException) -> None:
     """Mark ``span`` as failed by ``error``: its status and the error's type.
 
-    ``SkipJob`` and ``SkipRecord`` are decisions of the pipeline, and
-    ``RecordRateStopped`` says the run was ended while the job waited to send: not
-    failures. Nor is ``CancelledError``: a send cut short because another one failed or
-    was stopped. The span says which it was and keeps its status.
+    ``SkipJob`` is a decision of the pipeline, and ``RecordRateStopped`` says the run
+    was ended while the job waited to send: not failures. Nor is ``CancelledError``: a
+    send cut short because another one failed or was stopped. The span says which it was
+    and keeps its status.
     """
-    if isinstance(error, (SkipJob, SkipRecord, RecordRateStopped, asyncio.CancelledError)):
+    if isinstance(error, (SkipJob, RecordRateStopped, asyncio.CancelledError)):
         span.set_attribute("reflowfy.stopped_by", type(error).__name__)
         return
+    _set_failed(span, failure_type(error))
+
+
+def _set_failed(span: Span, error_type: str) -> None:
     span.set_status(Status(StatusCode.ERROR))
-    span.set_attribute("exception.type", failure_type(error))
+    span.set_attribute("exception.type", error_type)
 
 
 class OpenSpan:
     """A span that is current from when it is opened until :meth:`close`.
 
-    For code whose body is already a ``try`` with its own handlers: open it before the
-    ``try`` and close it in a ``finally``, where :meth:`close` finds the error on its
-    way out. Anything else uses :func:`step_span` / :func:`root_span`.
+    A ``with`` block closes it. Code whose body is already a ``try`` with its own
+    handlers opens it before the ``try`` and closes it in the ``finally``, where
+    :meth:`close` finds the error on its way out.
     """
 
     def __init__(self, span: Span) -> None:
@@ -83,17 +86,22 @@ class OpenSpan:
         # An error a caller is already handling is not this span's.
         self._handled = sys.exc_info()[1]
 
+    def __enter__(self) -> "OpenSpan":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
     def set(self, **attributes: Any) -> None:
         set_attributes(self.span, attributes)
 
     def failed(self, error_type: str) -> None:
         """Mark the span failed by an error that was already handled inside it."""
-        self.span.set_status(Status(StatusCode.ERROR))
-        self.span.set_attribute("exception.type", error_type)
+        _set_failed(self.span, error_type)
 
     def follows(self, other: Optional[SpanContext]) -> None:
-        """Link to the span this one follows from (None or an invalid one: nothing)."""
-        if other is not None and other.is_valid:
+        """Link to the span this one follows from (None: nothing)."""
+        if other is not None:
             self.span.add_link(other)
 
     def close(self, **attributes: Any) -> None:
@@ -128,26 +136,6 @@ def open_root(name: str, kind: str, **attributes: Any) -> OpenSpan:
     span = _tracer().start_span(name, context=otel_context.Context(), attributes={ROOT_KIND: kind})
     set_attributes(span, attributes)
     return OpenSpan(span)
-
-
-@contextmanager
-def step_span(name: str, **attributes: Any) -> Generator[OpenSpan, None, None]:
-    """:func:`open_step`, closed when the block ends."""
-    span = open_step(name, **attributes)
-    try:
-        yield span
-    finally:
-        span.close()
-
-
-@contextmanager
-def root_span(name: str, kind: str, **attributes: Any) -> Generator[OpenSpan, None, None]:
-    """:func:`open_root`, closed when the block ends."""
-    span = open_root(name, kind, **attributes)
-    try:
-        yield span
-    finally:
-        span.close()
 
 
 def annotate(describe: Callable[[], Mapping[str, Any]]) -> None:

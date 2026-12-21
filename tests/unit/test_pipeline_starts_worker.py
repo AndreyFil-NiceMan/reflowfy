@@ -7,7 +7,8 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional
 
 import pytest
-from opentelemetry import trace
+from opentelemetry import baggage, trace
+from opentelemetry import context as otel_context
 from opentelemetry.sdk.trace import TracerProvider
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
@@ -183,7 +184,12 @@ async def test_a_start_keeps_the_span_of_the_job_that_asked(
         seen.append(trace.get_current_span().get_span_context())
 
     _register(monkeypatch, ask, _Destination())
-    assert await _run(db_file, _payload())
+    # Baggage travels in a header of its own, which the row has no column for.
+    token = otel_context.attach(baggage.set_baggage("tenant", "a"))
+    try:
+        assert await _run(db_file, _payload())
+    finally:
+        otel_context.detach(token)
     [row] = _starts(db)
     assert row.traceparent is not None
     assert row.traceparent.split("-")[1] == format(seen[0].trace_id, "032x")

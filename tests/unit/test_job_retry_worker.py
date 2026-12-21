@@ -240,6 +240,15 @@ async def test_a_failed_run_keeps_its_trace_id_after_a_retry_that_was_not_kept(
     assert [h["trace_id"] for h in stats["error_history"]] == ["a" * 32]
 
 
+async def test_a_failed_runs_dropped_trace_is_not_named(db, db_file, monkeypatch):
+    """With REFLOWFY_TRACE_KEEP_ERRORS=false there may be nothing to open."""
+    monkeypatch.setattr(job_stats_mod, "decide_job_trace", lambda **_: ("a" * 32, False))
+    _register(monkeypatch, _Destination([DestinationError("kafka", "down")]))
+    await _run(db_file, _payload(JobRetryConfig(max_retries=2, backoff_seconds=30)))
+    [entry] = _job(db).stats["error_history"]
+    assert "trace_id" not in entry
+
+
 async def test_a_retried_job_sees_its_retry_count(db, db_file, monkeypatch):
     # The manager plans every job as a first attempt; a job job_retry sent again must
     # still tell its hooks so (retry_count/is_retry used to stay 0/False).

@@ -5,7 +5,9 @@ The worker runs a real job row (SQLite) with a real SDK tracer whose exporter is
 """
 
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
+
+from typing_extensions import TypedDict
 
 import asyncio
 import pytest
@@ -13,7 +15,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from opentelemetry.trace import StatusCode
+from opentelemetry.trace import SpanContext, StatusCode, TraceFlags
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -44,7 +46,7 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.store.models import Base, Execution, Job, PipelineStart
 from reflowfy.worker.executor import WorkerExecutor
-from reflowfy.worker.job_stats import merge_parked_stats
+from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 from test_worker_executor_paths import (
     _make_db,
     _payload,
@@ -134,6 +136,10 @@ class Pipe:
 
     def define_destination(self, records: List[Any], params: Dict[str, Any]) -> Any:
         return self.destination
+
+
+class Known(TypedDict):
+    id: Literal[1, 2, 3]
 
 
 class Picky(Pipe):
@@ -264,6 +270,68 @@ class TestAJobsTrace:
             assert attrs(traces.one(name))["exception.type"] == "ValueError", name
         assert "secret-value" not in " ".join(s.to_json() for s in traces.spans)
 
+    @pytest.mark.parametrize("steps", ["true", "false"])
+    async def test_an_error_without_a_message_still_fails_the_job_span(
+        self,
+        tmp_path: Any,
+        register: Any,
+        traces: Traces,
+        monkeypatch: pytest.MonkeyPatch,
+        steps: str,
+    ) -> None:
+        async def silent(*_: Any, **__: Any) -> None:
+            raise TimeoutError()
+
+        monkeypatch.setenv("REFLOWFY_TRACE_STEPS", steps)
+        sink = Sink("eu")
+        monkeypatch.setattr(sink, "send_with_retry", silent)
+        row = await run_job(tmp_path, Pipe("spans_silent", sink), register)
+        root = traces.one("process_job")
+        assert row.state == "failed" and root.status.status_code is StatusCode.ERROR
+        assert attrs(root)["exception.type"] == "TimeoutError"
+
+    async def test_every_span_counts_its_records(
+        self, tmp_path: Any, register: Any, traces: Traces
+    ) -> None:
+        sink = Sink("eu")
+
+        @destination(name="spans_counted", per_record=True, concurrency=2)
+        async def router(record: Any, runtime_params: Any) -> Any:
+            if record["id"] == 2:
+                raise SkipRecord("no region")
+            return sink
+
+        pipe = Picky(
+            "spans_counts", router(), [batch()], record_type=Known, on_invalid_record="skip"
+        )
+        await run_job(tmp_path, pipe, register)
+        found = {s.name: attrs(s) for s in traces.spans}
+        found["process_job"].pop("batch", None)
+        assert found == {
+            "source.fetch": {"source": "StaticSource", "records_out": 4},
+            "record_type.validate": {"records_in": 4, "records_out": 3, "records_skipped": 1},
+            "transform spans_batch": {"mode": "skipped", "records_in": 3},
+            "route spans_counted": {
+                "records_in": 3,
+                "records_out": 2,
+                "records_skipped": 1,
+                "destinations": 1,
+                "concurrency": 2,
+            },
+            "destination.send": {"destination": "Sink", "records": 2},
+            "send Sink": {"records": 2, "optional": False, "topic": "eu"},
+            "process_job": {
+                "kind": "job",
+                "job_id": "j",
+                "execution_id": "e",
+                "pipeline": "spans_counts",
+                "outcome": "completed",
+                "records_in": 4,
+                "records_out": 2,
+                "records_skipped": 2,
+            },
+        }
+
     async def test_a_job_left_out_of_the_sample_exports_nothing_and_says_so(
         self, tmp_path: Any, register: Any, traces: Traces
     ) -> None:
@@ -390,7 +458,7 @@ class TestAJobsTrace:
         self, tmp_path: Any, register: Any, traces: Traces
     ) -> None:
         metadata: Dict[str, Any] = {"runtime_params": {}, "batch_number": 3}
-        with spans.step_span("plan"):
+        with spans.open_step("plan"):
             tracing.inject_trace_context(metadata)
         plan = traces.one("plan").context
         await run_job(tmp_path, Pipe("spans_link", Sink("eu")), register, metadata=metadata)
@@ -408,8 +476,17 @@ class TestAJobsTrace:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setenv("REFLOWFY_TRACE_STEPS", "false")
-        await run_job(tmp_path, Pipe("spans_rootonly", Sink("eu"), [batch()]), register)
+        inside: List[Any] = []
+        sink = Sink("eu")
+
+        async def send(*_: Any, **__: Any) -> None:
+            inside.append(trace.get_current_span().get_span_context().span_id)
+
+        monkeypatch.setattr(sink, "send_with_retry", send)
+        await run_job(tmp_path, Pipe("spans_rootonly", sink, [batch()]), register)
         assert traces.names() == ["process_job"]
+        # A log line written inside a step still carries the job's ids.
+        assert inside == [traces.one("process_job").context.span_id]
 
 
 class Planned(AbstractPipeline[RuntimeParams]):
@@ -417,6 +494,7 @@ class Planned(AbstractPipeline[RuntimeParams]):
 
     name = "spans_planned"
     rate_limit = 60
+    record_rate_limit = 900
 
     def define_jobs(self, runtime_params: Any) -> Any:
         if runtime_params.get("broken"):
@@ -483,6 +561,7 @@ class TestAPlansTrace:
             "execution_id": "e",
             "jobs_planned": 2,
             "rate_limit": 60,
+            "record_rate_limit": 900,
         }
         linked = [tracing.linked_span(p["metadata"]) for p in payloads]
         assert [c is not None and c.span_id for c in linked] == [span.context.span_id] * 2
@@ -502,6 +581,23 @@ class TestAPlansTrace:
         span = traces.one("plan")
         assert attrs(span)["aborted"] is True and "jobs_planned" not in attrs(span)
         assert span.status.status_code is StatusCode.UNSET
+
+    def test_a_run_nobody_asked_for_does_not_look_up_who_asked(
+        self, plan: Any, traces: Traces, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: List[str] = []
+        monkeypatch.setattr(pipeline_runner_mod, "_asking_job_span", lambda _, e: asked.append(e))
+        plan({})
+        assert asked == []
+
+    def test_an_untraced_child_does_not_look_up_who_asked(
+        self, plan: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: List[str] = []
+        monkeypatch.setattr(pipeline_runner_mod, "_asking_job_span", lambda _, e: asked.append(e))
+        monkeypatch.setattr(spans, "_tracer", lambda: trace.NoOpTracer())
+        plan({}, depth=1)
+        assert asked == []
 
     def test_a_plan_that_failed_is_a_failed_span(self, plan: Any, traces: Traces) -> None:
         with pytest.raises(Exception):
@@ -526,7 +622,7 @@ class TestOpenSpan:
         try:
             raise ValueError("outer")
         except ValueError:
-            with spans.step_span("inside"):
+            with spans.open_step("inside"):
                 pass
         assert traces.one("inside").status.status_code is StatusCode.UNSET
 
@@ -540,8 +636,23 @@ class TestOpenSpan:
         assert trace.get_current_span() is before
         assert attrs(traces.one("plan")) == {"kind": "plan", "jobs_planned": 2}
 
+    def test_a_root_joins_no_trace_whatever_span_is_current(self, traces: Traces) -> None:
+        with spans.open_step("GET /run") as request:
+            with spans.open_root("plan", spans.PLAN_KIND):
+                pass
+        plan = traces.one("plan")
+        assert plan.parent is None
+        assert plan.context.trace_id != request.span.get_span_context().trace_id
+
+    @pytest.mark.parametrize(
+        "value, on", [("true", True), ("", True), ("false", False), ("0", False), ("no", False)]
+    )
+    def test_steps_enabled(self, monkeypatch: pytest.MonkeyPatch, value: str, on: bool) -> None:
+        monkeypatch.setenv("REFLOWFY_TRACE_STEPS", value)
+        assert spans.steps_enabled() is on
+
     def test_events_are_capped_and_the_rest_counted(self, traces: Traces) -> None:
-        with spans.step_span("busy"):
+        with spans.open_step("busy"):
             for i in range(spans.MAX_EVENTS + 3):
                 spans.add_event("retry", record_index=i)
         busy = traces.one("busy")
@@ -595,10 +706,10 @@ class TestWhichTracesAreKept:
 
     def test_a_jobs_spans_past_the_cap_are_counted_on_its_root(self, traces: Traces) -> None:
         traces.keep(KEEP_ALL._replace(max_buffered_spans=2))
-        with spans.root_span("process_job", spans.JOB_KIND) as root:
-            with spans.step_span("step"):
+        with spans.open_root("process_job", spans.JOB_KIND) as root:
+            with spans.open_step("step"):
                 for i in range(5):
-                    with spans.step_span(f"s{i}"):
+                    with spans.open_step(f"s{i}"):
                         pass
             root.set(spans_dropped=tracing.job_spans_dropped())
         assert traces.names() == ["s0", "s1", "step", "process_job"]
@@ -608,16 +719,16 @@ class TestWhichTracesAreKept:
         """They end last: the step after all its sends, the failed one after the others."""
         traces.keep(KEEP_ALL._replace(max_buffered_spans=3))
         with pytest.raises(ValueError):
-            with spans.root_span("process_job", spans.JOB_KIND) as root:
-                with spans.step_span("destination.send"):
+            with spans.open_root("process_job", spans.JOB_KIND) as root:
+                with spans.open_step("destination.send"):
                     for i in range(10):
-                        with spans.step_span(f"send {i}"):
+                        with spans.open_step(f"send {i}"):
                             pass
                     for i in range(3):
-                        with pytest.raises(KeyError), spans.step_span(f"optional {i}"):
+                        with pytest.raises(KeyError), spans.open_step(f"optional {i}"):
                             raise KeyError("x")
                     root.set(spans_dropped=tracing.job_spans_dropped())
-                    with spans.step_span("send 10"):
+                    with spans.open_step("send 10"):
                         raise ValueError("x")
         assert traces.names() == [
             *(f"send {i}" for i in range(3)),
@@ -629,23 +740,24 @@ class TestWhichTracesAreKept:
 
     def test_undecided_a_job_is_kept_by_how_its_span_ended(self, traces: Traces) -> None:
         traces.keep(KEEP_FAILURES)
-        with spans.root_span("redelivered", spans.JOB_KIND):
+        with spans.open_root("redelivered", spans.JOB_KIND):
             pass
         with pytest.raises(KeyboardInterrupt):
-            with spans.root_span("shut_down", spans.JOB_KIND):
+            with spans.open_root("shut_down", spans.JOB_KIND):
                 raise KeyboardInterrupt
         assert traces.names() == ["shut_down"]
+        assert traces.buffer._jobs == {}  # kept or not, nothing of an ended job stays
 
     def test_once_kept_a_trace_stays_kept(self, traces: Traces) -> None:
         traces.keep(KEEP_FAILURES)
-        with spans.root_span("process_job", spans.JOB_KIND):
+        with spans.open_root("process_job", spans.JOB_KIND):
             decided = [tracing.decide_job_trace(f, seconds=1) for f in (False, True, False)]
         assert [d is not None and d[1] for d in decided] == [False, True, True]
         assert traces.names() == ["process_job"]
 
     def test_outside_a_job_there_is_nothing_to_decide(self, traces: Traces) -> None:
         assert tracing.decide_job_trace(failed=True, seconds=1) is None
-        with spans.step_span("request"):
+        with spans.open_step("request"):
             assert tracing.decide_job_trace(failed=True, seconds=1) is None
         assert traces.names() == ["request"]  # no job's: straight through
 
@@ -657,13 +769,11 @@ class TestWhichTracesAreKept:
     def test_flush_and_shutdown_reach_the_exporter(self, traces: Traces) -> None:
         reached: List[str] = []
         behind: Any = traces.buffer._export
-        behind.force_flush = lambda timeout_millis: reached.append(f"flush {timeout_millis}")
+        behind.force_flush = lambda timeout_millis: reached.append(f"flush {timeout_millis}") or 7
         behind.shutdown = lambda: reached.append("shutdown")
-        traces.buffer.force_flush(50)
-        with spans.root_span("process_job", spans.JOB_KIND):
-            assert tracing.job_spans_dropped() == 0
-            traces.buffer.shutdown()
-        assert reached == ["flush 50", "shutdown"] and tracing.job_spans_dropped() == 0
+        assert traces.buffer.force_flush(50) == 7
+        traces.buffer.shutdown()
+        assert reached == ["flush 50", "shutdown"]
 
     def test_requests_follow_the_standard_sampler_and_jobs_do_not(
         self, monkeypatch: pytest.MonkeyPatch
@@ -672,13 +782,28 @@ class TestWhichTracesAreKept:
         tracer = TracerProvider(sampler=tracing.sampler()).get_tracer("t")
         assert not tracer.start_span("GET /executions").is_recording()
         assert tracer.start_span("plan", attributes={spans.ROOT_KIND: "plan"}).is_recording()
+        # A caller's own trace goes on: a request with a sampled parent is recorded.
+        caller = SpanContext(1, 2, is_remote=True, trace_flags=TraceFlags(1))
+        joined = trace.set_span_in_context(trace.NonRecordingSpan(caller))
+        assert tracer.start_span("GET /executions", context=joined).is_recording()
         assert "ReflowfyRoots" in tracing.sampler().get_description()
 
     def test_a_parked_job_points_at_a_trace_that_was_kept(self) -> None:
         kept = {"trace_id": "a", "trace_kept": True}
         unkept = {"trace_id": "b", "trace_kept": False, "success": True}
-        assert merge_parked_stats(kept, unkept)["trace_id"] == "a"
-        assert merge_parked_stats(unkept, {**kept, "success": True})["trace_id"] == "a"
+        last = {"trace_id": "c", "trace_kept": True, "success": True}
+        found = [
+            merge_parked_stats(before, now)
+            for before, now in ((kept, unkept), (unkept, last), (kept, last))
+        ]
+        assert [(m["trace_id"], m["trace_kept"]) for m in found] == [
+            ("a", True),
+            ("c", True),
+            ("c", True),
+        ]
+
+    def test_without_tracing_the_row_names_no_trace(self) -> None:
+        assert not {"trace_id", "trace_kept"} & set(JobStats().to_dict())
 
 
 def test_where_a_destination_writes_never_holds_a_credential() -> None:
