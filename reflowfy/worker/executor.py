@@ -6,6 +6,7 @@ deduplicates and sends, then records the outcome. The row writes and dedup claim
 """
 
 import asyncio
+import os
 import time
 from dataclasses import dataclass
 import traceback
@@ -13,6 +14,9 @@ from functools import cached_property
 from typing import Any, Callable, Dict, List, Optional, cast
 
 
+import httpx
+
+from reflowfy.worker.rate_budget import BudgetClient
 from reflowfy.core.async_utils import call_hook
 from reflowfy.core.exceptions import failure_type, pipeline_step
 from reflowfy.core.health import health_reasons, unhealthy_message
@@ -213,6 +217,9 @@ class WorkerExecutor(JobParking):
         execution_id = job_payload.get("execution_id", "unknown")
         job_id = job_payload.get("job_id", "unknown")
         pipeline_name = job_payload.get("pipeline_name", "unknown")
+        stats.run_id = execution_id
+        stats.budget_job_id = job_id
+        stats.reservation = job_payload.get("record_budget")
 
         try:
             from opentelemetry import trace
@@ -255,20 +262,30 @@ class WorkerExecutor(JobParking):
         """Record tokens this worker's jobs left unused, kept for each run's next job."""
         return HeldTokens(database_give_back(self._async_session))
 
+    @cached_property
+    def _budget_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=os.environ["REFLOWFY_RATE_SCHEDULER_URL"].strip(), timeout=10, trust_env=False
+        )
+
     async def close(self) -> None:
         """Give back the record tokens still held, then close the database connections."""
+        if "_budget_client" in self.__dict__:
+            await self._budget_client.aclose()
         if "_held_tokens" in self.__dict__:
             await self._held_tokens.close()
         await super().close()
 
     async def _record_rate_now(
-        self, key: str, metadata: Any, *, fresh: bool = False
+        self, key: str, metadata: Any, *, fresh: bool = False, stats: Optional[JobStats] = None
     ) -> Optional[float]:
         """The run's record rate limit now (records/min; None: no limit now).
 
         The run's bucket decides (read at most once a second per run per worker); with
         none, the limit the job was planned with (its pacer then finds the run ended).
         """
+        if stats is not None and stats.scheduler_url:
+            return stats.scheduled_rate or None
         planned = _record_rate_of(metadata)
         try:
             lookup = database_rate_of(self._async_session) if fresh else self._record_rates
@@ -305,7 +322,7 @@ class WorkerExecutor(JobParking):
         job (it asks every record's destinations).
         """
         key = record_bucket_key(pipeline_name, execution_id)
-        per_minute = await self._record_rate_now(key, metadata)
+        per_minute = await self._record_rate_now(key, metadata, stats=stats)
         if per_minute is None:
             return None
         stats.record_rate_limit = per_minute
@@ -313,9 +330,13 @@ class WorkerExecutor(JobParking):
         pacer = JobPacer(
             key,
             stats.record_rate_limit or 0.0,
-            database_take(self._async_session),
+            (
+                BudgetClient(self._budget_client, stats)
+                if stats.scheduler_url
+                else database_take(self._async_session)
+            ),
             wanted,
-            held=self._held_tokens,
+            held=None if stats.scheduler_url else self._held_tokens,
         )
         expected, limit = pacer.expected_seconds(), max_poll_seconds()
         if expected > 0.8 * limit:
@@ -414,6 +435,10 @@ class WorkerExecutor(JobParking):
             raise ValueError(
                 "Invalid record-rate checkpoint. Restore the saved plan before retrying."
             )
+        # A crash before the first checkpoint leaves the plan but no input stats.
+        # Keep the original source count even when a transform changed the size.
+        if plan.records_input is not None:
+            stats.records_input = plan.records_input
         stats.previous_stats = plan.previous_stats
         parks: Any = (plan.previous_stats or {}).get("record_rate_parks")
         stats.record_rate_parks = parks if isinstance(parks, int) else 0
@@ -532,6 +557,7 @@ class WorkerExecutor(JobParking):
         starts = current_buffer()
         saved = ParkPlan(
             records=records + remainder if remainder else records,
+            records_input=stats.records_input,
             runtime_params=runtime_params,
             starts=starts.requests if starts is not None else [],
         )
@@ -653,7 +679,10 @@ class WorkerExecutor(JobParking):
             window_limit = None
             if stats.parked_sent is not None and seconds > 0:
                 rate = await self._record_rate_now(
-                    record_bucket_key(pipeline_name, execution_id), metadata, fresh=True
+                    record_bucket_key(pipeline_name, execution_id),
+                    metadata,
+                    stats=stats,
+                    fresh=True,
                 )
                 if rate:
                     window_limit = window_size(rate, seconds)
@@ -690,7 +719,7 @@ class WorkerExecutor(JobParking):
                     and getattr(pipeline, "record_rate_windowed_routing", False) is True
                 ):
                     rate = await self._record_rate_now(
-                        record_bucket_key(pipeline_name, execution_id), metadata
+                        record_bucket_key(pipeline_name, execution_id), metadata, stats=stats
                     )
                     if rate:
                         window_args["routing_window"] = (window_size(rate, seconds), remainder)
@@ -730,7 +759,7 @@ class WorkerExecutor(JobParking):
             if resume is None or plan is None:
                 if rate is None and stats.claim_token and seconds > 0 and transformed_records:
                     rate = await self._record_rate_now(
-                        record_bucket_key(pipeline_name, execution_id), metadata
+                        record_bucket_key(pipeline_name, execution_id), metadata, stats=stats
                     )
                 transformed_records, more = await self._park_slice(
                     job_id,
@@ -959,6 +988,9 @@ class WorkerExecutor(JobParking):
                 await self._release_claims(claimed_record_hashes, job_id)
             self._drop_starts(pipeline_name, "the job failed")
 
+            if stats.scheduler_url and stats.claim_token is None:
+                # No ownership proof. Leave the row for lease recovery.
+                return False
             # Failed, or back to pending when the pipeline's job_retry retries this error.
             await self._finish_failed_job(job_payload, execution_id, job_id, stats, e)
 

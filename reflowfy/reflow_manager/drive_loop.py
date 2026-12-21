@@ -24,6 +24,7 @@ from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
 from reflowfy.reflow_manager.dispatcher import BaseDispatcher, DispatchUnavailable
 from reflowfy.reflow_manager.execution import ExecutionManager
+from reflowfy.reflow_manager.rate_scheduler import RateScheduler
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Job, RateLimitState
 from reflowfy.reflow_manager.rate_limiter import execution_bucket_key
@@ -585,8 +586,11 @@ class DriveLoop:
             if jobs and cap < MAX_IN_FLIGHT_JOBS:
                 jobs = self._within_cap(execution_id, jobs, cap - in_flight)
             if jobs:
+                estimate = None
+                if track.get("record_rate") and os.getenv("REFLOWFY_RATE_SCHEDULER") == "1":
+                    estimate = track.get("records_per_job", 1)
                 sent = await self._send_jobs(
-                    execution_id, rate_limit_key, effective_rate_limit, driver_id, jobs
+                    execution_id, rate_limit_key, effective_rate_limit, driver_id, jobs, estimate
                 )
                 self._sync_counts_from_db(execution_id)
         if not sent:
@@ -605,6 +609,7 @@ class DriveLoop:
         effective_rate_limit: Optional[float],
         driver_id: str,
         jobs: List[Job],
+        estimate: Optional[float] = None,
     ) -> int:
         """Send jobs in order, marking each dispatched right after its send.
 
@@ -663,9 +668,18 @@ class DriveLoop:
             metrics.count_job(payload.get("pipeline_name", "unknown"), metrics.JobOutcome.FAILED)
 
         total_batches = self._batches_of(execution_id)
+        # Snapshot payloads before allocation commits and expires the ORM objects.
+        messages = [_with_total_batches(job.job_payload, total_batches) for job in jobs]
+        if estimate is not None:
+            ids = [job.job_id for job in jobs]
+            reservations = RateScheduler.allocate(self.job_manager.db, execution_id, ids, estimate)
+            messages = [
+                {**message, "record_budget": reservations[key]} if key in reservations else message
+                for key, message in zip(ids, messages)
+            ]
         try:
             sent: int = await self.dispatcher.dispatch_jobs_batch(
-                jobs=[_with_total_batches(job.job_payload, total_batches) for job in jobs],
+                jobs=messages,
                 pipeline_name=rate_limit_key,
                 rate_limit=effective_rate_limit,
                 on_sent=on_sent,

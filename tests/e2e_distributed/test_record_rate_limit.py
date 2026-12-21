@@ -74,7 +74,12 @@ class TestTokensLeftByAJob:
         assert_exactly_once(sink, channel, range(1, 121))
         jobs = manager.jobs(execution)
         assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 120
-        assert sum(j["stats"]["record_rate_carried"] for j in jobs) > 0, jobs
+        if "record_rate_preallocated" in jobs[0]["stats"]:
+            # A scheduler reservation is consumed by exactly one job claim.
+            assert all(j["stats"]["record_rate_carried"] == 0 for j in jobs)
+            assert sum(j["stats"]["record_rate_preallocated"] for j in jobs) > 0
+        else:
+            assert sum(j["stats"]["record_rate_carried"] for j in jobs) > 0, jobs
 
 
 class TestChangingTheRateMidRun:

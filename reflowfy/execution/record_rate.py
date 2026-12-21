@@ -1,6 +1,8 @@
 """The worker side of a pipeline's record rate limit: one :class:`JobPacer` per job.
 
-Every worker of an execution takes tokens from one bucket row in ``rate_limit_state``
+Scheduled workers use a job-bound reservation and ask the manager for more tokens.
+The legacy direct mode below remains available for standalone deployments.
+Every worker of an execution shares one bucket row in ``rate_limit_state``
 (:func:`~reflowfy.store.token_bucket.record_bucket_key`), created by the manager before the first dispatch and
 deleted when the execution ends. A pacer takes about a second's worth at a time and
 keeps the rest for the job's next send, so a busy worker locks the row about once a
@@ -32,6 +34,7 @@ import threading
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
+from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.record_rate import RecordRateStopped
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
@@ -298,6 +301,7 @@ class JobPacer:
         self.carried = 0
         self._next_wait_log = 0.0
         self._next_take = 0.0
+        self._revision: Optional[int] = None
 
     def progress(
         self, window: List[Any], offset: int, total: int
@@ -417,10 +421,12 @@ class JobPacer:
                 taken_at = asyncio.get_running_loop().time()
                 try:
                     got = await self._take(self.key, want)
+                except PipelineError:
+                    raise
                 except Exception as exc:
                     backoff = min(max(backoff * 2, 1.0), DB_BACKOFF_MAX_SECONDS)
                     logger.warning(
-                        "Could not take record-rate tokens (database error); retrying in %.0fs",
+                        "Could not obtain a record budget; retrying in %.0fs",
                         backoff,
                         exc_info=True,
                         extra={
@@ -437,6 +443,10 @@ class JobPacer:
                         "The execution ended while this job waited for its record rate limit; "
                         "the rest of its records were not sent"
                     )
+                if got.revision is not None:
+                    if self._revision is not None and self._revision != got.revision:
+                        self._held = 0
+                    self._revision = got.revision
                 self._follow(got.rate)
                 if shrink:
                     n = min(n, self._lease)
@@ -444,8 +454,9 @@ class JobPacer:
                 if got.observed_at is not None and got.rate > 0:
                     misses = 0 if got.count else misses + 1
                     if self._held >= n and got.remaining < 1:
-                        # Group fast single requests into leases of up to 50 ms.
-                        target = min(want, max(1, int(got.rate * 0.05)))
+                        # Amortize the scheduler round trip over a quarter-second grant.
+                        horizon = 0.25 if got.revision is not None else 0.05
+                        target = min(want, max(1, int(got.rate * horizon)))
                         # Give an already waiting worker first chance at the next
                         # refill. Keep this grace period below 3 ms and 3% of a slot.
                         grace = min(0.003, 0.03 / got.rate)

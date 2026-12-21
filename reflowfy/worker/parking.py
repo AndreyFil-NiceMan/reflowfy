@@ -110,6 +110,7 @@ class ParkPlan:
 
     offset: int = 0
     plan_size: Optional[int] = None
+    records_input: Optional[int] = None
 
     @property
     def total(self) -> int:
@@ -119,6 +120,7 @@ class ParkPlan:
         """The column's value; raises TypeError/ValueError for what JSON cannot hold."""
         value = {
             "records": self.records,
+            "records_input": self.records_input,
             "runtime_params": self.runtime_params,
             "starts": [asdict(s) for s in self.starts],
         }
@@ -140,6 +142,7 @@ class ParkPlan:
         return cls(
             records=cast(List[Any], records),
             runtime_params=cast(Dict[str, Any], params),
+            records_input=raw.get("records_input"),
             starts=[StartRequest(**cast(Dict[str, Any], s)) for s in cast(List[Any], starts)],
             previous_stats=(
                 cast(Dict[str, Any], previous_stats) if isinstance(previous_stats, dict) else None
@@ -201,6 +204,7 @@ class JobParking(JobStore):
                                   FROM json_array_elements(parked_records->'records')
                                        WITH ORDINALITY AS parts(value, ord)
                                   ORDER BY ord OFFSET :start LIMIT :count) AS piece),
+                        'records_input', parked_records->'records_input',
                         'runtime_params', parked_records->'runtime_params',
                         'starts', parked_records->'starts'
                     ) AS plan, stats, json_array_length(parked_records->'records') AS total

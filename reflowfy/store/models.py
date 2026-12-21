@@ -197,6 +197,8 @@ class Job(Base):
     state: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
     # Times a worker has claimed (started) this job; caps lease re-dispatch.
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    # While unstarted, a b: marker may reserve a dispatch budget. The claim
+    # atomically replaces it. Only a running job has a worker ownership token.
     # Which delivery owns the running job: a token the worker's claim writes. The
     # heartbeat and every later write by that worker require it, so a worker whose
     # lease expired (and whose job another worker claimed, or a cancel took) cannot
