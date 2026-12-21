@@ -231,6 +231,10 @@ class TestAFinishedRun:
         assert execution["total_jobs"] == 3 and execution["mode"] == "local"
         # the totals history keeps are the ones Postgres reports
         assert execution["records_in"] == finished.stats["records_in"]
+        for count in ("jobs_completed", "jobs_failed", "records_skipped"):
+            assert execution[count] == finished.stats[count], count
+        # completed as the run's row counts it: the job dropped by SkipJob included
+        assert (execution["jobs_completed"], execution["jobs_failed"]) == (2, 1)
         assert execution["records_out"] == finished.stats["records_out"]
         assert detail["jobs_by_outcome"] == {"completed": 1, "failed": 1, "skipped": 1}
         assert detail["failures"] == 1

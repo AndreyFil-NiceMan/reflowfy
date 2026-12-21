@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
-import { fakeApi, jobRow, noApi } from './fakeApi'
+import { fakeApi, history, jobRow, noApi, purgedRun } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
 const at = (i: number) => `/executions/${EXECUTIONS[i].execution_id}`
@@ -285,5 +285,58 @@ describe('An execution on the API', () => {
     await renderAt('/executions/missing-9999')
     await onSource('live')
     await titled('Execution not found')
+  })
+})
+
+describe('A run Postgres no longer holds', () => {
+  it('is shown from history: what ended how, and its jobs by page and outcome', async () => {
+    const api = fakeApi()
+    api.db.history = history({ runs: { 'e-hist-1': purgedRun() } })
+    const { user } = await renderAt('/executions/e-hist-1')
+    await onSource('live')
+    await titled('orders_sync e-hist-1')
+    expect(screen.getByRole('note')).toHaveTextContent('Shown from history. Postgres no longer holds this run')
+    expect(screen.getByText('1 of 30 jobs failed')).toBeInTheDocument()
+    // No action changes a run Postgres does not hold.
+    expect(screen.queryByRole('button', { name: /Retry|Cancel|Pause/ })).toBeNull()
+    const stat = (k: string) => screen.getByText(k, { selector: '.k' }).closest('.stat') as HTMLElement
+    expect(stat('Jobs')).toHaveTextContent('3029 completed · 1 failed')
+    expect(stat('Failures')).toHaveTextContent('2')
+    expect(stat('Records out')).toHaveTextContent('1,450of 1,500 in · 7 skipped')
+    expect(stat('Job duration')).toHaveTextContent('420 ms')
+
+    const jobs = () => within(screen.getByRole('region', { name: 'Jobs' })).getAllByRole('row').slice(1)
+    await waitFor(() => expect(jobs()).toHaveLength(25))
+    expect(jobs()[0]).toHaveTextContent('DestinationError')
+    expect(jobs()[0]).toHaveTextContent('retry 1')
+    await user.click(screen.getByRole('button', { name: 'Older' }))
+    await waitFor(() => expect(jobs()).toHaveLength(5))
+    expect(screen.getByRole('button', { name: 'Older' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Newer' }))
+    await waitFor(() => expect(jobs()).toHaveLength(25))
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Outcome' }), 'failed')
+    await waitFor(() => expect(jobs()).toHaveLength(1))
+    expect(api.sent('GET', /^\/analytics\/executions\/e-hist-1\/jobs$/).at(-1)!.query).toMatchObject({ outcome: 'failed', limit: '25' })
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Outcome' }), 'cancelled')
+    await screen.findByText('No cancelled job in the history of this run.')
+  })
+
+  it('is not found when the history does not hold it either', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    await renderAt('/executions/nope-000')
+    await onSource('live')
+    await titled('Execution not found')
+    expect(screen.getByText('No execution nope-000 in the history')).toBeInTheDocument()
+  })
+
+  it('says so when its jobs cannot be read', async () => {
+    const api = fakeApi()
+    api.db.history = history({ runs: { 'e-hist-1': purgedRun() } })
+    api.fail('GET', /^\/analytics\/executions\/e-hist-1\/jobs$/, 503, { detail: 'ClickHouse did not answer' })
+    await renderAt('/executions/e-hist-1')
+    await onSource('live')
+    await screen.findByText('The jobs could not be read')
   })
 })

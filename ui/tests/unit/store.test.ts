@@ -2,7 +2,7 @@
 // polls the API and calls the real routes. Each test loads the store fresh.
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { archivedRow, dlqRow, errorGroup, fakeApi, jobRow, noApi, type FakeApi } from './fakeApi'
+import { archivedRow, dlqRow, errorGroup, fakeApi, history, historyStatus, jobRow, noApi, type FakeApi } from './fakeApi'
 
 type Store = typeof import('../../src/api/store')
 type Mock = typeof import('../../src/api/mockData')
@@ -622,5 +622,40 @@ describe('the Executions list query', () => {
     const page = (before: string | null) => store.mockExecutionPage(runs, { ...filters, before }, 10, Date.parse(at)).map((e) => e.execution_id)
     expect(page(null)).toEqual(['c', 'b', 'a'])
     expect(page('c')).toEqual(['b', 'a'])
+  })
+})
+
+describe('the deployment\'s level', () => {
+  it('is history when /analytics/status answers, telemetry when it says so, live when it is off', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    const { state, store, stop } = await liveStore(api)
+    await waitFor(() => expect(state().level).toBe('history'))
+    expect(state().history?.max_range_days).toBe(30)
+    // "synced": the furthest any stream is behind (4 s), counted back from the poll.
+    expect(Date.now() - state().synced_at).toBeGreaterThanOrEqual(4000)
+    expect(Date.now() - state().synced_at).toBeLessThan(9000)
+
+    api.db.history = history({ status: historyStatus({ telemetry: true }) })
+    store.reloadLive()
+    await waitFor(() => expect(state().level).toBe('telemetry'))
+
+    // A status that cannot be read leaves the level as it was; analytics turned off ends it.
+    api.fail('GET', /^\/analytics\/status$/, 503)
+    store.reloadLive()
+    await waitFor(() => expect(api.sent('GET', /^\/analytics\/status$/).length).toBeGreaterThanOrEqual(3))
+    expect(state().level).toBe('telemetry')
+    stop()
+  })
+
+  it('stays live only when analytics is off', async () => {
+    const { state, store, api, stop } = await liveStore()
+    await waitFor(() => expect(api.sent('GET', /^\/analytics\/status$/)).toHaveLength(1))
+    expect(state()).toMatchObject({ level: 'live', history: null })
+    // Off is the deployment's setting: the next poll does not ask (and log a 404) again.
+    store.reloadLive()
+    await waitFor(() => expect(api.sent('GET', /^\/system\/health$/).length).toBeGreaterThanOrEqual(2))
+    expect(api.sent('GET', /^\/analytics\/status$/)).toHaveLength(1)
+    stop()
   })
 })

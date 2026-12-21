@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { errorGroup, fakeApi, noApi } from './fakeApi'
+import { errorGroup, fakeApi, history, historyStatus, noApi } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
 
 const section = () => screen.getByRole('region', { name: 'Error types' })
@@ -106,5 +106,60 @@ describe('Errors on the API', () => {
     await onSource('live')
     expect(await screen.findByText('No errors in this range')).toBeInTheDocument()
     expect(section()).toHaveTextContent('0 types · 0 failed jobs')
+  })
+})
+
+describe('Errors with history on', () => {
+  it('reads each pipeline\'s error types for the range and shows one row per type', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    const { user } = await renderAt('/errors')
+    await onSource('live')
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(screen.queryByText(/Showing the last 24 hours/)).toBeNull()
+
+    // DestinationError in two pipelines is one row: 4 + 2 failed jobs, 9 + 2 failures.
+    const destination = rowOf('DestinationError')
+    expect(destination).toHaveTextContent('orders_sync')
+    expect(destination).toHaveTextContent('enrich_users')
+    expect(destination).toHaveTextContent('6')
+    expect(destination).toHaveTextContent('11')
+    // The sample is the newest failure's.
+    expect(within(destination).getByRole('link', { name: /Open a failing job/ })).toHaveAttribute('href', '/executions/e-hist-2?tab=errors&job=j-hist-2')
+    expect(rowOf('KeyError')).toHaveTextContent('never retried')
+    // A pipeline with no job in the range is not asked for its errors.
+    expect(api.sent('GET', /^\/analytics\/pipelines\/idle\/errors$/)).toHaveLength(0)
+
+    await user.click(range('7 days'))
+    await waitFor(() => {
+      const asked = api.sent('GET', /^\/analytics\/pipelines\/orders_sync\/errors$/).at(-1)!.query.from
+      expect(Date.now() - Date.parse(asked)).toBeGreaterThan(6.9 * 24 * 3600_000)
+    })
+
+    const before = api.sent('GET', /^\/analytics\/pipelines$/).length
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Pipeline' }), 'orders_sync')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(rowOf('DestinationError')).toHaveTextContent('4')
+    expect(api.sent('GET', /^\/analytics\/pipelines$/)).toHaveLength(before)
+  })
+
+  it('offers only the ranges the deployment keeps', async () => {
+    const api = fakeApi()
+    api.db.history = history({ status: historyStatus({ retention_days: 14, max_range_days: 14 }) })
+    await renderAt('/errors')
+    await onSource('live')
+    await waitFor(() => expect(range('7 days')).toBeEnabled())
+    expect(range('30 days')).toBeDisabled()
+    expect(range('30 days')).toHaveAttribute('title', 'This deployment keeps 14 days of history')
+  })
+
+  it('says so when the history does not answer', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    api.fail('GET', /^\/analytics\/pipelines$/, 503, { detail: 'ClickHouse did not answer' })
+    await renderAt('/errors')
+    await onSource('live')
+    await screen.findByText('The history could not be read')
+    expect(section()).toHaveTextContent('ClickHouse did not answer')
   })
 })

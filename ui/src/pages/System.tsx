@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { overview, useStore } from '../api/store'
-import { systemPods, syncStreams } from '../api/analytics'
+import { STREAM_TABLES, systemPods, syncStreams, type SyncStream } from '../api/analytics'
 import { Crumbs } from '../components/Crumbs'
 import { useNow } from '../components/bits'
 import { LEVEL_LABEL, NeedsLevel, useLevel } from '../components/levels'
@@ -20,7 +20,19 @@ export function System() {
   const ov = useMemo(() => overview({ executions, day, health }), [executions, day, health])
   const busy = executions.filter((e) => e.state === 'running').length
   const pods = useMemo(() => systemPods(Math.min(6, busy)), [busy])
-  const streams = syncStreams(syncedAt, now)
+  const status = useStore((s) => s.history)
+  // Live: the streams of GET /analytics/status; the mock's otherwise.
+  const streams: SyncStream[] = status
+    ? status.streams.map((st) => ({
+        stream: st.stream,
+        table: STREAM_TABLES[st.stream] ?? st.stream,
+        lag_s: Math.round(st.lag_seconds),
+        pending_rows: st.pending_rows,
+        synced_until: st.synced_until,
+      }))
+    : syncStreams(syncedAt, now)
+  const worstLag = Math.max(0, ...streams.map((st) => st.lag_s))
+  const syncError = status?.last_error_type ? `${status.last_error_type}${status.last_error_stream ? ` (${status.last_error_stream})` : ''}` : null
   const due = dlq.filter((d) => Date.parse(d.scheduled_for) <= now).length
 
   return (
@@ -72,8 +84,8 @@ export function System() {
         </div>
         <div className="stat">
           <span className="k">History sync lag</span>
-          <span className="v num">{history ? `${streams[1].lag_s} s` : '—'}</span>
-          <span className="s">{history ? 'every 10 s, plus a nudge when a run ends' : 'analytics off'}</span>
+          <span className="v num">{history ? `${worstLag} s` : '—'}</span>
+          <span className="s">{!history ? 'analytics off' : syncError ? `last pass failed: ${syncError}` : 'every 10 s, plus a nudge when a run ends'}</span>
         </div>
       </div>
 
@@ -92,9 +104,9 @@ export function System() {
                   Lag
                 </th>
                 <th scope="col" className="r">
-                  Rows · 24 h
+                  Waiting
                 </th>
-                <th scope="col">Last error</th>
+                <th scope="col">Copied up to</th>
               </tr>
             </thead>
             <tbody>
@@ -105,8 +117,8 @@ export function System() {
                   </td>
                   <td className="mono s-e">{s.table}</td>
                   <td className="r num s-b">{s.lag_s} s</td>
-                  <td className="r num s-d">{num(s.rows_24h)}</td>
-                  <td className="dim s-c">none</td>
+                  <td className="r num s-d">{s.pending_rows ? `${num(s.pending_rows)} rows` : '—'}</td>
+                  <td className="dim s-c">{s.synced_until ? ago(s.synced_until, now) : 'nothing yet'}</td>
                 </tr>
               ))}
             </tbody>

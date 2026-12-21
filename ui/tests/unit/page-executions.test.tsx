@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
 import { mockExecutionPage } from '../../src/api/store'
-import { execution, fakeApi, noApi } from './fakeApi'
+import { execution, fakeApi, history, historyStatus, noApi } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
 
 const table = () => screen.getByRole('table')
@@ -174,5 +174,73 @@ describe('Executions live', () => {
     const title = await screen.findByText('The executions could not be read')
     // The page's own empty state says why (the poll banner may say it too).
     expect(title.closest('section')).toHaveTextContent(/before: no execution e-gone/)
+  })
+})
+
+describe('Executions with history on', () => {
+  it('reads the merged list, any range the history keeps, and pages on its cursor', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString().replace('Z', '')
+    for (let i = 0; i < 20; i++) {
+      api.db.executions.push(
+        execution({ execution_id: `e-old-${String(i).padStart(2, '0')}`, state: 'failed', jobs_failed: 3, created_at: ago(3 * 24 * 60 + i), completed_at: ago(3 * 24 * 60 + i - 1) }),
+      )
+    }
+    const { user, router } = await renderAt('/executions')
+    await onSource('live')
+    await waitFor(() => expect(api.sent('GET', /^\/analytics\/executions$/).length).toBeGreaterThan(0))
+    await waitFor(() => expect(bodyRows()).toHaveLength(15))
+    // "Any time" is as far back as the history answers for.
+    const first = api.sent('GET', /^\/analytics\/executions$/).at(-1)!.query
+    expect(first.limit).toBe('15')
+    expect(Date.now() - Date.parse(first.from)).toBeGreaterThan(29.9 * 24 * 3600_000)
+    expect(screen.getByRole('option', { name: 'Any time (30 days kept)' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Last 7 days' })).toBeEnabled()
+    // A run three days old, with the job counts its row keeps.
+    expect(bodyRows()[3]).toHaveTextContent('3 failed')
+
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(router.state.location.search).toContain('before=at-15')
+    await waitFor(() => expect(bodyRows()).toHaveLength(8))
+    expect(api.sent('GET', /^\/analytics\/executions$/).at(-1)!.query.cursor).toBe('at-15')
+    expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
+
+    await user.click(within(screen.getByRole('group', { name: 'State' })).getByRole('button', { name: /Active/ }))
+    await waitFor(() => expect(bodyRows()).toHaveLength(1))
+    expect(api.sent('GET', /^\/analytics\/executions$/).at(-1)!.query).toMatchObject({ state: 'pending,running,paused' })
+  })
+
+  it('starts from the newest page when the history comes on under a later one', async () => {
+    // A cursor belongs to the list that made it: Postgres's is a run's id, which the merged
+    // list refuses (422).
+    const api = fakeApi()
+    api.db.history = history()
+    const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString().replace('Z', '')
+    for (let i = 0; i < 20; i++) api.db.executions.push(execution({ execution_id: `e-${String(i).padStart(2, '0')}`, created_at: ago(i + 1) }))
+    const mend = api.fail('GET', /^\/analytics\/status$/, 503)
+    const { user, router, store } = await renderAt('/executions')
+    await onSource('live')
+    await waitFor(() => expect(bodyRows()).toHaveLength(15))
+    expect(api.sent('GET', /^\/analytics\/executions$/)).toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    await waitFor(() => expect(router.state.location.search).toContain('before=e-'))
+
+    mend()
+    store.reloadLive()
+    await waitFor(() => expect(api.sent('GET', /^\/analytics\/executions$/).length).toBeGreaterThan(0))
+    await waitFor(() => expect(router.state.location.search).not.toContain('before'))
+    expect(api.sent('GET', /^\/analytics\/executions$/).every((c) => c.query.cursor === undefined)).toBe(true)
+    await waitFor(() => expect(screen.getByText('Page 1')).toBeInTheDocument())
+  })
+
+  it('limits the ranges to the days kept', async () => {
+    const api = fakeApi()
+    api.db.history = history({ status: historyStatus({ max_range_days: 10 }) })
+    await renderAt('/executions')
+    await onSource('live')
+    await screen.findByRole('option', { name: 'Any time (10 days kept)' })
+    expect(screen.getByRole('option', { name: 'Last 7 days' })).toBeEnabled()
+    expect(screen.getByRole('option', { name: 'Last 30 days (10 days kept)' })).toBeDisabled()
   })
 })

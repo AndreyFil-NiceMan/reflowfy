@@ -384,7 +384,7 @@ export interface HealthComponent {
   [key: string]: unknown
 }
 
-/** One run in a merged list. */
+/** One run in a merged list, with its jobs and records counted as the run's row keeps them (the names of `GET /executions`). */
 export interface HistoryExecution {
   execution_id: string
   pipeline_name: string
@@ -397,8 +397,13 @@ export interface HistoryExecution {
   parent_execution_id?: string | null
   depth?: number
   total_jobs?: number
+  jobs_completed?: number
+  jobs_failed?: number
+  deduplicated_jobs?: number
   records_in?: number | null
   records_out?: number | null
+  records_skipped?: number | null
+  records_deduplicated?: number | null
   error_message?: string | null
   created_at: string
   started_at?: string | null

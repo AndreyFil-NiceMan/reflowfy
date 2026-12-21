@@ -57,8 +57,14 @@ EXECUTION = {
     "parent_execution_id": "",
     "depth": 0,
     "total_jobs": 2,
+    "jobs_completed": 1,
+    "jobs_failed": 1,
+    "jobs_deduplicated": 0,
+    "jobs_skipped": 1,
     "records_in": 5,
     "records_out": 3,
+    "records_skipped": 1,
+    "records_deduplicated": 0,
     "error_message": "postgresql://u:pw@h/db down",
     "created_at": T0 - timedelta(hours=2),
     "started_at": None,
@@ -390,6 +396,27 @@ class TestRuns:
         assert row["source"] == "history" and row["mode"] is None
         assert row["parent_execution_id"] is None and "pw" not in row["error_message"]
         assert row["started_at"] is None
+
+    def test_a_run_carries_its_jobs_and_records_under_the_live_lists_names(self) -> None:
+        """What the console's list shows per run: how many jobs ended each way."""
+        queries, client = asking([EXECUTION])
+        (row,) = queries.executions(
+            WINDOW, pipeline=None, states=[], triggered_by=None, before=None, limit=5
+        )
+        assert "jobs_failed" in client.asked[0][0] and "jobs_deduplicated" in client.asked[0][0]
+        assert (row["jobs_completed"], row["jobs_failed"], row["deduplicated_jobs"]) == (2, 1, 0)
+        assert (row["records_skipped"], row["records_deduplicated"]) == (1, 0)
+
+    def test_completed_counts_what_the_execution_row_counts(self) -> None:
+        """History keeps the jobs by outcome; the live list's ``jobs_completed`` also holds
+        the jobs dropped by ``SkipJob`` and the deduplicated ones (so do the rows of
+        ``GET /executions``): a run's numbers stay the same once it is read from history."""
+        ended = {**EXECUTION, "jobs_completed": 3, "jobs_skipped": 2, "jobs_deduplicated": 4}
+        queries, _ = asking([ended])
+        (row,) = queries.executions(
+            WINDOW, pipeline=None, states=[], triggered_by=None, before=None, limit=5
+        )
+        assert (row["jobs_completed"], row["jobs_failed"], row["deduplicated_jobs"]) == (9, 1, 4)
 
     def test_the_first_page_has_no_position(self) -> None:
         queries, client = asking([])

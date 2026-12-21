@@ -3,7 +3,7 @@
 // (`schema.ts`, from reflowfy/contracts), so reading a field the API does not declare fails the
 // build. Fields the backend does not keep yet stay null or zero here, never invented;
 // BACKEND_GAPS.md lists them.
-import { api, call } from './client'
+import { ApiError, api, call } from './client'
 import type * as A from './schema'
 import type {
   ArchivedDlqJob,
@@ -132,6 +132,28 @@ export function toSchedule(r: A.ScheduleRow, executions: Execution[]): Schedule 
 }
 
 // ---- Executions ----------------------------------------------------------------------------
+
+/** A row of `GET /analytics/executions` (a live run from Postgres or a finished one from
+ * ClickHouse) as the list draws any run: it carries the counts of `GET /executions` under the
+ * same names. */
+export function fromHistory(r: A.HistoryExecution, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>): Execution {
+  return toExecution(
+    {
+      ...r,
+      total_jobs: r.total_jobs ?? 0,
+      jobs_dispatched: 0,
+      jobs_completed: r.jobs_completed ?? 0,
+      jobs_failed: r.jobs_failed ?? 0,
+      deduplicated_jobs: r.deduplicated_jobs ?? 0,
+      updated_at: null,
+      completed_at: r.completed_at ?? null,
+      triggered_by: (r.triggered_by ?? null) as A.ExecutionSummary['triggered_by'],
+    },
+    prev,
+    scheduled,
+    dlq,
+  )
+}
 
 const ZERO_JOBS: Record<JobState, number> = { pending: 0, dispatched: 0, running: 0, completed: 0, failed: 0, deduplicated: 0, cancelled: 0 }
 
@@ -488,6 +510,18 @@ export const read = {
   dlq: () => call('GET /dlq/jobs', none, { query: { limit: 500 } }).then((r) => r.jobs),
   archive: () => call('GET /archive/jobs', none, { query: { limit: 200 } }).then((r) => r.jobs),
   health: () => call('GET /system/health', none).then(toHealth),
+  /** `GET /analytics/status`; null from a deployment with analytics off (the route is a 404). */
+  historyStatus: async (): Promise<A.AnalyticsStatus | null> => {
+    try {
+      return await call('GET /analytics/status', none)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null
+      throw err
+    }
+  },
+  /** One page of `GET /analytics/executions`: live runs from Postgres and finished ones from
+   * ClickHouse, newest first, under one cursor. */
+  historyExecutionPage: (query: Record<string, string | number | null>) => call('GET /analytics/executions', none, { query }),
 }
 
 // ---- Writes ----------------------------------------------------------------------------------

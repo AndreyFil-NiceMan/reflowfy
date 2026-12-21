@@ -288,6 +288,161 @@ export function overview(since: string | null | undefined, hourly: A.HourBucket[
   return { total_executions: 0, executions_by_state: {}, total_jobs: 0, jobs_by_state: {}, success_rate: 100, dlq: {}, since, hourly }
 }
 
+/** What `/analytics/*` answers: the status, and each pipeline's history by its name. */
+export interface History {
+  status: A.AnalyticsStatus
+  pipelines: A.PipelineHistory[]
+  errors: Record<string, A.ErrorTypeHistory[]>
+  steps: Record<string, A.StepHistory[]>
+  /** Points by metric (`jobs`, `failures`), for any pipeline. */
+  points: Record<string, A.Point[]>
+  /** Runs only the history holds (purged from Postgres), with their job attempts. */
+  runs: Record<string, { detail: A.HistoryExecutionDetail; jobs: A.HistoryJob[] }>
+}
+
+export function historyJob(over: Partial<A.HistoryJob> = {}): A.HistoryJob {
+  return {
+    job_id: 'j-hist-1',
+    execution_id: 'e-hist-1',
+    pipeline_name: 'orders_sync',
+    outcome: 'completed',
+    error_type: null,
+    error_message: null,
+    attempts: 1,
+    retry_count: 0,
+    records_input: 50,
+    records_output: 50,
+    records_skipped: 0,
+    records_deduplicated: 0,
+    destination_type: 'KafkaDestination',
+    duration_ms: 420,
+    skip_reason: null,
+    created_at: `${ago(60 * 24 * 3)}Z`,
+    completed_at: `${ago(60 * 24 * 3 - 1)}Z`,
+    ...over,
+  }
+}
+
+/** A run of three days ago as the history keeps it: 30 finished attempts, one failed. */
+export function purgedRun(id = 'e-hist-1'): History['runs'][string] {
+  const jobs = Array.from({ length: 30 }, (_, i) =>
+    historyJob({
+      job_id: `j-hist-${String(i).padStart(2, '0')}`,
+      execution_id: id,
+      ...(i === 0 ? { outcome: 'failed', error_type: 'DestinationError', error_message: 'HTTP 503 Service Unavailable', records_output: 0, retry_count: 1 } : {}),
+    }),
+  )
+  return {
+    jobs,
+    detail: {
+      execution: {
+        execution_id: id,
+        pipeline_name: 'orders_sync',
+        state: 'failed',
+        source: 'history',
+        triggered_by: 'schedule',
+        mode: 'distributed',
+        depth: 0,
+        total_jobs: 30,
+        jobs_completed: 29,
+        jobs_failed: 1,
+        records_in: 1500,
+        records_out: 1450,
+        records_skipped: 7,
+        error_message: '1 of 30 jobs failed',
+        created_at: `${ago(60 * 24 * 3)}Z`,
+        started_at: `${ago(60 * 24 * 3)}Z`,
+        completed_at: `${ago(60 * 24 * 3 - 2)}Z`,
+      },
+      jobs_by_outcome: { completed: 29, failed: 1 },
+      failures: 2,
+      durations: { min_ms: 100, p50_ms: 420, p90_ms: 800, p99_ms: 1500, max_ms: 2000 },
+      slowest_jobs: [{ job_id: 'j-hist-07', outcome: 'completed', duration_ms: 2000, records_output: 50, completed_at: `${ago(60 * 24 * 3 - 1)}Z` }],
+    },
+  }
+}
+
+export function historyStatus(over: Partial<A.AnalyticsStatus> = {}): A.AnalyticsStatus {
+  const stream = (name: string, lag_seconds: number, pending_rows: number): A.StreamStatus => ({
+    stream: name,
+    synced_until: ago(1),
+    last_copied_at: ago(1),
+    lag_seconds,
+    pending_rows,
+  })
+  return {
+    enabled: true,
+    database: 'reflowfy',
+    retention_days: 30,
+    max_range_days: 30,
+    telemetry: false,
+    sync_owner: 'manager-0',
+    sync_heartbeat_at: ago(0),
+    last_error_type: null,
+    last_error_stream: null,
+    last_error_at: null,
+    streams: [stream('executions', 0, 0), stream('jobs', 4, 12), stream('pipeline_starts', 0, 0)],
+    ...over,
+  }
+}
+
+export function errorHistory(over: Partial<A.ErrorTypeHistory> = {}): A.ErrorTypeHistory {
+  return {
+    error_type: 'DestinationError',
+    failures: 9,
+    failed_jobs: 4,
+    runs: 2,
+    first_seen: ago(60 * 24 * 5),
+    last_seen: ago(30),
+    sample_message: 'DestinationError: HTTP 503 Service Unavailable',
+    sample_job_id: 'j-hist-1',
+    sample_execution_id: 'e-hist-1',
+    ...over,
+  }
+}
+
+export function pipelineHistory(pipeline: string, over: Partial<A.PipelineHistory> = {}): A.PipelineHistory {
+  return {
+    pipeline,
+    runs: 3,
+    runs_by_state: { completed: 2, failed: 1 },
+    success_rate: 0.6667,
+    records_in: 100,
+    records_out: 90,
+    jobs: 12,
+    job_p50_ms: 20,
+    job_p95_ms: 90,
+    last_run_at: ago(30),
+    last_state: 'failed',
+    daily_jobs: [],
+    ...over,
+  }
+}
+
+/** A deployment with analytics on: history for the seeded pipelines. */
+export function history(over: Partial<History> = {}): History {
+  return {
+    status: historyStatus(),
+    pipelines: [pipelineHistory('orders_sync'), pipelineHistory('enrich_users', { jobs: 3 }), pipelineHistory('idle', { jobs: 0 })],
+    errors: {
+      orders_sync: [errorHistory()],
+      enrich_users: [
+        errorHistory({ failures: 2, failed_jobs: 2, runs: 1, last_seen: ago(5), sample_job_id: 'j-hist-2', sample_execution_id: 'e-hist-2' }),
+        errorHistory({ error_type: 'KeyError', failures: 1, failed_jobs: 1, runs: 1, sample_message: "KeyError: 'id'" }),
+      ],
+    },
+    steps: {
+      orders_sync: [
+        { step: 'stamp', mode: 'per_record', runs: 12, p50_ms: 40, p95_ms: 900, p99_ms: 1200, records_in: 400, records_out: 396, records_skipped: 4, skip_rate: 0.01 },
+        { step: 'add_tax', mode: 'sync', runs: 12, p50_ms: 3, p95_ms: 12, p99_ms: 20, records_in: 400, records_out: 400, records_skipped: 0, skip_rate: 0 },
+      ],
+    },
+    points: {},
+    runs: {},
+    ...over,
+  }
+}
+
 export interface FakeApi {
   calls: Call[]
   db: {
@@ -306,9 +461,12 @@ export interface FakeApi {
     day: { hourly: A.HourBucket[]; groups: A.ErrorGroup[] } | null
     /** `/system/health`; null: 404, as a manager from before the route. */
     health: A.SystemHealth | null
+    /** `/analytics/*`; null: 404, as a deployment with analytics off. */
+    history: History | null
   }
-  /** Answer `method path` (a regex on the path) with this status and body instead. */
-  fail(method: string, route: RegExp, status: number, body?: unknown): void
+  /** Answer `method path` (a regex on the path) with this status and body instead, until the
+   * function it returns is called. */
+  fail(method: string, route: RegExp, status: number, body?: unknown): () => void
   /** The requests made to a route, method and path regex. */
   sent(method: string, route: RegExp): Call[]
   token: string | null
@@ -378,9 +536,12 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       archive: [],
       day: null,
       health: null,
+      history: null,
     },
     fail(method, route, status, body) {
-      failures.push({ method, route, status, body: body ?? { detail: `HTTP ${status}` } })
+      const failure = { method, route, status, body: body ?? { detail: `HTTP ${status}` } }
+      failures.push(failure)
+      return () => void failures.splice(failures.indexOf(failure), 1)
     },
     sent(method, route) {
       return api.calls.filter((c) => c.method === method && route.test(c.path))
@@ -440,6 +601,68 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
     }
     if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/errors$/)))
       return ok('GET /executions/{execution_id}/errors', db.errors.get(decodeURIComponent(hit[1])) ?? [])
+    if (c.method === 'GET' && c.path.startsWith('/analytics/')) {
+      const h = db.history
+      if (!h) return json(404, { detail: 'Analytics is not enabled. Set ANALYTICS_ENABLED=true and CLICKHOUSE_URL.' })
+      const window = { start: c.query.from ?? ago(24 * 60), end: ago(0) }
+      if (c.path === '/analytics/status') return ok('GET /analytics/status', h.status)
+      if (c.path === '/analytics/pipelines') return ok('GET /analytics/pipelines', { window, pipelines: h.pipelines })
+      if ((hit = m(/^\/analytics\/pipelines\/([^/]+)\/(errors|steps|timeseries)$/))) {
+        const pipeline = decodeURIComponent(hit[1])
+        if (hit[2] === 'errors') return ok('GET /analytics/pipelines/{pipeline_name}/errors', { window, pipeline, errors: h.errors[pipeline] ?? [] })
+        if (hit[2] === 'steps') return ok('GET /analytics/pipelines/{pipeline_name}/steps', { window, pipeline, steps: h.steps[pipeline] ?? [] })
+        return ok('GET /analytics/pipelines/{pipeline_name}/timeseries', {
+          window,
+          pipeline,
+          metric: c.query.metric,
+          interval: c.query.interval,
+          points: h.points[c.query.metric] ?? [],
+        })
+      }
+      if ((hit = m(/^\/analytics\/executions\/([^/]+)(\/jobs)?$/))) {
+        const id = decodeURIComponent(hit[1])
+        const run = h.runs[id]
+        if (!run) return json(404, { detail: `No execution ${id} in the history` })
+        if (!hit[2]) return ok('GET /analytics/executions/{execution_id}', run.detail)
+        const rows = run.jobs.filter((j) => !c.query.outcome || j.outcome === c.query.outcome)
+        const start = c.query.cursor ? Number(c.query.cursor.replace('at-', '')) : 0
+        const end = start + Number(c.query.limit ?? 50)
+        return ok('GET /analytics/executions/{execution_id}/jobs', {
+          execution_id: id,
+          jobs: rows.slice(start, end),
+          next_cursor: end < rows.length ? `at-${end}` : null,
+        })
+      }
+      if (c.path === '/analytics/executions') {
+        // The merged list: the same runs, newest first; the cursor is the position to go on from.
+        const states = (c.query.state ?? '').split(',').filter(Boolean)
+        const from = c.query.from ? Date.parse(c.query.from) : 0
+        const created = (e: A.ExecutionRow) => Date.parse(`${String(e.created_at)}Z`)
+        const rows = db.executions
+          .filter(
+            (e) =>
+              (!states.length || states.includes(String(e.state))) &&
+              (!c.query.triggered_by || e.triggered_by === c.query.triggered_by) &&
+              (!c.query.pipeline || e.pipeline_name === c.query.pipeline) &&
+              created(e) >= from,
+          )
+          .sort((a, b) => created(b) - created(a) || String(b.execution_id).localeCompare(String(a.execution_id)))
+        const start = c.query.cursor ? Number(c.query.cursor.replace('at-', '')) : 0
+        if (Number.isNaN(start)) return json(422, { detail: 'cursor: not one this API gave' })
+        const end = start + Number(c.query.limit ?? 50)
+        return ok('GET /analytics/executions', {
+          window,
+          executions: rows.slice(start, end).map((e) => ({
+            ...e,
+            source: e.completed_at ? ('history' as const) : ('live' as const),
+            created_at: `${String(e.created_at)}Z`,
+            completed_at: e.completed_at ? `${e.completed_at}Z` : null,
+          })),
+          next_cursor: end < rows.length ? `at-${end}` : null,
+        })
+      }
+      return json(404, { detail: 'Not Found' })
+    }
     if (c.method === 'GET' && c.path === '/system/health') return db.health ? ok('GET /system/health', db.health) : json(404, { detail: 'Not Found' })
     if (c.method === 'GET' && c.path === '/stats/overview')
       return db.day ? ok('GET /stats/overview', overview(c.query.since, db.day.hourly)) : json(404, { detail: 'Not Found' })

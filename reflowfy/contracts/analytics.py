@@ -156,7 +156,8 @@ class PipelineSkipReasons(Answer):
 
 
 class HistoryExecution(Answer):
-    """One run in a merged list."""
+    """One run in a merged list, with its jobs and records counted as the run's row keeps
+    them (the names of ``GET /executions``)."""
 
     execution_id: str
     pipeline_name: str
@@ -167,8 +168,13 @@ class HistoryExecution(Answer):
     parent_execution_id: Optional[str] = None
     depth: int = 0
     total_jobs: int = 0
+    jobs_completed: int = 0
+    jobs_failed: int = 0
+    deduplicated_jobs: int = 0
     records_in: Optional[int] = None
     records_out: Optional[int] = None
+    records_skipped: Optional[int] = None
+    records_deduplicated: Optional[int] = None
     error_message: Optional[str] = None
     created_at: str
     started_at: Timestamp = None
