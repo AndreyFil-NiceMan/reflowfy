@@ -353,6 +353,24 @@ class TestExecutions:
         rows = client.get("/analytics/executions").json()["executions"]
         assert [(r["execution_id"], r["source"]) for r in rows] == [("done", "live")]
 
+    def test_a_live_run_carries_its_jobs_and_records_as_a_history_one_does(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        add_execution(
+            db,
+            "open",
+            "running",
+            ago(minutes=3),
+            jobs_completed=4,
+            jobs_failed=1,
+            deduplicated_jobs=2,
+            records_skipped=3,
+            records_deduplicated=5,
+        )
+        (row,) = client.get("/analytics/executions").json()["executions"]
+        assert (row["jobs_completed"], row["jobs_failed"], row["deduplicated_jobs"]) == (4, 1, 2)
+        assert (row["records_skipped"], row["records_deduplicated"]) == (3, 5)
+
     def test_a_run_in_both_is_shown_once_as_postgres_has_it(
         self, client: TestClient, queries: FakeQueries, db: Session
     ) -> None:

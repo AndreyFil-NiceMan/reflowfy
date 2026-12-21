@@ -20,7 +20,7 @@ passing.
 | 9 | Per-step job stats: `stats.steps` with records in/out, mode, time, concurrency and skip reasons | `worker/job_stats.py` | unit, e2e, distributed |
 | 10 | Live screens on the Postgres routes, polling (U3): runs, pause, resume, cancel, retry failed, push runs, schedules pause and resume, DLQ | `ui/src/api/live.ts` | Playwright live (32/32) |
 | 11 | The console is built into the wheel and served at `/ui` under a strict CSP (U7) | `api/ui.py`, `scripts/build_ui.sh` | unit, e2e, distributed, Playwright |
-| 12 | UI tests: 279 unit tests (vitest), 32 browser tests (Playwright, demo and live) | `ui/tests/` | — |
+| 12 | UI tests: 300 unit tests (vitest), 35 browser tests (Playwright, demo and live) | `ui/tests/` | — |
 | 13 | `executions.started_at`: the first move to `running`, kept by resume and `/retry-failed`; the header times the run from it | `reflow_manager/execution.py`, `ui/src/pages/ExecutionDetail.tsx` | unit, e2e, distributed, Playwright |
 | 14 | The run's window and rate: `max_in_flight` and `jobs_per_minute` in `/executions/{id}/stats`; `/jobs?compact=true` (payload lists cut to 20, named in `_truncated`; the totals per state come from `/stats`, so no count route); `/errors?group=error_type`; `GET /stats/errors` and `/stats/overview?since=` with hourly buckets over a new `jobs.completed_at` index. Overview and Errors read the last 24 h from them | `reflow_manager/job_history.py`, `stats_routes.py`, `ui/src/api/live.ts` | unit, e2e, distributed, Playwright |
 | 15 | What a job did: `stats.destination_type` (the class it sent to; a fan-out's chosen classes) and an `at` time on each `error_history` entry. The job drawer shows both | `worker/job_stats.py`, `worker/job_store.py` | unit, e2e, distributed |
@@ -32,6 +32,7 @@ passing.
 | 21 | Typed answers (U1): `reflowfy/contracts` models every JSON object the console reads; the manager's routes declare them (each answer checked when made, a state outside `store.states` refused) and the API's routes document them. `scripts/gen_console_types.py` writes `ui/src/api/schema.ts` from the API's OpenAPI document; `client.ts` `call('GET /path', …)` and `live.ts` read it, so a backend shape change fails `npm run build`, and a stale file fails a unit test. The UI unit tests are type-checked too | `reflowfy/contracts/`, `scripts/gen_console_types.py`, `ui/src/api/` | unit, e2e, distributed, UI unit, Playwright |
 | 22 | History sync (ClickHouse phase 2, T1): with `ANALYTICS_ENABLED` the manager copies every ended execution, job outcome, step and child-run request to the customer's ClickHouse (one sync per deployment by a lease; watermark + overlap; a batch re-sent after a crash carries its dedup token, so each job is stored once). The purge keeps a run until it is copied (at most 72 h more); `/retry-failed` answers 409 until the run's failures are copied (`?force=true` to go anyway). `reflowfy analytics init` / `status` make and check the tables; Helm and compose wire it. Also fixed on the way: a rate change racing the run's start (a 500), and a standing-by drive loop taking a cancelled run's stale lease | `reflow_manager/analytics_sync.py`, `analytics/`, `cli/commands/analytics_cmd.py`, `content_dedup_scheduler.py` | unit, e2e, distributed |
 | 23 | History read back (ClickHouse phase 3): `/analytics/*` on the manager, forwarded by the API. Overview, per-pipeline runs, jobs over time, errors, steps, skip reasons, the run list (live rows from Postgres merged with history), one run's breakdown, jobs and child runs, one job's attempts, and `/analytics/status` (how far the sync is, its last failure). Fixed statements with server-side parameters, bounded ranges and pages, a SELECT-only query user; off is a 404, ClickHouse down a 503 | `analytics/queries.py`, `reflow_manager/analytics_routes.py`, `contracts/analytics.py`, `api/manager_proxy.py` | unit, e2e, distributed |
+| 24 | History in the console (U4): with `/analytics/status` answering, the rail says how far the sync is, the range pickers go as far back as the deployment keeps, Errors and a pipeline's days, steps and errors read `/analytics/pipelines/*`, the Executions list reads `/analytics/executions` (live and history rows, one cursor), System lists the sync's streams and its last failure, and a run Postgres no longer holds opens from history (its jobs by outcome, no actions). For that, a run's row from `/analytics/executions` now carries its job and record counts | `ui/src/api/history.ts`, `useHistory.ts`, `ui/src/pages/ExecutionHistory.tsx`, `analytics/queries.py` | unit, e2e, distributed, UI unit |
 
 ## Waiting on you
 
@@ -44,14 +45,14 @@ The UI CI job was skipped at your request: the UI tests are run by hand (`cd ui 
 
 ## Next: phase 1 is done
 
-Every phase-1 item is in the table above, ClickHouse phase 2 (row 22) and phase 3 (row 23). Next is U4, the history panels in the console, then phase 4 (telemetry).
+Every phase-1 item is in the table above, ClickHouse phase 2 (row 22), phase 3 (row 23) and the console's history panels (U4, row 24). Still on the live routes: the Pipelines list's success rate and the Overview. Next is phase 4 (telemetry).
 
 ## Later: ClickHouse phases
 
 | Phase | What | UI step |
 |---|---|---|
 | 2 | History sync from Postgres to ClickHouse (T1): **done**, row 22 | — |
-| 3 | `/analytics/*` on the API: slowest steps, jobs per day, top errors over 7/30 days | U4: history panels, "synced Ns ago", a range picker bounded by retention |
+| 3 | `/analytics/*` on the API: slowest steps, jobs per day, top errors over 7/30 days | U4: **done**, row 24 |
 | 4 | Collector and traces (T2): `trace_id` in stats, spans | U5: the trace waterfall, system health, Kibana links |
 | — | SSE for running executions, only if polling shows up in the manager's metrics | U6 |
 

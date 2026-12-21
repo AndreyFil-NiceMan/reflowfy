@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { ApiError, api, isConfig, type ApiConfig } from './client'
 import * as live from './live'
+import type * as A from './schema'
 import {
   ARCHIVE,
   DLQ,
@@ -53,6 +54,10 @@ export interface State {
   day: live.Day | null
   /** GET /system/health; null in the mock, before it answers, or from a manager without it. */
   health: SystemHealth | null
+  /** GET /analytics/status; null in the mock and from a deployment with analytics off. */
+  history: A.AnalyticsStatus | null
+  /** Whether `/analytics/status` has been asked yet: until then nobody knows which store lists the runs. */
+  history_asked: boolean
   version: number
 }
 
@@ -71,6 +76,8 @@ let state: State = {
   poll_error: null,
   day: null,
   health: null,
+  history: null,
+  history_asked: false,
   version: 0,
 }
 
@@ -542,9 +549,36 @@ async function pollHealth() {
   }
 }
 
+/** The deployment's level, from `GET /analytics/status`: off (a 404) is live only. Apart from
+ * the catalog, like the health probe: history failing must not blank the live screens, and a
+ * status that could not be read leaves the level as it was. */
+let historyOff = false
+async function pollHistory() {
+  // Off (a 404) is a setting of the deployment, so it is asked once per page: the browser logs
+  // every 404, and a console polling for it would fill the log of a deployment without history.
+  if (historyOff) return
+  try {
+    const status = await live.read.historyStatus()
+    if (!status) {
+      historyOff = true
+      return commit({ history: null, history_asked: true, level: 'live' })
+    }
+    const behind = Math.max(0, ...status.streams.map((s) => s.lag_seconds))
+    commit({ history: status, history_asked: true, level: status.telemetry ? 'telemetry' : 'history', synced_at: Date.now() - behind * 1000 })
+  } catch {
+    // not answered this time: the next poll asks again
+    commit({ history_asked: true })
+  }
+}
+
+/** How many days back a history read may go (30 in the mock). */
+export function useMaxRangeDays(): number {
+  return useStore((s) => s.history?.max_range_days ?? 30)
+}
+
 async function refresh(what: 'executions' | 'all' = 'executions') {
   try {
-    if (what === 'all') await Promise.all([pollCatalog(), pollHealth()])
+    if (what === 'all') await Promise.all([pollCatalog(), pollHealth(), pollHistory()])
     await pollExecutions()
   } catch (err) {
     commit({ poll_error: message(err) })
@@ -737,6 +771,21 @@ export function executionQuery(f: ExecutionFilters, limit: number, now: number):
   }
 }
 
+/** The same filters as `GET /analytics/executions` reads them: a range is `from` (never
+ * further back than the history answers for, which is also what "any time" means), and
+ * `before` is the opaque `next_cursor` of the page before. */
+export function historyExecutionQuery(f: ExecutionFilters, limit: number, maxDays: number, now: number): Record<string, string | number | null> {
+  const most = maxDays * 24 * 3600_000 - 60_000
+  return {
+    state: f.state === 'all' ? null : f.state === 'active' ? ACTIVE_STATES.join(',') : f.state,
+    pipeline: f.pipeline || null,
+    triggered_by: f.trigger || null,
+    from: new Date(now - Math.min(f.hours === null ? most : f.hours * 3600_000, most)).toISOString(),
+    cursor: f.before,
+    limit,
+  }
+}
+
 /** The mock answering as the manager does: the same filters, newest first (ties by id,
  * descending), then the rows after `before`. */
 export function mockExecutionPage(all: Execution[], f: ExecutionFilters, limit: number, now: number): Execution[] {
@@ -756,42 +805,61 @@ export function mockExecutionPage(all: Execution[], f: ExecutionFilters, limit: 
   return rows.slice(from, from + limit)
 }
 
+/** Which list `useExecutionPage` reads: a cursor of one means nothing to another. */
+export function useExecutionList(): 'mock' | 'postgres' | 'history' {
+  return useStore((s) => (s.source !== 'live' ? 'mock' : s.history ? 'history' : 'postgres'))
+}
+
 /** A page of executions: the manager's when live (read again every 3 s), the mock's
  * otherwise. `more` says whether an older page exists (one row past the page is asked for). */
 export function useExecutionPage(f: ExecutionFilters, size: number) {
   const liveMode = useStore((s) => s.source === 'live')
+  // With history on, the list is the merged one: any range the history keeps, one cursor. A
+  // cursor belongs to the store that made it, so nothing is read before the store is known.
+  const maxDays = useStore((s) => (s.source === 'live' && s.history ? s.history.max_range_days : null))
+  const asked = useStore((s) => s.history_asked)
   const all = useStore((s) => s.executions)
   const key = JSON.stringify(f)
-  const [fetched, setFetched] = useState<{ key: string; rows: Execution[]; error: string | null } | null>(null)
+  const [fetched, setFetched] = useState<{ key: string; rows: Execution[]; next: string | null; error: string | null } | null>(null)
   useEffect(() => {
-    if (!liveMode) return
+    if (!liveMode || !asked) return
     const filters = JSON.parse(key) as ExecutionFilters
     let alive = true
+    const failed = (err: unknown) => alive && setFetched({ key, rows: [], next: null, error: message(err) })
+    const known = () => new Map(state.executions.map((e) => [e.execution_id, e]))
     const tick = () =>
-      live.read.executionPage(executionQuery(filters, size + 1, Date.now())).then(
-        (rows) => {
-          if (!alive) return
-          const prev = new Map(state.executions.map((e) => [e.execution_id, e]))
-          const page = rows.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq))
-          setFetched({ key, rows: page, error: null })
-        },
-        (err: unknown) => alive && setFetched({ key, rows: [], error: message(err) }),
-      )
+      maxDays === null
+        ? live.read.executionPage(executionQuery(filters, size + 1, Date.now())).then((rows) => {
+            if (!alive) return
+            const prev = known()
+            const page = rows.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq))
+            setFetched({ key, rows: page.slice(0, size), next: page.length > size ? page[size - 1].execution_id : null, error: null })
+          }, failed)
+        : live.read.historyExecutionPage(historyExecutionQuery(filters, size, maxDays, Date.now())).then((answer) => {
+            if (!alive) return
+            const prev = known()
+            const page = answer.executions.map((r) => live.fromHistory(r, prev.get(r.execution_id), startedBy.schedule, startedBy.dlq))
+            setFetched({ key, rows: page, next: answer.next_cursor, error: null })
+          }, failed)
     void tick()
     const t = window.setInterval(() => !document.hidden && void tick(), 3000)
     return () => {
       alive = false
       window.clearInterval(t)
     }
-  }, [liveMode, key, size])
+  }, [liveMode, asked, key, size, maxDays])
   const mock = useMemo(
     () => (liveMode ? null : mockExecutionPage(all, JSON.parse(key) as ExecutionFilters, size + 1, Date.now())),
     [liveMode, all, key, size],
   )
-  const rows = mock ?? (fetched?.key === key ? fetched.rows : [])
+  const answered = fetched?.key === key ? fetched : null
+  const rows = mock ? mock.slice(0, size) : (answered?.rows ?? [])
+  const next = mock ? (mock.length > size ? mock[size - 1].execution_id : null) : (answered?.next ?? null)
   return {
-    rows: rows.slice(0, size),
-    more: rows.length > size,
+    rows,
+    /** What `before` is for the page after this one; null on the last page. */
+    next,
+    more: next !== null,
     loading: !mock && fetched?.key !== key,
     error: mock ? null : fetched?.key === key ? fetched.error : null,
   }

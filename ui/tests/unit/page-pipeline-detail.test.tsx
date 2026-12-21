@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { fakeApi, noApi } from './fakeApi'
+import { fakeApi, history, noApi } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
 const section = (name: string) => screen.getByRole('heading', { name, level: 2 }).closest('section')!
@@ -138,5 +138,58 @@ describe('A pipeline on the API', () => {
     expect(chain).toHaveTextContent('stampper record')
     expect(chain).toHaveTextContent('KafkaDestination')
     expect(screen.getByText('on_execution_complete / _failed')).toBeInTheDocument()
+  })
+})
+
+describe('A pipeline with history on', () => {
+  it('shows its slowest steps, jobs over time and top errors from the API', async () => {
+    const api = fakeApi()
+    const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000
+    const day = Math.floor(Date.now() / 86_400_000) * 86_400_000
+    api.db.history = history({
+      points: {
+        jobs: [
+          { at: new Date(day).toISOString(), value: 40 },
+          { at: new Date(day - 2 * 86_400_000).toISOString(), value: 10 },
+        ],
+        failures: [{ at: new Date(day).toISOString(), value: 4 }],
+      },
+    })
+    const { user } = await renderAt('/pipelines/orders_sync')
+    await onSource('live')
+    await waitFor(() => expect(section('Slowest steps')).toHaveTextContent('stamp'))
+    const steps = within(section('Slowest steps')).getAllByRole('row').slice(1)
+    expect(steps.map((r) => r.textContent)).toEqual(['stampper record · 12 jobs900 ms40 ms1s4', 'add_taxbatch · 12 jobs12 ms3 ms20 ms—'])
+    // Seven days, a bar each: a day with no job is an empty bar, not a gap.
+    expect(section('Jobs per day')).toHaveTextContent('50 jobs · 4 failed')
+    const bars = within(section('Jobs per day')).getByRole('img').children
+    expect(bars.length).toBeGreaterThanOrEqual(7)
+    expect(section('Top errors')).toHaveTextContent('DestinationError')
+    expect(section('Top errors')).toHaveTextContent('4 jobs')
+    expect(api.sent('GET', /\/timeseries$/).at(-1)!.query).toMatchObject({ interval: '1d' })
+
+    api.db.history.points = { jobs: [{ at: new Date(hour).toISOString(), value: 3 }] }
+    await user.click(within(screen.getByRole('group', { name: 'Time range' })).getByRole('button', { name: '24 h' }))
+    await waitFor(() => expect(section('Jobs per hour')).toHaveTextContent('3 jobs · 0 failed'))
+    expect(api.sent('GET', /\/timeseries$/).at(-1)!.query).toMatchObject({ interval: '1h' })
+  })
+
+  it('says when no job ran, and when the history does not answer', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    await renderAt('/pipelines/enrich_users')
+    await onSource('live')
+    await screen.findByText('No job ran a step in this range.')
+    expect(section('Jobs per day')).toHaveTextContent('0 jobs · 0 failed')
+  })
+
+  it('says so when the history does not answer', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    api.fail('GET', /\/steps$/, 503, { detail: 'ClickHouse did not answer' })
+    await renderAt('/pipelines/orders_sync')
+    await onSource('live')
+    await screen.findByText('The history could not be read')
+    expect(screen.getByText('ClickHouse did not answer')).toBeInTheDocument()
   })
 })

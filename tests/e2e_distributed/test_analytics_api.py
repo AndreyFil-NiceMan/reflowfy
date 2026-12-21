@@ -86,6 +86,7 @@ def test_the_jobs_the_workers_ran_are_the_history_the_api_answers(
     execution = detail["execution"]
     assert (execution["state"], execution["source"]) == ("failed", "history")
     assert (execution["mode"], execution["total_jobs"]) == ("distributed", 10)
+    assert (execution["jobs_completed"], execution["jobs_failed"]) == (9, 1)
     assert detail["jobs_by_outcome"] == {"completed": 9, "failed": 1}
     assert detail["failures"] == 1 and len(detail["slowest_jobs"]) == 10
 
@@ -158,6 +159,7 @@ def test_a_run_in_progress_is_live_and_ended_it_is_history_once(
         ("history", "completed", 20)
     ]
     assert rows[0]["records_out"] == 40
+    assert (rows[0]["jobs_completed"], rows[0]["jobs_failed"]) == (20, 0)
     assert_exactly_once(sink, channel, [r["id"] for r in records])
 
 

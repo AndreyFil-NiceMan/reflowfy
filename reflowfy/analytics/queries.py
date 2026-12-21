@@ -64,6 +64,13 @@ METRICS: Dict[str, Tuple[str, str, Optional[str]]] = {
 }
 
 
+#: What a run's row in a list holds, as ``history_execution`` reads it.
+RUN_COLUMNS = """execution_id, pipeline_name, state, triggered_by, mode,
+       parent_execution_id, depth, total_jobs, jobs_completed, jobs_failed,
+       jobs_deduplicated, records_in, records_out, records_skipped, records_deduplicated,
+       error_message, created_at, started_at, completed_at"""
+
+
 class QueryError(RuntimeError):
     """A request the history cannot answer as asked (a 422)."""
 
@@ -536,9 +543,7 @@ LIMIT 100""",
         }
         rows = self._rows(
             "executions",
-            """SELECT execution_id, pipeline_name, state, triggered_by, mode,
-       parent_execution_id, depth, total_jobs, records_in, records_out, error_message,
-       created_at, started_at, completed_at
+            """SELECT """ + RUN_COLUMNS + """
 FROM {db}.executions FINAL
 WHERE created_at >= {start:DateTime64(3, 'UTC')} AND created_at < {end:DateTime64(3, 'UTC')}
   AND ({pipeline:String} = '' OR pipeline_name = {pipeline:String})
@@ -556,9 +561,7 @@ LIMIT {limit:UInt32}""",
     def execution(self, execution_id: str) -> Optional[Dict[str, Any]]:
         rows = self._rows(
             "execution",
-            """SELECT execution_id, pipeline_name, state, triggered_by, mode,
-       parent_execution_id, depth, total_jobs, records_in, records_out, error_message,
-       created_at, started_at, completed_at
+            """SELECT """ + RUN_COLUMNS + """
 FROM {db}.executions FINAL
 WHERE execution_id = {execution_id:String}
 LIMIT 1""",
@@ -828,8 +831,13 @@ def history_execution(row: Mapping[str, Any]) -> Dict[str, Any]:
         "parent_execution_id": _blank_none(row["parent_execution_id"]),
         "depth": int(row["depth"]),
         "total_jobs": int(row["total_jobs"]),
+        "jobs_completed": int(row["jobs_completed"]),
+        "jobs_failed": int(row["jobs_failed"]),
+        "deduplicated_jobs": int(row["jobs_deduplicated"]),
         "records_in": int(row["records_in"]),
         "records_out": int(row["records_out"]),
+        "records_skipped": int(row["records_skipped"]),
+        "records_deduplicated": int(row["records_deduplicated"]),
         "error_message": mask_error_text(_blank_none(row["error_message"])),
         "created_at": _iso(row["created_at"]),
         "started_at": _maybe_iso(row["started_at"]),

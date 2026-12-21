@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
-import { useExecutionPage, useStore, type ExecutionStateFilter } from '../api/store'
+import { useExecutionList, useExecutionPage, useMaxRangeDays, useStore, type ExecutionStateFilter } from '../api/store'
 import type { Execution } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { useLevel } from '../components/levels'
@@ -29,6 +29,7 @@ function took(e: Execution, now: number) {
 export function Executions() {
   const pipelines = useStore((s) => s.pipelines)
   const { history } = useLevel()
+  const maxDays = useMaxRangeDays()
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const [sort, setSort] = useState<{ key: 'started' | 'took' | 'jobs'; dir: 1 | -1 }>({ key: 'started', dir: -1 })
@@ -41,8 +42,15 @@ export function Executions() {
   const before = params.get('before')
   // The cursors of the pages before this one, so Previous goes back exactly; a link that
   // opened a later page has none, and Previous goes to the newest page.
-  const [cursors, setCursors] = useState<(string | null)[]>([])
-  const page = useExecutionPage({ state, pipeline, trigger, hours: RANGES[range] ?? null, before }, PAGE)
+  const [trail, setCursors] = useState<(string | null)[]>([])
+  // The newest page has no cursor, so nothing before it.
+  const cursors = before === null ? [] : trail
+  // A cursor is one list's (Postgres's is a run's id, the history's its own): when the history
+  // turns on or off under a later page, the cursor is dropped and the newest page read.
+  const [cursorList, setCursorList] = useState<string | null>(null)
+  const list = useExecutionList()
+  const foreign = before !== null && cursorList !== null && cursorList !== list
+  const page = useExecutionPage({ state, pipeline, trigger, hours: RANGES[range] ?? null, before: foreign ? null : before }, PAGE)
   const loaded = useLoaded(`${state}${pipeline}${trigger}${range}${before}`, 250) && !page.loading
 
   const set = (k: string, v: string) => {
@@ -59,13 +67,18 @@ export function Executions() {
     setCursors([])
     setParams({}, { replace: true })
   }
+  const drop = useEffectEvent(() => set('before', ''))
+  useEffect(() => {
+    if (foreign) drop()
+  }, [foreign])
   const older = () => {
-    setCursors((c) => [...c, before])
-    set('before', page.rows[page.rows.length - 1].execution_id)
+    setCursors([...cursors, before])
+    setCursorList(list)
+    set('before', page.next ?? '')
   }
   const newer = () => {
     set('before', cursors[cursors.length - 1] ?? '')
-    setCursors((c) => c.slice(0, -1))
+    setCursors(cursors.slice(0, -1))
   }
 
   const now = Date.now()
@@ -137,13 +150,13 @@ export function Executions() {
           <select className="select select-sm" aria-label="Time range" value={range} onChange={(e) => set('range', e.target.value === 'all' ? '' : e.target.value)}>
             <option value="6h">Last 6 hours</option>
             <option value="24h">Last 24 hours</option>
-            <option value="7d" disabled={!history}>
+            <option value="7d" disabled={!history || maxDays < 7}>
               Last 7 days{history ? '' : ' (needs history)'}
             </option>
-            <option value="30d" disabled={!history}>
-              Last 30 days{history ? '' : ' (needs history)'}
+            <option value="30d" disabled={!history || maxDays < 30}>
+              Last 30 days{history ? (maxDays < 30 ? ` (${maxDays} days kept)` : '') : ' (needs history)'}
             </option>
-            <option value="all">{history ? 'Any time (30 days kept)' : 'Any time (about a day kept)'}</option>
+            <option value="all">{history ? `Any time (${maxDays} days kept)` : 'Any time (about a day kept)'}</option>
           </select>
           {filtered && (
             <button className="btn btn-sm btn-ghost" onClick={clear}>

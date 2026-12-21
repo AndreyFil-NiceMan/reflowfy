@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { Database, ExternalLink, History } from 'lucide-react'
 import type { DataLevel } from '../api/store'
-import { useStore } from '../api/store'
+import { useMaxRangeDays, useStore } from '../api/store'
 import { RANGE_HOURS, rangeAllowed, type RangeKey } from '../api/analytics'
 import { useNow } from './bits'
 
@@ -49,17 +49,18 @@ export function NeedsLevel({ need, children }: { need: 'history' | 'telemetry'; 
 
 export function RangePicker({ value, onChange, label = 'Time range' }: { value: RangeKey; onChange: (r: RangeKey) => void; label?: string }) {
   const { history } = useLevel()
+  const maxDays = useMaxRangeDays()
   return (
     <div className="segmented" role="group" aria-label={label}>
       {(Object.keys(RANGE_HOURS) as RangeKey[]).map((k) => {
-        const ok = rangeAllowed(k, history)
+        const ok = rangeAllowed(k, history, maxDays)
         return (
           <button
             key={k}
             type="button"
             aria-pressed={value === k}
             disabled={!ok}
-            title={ok ? undefined : 'Older than Postgres keeps finished runs: needs ClickHouse history'}
+            title={ok ? undefined : history ? `This deployment keeps ${maxDays} days of history` : 'Older than Postgres keeps finished runs: needs ClickHouse history'}
             onClick={() => onChange(k)}
           >
             {k === '24h' ? '24 h' : k === '7d' ? '7 days' : '30 days'}

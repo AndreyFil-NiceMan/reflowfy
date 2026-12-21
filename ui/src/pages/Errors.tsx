@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight } from 'lucide-react'
-import { errorsExplorer, errorsFromManager, type RangeKey } from '../api/analytics'
-import { useDayOnOpen, useStore } from '../api/store'
+import { errorsExplorer, errorsFromManager, rangeAllowed, type RangeKey } from '../api/analytics'
+import * as historyRead from '../api/history'
+import { useHistory } from '../api/useHistory'
+import { useDayOnOpen, useMaxRangeDays, useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton, Spark, useLoaded } from '../components/bits'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
@@ -18,15 +20,23 @@ export function Errors() {
   const { history } = useLevel()
   const [range, setRange] = useState<RangeKey>('24h')
   const [pipeline, setPipeline] = useState('')
-  const effective: RangeKey = history ? range : '24h'
-  const loaded = useLoaded(`${effective}${pipeline}`, 300)
-  const rows = useMemo(
-    () =>
-      (day && effective === '24h' ? errorsFromManager(day.errors) : errorsExplorer(executions, effective)).filter(
-        (r) => !pipeline || r.pipelines.includes(pipeline),
-      ),
-    [day, executions, effective, pipeline],
+  const maxDays = useMaxRangeDays()
+  const effective: RangeKey = rangeAllowed(range, history, maxDays) ? range : '24h'
+  const settled = useLoaded(`${effective}${pipeline}`, 300)
+  // With history on, the API's error types for the range; otherwise the manager's last 24
+  // hours (live) or the mock's.
+  const read = useHistory(
+    `errors ${effective} ${pipeline}`,
+    () => historyRead.errors(effective, maxDays, pipeline),
+    () => errorsExplorer(executions, effective).filter((r) => !pipeline || r.pipelines.includes(pipeline)),
+    history,
   )
+  const fromManager = useMemo(
+    () => (day ? errorsFromManager(day.errors) : errorsExplorer(executions, '24h')).filter((r) => !pipeline || r.pipelines.includes(pipeline)),
+    [day, executions, pipeline],
+  )
+  const rows = history ? (read.data ?? []) : fromManager
+  const loaded = settled && !read.loading
   const totalJobs = rows.reduce((a, r) => a + r.failed_jobs, 0)
 
   return (
@@ -67,6 +77,8 @@ export function Errors() {
           <div className="panel-body">
             <Skeleton rows={6} />
           </div>
+        ) : read.error ? (
+          <Empty title="The history could not be read">{read.error}</Empty>
         ) : rows.length === 0 ? (
           <Empty title="No errors in this range">Widen the range or pick another pipeline.</Empty>
         ) : (

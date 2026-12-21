@@ -113,9 +113,12 @@ test('the executions list is the manager’s: its filters, and pages on its curs
   await expect(page.getByRole('table').getByText('Completed', { exact: true })).toHaveCount(15)
   const last = await rows.nth(15).getByRole('link').getAttribute('href')
   await page.getByRole('button', { name: 'Next page' }).click()
-  await expect(page).toHaveURL(new RegExp(`before=${/executions\/([^/?]+)/.exec(last!)![1]}`))
+  // The cursor is the manager's: the last run's id from Postgres, an opaque one with history on.
+  await expect(page).toHaveURL(/before=[^&]+/)
   await expect(page.getByText('Page 2')).toBeVisible()
   await expect(rows.nth(1)).toContainText('e2e_ui_gateway')
+  // Page 2 starts after page 1's last run: that run is not listed again.
+  await expect(page.getByRole('table').locator(`a[href="${last}"]`)).toHaveCount(0)
   await page.getByRole('button', { name: 'Previous page' }).click()
   await expect(page.getByText('Page 1')).toBeVisible()
 })
@@ -220,4 +223,28 @@ test('the system page reads the manager’s health', async ({ page }) => {
   await expect(services.getByRole('listitem').filter({ hasText: 'Postgres' })).toContainText(/\d+ of \d+ connections/)
   await expect(services.getByRole('listitem').filter({ hasText: /^Manager/ })).toContainText('reflow-manager')
   await expect(page.getByRole('region', { name: 'Workers' })).toContainText('the manager runs every job itself')
+})
+
+test('the system page lists what the history sync has copied', async ({ page, request }) => {
+  const status = await request.get(`${API}/analytics/status`, { failOnStatusCode: false })
+  test.skip(!status.ok(), 'this deployment keeps no history (ANALYTICS_ENABLED is off)')
+  await open(page, '/system')
+  // GET /analytics/status: one row per stream the manager copies to ClickHouse.
+  const sync = page.getByRole('region', { name: 'History sync' })
+  for (const stream of ['executions', 'jobs']) {
+    await expect(sync.getByRole('row').filter({ hasText: new RegExp(`^${stream}`) })).toContainText(/\d+ s/)
+  }
+})
+
+test('a finished run’s steps are read back from the history', async ({ page, request }) => {
+  const status = await request.get(`${API}/analytics/status`, { failOnStatusCode: false })
+  test.skip(!status.ok(), 'this deployment keeps no history (ANALYTICS_ENABLED is off)')
+  await startRun(page, 'e2e_ui_gateway')
+  await expect(header(page)).toContainText('Completed', { timeout: 30_000 })
+  // The sync copies an ended run within seconds; the panel reads /analytics/pipelines/{name}/steps.
+  await expect(async () => {
+    await open(page, '/pipelines/e2e_ui_gateway')
+    await page.reload()
+    await expect(page.getByRole('region', { name: 'Slowest steps' })).toContainText('ui_gateway_skip_three', { timeout: 3_000 })
+  }).toPass({ timeout: 45_000 })
 })

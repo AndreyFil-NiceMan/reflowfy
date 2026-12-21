@@ -22,6 +22,7 @@ import { Capacity, CopyText, Empty, Flap, JobFlow, Skeleton, StateBadge, stateLa
 import { Dialog, Drawer, useToast } from '../components/overlays'
 import { jobTrace, kibanaLogsUrl, type Span } from '../api/analytics'
 import { KibanaLink, NeedsLevel, SyncedAgo, useLevel } from '../components/levels'
+import { ExecutionHistory } from './ExecutionHistory'
 import { ago, duration, fullTime, num, short, shortId, stepModeLabel } from '../lib/format'
 
 type Tab = 'jobs' | 'errors' | 'lineage' | 'params' | 'hooks'
@@ -54,6 +55,7 @@ export function ExecutionDetail() {
   }
 
   const watch = useWatchExecution(id)
+  const liveHistory = useStore((s) => s.source === 'live' && s.history !== null)
   const rec = (n: number) => (execution?.records_known ? num(n) : '—')
   const errors = useErrors(execution)
   const jobs = useJobs(execution, jobFilter, (jobPage - 1) * JOB_PAGE, JOB_PAGE)
@@ -70,6 +72,9 @@ export function ExecutionDetail() {
       </>
     )
   }
+
+  // Not in Postgres: with history on, a run purged after its retention is still in ClickHouse.
+  if (!execution && liveHistory) return <ExecutionHistory id={id} />
 
   if (!execution) {
     return (

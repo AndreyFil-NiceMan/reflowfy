@@ -11,9 +11,10 @@ const DAY = 24 * 3_600_000
 export type RangeKey = '24h' | '7d' | '30d'
 export const RANGE_HOURS: Record<RangeKey, number> = { '24h': 24, '7d': 168, '30d': 720 }
 
-/** History is kept 30 days (D11); Postgres keeps finished runs about a day. */
-export function rangeAllowed(range: RangeKey, hasHistory: boolean): boolean {
-  return hasHistory || range === '24h'
+/** History is kept 30 days by default (`max_range_days` of `/analytics/status` says how far a
+ * read may go back); Postgres keeps finished runs about a day. */
+export function rangeAllowed(range: RangeKey, hasHistory: boolean, maxDays = 30): boolean {
+  return range === '24h' || (hasHistory && RANGE_HOURS[range] <= maxDays * 24)
 }
 
 // ---- GET /analytics/pipelines/{name}/errors, across pipelines ----------------------------------
@@ -35,7 +36,7 @@ export interface ErrorRow {
   retried: boolean
 }
 
-const NEVER_RETRIED = new Set(['PermanentDestinationError', 'RecordValidationError', 'StepOutputError', 'KeyError', 'TypeError', 'ValueError'])
+export const NEVER_RETRIED = new Set(['PermanentDestinationError', 'RecordValidationError', 'StepOutputError', 'KeyError', 'TypeError', 'ValueError'])
 
 export function errorsExplorer(executions: Execution[], range: RangeKey): ErrorRow[] {
   const days = RANGE_HOURS[range] / 24
@@ -147,7 +148,13 @@ export function slowestSteps(p: Pipeline, range: RangeKey): StepRow[] {
 }
 
 /** GET /analytics/pipelines/{name}/timeseries?metric=jobs|failures&interval=1d */
-export function dailyRuns(p: Pipeline, range: RangeKey): { at: string; jobs: number; failed: number }[] {
+export interface DailyRow {
+  at: string
+  jobs: number
+  failed: number
+}
+
+export function dailyRuns(p: Pipeline, range: RangeKey): DailyRow[] {
   const r = rng(hash(p.name + 'daily' + range))
   const n = range === '24h' ? 24 : RANGE_HOURS[range] / 24
   const step = range === '24h' ? 3_600_000 : DAY
@@ -205,19 +212,28 @@ export function systemPods(busyWorkers: number): PodRow[] {
   ]
 }
 
+/** A stream of `GET /analytics/status`. */
 export interface SyncStream {
   stream: string
   table: string
   lag_s: number
-  rows_24h: number
+  pending_rows: number
+  synced_until: string | null
+}
+
+export const STREAM_TABLES: Record<string, string> = {
+  executions: 'executions',
+  jobs: 'job_outcomes + job_steps',
+  pipeline_starts: 'pipeline_starts',
 }
 
 export function syncStreams(syncedAt: number, now: number): SyncStream[] {
   const base = Math.max(1, Math.round((now - syncedAt) / 1000))
+  const until = new Date(syncedAt).toISOString()
   return [
-    { stream: 'executions', table: 'reflowfy.executions', lag_s: base, rows_24h: 214 },
-    { stream: 'jobs', table: 'reflowfy.job_outcomes + job_steps', lag_s: base + 2, rows_24h: 11_884 },
-    { stream: 'pipeline_starts', table: 'reflowfy.pipeline_starts', lag_s: base, rows_24h: 38 },
+    { stream: 'executions', table: STREAM_TABLES.executions, lag_s: base, pending_rows: 0, synced_until: until },
+    { stream: 'jobs', table: STREAM_TABLES.jobs, lag_s: base + 2, pending_rows: 14, synced_until: until },
+    { stream: 'pipeline_starts', table: STREAM_TABLES.pipeline_starts, lag_s: base, pending_rows: 0, synced_until: until },
   ]
 }
 

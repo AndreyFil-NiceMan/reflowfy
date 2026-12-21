@@ -15,7 +15,10 @@ export const test = base.extend<{ errors: string[] }>({
         // On the demo server the API's routes answer 404: that is how the console knows to use
         // its demo data, and the browser logs each one.
         const from = m.location().url
-        if (demo && m.text().startsWith('Failed to load resource') && API_ROUTE.test(new URL(from).pathname)) return
+        const missing = m.text().startsWith('Failed to load resource')
+        if (demo && missing && API_ROUTE.test(new URL(from).pathname)) return
+        // A deployment without history answers 404 once, to the console's one question about it.
+        if (missing && new URL(from).pathname === '/analytics/status') return
         errors.push(`console: ${m.text()} (${from})`)
       })
       await use(errors)

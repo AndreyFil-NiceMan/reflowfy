@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowRight, Pause, Play } from 'lucide-react'
-import { failure, pauseSchedules, resumeSchedules, useStore } from '../api/store'
+import { failure, pauseSchedules, resumeSchedules, useMaxRangeDays, useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
-import { Empty, JobFlow, Magnitude, Plate, StateBadge } from '../components/bits'
+import { Empty, JobFlow, Magnitude, Plate, Skeleton, StateBadge } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
 import { pipelineFile, pipelineSource } from '../lib/pipelineSource'
-import { dailyRuns, errorsExplorer, slowestSteps, type RangeKey } from '../api/analytics'
+import { dailyRuns, errorsExplorer, rangeAllowed, slowestSteps, type RangeKey } from '../api/analytics'
+import * as historyRead from '../api/history'
+import { useHistory } from '../api/useHistory'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
 import { ago, clock, countdown, cronText, dayClock, duration, num, stepModeLabel, triggerLabel } from '../lib/format'
 
@@ -331,7 +333,26 @@ function PipelineHistory({ name }: { name: string }) {
   const p = useStore((s) => s.pipelines.find((x) => x.name === name))!
   const executions = useStore((s) => s.executions)
   const { history } = useLevel()
-  const [range, setRange] = useState<RangeKey>('7d')
+  const maxDays = useMaxRangeDays()
+  const [picked, setRange] = useState<RangeKey>('7d')
+  const range: RangeKey = rangeAllowed(picked, history, maxDays) ? picked : '24h'
+  const read = useHistory(
+    `pipeline ${name} ${range}`,
+    async () => {
+      const [days, steps, errors] = await Promise.all([
+        historyRead.daily(name, range, maxDays),
+        historyRead.steps(name, range, maxDays),
+        historyRead.pipelineErrors(name, range, maxDays),
+      ])
+      return { days, steps, errors: errors.slice(0, 4) }
+    },
+    () => ({
+      days: dailyRuns(p, range),
+      steps: slowestSteps(p, range),
+      errors: errorsExplorer(executions, range).filter((r) => r.pipelines.includes(name)).slice(0, 4),
+    }),
+    history,
+  )
   if (!history) {
     return (
       <section className="panel" aria-labelledby="h-hist">
@@ -342,29 +363,47 @@ function PipelineHistory({ name }: { name: string }) {
       </section>
     )
   }
-  const days = dailyRuns(p, range)
-  const steps = slowestSteps(p, range)
-  const errors = errorsExplorer(executions, range).filter((r) => r.pipelines.includes(name)).slice(0, 4)
-  const maxJobs = Math.max(...days.map((d) => d.jobs))
+  const bar = (
+    <div className="section-bar">
+      <h2>History</h2>
+      <SyncedAgo />
+      <div className="right">
+        <RangePicker value={range} onChange={setRange} />
+      </div>
+    </div>
+  )
+  if (!read.data) {
+    return (
+      <>
+        {bar}
+        <section className="panel" aria-label="History">
+          {read.error ? (
+            <Empty title="The history could not be read">{read.error}</Empty>
+          ) : (
+            <div className="panel-body">
+              <Skeleton rows={5} />
+            </div>
+          )}
+        </section>
+      </>
+    )
+  }
+  const { days, steps, errors } = read.data
+  const maxJobs = Math.max(1, ...days.map((d) => d.jobs))
   const totalJobs = days.reduce((a, d) => a + d.jobs, 0)
   const totalFailed = days.reduce((a, d) => a + d.failed, 0)
-  const maxP95 = Math.max(...steps.map((s) => s.p95_ms))
+  const maxP95 = Math.max(1, ...steps.map((s) => s.p95_ms))
   return (
     <>
-      <div className="section-bar">
-        <h2>History</h2>
-        <SyncedAgo />
-        <div className="right">
-          <RangePicker value={range} onChange={setRange} />
-        </div>
-      </div>
+      {bar}
       <div className="grid-2">
         <section className="panel" aria-labelledby="h-steps">
           <div className="panel-head">
             <h2 id="h-steps">Slowest steps</h2>
             <span className="meta">p95 per job, from reflowfy.job_steps (never sampled)</span>
           </div>
-          <table className="table stack-sm">
+          {steps.length === 0 && <p className="empty">No job ran a step in this range.</p>}
+          <table className="table stack-sm" hidden={steps.length === 0}>
             <thead>
               <tr>
                 <th scope="col">Step</th>

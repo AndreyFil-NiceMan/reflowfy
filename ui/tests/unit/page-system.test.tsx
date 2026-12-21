@@ -1,7 +1,7 @@
 import { screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { DLQ } from '../../src/api/mockData'
-import { fakeApi, noApi, systemHealth } from './fakeApi'
+import { fakeApi, history, historyStatus, noApi, systemHealth } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
 
 const stat = (k: string) => screen.getByText(k).closest('.stat') as HTMLElement
@@ -113,5 +113,32 @@ describe('System reads GET /system/health', () => {
     const services = screen.getByRole('list', { name: 'Service health' })
     expect(within(services).getAllByRole('listitem')).toHaveLength(2)
     expect(screen.queryByRole('region', { name: 'Workers' })).toBeNull()
+  })
+})
+
+describe('System reads GET /analytics/status', () => {
+  it('shows each stream, how far behind it is and what waits to be copied', async () => {
+    const fake = fakeApi()
+    fake.db.history = history()
+    await renderAt('/system')
+    await onSource('live')
+    await screen.findByText('History (ClickHouse)')
+    expect(stat('History sync lag')).toHaveTextContent('4 s')
+    const rows = within(region('History sync')).getAllByRole('row').slice(1)
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringMatching(/^executionsexecutions0 s—/),
+      expect.stringMatching(/^jobsjob_outcomes \+ job_steps4 s12 rows/),
+      expect.stringMatching(/^pipeline_startspipeline_starts0 s—/),
+    ])
+    expect(region('Pods')).toHaveTextContent('Needs telemetry (the collector)')
+  })
+
+  it('names the sync\'s last failure', async () => {
+    const fake = fakeApi()
+    fake.db.history = history({ status: historyStatus({ last_error_type: 'SchemaNotReady', last_error_stream: 'jobs' }) })
+    await renderAt('/system')
+    await onSource('live')
+    await screen.findByText('History (ClickHouse)')
+    expect(stat('History sync lag')).toHaveTextContent('last pass failed: SchemaNotReady (jobs)')
   })
 })
