@@ -9,6 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import QueuePool
 from reflowfy.store.db_settings import database_url, sync_connect_args
+from reflowfy.store.pool_settings import pool_settings
 from reflowfy.store.models import Base
 
 logger = logging.getLogger(__name__)
@@ -20,8 +21,7 @@ DATABASE_URL = database_url()
 engine = create_engine(
     DATABASE_URL,
     poolclass=QueuePool,
-    pool_size=10,
-    max_overflow=20,
+    **pool_settings(5, 5),
     pool_pre_ping=True,  # Verify connections before using
     echo=False,  # Set to True for SQL query logging
     # Make the server drop this process's sessions soon after it dies (see db_settings).
@@ -96,6 +96,7 @@ def _apply_column_migrations() -> None:
         # Dispatch-loop ownership lease (one loop per execution, takeover when stale)
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS driver_id VARCHAR(255)",
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS driver_heartbeat_at TIMESTAMP",
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS distributed_plan BOOLEAN",
         # Planning finished: False while the manager saves the jobs, True once all are saved
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS plan_complete BOOLEAN NOT NULL "
         "DEFAULT FALSE",
@@ -219,6 +220,21 @@ INDEXES = {
     ),
     # Child-run requests changed since a point, in a stable order (the history sync)
     "idx_pipeline_starts_updated_at": "ON pipeline_starts(updated_at, execution_id)",
+    # The dispatch loop's counts and picks, and the job pages (store/models.py creates
+    # these with a new table; the definitions are the same)
+    "ix_jobs_page": "ON jobs(execution_id, created_at, job_id)",
+    "ix_jobs_execution_state": "ON jobs(execution_id, state)",
+    "ix_jobs_execution_parked": (
+        "ON jobs(execution_id, state, parked_sent) WHERE parked_sent IS NOT NULL"
+    ),
+    "ix_jobs_pending_dispatch": (
+        "ON jobs(execution_id, (parked_sent IS NULL), batch_number, created_at) "
+        "WHERE state = 'pending'"
+    ),
+    "ix_jobs_pending_retry": (
+        "ON jobs(execution_id, next_attempt_at) "
+        "WHERE state = 'pending' AND parked_sent IS NULL AND next_attempt_at IS NOT NULL"
+    ),
 }
 
 # Session advisory lock held by the one process building indexes ("reflowfy" + "idx")

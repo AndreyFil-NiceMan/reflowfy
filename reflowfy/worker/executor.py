@@ -68,7 +68,7 @@ from reflowfy.worker.job_stats import (
     destination_type,
     report_steps,
 )
-from reflowfy.worker.job_store import PAUSED_EXECUTION
+from reflowfy.worker.job_store import PAUSED_EXECUTION, JobWrite
 from reflowfy.worker.parking import (
     JobParking,
     ParkPlan,
@@ -233,6 +233,7 @@ class WorkerExecutor(JobParking):
         try:
             # Inside try so a malformed trace carrier can't skip metric recording.
             metadata: Dict[str, Any] = job_payload.get("metadata") or {}
+            stats.record_rate_limit = _record_rate_of(metadata)
             # Log the count of pushed_records, never the records: they can be huge
             # and hold record values.
             job_params: Dict[str, Any] = metadata.get("runtime_params") or {}
@@ -342,9 +343,9 @@ class WorkerExecutor(JobParking):
         """
         key = record_bucket_key(pipeline_name, execution_id)
         per_minute = await self._record_rate_now(key, metadata, stats=stats)
+        stats.record_rate_limit = per_minute
         if per_minute is None:
             return None
-        stats.record_rate_limit = per_minute
         wanted = tokens()
         pacer = JobPacer(
             key,
@@ -591,7 +592,7 @@ class WorkerExecutor(JobParking):
 
     async def _park(
         self, execution_id: str, job_id: str, stats: JobStats, park: "_Park", pipeline_name: str
-    ) -> None:
+    ) -> bool:
         """Hand the job back after this slice: pending, at its new position.
 
         Refused because the execution ended after the slice was sent (a cancel or a
@@ -605,7 +606,8 @@ class WorkerExecutor(JobParking):
         stats.record_rate_parks += 1
         stats.success = True
         stats.end_time = time.time()
-        if await self._update_job_in_db(execution_id, job_id, stats) or stats.claim_lost:
+        outcome = await self._persist_job(execution_id, job_id, stats)
+        if outcome is JobWrite.SAVED:
             logger.info(
                 "Job parked by its record rate limit: %d of %d records sent, %d left, "
                 "sent again in %.0fs (its worker is free meanwhile)",
@@ -623,8 +625,14 @@ class WorkerExecutor(JobParking):
                     "record_rate_limit": stats.record_rate_limit,
                 },
             )
-            return
+            return True
         stats.parked = False
+        if outcome is JobWrite.SUPERSEDED:
+            return True
+        if outcome is not JobWrite.EXECUTION_ENDED:
+            stats.success = False
+            return False
+
         stats.record_rate_stopped = True
         stats.error = (
             "The execution ended while this job was parked by its record rate limit; "
@@ -637,7 +645,12 @@ class WorkerExecutor(JobParking):
             extra={"event": "record_rate_stopped", "tokens_taken": stats.record_rate_tokens},
         )
         self._drop_starts(pipeline_name, "its execution ended")
-        await self._update_job_in_db(execution_id, job_id, stats)
+        outcome = await self._persist_job(execution_id, job_id, stats, require_ended=True)
+        if outcome is JobWrite.UNSAVED:
+            stats.record_rate_stopped = False
+            stats.success = False
+            return False
+        return True
 
     async def _execute_job_inner(
         self,
@@ -820,8 +833,7 @@ class WorkerExecutor(JobParking):
                 if not kept and more:
                     # This slice was sent by other jobs; the rest of the job still waits.
                     stats.records_output = 0
-                    await self._park(execution_id, job_id, stats, more, pipeline_name)
-                    return True
+                    return await self._park(execution_id, job_id, stats, more, pipeline_name)
                 if not kept and not self._sent_before(stats):
                     logger.info(
                         "Content already processed — deduplicated",
@@ -949,8 +961,7 @@ class WorkerExecutor(JobParking):
                     )
 
             if more:
-                await self._park(execution_id, job_id, stats, more, pipeline_name)
-                return True
+                return await self._park(execution_id, job_id, stats, more, pipeline_name)
 
             stats.success = True
             stats.end_time = time.time()
@@ -1017,7 +1028,7 @@ class WorkerExecutor(JobParking):
                 await self._release_claims(claimed_record_hashes, job_id)
             self._drop_starts(pipeline_name, "the job failed")
 
-            if stats.scheduler_url and stats.claim_token is None:
+            if (stats.scheduler_url or stats.record_rate_limit) and stats.claim_token is None:
                 # No ownership proof. Leave the row for lease recovery.
                 return False
             # Failed, or back to pending when the pipeline's job_retry retries this error.

@@ -7,10 +7,26 @@ worker's writes"). ``WorkerExecutor`` (``executor``) runs the job on top of this
 """
 
 import asyncio
+import random
+import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple, cast
+from enum import Enum, auto
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Set,
+    Tuple,
+    TypeVar,
+    cast,
+)
 
+from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
@@ -30,8 +46,9 @@ from reflowfy.observability.tracing import inject_trace_context
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.db_settings import async_connect_args
 from reflowfy.store.db_settings import database_url as env_database_url
+from reflowfy.store.pool_settings import pool_settings
 from reflowfy.store.rate_budget import version
-from reflowfy.store.models import Execution, Job, PipelineStart
+from reflowfy.store.models import Execution, Job, JobRecordChunk, PipelineStart
 from reflowfy.store.leases import JobLeases
 from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
 
@@ -45,6 +62,30 @@ PAUSED_EXECUTION = "execution_paused"
 
 # Job states that end a parked job's plan (failed and pending ones send on from it).
 _PLAN_DONE = (JobState.COMPLETED, JobState.DEDUPLICATED, JobState.CANCELLED)
+
+
+T = TypeVar("T")
+
+
+class JobWrite(Enum):
+    SAVED = auto()
+    SUPERSEDED = auto()
+    EXECUTION_ENDED = auto()
+    UNSAVED = auto()
+
+
+def _connection_error(error: Exception) -> bool:
+    """Disconnect, pool timeout or PostgreSQL refusing connections during restart."""
+    if isinstance(error, (OSError, PoolTimeout)):
+        return True
+    driver = getattr(error, "orig", error)
+    code = getattr(driver, "sqlstate", None) or getattr(driver, "pgcode", "") or ""
+    return (
+        isinstance(error, DBAPIError)
+        and error.connection_invalidated
+        or code.startswith("08")
+        or code in {"53300", "57P01", "57P02", "57P03"}
+    )
 
 
 class JobStore:
@@ -73,8 +114,7 @@ class JobStore:
         self._engine = create_async_engine(
             self.database_url,
             poolclass=AsyncAdaptedQueuePool,
-            pool_size=5,
-            max_overflow=10,
+            **pool_settings(2, 1),
             pool_pre_ping=True,
             echo=False,
             connect_args=async_connect_args(self.database_url),
@@ -89,6 +129,40 @@ class JobStore:
     def sessions(self) -> async_sessionmaker[AsyncSession]:
         """The worker's session factory (its presence row is written through it too)."""
         return self._async_session
+
+    async def _retry_db_operation(self, operation: Callable[[], Awaitable[T]], name: str) -> T:
+        """Repeat only a fenced or read-only DB operation, with a fresh session per attempt."""
+        attempt = 0
+        backoff = 1.0
+        started = time.monotonic()
+        while True:
+            try:
+                value = await operation()
+            except Exception as error:
+                if not _connection_error(error):
+                    raise
+                attempt += 1
+                delay = random.uniform(backoff / 2, backoff)
+                logger.warning(
+                    "Cannot %s until PostgreSQL is available; retrying in %.1fs",
+                    name,
+                    delay,
+                    extra={"event": "worker_db_wait", "operation": name, "attempt": attempt},
+                )
+                await asyncio.sleep(delay)
+                backoff = min(backoff * 2, 30.0)
+            else:
+                if attempt:
+                    logger.info(
+                        "PostgreSQL available after %.1fs",
+                        time.monotonic() - started,
+                        extra={
+                            "event": "worker_db_recovered",
+                            "operation": name,
+                            "attempts": attempt,
+                        },
+                    )
+                return value
 
     async def close(self) -> None:
         """Close database connections."""
@@ -105,15 +179,22 @@ class JobStore:
         blocks it (running elsewhere, or already finished), or ``PAUSED_EXECUTION``
         when its execution is paused: the job was put back to ``pending`` unstarted.
 
-        Fails open: if the database is unreachable the job runs anyway, which is
-        the at-least-once behaviour from before claims existed.
+        Rate-limited deliveries reconnect before sending. Legacy untracked jobs
+        retain the fail-open behavior when their claim cannot be established.
         """
-        from sqlalchemy import exists, select, update
+        token = uuid.uuid4().hex
+        if stats is not None and (stats.scheduler_url or stats.record_rate_limit):
+            return await self._retry_db_operation(
+                lambda: self._claim_job_once(job_id, stats, token), "claim_limited_job"
+            )
+        return await self._claim_job_once(job_id, stats, token)
 
-        from sqlalchemy import or_
+    async def _claim_job_once(
+        self, job_id: str, stats: Optional["JobStats"], token: str
+    ) -> Optional[str]:
+        from sqlalchemy import exists, or_, select, update
 
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        token = uuid.uuid4().hex
         paused = exists().where(
             Execution.execution_id == Job.execution_id,
             Execution.state == ExecutionState.PAUSED,
@@ -137,7 +218,9 @@ class JobStore:
                     ).first()
                     if snapshot is None:
                         raise RuntimeError("Scheduled job has no matching execution")
-                    stats.saved_reservation = snapshot[0]
+                    # On reconnect the first attempt may already have consumed it.
+                    if snapshot[0] != token:
+                        stats.saved_reservation = snapshot[0]
                     stats.scheduled_rate = snapshot[1] or 0.0
                     stats.revision = version(snapshot[2])
                 # A pending job whose job_retry backoff has not passed is not claimed: an
@@ -180,17 +263,28 @@ class JobStore:
                     .where(Job.job_id == job_id, Job.state.in_(JobState.UNSTARTED), paused)
                     .values(state=JobState.PENDING, updated_at=now, next_attempt_at=now)
                 )
-                state = (
-                    PAUSED_EXECUTION
-                    if (getattr(handed_back, "rowcount", 0) or 0) == 1
-                    else (
-                        await db.execute(select(Job.state).where(Job.job_id == job_id))
-                    ).scalar_one_or_none()
-                )
+                if (getattr(handed_back, "rowcount", 0) or 0) == 1:
+                    state: Optional[str] = PAUSED_EXECUTION
+                else:
+                    current = (
+                        await db.execute(
+                            select(Job.state, Job.claimed_by, Job.parked_sent).where(
+                                Job.job_id == job_id
+                            )
+                        )
+                    ).first()
+                    state = current[0] if current is not None else None
+                    if current is not None and state == JobState.RUNNING and current[1] == token:
+                        # The claim committed before the disconnect. This invocation
+                        # still owns it, including the saved position and reservation.
+                        if stats is not None:
+                            stats.claim_token = token
+                            stats.parked_sent = current[2]
+                        state = None
                 await db.commit()
                 return state
         except Exception:
-            if stats is not None and stats.scheduler_url:
+            if stats is not None and (stats.scheduler_url or stats.record_rate_limit):
                 raise
             logger.warning(
                 "Could not claim job (database error); running it anyway",
@@ -239,11 +333,18 @@ class JobStore:
     async def _still_owns(self, job_id: str, stats: "JobStats") -> bool:
         """Whether this delivery still owns the job; marks ``stats.claim_lost`` if not.
 
-        True without a claim token (no row, or the claim failed open) and on a database
-        error: as for the claim itself, the job goes ahead rather than not at all.
+        Rate-limited deliveries wait for proof of ownership on reconnect.
+        Legacy untracked jobs retain their existing best-effort check.
         """
         if stats.claim_token is None:
             return True
+        if stats.scheduler_url or stats.record_rate_limit or stats.parked_sent is not None:
+            return await self._retry_db_operation(
+                lambda: self._check_claim(job_id, stats), "check_claim"
+            )
+        return await self._check_claim(job_id, stats)
+
+    async def _check_claim(self, job_id: str, stats: JobStats) -> bool:
         from sqlalchemy import select
 
         try:
@@ -259,6 +360,8 @@ class JobStore:
                         await db.execute(select(Job.state).where(Job.job_id == job_id))
                     ).scalar_one_or_none()
         except Exception:
+            if stats.scheduler_url or stats.record_rate_limit or stats.parked_sent is not None:
+                raise
             logger.warning(
                 "Could not check the job's claim (database error); going ahead",
                 exc_info=True,
@@ -281,12 +384,19 @@ class JobStore:
         )
 
     async def _update_job_in_db(
+        self, execution_id: str, job_id: str, stats: JobStats, retry_in: Optional[float] = None
+    ) -> bool:
+        return await self._persist_job(execution_id, job_id, stats, retry_in) is JobWrite.SAVED
+
+    async def _persist_job(
         self,
         execution_id: str,
         job_id: str,
         stats: JobStats,
         retry_in: Optional[float] = None,
-    ) -> bool:
+        *,
+        require_ended: bool = False,
+    ) -> JobWrite:
         """
         Update job status directly in PostgreSQL asynchronously.
 
@@ -303,18 +413,28 @@ class JobStore:
                 Only while the execution has not ended; otherwise nothing is written.
 
         Returns:
-            True if the row was written.
+            The durable outcome of the fenced write.
         """
         if stats.claim_lost:
-            return False
+            return JobWrite.SUPERSEDED
         if stats.job_retry_enabled and stats.retry_count is None:
             # Not a failure (those set it): keep what earlier runs of this job recorded.
             previous = await self._previous_retries(job_id)
             if previous is not None and previous.retries:
                 stats.retry_count, stats.error_history = previous.retries, previous.history
+
+        async def write() -> JobWrite:
+            if require_ended:
+                return await self._write_job_row(
+                    execution_id, job_id, stats, retry_in, require_ended=True
+                )
+            return await self._write_job_row(execution_id, job_id, stats, retry_in)
+
         for attempt, delay in enumerate((*self._save_retry_delays, None), start=1):
             try:
-                return await self._write_job_row(execution_id, job_id, stats, retry_in)
+                if stats.parked_sent is not None:
+                    return await self._retry_db_operation(write, "persist_checkpoint")
+                return await write()
             except Exception as e:
                 if delay is None:
                     # Left `running`: once its heartbeat stops, the lease sweep puts it
@@ -326,7 +446,7 @@ class JobStore:
                         exc_info=True,
                         extra={"event": "job_outcome_not_saved", "attempts": attempt},
                     )
-                    return False
+                    return JobWrite.UNSAVED
                 logger.warning(
                     "Failed to update database (attempt %d), retrying in %.0fs: %s",
                     attempt,
@@ -335,7 +455,7 @@ class JobStore:
                     extra={"event": "db_update_error", "attempt": attempt},
                 )
                 await asyncio.sleep(delay)
-        return False  # unreachable: the last attempt returns or logs and returns
+        return JobWrite.UNSAVED  # unreachable: the last attempt returns or logs and returns
 
     async def _write_job_row(
         self,
@@ -343,13 +463,15 @@ class JobStore:
         job_id: str,
         stats: JobStats,
         retry_in: Optional[float],
-    ) -> bool:
-        """One attempt at the job row write. True if written, False if no row matched."""
+        *,
+        require_ended: bool = False,
+    ) -> JobWrite:
+        """Write with the delivery claim. A lost commit response is safe to retry."""
         async with self._async_session() as db:
             try:
                 from datetime import timedelta
 
-                from sqlalchemy import null, select, update
+                from sqlalchemy import delete, null, select, update
 
                 state = stats.stored_state
                 now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -396,14 +518,18 @@ class JobStore:
                 # by job_id alone, so a worker whose lease expired overwrote a job that
                 # was cancelled, failed by the sweep, or running on another worker.
                 stmt = update(Job).where(*self._owned(job_id, stats.claim_token))
-                if retry_in is not None or stats.parked:
+                if retry_in is not None or stats.parked or require_ended:
                     # A job of an execution that was cancelled or force-failed meanwhile
                     # is not put back in the queue (nothing would ever take it).
                     stmt = stmt.where(
                         Job.execution_id.in_(
                             select(Execution.execution_id).where(
                                 Execution.execution_id == execution_id,
-                                Execution.state.in_(ExecutionState.ACTIVE),
+                                Execution.state.in_(
+                                    ExecutionState.TERMINAL
+                                    if require_ended
+                                    else ExecutionState.ACTIVE
+                                ),
                             )
                         )
                     )
@@ -414,19 +540,38 @@ class JobStore:
                     await db.rollback()
                     current: Any = (
                         await db.execute(
-                            select(Job.state, Job.claimed_by).where(Job.job_id == job_id)
+                            select(Job.state, Job.claimed_by, Job.parked_sent, Execution.state)
+                            .join(Execution, Execution.execution_id == Job.execution_id)
+                            .where(Job.job_id == job_id, Job.execution_id == execution_id)
                         )
                     ).first()
                     if current is None:
                         logger.warning(
                             "Job not found in database", extra={"event": "job_row_missing"}
                         )
-                    elif current[0] != JobState.RUNNING or (
+                        self._claim_lost(stats, None)
+                        return JobWrite.SUPERSEDED
+                    if (
+                        stats.parked
+                        and stats.claim_token is not None
+                        and current[1] == stats.claim_token
+                        and current[2] == stats.parked_sent
+                        and current[0] in JobState.UNSTARTED
+                    ):
+                        # COMMIT succeeded before the connection failed. Its cursor
+                        # and claim identify this exact checkpoint.
+                        return JobWrite.SAVED
+                    if current[0] != JobState.RUNNING or (
                         stats.claim_token is not None and current[1] != stats.claim_token
                     ):
                         self._claim_lost(stats, current[0])
-                    # else: a retry refused because the execution ended (retry_in).
-                    return False
+                        return JobWrite.SUPERSEDED
+                    if current[3] in ExecutionState.TERMINAL:
+                        return JobWrite.EXECUTION_ENDED
+                    return JobWrite.UNSAVED
+
+                if "parked_records" in update_data:
+                    await db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id == job_id))
 
                 if retry_in is None and state in (JobState.COMPLETED, JobState.DEDUPLICATED):
                     await self._add_record_counts(db, execution_id, stats_dict)
@@ -438,7 +583,7 @@ class JobStore:
 
                 await db.commit()
                 logger.debug("Status updated in database", extra={"event": "job_status_saved"})
-                return True
+                return JobWrite.SAVED
 
             except Exception:
                 await db.rollback()

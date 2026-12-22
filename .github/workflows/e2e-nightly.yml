@@ -11,6 +11,14 @@ on:
   schedule:
     - cron: "17 2 * * *"  # 02:17 UTC
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "reflowfy/worker/**"
+      - "reflowfy/reflow_manager/**"
+      - "reflowfy/store/**"
+      - "tests/e2e/**"
+      - "tests/e2e_distributed/**"
+      - ".github/workflows/e2e-nightly.yml"
 
 permissions: {}
 

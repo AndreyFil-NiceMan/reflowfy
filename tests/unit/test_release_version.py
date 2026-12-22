@@ -26,5 +26,5 @@ def test_the_chart_app_version_is_the_package_version() -> None:
     assert _chart_field("appVersion") == reflowfy.__version__
 
 
-def test_this_tree_releases_1_1_17() -> None:
-    assert reflowfy.__version__ == "1.1.17"
+def test_this_tree_releases_1_1_18() -> None:
+    assert reflowfy.__version__ == "1.1.18"

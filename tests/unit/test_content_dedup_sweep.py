@@ -1,10 +1,11 @@
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from reflowfy.store.models import Base, Execution, Job, PipelineStart, ProcessedRecord
+from reflowfy.reflow_manager import content_dedup_scheduler
 from reflowfy.reflow_manager.content_dedup_scheduler import (
     AnalyticsHold,
     Purged,
@@ -196,16 +197,15 @@ def test_the_start_requests_of_a_purged_run_go_with_it_unless_still_pending(sess
     assert {r.execution_id for r in session.query(PipelineStart)} == {"c-other"}
 
 
-def test_expired_runs_are_purged_in_chunks_until_none_is_left(session):
+def test_expired_runs_are_purged_in_chunks_until_none_is_left(session, monkeypatch):
+    monkeypatch.setattr(content_dedup_scheduler, "EXECUTION_PURGE_BATCH_SIZE", 3)
     now = datetime(2026, 12, 20, 12, 0, 0)
     for i in range(7):
         _finished(session, f"old-{i}", 30, now)
     _finished(session, "new", 1, now)
     session.commit()
 
-    assert purge_expired_executions(session, retention_hours=24, now=now, chunk=3) == Purged(
-        7, 0, 0
-    )
+    assert purge_expired_executions(session, retention_hours=24, now=now) == Purged(7, 0, 0)
     assert [e.execution_id for e in session.query(Execution)] == ["new"]
 
 
@@ -269,3 +269,47 @@ def test_the_hold_counts_from_the_failed_window_for_a_run_with_failed_jobs(sessi
         session, retention_hours=24, now=now + timedelta(hours=60), hold=hold
     )
     assert (later.executions, later.with_failed_jobs, later.history_dropped) == (1, 1, 1)
+
+
+def test_purge_batches_jobs_even_for_one_large_execution(session, monkeypatch):
+    monkeypatch.setattr(content_dedup_scheduler, "EXECUTION_PURGE_BATCH_SIZE", 1)
+    monkeypatch.setattr(content_dedup_scheduler, "JOB_PURGE_BATCH_SIZE", 2)
+    now = datetime(2026, 6, 30, 12, 0, 0)
+    for execution_id in ("old", "also-old"):
+        session.add(
+            Execution(
+                execution_id=execution_id,
+                pipeline_name="p",
+                state="completed",
+                completed_at=now - timedelta(hours=30),
+            )
+        )
+    for i in range(5):
+        session.add(Job(job_id=f"j{i}", execution_id="old", job_payload={}, state="completed"))
+    session.commit()
+
+    batches = []
+
+    @event.listens_for(session, "after_commit")
+    def record_batch(_session):
+        batches.append(None)
+
+    assert purge_expired_executions(session, retention_hours=24, now=now).executions == 2
+    assert len(batches) >= 4
+    assert session.query(Job).count() == 0
+    assert session.query(Execution).count() == 0
+
+
+def test_a_failed_run_is_counted_as_one_though_its_failed_job_goes_first(session, monkeypatch):
+    """Its jobs take several transactions, and after the first it has no failed job left."""
+    monkeypatch.setattr(content_dedup_scheduler, "JOB_PURGE_BATCH_SIZE", 1)
+    now = datetime(2026, 12, 20, 12, 0, 0)
+    _finished(session, "failed-old", 200, now, ("failed", "completed", "completed"))
+    session.commit()
+
+    purged = purge_expired_executions(
+        session, retention_hours=24, now=now, failed_retention_hours=168
+    )
+
+    assert purged == Purged(executions=1, with_failed_jobs=1, pipeline_starts=0)
+    assert session.query(Job).count() == 0

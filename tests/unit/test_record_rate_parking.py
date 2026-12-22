@@ -980,3 +980,32 @@ async def test_crash_before_first_park_preserves_source_count(db, db_file, monke
     for _ in range(3):
         assert await _run(db_file, _payload())
     assert _job(db).stats["records_input"] == 12
+
+
+@pytest.mark.parametrize("committed", [False, True])
+async def test_disconnect_during_checkpoint_preserves_every_record(
+    db, db_file, monkeypatch, committed
+):
+    destination = _Sent()
+    _register(monkeypatch, destination)
+    original = WorkerExecutor._write_job_row
+    failures = 0
+
+    async def disconnect(self, execution_id, job_id, stats, retry, **kwargs):
+        nonlocal failures
+        if stats.parked and failures < 4:
+            if committed and failures == 0:
+                await original(self, execution_id, job_id, stats, retry, **kwargs)
+            failures += 1
+            raise ConnectionError("checkpoint connection lost")
+        return await original(self, execution_id, job_id, stats, retry, **kwargs)
+
+    monkeypatch.setattr("reflowfy.worker.job_store.random.uniform", lambda *_: 0)
+    monkeypatch.setattr(WorkerExecutor, "_write_job_row", disconnect)
+    assert await _run(db_file, _payload())
+    job = _job(db)
+    assert (failures, job.state, job.parked_sent, job.processed_records) == (4, "pending", 5, 5)
+    assert await _run(db_file, _payload())
+    assert await _run(db_file, _payload())
+    assert _ids(destination.sent) == list(range(12))
+    assert _job(db).state == "completed"

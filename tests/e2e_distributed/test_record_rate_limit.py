@@ -77,7 +77,13 @@ class TestTokensLeftByAJob:
         if "record_rate_preallocated" in jobs[0]["stats"]:
             # A scheduler reservation is consumed by exactly one job claim.
             assert all(j["stats"]["record_rate_carried"] == 0 for j in jobs)
-            assert sum(j["stats"]["record_rate_preallocated"] for j in jobs) > 0
+            # Reservations expire before a delayed Kafka delivery can spend them.
+            # Under concurrent E2E load every job may need a claim-fenced refill.
+            # Each job must obtain its budget by at least one of the two paths.
+            assert all(
+                j["stats"]["record_rate_preallocated"] > 0 or j["stats"]["record_rate_refills"] > 0
+                for j in jobs
+            ), jobs
         else:
             assert sum(j["stats"]["record_rate_carried"] for j in jobs) > 0, jobs
 

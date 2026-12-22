@@ -1,12 +1,21 @@
 """Job management for ReflowManager."""
 
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.orm import Session
-from sqlalchemy import ColumnElement, case, exists, func, insert, null, or_
+from sqlalchemy import ColumnElement, case, exists, func, insert, literal, null, or_, tuple_
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Execution, Job
 from reflowfy.store.states import ExecutionState, JobState
+
+_JOB_ERROR_COLUMNS = (
+    Job.job_id,
+    Job.created_at,
+    Job.batch_number,
+    Job.error_message,
+    Job.error_traceback,
+    Job.completed_at,
+)
 
 
 def retried_jobs(
@@ -83,7 +92,8 @@ class JobManager:
     def count_parked(self, execution_id: str) -> int:
         """Pending jobs parked between slices by their record rate limit."""
         count: int = (
-            self.db.query(func.count(Job.job_id))
+            self.db.query(func.count())
+            .select_from(Job)
             .filter(
                 Job.execution_id == execution_id,
                 Job.state == JobState.PENDING,
@@ -97,7 +107,8 @@ class JobManager:
         """Pending jobs waiting for a ``job_retry`` backoff to pass (not parked ones)."""
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         count: int = (
-            self.db.query(func.count(Job.job_id))
+            self.db.query(func.count())
+            .select_from(Job)
             .filter(
                 Job.execution_id == execution_id,
                 Job.state == JobState.PENDING,
@@ -147,6 +158,38 @@ class JobManager:
         if limit is not None:
             query = query.limit(limit)
         return query.all()
+
+    def get_job_page(
+        self,
+        execution_id: str,
+        state: Optional[str],
+        limit: int,
+        after: Optional[Tuple[datetime, str]],
+        *,
+        errors_only: bool = False,
+    ) -> Tuple[List[Any], bool]:
+        """Return the next rows and whether a further page exists."""
+        query = self.db.query(Job).filter(Job.execution_id == execution_id)
+        if state is not None:
+            query = query.filter(Job.state == state)
+        if after is not None:
+            query = query.filter(
+                tuple_(Job.created_at, Job.job_id) > tuple_(literal(after[0]), literal(after[1]))
+            )
+        page = query.order_by(Job.created_at, Job.job_id).limit(limit + 1)
+        rows: List[Any] = (
+            page.with_entities(*_JOB_ERROR_COLUMNS).all() if errors_only else page.all()
+        )
+        return rows[:limit], len(rows) > limit
+
+    def get_job_errors(self, execution_id: str) -> List[Any]:
+        """Get legacy error rows without loading job payloads or other job data."""
+        return (
+            self.db.query(*_JOB_ERROR_COLUMNS)
+            .filter(Job.execution_id == execution_id, Job.state == JobState.FAILED)
+            .order_by(Job.created_at, Job.job_id)
+            .all()
+        )
 
     def mark_jobs_dispatched(
         self, job_ids: List[str], sent_after: Optional[datetime] = None
@@ -288,6 +331,14 @@ class JobManager:
                 synchronize_session=False,
             )
         )
+        if cancelled:
+            from sqlalchemy import delete, select
+            from reflowfy.store.models import JobRecordChunk
+
+            cancelled_jobs = select(Job.job_id).where(
+                Job.execution_id == execution_id, Job.state == JobState.CANCELLED
+            )
+            self.db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id.in_(cancelled_jobs)))
         self.db.commit()
         return cancelled
 
@@ -435,7 +486,7 @@ class JobManager:
             return {}
         self.db.expire_all()
         rows = (
-            self.db.query(Job.execution_id, Job.state, func.count(Job.job_id))
+            self.db.query(Job.execution_id, Job.state, func.count())
             .filter(Job.execution_id.in_(execution_ids))
             .group_by(Job.execution_id, Job.state)
             .all()
@@ -460,7 +511,7 @@ class JobManager:
         self.db.expire_all()
 
         rows = (
-            self.db.query(Job.state, func.count(Job.job_id))
+            self.db.query(Job.state, func.count())
             .filter(Job.execution_id == execution_id)
             .group_by(Job.state)
             .all()

@@ -1,3 +1,8 @@
+parkChunks: false
+dbPool:
+  size: 2
+  maxOverflow: 1
+
 replicaCount: 1
 
 image:

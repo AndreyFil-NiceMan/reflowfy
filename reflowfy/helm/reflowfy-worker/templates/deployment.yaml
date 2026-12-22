@@ -20,10 +20,16 @@ spec:
       - name: worker
         image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
         imagePullPolicy: {{ .Values.image.pullPolicy }}
-        {{- with .Values.env }}
         env:
+          - name: REFLOWFY_PARK_CHUNKS
+            value: {{ .Values.parkChunks | quote }}
+          - name: DB_POOL_SIZE
+            value: {{ .Values.dbPool.size | quote }}
+          - name: DB_MAX_OVERFLOW
+            value: {{ .Values.dbPool.maxOverflow | quote }}
+          {{- with .Values.env }}
           {{- toYaml . | nindent 10 }}
-        {{- end }}
+          {{- end }}
         resources:
           {{- toYaml .Values.resources | nindent 10 }}
         terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | default 120 }}
