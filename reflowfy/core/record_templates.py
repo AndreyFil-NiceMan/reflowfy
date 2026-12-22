@@ -92,8 +92,10 @@ def fill(
         try:
             return encode(value)
         except ValueError as e:
+            # A UnicodeError's own message quotes the value.
+            problem = "cannot be encoded" if isinstance(e, UnicodeError) else e
             raise TemplateError(
-                f"{owner}: {what} placeholder {{{match.group(1)}}} {e} on "
+                f"{owner}: {what} placeholder {{{match.group(1)}}} {problem} on "
                 f"record {index + 1} of {total}"
             ) from None
 

@@ -111,7 +111,7 @@ class TestSendVerbatim:
         calls = await self._capture(dest, mock_response)
         await dest.send([{"id": 1}])
         assert len(calls) == 1
-        assert calls[0]["content"] == "<events><id>1</id></events>"
+        assert calls[0]["content"] == b"<events><id>1</id></events>"
         assert calls[0]["json"] is None
 
 
@@ -275,7 +275,7 @@ class TestPerRecord:
         dest = api_destination(url="https://api.example.com", per_record=True, body_field="xml")
         calls = await self._capture(dest, mock_response)
         await dest.send([{"xml": "<a/>"}])
-        assert calls[0]["content"] == "<a/>"
+        assert calls[0]["content"] == b"<a/>"
         assert calls[0]["json"] is None
 
     async def test_empty_records_send_nothing(self, mock_response):
@@ -407,7 +407,7 @@ class TestPerRecord:
         calls = await self._capture(dest, mock_response)
         await dest.send([{"id": 1, "q": {"a": 1}}, {"id": 2}, "raw line"])
         assert [c["params"] for c in calls] == [{"a": 1}, None, None]
-        assert calls[2]["content"] == "raw line"
+        assert calls[2]["content"] == b"raw line"
 
     async def test_params_field_with_body_field(self, mock_response):
         dest = api_destination(

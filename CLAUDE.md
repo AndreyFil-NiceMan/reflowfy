@@ -634,7 +634,7 @@ in the config.
 **not retried** — it used to be retried `max_attempts` times. 5xx, 408/425/429 and connection
 errors are retried; a 429/503 `Retry-After` (seconds or HTTP date, `core/http_errors.py`) replaces
 the backoff, kept between `min_wait_seconds` and `max_wait_seconds` (`DestinationError.retry_after`,
-read by `RetryConfig.wait_seconds`). Messages carry no response body: `HTTP 404 Not Found
+read by `RetryConfig.wait_for`). Messages carry no response body: `HTTP 404 Not Found
 (application/json, 812 bytes)` (`describe_response`); the body is a debug log, 200 characters
 (`log_response_body`). The `id_based_api` source formats its errors the same way. The health
 check probes once more after `health_retry_delay` (1 s) before failing, and in a pool a healthy

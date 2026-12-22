@@ -82,14 +82,16 @@ HEALTH_PROBE_DEADLINE = 10.0
 class _Body(NamedTuple):
     """A request body as it goes on the wire."""
 
-    content: Union[str, bytes, None]
+    content: Optional[bytes]
     is_json: bool
 
 
 def _encode_body(body: Any) -> _Body:
     """``dict``/``list``/scalar → JSON, as httpx's own ``json=`` writes it; str/bytes → raw."""
-    if body is None or isinstance(body, (str, bytes)):
+    if body is None or isinstance(body, bytes):
         return _Body(body, False)
+    if isinstance(body, str):
+        return _Body(body.encode("utf-8"), False)
     text = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     return _Body(text.encode("utf-8"), True)
 
@@ -959,8 +961,8 @@ def api_destination(
     not retried (the request itself is wrong); 5xx, 408/425/429 and connection errors
     are retried, and a 429/503 ``Retry-After`` is waited out, within
     ``retry_config``'s ``min_wait_seconds`` and ``max_wait_seconds``. A 2xx is written, even
-    when its body cannot be read. Cookies are never kept. Messages name the status, content type and size
-    (``HTTP 404 Not Found (application/json, 812 bytes)``), never the body, which is
+    when its body cannot be read. Cookies are never kept. Messages name the status, content
+    type and size (``HTTP 404 Not Found (application/json, 812 bytes)``), never the body, which is
     logged at debug level only (first 200 characters).
     """
     destination = ApiDestination(

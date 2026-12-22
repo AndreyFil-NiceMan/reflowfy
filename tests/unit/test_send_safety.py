@@ -394,7 +394,12 @@ async def test_a_subclass_that_fails_itself_is_still_retried() -> None:
 
 @pytest.mark.parametrize(
     "bad,problem",
-    [(float("nan"), "ValueError"), (Decimal("1.5"), "a Decimal value"), ({1}, "a set value")],
+    [
+        (float("nan"), "ValueError"),
+        (Decimal("1.5"), "a Decimal value"),
+        ({1}, "a set value"),
+        ("\ud800", "UnicodeEncodeError"),
+    ],
 )
 async def test_a_record_that_is_not_json_fails_before_any_request(bad: Any, problem: str) -> None:
     async with Server(ok) as server:
@@ -407,6 +412,24 @@ async def test_a_record_that_is_not_json_fails_before_any_request(bad: Any, prob
             await dest.send_with_retry(records)
         await dest.close()
     assert server.requests == []
+
+
+async def test_a_text_body_that_cannot_be_encoded_fails_before_any_request() -> None:
+    async with Server(ok) as server:
+        dest = api_destination(url=server.url, per_record=True, body_field="text")
+        await dest.send([{"text": "caf\u00e9"}, {"text": b"raw"}])
+        with pytest.raises(ValueError, match="record 2 of 2 is not JSON .*UnicodeEncodeError"):
+            await dest.send([{"text": "fine"}, {"text": "\ud800"}])
+        await dest.close()
+    assert {r.body for r in server.requests} == {"caf\u00e9".encode(), b"raw"}
+    assert all("content-type" not in r.headers for r in server.requests)
+
+
+@pytest.mark.parametrize("url", ["http://h/{id}", "http://h/x?q={id}"])
+def test_a_url_value_that_cannot_be_encoded_is_not_quoted_in_the_error(url: str) -> None:
+    dest = api_destination(url=url, per_record=True, body_field="body")
+    with pytest.raises(TemplateError, match=r"\{id\} cannot be encoded on record 1 of 1$"):
+        dest.check_messages([{"id": "secret\ud800", "body": 1}])
 
 
 async def test_the_body_is_what_httpx_would_send() -> None:

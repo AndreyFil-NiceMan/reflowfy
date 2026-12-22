@@ -104,6 +104,8 @@ source = [
 ]
 unit = [
     "tests/unit/test_send_safety.py::test_a_record_that_is_not_json_fails_before_any_request",
+    "tests/unit/test_send_safety.py::test_a_text_body_that_cannot_be_encoded_fails_before_any_request",
+    "tests/unit/test_send_safety.py::test_a_url_value_that_cannot_be_encoded_is_not_quoted_in_the_error",
     "tests/unit/test_send_safety.py::test_the_body_is_what_httpx_would_send",
     "tests/unit/test_send_safety.py::test_messages_are_built_off_the_event_loop",
     "tests/unit/test_send_safety.py::test_a_message_too_large_fails_before_the_first_send",
