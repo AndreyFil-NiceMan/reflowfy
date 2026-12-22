@@ -3,7 +3,7 @@
 import asyncio
 import json
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Union, cast
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -618,6 +618,10 @@ class ApiDestination(BaseDestination):
             return False
         except Exception as exc:
             return log_unhealthy(logger, f"API destination {origin(self.config['url'])}", exc)
+
+    def span_target(self) -> Dict[str, Any]:
+        """The host of the URL as written: a ``{field}`` in it stays a placeholder."""
+        return {"host": urlsplit(str(self.config["url"])).hostname}
 
     def health_key(self) -> Optional[str]:
         """One probe per host (and client settings) per job."""

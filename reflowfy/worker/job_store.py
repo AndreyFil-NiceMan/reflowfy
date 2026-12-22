@@ -26,6 +26,7 @@ from reflowfy.execution.content_dedup import (
 )
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
+from reflowfy.observability.tracing import inject_trace_context
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.db_settings import async_connect_args
 from reflowfy.store.db_settings import database_url as env_database_url
@@ -354,6 +355,7 @@ class JobStore:
                 now = datetime.now(timezone.utc).replace(tzinfo=None)
 
                 # Update job state
+                stats.decide_trace()
                 stats_dict = stats.to_dict()
                 if stats.parked_sent is not None:
                     # A parked job: its row's stats are all its deliveries' so far.
@@ -483,6 +485,10 @@ class JobStore:
         """
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+        # The job's span: the child run's plan links back to it.
+        context: Dict[str, Any] = {}
+        inject_trace_context(context)
+        carrier = {k: v for k, v in context.items() if k == "traceparent"}
         rows = [
             {
                 "execution_id": child_execution_id(job_id, request),
@@ -495,6 +501,9 @@ class JobStore:
                 "depth": stats.start_depth + 1,
                 "status": PipelineStartStatus.PENDING,
                 "created_at": now,
+                # Named only when there is one: an untraced worker's insert must not need
+                # a column that the manager adds, which may start after it.
+                **carrier,
             }
             for request in stats.pipeline_starts
         ]
@@ -584,12 +593,12 @@ class JobStore:
                 failure_type(error),
                 extra={"event": "job_retry_exhausted", "error_type": failure_type(error)},
             )
-            stats.error_history = [_history_entry(error, at=None)]  # no database time
+            stats.error_history = [_history_entry(error, None, stats)]  # no database time
             await self._update_job_in_db(execution_id, job_id, stats)
             return
         previous_count, history = previous.retries, previous.history
         stats.retry_count = previous_count
-        stats.error_history = (history + [_history_entry(error, at=previous.at)])[
+        stats.error_history = (history + [_history_entry(error, previous.at, stats)])[
             -ERROR_HISTORY_MAX:
         ]
         error_type = failure_type(error)
@@ -763,8 +772,14 @@ class PreviousRetries(NamedTuple):
     at: str  # naive UTC ISO time, from the database's clock like completed_at
 
 
-def _history_entry(error: BaseException, at: Optional[str]) -> Dict[str, str]:
+def _history_entry(error: BaseException, at: Optional[str], stats: JobStats) -> Dict[str, str]:
     """One ``error_history`` entry: the error's type and short message, and when it
     failed (``at``, the database's UTC time). Without one (the read failed, or an entry
-    from before ``at`` was kept) the entry has no ``at``: never this process's clock."""
-    return {**describe_error(error), **({"at": at} if at is not None else {})}
+    from before ``at`` was kept) the entry has no ``at``: never this process's clock.
+    ``trace_id``: that run's trace, when kept (the row's own is its last run's)."""
+    stats.decide_trace()
+    return {
+        **describe_error(error),
+        **({"at": at} if at is not None else {}),
+        **({"trace_id": stats.trace_id} if stats.trace_id and stats.trace_kept else {}),
+    }

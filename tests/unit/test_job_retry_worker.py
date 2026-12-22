@@ -26,6 +26,7 @@ from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
+import reflowfy.worker.job_stats as job_stats_mod
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats
 
@@ -222,6 +223,30 @@ async def test_a_retried_job_that_succeeds_completes(db, db_file, monkeypatch):
     assert [h["type"] for h in job.stats["error_history"]] == ["TimeoutError"]
     assert "retry_scheduled" not in job.stats
     assert "error_type" not in job.stats  # the final run did not fail
+
+
+async def test_a_failed_run_keeps_its_trace_id_after_a_retry_that_was_not_kept(
+    db, db_file, monkeypatch
+):
+    decided = iter([("a" * 32, True), ("a" * 32, True), ("b" * 32, False)])
+    monkeypatch.setattr(job_stats_mod, "decide_job_trace", lambda **_: next(decided))
+    _register(monkeypatch, _Destination([DestinationError("kafka", "down")]))
+    retry = JobRetryConfig(max_retries=2, backoff_seconds=30)
+    assert await _run(db_file, _payload(retry)) is False
+    _make_due(db)
+    assert await _run(db_file, _payload(retry)) is True
+    stats = _job(db).stats
+    assert (stats["trace_id"], stats["trace_kept"]) == ("b" * 32, False)
+    assert [h["trace_id"] for h in stats["error_history"]] == ["a" * 32]
+
+
+async def test_a_failed_runs_dropped_trace_is_not_named(db, db_file, monkeypatch):
+    """With REFLOWFY_TRACE_KEEP_ERRORS=false there may be nothing to open."""
+    monkeypatch.setattr(job_stats_mod, "decide_job_trace", lambda **_: ("a" * 32, False))
+    _register(monkeypatch, _Destination([DestinationError("kafka", "down")]))
+    await _run(db_file, _payload(JobRetryConfig(max_retries=2, backoff_seconds=30)))
+    [entry] = _job(db).stats["error_history"]
+    assert "trace_id" not in entry
 
 
 async def test_a_retried_job_sees_its_retry_count(db, db_file, monkeypatch):

@@ -29,6 +29,7 @@ import httpx
 import pytest
 from aiokafka import AIOKafkaConsumer
 from tests.e2e.polling import POLL_INTERVAL
+from tests.e2e.received_traces import attribute, job_traces, root
 
 REFLOW_MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
 API_URL = os.getenv("E2E_API_URL", "http://localhost:8003")
@@ -697,6 +698,10 @@ class TestParking:
         assert ("record_rate_shape", 25, 25) in steps, job["stats"]
         assert stats["record_rate"]["jobs_parked"] == 1, stats["record_rate"]
         assert stats["record_rate"]["parks"] == 2, stats["record_rate"]
+        # A trace per delivery; the row names one that was kept (a slice takes over the 5 s
+        # that keep a trace), whatever became of the last delivery's.
+        spans = job_traces([job])[job["job_id"]]
+        assert attribute(root(spans), "outcome") in ("parked", "completed"), root(spans)
 
     def test_a_job_of_a_thousand_records_at_a_few_a_minute_waits_in_the_queue(
         self, manager, run_key

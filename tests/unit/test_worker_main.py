@@ -118,6 +118,12 @@ def _consumer() -> FakeConsumer:
     return FakeConsumer.instances[0]
 
 
+def test_the_spans_of_the_drained_job_are_sent_before_it_exits(harness, monkeypatch):
+    monkeypatch.setattr(main_mod, "shutdown_tracing", lambda: harness.calls.append("flushed"))
+    main_mod.main()
+    assert harness.calls[-1] == "flushed"
+
+
 def test_defaults(harness):
     main_mod.main()
 

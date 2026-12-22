@@ -382,6 +382,7 @@ async def test_shutdown_stops_all_three_schedulers(monkeypatch):
 
 async def test_shutdown_hands_the_runs_over_once_nothing_starts_one(monkeypatch):
     import reflowfy.reflow_manager.analytics_sync as analytics_sync_mod
+    import reflowfy.observability.tracing as tracing_mod
     import reflowfy.reflow_manager.start as start_mod
 
     order: List[str] = []
@@ -395,12 +396,14 @@ async def test_shutdown_hands_the_runs_over_once_nothing_starts_one(monkeypatch)
         app_module.lifecycle, "wait_for_hooks", lambda timeout: order.append("hooks done") or True
     )
     monkeypatch.setattr(analytics_sync_mod, "stop_analytics_sync", lambda: order.append("history"))
+    monkeypatch.setattr(tracing_mod, "shutdown_tracing", lambda: order.append("spans"))
     monkeypatch.setenv("RUN_STOP_TIMEOUT_SECONDS", "7")
 
     await app_module._shutdown()
 
     # every scheduler that starts a run is stopped before the runs are handed over; the
-    # history sync last, after the runs and hooks that may still finish rows
+    # history sync after the runs and hooks that may still finish rows, and the spans of
+    # all of them last
     assert order == [
         "pipeline",
         "dlq",
@@ -410,6 +413,7 @@ async def test_shutdown_hands_the_runs_over_once_nothing_starts_one(monkeypatch)
         "runs 7.0",
         "hooks done",
         "history",
+        "spans",
     ]
 
 

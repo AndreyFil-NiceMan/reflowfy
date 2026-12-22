@@ -136,8 +136,7 @@ def metrics_endpoint() -> Response:
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
-init_tracing(service_name="reflow-manager")
-instrument_fastapi(app)
+instrument_fastapi(app)  # its spans go to the tracer _startup sets
 
 
 def _pipeline_runner_factory() -> PipelineRunner:
@@ -936,6 +935,7 @@ async def get_execution_stats(
 async def _startup() -> None:
     """Initialize database and load pipelines on startup."""
     setup_logging(service_name="reflow-manager")
+    init_tracing(service_name="reflow-manager")  # after logging: it logs its settings
     logger.info(
         "Starting ReflowManager service (version %s)",
         __version__,
@@ -1101,6 +1101,9 @@ async def _shutdown() -> None:
     from reflowfy.reflow_manager.analytics_sync import stop_analytics_sync
 
     stop_analytics_sync()
+    from reflowfy.observability.tracing import shutdown_tracing
+
+    await asyncio.to_thread(shutdown_tracing)
     logger.info("Shutdown complete", extra={"event": "service_stopped"})
 
 

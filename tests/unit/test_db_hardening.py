@@ -145,7 +145,7 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
             "no_data",
         ],
         "pipeline_schedules": ["pipeline_name", "paused", "paused_at", "paused_reason"],
-        "pipeline_starts": ["execution_id", "updated_at"],
+        "pipeline_starts": ["execution_id", "updated_at", "traceparent"],
         "analytics_sync_state": ["stream", "last_error_type", "last_error_stream", "last_error_at"],
     }
     if missing:
@@ -221,6 +221,17 @@ def test_a_missing_execution_no_data_column_is_added(monkeypatch):
     assert adds == [
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS no_data BOOLEAN NOT NULL DEFAULT FALSE"
     ]
+
+
+def test_a_missing_start_request_traceparent_column_is_added(monkeypatch):
+    """NULL on the requests from before it: their runs' plans link to nothing."""
+    engine = _FakeEngine()
+    _patch(monkeypatch, engine, missing="traceparent")
+
+    database._apply_column_migrations()
+
+    adds = [s for s in engine.statements if "ADD COLUMN" in s]
+    assert adds == ["ALTER TABLE pipeline_starts ADD COLUMN IF NOT EXISTS traceparent VARCHAR(64)"]
 
 
 def test_adding_hooks_finished_at_backfills_it_in_the_same_transaction(monkeypatch):

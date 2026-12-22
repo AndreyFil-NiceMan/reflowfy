@@ -98,24 +98,51 @@ def test_helm_charts_are_in_package_data_and_manifest():
 
 
 _helm = shutil.which("helm")
+HELM_VALUES = (
+    "kafka.sasl.password=smoke",
+    "observability.otel.endpoint=http://collector:4318",
+)
+#: The settings of observability.otel.jobs, and what they become in the env.
+TRACE_SETTINGS = [
+    # 0 and false are settings; a blank slowJobSeconds is left out.
+    (
+        {"sampleRatio": "0", "keepErrors": "false"},
+        {"SAMPLE_RATIO": "0", "KEEP_ERRORS": "false", "STEPS": "true", "MAX_BUFFERED_SPANS": "500"},
+    ),
+    # A blank sampleRatio is left out: the standard OTEL_TRACES_SAMPLER_ARG decides.
+    (
+        {"slowJobSeconds": "30", "steps": "false", "maxBufferedSpans": "50"},
+        {
+            "KEEP_ERRORS": "true",
+            "SLOW_JOB_SECONDS": "30",
+            "STEPS": "false",
+            "MAX_BUFFERED_SPANS": "50",
+        },
+    ),
+]
 
 
 @pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
 @pytest.mark.parametrize("chart", CHART_DIRS, ids=lambda p: p.name)
-def test_helm_lint_and_template(chart: Path):
+@pytest.mark.parametrize("jobs, env", TRACE_SETTINGS, ids=["zeros", "blank-ratio"])
+def test_helm_lint_and_template(chart: Path, jobs: Dict[str, str], env: Dict[str, str]):
     assert _helm is not None
     lint = subprocess.run([_helm, "lint", str(chart)], capture_output=True, text=True, timeout=120)
     assert lint.returncode == 0, lint.stdout + lint.stderr
     # The umbrella chart refuses to render with SASL on (its default) and no password,
     # by design; give it one. Subcharts ignore the value.
+    values = [*HELM_VALUES, *(f"observability.otel.jobs.{k}={v}" for k, v in jobs.items())]
     rendered = subprocess.run(
-        [_helm, "template", "smoke", str(chart), "--set", "kafka.sasl.password=smoke"],
+        [_helm, "template", "smoke", str(chart), "--set", ",".join(values)],
         capture_output=True,
         text=True,
         timeout=120,
     )
     assert rendered.returncode == 0, rendered.stdout + rendered.stderr
     assert re.search(r"^kind: ", rendered.stdout, re.MULTILINE)
+    found = re.findall(r"- name: REFLOWFY_TRACE_(\w+)\n\s+value: \"(.*)\"", rendered.stdout)
+    if chart.name == "reflowfy":
+        assert dict(found) == env and len(set(found)) == len(env)
 
 
 # --- CLI -------------------------------------------------------------------------

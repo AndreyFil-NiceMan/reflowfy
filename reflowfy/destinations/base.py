@@ -23,6 +23,7 @@ from reflowfy.core.record_rate import (
     observing_sends,
     report_sent,
 )
+from reflowfy.core.spans import annotate
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
 from reflowfy.destinations.delivered import one_send
@@ -168,6 +169,13 @@ class BaseDestination(ABC):
         """
         return self.config
 
+    def span_target(self) -> Dict[str, Any]:
+        """Where this destination writes, for its span: a topic, a host, a pipeline.
+
+        Never a credential or a full URL (it can hold one, or a record's value).
+        """
+        return {}
+
     async def close(self) -> None:
         """
         Release any resources held by the destination (connections, clients).
@@ -199,6 +207,7 @@ class BaseDestination(ABC):
         :func:`~reflowfy.core.record_rate.record_rate_scope`), each record takes a token
         the first time it is sent, as :attr:`record_pacing` says.
         """
+        annotate(self.span_target)
         pacer = current_pacer()
         if pacer is None or self.record_pacing == "none" or not records:
             await self._send_retrying(records, metadata)

@@ -79,7 +79,14 @@ services:
       ELASTIC_LOG_VERIFY_CERTS: ${ELASTIC_LOG_VERIFY_CERTS:-false}
       ELASTIC_LOG_CA_CERTS: ${ELASTIC_LOG_CA_CERTS:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-traceidratio}
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
+      # Which jobs' traces are kept (jobs run in this service in local mode)
+      REFLOWFY_TRACE_SAMPLE_RATIO: ${REFLOWFY_TRACE_SAMPLE_RATIO:-}
+      REFLOWFY_TRACE_KEEP_ERRORS: ${REFLOWFY_TRACE_KEEP_ERRORS:-true}
+      REFLOWFY_TRACE_SLOW_JOB_SECONDS: ${REFLOWFY_TRACE_SLOW_JOB_SECONDS:-}
+      REFLOWFY_TRACE_STEPS: ${REFLOWFY_TRACE_STEPS:-true}
+      REFLOWFY_TRACE_MAX_BUFFERED_SPANS: ${REFLOWFY_TRACE_MAX_BUFFERED_SPANS:-500}
       # Run history in ClickHouse, kept after Postgres purges it. Off unless .env sets
       # ANALYTICS_ENABLED=true; `docker compose --profile analytics up -d` runs the
       # ClickHouse below, then `reflowfy analytics init` makes its tables.
@@ -168,6 +175,7 @@ services:
       ELASTIC_LOG_VERIFY_CERTS: ${ELASTIC_LOG_VERIFY_CERTS:-false}
       ELASTIC_LOG_CA_CERTS: ${ELASTIC_LOG_CA_CERTS:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-traceidratio}
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
     networks:
       - reflowfy-network
