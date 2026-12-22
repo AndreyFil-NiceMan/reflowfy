@@ -21,7 +21,8 @@ import json
 import subprocess
 import time
 import uuid
-from typing import Any, Dict, List
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Dict, List
 
 import httpx
 
@@ -59,26 +60,44 @@ async def start(http: httpx.AsyncClient, records: List[Any], **options: Any) -> 
     return execution_id
 
 
-async def burst(http: httpx.AsyncClient, execution_id: str, count: int) -> None:
-    done = asyncio.Event()
+@asynccontextmanager
+async def slowest_health() -> AsyncIterator[List[float]]:
+    """The slowest ``/health`` answer while the block runs (the chart's probe gives up at 5 s)."""
     slowest = [0.0]
 
-    async def watch_health() -> None:
-        while not done.is_set():
-            slowest[0] = max(slowest[0], (await timed(http, "GET", "/health"))["seconds"])
+    async def watch(http: httpx.AsyncClient) -> None:
+        while True:
+            start = time.monotonic()
+            try:
+                await http.get("/health")
+            finally:
+                slowest[0] = max(slowest[0], round(time.monotonic() - start, 2))
             await asyncio.sleep(0.05)
 
-    watcher = asyncio.create_task(watch_health())
+    async with httpx.AsyncClient(base_url=MANAGER, timeout=120) as http:
+        watcher = asyncio.create_task(watch(http))
+        try:
+            yield slowest
+        finally:
+            await asyncio.sleep(0.1)
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+
+
+async def burst(http: httpx.AsyncClient, execution_id: str, count: int, rounds: int) -> None:
+    """Whether a burst locks the manager up depends on how its requests interleave."""
     path = f"/executions/{execution_id}/stats"
-    answers = await asyncio.gather(*(timed(http, "GET", path) for _ in range(count)))
-    done.set()
-    await watcher
+    answers: List[Dict[str, Any]] = []
+    async with slowest_health() as health:
+        for _ in range(rounds):
+            answers += await asyncio.gather(*(timed(http, "GET", path) for _ in range(count)))
     show(
         "burst",
         requests=count,
-        answered=sum(a["status"] == 200 for a in answers),
+        rounds=rounds,
+        not_answered=sum(a["status"] != 200 for a in answers),
         slowest_seconds=max(a["seconds"] for a in answers),
-        slowest_health_seconds=slowest[0],
+        slowest_health_seconds=health[0],
     )
 
 
@@ -86,24 +105,30 @@ def _owned(run_ids: List[str]) -> int:
     ids = ",".join(f"'{r}'" for r in run_ids)
     query = (
         f"SELECT count(*) FROM executions WHERE execution_id IN ({ids}) AND state = 'running' "
-        "AND driver_heartbeat_at > (now() at time zone 'utc') - interval '10 seconds'"
+        "AND driver_heartbeat_at > (now() at time zone 'utc') - interval '20 seconds'"
     )
     command = ["docker", "exec", POSTGRES, "psql", "-U", "reflowfy", "-d", "reflowfy", "-tAc"]
-    return int(subprocess.run([*command, query], capture_output=True, text=True).stdout or 0)
+    answer = subprocess.run([*command, query], capture_output=True, text=True, check=True)
+    return int(answer.stdout)
 
 
-async def open_runs(http: httpx.AsyncClient, count: int) -> List[str]:
+async def open_runs(count: int) -> List[str]:
     records = [{"id": n} for n in range(1000)]
-    async with httpx.AsyncClient(base_url=MANAGER, timeout=5) as quick:
-        runs = [await start(quick, records, rate_limit=1) for _ in range(count)]
-    async with httpx.AsyncClient(base_url=MANAGER, timeout=10) as limited:
-        show(
-            "open_runs",
-            runs=count,
-            list=await timed(limited, "GET", "/executions?limit=1"),
-            cancel=await timed(limited, "POST", f"/executions/{runs[0]}/cancel"),
-            health=await timed(limited, "GET", "/health"),
-        )
+    async with slowest_health() as health:
+        async with httpx.AsyncClient(base_url=MANAGER, timeout=5) as quick:
+            runs = [await start(quick, records, rate_limit=1) for _ in range(count)]
+        await asyncio.sleep(15)  # until every run is planned and being dispatched
+        async with httpx.AsyncClient(base_url=MANAGER, timeout=10) as limited:
+            listed = await timed(limited, "GET", "/executions?limit=1")
+            cancelled = await timed(limited, "POST", f"/executions/{runs[0]}/cancel")
+    show(
+        "open_runs",
+        runs=count,
+        list=listed,
+        cancel=cancelled,
+        slowest_health_seconds=health[0],
+        with_a_dispatch_loop=_owned(runs[1:]),
+    )
     return runs
 
 
@@ -132,19 +157,25 @@ async def large_jobs(http: httpx.AsyncClient) -> None:
 async def main() -> None:
     parser = argparse.ArgumentParser(description="Loads that used to break the manager")
     parser.add_argument("--runs", type=int, default=45)
+    parser.add_argument("--only", choices=("large_jobs", "burst", "runs"))
     args = parser.parse_args()
     limits = httpx.Limits(max_connections=None)
     async with httpx.AsyncClient(base_url=MANAGER, timeout=180, limits=limits) as http:
-        await large_jobs(http)
-        done = await start(http, [{"id": n} for n in range(200)])
-        for count in (10, 12, 50):
-            await burst(http, done, count)
-        runs = await open_runs(http, args.runs)
-        try:
-            await restart(http, runs[1:])
-        finally:
-            for run in runs:
-                await timed(http, "POST", f"/executions/{run}/cancel")
+        if args.only in (None, "large_jobs"):
+            await large_jobs(http)
+        if args.only in (None, "burst"):
+            done = await start(http, [{"id": n} for n in range(20_000)])  # 200 jobs
+            while (await http.get(f"/executions/{done}/stats")).json().get("state") != "completed":
+                await asyncio.sleep(1)
+            for count in (10, 15):
+                await burst(http, done, count, rounds=30)
+        if args.only in (None, "runs"):
+            runs = await open_runs(args.runs)
+            try:
+                await restart(http, runs[1:])
+            finally:
+                for run in runs:
+                    await timed(http, "POST", f"/executions/{run}/cancel")
 
 
 if __name__ == "__main__":
