@@ -31,6 +31,10 @@ spec:
               containerPort: 8001
               protocol: TCP
           env:
+            - name: DB_POOL_SIZE
+              value: {{ .Values.dbPool.size | quote }}
+            - name: DB_MAX_OVERFLOW
+              value: {{ .Values.dbPool.maxOverflow | quote }}
             - name: HOST
               value: "0.0.0.0"
             - name: PORT

@@ -140,3 +140,9 @@ dlq_depth = Gauge(
     "reflowfy_dlq_depth",
     "Number of jobs currently in the dead-letter queue",
 )
+
+dispatch_recoveries = Counter(
+    "reflowfy_dispatch_recoveries_total",
+    "Online dispatch lease recovery attempts and scan failures",
+    ["result"],
+)

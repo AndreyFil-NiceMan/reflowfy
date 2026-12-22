@@ -28,6 +28,8 @@ CONTENT_DEDUP_SWEEP_INTERVAL = int(os.getenv("CONTENT_DEDUP_SWEEP_INTERVAL_SECON
 # Rows per DELETE. A 4M-record run leaves 4M processed_records rows; one statement
 # for all of them is one huge transaction and a burst of WAL and dead tuples.
 PURGE_CHUNK_SIZE = int(os.getenv("CONTENT_DEDUP_PURGE_CHUNK_SIZE", "10000"))
+EXECUTION_PURGE_BATCH_SIZE = 100
+JOB_PURGE_BATCH_SIZE = 10000
 
 
 def _purge_in_chunks(db: Session, key: Any, created_at: Any, cutoff: datetime, chunk: int) -> int:
@@ -62,17 +64,42 @@ def purge_expired_content(
 def purge_expired_executions(
     db: Session, retention_hours: int, now: Optional[datetime] = None
 ) -> int:
-    """Delete finished executions (and their jobs) older than retention_hours. Returns count."""
+    """Purge expired executions and their jobs in bounded transactions."""
     if retention_hours <= 0:
         return 0
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     # completed_at is only set on terminal executions, so running ones are never touched.
-    expired = select(Execution.execution_id).where(
-        Execution.completed_at < now - timedelta(hours=retention_hours)
+    expired = (
+        select(Execution.execution_id)
+        .where(Execution.completed_at < now - timedelta(hours=retention_hours))
+        .order_by(Execution.completed_at)
+        .limit(EXECUTION_PURGE_BATCH_SIZE)
+        .with_for_update(skip_locked=True)
     )
-    db.execute(delete(Job).where(Job.execution_id.in_(expired)))
-    result = db.execute(delete(Execution).where(Execution.execution_id.in_(expired)))
-    return getattr(result, "rowcount", 0) or 0
+    total = 0
+    while True:
+        execution_ids = db.scalars(expired).all()
+        if not execution_ids:
+            db.commit()
+            return total
+
+        jobs = (
+            select(Job.job_id)
+            .where(Job.execution_id.in_(execution_ids))
+            .limit(JOB_PURGE_BATCH_SIZE)
+        )
+        result = db.execute(
+            delete(Job).execution_options(synchronize_session=False).where(Job.job_id.in_(jobs))
+        )
+        if getattr(result, "rowcount", 0) < JOB_PURGE_BATCH_SIZE:
+            # Keep the parent locks through the final job and execution deletes.
+            result = db.execute(
+                delete(Execution)
+                .execution_options(synchronize_session=False)
+                .where(Execution.execution_id.in_(execution_ids))
+            )
+            total += getattr(result, "rowcount", 0)
+        db.commit()
 
 
 class ContentDedupScheduler(PeriodicTask):
@@ -109,7 +136,6 @@ class ContentDedupScheduler(PeriodicTask):
         try:
             deleted = purge_expired_content(db, self.retention_hours)
             executions = purge_expired_executions(db, self.execution_retention_hours)
-            db.commit()
             if deleted:
                 logger.info(
                     "Content Dedup Sweeper purged %d expired hash(es)",

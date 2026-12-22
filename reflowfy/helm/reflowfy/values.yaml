@@ -60,10 +60,10 @@ postgresql:
     resources:
       requests:
         cpu: 500m
-        memory: 1Gi
+        memory: 2Gi
       limits:
         cpu: "2"
-        memory: 2Gi
+        memory: 4Gi
     persistence:
       enabled: true
       # Existing StatefulSet claims require a separate volume migration or resize.
@@ -136,6 +136,9 @@ api:
 
 # ReflowManager Service
 reflowManager:
+  dbPool:
+    size: 5
+    maxOverflow: 5
   # Central record allocation and claim-fenced refills over the manager Service.
   rateScheduler: true
   # Optional existing Secret containing a token key, shared only with workers.
@@ -162,6 +165,11 @@ reflowManager:
 
 # Worker
 worker:
+  # Persist partially delivered chunks so other workers can use the allocation.
+  parkChunks: false
+  dbPool:
+    size: 2
+    maxOverflow: 1
   enabled: true
   replicaCount: 1
   # On SIGTERM a worker finishes its current job before exiting; a job longer than

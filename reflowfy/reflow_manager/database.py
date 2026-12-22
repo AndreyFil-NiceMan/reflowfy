@@ -8,6 +8,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import QueuePool
 from reflowfy.store.db_settings import database_url, sync_connect_args
+from reflowfy.store.pool_settings import pool_settings
 from reflowfy.store.models import Base
 
 logger = logging.getLogger(__name__)
@@ -19,8 +20,7 @@ DATABASE_URL = database_url()
 engine = create_engine(
     DATABASE_URL,
     poolclass=QueuePool,
-    pool_size=10,
-    max_overflow=20,
+    **pool_settings(5, 5),
     pool_pre_ping=True,  # Verify connections before using
     echo=False,  # Set to True for SQL query logging
     # Make the server drop this process's sessions soon after it dies (see db_settings).
@@ -94,6 +94,7 @@ def _apply_column_migrations() -> None:
         # Dispatch-loop ownership lease (one loop per execution, takeover when stale)
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS driver_id VARCHAR(255)",
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS driver_heartbeat_at TIMESTAMP",
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS distributed_plan BOOLEAN",
         # Planning finished: False while the manager saves the jobs, True once all are saved
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS plan_complete BOOLEAN NOT NULL "
         "DEFAULT FALSE",

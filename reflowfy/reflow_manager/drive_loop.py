@@ -193,11 +193,19 @@ class DriveLoop:
         self._total_batches: Dict[str, int] = {}
 
     @bind_log_context("execution_id", "pipeline_name")
+    def drive_claimed(
+        self, execution_id: str, pipeline_name: str, rate: Optional[float], driver_id: str
+    ) -> Tuple[int, int, int]:
+        """Run a recovered plan with the lease already won by the supervisor."""
+        return self._drive_execution(execution_id, pipeline_name, rate, driver_id=driver_id)
+
+    @bind_log_context("execution_id", "pipeline_name")
     def _drive_execution(
         self,
         execution_id: str,
         pipeline_name: str,
         effective_rate_limit: Optional[float],
+        driver_id: Optional[str] = None,
     ) -> Tuple[int, int, int]:
         """Phase 2: dispatch jobs until every one has finished, then set the final state.
 
@@ -207,7 +215,7 @@ class DriveLoop:
         Returns:
             Final (dispatched, completed, failed) counts.
         """
-        driver_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        driver_id = driver_id or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         try:
             result: Tuple[int, int, int] = _run_async(
                 self._drive_async(execution_id, pipeline_name, effective_rate_limit, driver_id)
@@ -404,7 +412,7 @@ class DriveLoop:
         first_completion = not track.get("records_per_job") and track.get("finished") != track.get(
             "sized_finished"
         )
-        if (
+        if record_rate > SINGLE_SLOT_RPM and (
             "sized_at" not in track
             or first_completion
             or now - track["sized_at"] >= RECORD_RATE_SIZE_SECONDS
@@ -413,7 +421,8 @@ class DriveLoop:
             totals = self.job_manager.record_rate_totals(execution_id)
             track["records_per_job"] = totals["records"] / totals["jobs_limited"] if totals else 0.0
             track["sized_at"] = now
-        records_per_job = track["records_per_job"] or None
+        # Slow runs always own one slot and need only one token per delivery.
+        records_per_job = track.get("records_per_job") if record_rate > SINGLE_SLOT_RPM else None
         cap = in_flight_cap(record_rate, records_per_job)
         if cap != track.get("in_flight_cap", float(MAX_IN_FLIGHT_JOBS)):
             logger.info(
@@ -518,7 +527,18 @@ class DriveLoop:
         track: Dict[str, float],
     ) -> Optional[Tuple[int, int, int]]:
         """One pass of the drive loop. Returns the final counts when the loop should end."""
-        snapshot = self.execution_manager.heartbeat_snapshot(execution_id, driver_id)
+        # Only a previous pass that observed a pending job and a free slot sets a
+        # future deadline. Check control state on every poll while that token accrues.
+        # Keep lease renewals and job scans on separate deadlines.
+        waiting = "slot_due" in track and track["slot_due"] > time.monotonic()
+        if waiting and time.monotonic() < track.get("renew_at", 0.0):
+            snapshot = self.execution_manager.heartbeat_snapshot(
+                execution_id, driver_id, renew=False
+            )
+        else:
+            snapshot = self.execution_manager.heartbeat_snapshot(execution_id, driver_id)
+            if waiting:
+                track["renew_at"] = time.monotonic() + DRIVER_LEASE_SECONDS / 3
         if snapshot is None:
             # Our heartbeat went stale (a long stall) and another loop took over.
             logger.warning(
@@ -540,9 +560,18 @@ class DriveLoop:
         effective_rate_limit = snapshot.dispatch_rate(effective_rate_limit)
 
         now = time.time()
+        if track.get("slot_rate") != snapshot.record_rate:
+            track.pop("slot_due", None)
+            track.pop("renew_at", None)
         if now - track["lease_checked_at"] >= LEASE_CHECK_INTERVAL:
             self._reclaim_expired_leases(execution_id, pipeline_name)
             track["lease_checked_at"] = now
+        elif waiting and "slot_due" in track:
+            # The previous pass checked that work remained. Recheck at the token
+            # deadline, a rate change, or the next lease sweep (whichever is first).
+            remaining = max(0.0, track["slot_due"] - time.monotonic())
+            await asyncio.sleep(min(CHECKPOINT_POLL_INTERVAL, remaining, DRIVER_LEASE_SECONDS / 3))
+            return None
 
         counts = self.job_manager.get_job_counts(execution_id)
         in_flight = counts[JobState.DISPATCHED] + counts[JobState.RUNNING]
@@ -594,7 +623,11 @@ class DriveLoop:
             if jobs:
                 estimate = None
                 if track.get("record_rate") and os.getenv("REFLOWFY_RATE_SCHEDULER") == "1":
-                    estimate = track.get("records_per_job", 1)
+                    estimate = (
+                        track.get("records_per_job", 1)
+                        if track["record_rate"] > SINGLE_SLOT_RPM
+                        else 1
+                    )
                 sent = await self._send_jobs(
                     execution_id, rate_limit_key, effective_rate_limit, driver_id, jobs, estimate
                 )

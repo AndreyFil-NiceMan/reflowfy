@@ -3,7 +3,7 @@
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Tuple, cast
-from sqlalchemy import and_, exists, or_, update
+from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.orm import Session
 from reflowfy.store.models import Execution, Job
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
@@ -427,10 +427,10 @@ class ExecutionManager:
             execution_id, ExecutionState.CANCELLED, error_message="Cancelled", notify=notify
         )
 
-    def mark_plan_complete(self, execution_id: str) -> None:
+    def mark_plan_complete(self, execution_id: str, *, distributed: Optional[bool] = None) -> None:
         """Record that every job of the execution is saved (planning finished)."""
         self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
-            {"plan_complete": True}, synchronize_session=False
+            {"plan_complete": True, "distributed_plan": distributed}, synchronize_session=False
         )
         self.db.commit()
 
@@ -506,21 +506,28 @@ class ExecutionManager:
         """Refresh this driver's lease. False if another loop has taken over."""
         return self.heartbeat_snapshot(execution_id, driver_id) is not None
 
-    def heartbeat_snapshot(self, execution_id: str, driver_id: str) -> Optional[DriverSnapshot]:
-        """Renew the lease and read both limits without three follow-up SELECTs."""
-        row = self.db.execute(
-            update(Execution)
-            .where(Execution.execution_id == execution_id, Execution.driver_id == driver_id)
-            .values(driver_heartbeat_at=datetime.now(timezone.utc).replace(tzinfo=None))
-            .returning(
-                Execution.state,
-                Execution.rate_limit_changed_at,
-                Execution.rate_limit,
-                Execution.record_rate_limit,
-            )
-            .execution_options(synchronize_session=False)
-        ).first()
-        self.db.commit()
+    def heartbeat_snapshot(
+        self, execution_id: str, driver_id: str, *, renew: bool = True
+    ) -> Optional[DriverSnapshot]:
+        """Read the current controls and ownership. Idle polls can skip the lease write."""
+        owned = (Execution.execution_id == execution_id, Execution.driver_id == driver_id)
+        columns = (
+            Execution.state,
+            Execution.rate_limit_changed_at,
+            Execution.rate_limit,
+            Execution.record_rate_limit,
+        )
+        if renew:
+            row = self.db.execute(
+                update(Execution)
+                .where(*owned)
+                .values(driver_heartbeat_at=datetime.now(timezone.utc).replace(tzinfo=None))
+                .returning(*columns)
+                .execution_options(synchronize_session=False)
+            ).first()
+        else:
+            row = self.db.execute(select(*columns).where(*owned)).first()
+        self.db.commit()  # Release the connection before sleeping, including after a SELECT.
         if row is None:
             return None
         return DriverSnapshot(row[0], row[1] is not None, row[2], row[3])

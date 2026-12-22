@@ -1,0 +1,29 @@
+feature = "PostgreSQL recovery and bounded scheduling"
+
+[[cover]]
+what = "A disconnected checkpoint retains its records and cursor; a stale distributed driver can be recovered"
+source = ["reflowfy/worker/job_store.py", "reflowfy/worker/executor.py", "reflowfy/reflow_manager/supervisor.py", "reflowfy/reflow_manager/app.py", "reflowfy/reflow_manager/execution.py", "reflowfy/reflow_manager/pipeline_runner.py", "reflowfy/observability/metrics.py"]
+unit = ["tests/unit/test_record_rate_parking.py::test_disconnect_during_checkpoint_preserves_every_record", "tests/unit/test_dispatch_supervisor.py::test_only_stale_distributed_plans_are_claimed_once"]
+e2e = ["tests/e2e/test_record_delivery.py::test_checkpoint_reconnects_after_postgres_terminates_worker_backend"]
+e2e_dist = ["tests/e2e_distributed/test_record_rate_parking.py::test_lift_wakes_a_parked_job_without_waiting_for_the_old_slot"]
+[cover.observability]
+logs = ["dispatch_recovered", "worker_db_wait"]
+metrics = ["reflowfy_dispatch_recoveries_total"]
+
+[[cover]]
+what = "Idle slow executions avoid full job scans and JSON aggregates"
+source = ["reflowfy/reflow_manager/drive_loop.py"]
+unit = ["tests/unit/test_pipeline_runner_drive.py::test_one_rpm_checks_controls_without_scanning_jobs_between_tokens"]
+e2e = ["tests/e2e/test_record_delivery.py::test_checkpoint_reconnects_after_postgres_terminates_worker_backend"]
+e2e_dist = ["tests/e2e_distributed/test_record_rate_parking.py::test_lift_wakes_a_parked_job_without_waiting_for_the_old_slot"]
+[cover.observability]
+none = "Scheduling optimization; existing rate logs and benchmark query counters describe behavior."
+
+[[cover]]
+what = "Bound parked record reads, database pools, pagination and cleanup"
+source = ["reflowfy/worker/parking.py", "reflowfy/worker/record_chunks.py", "reflowfy/store/models.py", "reflowfy/store/pool_settings.py", "reflowfy/reflow_manager/database.py", "reflowfy/reflow_manager/job_manager.py", "reflowfy/reflow_manager/content_dedup_scheduler.py"]
+unit = ["tests/unit/test_park_chunks.py::test_restart_reads_persisted_format_and_requested_window", "tests/unit/test_pool_settings.py::test_pool_defaults", "tests/unit/test_job_pagination.py::test_jobs_keyset_matches_legacy_with_ties_and_filters", "tests/unit/test_content_dedup_sweep.py::test_purge_batches_jobs_even_for_one_large_execution"]
+e2e = ["tests/e2e/test_record_delivery.py::test_checkpoint_reconnects_after_postgres_terminates_worker_backend"]
+e2e_dist = ["tests/e2e_distributed/test_record_rate_parking.py::test_lift_wakes_a_parked_job_without_waiting_for_the_old_slot"]
+[cover.observability]
+none = "Resource bounds and database diagnostics are exposed through PostgreSQL and the monitoring dashboard."
