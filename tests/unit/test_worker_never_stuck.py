@@ -5,6 +5,7 @@ import concurrent.futures
 import json
 import sys
 import threading
+import traceback
 from types import SimpleNamespace
 from typing import Any, List
 from unittest.mock import AsyncMock, Mock
@@ -277,8 +278,9 @@ class TestTheWorkerOutlivesTheCode:
             await run_core(Pipe(), Src({}))
 
     async def test_a_hook_that_returns_a_coroutine(self):
-        with pytest.raises(UserCodeError, match="CancelledError"):
+        with pytest.raises(UserCodeError, match="CancelledError") as raised:
             await call_hook(lambda: leak_cancelled())
+        assert "in leak_cancelled" in "".join(traceback.format_exception(raised.value))
         with pytest.raises(UserCodeError, match="SystemExit"):
             await call_hook(leave_async)
 

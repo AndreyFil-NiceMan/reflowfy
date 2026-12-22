@@ -107,9 +107,10 @@ async def await_user_code(call: Awaitable[T]) -> T:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         raise
-    if task.cancelled():
-        raise UserCodeError(asyncio.CancelledError())
-    return task.result()
+    try:
+        return task.result()
+    except asyncio.CancelledError as exc:
+        raise UserCodeError(exc) from exc
 
 
 async def _await_user_code(call: Awaitable[T]) -> T:
