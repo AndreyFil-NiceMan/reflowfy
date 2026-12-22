@@ -38,6 +38,8 @@ class ExampleTransform(BaseTransformation):
         #   mapping = self.load_query("field_mapping.json")
         # Outside a class (e.g. a @transformation function), import it instead:
         #   from reflowfy import load_query
+        # Any source can be read here: `source.fetch(runtime_params)`, or in an
+        # `async def` step `await source.fetch_async(runtime_params)`.
 
         # Raise to fail the job deliberately. The message, type and traceback are
         # stored on the job record, and the error names the step that failed.

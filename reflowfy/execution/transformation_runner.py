@@ -21,6 +21,7 @@ from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import RetryConfig, retry_async
 from reflowfy.observability.logging import get_logger
+from reflowfy.sources.step_fetch import remembering
 from reflowfy.transformations.output_type import step_output_type
 from reflowfy.transformations.base import (
     AsyncTransformation,
@@ -318,9 +319,10 @@ async def _apply_steps(
     decides_steps = _decides_steps(pipeline)
 
     async def resolve() -> List[Any]:
-        return as_transformations(
-            await call_hook(pipeline.define_transformations, original_records, runtime_params)
-        )
+        with remembering():  # called before every step: it fetches a source once
+            return as_transformations(
+                await call_hook(pipeline.define_transformations, original_records, runtime_params)
+            )
 
     while True:
         current = await resolve()

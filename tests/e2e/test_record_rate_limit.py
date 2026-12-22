@@ -104,8 +104,9 @@ class TestPerRequestPacing:
         received = _items(run_key)
         assert sorted(int(r["item_id"]) for r in received) == list(range(1, 31))  # once each
         times = [r["at"] for r in received]
-        # 1 token at the start, then 10 a second: 29 more take at least 2.9 s.
-        assert _span(times) >= 2.5, _span(times)
+        # 1 token at the start, then 10 a second: 2.9 s. A first job that starts late (a service
+        # just started) finds up to the 10 the bucket holds, and the other 20 take 2 s.
+        assert _span(times) >= 1.9, _span(times)
         # A second never holds more than what the bucket holds (one second's worth, 10) plus
         # what accrues in that second (10): the jobs run back to back and spend each lease
         # as they take it, so nothing waits in the worker's hands. Sending the 30 at once

@@ -902,6 +902,51 @@ of every job failing on the worker. Two classes with one name log `source_type_r
 Tests: `tests/unit/test_custom_sources.py`; E2E `tests/e2e/test_custom_source.py`
 (`e2e_custom_source`).
 
+### Sources read inside transformations (`sources/step_fetch.py`)
+
+A pipeline's own code may read any source: `source.fetch(runtime_params)` in a `def` step or
+hook, `await source.fetch_async(runtime_params)` in an `async def`. `BaseSource.fetch_async` runs
+`fetch` in a thread pool of its own (32; asyncio's default has cpu+4); `AsyncSource` implements it.
+`fetch` in an `async def` still works, blocks the loop and warns once per class
+(`fetch_blocks_event_loop`). `runtime_params` is typed `Any` there so a params TypedDict fits.
+
+- `BaseSource.__init_subclass__` wraps each class's own `fetch`/`fetch_async`
+  (`wrap_source_class`). The wrapper steps aside for the job's main source (`main_source`, set by
+  `job_runner.fetch_records`, which retries it itself) and for `super().fetch()` on the same
+  instance; otherwise it applies the source's `retry=` (used to be ignored on a direct fetch).
+- **Per-job scope** `job_fetches()` around `run_job_records_async`: connections shared by
+  address + credentials + settings (`shared_client`, closed at the job's end; in-memory
+  SQLite/DuckDB excepted; a source object a second job reads too, e.g. built at module level, keeps
+  its own connection between jobs), and counts. Outside a job a source keeps its own client.
+- **`define_transformations` is called before every step**, so a fetch made there is remembered
+  for the job (`remembering()`; key = class, everything the instance holds, all params and `limit`,
+  pickled: what cannot be pickled is just read again; failures and empty results not kept (a hook may poll); 1 MB in all, more logs
+  `hook_fetch_not_kept`). A fetch in a step is never kept.
+- The worker's own calls of `define_destination` (a resumed parked job, after dedup dropped
+  records) run in a `job_fetches()` of their own; the counts add up (`add_fetches`).
+- A source whose `fetch` reads another source leaves the pool (`_in_pool`), or 32 of them would
+  wait for each other forever.
+- Elasticsearch: such a lookup is one plain search; only a full page falls back to a scroll.
+  `id_based_api_source(ids=[])` means no ids (it used to take the pushed ones); `None` takes them.
+- Observability: `source_fetches: {class: {calls, records, seconds}}` in the job's `stats` and the
+  `source_fetches` log line (only when there were any), `reflowfy_source_fetches_total{pipeline, source}`.
+- **`load_query` imported from `reflowfy`** searches the first `queries/` folder that has the file:
+  above the calling file, `./queries`, `./src/queries` (it looked in `./queries` only, so it found
+  nothing in a scaffolded project).
+
+**Record values are data, not templates (`core/literal.py`).** Every string of a source's config is
+a Jinja2 template, so a pushed `{{ 6*7 }}` put into a query was sent as `42`, and any code in it ran.
+Now strings holding `{{`/`{%` in params (`literal_params`, in `AbstractPipeline.resolve` and again on
+the worker; a value equal to the parameter's default is the author's text and still renders), pushed
+records, the rows a source fetched (dicts, lists, strings: not objects), what `split()`
+read while planning (cursors, range edges, S3 keys) and the end-of-run hooks' params are marked `LiteralStr`, which `ParameterResolver` passes through, and
+what a template renders to is marked too. The mark is on the string: `f"{value}*"` loses it, so
+`literal(f"{value}*")`. The fields are plain `str` again for the send (`unmark_records`). Templates render in a `SandboxedEnvironment`. On the wire a marked string is
+`{"$literal": …}`, as is a data dict shaped like `{"$secret": …}`: a pushed one used to be replaced
+by the worker's environment variable of that name. Map: `docs/features/step-fetch.toml`; tests
+`tests/unit/test_step_fetch.py`, `test_literal_values.py`, `tests/cli/test_queries_in_transformations.py`,
+E2E `tests/e2e/test_step_fetch.py`, distributed `tests/e2e_distributed/test_step_fetch.py`.
+
 ### SQL source: bound values, `| ident`
 
 `sql_source` query templates are rendered by `render_sql_template` (`sources/sql.py`), not the

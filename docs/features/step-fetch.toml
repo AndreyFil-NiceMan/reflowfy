@@ -1,0 +1,168 @@
+feature = "Sources and load_query inside transformations; record values are never templates"
+
+[[cover]]
+what = """Record values are data. A source's config strings are Jinja2 templates, so a pushed or
+fetched value put into a query was rendered too ({{ 6*7 }} was sent as 42, in an unsandboxed
+environment). Strings holding template syntax in runtime params, pushed records, fetched
+records and what split() read while planning (cursors, S3 keys) are now marked (LiteralStr) and passed through as they are, in the job message too
+({"$literal": ...}); templates render in a sandbox. A record shaped like {"$secret": "ENV"} is no
+longer replaced by the worker's environment variable. literal() marks a value by hand."""
+source = [
+    "reflowfy/__init__.py",
+    "reflowfy/core/literal.py",
+    "reflowfy/core/execution_context.py",
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/secrets.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/sources/sql.py",
+    "reflowfy/sources/elastic.py",
+    "reflowfy/sources/s3.py",
+    "reflowfy/reflow_manager/lifecycle.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/testing/cassette.py",
+    "reflowfy/testing/runner.py",
+    "reflowfy/testing/fixtures.py",
+    "reflowfy/cli/commands/preview_inputs.py",
+]
+unit = [
+    "tests/unit/test_literal_values.py::test_a_field_name_is_data_too_and_plain_again_for_the_send",
+    "tests/unit/test_literal_values.py::TestLiteral::test_only_template_text_is_marked_and_deep",
+    "tests/unit/test_literal_values.py::TestLiteral::test_a_marked_value_is_sent_as_it_is_on_both_sides_of_the_wire",
+    "tests/unit/test_literal_values.py::TestLiteral::test_templates_still_render_and_a_param_value_is_not_rendered_again",
+    "tests/unit/test_literal_values.py::TestLiteral::test_a_marked_string_passes_strict_validation",
+    "tests/unit/test_literal_values.py::TestLiteral::test_records_are_plain_again_for_the_send_and_the_same_objects",
+    "tests/unit/test_literal_values.py::TestLiteral::test_a_value_that_holds_itself_is_looked_at_once",
+    "tests/unit/test_literal_values.py::TestLiteral::test_unmarked_gives_the_driver_plain_strings",
+    "tests/unit/test_literal_values.py::TestSandbox::test_a_template_cannot_reach_python_internals",
+    "tests/unit/test_literal_values.py::TestSandbox::test_a_marked_sql_param_reaches_the_driver_as_a_plain_string",
+    "tests/unit/test_literal_values.py::TestSecretsInData::test_a_record_shaped_like_a_secret_is_not_swapped_for_the_variable",
+    "tests/unit/test_literal_values.py::TestSecretsInData::test_template_text_inside_such_a_record_is_still_data",
+    "tests/unit/test_literal_values.py::TestSecretsInData::test_a_literal_round_trips_and_shows_as_sent",
+    "tests/unit/test_literal_values.py::TestSecretsInData::test_a_reference_is_shown_by_name_not_value",
+    "tests/unit/test_literal_values.py::test_a_fetched_value_put_into_a_second_lookup_is_data",
+    "tests/unit/test_literal_values.py::test_a_resumed_jobs_records_are_data_in_define_destination",
+    "tests/unit/test_literal_values.py::test_records_and_params_of_a_job_are_data_in_its_hooks",
+    "tests/unit/test_literal_values.py::test_a_pushed_value_is_data_in_define_source_and_define_jobs",
+    "tests/unit/test_literal_values.py::test_a_default_is_the_authors_own_text_and_may_be_a_template",
+    "tests/unit/test_literal_values.py::test_a_value_read_while_planning_elasticsearch_jobs_is_data",
+    "tests/unit/test_literal_values.py::test_an_s3_key_is_data",
+    "tests/unit/test_lifecycle_hooks.py::test_the_params_a_hook_gets_are_data_not_templates",
+]
+e2e = [
+    "tests/e2e/test_step_fetch.py::TestRecordValuesAreData::test_a_record_shaped_like_a_secret_arrives_as_pushed",
+    "tests/e2e/test_step_fetch.py::TestRecordValuesAreData::test_a_template_reaching_python_internals_is_refused",
+    "tests/e2e/sources/test_elastic_composite.py::TestElasticComposite::test_script_composite_single_job_pages_all_buckets",
+    "tests/e2e/sources/test_elastic_composite.py::TestElasticComposite::test_docs_per_job_fans_out_one_job_per_page",
+    "tests/e2e/sources/test_elastic_composite.py::TestElasticComposite::test_composite_nested_under_filter",
+    "tests/e2e/sources/test_elastic_composite.py::TestElasticComposite::test_empty_composite_creates_no_jobs",
+    "tests/e2e/sources/test_elastic_source.py::TestElasticSourcePipeline::test_docs_per_job_splits_into_multiple_jobs",
+    "tests/e2e/sources/test_elastic_source.py::TestElasticOneDocPerJob::test_one_job_per_doc_no_empties_exact_cover",
+    "tests/e2e/sources/test_elastic_source.py::TestElasticRangeWindows::test_range_windows_deliver_every_doc_exactly_once",
+    "tests/e2e/test_framework_gaps.py::TestLifecycle::test_complete_hook_receives_the_summary",
+    "tests/e2e/test_round10_fixes.py::test_an_s3_object_that_does_not_parse_fails_naming_its_key",
+    "tests/e2e/test_worker_content_dedup.py::TestWorkerContentDedup::test_same_payload_twice_delivers_once",
+    "tests/e2e/test_record_dedup.py::TestRecordDedup::test_overlapping_jobs_deliver_each_record_once",
+    "tests/e2e/test_record_rate_limit.py::TestParking::test_a_long_job_is_sent_in_slices_at_the_rate",
+    "tests/e2e/test_step_fetch.py::TestStepFetch::test_each_kind_of_step_reads_its_source",
+]
+e2e_dist = ["tests/e2e_distributed/test_step_fetch.py::test_every_job_looks_its_records_up_on_its_worker"]
+e2e_exempt = { "reflowfy/core/literal.py:52" = "a tuple cannot arrive in JSON; unit-tested" }
+
+[cover.observability]
+none = "values are sent unchanged, which is no outcome; a refused template fails planning or the job through the existing failed path, whose error says 'Not allowed in a template'"
+
+[[cover]]
+what = """load_query / load_query_text imported from reflowfy (a @transformation function has no
+self) look in the queries/ folder above the calling file, then ./queries and ./src/queries. They
+looked in ./queries only, so in a scaffolded project (src/queries, run from the project folder and
+in the images) they found nothing."""
+source = [
+    "reflowfy/core/query_loader.py",
+    "reflowfy/templates/transformation_template.py",
+]
+unit = [
+    "tests/unit/test_load_query.py::test_module_level_load_query_uses_cwd",
+    "tests/unit/test_load_query.py::test_module_level_load_query_finds_the_projects_src_queries",
+    "tests/unit/test_load_query.py::test_module_level_load_query_still_reads_the_current_folder",
+    "tests/unit/test_load_query.py::test_module_level_load_query_with_no_folder_anywhere",
+]
+e2e = ["tests/e2e/test_step_fetch.py::TestStepFetch::test_each_kind_of_step_reads_its_source"]
+e2e_dist = ["tests/e2e_distributed/test_step_fetch.py::test_every_job_looks_its_records_up_on_its_worker"]
+e2e_exempt = { "reflowfy/core/query_loader.py:104" = "a caller outside any file, or a missing query: unit-tested", "reflowfy/core/query_loader.py:109" = "no queries folder above the caller: unit-tested", "reflowfy/core/query_loader.py:141-142" = "a file that exists in no queries folder: unit-tested", "reflowfy/core/query_loader.py:157" = "load_query_text, one line on the path load_query takes; unit-tested" }
+
+[cover.observability]
+none = "finds a file; a missing one raises FileNotFoundError naming the folder, as before"
+
+[[cover]]
+what = """source.fetch(...) called by a step or define_transformations: honours the source's
+retry=, shares one connection per address and credentials with the job's other fetches, is made
+once per job in define_transformations (which runs before every step), and is counted.
+source.fetch_async(...) exists on every source, in a thread pool of its own. An Elasticsearch
+lookup is one search instead of search + scroll + clear. id_based_api_source(ids=[]) is no ids."""
+source = [
+    "reflowfy/sources/step_fetch.py",
+    "reflowfy/sources/base.py",
+    "reflowfy/sources/api.py",
+    "reflowfy/sources/elastic.py",
+    "reflowfy/sources/mock.py",
+    "reflowfy/sources/s3.py",
+    "reflowfy/sources/sql.py",
+    "reflowfy/sources/static.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/execution/transformation_runner.py",
+    "reflowfy/observability/metrics.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/testing/cassette.py",
+]
+unit = [
+    "tests/unit/test_step_fetch.py::TestRetry::test_what_a_custom_source_returns_reaches_its_caller_as_it_is",
+    "tests/unit/test_step_fetch.py::TestConnections::test_a_source_kept_between_jobs_keeps_its_connection",
+    "tests/unit/test_step_fetch.py::TestConnections::test_a_source_that_cannot_be_hashed_uses_the_jobs_connection",
+    "tests/unit/test_step_fetch.py::TestInAStep::test_fetch_async_shares_one_client_and_sends_one_request_per_lookup",
+    "tests/unit/test_step_fetch.py::TestInAStep::test_fetch_in_a_sync_step",
+    "tests/unit/test_step_fetch.py::TestInAStep::test_different_credentials_do_not_share_a_client",
+    "tests/unit/test_step_fetch.py::TestInAStep::test_a_large_result_is_read_in_full",
+    "tests/unit/test_step_fetch.py::TestInAStep::test_a_blocking_fetch_in_an_async_step_is_warned_about_once",
+    "tests/unit/test_step_fetch.py::TestInAStep::test_concurrent_fetch_async_runs_side_by_side",
+    "tests/unit/test_step_fetch.py::TestInAStep::test_sources_that_read_sources_do_not_run_out_of_threads",
+    "tests/unit/test_step_fetch.py::TestRetry::test_a_direct_fetch_honours_the_sources_retry",
+    "tests/unit/test_step_fetch.py::TestRetry::test_fetch_async_retries_sync_and_async_sources",
+    "tests/unit/test_step_fetch.py::TestRetry::test_a_lazy_source_is_retried_when_it_fails_while_read",
+    "tests/unit/test_step_fetch.py::TestRetry::test_without_retry_a_lazy_result_stays_lazy",
+    "tests/unit/test_step_fetch.py::TestRetry::test_a_child_calling_its_parent_is_one_retried_fetch",
+    "tests/unit/test_step_fetch.py::TestRetry::test_the_jobs_own_source_is_not_retried_twice",
+    "tests/unit/test_step_fetch.py::TestDefineTransformations::test_the_same_fetch_is_made_once_per_job",
+    "tests/unit/test_step_fetch.py::TestDefineTransformations::test_an_async_source_and_fetch_async_too",
+    "tests/unit/test_step_fetch.py::TestDefineTransformations::test_a_param_a_step_changed_is_a_new_fetch",
+    "tests/unit/test_step_fetch.py::TestDefineTransformations::test_a_failed_fetch_is_not_kept",
+    "tests/unit/test_step_fetch.py::TestDefineTransformations::test_an_empty_result_is_asked_for_again",
+    "tests/unit/test_step_fetch.py::TestDefineTransformations::test_a_large_result_is_not_kept_and_said",
+    "tests/unit/test_step_fetch.py::TestDefineTransformations::test_state_outside_the_config_makes_it_another_fetch",
+    "tests/unit/test_step_fetch.py::TestDefineTransformations::test_params_and_rows_that_cannot_be_copied_still_work",
+    "tests/unit/test_step_fetch.py::TestDefineTransformations::test_a_step_reads_again_every_time",
+    "tests/unit/test_step_fetch.py::TestConnections::test_outside_a_job_a_source_keeps_its_own",
+    "tests/unit/test_step_fetch.py::TestConnections::test_sql_engines_are_shared_in_a_job_except_in_memory",
+    "tests/unit/test_step_fetch.py::TestConnections::test_s3_clients_are_shared_in_a_job",
+    "tests/unit/test_step_fetch.py::TestConnections::test_a_fetch_still_running_after_its_job_opens_nothing",
+    "tests/unit/test_step_fetch.py::TestConnections::test_a_client_that_fails_to_close_does_not_fail_the_job",
+    "tests/unit/test_step_fetch.py::TestApiIds::test_an_empty_list_is_no_ids_not_the_pushed_ones",
+    "tests/unit/test_step_fetch.py::TestCounted::test_stats_log_and_metric",
+    "tests/unit/test_step_fetch.py::TestCounted::test_nothing_is_added_when_no_step_fetches",
+    "tests/unit/test_step_fetch.py::TestCounted::test_a_lazy_nested_fetch_counts_once_when_read",
+    "tests/unit/test_step_fetch.py::TestCounted::test_a_parked_job_adds_up_what_its_deliveries_fetched",
+    "tests/unit/test_step_fetch.py::test_a_method_that_is_not_a_coroutine_is_left_alone",
+    "tests/unit/test_testing_cassette.py::test_an_api_source_without_ids_keeps_the_key_of_older_fixtures",
+]
+e2e = [
+    "tests/e2e/test_step_fetch.py::TestStepFetch::test_each_kind_of_step_reads_its_source",
+    "tests/e2e/test_step_fetch.py::TestStepFetch::test_a_blocking_fetch_and_a_large_hook_fetch_still_work",
+    "tests/e2e/test_step_fetch.py::TestStepFetch::test_a_users_own_sources_and_one_kept_between_jobs",
+]
+e2e_dist = ["tests/e2e_distributed/test_step_fetch.py::test_every_job_looks_its_records_up_on_its_worker"]
+e2e_exempt = { "reflowfy/execution/job_runner.py:276" = "the branch of an async main source fetched in the services by tests/e2e/test_streaming_source.py, not in this run; unit-tested", "reflowfy/sources/step_fetch.py:74" = "a thread still fetching after its job ended, a race; unit-tested", "reflowfy/sources/step_fetch.py:114-115" = "a client that fails to close; unit-tested", "reflowfy/sources/step_fetch.py:243" = "a source that reads another source inside the fetch threads; unit-tested", "reflowfy/sources/step_fetch.py:278-279" = "a source or param that cannot be pickled; unit-tested", "reflowfy/sources/step_fetch.py:397" = "a class whose fetch_async is not a coroutine function; unit-tested", "reflowfy/testing/cassette.py:528" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/testing/cassette.py:534" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/testing/fixtures.py:205" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/testing/runner.py:120" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/testing/runner.py:552" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/worker/job_stats.py:317" = "a parked job whose steps also read a source; unit-tested (test_a_parked_job_adds_up_what_its_deliveries_fetched)", "reflowfy/testing/cassette.py:143-147" = "recording and replaying a test runs in the author's process, never in a service; unit-tested" }
+
+[cover.observability]
+logs = ["source_fetches", "hook_fetch_not_kept", "fetch_blocks_event_loop"]
+metrics = ["reflowfy_source_fetches_total"]
+stats = ["source_fetches"]

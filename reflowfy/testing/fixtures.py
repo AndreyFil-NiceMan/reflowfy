@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import reflowfy
+from reflowfy.core.literal import literal_params
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.secrets import is_sensitive_key, redact_config
 from reflowfy.execution.content_dedup import destination_identity
@@ -201,7 +202,7 @@ def _prepare(pipeline: PipelineRef, params: Dict[str, Any]) -> Tuple[Any, Dict[s
     """A private copy of the pipeline and the flat params a run of it starts from."""
     fork = private_copy(resolve_pipeline(pipeline))
     user_params = dict(fork.apply_defaults(dict(params)))
-    return fork, preview_runtime_params(fork.name, user_params)
+    return fork, preview_runtime_params(fork.name, literal_params(fork, user_params))
 
 
 def replay(

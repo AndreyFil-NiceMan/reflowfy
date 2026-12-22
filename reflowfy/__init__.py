@@ -19,6 +19,7 @@ from reflowfy.core.pipeline_starts import PipelineStartError, start_pipeline
 from reflowfy.destinations.pipeline import PipelineDestination, pipeline_destination
 from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.types import Record, Records, TypedRecord
+from reflowfy.core.literal import literal
 from reflowfy.core.query_loader import load_query, load_query_text
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.runtime_params import Param, RuntimeParams
@@ -86,6 +87,7 @@ def __getattr__(name: str) -> Any:
 __version__ = "1.1.18"
 
 __all__ = [
+    "literal",
     "load_query",
     "load_query_text",
     "AbstractPipeline",
