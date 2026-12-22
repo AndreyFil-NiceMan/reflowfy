@@ -221,7 +221,7 @@ class BaseDestination(ABC):
                 and self.record_pacing != "none"
                 and observing_sends()
             ):
-                await report_sent(type(self).__name__, records, metadata)
+                await report_sent(self, records, metadata)
             return
         if self.record_pacing == "refuse":
             raise RecordRateNotSupported(
@@ -247,7 +247,7 @@ class BaseDestination(ABC):
             part = records[start : start + size]
             await self._send_retrying(part, metadata)
             if not self.reports_acks and observing_sends():
-                await report_sent(type(self).__name__, part, metadata)
+                await report_sent(self, part, metadata)
             start += len(part)
 
     async def _send_retrying(self, records: List[Any], metadata: Optional[Dict[str, Any]]) -> None:

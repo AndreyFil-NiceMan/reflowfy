@@ -377,3 +377,153 @@ e2e_dist = [
 
 [cover.observability]
 logs = ["analytics_values_changed"]
+
+[[cover]]
+what = """A run ends and starts again without losing or repeating work: a run resumed while its local job
+runs no longer runs that job twice, keeps the mode and rate it was planned with, and ends `failed` when
+the resume raises; a run that ends early leaves no job `pending`; with content dedup on, a retry leaves
+out the records a destination had acknowledged; a schedule declared again counts from now; text Postgres
+cannot store no longer breaks a run's row. `/retry-failed` takes the `error_type` of an error group, and
+`GET /executions/{id}/jobs/{job_id}` answers one job, which the console's retry dialog and job drawer use."""
+source = [
+    "reflowfy/api/execution_routes.py",
+    "reflowfy/api/manager_proxy.py",
+    "reflowfy/core/record_rate.py",
+    "reflowfy/destinations/api.py",
+    "reflowfy/destinations/base.py",
+    "reflowfy/destinations/kafka.py",
+    "reflowfy/execution/content_dedup.py",
+    "reflowfy/observability/logging.py",
+    "reflowfy/reflow_manager/analytics_sync.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/drive_loop.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/job_history.py",
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/manager.py",
+    "reflowfy/reflow_manager/pipeline_runner.py",
+    "reflowfy/reflow_manager/pipeline_scheduler.py",
+    "reflowfy/reflow_manager/recovery.py",
+    "reflowfy/reflow_manager/start.py",
+    "reflowfy/store/models.py",
+    "reflowfy/store/storable.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_store.py",
+]
+unit = [
+    "tests/unit/test_api_execution_routes.py::test_retry_failed_forwards_the_error_type",
+    "tests/unit/test_cancel_execution.py::test_jobs_saved_after_a_cancel_are_cancelled_too",
+    "tests/unit/test_cancel_execution.py::test_a_run_that_ends_early_leaves_no_job_pending",
+    "tests/unit/test_cancel_execution.py::test_a_large_cancel_commits_in_batches_each_with_its_own_time",
+    "tests/unit/test_manager_app_routes.py::test_retry_failed_by_error_type_requeues_what_its_group_counts",
+    "tests/unit/test_manager_app_routes.py::test_one_job_is_its_row_of_the_compact_list",
+    "tests/unit/test_manager_execution_stats.py::test_a_batch_of_deduplicated_jobs_is_finished",
+    "tests/unit/test_manager_startup.py::test_resume_keeps_the_mode_the_run_was_planned_for",
+    "tests/unit/test_manager_startup.py::test_a_resume_that_raises_ends_the_run_failed",
+    "tests/unit/test_manager_startup.py::test_a_resume_that_raises_leaves_a_run_another_loop_drives",
+    "tests/unit/test_manager_startup.py::test_a_resume_the_database_broke_leaves_the_run_for_the_next_recovery",
+    "tests/unit/test_pipeline_runner_drive.py::test_resume_in_local_mode_requeues_jobs_that_died_with_the_process",
+    "tests/unit/test_pipeline_runner_drive.py::test_a_resume_leaves_the_jobs_of_a_live_local_loop_alone",
+    "tests/unit/test_pipeline_runner_drive.py::test_a_local_job_longer_than_the_lease_keeps_it",
+    "tests/unit/test_pipeline_runner_drive.py::test_a_failed_lease_renewal_is_logged_and_tried_again",
+    "tests/unit/test_pipeline_runner_drive.py::test_a_planned_run_resumes_at_the_rate_its_plan_saved",
+    "tests/unit/test_pipeline_scheduler_loop.py::test_a_schedule_declared_again_does_not_fire_for_the_time_it_was_gone",
+    "tests/unit/test_record_dedup_worker.py::test_a_retry_leaves_out_the_records_already_acknowledged",
+    "tests/unit/test_record_dedup_worker.py::test_a_fan_out_retry_sends_each_destination_what_it_misses",
+    "tests/unit/test_record_dedup_worker.py::test_a_partly_acknowledged_kafka_batch_is_finished_by_the_retry",
+    "tests/unit/test_record_dedup_worker.py::test_a_destination_that_never_reports_is_sent_everything_again",
+    "tests/unit/test_record_dedup_worker.py::test_what_an_inner_destination_acknowledged_is_not_the_outer_ones",
+    "tests/unit/test_record_dedup_worker.py::test_a_shutdown_mid_send_keeps_what_was_acknowledged",
+    "tests/unit/test_record_dedup_worker.py::test_a_job_that_had_sent_everything_completes_and_keeps_its_starts",
+    "tests/unit/test_record_dedup_worker.py::test_the_rebuilt_destinations_acknowledgements_count",
+    "tests/unit/test_record_dedup_worker.py::test_an_optional_destination_keeps_the_claims_of_what_it_wrote",
+    "tests/unit/test_record_dedup_worker.py::test_a_sent_claim_is_found_past_the_first_chunk",
+    "tests/unit/test_storable.py::test_storable_replaces_only_what_postgres_refuses",
+    "tests/unit/test_storable.py::test_the_worker_writes_a_storable_row",
+    "tests/unit/test_storable.py::test_the_managers_writes_are_storable",
+    "tests/unit/test_storable.py::test_a_line_with_half_a_character_can_be_written",
+    "tests/unit/test_transform_per_slice.py::test_a_slice_that_failed_is_retried_without_what_it_had_sent",
+]
+e2e = [
+    "tests/e2e/test_run_lifecycle.py::test_a_retry_by_error_type_sends_only_what_was_not_acknowledged",
+    "tests/e2e/test_run_lifecycle.py::test_a_run_resumed_while_its_job_runs_sends_each_record_once",
+    "tests/e2e/test_run_lifecycle.py::test_a_run_that_fails_while_planning_leaves_no_job_pending",
+    "tests/e2e/test_run_lifecycle.py::test_a_deduplicated_run_shows_its_checkpoint_completed",
+    "tests/e2e/test_run_lifecycle.py::test_text_postgres_cannot_store_breaks_no_later_read",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_run_lifecycle.py::test_a_retry_by_error_type_sends_only_what_was_not_acknowledged",
+    "tests/e2e_distributed/test_run_lifecycle.py::test_a_local_run_stays_local_when_resumed",
+    "tests/e2e_distributed/test_run_lifecycle.py::test_a_paused_run_resumes_at_the_rate_its_plan_saved",
+    "tests/e2e_distributed/test_run_lifecycle.py::test_a_run_that_fails_while_planning_leaves_no_job_pending",
+    "tests/e2e_distributed/test_run_lifecycle.py::test_a_deduplicated_run_shows_its_checkpoint_completed",
+    "tests/e2e_distributed/test_run_lifecycle.py::test_text_postgres_cannot_store_breaks_no_later_read",
+]
+
+[cover.observability]
+logs = ["schedule_reenabled", "dedup_sent_kept"]
+
+[[cover]]
+what = """A new user's settings reach the services: what a pipeline reads with secret() goes in
+`.env.pipelines` (the CLI, compose's manager and api; a Secret named by `deploy --env-from-secret` on a
+cluster), `reflowfy deploy` sends every setting of `.env` instead of a few, and `deploy`, `run` and
+`analytics init` say what is missing and the command that fixes it. An unknown LOG_LEVEL is told, not
+silently INFO; a docs address no agent could open is refused before anything is written."""
+source = [
+    "reflowfy/agent/__init__.py",
+    "reflowfy/cli/commands/analytics_cmd.py",
+    "reflowfy/cli/commands/deploy.py",
+    "reflowfy/cli/commands/init_cmd.py",
+    "reflowfy/cli/commands/preview_inputs.py",
+    "reflowfy/cli/commands/run.py",
+    "reflowfy/cli/commands/skill_cmd.py",
+    "reflowfy/cli/commands/test.py",
+    "reflowfy/cli/commands/validate.py",
+    "reflowfy/cli/deploy_values.py",
+    "reflowfy/cli/history_values.py",
+    "reflowfy/cli/main.py",
+    "reflowfy/cli/utils.py",
+    "reflowfy/helm/reflowfy/templates/_helpers.tpl",
+    "reflowfy/helm/reflowfy/templates/api.yaml",
+    "reflowfy/helm/reflowfy/templates/reflow-manager.yaml",
+    "reflowfy/helm/reflowfy/templates/worker.yaml",
+    "reflowfy/helm/reflowfy/values.yaml",
+    "reflowfy/observability/logging.py",
+    "reflowfy/templates/.env.template",
+    "reflowfy/templates/docker-compose.yml",
+    "reflowfy/templates/pipeline_template.py",
+]
+unit = [
+    "tests/unit/test_agent_context.py::TestDocsUrl::test_an_address_no_agent_can_open_is_refused_with_nothing_written",
+    "tests/unit/test_agent_context.py::TestDocsUrl::test_init_without_agents_does_not_ask_for_an_address",
+    "tests/unit/test_cli_deploy_values.py::test_every_name_in_the_env_template_reaches_the_chart_or_is_local",
+    "tests/unit/test_cli_deploy_values.py::test_every_setting_changed_in_env_is_sent",
+    "tests/unit/test_cli_deploy_values.py::test_every_chart_value_sent_exists_in_the_chart",
+    "tests/unit/test_cli_deploy_values.py::test_a_zero_or_false_is_not_replaced_by_the_charts_default",
+    "tests/unit/test_cli_deploy_values.py::test_the_log_level_and_the_users_variables_are_in_every_service",
+    "tests/unit/test_cli_deploy_values.py::test_blank_and_this_machines_values_are_not_sent",
+    "tests/unit/test_cli_deploy_values.py::test_the_scaffold_does_not_send_this_machines_kafka_or_environment",
+    "tests/unit/test_cli_deploy_values.py::test_a_scaffolded_env_deploys_only_with_a_kafka_given",
+    "tests/unit/test_cli_deploy_values.py::test_the_scaffolded_names_are_not_taken_for_the_users",
+    "tests/unit/test_cli_deploy_values.py::test_deploy_names_what_it_does_not_send_never_its_value",
+    "tests/unit/test_cli_deploy_values.py::test_a_named_secret_reaches_the_chart",
+    "tests/unit/test_cli_deploy_values.py::test_a_secret_with_no_known_names_is_only_named",
+    "tests/unit/test_cli_deploy_values.py::test_compose_reads_the_pipelines_file_in_both_services_that_run_user_code",
+    "tests/unit/test_cli_deploy_values.py::test_run_names_what_the_containers_do_not_get",
+    "tests/unit/test_cli_deploy_values.py::test_an_older_compose_file_is_told_the_line_it_needs",
+    "tests/unit/test_cli_deploy_values.py::test_the_cli_reads_both_env_files",
+    "tests/unit/test_cli_deploy_values.py::test_the_loading_log_is_kept_when_debugging",
+    "tests/unit/test_observability.py::test_unknown_level_warns_and_logs_at_info",
+    "tests/unit/test_observability.py::test_a_blank_environment_is_local",
+    "tests/unit/test_pipeline_template.py::test_the_example_queries_are_files_load_query_reads_as_they_are",
+]
+e2e = [
+    "tests/e2e/cli/test_deploy_history.py::test_the_settings_and_the_pipelines_secret_of_env_reach_the_chart",
+    "tests/e2e/test_custom_source.py::test_a_secret_of_env_pipelines_reaches_the_services",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_framework_gaps.py::TestCustomSourceOnWorkers::test_a_secret_of_env_pipelines_is_read_by_the_workers",
+]
+
+[cover.observability]
+none = "commands, chart values and scaffolded files: each prints what it does not pass on; no service gains an outcome"

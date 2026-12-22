@@ -444,7 +444,7 @@ class TestAJobsTrace:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         async def claim(self: Any, pipeline: Any, name: str, job: str, records: Any, *_: Any):
-            return records[:1], []
+            return records[:1], [], False
 
         monkeypatch.setattr(WorkerExecutor, "_claim_records", claim)
         await run_job(tmp_path, Pipe("spans_dedup", Sink("eu")), register, dedup_check=True)

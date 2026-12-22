@@ -56,14 +56,20 @@ SKILL_NAME = "reflowfy"
 
 
 def resolve_docs_url(url: Optional[str] = None) -> Optional[str]:
-    """The docs server's address: the argument, else ``REFLOWFY_DOCS_URL``; never ``/mcp``."""
+    """The docs server's address: the argument, else ``REFLOWFY_DOCS_URL``; never ``/mcp``.
+    ``ValueError`` for one an MCP client cannot open."""
     chosen = (url or os.environ.get(ENV_URL, "")).strip()
     if not chosen:
         return None
     # On the path only: "…/mcp?x=1" kept its query and became "…/mcp?x=1/mcp".
     parts = urlsplit(chosen)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(
+            f"The docs address (--docs-url or {ENV_URL}) must be a full URL, "
+            "e.g. https://reflowfy-docs.example.com"
+        )
     path = parts.path.rstrip("/").removesuffix("/mcp").rstrip("/")
-    return urlunsplit(parts._replace(path=path)) or None
+    return urlunsplit(parts._replace(path=path))
 
 
 def mcp_url(url: str) -> str:

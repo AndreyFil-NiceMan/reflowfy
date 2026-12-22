@@ -14,6 +14,7 @@ import pytest
 
 from reflowfy import SkipJob, SkipRecord, elastic_source, mock_source, transformation
 from reflowfy.core.pipeline_starts import start_pipeline
+from reflowfy.core.record_rate import report_sent
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.decorators import destination as record_destination
 from reflowfy.destinations.pipeline import pipeline_destination
@@ -520,14 +521,47 @@ async def test_dedup_resolving_again_keeps_the_earlier_slices_starts(db, db_file
     claim = WorkerExecutor._claim_records
 
     async def without_seven(self: Any, *args: Any) -> Any:
-        kept, hashes = await claim(self, *args)
-        return [r for r in kept if r["id"] != 7], hashes
+        kept, hashes, sent_before = await claim(self, *args)
+        return [r for r in kept if r["id"] != 7], hashes, sent_before
 
     monkeypatch.setattr(WorkerExecutor, "_claim_records", without_seven)
     assert (await _finish(db, db_file, payload)).state == "completed"
     assert db.query(ProcessedRecord).count() == 12
     (start,) = db.query(PipelineStart).all()
     assert _ids(start.records) == [i for i in range(12) if i != 7] == _ids(out.sent)
+
+
+@pytest.mark.parametrize("sent_of_slice", [2, 5], ids=["partly_sent", "all_sent"])
+async def test_a_slice_that_failed_is_retried_without_what_it_had_sent(
+    db, db_file, monkeypatch, sent_of_slice
+):
+    class Acknowledges(_Sent):
+        async def send(self, records: Any, metadata: Any = None) -> Any:
+            for record in records:
+                if fail_at and len(self.sent) == fail_at[0]:
+                    raise RuntimeError("gone")
+                self.sent.append(record)
+                await report_sent(self, [record], metadata)
+            if fail_at and len(self.sent) == fail_at[0]:
+                raise RuntimeError("gone after the last record")
+
+    fail_at = [5 + sent_of_slice]
+    out = Acknowledges()
+    _use(monkeypatch, out, [enlarge], enable_duplicate_records=False)
+    payload = _payload(dedup_check=True)
+    assert await _run(db_file, payload) is True
+    assert await _run(db_file, payload) is False
+    job = _job(db)
+    assert (job.state, job.parked_sent) == ("failed", 5)
+    job.state = "pending"  # /retry-failed
+    db.commit()
+    fail_at.clear()
+
+    job = await _finish(db, db_file, payload)
+
+    assert job.state == "completed"
+    assert _ids(out.sent) == list(range(12))  # each once, over the failed slice too
+    assert job.stats["transformed_per_slice"] is True
 
 
 async def test_a_last_slice_with_nothing_left_asks_for_no_destination(db, db_file, monkeypatch):

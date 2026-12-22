@@ -7,8 +7,11 @@ all start executions. Each used to check the pipeline and its params in its own 
 """
 
 import logging
+import os
+import socket
 import threading
 import time
+import uuid
 from typing import Any, Callable, Dict, Optional, Set
 
 from sqlalchemy.orm import Session
@@ -198,6 +201,33 @@ def _fail_unstarted(execution_id: str, message: str, log: logging.Logger) -> Non
         )
 
 
+def _mark_failed(db: Session, execution_id: str, exc: Exception, log: logging.Logger) -> None:
+    """End a run whose thread raised ``exc`` as ``failed``, with it as the message."""
+    try:
+        db.rollback()
+        ExecutionManager(db).update_execution_state(
+            execution_id, ExecutionState.FAILED, error_message=str(exc)
+        )
+    except Exception:
+        log.exception(
+            "Failed to mark execution as failed",
+            extra={"event": "execution_mark_failed_error", "execution_id": execution_id},
+        )
+
+
+def fail_unless_driven(db: Session, execution_id: str, exc: Exception) -> None:
+    """End a run whose resume raised ``exc`` as ``failed``: left ``running``, no loop drove
+    it. Not while another loop or planner holds its lease: that one still runs it."""
+    from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS
+
+    owner = f"recover:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+    db.rollback()
+    manager = ExecutionManager(db)
+    if manager.claim_driver(execution_id, owner, DRIVER_LEASE_SECONDS):
+        _mark_failed(db, execution_id, exc, logger)
+        manager.release_driver(execution_id, owner)
+
+
 def drive_execution(
     db: Session,
     make_runner: Callable[[Session], Any],
@@ -232,16 +262,7 @@ def drive_execution(
                 "pipeline_name": pipeline_name,
             },
         )
-        try:
-            db.rollback()
-            ExecutionManager(db).update_execution_state(
-                execution_id, ExecutionState.FAILED, error_message=str(exc)
-            )
-        except Exception:
-            log.exception(
-                "Failed to mark execution as failed",
-                extra={"event": "execution_mark_failed_error", "execution_id": execution_id},
-            )
+        _mark_failed(db, execution_id, exc, log)
     finally:
         try:
             db.close()

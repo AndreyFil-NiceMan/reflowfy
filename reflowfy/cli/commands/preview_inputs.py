@@ -115,6 +115,8 @@ def check_project(target: Optional[str] = None) -> None:
             "[red]Fix the project first: the services would load it the same way "
             "(`reflowfy validate` lists every problem).[/red]"
         )
+        if broken:
+            console.print("[dim]-v shows the traceback.[/dim]")
         raise typer.Exit(1)
 
 

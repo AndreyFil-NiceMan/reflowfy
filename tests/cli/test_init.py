@@ -64,15 +64,15 @@ def test_the_preview_adds_the_jobs_up_and_repeats_no_execution_id(project):
     short = project.cli("test", "my_pipeline", "--no-input", "--dry-run")
     assert short.code == 0, str(short)
     assert "Fetched 100 records in 10 jobs" in short.out
-    assert short.out.count("✓ filter_active_users  100 → ") == 1, str(short)
-    assert short.out.count("✓ uppercase_names") == 1
+    assert short.out.count("✓ my_pipeline_filter_active_users  100 → ") == 1, str(short)
+    assert short.out.count("✓ my_pipeline_uppercase_names") == 1
     logged = [line for line in short.out.splitlines() if " - INFO - " in line]
     assert logged and not any(
         "execution" in line or "pipeline_name=" in line for line in logged
     ), logged
 
     each = project.cli("test", "my_pipeline", "--no-input", "--dry-run", "-v")
-    assert each.out.count("✓ filter_active_users  10 → ") == 10, str(each)
+    assert each.out.count("✓ my_pipeline_filter_active_users  10 → ") == 10, str(each)
     assert "Job 10/10" in each.out
 
 
@@ -133,3 +133,12 @@ def test_panel_names_no_removed_decorators(cli_anywhere):
     result = cli_anywhere("init", "p", "--no-lock")
     assert result.code == 0
     assert "@source" not in result.out and "@destination decorator" not in result.out
+
+
+def test_a_second_sample_in_one_project_loads(project):
+    """Its steps had the first sample's names, so the second file did not import."""
+    assert project.cli("init", ".", "--name", "second", "--no-lock").code == 0
+    valid = project.cli("validate")
+    assert valid.code == 0, str(valid)
+    assert "my_pipeline" in valid.out and "second" in valid.out
+    assert project.pytest("tests").code == 0

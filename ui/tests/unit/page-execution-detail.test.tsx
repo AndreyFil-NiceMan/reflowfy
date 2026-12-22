@@ -1,7 +1,7 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
-import { fakeApi, history, historyAttempt, historyStatus, jobRow, noApi, purgedRun, span } from './fakeApi'
+import { errorGroup, fakeApi, history, historyAttempt, historyStatus, jobRow, noApi, purgedRun, span } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
 const at = (i: number) => `/executions/${EXECUTIONS[i].execution_id}`
@@ -69,7 +69,7 @@ describe('An execution on the mock', () => {
     await waitFor(() => expect(panel()).toHaveTextContent('never retried by job_retry'))
     await user.click(within(panel()).getAllByRole('button', { name: /Retry these/ })[0])
     expect(within(dialog()).getByRole('button', { name: /Requeue matching jobs/ })).toBeInTheDocument()
-    await user.selectOptions(within(dialog()).getByRole('combobox'), '')
+    await user.selectOptions(within(dialog()).getByRole('combobox'), 'any')
     await user.click(within(dialog()).getByRole('button', { name: /Requeue all failed jobs/ }))
     await toastSays(/jobs requeued\. The execution is running again\./)
   })
@@ -210,6 +210,36 @@ describe('An execution on the API', () => {
     await user.click(within(dialog()).getByRole('button', { name: /Requeue all failed jobs/ }))
     await toastSays(/jobs requeued/)
     expect(api.sent('POST', /retry-failed/)).toHaveLength(1)
+  })
+
+  it('opens a job that is not on the page, and says so when there is none', async () => {
+    const api = fakeApi()
+    api.db.jobs.set('e-done-0002', [
+      ...Array.from({ length: 20 }, (_, i) => jobRow({ job_id: `j-${i}`, execution_id: 'e-done-0002' })),
+      jobRow({ job_id: 'j-far', execution_id: 'e-done-0002', state: 'failed', error_message: 'KeyError: far away' }),
+    ])
+    const { router } = await renderAt('/executions/e-done-0002?job=j-far')
+    await onSource('live')
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('far away'))
+    expect(api.sent('GET', /\/jobs\/j-far$/)).toHaveLength(1)
+
+    await act(async () => router.navigate('/executions/e-done-0002?job=j-none'))
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent("has no job 'j-none'"))
+  })
+
+  it('retries the jobs of one error type, those stored without one too', async () => {
+    const api = fakeApi()
+    api.db.errors.set('e-done-0002', [errorGroup({ error_type: null, count: 2 })])
+    const { user } = await renderAt('/executions/e-done-0002')
+    await onSource('live')
+    await titled('orders_sync e-done-0')
+    await user.click(await screen.findByRole('button', { name: /Retry failed jobs/ }))
+    const pick = within(dialog()).getByRole('combobox')
+    await within(pick).findByRole('option', { name: 'Stored without an error type (2 jobs)' })
+    await user.selectOptions(pick, 'type:')
+    await user.click(within(dialog()).getByRole('button', { name: /Requeue matching jobs/ }))
+    await toastSays(/jobs requeued/)
+    expect(api.sent('POST', /retry-failed/)[0].query).toEqual({ error_type: '' })
   })
 
   it('says what started the run and what each step of a job did', async () => {

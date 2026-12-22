@@ -5,6 +5,8 @@ another job already sent are dropped before the send. Checked on all three
 observability channels: the log line, JobStats on the job row, and metrics.
 """
 
+import asyncio
+import json
 from typing import Any, Dict, List, Optional, cast
 
 import pytest
@@ -13,8 +15,12 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.runtime_params import RuntimeParams
-from reflowfy.destinations.base import BaseDestination
+from reflowfy.core.exceptions import DestinationError
+from reflowfy.core.record_rate import report_sent
+from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.destinations.fan_out import fan_out
+from reflowfy.destinations.kafka import KafkaDestination
+from reflowfy.execution import content_dedup
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats
@@ -78,6 +84,11 @@ async def worker(tmp_path):
     w.updates = updates  # type: ignore[attr-defined]
     yield w
     await w.close()
+
+
+@pytest.fixture
+def add(request: pytest.FixtureRequest) -> Any:
+    return request.getfixturevalue("register")
 
 
 def _ids(n_from: int, n_to: int) -> List[Dict[str, Any]]:
@@ -329,14 +340,14 @@ async def test_the_destination_is_rebuilt_off_the_event_loop(register, worker): 
 async def test_claiming_without_a_per_destination_map_still_drops_what_is_held(worker):
     # claimed_for is optional: a caller that does not need the claims per destination.
     pipeline = FakePipeline("rd-direct", FakeDest())
-    first, claimed = await worker._claim_records(
+    first, claimed, _ = await worker._claim_records(
         pipeline, "rd-direct", "a", _ids(1, 2), None, pipeline.dest, {}
     )
-    second, _ = await worker._claim_records(
+    second, _, sent_before = await worker._claim_records(
         pipeline, "rd-direct", "b", _ids(1, 3), None, pipeline.dest, {}
     )
     assert len(first) == 2 and len(claimed) == 2
-    assert second == [{"id": 3}]
+    assert second == [{"id": 3}] and not sent_before
 
 
 class _Kept(BaseDestination):
@@ -367,3 +378,212 @@ async def test_a_fan_out_job_names_the_classes_it_sent_to(request, worker):
     assert first.sent == second.sent == _ids(1, 2)
     # The classes the fan-out chose, sorted and comma-separated, on the row's stats.
     assert stats.to_dict()["destination_type"] == "_Kept, _KeptElsewhere"
+
+
+# ----- a job that failed after part of its records were acknowledged ------------------
+
+
+class _Partial(_Kept):
+    """Acknowledges record by record (as Kafka and the per-record API do) and fails on
+    ``broken`` ids until they are cleared."""
+
+    reports_acks = True
+
+    def __init__(self, topic: str, broken: Any = (), error: Any = None) -> None:
+        super().__init__(topic)
+        self.retry_config = RetryConfig(max_attempts=1)
+        self.broken = set(broken)
+        self.error = error or DestinationError("partial", "refused")
+
+    async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
+        for record in records:
+            if record["id"] in self.broken:
+                raise self.error
+            self.sent.append(record)
+            await report_sent(self, [record], metadata)
+
+
+def _sent_ids(dest: _Kept) -> List[int]:
+    return [r["id"] for r in dest.sent]
+
+
+async def test_a_retry_leaves_out_the_records_already_acknowledged(add, worker):
+    """/retry-failed promises it; every claim was given back, so all were sent again."""
+    dest = _Partial("a", broken=[4])
+    add(FakePipeline("rd-partial", cast(Any, dest)))
+    with capture_logs() as logs:
+        failed = await _run(worker, "rd-partial", "a", _ids(1, 5))
+    assert not failed.success and _sent_ids(dest) == [1, 2, 3]
+    assert "3 records were sent before the job stopped; a retry leaves them out" in logs
+
+    dest.broken.clear()
+    retried = await _run(worker, "rd-partial", "a", _ids(1, 5))
+
+    assert _sent_ids(dest) == [1, 2, 3, 4, 5]
+    assert retried.success and not retried.deduplicated
+    assert (retried.records_output, retried.records_deduplicated) == (2, 3)
+    other = await _run(worker, "rd-partial", "b", _ids(1, 5))  # and another job's run too
+    assert other.deduplicated
+
+
+async def test_a_fan_out_retry_sends_each_destination_what_it_misses(add, worker):
+    """The same record goes to both: an acknowledgement counts for that one only."""
+    whole, partial = _Partial("a"), _Partial("b", broken=[3])
+    add(FakePipeline("rd-fan-partial", cast(Any, fan_out(whole, partial))))
+    await _run(worker, "rd-fan-partial", "a", _ids(1, 3))
+    partial.broken.clear()
+    # A run builds its destinations anew: a routed fan-out keeps its routing.
+    add(FakePipeline("rd-fan-partial", cast(Any, fan_out(whole, partial))))
+
+    retried = await _run(worker, "rd-fan-partial", "a", _ids(1, 3))
+
+    assert retried.success
+    assert sorted(_sent_ids(whole)) == sorted(_sent_ids(partial)) == [1, 2, 3]
+
+
+async def test_a_partly_acknowledged_kafka_batch_is_finished_by_the_retry(add, worker, monkeypatch):
+    import reflowfy.destinations.kafka as kafka_mod
+    from test_kafka_destination_send import FakeProducer
+
+    monkeypatch.setattr(kafka_mod, "AIOKafkaProducer", FakeProducer)
+    monkeypatch.setattr(FakeProducer, "instances", [])
+    monkeypatch.setattr(FakeProducer, "fail_on_send", 2)
+    monkeypatch.setattr(FakeProducer, "fail_start", None)
+
+    class Kafka(KafkaDestination):
+        async def health_check(self) -> bool:
+            return True
+
+    def pipeline() -> Any:
+        dest = Kafka("b:9092", "t", retry_config=RetryConfig(max_attempts=1))
+        return FakePipeline("rd-kafka", cast(Any, dest))
+
+    add(pipeline())
+    failed = await _run(worker, "rd-kafka", "a", _ids(1, 3))
+    monkeypatch.setattr(FakeProducer, "fail_on_send", None)
+    add(pipeline())
+    retried = await _run(worker, "rd-kafka", "a", _ids(1, 3))
+
+    assert not failed.success and retried.success
+    values = [json.loads(m["value"])["id"] for p in FakeProducer.instances for m in p.sent]
+    assert values == [1, 3, 2]
+
+
+async def test_a_destination_that_never_reports_is_sent_everything_again(add, worker):
+    """A third-party destination: nobody knows what its failed send wrote, so every claim
+    is given back, as before."""
+
+    class ThirdParty(_Kept):
+        fail = True
+
+        async def send(self, records: List[Any], metadata: Any = None) -> None:
+            self.sent.extend(records[:2])
+            if self.fail:
+                raise DestinationError("third", "broke half way")
+            self.sent.extend(records[2:])
+
+    dest = ThirdParty("a")
+    dest.retry_config = RetryConfig(max_attempts=1)
+    add(FakePipeline("rd-third", cast(Any, dest)))
+    await _run(worker, "rd-third", "a", _ids(1, 3))
+    dest.fail = False
+    retried = await _run(worker, "rd-third", "a", _ids(1, 3))
+
+    assert _sent_ids(dest) == [1, 2, 1, 2, 3]
+    assert retried.success and retried.records_deduplicated == 0
+
+
+async def test_what_an_inner_destination_acknowledged_is_not_the_outer_ones(add, worker):
+    """A custom destination that writes through another: its own send still failed."""
+    inner = _Partial("inner")
+
+    class Outer(_Kept):
+        fail = True
+
+        async def send(self, records: List[Any], metadata: Any = None) -> None:
+            await inner.send(records, metadata)
+            if self.fail:
+                raise DestinationError("outer", "second write failed")
+
+    dest = Outer("outer")
+    dest.retry_config = RetryConfig(max_attempts=1)
+    add(FakePipeline("rd-outer", cast(Any, dest)))
+    await _run(worker, "rd-outer", "a", _ids(1, 2))
+    dest.fail = False
+    assert (await _run(worker, "rd-outer", "a", _ids(1, 2))).records_output == 2
+
+
+async def test_a_shutdown_mid_send_keeps_what_was_acknowledged(add, worker):
+    dest = _Partial("a", broken=[3], error=asyncio.CancelledError())
+    add(FakePipeline("rd-stop", cast(Any, dest)))
+    with pytest.raises(asyncio.CancelledError):
+        await _run(worker, "rd-stop", "a", _ids(1, 4))
+    dest.broken.clear()
+    assert (await _run(worker, "rd-stop", "a", _ids(1, 4))).success
+    assert _sent_ids(dest) == [1, 2, 3, 4]
+
+
+async def test_a_job_that_had_sent_everything_completes_and_keeps_its_starts(
+    add, worker, monkeypatch
+):
+    """Stopped after its last acknowledgement: another job's duplicate it is not, and
+    nobody else asked for the runs it starts."""
+    dest = _Partial("a", broken=[99], error=asyncio.CancelledError())
+    add(FakePipeline("rd-all-sent", cast(Any, dest)))
+    with pytest.raises(asyncio.CancelledError):
+        await _run(worker, "rd-all-sent", "a", _ids(1, 2) + [{"id": 99}])
+    dropped: List[str] = []
+    monkeypatch.setattr(worker, "_drop_starts", lambda name, why: dropped.append(why))
+
+    rerun = await _run(worker, "rd-all-sent", "a", _ids(1, 2))
+
+    assert rerun.success and not rerun.deduplicated
+    assert (rerun.records_output, rerun.records_deduplicated) == (0, 2)
+    assert dropped == [] and _sent_ids(dest) == [1, 2]
+
+
+async def test_the_rebuilt_destinations_acknowledgements_count(add, worker):
+    """After dedup drops records define_destination runs again: the new one reports."""
+    dests: List[_Partial] = []
+
+    class Rebuilt(FakePipeline):
+        broken: Any = (3,)
+
+        def define_destination(self, records: List[Any], params: Dict[str, Any]) -> Any:
+            dests.append(_Partial("a", broken=self.broken))
+            return dests[-1]
+
+    pipeline = Rebuilt("rd-rebuilt", FakeDest())
+    add(pipeline)
+    await _run(worker, "rd-rebuilt", "a", _ids(1, 1))
+    await _run(worker, "rd-rebuilt", "b", _ids(1, 3))  # 1 dropped, 2 sent, 3 refused
+    pipeline.broken = ()
+    await _run(worker, "rd-rebuilt", "b", _ids(1, 3))
+
+    assert [i for d in dests for i in _sent_ids(d)] == [1, 2, 3]
+
+
+async def test_an_optional_destination_keeps_the_claims_of_what_it_wrote(add, worker):
+    must, extra = _Partial("a"), _Partial("b", broken=[2])
+    add(FakePipeline("rd-optional", cast(Any, fan_out(must, extra, optional=[extra]))))
+    assert (await _run(worker, "rd-optional", "a", _ids(1, 3))).success
+    extra.broken.clear()
+    add(FakePipeline("rd-optional", cast(Any, fan_out(must, extra, optional=[extra]))))
+
+    await _run(worker, "rd-optional", "b", _ids(1, 3))
+
+    assert _sent_ids(must) == [1, 2, 3]
+    assert _sent_ids(extra) == [1, 2, 3]
+
+
+async def test_a_sent_claim_is_found_past_the_first_chunk(worker, monkeypatch):
+    monkeypatch.setattr(content_dedup, "_chunks", lambda items: [[h] for h in items])
+    session = worker._async_session
+    hashes = [b"a" * 32, b"b" * 32]
+    await content_dedup.claim_record_hashes(session, hashes, "j")
+    assert not await content_dedup.any_sent_by_job(session, hashes, "j")
+    await content_dedup.keep_sent_hashes(session, hashes[1:], "j")
+    assert await content_dedup.any_sent_by_job(session, hashes, "j")
+    assert not await content_dedup.any_sent_by_job(session, hashes, "other")
+    assert await content_dedup.claim_record_hashes(session, hashes, "j") == {hashes[0]}
+    assert len(content_dedup.sent_holder("a" * 100)) == 36  # processed_records.job_id

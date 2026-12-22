@@ -24,7 +24,7 @@ from reflowfy.store.states import JobState
 PAYLOAD_LIST_SHOWN = 20
 
 #: A failed job's error type, as the worker stored it in the job's stats (None before it did).
-_ERROR_TYPE = Job.stats["error_type"].as_string()
+ERROR_TYPE = Job.stats["error_type"].as_string()
 
 #: Finished, whatever the outcome: what a rate counts.
 _FINISHED = (JobState.COMPLETED, JobState.FAILED, JobState.DEDUPLICATED)
@@ -129,7 +129,7 @@ def error_groups(
     """
     query = (
         db.query(
-            _ERROR_TYPE,
+            ERROR_TYPE,
             Execution.pipeline_name,
             func.count(),
             func.count(func.distinct(Job.execution_id)),
@@ -145,13 +145,13 @@ def error_groups(
     if pipeline is not None:
         query = query.filter(Execution.pipeline_name == pipeline)
     if error_type is not None:
-        query = query.filter(_ERROR_TYPE == error_type)
+        query = query.filter(ERROR_TYPE == error_type)
     if since is not None:
         query = query.filter(Job.completed_at >= since)
 
     groups: Dict[Optional[str], Dict[str, Any]] = {}
     for kind, name, count, runs, first, last, sample in query.group_by(
-        _ERROR_TYPE, Execution.pipeline_name
+        ERROR_TYPE, Execution.pipeline_name
     ).all():
         group = groups.setdefault(
             kind,

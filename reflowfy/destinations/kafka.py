@@ -351,7 +351,7 @@ class KafkaDestination(BaseDestination):
                         if not isinstance(result, BaseException)
                     ]
                     if acknowledged:
-                        await report_sent(type(self).__name__, acknowledged, metadata)
+                        await report_sent(self, acknowledged, metadata)
             for index, result in zip(pending, results):
                 if isinstance(result, BaseException):
                     await self._evict(producer)

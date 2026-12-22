@@ -679,6 +679,12 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       if (!e) return json(404, { detail: 'Execution not found' })
       return ok('GET /executions/{execution_id}/stats', db.stats.get(e.execution_id) ?? stats(e))
     }
+    if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/jobs\/([^/]+)$/))) {
+      const row = (db.jobs.get(decodeURIComponent(hit[1])) ?? []).find((j) => j.job_id === decodeURIComponent(hit![2]))
+      return row
+        ? ok('GET /executions/{execution_id}/jobs/{job_id}', row)
+        : json(404, { detail: `Execution '${hit[1]}' has no job '${hit[2]}'` })
+    }
     if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/jobs$/))) {
       const id = decodeURIComponent(hit[1])
       const all = db.jobs.get(id) ?? []

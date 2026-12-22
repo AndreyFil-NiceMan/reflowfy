@@ -8,11 +8,13 @@ import tempfile
 import typer
 from datetime import datetime, timezone
 from enum import Enum
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import reflowfy
 from reflowfy.cli.utils import console, get_helm_chart_path, require_tool
+from reflowfy.cli.deploy_values import chart_values, pipelines_env_note
 from reflowfy.cli.history_values import history_notes, history_values
 from reflowfy.cli.project import RELEASE, image_repository, require_registry
 
@@ -344,6 +346,16 @@ def register(app: typer.Typer) -> None:
             envvar="REFLOWFY_API_TOKEN_SECRET",
             help="Name of an existing K8s secret holding the token under the key 'token'",
         ),
+        env_from_secret: Optional[str] = typer.Option(
+            None,
+            "--env-from-secret",
+            envvar="PIPELINE_ENV_SECRET",
+            help=(
+                "Name of an existing K8s secret whose keys become environment variables of "
+                "every service: what your pipelines read, e.g. secret('ORDERS_DB_URL'). Make "
+                "it with `kubectl create secret generic NAME -n NAMESPACE --from-env-file=.env.pipelines`"
+            ),
+        ),
     ) -> None:
         """
         Deploy to OpenShift or Kubernetes with Helm.
@@ -353,9 +365,10 @@ def register(app: typer.Typer) -> None:
 
         Reads configuration from .env file if present. Command-line options override .env values.
 
-        Run history in ClickHouse and telemetry have no options: they are read from the
-        variables `reflowfy analytics` reads (ANALYTICS_ENABLED, CLICKHOUSE_URL,
-        TELEMETRY_ENABLED, ...).
+        Every other setting of .env is sent too (LOG_LEVEL, KAFKA_SECURITY_PROTOCOL, ...),
+        run history in ClickHouse and telemetry included (ANALYTICS_ENABLED, CLICKHOUSE_URL,
+        TELEMETRY_ENABLED, ...). Your pipelines' own variables are not: see
+        --env-from-secret.
         """
         from rich.panel import Panel
 
@@ -626,10 +639,17 @@ def register(app: typer.Typer) -> None:
 
         # Helm starts from the chart's defaults on every deploy, so what is not sent here
         # is reset: a history turned on by hand was off after the next deploy.
-        for key, value in history.items():
+        settings = {**chart_values("telemetry.enabled" in history), **history}
+        for key, value in settings.items():
             cmd.extend(_set_pair(key, value))
         for note in history_notes(history):
             console.print(note, style="yellow" if note.startswith("⚠️") else "blue", markup=False)
+
+        if env_from_secret:
+            cmd.extend(["--set", f"extraEnvFrom[0].secretRef.name={env_from_secret}"])
+        own = pipelines_env_note(Path("."), env_from_secret)
+        if own:
+            console.print(own, style="yellow" if own.startswith("⚠️") else "blue", markup=False)
 
         # The token is a chart value: without one here, the release's token (if any)
         # was dropped and both Routes below answered anyone.

@@ -16,10 +16,12 @@ from typing import (
     Any,
     Awaitable,
     Callable,
+    Collection,
     Dict,
     List,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
     TypeVar,
@@ -34,9 +36,11 @@ from reflowfy.core.exceptions import failure_type
 from reflowfy.core.job_retry import ERROR_HISTORY_MAX, JobRetryConfig, describe_error
 from reflowfy.core.pipeline_starts import child_execution_id
 from reflowfy.execution.content_dedup import (
+    any_sent_by_job,
     claim_record_hashes,
     compute_record_hash,
     destination_identity,
+    keep_sent_hashes,
     record_identity,
     release_record_hashes,
 )
@@ -51,6 +55,7 @@ from reflowfy.store.rate_budget import version
 from reflowfy.store.models import Execution, Job, JobRecordChunk, PipelineStart
 from reflowfy.store.leases import JobLeases
 from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
+from reflowfy.store.storable import storable
 
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 
@@ -86,6 +91,10 @@ def _connection_error(error: Exception) -> bool:
         or code.startswith("08")
         or code in {"53300", "57P01", "57P02", "57P03"}
     )
+
+
+#: The content-dedup hashes a job claimed: by destination, then by record (``id()`` of each).
+ClaimedFor = Dict[int, Dict[int, bytes]]
 
 
 class JobStore:
@@ -493,7 +502,7 @@ class JobStore:
                     "updated_at": now,
                     "completed_at": utc_now(),  # the database's clock, not this worker's
                     "processed_records": stats_dict.get("records_output", stats.records_output),
-                    "stats": stats_dict,
+                    "stats": storable(stats_dict),
                 }
                 if stats.parked:
                     # Back in the queue with the position it reached; the next delivery
@@ -810,15 +819,16 @@ class JobStore:
         job_params: Optional[Dict[str, Any]],
         destination: Any,
         runtime_params: Any,
-        claimed_for: Optional[Dict[int, List[bytes]]] = None,
-    ) -> Tuple[List[Any], List[bytes]]:
+        claimed_for: Optional["ClaimedFor"] = None,
+    ) -> Tuple[List[Any], List[bytes], bool]:
         """Claim a hash per (record, destination) about to be sent.
 
         ``claimed_for``, when given, is filled with the hashes won per destination
-        (``id()`` of what ``destinations_for`` returned), so the claims of one that
-        then fails can be given back alone.
+        (``id()`` of what ``destinations_for`` returned) and record, so the claims of one
+        that then fails can be given back alone, less those of the records it wrote.
 
-        Returns (records to send, claimed). A pair whose hash another job holds was
+        Returns (records to send, claimed, whether nothing is left to send because an
+        earlier run of this very job sent some of it). A pair whose hash another job holds was
         already written there and is dropped, as is a second record with the same
         identity within this job. A record destination (``@destination(per_record=True)``,
         ``fan_out``) writes each record somewhere of its own, maybe several places:
@@ -856,14 +866,13 @@ class JobStore:
                     ],
                 )
             )
-        won = await claim_record_hashes(
-            self._async_session, [h for _, pairs in hashed for _, h in pairs], job_id
-        )
+        hashes = [h for _, pairs in hashed for _, h in pairs]
+        won = await claim_record_hashes(self._async_session, hashes, job_id)
         if claimed_for is not None:
-            for _, pairs in hashed:
+            for record, pairs in hashed:
                 for target, h in pairs:
                     if h in won:
-                        claimed_for.setdefault(id(target), []).append(h)
+                        claimed_for.setdefault(id(target), {})[id(record)] = h
         kept: List[Any] = []
         seen: Set[bytes] = set()
         for record, pairs in hashed:
@@ -874,21 +883,25 @@ class JobStore:
             if isinstance(destination, RecordDestination) and len(new_targets) < len(pairs):
                 destination.keep_only(record, new_targets)
             kept.append(record)
-        return kept, list(won)
+        sent_before = not kept and await any_sent_by_job(self._async_session, hashes, job_id)
+        return kept, list(won), sent_before
 
     async def _release_failed_optional(
         self,
         destination: Any,
-        claimed_for: Dict[int, List[bytes]],
+        claimed_for: "ClaimedFor",
         claimed: List[bytes],
         job_id: str,
+        sent: Set[bytes],
     ) -> None:
         """Give back the claims of the optional destinations that failed (or were not
         sent to as unhealthy): held, they made the next run drop those records as
-        already written there, so a destination that recovered never got them."""
+        already written there, so a destination that recovered never got them. Not the
+        claims in ``sent``: those records it did write before it failed."""
         released: List[bytes] = []
         for failed in getattr(destination, "failed_optional_destinations", []):
-            released.extend(claimed_for.pop(id(failed), []))
+            held = claimed_for.pop(id(failed), {}).values()
+            released.extend(h for h in held if h not in sent)
         if not released:
             return
         gone = set(released)
@@ -900,14 +913,28 @@ class JobStore:
             extra={"event": "dedup_optional_released", "claims": len(released)},
         )
 
-    async def _release_claims(self, record_hashes: Any, job_id: str) -> None:
+    async def _release_claims(
+        self, record_hashes: Sequence[bytes], job_id: str, sent: Collection[bytes] = ()
+    ) -> None:
         """Give back this job's content-dedup claims; a failure is logged, not raised.
+
+        Those in ``sent`` (records a destination acknowledged before the job failed) stay
+        held, under :func:`~reflowfy.execution.content_dedup.sent_holder`: a retry of the
+        job, or another job, does not send them again.
 
         Left held, the claims make a re-run of this job drop its records as already
         written until CONTENT_DEDUP_RETENTION_HOURS purges them.
         """
         try:
-            await release_record_hashes(self._async_session, record_hashes, job_id)
+            if sent:
+                await keep_sent_hashes(self._async_session, list(sent), job_id)
+                logger.info(
+                    "%d records were sent before the job stopped; a retry leaves them out",
+                    len(sent),
+                    extra={"event": "dedup_sent_kept", "claims": len(sent)},
+                )
+            unsent = [h for h in record_hashes if h not in sent]
+            await release_record_hashes(self._async_session, unsent, job_id)
         except Exception:
             logger.warning(
                 "Could not release %d content-dedup claims",

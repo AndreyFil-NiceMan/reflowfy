@@ -560,6 +560,7 @@ export function errorsFor(e: Execution): ErrorGroup[] {
     const first = Date.parse(e.started_at ?? e.created_at) + Math.floor(rand() * 10) * MIN
     return {
       error_type: k.type,
+      retry_type: k.type,
       message: k.message,
       count,
       first_seen: iso(first),

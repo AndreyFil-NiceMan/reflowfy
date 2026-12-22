@@ -175,10 +175,15 @@ _RETRY_ROUTE = "/executions/{execution_id}/retry-failed"
 async def retry_failed(
     execution_id: str,
     error_contains: Optional[str] = None,
+    error_type: Optional[str] = Query(
+        None,
+        description="Only the jobs GET /executions/{id}/errors?group=error_type counts under "
+        "this type; empty (error_type=) for its group without a type",
+    ),
     force: bool = Query(False, description="Retry even while history is not synced yet"),
 ) -> Any:
     """Requeue the execution's failed jobs (only those whose error contains
-    ``error_contains``, if given), reopen it and restart its dispatch.
+    ``error_contains``, or of ``error_type``, if given), reopen it and restart its dispatch.
 
     A retried job runs from the start, so it sends again what it had written. With run
     history in ClickHouse on, it answers 409 while those failures are not copied yet;
@@ -188,6 +193,8 @@ async def retry_failed(
     query: Dict[str, Any] = {}
     if error_contains is not None:
         query["error_contains"] = error_contains
+    if error_type is not None:
+        query["error_type"] = error_type
     if force:
         query["force"] = "true"
     return await _forward("POST", path, _RETRY_ROUTE, _PASSED_ON, params=query or None)

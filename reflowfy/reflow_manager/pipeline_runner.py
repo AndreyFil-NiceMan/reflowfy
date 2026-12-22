@@ -251,6 +251,22 @@ class PipelineRunner(Recovery):
             plan_span.close()
             lease.stop()
 
+    def _stopped_while_planning(self, execution_id: str, plan_span: OpenSpan) -> bool:
+        """Whether the run was cancelled or force-failed: its saved jobs are cancelled then."""
+        if self._execution_state(execution_id) not in (
+            ExecutionState.CANCELLED,
+            ExecutionState.FAILED,
+        ):
+            return False
+        cancelled_jobs = self.job_manager.cancel_unstarted_jobs(execution_id)
+        logger.info(
+            "Execution was stopped while planning (%d jobs cancelled); planning aborted",
+            cancelled_jobs,
+            extra={"event": "plan_aborted", "jobs_cancelled": cancelled_jobs},
+        )
+        plan_span.close(aborted=True)
+        return True
+
     @bind_log_context("execution_id", "pipeline_name")
     def _plan_and_dispatch(
         self,
@@ -377,17 +393,7 @@ class PipelineRunner(Recovery):
             # first slice); it takes effect as soon as that returns.
             if time.time() - last_state_check >= 1.0:
                 last_state_check = time.time()
-                if self._execution_state(execution_id) in (
-                    ExecutionState.CANCELLED,
-                    ExecutionState.FAILED,
-                ):
-                    cancelled_jobs = self.job_manager.cancel_unstarted_jobs(execution_id)
-                    logger.info(
-                        "Execution was stopped while planning (%d jobs cancelled); planning aborted",
-                        cancelled_jobs,
-                        extra={"event": "plan_aborted", "jobs_cancelled": cancelled_jobs},
-                    )
-                    plan_span.close(aborted=True)
+                if self._stopped_while_planning(execution_id, plan_span):
                     return
             context.batch_number = batch_number
             context_dict = context.to_dict()
@@ -447,6 +453,9 @@ class PipelineRunner(Recovery):
         # CHECKPOINT_BATCH_SIZE (or with no jobs at all) batch_number is one ahead.
         total_batches = batch_number if job_rows else batch_number - 1
         self.job_manager.create_jobs(job_rows)
+        # A cancel since the last check cancelled the jobs it saw, not the ones just saved.
+        if self._stopped_while_planning(execution_id, plan_span):
+            return
 
         # Set total_jobs correctly (once, after all jobs saved)
         self._set_total_jobs(execution_id, job_count)

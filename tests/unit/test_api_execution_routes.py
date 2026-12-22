@@ -282,6 +282,17 @@ def test_retry_failed_is_forwarded_with_its_filter(client, monkeypatch, sent):
     assert "error_contains" not in second.url.params
 
 
+@pytest.mark.parametrize("error_type", ["KeyError", ""])  # "": the group without a type
+def test_retry_failed_forwards_the_error_type(client, monkeypatch, sent, error_type):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json={"requeued": 1}))
+
+    response = client.post("/executions/e/retry-failed", params={"error_type": error_type})
+
+    assert response.status_code == 200
+    (request,) = sent
+    assert dict(request.url.params.multi_items()) == {"error_type": error_type}
+
+
 def test_retry_failed_forwards_force_only_when_asked(client, monkeypatch, sent):
     _manager(monkeypatch, sent, lambda request: httpx.Response(200, json={"requeued": 1}))
 

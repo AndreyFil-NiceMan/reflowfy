@@ -63,6 +63,7 @@ FORWARDED: Tuple[Tuple[str, str, Any], ...] = (
     # Executions
     ("GET", "/executions/{execution_id}/stats", ExecutionStats),
     ("GET", "/executions/{execution_id}/jobs", List[JobRow]),
+    ("GET", "/executions/{execution_id}/jobs/{job_id}", JobRow),
     ("POST", "/executions/{execution_id}/cancel", ExecutionAction),
     ("POST", "/executions/{execution_id}/pause", ExecutionAction),
     ("POST", "/executions/{execution_id}/resume", ExecutionAction),

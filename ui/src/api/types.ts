@@ -192,6 +192,9 @@ export interface Job {
 
 export interface ErrorGroup {
   error_type: string
+  /** What `/retry-failed?error_type=` calls the group: the type as stored, empty for the jobs
+   * without one (`error_type` is then read off a message). Null until the groups are read. */
+  retry_type: string | null
   message: string
   count: number
   first_seen: string

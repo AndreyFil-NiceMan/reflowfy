@@ -178,6 +178,29 @@ def test_poll_fires_only_due_enabled_schedules(sessions, sync_threads):
     ]
 
 
+def test_a_schedule_declared_again_does_not_fire_for_the_time_it_was_gone(
+    sessions, sync_threads, monkeypatch, caplog
+):
+    """Its next_run_at was from before it was removed: the first poll ran it at once."""
+    declared = SimpleNamespace(
+        name="p", schedules=[SimpleNamespace(name="default", cron="*/5 * * * *", params={})]
+    )
+    monkeypatch.setattr(pipeline_registry, "list_all", lambda: [declared])
+    db = sessions()
+    _schedule(db, "p", enabled="false")
+    scheduler = PipelineScheduler()
+
+    with caplog.at_level(logging.INFO, logger="reflowfy"):
+        scheduler.sync_schedules_from_registry(db)
+
+    row = _rows(db)["p/default"]
+    assert row.enabled == "true" and row.next_run_at > _now()
+    assert [r for r in caplog.records if getattr(r, "event", "") == "schedule_reenabled"]
+    kept = row.next_run_at
+    scheduler.sync_schedules_from_registry(db)  # a plain restart keeps it
+    assert _rows(db)["p/default"].next_run_at == kept
+
+
 def test_a_paused_schedule_does_not_fire_even_when_due(sessions, sync_threads):
     """Pause stops only cron runs: a paused row that is due is left exactly as it was
     (its timer too, so resume decides when it next fires), while its unpaused sibling

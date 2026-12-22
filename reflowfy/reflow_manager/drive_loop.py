@@ -7,6 +7,7 @@ redelivery". Planning is ``pipeline_runner``; resuming after a crash, ``recovery
 """
 
 import asyncio
+import contextlib
 import logging
 import math
 import os
@@ -15,16 +16,18 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 
 
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
 from reflowfy.execution.record_rate import LEASE_MAX, SINGLE_SLOT_RPM
 from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
 from reflowfy.reflow_manager.dispatcher import BaseDispatcher, DispatchUnavailable
 from reflowfy.reflow_manager.execution import ExecutionManager
+from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.rate_scheduler import RateScheduler
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Job, RateLimitState
@@ -314,6 +317,8 @@ class DriveLoop:
             # one keeps them for its resume): the terminal listener may not have run.
             self._drop_rate_bucket(execution_id, execution_bucket_key(pipeline_name, execution_id))
             return self._sync_counts_from_db(execution_id)
+        if isinstance(self.dispatcher, LocalDispatcher):
+            self._requeue_orphans(execution_id)
         # Execution-scoped key: concurrent executions of one pipeline don't share a bucket.
         rate_limit_key = execution_bucket_key(pipeline_name, execution_id)
         effective_rate_limit = self._rate_now(execution_id, effective_rate_limit)
@@ -395,6 +400,63 @@ class DriveLoop:
                     extra={"event": "dispatcher_close_error"},
                 )
             self._drop_rate_bucket(execution_id, rate_limit_key)
+
+    def _requeue_orphans(self, execution_id: str) -> None:
+        """Local mode: requeue the jobs a loop that is gone left in flight.
+
+        A local job runs inside its loop, which holds the dispatch lease until the job
+        ends. So only the loop that now holds the lease may call this: before it, the
+        jobs may still be running, and requeueing one sends its records twice. (In
+        distributed mode they may be alive on a worker; the job leases decide.)
+        """
+        orphaned = (
+            self.job_manager.db.query(Job)
+            .filter(Job.execution_id == execution_id, Job.state.in_(JobState.IN_FLIGHT))
+            .update({"state": JobState.PENDING}, synchronize_session=False)
+        )
+        self.job_manager.db.commit()
+        if orphaned:
+            logger.warning(
+                "Local mode: requeued %d orphaned jobs",
+                orphaned,
+                extra={"event": "orphaned_jobs_requeued", "jobs_requeued": orphaned},
+            )
+
+    @contextlib.asynccontextmanager
+    async def _lease_kept(self, execution_id: str, driver_id: str) -> AsyncGenerator[None, None]:
+        """Renew the dispatch lease while a send runs jobs in this loop (local mode).
+
+        The loop renews it between jobs only: one job longer than the lease let another
+        loop take over and requeue the job that was still running.
+        """
+        if not isinstance(self.dispatcher, LocalDispatcher):
+            yield
+            return
+        bind = self.execution_manager.db.get_bind()
+
+        def renew() -> None:
+            # A session of its own: the loop's is in use between two renewals.
+            with Session(bind=bind) as session:
+                ExecutionManager(session).heartbeat_driver(execution_id, driver_id)
+
+        async def beat() -> None:
+            while True:
+                await asyncio.sleep(DRIVER_LEASE_SECONDS / 3)
+                try:
+                    await asyncio.to_thread(renew)
+                except DBAPIError:
+                    logger.warning(
+                        "Could not renew the dispatch lease; will retry",
+                        exc_info=True,
+                        extra={"event": "driver_heartbeat_error"},
+                    )
+
+        beating = asyncio.create_task(beat())
+        try:
+            yield
+        finally:
+            beating.cancel()
+            await asyncio.wait({beating})
 
     def _rate_now(self, execution_id: str, planned: Optional[float]) -> Optional[float]:
         """The job rate to dispatch at: the planned one, until a ``PATCH …/rate-limit``
@@ -780,14 +842,15 @@ class DriveLoop:
                 for key, message in zip(ids, messages)
             ]
         try:
-            sent: int = await self.dispatcher.dispatch_jobs_batch(
-                jobs=messages,
-                pipeline_name=rate_limit_key,
-                rate_limit=effective_rate_limit,
-                on_sent=on_sent,
-                should_stop=should_stop,
-                on_unsendable=on_unsendable,
-            )
+            async with self._lease_kept(execution_id, driver_id):
+                sent: int = await self.dispatcher.dispatch_jobs_batch(
+                    jobs=messages,
+                    pipeline_name=rate_limit_key,
+                    rate_limit=effective_rate_limit,
+                    on_sent=on_sent,
+                    should_stop=should_stop,
+                    on_unsendable=on_unsendable,
+                )
         finally:
             mark_sent()  # what was sent before a failure too
         return sent

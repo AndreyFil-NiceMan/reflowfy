@@ -1029,6 +1029,7 @@ export interface Answers {
   'POST /executions/{execution_id}/cancel': ExecutionAction
   'GET /executions/{execution_id}/errors': ErrorGroup[] | FailedJob[]
   'GET /executions/{execution_id}/jobs': JobRow[]
+  'GET /executions/{execution_id}/jobs/{job_id}': JobRow
   'POST /executions/{execution_id}/pause': ExecutionAction
   'PATCH /executions/{execution_id}/rate-limit': unknown
   'POST /executions/{execution_id}/resume': ExecutionAction
