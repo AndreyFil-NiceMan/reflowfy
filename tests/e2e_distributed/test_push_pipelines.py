@@ -6,6 +6,7 @@ every ID is processed exactly once, jobs know *their* IDs (``pushed_records``) a
 whole list, and a source that fails never looks like a source with nothing to say.
 """
 
+import json
 import threading
 import time
 from typing import Any, Callable, Dict, List
@@ -79,6 +80,28 @@ class TestPlanning:
         assert {m["total_batches"] for m in metas} == {5}
         assert {m["batch_number"] for m in metas} == {1, 2, 3, 4, 5}
         assert stats["runtime_params"]["records"] == {"count": 30000}
+
+    def test_large_jobs_are_saved_in_bounded_inserts_and_arrive_once(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        """10 000 ids of 1 KB, 100 per job: one checkpoint batch of over 10 MB, which was one
+        INSERT (three times its size in PostgreSQL's memory). Jobs of one insert share a
+        created_at."""
+        wide = [f"{i}-" + "x" * 1000 for i in range(10000)]
+        execution = manager.run("dist_ids_b100", params(records=wide))
+
+        stats = manager.wait(execution, timeout=300)
+
+        assert stats["state"] == "completed" and stats["total_jobs"] == 100, stats
+        assert_exactly_once(sink, channel, wide)
+        inserts: Dict[str, int] = {}
+        for job in manager.jobs(execution):
+            assert job["batch_number"] == 1
+            size = len(json.dumps(job["job_payload"]))
+            inserts[job["created_at"]] = inserts.get(job["created_at"], 0) + size
+        assert sum(inserts.values()) > 10_000_000
+        assert max(inserts.values()) <= 4 * 1024 * 1024, inserts
+        assert 3 <= len(inserts) <= 50, inserts
 
     def test_define_jobs_can_fan_one_id_out_into_many_jobs(
         self, manager: Manager, sink: Sink, channel: str, params: Params

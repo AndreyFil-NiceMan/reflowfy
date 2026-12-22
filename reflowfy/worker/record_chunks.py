@@ -9,6 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from reflowfy.store.models import JobRecordChunk
 
 FORMAT = "chunks-v1"
+#: Records as fetched, to transform as they are sent. A name of its own, so a worker from
+#: before it refuses the plan instead of sending them untransformed.
+SOURCE_FORMAT = "source-chunks-v1"
+FORMATS = (FORMAT, SOURCE_FORMAT)
 MAX_RECORDS = 100
 MAX_BYTES = 1024 * 1024
 

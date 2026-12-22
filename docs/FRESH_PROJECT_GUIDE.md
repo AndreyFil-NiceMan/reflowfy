@@ -150,7 +150,7 @@ reflowfy check
 | `reflowfy test`   | Run one pipeline locally, no Docker           |
 | `reflowfy run`    | Run locally with Docker Compose               |
 | `reflowfy build`  | Build & push images to registry               |
-| `reflowfy deploy` | Deploy to OpenShift with Helm                 |
+| `reflowfy deploy` | Deploy to OpenShift or Rancher with Helm      |
 | `reflowfy check`  | Verify deployment health (`kubectl get pods`) |
 
 `reflowfy test <pipeline>` is the one to reach for while writing a pipeline — it

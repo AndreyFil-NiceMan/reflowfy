@@ -1,0 +1,44 @@
+{{- $hosts := list }}
+{{- if and .Values.ingress.apiHost .Values.api.enabled }}
+{{- $hosts = append $hosts (dict "host" .Values.ingress.apiHost "service" (printf "%s-api" .Release.Name)) }}
+{{- end }}
+{{- if and .Values.ingress.managerHost .Values.reflowManager.enabled }}
+{{- $hosts = append $hosts (dict "host" .Values.ingress.managerHost "service" (printf "%s-reflow-manager" .Release.Name)) }}
+{{- end }}
+{{- if $hosts }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "reflowfy.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.ingress.tlsSecret }}
+  tls:
+    - secretName: {{ . | quote }}
+      hosts:
+        {{- range $hosts }}
+        - {{ .host | quote }}
+        {{- end }}
+  {{- end }}
+  rules:
+    {{- range $hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .service }}
+                port:
+                  name: http
+    {{- end }}
+{{- end }}

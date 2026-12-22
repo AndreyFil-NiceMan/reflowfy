@@ -1,0 +1,396 @@
+"""A rate-limited job transformed slice by slice, on live PostgreSQL with real claims.
+
+``test_record_rate_limit.py`` runs the ordinary case through the manager. These are the
+turns a job can take on the way: a slice with nothing to send, a drop half way, a step that
+multiplies its records, a destination that cannot be sent to in slices.
+"""
+
+import threading
+from typing import Any, Dict, List, Optional
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from reflowfy import (
+    AbstractPipeline,
+    BaseDestination,
+    PushPipeline,
+    RuntimeParams,
+    SkipJob,
+    pipeline_destination,
+    sql_source,
+    start_pipeline,
+    transformation,
+)
+from reflowfy.reflow_manager.rate_limiter import RateLimiter
+from reflowfy.store.models import Execution, Job, PipelineStart, RateLimitState
+from reflowfy.store.token_bucket import record_bucket_key
+from reflowfy.worker.executor import WorkerExecutor
+from tests.e2e.conftest import SQL_CONNECTION_URL
+
+pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
+
+sent: Dict[str, List[int]] = {}
+found: Dict[str, List[Any]] = {}
+
+
+class Keep(BaseDestination):
+    async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
+        sent.setdefault(self.config["run"], []).extend(r["id"] for r in records)
+        found.setdefault(self.config["run"], []).extend(
+            (r["name"], r["who"]) for r in records if "who" in r
+        )
+
+    async def health_check(self) -> bool:
+        return True
+
+
+@transformation("e2e_slice_step", per_record=True)
+def step(record: Any, params: Any) -> Any:
+    mode, number = params["mode"], record["id"]
+    params["ran"] = True
+    if mode == "to_pipeline":
+        params["lock"] = threading.Lock()  # like a client: it has no deep copy
+    if mode == "middle" and 5 <= number < 10:
+        return None
+    if mode == "tail" and number >= 10:
+        return None
+    if mode == "shrink":
+        return {"id": number}
+    if mode == "later" and number == 7:
+        params["more"] = True
+    if (mode, number) in (("drop", 7), ("drop_first", 3)):
+        raise SkipJob("enough", extra={"at": number})
+    if (mode, number) in (("explode", 0), ("explode_later", 6)):
+        return [{"id": number}] * 12
+    if mode == "starts":
+        start_pipeline(SliceChild.name, records=[record])
+    if mode == "lookup":
+        # The values as another query gets them: data, never a template of its own.
+        given = {"name": record["name"], "who": params["who"]}
+        query = "SELECT CAST(:name AS text) AS name, CAST(:who AS text) AS who"
+        (row,) = sql_source(SQL_CONNECTION_URL, query, params=given).fetch(params)
+        return {**record, **row["data"]}
+    return {**record, "body": "x" * 1000}
+
+
+@transformation("e2e_slice_batch")
+def batch(records: Any, params: Any) -> Any:
+    return records
+
+
+class SliceChild(PushPipeline[RuntimeParams]):
+    name = "e2e_slice_child"
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        return Keep({"run": "child"})
+
+
+class SlicePipeline(AbstractPipeline[Any]):
+    name = "e2e_slice_pipeline"
+
+    def define_source(self, runtime_params: Any) -> Any:
+        raise NotImplementedError  # the job brings its records
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        if runtime_params["mode"] == "broken":
+            raise KeyError("mode")
+        if runtime_params["mode"] == "late_batch" and runtime_params.get("ran"):
+            return [step, batch]
+        if runtime_params["mode"] == "marks":
+            records[0]["marked"] = True
+        if runtime_params["mode"] == "pushed":
+            runtime_params["pushed_records"][0]["seen"] = True
+        if runtime_params["mode"] == "later" and runtime_params.get("more"):
+            return [step, step]
+        if runtime_params["mode"] == "chosen" and any(r["id"] == 11 for r in records):
+            return [step, step]
+        return [step]
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        if runtime_params["mode"] == "to_pipeline":
+            return pipeline_destination(SliceChild.name)
+        if runtime_params["mode"] == "starts":
+            start_pipeline(SliceChild.name, records=[{"id": -r["id"]} for r in records])
+        return Keep({"run": runtime_params["run"]})
+
+
+class SliceDecides(SlicePipeline):
+    name = "e2e_slice_decides"
+
+    def should_apply_transformation(
+        self, transformation: Any, runtime_params: Any, records: Any
+    ) -> bool:
+        return True
+
+
+class _Case:
+    """One job of 12 ids at 6000 records a minute, in slices of 5."""
+
+    def __init__(self, db: Session, mode: str, pipeline: str) -> None:
+        self.db, self.run, self.pipeline = db, uuid4().hex, pipeline
+        self.records: List[Any] = [{"id": i} for i in range(12)]
+        self.mode = mode
+        self.params: Dict[str, Any] = {}
+        db.add(Execution(execution_id=self.run, pipeline_name=pipeline, state="running"))
+        db.flush()
+        db.add(Job(job_id=self.run, execution_id=self.run, state="pending", job_payload={}))
+        db.commit()
+        RateLimiter(db).ensure_bucket(record_bucket_key(pipeline, self.run), 6000)
+
+    async def deliver(self, worker: WorkerExecutor) -> bool:
+        return await worker.execute_job(
+            {
+                "schema_version": 2,
+                "execution_id": self.run,
+                "job_id": self.run,
+                "pipeline_name": self.pipeline,
+                "source": {"type": "StaticSource", "config": {"records": self.records}},
+                "metadata": {
+                    "record_rate_limit": 6000,
+                    "runtime_params": {"run": self.run, "mode": self.mode, **self.params},
+                },
+            }
+        )
+
+    @property
+    def job(self) -> Any:
+        self.db.expire_all()
+        return self.db.get(Job, self.run)
+
+    @property
+    def starts(self) -> List[Any]:
+        return self.db.query(PipelineStart).filter_by(parent_job_id=self.run).all()
+
+
+@pytest.fixture
+async def case(check_postgres, monkeypatch):
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0.05")
+    engine = create_engine(SQL_CONNECTION_URL)
+    worker = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    cases: List[_Case] = []
+    with Session(engine) as db:
+
+        def make(mode: str, pipeline: str = SlicePipeline.name) -> Any:
+            cases.append(_Case(db, mode, pipeline))
+            return cases[-1], worker
+
+        yield make
+        await worker.close()
+        for made in cases:
+            db.query(PipelineStart).filter_by(parent_job_id=made.run).delete()
+            db.query(Job).filter_by(job_id=made.run).delete()
+            key = record_bucket_key(made.pipeline, made.run)
+            db.query(RateLimitState).filter_by(pipeline_name=key).delete()
+            db.query(Execution).filter_by(execution_id=made.run).delete()
+        db.commit()
+    engine.dispose()
+
+
+async def _to_the_end(case: _Case, worker: WorkerExecutor) -> Any:
+    for _ in range(10):
+        assert await case.deliver(worker) is True
+        if case.job.state != "pending":
+            break
+    return case.job
+
+
+@pytest.mark.parametrize("chunks", ["0", "1"])
+@pytest.mark.parametrize(
+    "mode, expected",
+    [
+        ("plain", list(range(12))),
+        ("middle", [0, 1, 2, 3, 4, 10, 11]),
+        ("drop", [0, 1, 2, 3, 4]),
+        ("explode", [0] * 12 + list(range(1, 12))),
+        ("explode_later", [*range(6), *[6] * 12, *range(7, 12)]),
+        ("late_batch", list(range(12))),
+        ("chosen", list(range(12))),
+        ("tail", list(range(10))),
+    ],
+)
+async def test_every_turn_sends_each_record_once(case, monkeypatch, chunks, mode, expected):
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", chunks)
+    made, worker = case(mode)
+    assert await made.deliver(worker) is True
+    first = made.job
+    assert first.state == "pending", first.stats
+    if mode in ("plain", "middle", "drop"):
+        assert first.stats["transformed_per_slice"] is True
+        assert "body" not in str(first.parked_records)
+
+    job = await _to_the_end(made, worker)
+
+    assert (job.state, job.parked_records) == ("completed", None), job.error_message
+    assert sent.pop(made.run) == expected
+    assert job.stats["records_input"] == 12
+    assert job.stats["records_output"] == len(expected)
+    assert job.stats["skip_reason"] == ("enough" if mode == "drop" else None)
+
+
+async def test_starts_of_every_slice_are_saved_with_the_last(case):
+    made, worker = case("starts")
+    await made.deliver(worker)
+    assert made.starts == []
+    assert (await _to_the_end(made, worker)).state == "completed"
+    (start,) = made.starts
+    # Each record once from the step and once from define_destination (negative).
+    assert sorted(r["id"] for r in start.records) == sorted([*range(12), *range(0, -12, -1)])
+
+
+async def test_a_job_sending_to_a_pipeline_is_not_sliced(case):
+    made, worker = case("to_pipeline")
+    assert await made.deliver(worker) is True
+    assert made.job.state == "completed"
+    (start,) = made.starts
+    assert [r["id"] for r in start.records] == list(range(12))
+
+
+async def test_a_pipeline_that_decides_on_the_batch_is_transformed_whole(case):
+    made, worker = case("plain", SliceDecides.name)
+    await made.deliver(worker)
+    assert "body" in str(made.job.parked_records)
+    assert (await _to_the_end(made, worker)).state == "completed"
+
+
+async def test_records_json_cannot_hold_are_sent_whole(case):
+    made, worker = case("plain")
+    made.records[3]["nan"] = float("nan")
+    assert await made.deliver(worker) is True
+    assert made.job.state == "completed" and sent.pop(made.run) == list(range(12))
+
+
+@pytest.mark.parametrize("chunks", ["0", "1"])
+async def test_large_records_that_shrink_are_saved_transformed(case, monkeypatch, chunks):
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", chunks)
+    made, worker = case("shrink")
+    for record in made.records:
+        # With chunks: more than one chunk may hold.
+        record["document"] = "x" * (1_100_000 if chunks == "1" else 20_000)
+    await made.deliver(worker)
+    assert len(str(made.job.parked_records)) < 5000
+    assert (await _to_the_end(made, worker)).state == "completed"
+    assert sent.pop(made.run) == list(range(12))
+
+
+async def test_a_later_slice_that_runs_other_steps_fails_loudly(case):
+    made, worker = case("later")
+    await made.deliver(worker)
+    assert await made.deliver(worker) is False
+    assert made.job.state == "failed" and sent.pop(made.run) == [0, 1, 2, 3, 4]
+    assert "transform_per_slice = False" in made.job.error_message
+
+
+async def test_a_broken_define_transformations_fails_with_its_own_error(case):
+    made, worker = case("broken")
+    assert await made.deliver(worker) is False
+    assert "mode" in made.job.error_message
+
+
+async def test_a_plan_that_cannot_be_saved_or_is_gone_sends_no_more(case, monkeypatch):
+    made, worker = case("plain")
+    save, load = worker._save_park_plan, worker._load_park_plan
+
+    async def refuse(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(worker, "_save_park_plan", refuse)
+    assert await made.deliver(worker) is False
+    assert made.job.state == "failed" and made.run not in sent
+
+    monkeypatch.setattr(worker, "_save_park_plan", save)
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", "1")
+    made, worker = case("middle")
+    await made.deliver(worker)
+
+    async def gone_after_the_slice(job_id: str, offset: int = 0, limit: Any = None) -> Any:
+        return await load(job_id, offset, limit) if offset == 5 else None
+
+    monkeypatch.setattr(worker, "_load_park_plan", gone_after_the_slice)
+    assert await made.deliver(worker) is False
+    assert "saved records are gone" in made.job.error_message
+    assert sent.pop(made.run) == [0, 1, 2, 3, 4]
+
+
+async def test_a_slice_the_router_skips_is_passed_over(case, monkeypatch):
+    """Every record of the first slice skipped by the destination: the next one is sent."""
+    from reflowfy import SkipRecord, destination
+
+    made, worker = case("plain")
+
+    @destination("e2e_slice_router", per_record=True)
+    def router(record: Any, params: Any) -> Any:
+        if record["id"] < 5:
+            raise SkipRecord("early")
+        return Keep({"run": params["run"]})
+
+    monkeypatch.setattr(SlicePipeline, "define_destination", lambda self, records, params: router)
+    assert (await _to_the_end(made, worker)).state == "completed"
+    assert sent.pop(made.run) == list(range(5, 12))
+
+
+async def test_a_job_dropped_in_its_first_slice_sends_nothing(case):
+    made, worker = case("drop_first")
+    assert await made.deliver(worker) is True
+    assert (made.job.state, made.job.stats["skip_reason"]) == ("completed", "enough")
+    assert made.run not in sent
+
+
+async def test_a_failed_slice_is_counted_when_it_is_sent(case, monkeypatch):
+    made, worker = case("plain")
+    await made.deliver(worker)
+    send = Keep.send
+
+    async def fail(*_: Any, **__: Any) -> None:
+        raise ValueError("no")
+
+    monkeypatch.setattr(Keep, "send", fail)
+    assert await made.deliver(worker) is False
+    assert (made.job.state, made.job.stats["records_output"]) == ("failed", 5)
+    monkeypatch.setattr(Keep, "send", send)
+    made.job.state = "pending"  # /retry-failed
+    made.db.commit()
+    job = await _to_the_end(made, worker)
+    assert (job.state, job.stats["records_output"]) == ("completed", 12)
+    assert sent.pop(made.run) == list(range(12))
+
+
+@pytest.mark.parametrize(
+    "mode, params",
+    [
+        ("marks", {}),  # define_transformations changes the records
+        ("pushed", {"pushed_records": [{"id": 0}]}),  # an answer changes them
+        ("plain", {"rates": {1: "one"}}),  # JSON makes the key a string
+    ],
+)
+async def test_what_a_later_slice_would_see_differently_keeps_the_job_whole(case, mode, params):
+    made, worker = case(mode)
+    made.params = params
+    await made.deliver(worker)
+    assert "body" in str(made.job.parked_records)
+    assert (await _to_the_end(made, worker)).state == "completed"
+    assert sent.pop(made.run) == list(range(12))
+
+
+@pytest.mark.parametrize("chunks", ["0", "1"])
+async def test_every_slice_looks_its_records_up(case, monkeypatch, chunks):
+    """A source read by the steps of a sliced job: values from outside are data in every
+    slice, and the fetches of all of them are counted on the job."""
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", chunks)
+    made, worker = case("lookup")
+    odd = "{{ 6*7 }}"
+    made.records = [{"id": i, "name": odd} for i in range(12)]
+    made.params = {"who": odd}
+    await made.deliver(worker)
+    assert made.job.stats["transformed_per_slice"] is True
+    job = await _to_the_end(made, worker)
+    assert job.state == "completed", job.error_message
+    assert sent.pop(made.run) == list(range(12))
+    assert found.pop(made.run) == [(odd, odd)] * 12
+    fetched = job.stats["source_fetches"]["SqlSource"]
+    assert (fetched["calls"], fetched["records"]) == (12, 12)

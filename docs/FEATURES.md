@@ -115,7 +115,7 @@ class MyPipeline(AbstractPipeline[MyParams]):
 - **Override `define_jobs`** to own the cut. Each element you return or `yield` is one job: a list of records, a `BaseSource`, or `job(records, **params)`. Yielding keeps memory constant for millions of jobs.
 - `chunk(rows, size=N)` slices a list into job-sized lists.
 - `job(records, **params)` gives one job its own params (tenant, shard, id). They merge into that job's `runtime_params` only.
-- Jobs are written to Postgres in checkpoint groups of `CHECKPOINT_BATCH_SIZE`; `plan_complete` is set only after the last job is saved.
+- Jobs are written to Postgres in checkpoint groups of `CHECKPOINT_BATCH_SIZE`, in inserts of at most about 4 MiB (`PLAN_FLUSH_BYTES`); `plan_complete` is set only after the last job is saved.
 - Records returned from `define_jobs` travel inside the Kafka message, so keep them under about 1 MB. Return re-fetching sources for bigger payloads.
 
 ### Writing your own source
@@ -483,7 +483,7 @@ Install with `pip install "reflowfy[test]"`. Everything runs through the worker'
 
 - **Local:** `reflowfy run` starts API, manager, Postgres and mock services through Docker Compose in `local` mode.
 - **Distributed:** the same images with `EXECUTION_MODE=distributed`, Kafka, and a worker service from `Dockerfile.worker`.
-- **Kubernetes and OpenShift:** `reflowfy deploy` installs packaged Helm charts for API, manager and worker, with options for registry, project, Kafka (and SASL, username, password or existing secret), namespace, image pull secret, in-cluster Postgres (image, route, password), worker count, tag, topic and group id, log destination and Elasticsearch log credentials.
+- **Kubernetes and OpenShift:** `reflowfy deploy` installs packaged Helm charts for API, manager and worker (`--platform openshift` creates Routes; `--platform kubernetes`, for Rancher or any other cluster, an Ingress), with options for registry, project, Kafka (and SASL, username, password or existing secret), namespace, image pull secret, in-cluster Postgres (image, route, password), worker count, tag, topic and group id, log destination and Elasticsearch log credentials.
 - **KEDA:** autoscale workers from Kafka lag (`--keda`, `--keda-min`, `--keda-max`, `--keda-lag-threshold`).
 - **Worker pod:** 120 s termination grace for draining.
 - **Images:** a base image holds the framework; service images install your project from `uv.lock`, run as user 10001 for OpenShift.

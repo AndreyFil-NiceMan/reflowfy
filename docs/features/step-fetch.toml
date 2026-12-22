@@ -41,6 +41,7 @@ unit = [
     "tests/unit/test_literal_values.py::TestSecretsInData::test_a_reference_is_shown_by_name_not_value",
     "tests/unit/test_literal_values.py::test_a_fetched_value_put_into_a_second_lookup_is_data",
     "tests/unit/test_literal_values.py::test_a_resumed_jobs_records_are_data_in_define_destination",
+    "tests/unit/test_transform_per_slice.py::test_a_slice_looks_its_records_up_like_a_whole_job",
     "tests/unit/test_literal_values.py::test_records_and_params_of_a_job_are_data_in_its_hooks",
     "tests/unit/test_literal_values.py::test_a_pushed_value_is_data_in_define_source_and_define_jobs",
     "tests/unit/test_literal_values.py::test_a_default_is_the_authors_own_text_and_may_be_a_template",
@@ -49,6 +50,7 @@ unit = [
     "tests/unit/test_lifecycle_hooks.py::test_the_params_a_hook_gets_are_data_not_templates",
 ]
 e2e = [
+    "tests/e2e/test_transform_per_slice.py::test_every_slice_looks_its_records_up",
     "tests/e2e/test_step_fetch.py::TestRecordValuesAreData::test_a_record_shaped_like_a_secret_arrives_as_pushed",
     "tests/e2e/test_step_fetch.py::TestRecordValuesAreData::test_a_template_reaching_python_internals_is_refused",
     "tests/e2e/sources/test_elastic_composite.py::TestElasticComposite::test_script_composite_single_job_pages_all_buckets",
@@ -151,6 +153,7 @@ unit = [
     "tests/unit/test_step_fetch.py::TestCounted::test_nothing_is_added_when_no_step_fetches",
     "tests/unit/test_step_fetch.py::TestCounted::test_a_lazy_nested_fetch_counts_once_when_read",
     "tests/unit/test_step_fetch.py::TestCounted::test_a_parked_job_adds_up_what_its_deliveries_fetched",
+    "tests/unit/test_transform_per_slice.py::test_a_slice_looks_its_records_up_like_a_whole_job",
     "tests/unit/test_step_fetch.py::test_a_method_that_is_not_a_coroutine_is_left_alone",
     "tests/unit/test_testing_cassette.py::test_an_api_source_without_ids_keeps_the_key_of_older_fixtures",
 ]
@@ -158,9 +161,10 @@ e2e = [
     "tests/e2e/test_step_fetch.py::TestStepFetch::test_each_kind_of_step_reads_its_source",
     "tests/e2e/test_step_fetch.py::TestStepFetch::test_a_blocking_fetch_and_a_large_hook_fetch_still_work",
     "tests/e2e/test_step_fetch.py::TestStepFetch::test_a_users_own_sources_and_one_kept_between_jobs",
+    "tests/e2e/test_transform_per_slice.py::test_every_slice_looks_its_records_up",
 ]
 e2e_dist = ["tests/e2e_distributed/test_step_fetch.py::test_every_job_looks_its_records_up_on_its_worker"]
-e2e_exempt = { "reflowfy/execution/job_runner.py:276" = "the branch of an async main source fetched in the services by tests/e2e/test_streaming_source.py, not in this run; unit-tested", "reflowfy/sources/step_fetch.py:74" = "a thread still fetching after its job ended, a race; unit-tested", "reflowfy/sources/step_fetch.py:114-115" = "a client that fails to close; unit-tested", "reflowfy/sources/step_fetch.py:243" = "a source that reads another source inside the fetch threads; unit-tested", "reflowfy/sources/step_fetch.py:278-279" = "a source or param that cannot be pickled; unit-tested", "reflowfy/sources/step_fetch.py:397" = "a class whose fetch_async is not a coroutine function; unit-tested", "reflowfy/testing/cassette.py:528" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/testing/cassette.py:534" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/testing/fixtures.py:205" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/testing/runner.py:120" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/testing/runner.py:552" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/worker/job_stats.py:317" = "a parked job whose steps also read a source; unit-tested (test_a_parked_job_adds_up_what_its_deliveries_fetched)", "reflowfy/testing/cassette.py:143-147" = "recording and replaying a test runs in the author's process, never in a service; unit-tested" }
+e2e_exempt = { "reflowfy/execution/job_runner.py:304" = "the branch of an async main source fetched in the services by tests/e2e/test_streaming_source.py, not in this run; unit-tested", "reflowfy/sources/step_fetch.py:74" = "a thread still fetching after its job ended, a race; unit-tested", "reflowfy/sources/step_fetch.py:114-115" = "a client that fails to close; unit-tested", "reflowfy/sources/step_fetch.py:243" = "a source that reads another source inside the fetch threads; unit-tested", "reflowfy/sources/step_fetch.py:278-279" = "a source or param that cannot be pickled; unit-tested", "reflowfy/sources/step_fetch.py:397" = "a class whose fetch_async is not a coroutine function; unit-tested", "reflowfy/testing/cassette.py:528" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/testing/cassette.py:534" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/testing/fixtures.py:205" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/testing/runner.py:120" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/testing/runner.py:552" = "recording and replaying a test runs in the author's process, never in a service; unit-tested", "reflowfy/testing/cassette.py:143-147" = "recording and replaying a test runs in the author's process, never in a service; unit-tested" }
 
 [cover.observability]
 logs = ["source_fetches", "hook_fetch_not_kept", "fetch_blocks_event_loop"]

@@ -100,6 +100,43 @@ def test_helm_charts_are_in_package_data_and_manifest():
 _helm = shutil.which("helm")
 
 
+def _ingress(*values: str) -> list[dict[str, Any]]:
+    """The Ingress objects the chart renders with these ``--set`` values."""
+    assert _helm is not None
+    args = [_helm, "template", "smoke", str(HELM_DIR / "reflowfy")]
+    for value in ("kafka.sasl.password=smoke", *values):
+        args += ["--set", value]
+    rendered = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = [d for d in yaml.safe_load_all(rendered.stdout) if d]
+    return [d for d in docs if d["kind"] == "Ingress"]
+
+
+def _check_the_ingress_renders_only_for_the_hosts_given() -> None:
+    assert _ingress() == []
+
+    (both,) = _ingress(
+        "ingress.apiHost=api.lab",
+        "ingress.managerHost=manager.lab",
+        "ingress.className=nginx",
+        "ingress.tlsSecret=lab-tls",
+    )
+    spec = both["spec"]
+    assert spec["ingressClassName"] == "nginx"
+    assert spec["tls"] == [{"secretName": "lab-tls", "hosts": ["api.lab", "manager.lab"]}]
+    backends = {r["host"]: r["http"]["paths"][0]["backend"]["service"] for r in spec["rules"]}
+    assert backends == {  # both Services name their port "http"
+        "api.lab": {"name": "smoke-api", "port": {"name": "http"}},
+        "manager.lab": {"name": "smoke-reflow-manager", "port": {"name": "http"}},
+    }
+    # A pushed /run body is larger than ingress-nginx's 1 MB default.
+    assert both["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-body-size"] == "0"
+
+    (api_only,) = _ingress("ingress.apiHost=api.lab")
+    assert [r["host"] for r in api_only["spec"]["rules"]] == ["api.lab"]
+    assert "ingressClassName" not in api_only["spec"] and "tls" not in api_only["spec"]
+
+
 @pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
 @pytest.mark.parametrize("chart", CHART_DIRS, ids=lambda p: p.name)
 def test_helm_lint_and_template(chart: Path):
@@ -116,6 +153,8 @@ def test_helm_lint_and_template(chart: Path):
     )
     assert rendered.returncode == 0, rendered.stdout + rendered.stderr
     assert re.search(r"^kind: ", rendered.stdout, re.MULTILINE)
+    if chart.name == "reflowfy":
+        _check_the_ingress_renders_only_for_the_hosts_given()
 
 
 # --- CLI -------------------------------------------------------------------------
