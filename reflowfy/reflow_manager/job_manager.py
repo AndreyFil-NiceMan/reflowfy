@@ -3,9 +3,12 @@
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.orm import Session
-from sqlalchemy import case, exists, func, insert, null, or_, tuple_, literal
+from sqlalchemy import Text, case, cast, exists, func, insert, null, or_, tuple_, literal
 from reflowfy.store.models import Execution, Job
 from reflowfy.store.states import ExecutionState, JobState
+
+# Stored size of the job payloads get_pending_jobs loads at once.
+DISPATCH_FETCH_BYTES = 32 * 1024 * 1024
 
 _JOB_ERROR_COLUMNS = (
     Job.job_id,
@@ -58,20 +61,42 @@ class JobManager:
 
         A job whose ``job_retry`` retry is scheduled for later (``next_attempt_at`` in
         the future) is pending but not due yet, so it is left out.
+
+        Fewer than ``limit`` come back once their payloads reach ``DISPATCH_FETCH_BYTES``
+        (always at least one): 20 pushed jobs of 20 MB, loaded together, took the manager
+        939 MB.
         """
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        return (
-            self.db.query(Job)
+        postgres = self.db.get_bind().dialect.name == "postgresql"
+        # pg_column_size reads the size alone, not the (TOASTed) payload.
+        size = (
+            func.pg_column_size(Job.job_payload)
+            if postgres
+            else func.length(cast(Job.job_payload, Text))
+        )
+        # A parked job first: it holds a place under a record limit's cap.
+        order = (Job.parked_sent.is_(None), Job.batch_number, Job.created_at)
+        sizes = (
+            self.db.query(Job.job_id, size)
             .filter(
                 Job.execution_id == execution_id,
                 Job.state == JobState.PENDING,
                 or_(Job.next_attempt_at.is_(None), Job.next_attempt_at <= now),
             )
-            # A parked job first: it holds a place under a record limit's cap.
-            .order_by(Job.parked_sent.is_(None), Job.batch_number, Job.created_at)
+            .order_by(*order)
             .limit(limit)
             .all()
         )
+        job_ids: List[str] = []
+        total = 0
+        for job_id, stored in sizes:
+            total += stored or 0
+            if job_ids and total > DISPATCH_FETCH_BYTES:
+                break
+            job_ids.append(job_id)
+        if not job_ids:
+            return []
+        return self.db.query(Job).filter(Job.job_id.in_(job_ids)).order_by(*order).all()
 
     def count_parked(self, execution_id: str) -> int:
         """Pending jobs parked between slices by their record rate limit."""

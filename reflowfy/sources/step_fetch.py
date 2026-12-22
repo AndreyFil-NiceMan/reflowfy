@@ -38,6 +38,7 @@ from typing import (
     cast,
 )
 
+from reflowfy.core.async_utils import call_user_code, run_in_thread
 from reflowfy.core.literal import literal
 from reflowfy.core.retry import retry_async, retry_sync
 from reflowfy.observability.logging import get_logger
@@ -257,10 +258,12 @@ async def in_fetch_thread(call: Callable[[], T]) -> T:
     if _in_pool.get():
         # A source that reads another one: waiting here for a second thread of the pool
         # could wait forever, with every thread held by a fetch doing the same.
-        return await asyncio.to_thread(call)
+        return await run_in_thread(call)
     with _set(_in_pool, True):
         context = copy_context()
-    return await asyncio.get_running_loop().run_in_executor(_threads, context.run, call)
+    return await asyncio.get_running_loop().run_in_executor(
+        _threads, context.run, call_user_code, call
+    )
 
 
 _blocking_warned: Set[str] = set()

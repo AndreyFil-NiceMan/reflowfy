@@ -604,3 +604,28 @@ def test_a_method_that_is_not_a_coroutine_is_left_alone():
             return "mine"
 
     assert Odd().fetch_async({}) == "mine"
+
+
+class _Stops(BaseSource):
+    """A source whose ``fetch`` lets ``next()`` run out."""
+
+    def __init__(self) -> None:
+        super().__init__({})
+
+    def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> List[Any]:
+        return [next(iter([]))]
+
+    def health_check(self) -> bool:
+        return True
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_fetch_that_raises_stop_iteration_fails_instead_of_hanging(nested: bool) -> None:
+    # Python 3.11 and 3.12 cannot put a StopIteration into a Future: the await never ended.
+    async def read() -> None:
+        with step_fetch._set(step_fetch._in_pool, nested):
+            await asyncio.wait_for(_Stops().fetch_async({}), 5)
+
+    with pytest.raises(Exception, match="StopIteration") as caught:
+        asyncio.run(read())
+    assert not isinstance(caught.value, (StopIteration, asyncio.TimeoutError))
