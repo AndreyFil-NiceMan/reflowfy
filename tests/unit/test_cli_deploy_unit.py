@@ -658,8 +658,17 @@ class TestKubernetesPlatform:
         assert result.exit_code == 0, result.output
         assert set_map(calls[0]["cmd"])["postgresql.enabled"] == "false"
 
-    @pytest.mark.parametrize("option", ["--api-host", "--manager-host"])
-    def test_hosts_are_refused_on_openshift(self, calls, option):
+    @pytest.mark.parametrize("option", ["--ingress-class", "--ingress-tls-secret"])
+    def test_an_ingress_needs_a_host(self, calls, option):
+        result = deploy(*KUBERNETES, option, "x")
+        assert result.exit_code == 1
+        assert "An Ingress needs a host" in result.output
+        assert calls == []
+
+    @pytest.mark.parametrize(
+        "option", ["--api-host", "--manager-host", "--ingress-class", "--ingress-tls-secret"]
+    )
+    def test_ingress_options_are_refused_on_openshift(self, calls, option):
         result = deploy(*BASE, option, "x.lab")
         assert result.exit_code == 1
         assert "add --platform kubernetes" in result.output

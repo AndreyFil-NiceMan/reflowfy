@@ -143,9 +143,11 @@ def test_the_chart_renders_an_ingress_only_for_the_hosts_given():
     spec = both["spec"]
     assert spec["ingressClassName"] == "nginx"
     assert spec["tls"] == [{"secretName": "lab-tls", "hosts": ["api.lab", "manager.lab"]}]
-    assert {
-        r["host"]: r["http"]["paths"][0]["backend"]["service"]["name"] for r in spec["rules"]
-    } == {"api.lab": "smoke-api", "manager.lab": "smoke-reflow-manager"}
+    backends = {r["host"]: r["http"]["paths"][0]["backend"]["service"] for r in spec["rules"]}
+    assert backends == {  # both Services name their port "http"
+        "api.lab": {"name": "smoke-api", "port": {"name": "http"}},
+        "manager.lab": {"name": "smoke-reflow-manager", "port": {"name": "http"}},
+    }
     # A pushed /run body is larger than ingress-nginx's 1 MB default.
     assert both["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-body-size"] == "0"
 

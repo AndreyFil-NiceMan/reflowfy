@@ -1,7 +1,8 @@
 """`reflowfy deploy --platform kubernetes` for the stack under test.
 
 There is no cluster to install into here, so helm is a stand-in that records its arguments:
-the test checks that the deploy addresses the service the live manager answers on.
+the test checks that it would install the version this stack runs, and that `check` then looks
+in the same namespace.
 """
 
 import re
@@ -24,16 +25,16 @@ project = cli_harness.project
 CHART = Path(__file__).parents[2] / "reflowfy" / "helm" / "reflowfy"
 
 
-def test_a_rancher_deploy_exposes_the_manager_version_that_is_running(
+def test_a_rancher_deploy_installs_the_version_that_is_running(
     project: Any, manager: Manager, tmp_path: Path
 ) -> None:
     called = tmp_path / "called"
-    env = _tools(tmp_path, helm=f'echo "$@" >> {called}', oc=f'echo "oc $@" >> {called}')
-    result = project.cli(
-        "deploy", "--platform", "kubernetes", "--registry", "reg.local", "--kafka", "k:9092",
-        "--no-kafka-sasl", "--namespace", "team", "--manager-host", "manager.lab",
-        cwd=tmp_path, env=env,
-    )  # fmt: skip
+    env = _tools(
+        tmp_path, helm=f'echo "$@" >> {called}', oc=f'echo "oc $@" >> {called}', kubectl='echo "$@"'
+    )
+    options = "--registry reg.local --kafka k:9092 --no-kafka-sasl --namespace team"
+    args = f"deploy --platform kubernetes --manager-host manager.lab {options}".split()
+    result = project.cli(*args, cwd=tmp_path, env=env)
     assert result.code == 0, str(result)
     ran = called.read_text()
     assert "oc expose" not in ran and "ingress.managerHost=manager.lab" in ran, ran
@@ -46,3 +47,6 @@ def test_a_rancher_deploy_exposes_the_manager_version_that_is_running(
     # ...and the port-forward it prints for the API is the chart's service port.
     port = yaml.safe_load((CHART / "values.yaml").read_text())["api"]["service"]["port"]
     assert f"svc/reflowfy-api {port}:{port}" in " ".join(result.text.split()), str(result)
+
+    check = project.cli("check", cwd=tmp_path, env={**env, "NAMESPACE": "team"})
+    assert check.code == 0 and "-n team" in check.out, str(check)

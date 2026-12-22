@@ -369,11 +369,24 @@ def register(app: typer.Typer) -> None:
                 style="red",
             )
             raise typer.Exit(code=1)
-        if platform is Platform.openshift and (api_host or manager_host):
+        ingress = {
+            "apiHost": api_host,
+            "managerHost": manager_host,
+            "className": ingress_class,
+            "tlsSecret": ingress_tls_secret,
+        }
+        if platform is Platform.openshift and any(ingress.values()):
             console.print(
-                "❌ --api-host and --manager-host configure an Ingress: add --platform kubernetes "
-                "(or DEPLOY_PLATFORM=kubernetes in .env). On OpenShift the Routes get their hosts "
-                "from the cluster.",
+                "❌ --api-host, --manager-host, --ingress-class and --ingress-tls-secret configure "
+                "an Ingress: add --platform kubernetes (or DEPLOY_PLATFORM=kubernetes in .env). On "
+                "OpenShift the Routes get their hosts from the cluster.",
+                style="red",
+            )
+            raise typer.Exit(code=1)
+        if any(ingress.values()) and not (api_host or manager_host):
+            console.print(
+                "❌ An Ingress needs a host: add --api-host and/or --manager-host "
+                "(or INGRESS_API_HOST / INGRESS_MANAGER_HOST in .env).",
                 style="red",
             )
             raise typer.Exit(code=1)
@@ -444,12 +457,7 @@ def register(app: typer.Typer) -> None:
             # OpenShift gives every pod an fsGroup; elsewhere the volume stays root's and
             # PostgreSQL, which is not root, cannot create its data directory.
             cmd.extend(["--set", "postgresql.primary.podSecurityContext.enabled=true"])
-            for key, value in (
-                ("apiHost", api_host),
-                ("managerHost", manager_host),
-                ("className", ingress_class),
-                ("tlsSecret", ingress_tls_secret),
-            ):
+            for key, value in ingress.items():
                 if value:
                     cmd.extend(["--set", f"ingress.{key}={value}"])
 

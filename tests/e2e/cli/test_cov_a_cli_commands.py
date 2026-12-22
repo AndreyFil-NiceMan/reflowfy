@@ -523,11 +523,11 @@ def test_deploy_to_rancher_needs_no_oc(project, tmp_path):
 
     # What only one platform has is refused on the other, before helm runs.
     called.unlink()
-    route = project.cli(
-        *deploy, "--platform", "kubernetes", "--pg-route", "--postgres-password", "x",
-        cwd=plain, env=env,
-    )  # fmt: skip
+    kubernetes = [*deploy, "--platform", "kubernetes"]
+    route = project.cli(*kubernetes, "--pg-route", "--postgres-password", "x", cwd=plain, env=env)
     assert route.code == 1 and "creates an OpenShift Route" in flat(route), str(route)
     hosts = project.cli(*deploy, "--api-host", "api.lab", cwd=plain, env=env)
     assert hosts.code == 1 and "add --platform kubernetes" in flat(hosts), str(hosts)
+    no_host = project.cli(*kubernetes, "--ingress-class", "nginx", cwd=plain, env=env)
+    assert no_host.code == 1 and "An Ingress needs a host" in flat(no_host), str(no_host)
     assert not called.exists()
