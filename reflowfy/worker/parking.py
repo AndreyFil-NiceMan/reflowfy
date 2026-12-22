@@ -206,6 +206,11 @@ def can_save_untransformed(records: List[Any], runtime_params: Dict[str, Any]) -
     """Whether the job row can hold a job's records as fetched: JSON, and small enough for
     its chunks (one may be large, and its transformations make it small)."""
     try:
+        # The later slices start from what JSON gives back: it must be the same (an int
+        # key comes back a string, a tuple a list).
+        original = [records, runtime_params]
+        if json.loads(json.dumps(original, allow_nan=False)) != original:
+            return False
         plan = ParkPlan(records, runtime_params, [], untransformed=True)
         plan.to_json(chunked=park_chunks())
         if park_chunks():

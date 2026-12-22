@@ -88,6 +88,8 @@ class SlicePipeline(AbstractPipeline[Any]):
             raise KeyError("mode")
         if runtime_params["mode"] == "late_batch" and runtime_params.get("ran"):
             return [step, batch]
+        if runtime_params["mode"] == "pushed":
+            runtime_params["pushed_records"][0]["seen"] = True
         if runtime_params["mode"] == "later" and runtime_params.get("more"):
             return [step, step]
         if runtime_params["mode"] == "chosen" and any(r["id"] == 11 for r in records):
@@ -118,6 +120,7 @@ class _Case:
         self.db, self.run, self.pipeline = db, uuid4().hex, pipeline
         self.records: List[Any] = [{"id": i} for i in range(12)]
         self.mode = mode
+        self.params: Dict[str, Any] = {}
         db.add(Execution(execution_id=self.run, pipeline_name=pipeline, state="running"))
         db.flush()
         db.add(Job(job_id=self.run, execution_id=self.run, state="pending", job_payload={}))
@@ -134,7 +137,7 @@ class _Case:
                 "source": {"type": "StaticSource", "config": {"records": self.records}},
                 "metadata": {
                     "record_rate_limit": 6000,
-                    "runtime_params": {"run": self.run, "mode": self.mode},
+                    "runtime_params": {"run": self.run, "mode": self.mode, **self.params},
                 },
             }
         )
@@ -338,4 +341,20 @@ async def test_a_failed_slice_is_counted_when_it_is_sent(case, monkeypatch):
     made.db.commit()
     job = await _to_the_end(made, worker)
     assert (job.state, job.stats["records_output"]) == ("completed", 12)
+    assert sent.pop(made.run) == list(range(12))
+
+
+@pytest.mark.parametrize(
+    "mode, params",
+    [
+        ("pushed", {"pushed_records": [{"id": 0}]}),  # an answer changes them
+        ("plain", {"rates": {1: "one"}}),  # JSON makes the key a string
+    ],
+)
+async def test_what_a_later_slice_would_see_differently_keeps_the_job_whole(case, mode, params):
+    made, worker = case(mode)
+    made.params = params
+    await made.deliver(worker)
+    assert "body" in str(made.job.parked_records)
+    assert (await _to_the_end(made, worker)).state == "completed"
     assert sent.pop(made.run) == list(range(12))

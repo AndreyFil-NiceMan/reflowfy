@@ -450,6 +450,7 @@ async def _run_slice(
         # Its own buffer: the whole job's define_destination replaces this slice's.
         job_starts = current_buffer()
         starts = StartBuffer(job_starts.depth if job_starts else 0, job_starts)
+        params = dict(runtime_params)
         with collect_starts(buffer=starts):
             routed, destination, route = await resolve_destination_async(
                 pipeline, transformed, runtime_params
@@ -457,8 +458,10 @@ async def _run_slice(
         if slices.whole_job(destination, routed, window):
             slices.active = False
         if more and not slices.active:
-            _, rest = await transform(slices.total)
             await destination.close()
+            runtime_params.clear()
+            runtime_params.update(params)  # as the first call found them
+            _, rest = await transform(slices.total)
             routed, destination, route = await resolve_destination_async(
                 pipeline, transformed + rest, runtime_params
             )

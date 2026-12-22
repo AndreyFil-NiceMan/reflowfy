@@ -21,6 +21,7 @@ from reflowfy.destinations.decorators import destination as record_destination
 from reflowfy.destinations.pipeline import pipeline_destination
 from reflowfy.execution.job_runner import JobSlices, run_job_records_async
 from reflowfy.sources.static import StaticSource
+from reflowfy.transformations.base import RecordTransformation
 from reflowfy.store.models import Job, JobRecordChunk, PipelineStart
 from reflowfy.worker import parking
 from reflowfy.worker.executor import WorkerExecutor, _Resume
@@ -669,3 +670,76 @@ async def test_steps_taken_from_the_first_record_keep_the_job_whole(
     payload["metadata"]["runtime_params"] = {"kept": {}, "pushed_records": [{"id": 0}]}
     assert (await _finish(db, db_file, payload)).state == "completed"
     assert [r["first"] for r in out.sent] == [0] * 12
+
+
+class _Unique(RecordTransformation):
+    """Keeps state across the records of the step: not for slices."""
+
+    name = "slice_unique"
+
+    async def setup(self, runtime_params: Any) -> None:
+        self.seen: set = set()
+
+    async def apply_record(self, record: Any, runtime_params: Any) -> Any:
+        key = record["id"] % 6
+        if key in self.seen:
+            return None
+        self.seen.add(key)
+        return record
+
+
+@transformation("slice_unique_option", per_record=True)
+def unique_option(record: Any, params: Any, *, seen: Any) -> Any:
+    key = record["id"] % 6
+    if key in seen:
+        return None
+    seen.add(key)
+    return record
+
+
+@pytest.mark.parametrize("step", [_Unique, lambda: unique_option(seen=set())])
+async def test_a_step_that_remembers_records_keeps_the_job_whole(db, db_file, monkeypatch, step):
+    out = _Sent()
+    steps = [step()]
+    _use(monkeypatch, out, lambda records, params: steps)
+    assert (await _finish(db, db_file, _payload())).state == "completed"
+    assert _ids(out.sent) == list(range(6))
+
+
+async def test_an_answer_kept_in_the_pushed_records_keeps_the_job_whole(db, db_file, monkeypatch):
+    @transformation("slice_pushed_head", per_record=True)
+    def head(record: Any, params: Any, *, first: int) -> Any:
+        return {**record, "first": first}
+
+    def steps(records: Any, params: Any) -> Any:
+        return [head(first=params["pushed_records"][0].setdefault("first", records[0]["id"]))]
+
+    out = _Sent()
+    _use(monkeypatch, out, steps)
+    payload = _payload()
+    payload["metadata"]["runtime_params"] = {"pushed_records": [{"id": 0}]}
+    assert (await _finish(db, db_file, payload)).state == "completed"
+    assert [r["first"] for r in out.sent] == [0] * 12
+
+
+def test_what_json_changes_is_not_saved_untransformed() -> None:
+    assert parking.can_save_untransformed([{"a": 1}], {"p": [1]}) is True
+    assert parking.can_save_untransformed([{"a": {1: "one"}}], {}) is False
+    assert parking.can_save_untransformed([{"a": 1}], {"p": (1, 2)}) is False
+
+
+async def test_the_whole_job_fallback_calls_define_destination_afresh(db, db_file, monkeypatch):
+    @transformation("slice_double", per_record=True)
+    def double(record: Any, params: Any) -> Any:
+        return [record, dict(record)]
+
+    out, counted = _Sent(), []
+
+    def define_destination(records: Any, params: Any) -> Any:
+        counted.append(params.setdefault("n", len(records)))
+        return out
+
+    _use(monkeypatch, out, [double])
+    monkeypatch.setattr(pipeline_registry.get(PIPE), "define_destination", define_destination)
+    assert (await _finish(db, db_file, _payload())).state == "completed"
+    assert set(counted[1:]) == {24} and len(out.sent) == 24

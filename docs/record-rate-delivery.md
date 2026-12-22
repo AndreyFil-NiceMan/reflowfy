@@ -27,10 +27,12 @@ If a required window cannot be saved, the job fails to protect unsent records.
 
 ### Transforming per slice
 
-When every step `define_transformations` returns is per record, a job longer than one slice is
+When every step `define_transformations` returns is a `@transformation(per_record=True)` function
+whose options are plain values (text, numbers, dates, or tuples of them), a job longer than one slice is
 transformed slice by slice, as it is sent: the job row holds the records as fetched, never as
 transformed. `transform_per_slice` on the pipeline class decides: `None` (default) is that rule,
-`True` slices batch steps too (each call then sees one slice's records), `False` transforms the
+`True` slices any steps (a batch step then sees one slice's records, and a `RecordTransformation`
+subclass runs `setup()` and starts its state again for each slice), `False` transforms the
 whole job first. A pipeline that overrides `should_apply_transformation` is not sliced unless it
 sets `True`, since that hook may decide on the whole batch.
 
@@ -38,6 +40,7 @@ sets `True`, since that hook may decide on the whole batch.
   chooses them by looking at the records, or a step that brings in more steps, keeps the job
   whole; if a later slice runs other steps than the first, the job fails and says so.
 - A job whose large records become much smaller is saved transformed instead.
+- Fetched records or params that JSON would change (integer keys, tuples) keep the job whole.
 - Every slice starts from the job's params as they were before any transformation.
 - `record_type` still checks all the job's records before the first send.
 - A record that fails, or a `SkipJob`, in a later slice does so after earlier slices were sent.
