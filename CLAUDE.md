@@ -927,8 +927,9 @@ hook, `await source.fetch_async(runtime_params)` in an `async def`. `BaseSource.
   records) run in a `job_fetches()` of their own; the counts add up (`add_fetches`).
 - A job transformed per slice (`JobSlices`) opens one `job_fetches()` per delivery and marks its
   records and params again after reading them from the job row, which does not keep the marks.
-  `per_record_steps` asks `define_transformations` once per slice inside `asking()`, which keeps
-  every fetch for those questions, empty and large ones too.
+  `per_record_steps` asks `define_transformations` once per slice, each inside `asking(known)`: a
+  fetch an earlier question made is reused, empty and large ones too, but only the first time a
+  question asks for it (a hook may poll until there are rows).
 - A source whose `fetch` reads another source leaves the pool (`_in_pool`), or 32 of them would
   wait for each other forever.
 - Elasticsearch: such a lookup is one plain search; only a full page falls back to a scroll.

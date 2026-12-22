@@ -120,7 +120,9 @@ _counts: ContextVar[Optional[Dict[str, Dict[str, Any]]]] = ContextVar(
     "reflowfy_fetch_counts", default=None
 )
 _remembering: ContextVar[bool] = ContextVar("reflowfy_remember_fetches", default=False)
-_asked: ContextVar[Optional[Dict[bytes, bytes]]] = ContextVar("reflowfy_asked", default=None)
+_asked: ContextVar[Optional[Tuple[Dict[bytes, bytes], Dict[bytes, bytes]]]] = ContextVar(
+    "reflowfy_asked", default=None
+)
 # The source the runner is fetching (the job's own), and the one a wrapped call is in:
 # both hold the instance, so another source's fetch made inside one is still wrapped.
 _main: ContextVar[Any] = ContextVar("reflowfy_main_source", default=None)
@@ -192,11 +194,17 @@ def remembering() -> Generator[None, None, None]:
 
 
 @contextmanager
-def asking() -> Generator[None, None, None]:
-    """``define_transformations`` is asked once per slice inside: each fetch it makes is
-    made once, whatever it returned (also nothing, or more than a job keeps)."""
-    with _set(_asked, {}):
+def asking(known: Dict[bytes, bytes]) -> Generator[None, None, None]:
+    """One of several questions to ``define_transformations``: what the earlier ones
+    fetched (``known``) is not fetched again, also nothing, or more than a job keeps.
+
+    Only the first time a question asks for it: a hook may wait for rows, fetching until
+    there are some.
+    """
+    fetched: Dict[bytes, bytes] = {}
+    with _set(_asked, (known, fetched)):
         yield
+    known.update(fetched)
 
 
 @contextmanager
@@ -311,8 +319,11 @@ class _Call:
     def recalled(self) -> Any:
         if not self.job or not self.key:
             return _MISSING
-        found = (_asked.get() or {}).get(self.key)
-        return pickle.loads(found) if found else self.job.recall(self.key)
+        known, fetched = _asked.get() or ({}, {})
+        if self.key in known and self.key not in fetched:
+            fetched[self.key] = known[self.key]
+            return pickle.loads(known[self.key])
+        return self.job.recall(self.key)
 
     def rows(self, result: Any) -> Any:
         """``result``, read in full when it is retried or kept: a generator fails while read.
@@ -334,8 +345,9 @@ class _Call:
             if self.key is not None and not empty:
                 self.job.remember(self.key, self.name, marked)
             asked = _asked.get()
-            if self.key is not None and asked is not None:
-                asked[self.key] = _pickled(marked) or b""  # b"": it cannot be copied
+            rows = _pickled(marked) if self.key is not None and asked is not None else None
+            if self.key is not None and asked is not None and rows is not None:
+                asked[1][self.key] = rows
         return marked
 
     def _read(self, rows: Iterator[Any]) -> Iterator[Any]:

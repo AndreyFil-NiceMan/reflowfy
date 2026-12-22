@@ -856,3 +856,30 @@ async def test_asking_for_the_steps_of_every_slice_fetches_a_source_once(
     # 21 questions (the job, then its 20 slices) are one fetch; then one before the step
     # and one after it, as in any job.
     assert job.stats["source_fetches"]["MockSource"]["calls"] == 3
+
+
+async def test_a_hook_that_waits_for_rows_is_not_given_the_empty_answer_again(
+    db, db_file, monkeypatch
+):
+    class Filling(StaticSource):
+        """Empty twice, then a row."""
+
+        answers = [[], [], [{"ready": 1}]]
+
+        def fetch(self, runtime_params: Any, limit: Any = None) -> Any:
+            return self.answers.pop(0) if self.answers else [{"ready": 1}]
+
+    questions: List[int] = []
+
+    def steps(records: Any, params: Any) -> Any:
+        questions.append(0)
+        while not Filling([]).fetch(params):
+            questions[-1] += 1
+            assert questions[-1] < 5, "still given the empty answer"
+        return [enlarge]
+
+    out = _Sent()
+    _use(monkeypatch, out, steps)
+    assert await _run(db_file, _payload()) is True
+    assert questions[0] == 2 and set(questions[1:]) == {0}
+    assert _job(db).stats["transformed_per_slice"] is True and _ids(out.sent) == [0, 1, 2, 3, 4]

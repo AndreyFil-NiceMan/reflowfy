@@ -222,6 +222,7 @@ async def per_record_steps(
     # answer writes must not reach the next. Only a PushPipeline's records are copied
     # once for them all (copied per slice, a large job took minutes).
     pushed: Dict[str, Any] = {}
+    known: Dict[bytes, bytes] = {}  # what they fetched: once for them all
 
     async def resolve(part: List[Any]) -> Tuple[List[Any], Dict[str, Any]]:
         params = {
@@ -229,7 +230,7 @@ async def per_record_steps(
             for key, value in runtime_params.items()
         }
         given = await asyncio.to_thread(copy.deepcopy, part)
-        with remembering():
+        with remembering(), asking(known):
             steps = as_transformations(
                 await call_hook(pipeline.define_transformations, given, params)
             )
@@ -244,7 +245,7 @@ async def per_record_steps(
             if key in runtime_params:
                 pushed[key] = copy.deepcopy(runtime_params[key])
         # Questions, not runs: starts they ask for are dropped with this buffer.
-        with collect_starts(), asking():  # a source is fetched once for them all
+        with collect_starts():
             steps, written = await resolve(records)
             if not steps or not all(map(_keeps_nothing, steps)):
                 return None
