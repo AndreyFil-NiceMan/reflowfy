@@ -166,6 +166,7 @@ def project_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setenv("PIPELINE_MODULE", "ac_pipelines")
     monkeypatch.setattr(pipeline_registry, "_failures", {})
+    monkeypatch.setattr(pipeline_registry, "_conflicts", {})
     failures = dict(pipeline_discovery._load_failures)
     yield tmp_path / "ac_pipelines"
     for name in [n for n in pipeline_registry.list_names() if n.startswith("ac_")]:

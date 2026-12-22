@@ -61,7 +61,8 @@ def check_run_build_and_addresses(project: Any) -> None:
         # `built` is only in the build: a scratch image has nothing to start.
         images = []
         for _ in range(2):
-            project.cli("run", "--build", "-d", env=build)
+            built = project.cli("run", "--build", "-d", env=build)
+            assert "Build complete" in built.out, str(built)
             images.append(
                 _docker("image", "inspect", "-f", "{{.Created}}", f"{name}-built", cwd=project.path)
             )
@@ -102,12 +103,23 @@ def test_a_step_that_ran_in_some_jobs_only_says_so(project):
     assert "✓ keep_even_jobs  6 → 4 records" in result.out, str(result)
     assert "this step emptied 1 of 3 jobs" in result.out
     assert "skipped 2: odd job" in result.out
-    assert result.out.count("✓ tag  4 → 4 records") == 1
+    # Declined in the first job, and still one line in its place.
+    assert "– tag  not applied in 1 of 3 jobs" in result.out
+    assert result.out.count("✓ tag  2 → 2 records  (±0) in 2 of 3 jobs") == 1, str(result)
     steps = json.loads(project.cli("test", "some_jobs", "--no-input", "--dry-run", "--json").out)[
         "batches"
     ][0]["steps"]
     # The report keeps every job's step.
     assert [s["name"] for s in steps].count("keep_even_jobs") == 3
+
+
+def test_a_step_that_fails_in_the_last_job_is_shown_after_the_totals(project):
+    broken = SOME_JOBS.replace('"tagged": True', '"tagged": record["missing"]')
+    project.write_pipeline("some_jobs", broken)
+    result = project.cli("test", "some_jobs", "--no-input", "--dry-run")
+    assert result.code == 1, str(result)
+    assert "✓ keep_even_jobs  6 → 4 records" in result.out, str(result)
+    assert "✗ tag  2 records in → failed" in result.out
 
 
 SOME_JOBS = """
@@ -140,6 +152,9 @@ class SomeJobs(AbstractPipeline[RuntimeParams]):
 
     def define_transformations(self, records, params):
         return [keep_even_jobs, tag]
+
+    def should_apply_transformation(self, transformation, params, records):
+        return not (transformation.name == "tag" and records and records[0]["job"] == 0)
 
     def define_destination(self, records, params):
         return console_destination()

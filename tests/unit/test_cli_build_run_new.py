@@ -213,6 +213,14 @@ class TestRun:
         assert "Swagger:  http://localhost:9000/docs" in result.output
         assert "Manager:  http://localhost:9001" in result.output
 
+    def test_a_port_published_on_one_address_is_shown_with_it(self, monkeypatch):
+        monkeypatch.setattr(
+            run_mod.subprocess,
+            "run",
+            lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="10.0.0.5:8000\n"),
+        )
+        assert "API:      http://10.0.0.5:8000\n" in cli("run", "-d").output
+
     @pytest.mark.parametrize("code, out", [(1, ""), (0, ":0\n")])
     def test_a_service_that_is_not_there_has_no_address(self, monkeypatch, code, out):
         monkeypatch.setattr(

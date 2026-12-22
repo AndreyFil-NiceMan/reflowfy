@@ -210,6 +210,20 @@ class TestRenderStepsOfSeveralJobs:
         assert "tag  not applied in 1 of 3 jobs (should_apply_transformation" in text
         assert "tag  5 → 5 records  (±0) in 1 of 3 jobs\n" in text
 
+    def test_a_step_only_later_jobs_ran_keeps_its_place_and_did_not_empty_the_batch(self) -> None:
+        jobs = [
+            [_step("load", 1, 1), _step("clean", 1, 1, mode="skipped"), _step("tag", 1, 1)],
+            [_step("load", 1, 1), _step("clean", 1, 0), _step("tag", 0, 0), _step("last", 0, 0)],
+        ]
+        report = BatchReport(applied=[s for j in jobs for s in j], job_steps=jobs)
+
+        text = _render(report_mod.render_steps, report, Opts())
+
+        names = [t.step.name for t in report_mod.total_steps(jobs)]
+        assert names == ["load", "clean", "clean", "tag", "last"]
+        assert "clean  1 → 0 records  (-1) in 1 of 2 jobs" in text
+        assert "this step emptied 1 of 2 jobs" in text and "emptied the batch" not in text
+
     def test_a_step_that_emptied_every_job_emptied_the_batch(self) -> None:
         jobs = [[_step("clean", 5, 0)], [_step("clean", 5, 0)]]
         report = BatchReport(applied=[s for j in jobs for s in j], job_steps=jobs)

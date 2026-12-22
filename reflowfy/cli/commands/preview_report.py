@@ -289,19 +289,24 @@ def _emptied(step: AppliedStep) -> bool:
 def total_steps(job_steps: List[List[AppliedStep]]) -> List[StepTotal]:
     """The jobs' steps added up, in chain order: one line for ten jobs, not ten.
 
-    A step listed twice in the chain stays two lines, and so do the jobs that ran a step
+    A step only some jobs have goes after the step it followed there. A step listed twice in the chain stays two lines, and so do the jobs that ran a step
     and those whose ``should_apply_transformation`` declined it.
     """
     totals: Dict[Tuple[str, int, bool], StepTotal] = {}
+    order: List[Tuple[str, int, bool]] = []
     for steps in job_steps:
         seen: Dict[str, int] = {}
+        place = 0
         for step in steps:
             seen[step.name] = seen.get(step.name, 0) + 1
             key = (step.name, seen[step.name], step.mode == SKIPPED_MODE)
             total = totals.get(key)
             if total is None:
                 totals[key] = StepTotal(step, emptied=int(_emptied(step)))
+                order.insert(place, key)
+                place += 1
                 continue
+            place = max(place, order.index(key) + 1)
             reasons = dict(total.step.skip_reasons or {})
             for reason, times in (step.skip_reasons or {}).items():
                 reasons[reason] = reasons.get(reason, 0) + times
@@ -313,7 +318,7 @@ def total_steps(job_steps: List[List[AppliedStep]]) -> List[StepTotal]:
             )
             total.jobs += 1
             total.emptied += _emptied(step)
-    return list(totals.values())
+    return [totals[key] for key in order]
 
 
 def render_steps(report: BatchReport, opts: TestOptions, indent: str = "") -> None:
@@ -379,7 +384,7 @@ def _render_step_lines(totals: List[StepTotal], jobs: int, opts: TestOptions, in
 
         # An empty batch after a step is the most common silent bug: everything
         # downstream is a no-op and the run still "succeeds".
-        if _emptied(step):
+        if _emptied(step) and total.jobs == jobs:
             console.print(
                 f"{indent}    [yellow]⚠️  this step emptied the batch — "
                 f"nothing downstream will run[/yellow]"
@@ -387,7 +392,7 @@ def _render_step_lines(totals: List[StepTotal], jobs: int, opts: TestOptions, in
         elif total.emptied:
             console.print(
                 f"{indent}    [yellow]⚠️  this step emptied {total.emptied} of {jobs} jobs — "
-                f"nothing downstream ran for them (-v shows each job)[/yellow]"
+                f"their later steps get no records (-v shows each job)[/yellow]"
             )
 
 

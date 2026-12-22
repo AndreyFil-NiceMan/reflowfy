@@ -537,7 +537,7 @@ def register(app: typer.Typer) -> None:
             "--verbose",
             "-v",
             count=True,
-            help="Show more: -v adds timings, params and full tracebacks; -vv adds all records",
+            help="Show more: -v adds each job's steps, timings, params and full tracebacks; -vv adds all records",
         ),
         param: List[str] = typer.Option(
             [], "--param", "-p", help="Set a parameter: -p key=value (repeatable)"
@@ -661,7 +661,8 @@ def register(app: typer.Typer) -> None:
 
         resolved = resolve_pipeline(pipeline, no_input=no_input)
         refuse_misspelled(resolved)
-        # The same on every line of the run; a pipeline it starts still shows its name.
+        # The ids mean nothing after a preview, and the tested pipeline's name is on the
+        # panel above; a pipeline it starts still shows its name.
         for handler in logging.getLogger("reflowfy").handlers:
             if isinstance(handler.formatter, TextFormatter):
                 handler.formatter.leave_out = {"execution_id": None, "pipeline_name": resolved.name}

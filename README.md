@@ -130,7 +130,7 @@ record that caused it — instead of a framework traceback:
 | ---- | ------------ |
 | `--dry-run` | Print records instead of writing to the destination |
 | `-l, --limit N` | Cap records fetched (default 100) |
-| `-v`, `-vv` | Add step timings, `runtime_params` and full tracebacks; `-vv` shows every record |
+| `-v`, `-vv` | Add each job's steps, step timings, `runtime_params` and full tracebacks; `-vv` shows every record |
 | `-p, --param k=v` | Set a parameter without being prompted (repeatable) |
 | `--no-input` | Never prompt; fail if a required parameter is missing |
 | `--json` | Machine-readable report, for CI |

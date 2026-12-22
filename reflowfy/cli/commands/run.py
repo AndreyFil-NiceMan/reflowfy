@@ -20,10 +20,11 @@ def _address(service: str, port: int) -> Optional[str]:
     result = subprocess.run(
         ["docker", "compose", "port", service, str(port)], capture_output=True, text=True
     )
-    published = (result.stdout or "").strip().partition("\n")[0].rpartition(":")[2]
+    host, _, published = (result.stdout or "").strip().partition("\n")[0].rpartition(":")
     if result.returncode != 0 or published in ("", "0"):
         return None
-    return f"http://localhost:{published}"
+    host = "localhost" if host in ("0.0.0.0", "[::]", "127.0.0.1") else host
+    return f"http://{host}:{published}"
 
 
 def _print_addresses() -> None:
