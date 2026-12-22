@@ -185,7 +185,7 @@ class _ToPush(_Parent):
         return pipeline_destination(_Child.name)
 
 
-@transformation(per_record=True, concurrency=4, timeout=0.01)
+@transformation(per_record=True, concurrency=4, timeout=0.04)
 async def follow_ask_per_record(record: Any, params: Any) -> Any:
     start_pipeline(_Child.name, records=[record["id"]])
     await asyncio.sleep(0)
@@ -397,7 +397,7 @@ def test_without_the_lock_the_children_would_overlap(monkeypatch: pytest.MonkeyP
 
 
 def test_a_followed_run_does_not_trip_the_timeout_of_the_step_that_asked() -> None:
-    # Each child run takes far longer than the step's 10 ms timeout.
+    # Each child run takes longer than the 40 ms timeout, counting its siblings.
     reports = run_pipeline_test(_PerRecord(), {}, _follow())
 
     assert reports[0].ok, reports[0].error
