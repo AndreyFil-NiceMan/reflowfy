@@ -410,7 +410,7 @@ class PipelineRunner(Recovery):
         # Set total_jobs correctly (once, after all jobs saved)
         self._set_total_jobs(execution_id, job_count)
         # The plan is whole: from here on a restarted manager may safely dispatch it.
-        self.execution_manager.mark_plan_complete(execution_id)
+        self.execution_manager.mark_plan_complete(execution_id, distributed=mode == "distributed")
         plan_lease.stop()
         logger.info(
             "Saved %d jobs to database in %d batches",

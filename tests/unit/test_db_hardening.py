@@ -104,6 +104,7 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
             "driver_id",
             "driver_heartbeat_at",
             "plan_complete",
+            "distributed_plan",
             "hooks_fired_at",
             "hook_error",
             "hooks_finished_at",

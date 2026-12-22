@@ -129,6 +129,26 @@ PATCH /checkpoints/{batch_id}
 
 ### Job Dispatch
 
+#### List Jobs and Errors
+
+Use the paginated routes for large executions.
+
+```text
+GET /executions/{execution_id}/jobs/page?limit=100
+GET /executions/{execution_id}/errors/page?limit=100
+```
+
+Both return an object with `items` and `next_cursor`. Pass the returned
+`next_cursor` as the `cursor` query parameter to fetch the next page. A null
+cursor means there are no further results. The default limit is 100 and the
+maximum is 1000. Jobs also accepts a `state` filter. Keep the same filter
+when following a cursor. Rows are ordered by creation time and job ID.
+Changes to job state during traversal can affect filtered results.
+
+The existing `/jobs` and `/errors` routes continue to return arrays. Jobs
+supports `limit` and `offset` on the existing route. Omitting the limit
+returns all jobs, and the existing errors route returns all failed jobs.
+
 #### Dispatch Jobs to Kafka
 
 ```bash
@@ -195,6 +215,19 @@ GET /health
 | `HOST`                    | `0.0.0.0`                                                | Server host                     |
 | `PORT`                    | `8001`                                                   | Server port                     |
 | `LOG_LEVEL`               | `INFO`                                                   | Logging level                   |
+
+### Job indexes on existing databases
+
+For an existing PostgreSQL database, use the table owner to apply the job index
+migration after the manager has applied its column migrations. The index builds
+run concurrently with normal reads and writes. Run the script in psql's default
+autocommit mode so each statement can run independently.
+
+```bash
+psql "$DATABASE_URL" -f scripts/migrate_job_indexes.sql
+```
+
+New databases get the indexes when the manager creates the jobs table.
 
 ### Docker Deployment
 

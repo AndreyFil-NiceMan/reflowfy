@@ -76,6 +76,10 @@ spec:
               containerPort: 8001
               protocol: TCP
           env:
+            - name: DB_POOL_SIZE
+              value: {{ .Values.reflowManager.dbPool.size | quote }}
+            - name: DB_MAX_OVERFLOW
+              value: {{ .Values.reflowManager.dbPool.maxOverflow | quote }}
             {{- include "reflowfy.observability.env" . | nindent 12 }}
             {{- include "reflowfy.auth.env" . | nindent 12 }}
             {{- if .Values.reflowManager.rateScheduler }}

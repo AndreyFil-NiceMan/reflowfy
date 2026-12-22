@@ -228,3 +228,58 @@ async def test_managers_share_one_budget_across_restarts_and_reject_an_old_claim
             db.query(Execution).filter_by(execution_id=run).delete()
             db.commit()
         engine.dispose()
+
+
+async def test_checkpoint_reconnects_after_postgres_terminates_worker_backend(check_postgres):
+    from sqlalchemy import event, text
+    from reflowfy.worker.executor import _Park
+    from reflowfy.worker.job_stats import JobStats
+
+    run = uuid4().hex
+    engine = create_engine(SQL_CONNECTION_URL)
+    worker = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    try:
+        with Session(engine) as db:
+            db.add(Execution(execution_id=run, pipeline_name=run, state="running"))
+            db.flush()
+            db.add(
+                Job(
+                    job_id=run,
+                    execution_id=run,
+                    state="running",
+                    claimed_by=run,
+                    job_payload={},
+                    parked_records={"records": [1, 2]},
+                    parked_sent=0,
+                )
+            )
+            db.commit()
+        terminated = []
+
+        @event.listens_for(worker._engine.sync_engine, "before_cursor_execute")
+        def kill_own_checkpoint_backend(conn, cursor, statement, params, context, many):
+            if terminated or not statement.startswith("UPDATE jobs SET"):
+                return
+            pid = conn.exec_driver_sql("select pg_backend_pid()").scalar_one()
+            with engine.connect() as control:
+                assert control.execute(
+                    text("select pg_terminate_backend(:pid)"), {"pid": pid}
+                ).scalar_one()
+            terminated.append(pid)
+
+        stats = JobStats()
+        stats.claim_token = run
+        stats.records_output = 1
+        assert await asyncio.wait_for(worker._park(run, run, stats, _Park(1, 2, 0), run), 15)
+        with Session(engine) as db:
+            job = db.get(Job, run)
+            assert len(terminated) == 1
+            assert (job.state, job.parked_sent, job.processed_records) == ("pending", 1, 1)
+            assert job.parked_records["records"] == [1, 2]
+    finally:
+        await worker.close()
+        with Session(engine) as db:
+            db.query(Job).filter_by(job_id=run).delete()
+            db.query(Execution).filter_by(execution_id=run).delete()
+            db.commit()
+        engine.dispose()
