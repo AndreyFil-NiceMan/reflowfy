@@ -7,6 +7,7 @@ from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Seq
 from reflowfy.store.db_clock import utc_now
 from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.orm import Session
+from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Execution, Job
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
@@ -372,6 +373,10 @@ class ExecutionManager:
             return None
 
         if notify and state in self.TERMINAL_STATES:
+            if state != ExecutionState.COMPLETED:
+                # Nothing will send the jobs no worker has started: left pending, neither
+                # /retry-failed nor /cancel reached them. Before the hooks, which count them.
+                JobManager(self.db).cancel_unstarted_jobs(execution_id)
             self.notify_terminal(execution_id, state)
 
         return execution

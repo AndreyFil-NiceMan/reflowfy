@@ -18,7 +18,7 @@ from sqlalchemy import (
 )
 from reflowfy.reflow_manager.job_history import ERROR_TYPE
 from reflowfy.store.db_clock import utc_now
-from reflowfy.store.models import Execution, Job
+from reflowfy.store.models import Execution, Job, JobRecordChunk
 from reflowfy.store.states import ExecutionState, JobState
 from reflowfy.store.storable import storable
 
@@ -337,13 +337,33 @@ class JobManager:
         (pending|dispatched -> running) fails for a cancelled job, so it is skipped. Jobs
         already ``running`` are left to finish.
 
+        ``CANCEL_BATCH_SIZE`` at a time, each its own commit with its own time: stamped by
+        one statement, a large run's jobs all carried the moment it began, which by its
+        commit could be behind the history sync's window.
+
         Returns:
             Number of jobs cancelled.
         """
+        cancelled = 0
+        while True:
+            job_ids = list(
+                self.db.scalars(
+                    select(Job.job_id)
+                    .where(Job.execution_id == execution_id, Job.state.in_(JobState.UNSTARTED))
+                    .limit(CANCEL_BATCH_SIZE)
+                )
+            )
+            if not job_ids:
+                self.db.commit()
+                return cancelled
+            cancelled += self._cancel_unstarted(job_ids)
+
+    def _cancel_unstarted(self, job_ids: List[str]) -> int:
+        """Cancel those of these jobs still unstarted, in one commit."""
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         cancelled = (
             self.db.query(Job)
-            .filter(Job.execution_id == execution_id, Job.state.in_(JobState.UNSTARTED))
+            .filter(Job.job_id.in_(job_ids), Job.state.in_(JobState.UNSTARTED))
             .update(
                 # A parked job's saved records are not needed any more.
                 {
@@ -355,14 +375,10 @@ class JobManager:
                 synchronize_session=False,
             )
         )
-        if cancelled:
-            from sqlalchemy import delete, select
-            from reflowfy.store.models import JobRecordChunk
-
-            cancelled_jobs = select(Job.job_id).where(
-                Job.execution_id == execution_id, Job.state == JobState.CANCELLED
-            )
-            self.db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id.in_(cancelled_jobs)))
+        cancelled_ids = select(Job.job_id).where(
+            Job.job_id.in_(job_ids), Job.state == JobState.CANCELLED
+        )
+        self.db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id.in_(cancelled_ids)))
         self.db.commit()
         return cancelled
 

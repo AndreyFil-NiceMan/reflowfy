@@ -16,8 +16,6 @@ from typing import Any, Dict, Optional
 
 from reflowfy.observability.context import bind_log_context
 from reflowfy.reflow_manager.execution import ExecutionManager
-from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
-from reflowfy.store.models import Job
 from reflowfy.store.states import JobState, ExecutionState
 
 from reflowfy.reflow_manager import drive_loop
@@ -100,13 +98,12 @@ class Recovery(DriveLoop):
             self._finalize_execution_state(execution_id, counts["total"], (0, 0, 0))
             return
 
-        # The rate the run resolved is persisted on the execution; without it a restart
-        # silently fell back to the class rate_limit. Executions from before it was
-        # persisted resolve it again from the pipeline. A push run stored without its
-        # records (records_count set) was planned by code that persists it, None meaning
-        # unlimited: it is final there, since its params no longer hold the records
-        # define_rate_limit may read.
-        if execution.records_count is not None and rate_limit_override is None:
+        # The rate the plan resolved is persisted on the execution, None meaning unlimited:
+        # it is final. define_rate_limit may read what the stored params do not hold (keys
+        # define_source added, a push run's records). Only an execution planned before the
+        # rate was persisted (neither mode nor records_count set) resolves it again.
+        planned_rate_saved = execution.mode is not None or execution.records_count is not None
+        if planned_rate_saved and rate_limit_override is None:
             effective_rate_limit = execution.rate_limit
         else:
             params: Dict[str, Any] = dict(execution.runtime_params or {})
@@ -115,26 +112,6 @@ class Recovery(DriveLoop):
             effective_rate_limit = resolve_rate_limit(
                 pipeline, params, override=rate_limit_override, persisted=execution.rate_limit
             )
-
-        # Local mode runs jobs in-process, so whatever was dispatched or running died
-        # with the restart. Requeue it now instead of waiting out the leases. In
-        # distributed mode those jobs may still be alive on a worker; the leases decide.
-        if isinstance(self.dispatcher, LocalDispatcher):
-            orphaned = (
-                self.job_manager.db.query(Job)
-                .filter(
-                    Job.execution_id == execution_id,
-                    Job.state.in_(JobState.IN_FLIGHT),
-                )
-                .update({"state": JobState.PENDING}, synchronize_session=False)
-            )
-            self.job_manager.db.commit()
-            if orphaned:
-                logger.warning(
-                    "Local mode: requeued %d orphaned jobs",
-                    orphaned,
-                    extra={"event": "orphaned_jobs_requeued", "jobs_requeued": orphaned},
-                )
 
         logger.info(
             "Resuming execution: %d pending, %d in flight",

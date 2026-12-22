@@ -12,7 +12,7 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Literal, Optional,
 from fastapi import FastAPI, HTTPException, Depends, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 from dotenv import load_dotenv
 
@@ -290,7 +290,7 @@ def _naive_utc(moment: datetime) -> datetime:
     response_model=ExecutionRow,
     response_model_exclude_unset=True,
 )
-async def update_execution_state(
+def update_execution_state(
     execution_id: str,
     request: UpdateExecutionStateRequest,
     manager: ReflowManager = Depends(get_reflow_manager),
@@ -355,7 +355,7 @@ def _already_finished(execution_id: str) -> HTTPException:
     response_model=ExecutionAction,
     response_model_exclude_unset=True,
 )
-async def cancel_execution(
+def cancel_execution(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
@@ -1189,12 +1189,21 @@ def _resume_on_thread_of_its_own(execution_id: str) -> None:
 @bind_log_context("execution_id")
 def _resume_execution_sync(execution_id: str) -> None:
     """Resume an execution (on a thread of its own: _resume_on_thread_of_its_own)."""
+    from reflowfy.reflow_manager.start import fail_unless_driven
+
     db = SessionLocal()
     try:
-        manager = make_manager(db)
+        # The mode it was planned for, not this manager's: a mode=local run went on over
+        # Kafka. None on a run from before the column.
+        execution = ExecutionManager(db).get_execution(execution_id)
+        manager = make_manager(db, mode=execution.mode if execution else None)
         manager.pipeline_runner.resume_execution(execution_id)
-    except Exception:
+    except DBAPIError:
+        # The jobs are safe in the database: the run stays open for the next recovery.
         logger.exception("Failed to resume execution", extra={"event": "resume_failed"})
+    except Exception as exc:
+        logger.exception("Failed to resume execution", extra={"event": "resume_failed"})
+        fail_unless_driven(db, execution_id, exc)
     finally:
         db.close()
 

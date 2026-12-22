@@ -226,7 +226,7 @@ def test_resume_fails_an_execution_whose_pipeline_is_no_longer_registered(db, mo
     assert "Pipeline 'p' not found in registry during recovery" in execution.error_message
     assert execution.completed_at is not None
     assert dispatcher.calls == 0
-    assert set(_states(db).values()) == {"pending"}
+    assert set(_states(db).values()) == {"cancelled"}  # nothing would ever send them
 
 
 def test_resume_with_nothing_unfinished_settles_the_state_from_the_jobs(db, registry):
@@ -367,24 +367,125 @@ def test_resume_rate_limit_precedence(
     assert seen == {"rate": expected}
 
 
-def test_resume_in_local_mode_requeues_jobs_that_died_with_the_process(db, registry, monkeypatch):
+def test_resume_in_local_mode_requeues_jobs_that_died_with_the_process(db, registry):
     _execution(db)
     dispatched = _add_jobs(db, 1, state="dispatched", dispatched_at=_now())
     running = _add_jobs(db, 1, state="running", updated_at=_now())
     done = _add_jobs(db, 1, state="completed")
-    runner = _runner(db, _LocalDispatcher(db))
-    seen: Dict[str, str] = {}
+    dispatcher = _LocalDispatcher(db)
 
-    def fake_drive(*_args):
-        seen.update(_states(db))
-        return 0, 0, 0
+    _runner(db, dispatcher).resume_execution("e")
 
-    monkeypatch.setattr(runner, "_drive_execution", fake_drive)
+    assert sorted(dispatcher.sent) == sorted(dispatched + running)  # sent again, once
+    assert done[0] not in dispatcher.sent
+    assert set(_states(db).values()) == {"completed"}
+    assert _exec(db).state == "completed"
+
+
+def test_a_resume_leaves_the_jobs_of_a_live_local_loop_alone(db, registry, monkeypatch):
+    """They were requeued before the lease was won: the job still running was sent twice."""
+    _execution(db, driver_id="live", driver_heartbeat_at=_now())
+    running = _add_jobs(db, 1, state="running", updated_at=_now())
+    dispatcher = _LocalDispatcher(db)
+    runner = _runner(db, dispatcher)
+    seen: List[str] = []
+
+    async def wait(_seconds: float) -> bool:
+        if not seen:  # standing by: the live loop still runs the job
+            seen.append(_states(db)[running[0]])
+            db.query(Job).update({"state": "completed"})
+            db.query(Execution).update({"driver_id": None, "driver_heartbeat_at": None})
+            db.commit()
+        return False
+
+    monkeypatch.setattr(loop_mod, "_wait_unless_stopping", wait)
     runner.resume_execution("e")
 
-    assert seen[dispatched[0]] == "pending"
-    assert seen[running[0]] == "pending"
-    assert seen[done[0]] == "completed"
+    assert seen == ["running"]
+    assert dispatcher.sent == []
+    assert _exec(db).state == "completed"
+
+
+class _SlowLocal(_LocalDispatcher):
+    """One job that outlasts the lease; ``during`` looks at the row meanwhile."""
+
+    def __init__(self, db: Session, during: Any) -> None:
+        super().__init__(db)
+        self.during = during
+
+    async def dispatch_jobs_batch(self, jobs, *args: Any, **kwargs: Any) -> int:
+        await self.during()
+        return await _Dispatcher.dispatch_jobs_batch(self, jobs, *args, **kwargs)
+
+
+def test_a_local_job_longer_than_the_lease_keeps_it(db, engine, registry, monkeypatch):
+    monkeypatch.setattr(loop_mod, "DRIVER_LEASE_SECONDS", 0.06)
+    _execution(db)
+    _add_jobs(db, 1)
+    beats: List[Any] = []
+
+    async def during() -> None:
+        for _ in range(100):
+            with Session(engine) as other:
+                beats.append(other.query(Execution.driver_heartbeat_at).scalar())
+            if len(set(beats)) >= 3:
+                return
+            await asyncio.sleep(0.02)
+
+    _runner(db, _SlowLocal(db, during)).resume_execution("e")
+
+    assert len(set(beats)) >= 3  # renewed while the job ran
+    assert _exec(db).state == "completed"
+
+
+def test_a_failed_lease_renewal_is_logged_and_tried_again(db, registry, monkeypatch, caplog):
+    monkeypatch.setattr(loop_mod, "DRIVER_LEASE_SECONDS", 0.03)
+    _execution(db)
+    _add_jobs(db, 1)
+    renewed = asyncio.Event()
+    tries: List[int] = []
+
+    class _Flaky(ExecutionManager):
+        def heartbeat_driver(self, execution_id: str, driver_id: str) -> bool:
+            tries.append(1)
+            if len(tries) == 1:
+                raise _db_error()
+            loop.call_soon_threadsafe(renewed.set)
+            return True
+
+    monkeypatch.setattr(loop_mod, "ExecutionManager", _Flaky)
+
+    async def during() -> None:
+        nonlocal loop
+        loop = asyncio.get_running_loop()
+        await asyncio.wait_for(renewed.wait(), 5)
+
+    loop: Any = None
+    with caplog.at_level(logging.WARNING, logger="reflowfy"):
+        _runner(db, _SlowLocal(db, during)).resume_execution("e")
+
+    assert len(tries) >= 2
+    assert [r for r in caplog.records if getattr(r, "event", "") == "driver_heartbeat_error"]
+
+
+@pytest.mark.parametrize("saved, expected", [(None, None), (30.0, 30.0)])
+def test_a_planned_run_resumes_at_the_rate_its_plan_saved(
+    db, registry, monkeypatch, saved, expected
+):
+    """define_rate_limit read a param the stored row does not hold: a KeyError on resume."""
+    registry.rate_limit = 12.0
+    registry.define_rate_limit = lambda params: params["added_by_define_source"]
+    _execution(db, mode="distributed", rate_limit=saved)
+    _add_jobs(db, 1)
+    runner = _runner(db)
+    seen: List[Any] = []
+    monkeypatch.setattr(
+        runner, "_drive_execution", lambda e, p, rate: seen.append(rate) or (0, 0, 0)
+    )
+
+    runner.resume_execution("e")
+
+    assert seen == [expected]
 
 
 def test_resume_in_distributed_mode_leaves_in_flight_jobs_to_their_leases(
