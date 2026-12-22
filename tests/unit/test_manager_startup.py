@@ -234,8 +234,9 @@ def test_resume_drives_a_running_execution_with_pending_jobs(db, registry, monke
 
     assert driven == [("e", "p", 30)]  # with the persisted /run rate_limit
     db.expire_all()
-    # local mode: whatever was running died with the old process, so it is requeued
-    assert db.query(Job).filter(Job.job_id == "j2").one().state == "pending"
+    # A running job is put back by the drive loop, once it holds the lease: until then the
+    # loop that runs the job may still be alive.
+    assert db.query(Job).filter(Job.job_id == "j2").one().state == "running"
 
 
 def test_resume_settles_an_execution_whose_jobs_all_finished(db, registry, monkeypatch):
@@ -286,7 +287,7 @@ def test_resume_fails_a_plan_whose_planner_is_gone(db, registry):
     assert "1 of its jobs" in execution.error_message
     assert execution.driver_id is None  # the recovery lease was released
     db.expire_all()
-    assert db.query(Job).one().state == "pending"  # the fragment was never dispatched
+    assert db.query(Job).one().state == "cancelled"  # the fragment is never dispatched
 
 
 def test_resume_leaves_a_plan_with_a_live_planner_alone(db, registry, monkeypatch):

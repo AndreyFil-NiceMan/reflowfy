@@ -1,0 +1,111 @@
+feature = "Runs survive database trouble, and end where they can be recovered"
+
+[[cover]]
+what = "Planning holds no pooled connection while the source is enumerated, and a planner whose first lease write failed claims it on the next beat"
+source = ["reflowfy/reflow_manager/pipeline_runner.py", "reflowfy/reflow_manager/lease_keeper.py"]
+unit = [
+    "tests/unit/test_database_trouble.py::test_no_transaction_is_open_while_the_plan_or_a_rate_hook_runs",
+    "tests/unit/test_database_trouble.py::test_a_plan_lease_the_database_refused_is_claimed_by_the_next_beat",
+    "tests/unit/test_database_trouble.py::test_a_lease_keeper_that_never_started_stops",
+]
+e2e = ["tests/e2e/test_database_trouble.py::test_more_slow_plans_than_pooled_connections_leave_the_manager_answering"]
+e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_more_slow_plans_than_pooled_connections_leave_the_manager_answering"]
+[cover.observability]
+logs = ["plan_heartbeat_error", "plan_lease_error"]
+
+[[cover]]
+what = "One definition of a transient database error; the drive loop, its lease, its marking of sent jobs and a resume all outlive one"
+source = ["reflowfy/store/db_errors.py", "reflowfy/reflow_manager/drive_loop.py", "reflowfy/reflow_manager/recovery.py"]
+unit = [
+    "tests/unit/test_database_trouble.py::test_backoff_doubles_from_five_seconds_up_to_the_longest",
+    "tests/unit/test_database_trouble.py::test_a_healthy_run_outlives_a_database_error",
+    "tests/unit/test_database_trouble.py::test_an_empty_plan_is_left_to_the_loop_when_the_database_fails",
+    "tests/unit/test_database_trouble.py::test_a_rollback_that_fails_is_not_an_error",
+    "tests/unit/test_database_trouble.py::test_a_send_that_ends_in_a_database_error_leaves_its_jobs_pending",
+    "tests/unit/test_database_trouble.py::test_any_other_error_still_marks_what_was_sent",
+    "tests/unit/test_database_trouble.py::test_a_resume_waits_the_database_out",
+    "tests/unit/test_database_trouble.py::test_a_resume_with_nothing_left_settles_on_the_counts_it_read",
+]
+e2e = ["tests/e2e/test_database_trouble.py::test_pause_and_resume_during_a_job_finishes_the_run_and_writes_once"]
+e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_connection_ended_while_sent_jobs_are_marked_does_not_fail_the_run"]
+[cover.observability]
+logs = ["mark_sent_error", "resume_db_error", "rollback_error", "sent_jobs_unmarked"]
+
+[[cover]]
+what = "A run whose planner is gone is failed without a manager restart, in local mode too"
+source = ["reflowfy/reflow_manager/supervisor.py", "reflowfy/reflow_manager/recovery.py"]
+unit = [
+    "tests/unit/test_database_trouble.py::test_only_plans_seen_abandoned_twice_are_failed",
+    "tests/unit/test_database_trouble.py::test_a_plan_that_cannot_be_failed_is_tried_again",
+    "tests/unit/test_database_trouble.py::test_the_supervisor_counts_only_the_plans_it_failed",
+    "tests/unit/test_database_trouble.py::test_local_mode_sweeps_plans_but_takes_no_loop_over",
+    "tests/unit/test_database_trouble.py::test_a_plan_that_moved_on_as_it_was_claimed_is_left_alone",
+    "tests/unit/test_dispatch_supervisor.py::test_supervisor_lifetime",
+]
+e2e = ["tests/e2e/test_database_trouble.py::test_a_run_whose_planner_is_gone_is_failed_without_a_restart"]
+e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_run_whose_planner_is_gone_is_failed_without_a_restart"]
+[cover.observability]
+logs = ["plan_abandoned", "plan_recovery_error"]
+metrics = ["reflowfy_dispatch_recoveries_total"]
+
+[[cover]]
+what = "A run that raises is recorded as failed once the database answers, with its unstarted jobs failed (retryable) or, for a partial plan, cancelled"
+source = ["reflowfy/reflow_manager/start.py", "reflowfy/reflow_manager/job_manager.py"]
+unit = [
+    "tests/unit/test_database_trouble.py::test_a_failed_run_is_recorded_once_the_database_answers",
+    "tests/unit/test_database_trouble.py::test_the_jobs_of_a_failed_run_can_be_retried",
+    "tests/unit/test_database_trouble.py::test_a_run_that_failed_with_nothing_unstarted_is_just_failed",
+    "tests/unit/test_database_trouble.py::test_the_jobs_of_a_run_that_already_ended_are_left_alone",
+]
+e2e = ["tests/e2e/test_database_trouble.py::test_a_plan_that_fails_part_way_leaves_no_pending_jobs"]
+e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_connection_ended_while_sent_jobs_are_marked_does_not_fail_the_run"]
+[cover.observability]
+logs = ["execution_mark_failed_retry", "jobs_failed_with_run"]
+
+[[cover]]
+what = "Local mode: /pause then /resume during a job neither stalls the run nor sends the job twice"
+source = ["reflowfy/reflow_manager/drive_loop.py", "reflowfy/reflow_manager/lease_keeper.py", "reflowfy/reflow_manager/job_manager.py"]
+unit = [
+    "tests/unit/test_database_trouble.py::test_a_resume_leaves_the_job_of_a_live_local_loop_alone",
+    "tests/unit/test_database_trouble.py::test_the_lease_is_renewed_at_least_three_times_in_its_length",
+    "tests/unit/test_database_trouble.py::test_a_lease_keeper_renews_from_its_own_thread_and_starts_once",
+]
+e2e = ["tests/e2e/test_database_trouble.py::test_pause_and_resume_during_a_job_finishes_the_run_and_writes_once"]
+e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_connection_ended_while_sent_jobs_are_marked_does_not_fail_the_run"]
+[cover.observability]
+logs = ["orphaned_jobs_requeued", "driver_heartbeat_error"]
+
+[[cover]]
+what = "What started a run (pipeline_starts, finished DLQ jobs) is dropped when it is no longer needed"
+source = [
+    "reflowfy/reflow_manager/content_dedup_scheduler.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/start_poller.py",
+    "reflowfy/store/models.py",
+]
+unit = [
+    "tests/unit/test_database_trouble.py::test_a_started_child_drops_its_records_once_its_plan_is_saved",
+    "tests/unit/test_database_trouble.py::test_the_sweep_purges_what_started_expired_runs",
+]
+e2e = ["tests/e2e/test_database_trouble.py::test_a_started_pipelines_records_are_kept_only_until_its_jobs_hold_them"]
+e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_started_pipelines_records_are_kept_only_until_its_jobs_hold_them"]
+[cover.observability]
+logs = ["run_requests_purged"]
+
+[[cover]]
+what = "Rate buckets refill by the database's clock, so pods whose clocks differ share one rate"
+source = ["reflowfy/store/token_bucket.py", "reflowfy/reflow_manager/rate_limiter.py", "reflowfy/reflow_manager/drive_loop.py"]
+unit = [
+    "tests/unit/test_database_trouble.py::test_accrue",
+    "tests/unit/test_database_trouble.py::test_postgresql_tells_the_time_and_other_databases_do_not",
+    "tests/unit/test_database_trouble.py::test_a_worker_takes_by_the_clock_that_came_with_the_row",
+    "tests/unit/test_database_trouble.py::test_the_job_bucket_recovers_from_a_clock_set_back",
+]
+e2e = [
+    "tests/e2e/test_record_rate_limit.py::TestPerRequestPacing::test_records_arrive_at_the_rate_and_the_jobs_say_they_waited",
+    "tests/e2e/test_rate_limiting.py::TestRateLimiting::test_slow_rate_throttles_jobs",
+]
+e2e_dist = ["tests/e2e_distributed/test_record_rate_limit.py::TestOneRateForThePool::test_the_workers_share_the_rate_and_deliver_every_record_once"]
+[cover.observability]
+none = "The same rate, measured with another clock: record_rate_paced and rate_limit_wait already log what a limit did."

@@ -147,10 +147,14 @@ class PipelineStartPoller(PeriodicTask):
             return None
         row.status = PipelineStartStatus.STARTED
         row.started_at = now
+        if row.records is not None:
+            # The records are cleared once the child's plan is saved (mark_plan_complete):
+            # until then this row is the only copy of them in the database.
+            row.records_count = len(row.records)
         logger.info(
             "Started child pipeline %s (%d records)",
             row.pipeline_name,
-            len(row.records) if row.records is not None else 0,
+            row.records_count or 0,
             extra={"event": "pipeline_started", **log_extra},
         )
         metrics.pipeline_starts_total.labels(

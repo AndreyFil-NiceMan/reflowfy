@@ -13,10 +13,11 @@ import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, NamedTuple, Optional
 
-from sqlalchemy import case, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from reflowfy.store.models import RateLimitState
 
@@ -38,8 +39,52 @@ def refill(
 
 
 def utc_now() -> datetime:
-    """The naive-UTC timestamp ``rate_limit_state.last_update`` is stored in."""
+    """This host's clock, as the naive UTC ``rate_limit_state.last_update`` is stored in."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# The database's own clock, in the same form. ``now()`` would be the transaction's start,
+# before any wait for the row's lock.
+_DATABASE_CLOCK: Any = func.timezone("utc", func.clock_timestamp())
+
+
+def _has_clock(session: Any) -> bool:
+    return bool(session.get_bind().dialect.name == "postgresql")
+
+
+def database_now(session: Session) -> Optional[datetime]:
+    """PostgreSQL's clock; None on another database (one host: use :func:`utc_now`).
+
+    Every process that takes from a bucket has to read the same clock. With each host's
+    own, two hosts 1 s apart each saw the other's last take as a second old and refilled the
+    bucket for it: four workers up to 3 s apart sent 558% of the rate.
+    """
+    if not _has_clock(session):
+        return None
+    now: datetime = session.execute(select(_DATABASE_CLOCK)).scalar_one()
+    return now
+
+
+# A bucket last updated this far in the future means the clock was set back. Less is only
+# two takers that read the clock and got the row's lock in the opposite order.
+CLOCK_STEP_SECONDS = 1.0
+
+
+class Accrued(NamedTuple):
+    tokens: float
+    #: What ``last_update`` becomes when this balance is written.
+    at: datetime
+    #: The clock was set back: write the row even if nothing is taken, or the bucket stays
+    #: frozen until the clock passes the old ``last_update`` again.
+    stepped_back: bool
+
+
+def accrue(row: Any, now: datetime) -> Accrued:
+    """What a bucket (a ``rate_limit_state`` row, or its columns) holds at ``now``."""
+    stepped_back = (row.last_update - now).total_seconds() > CLOCK_STEP_SECONDS
+    since = now if stepped_back else row.last_update
+    tokens = refill(row.tokens, since, now, row.refill_rate, row.max_tokens)
+    return Accrued(tokens, max(since, now), stepped_back)
 
 
 async def rate_of(session: AsyncSession, key: str) -> Optional[float]:
@@ -84,27 +129,31 @@ async def take(session: AsyncSession, key: str, want: int) -> Optional[Grant]:
     locked (``FOR UPDATE``) for the read-modify-write, so workers never take the same
     token. None: there is no such bucket (its execution ended).
     """
-    row = (
+    # The clock comes back with the row, saving a round trip on every take.
+    clock = (_DATABASE_CLOCK,) if _has_clock(session) else ()
+    found = (
         await session.execute(
-            select(RateLimitState).where(RateLimitState.pipeline_name == key).with_for_update()
+            select(RateLimitState, *clock)
+            .where(RateLimitState.pipeline_name == key)
+            .with_for_update()
         )
-    ).scalar_one_or_none()
-    if row is None:
+    ).one_or_none()
+    if found is None:
         await session.rollback()
         return None
+    row: RateLimitState = found[0]
     rate = float(row.refill_rate)
     if rate <= 0:
         await session.rollback()  # the limit was lifted: nothing to count
         return Grant(want, 0.0)
     observed = time.monotonic()
-    now = utc_now()
-    available = refill(row.tokens, row.last_update, now, row.refill_rate, row.max_tokens)
+    available, at, stepped_back = accrue(row, found[1] if clock else utc_now())
     granted = min(want, math.floor(available))
-    if granted <= 0:
+    if granted <= 0 and not stepped_back:
         await session.rollback()  # nothing taken: the refill is recomputed next time
         return Grant(0, rate, available, observed)
     row.tokens = available - granted
-    row.last_update = now
+    row.last_update = at
     await session.commit()
     return Grant(granted, rate, available - granted, observed)
 

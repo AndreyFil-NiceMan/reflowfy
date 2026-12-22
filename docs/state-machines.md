@@ -41,7 +41,7 @@ checked.
 | 10b | ↳ loop pool scope | `pool._loop_pools` (weak, by loop) | none | per loop |
 | 11 | Transformation cursor | `applied_count` in `apply_transformations_iteratively_async` | none | invariant unchecked |
 | 12 | SQL template scanner | `_BindPlacer.state` | string (`code`/`quote`/`dquote`/`line_comment`/`block_comment`) | explicit lexer |
-| 13 | Background threads | `PeriodicTask._running`, `ElasticLogHandler._stop`, `_PlanLease._stopped` | bools/events | thread-local |
+| 13 | Background threads | `PeriodicTask._running`, `ElasticLogHandler._stop`, `LeaseKeeper._stop` | bools/events | thread-local |
 | 14 | API-side execution status | `ExecutionStatus.state` (`distributed_executor.py`) | `ExecutionState` | client-side only |
 
 Machines 1 and 2 are the core: they are the source of truth that every service
@@ -85,7 +85,7 @@ stateDiagram-v2
 | non-terminal → `cancelled` | `ExecutionManager.cancel_execution`, from `/cancel` and `PATCH …/state` | CAS (409 when it loses) |
 | non-terminal → `failed` | `PATCH …/state` | CAS (409 when it loses) |
 | `running → completed\|failed` | `PipelineRunner._finalize_execution_state` | CAS, and only while no job is unfinished (else the loop goes on) |
-| `* → failed` | `start.drive_execution` (`start.py:84`), `_recover_plan` (`pipeline_runner.py:1027`), `resume_execution` when the pipeline is missing (`pipeline_runner.py:379`) | none / `_recover_plan` checks first |
+| `* → failed` | `start._fail_run` (`drive_execution` raised; retried until the database takes it), `Recovery.fail_abandoned_plan` (startup recovery and the supervisor), `resume_execution` when the pipeline is missing | CAS; `fail_abandoned_plan` takes the stale planning lease and reads `plan_complete` again first |
 | terminal → `running` | `ExecutionManager.reopen_execution` from `/retry-failed` | CAS from terminal; the route starts a loop only when it won |
 
 Every terminal transition goes through `update_execution_state`, which calls the
@@ -126,14 +126,14 @@ One pair of columns is shared by three kinds of owner, told apart only by the
 | Owner | `driver_id` | Taken by | Heartbeat |
 |---|---|---|---|
 | planner | `plan:<host>:<pid>:<rand>` | `_PlanLease.start` | thread, every 10 s |
-| recovery | `recover:<host>:<pid>:<rand>` | `_recover_plan` | none: taken only to fail the execution, then released |
-| dispatch loop | `<host>:<pid>:<rand>` | `_wait_for_driver_lease` | every drive step and every second inside `_send_jobs` |
+| recovery | `recover:<host>:<pid>:<rand>` | `fail_abandoned_plan` (startup recovery, supervisor) | none: taken only to fail the execution, then released |
+| dispatch loop | `<host>:<pid>:<rand>` | `_wait_for_driver_lease` | every drive step and every second inside `_send_jobs`; in local mode also a `LeaseKeeper` thread, for the jobs run in the loop |
 
 The claim and the heartbeat are compare-and-set, so this machine is sound. Two quirks:
 `release_drivers_on_host` matches `'<host>:%'`, so at startup it frees dead *dispatch*
 leases but not dead `plan:`/`recover:` ones (those wait out `DRIVER_LEASE_SECONDS`).
-And `_PlanLease` ignores both a failed claim and a failed heartbeat: a planner whose
-lease was taken keeps planning until its once-a-second state check sees `failed`.
+And `_PlanLease` tries a claim the database refused again on its next beat, but ignores a
+lost heartbeat: a planner whose lease was taken keeps planning until its once-a-second state check sees `failed`.
 
 ### 1c. Lifecycle hooks (`hooks_fired_at`, `hook_error`)
 
@@ -166,11 +166,13 @@ stateDiagram-v2
     running --> pending: lease sweep, no heartbeat for JOB_RUNNING_LEASE_SECONDS
     running --> failed: lease sweep, attempts >= JOB_MAX_ATTEMPTS
     dispatched --> pending: lease sweep, unclaimed for JOB_DISPATCH_LEASE_SECONDS
-    dispatched --> pending: local-mode resume (orphans)
-    running --> pending: local-mode resume (orphans)
+    dispatched --> pending: local-mode drive loop, on winning the lease (orphans)
+    running --> pending: local-mode drive loop, on winning the lease (orphans)
     pending --> cancelled: cancel_unstarted_jobs
     dispatched --> cancelled: cancel_unstarted_jobs
     pending --> failed: on_unsendable (refused even without the job's data)
+    pending --> failed: the run raised (fail_unstarted_jobs)
+    dispatched --> failed: the run raised (fail_unstarted_jobs)
     failed --> pending: /retry-failed (requeue_failed)
 ```
 
@@ -182,7 +184,8 @@ stateDiagram-v2
 | `running → completed\|failed\|deduplicated` | `WorkerExecutor._write_job_row` | `state = running AND claimed_by = <token>`; a loss is `superseded` |
 | `running → pending` (retry) | `_write_job_row` with `retry_in` | execution `ACTIVE`; not the job's own state |
 | `running → pending\|failed`, `dispatched → pending` | `JobManager.reclaim_expired_leases` (`job_manager.py:179`) | CAS on state and timestamp |
-| `dispatched\|running → pending` | `PipelineRunner.resume_execution`, local mode (`pipeline_runner.py:417`) | none (the process that ran them is gone) |
+| `dispatched\|running → pending` | `DriveLoop._requeue_orphans`, local mode | the driver lease is held: the loop that ran them is gone |
+| `pending\|dispatched → failed` | `JobManager.fail_unstarted_jobs`, when a planned run raises (`start._fail_run`) | CAS, and the execution is `ACTIVE`; `/retry-failed` runs them again |
 | `pending\|dispatched → cancelled` | `JobManager.cancel_unstarted_jobs` | CAS |
 | `pending → failed` | `on_unsendable` → `JobManager.update_job_state` (`job_manager.py:246`) | **none** (generic setter) |
 | `failed → pending` | `JobManager.requeue_failed` | CAS |
@@ -253,7 +256,9 @@ the trigger succeeded or not, and on a manual run (`reset_schedule`).
   minute, ends the execution when no job is pending or in flight, and otherwise tops up
   the in-flight window.
 - **stalled**: a sub-state in `track` (`progress_at`/`warned_at`); warns every 10 min.
-- **db-backoff**: a `DBAPIError` sleeps 5 s doubling to 60 s and retries the step.
+- **db-backoff**: any of `TRANSIENT_DB_ERRORS` (`store/db_errors.py`: a `DBAPIError`, a full
+  connection pool, a session left in need of a rollback) sleeps 5 s doubling to 60 s and
+  retries the step. Taking the lease and setting up the buckets are retried the same way.
 - **stopped**: lease lost (`driver_replaced`), state not `running` (`dispatch_stopped`),
   or the execution finalized. The `finally` closes the dispatcher and drops a terminal
   execution's rate bucket.
@@ -307,8 +312,8 @@ concurrency.
 
 `PeriodicTask` (DLQ scheduler, cron scheduler, dedup sweeper): `_running` + `_stop_event`,
 start is idempotent, stop waits up to 10 s. `ElasticLogHandler`: shipper thread +
-`_stop` event + `atexit` drain. `_PlanLease`: started → beating → stopped (`_stopped`
-makes `stop` idempotent). `lifecycle._running`: the set of hook threads still running,
+`_stop` event + `atexit` drain. `LeaseKeeper` (and `_PlanLease`, its planning form):
+started (once) → beating → stopped. `lifecycle._running`: the set of hook threads still running,
 which shutdown waits on.
 
 ## 14. API-side execution status
