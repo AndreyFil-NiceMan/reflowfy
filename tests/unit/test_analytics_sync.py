@@ -741,7 +741,10 @@ class TestFailures:
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
     ) -> None:
         monkeypatch.setattr(analytics_sync, "database_now", lambda _: NOW + timedelta(hours=1))
-        lag = lambda stream: metrics.analytics_sync_lag_seconds.labels(stream=stream)._value.get()
+
+        def lag(stream: str) -> float:
+            return metrics.analytics_sync_lag_seconds.labels(stream=stream)._value.get()
+
         add_execution(db)
         add_job(db, "j1")
         sync = make_sync(factory, clickhouse)

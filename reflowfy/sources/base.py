@@ -11,7 +11,9 @@ from typing import Any, ClassVar, Dict, Iterator, List, Optional, Sized, Tuple, 
 from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.secrets import redact_config
+from reflowfy.core.literal import literal
 from reflowfy.core.types import Records
+from reflowfy.sources.step_fetch import in_fetch_thread, wrap_source_class
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +70,7 @@ class BaseSource(ABC):
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
+        wrap_source_class(cls)
         if inspect.isabstract(cls):
             return
         register_source_type(cls.__name__, cls)
@@ -149,7 +152,7 @@ class BaseSource(ABC):
         yield self
 
     @abstractmethod
-    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> Iterable[Any]:
+    def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Iterable[Any]:
         """
         Fetch this job's records (on the worker).
 
@@ -165,6 +168,19 @@ class BaseSource(ABC):
             The records
         """
         pass
+
+    async def fetch_async(self, runtime_params: Any, limit: Optional[int] = None) -> Iterable[Any]:
+        """:meth:`fetch` for an ``async def``: awaited, so the other records go on meanwhile.
+
+        Example:
+            >>> @transformation(per_record=True)
+            ... async def add_customer(record, runtime_params):
+            ...     rows = await customer_source(record["id"]).fetch_async(runtime_params)
+            ...     return {**record, "customer": rows[0]["data"] if rows else None}
+        """
+        return await in_fetch_thread(
+            lambda: literal(materialize_fetch(self.fetch(runtime_params, limit), self))
+        )
 
     @abstractmethod
     def health_check(self) -> bool:
@@ -241,12 +257,10 @@ class AsyncSource(BaseSource):
     """
 
     @abstractmethod
-    async def fetch_async(
-        self, runtime_params: Dict[str, Any], limit: Optional[int] = None
-    ) -> Iterable[Any]:
+    async def fetch_async(self, runtime_params: Any, limit: Optional[int] = None) -> Iterable[Any]:
         """Fetch this job's records; same contract as :meth:`BaseSource.fetch`."""
 
-    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> List[Any]:
+    def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> List[Any]:
         """Synchronous entry point for callers that are not async; runs ``fetch_async``."""
         from reflowfy.core.async_utils import run_coroutine_sync
 

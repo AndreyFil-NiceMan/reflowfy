@@ -132,7 +132,7 @@ def register(app: typer.Typer) -> None:
         ),
     ) -> None:
         """
-        Build and push Reflowfy images to a private registry (OpenShift Ready).
+        Build the service images and push them to your registry.
         """
         project = project or DEFAULT_PROJECT
         _build_images(require_registry(registry), project, push, no_cache=no_cache, custom_tag=tag)

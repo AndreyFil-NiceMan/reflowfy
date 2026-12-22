@@ -1,0 +1,103 @@
+feature = "Finding your way: the wrong folder, a mistyped or missing name, the help, the first steps after init"
+
+[[cover]]
+what = """Outside a project's root `reflowfy new` writes nothing and exits 1, and `new`, `test`
+and `validate` say where the project is (`Run: cd ...`) or to run `reflowfy init`. `new` in a
+project without src/ writes beside its pipelines/. `reflowfy test` names the closest pipeline
+for a mistyped name, and with no name lists the project's (exit 2, or 1 when a file of the project is broken)."""
+source = [
+    "reflowfy/cli/project.py",
+    "reflowfy/cli/commands/new_cmd.py",
+    "reflowfy/cli/commands/preview_inputs.py",
+    "reflowfy/cli/commands/test.py",
+    "reflowfy/cli/commands/validate.py",
+]
+unit = [
+    "tests/unit/test_cli_finding_your_way.py::TestWhereTheProjectIs::test_its_root",
+    "tests/unit/test_cli_finding_your_way.py::TestWhereTheProjectIs::test_a_project_without_src",
+    "tests/unit/test_cli_finding_your_way.py::TestWhereTheProjectIs::test_inside_it",
+    "tests/unit/test_cli_finding_your_way.py::TestWhereTheProjectIs::test_above_it",
+    "tests/unit/test_cli_finding_your_way.py::TestWhereTheProjectIs::test_a_folder_of_other_code_is_not_the_project",
+    "tests/unit/test_cli_finding_your_way.py::TestWhereTheProjectIs::test_a_project_with_no_pipeline_yet",
+    "tests/unit/test_cli_finding_your_way.py::TestWhereTheProjectIs::test_pipelines_under_another_name",
+    "tests/unit/test_cli_finding_your_way.py::TestWhereTheProjectIs::test_nowhere_near",
+    "tests/unit/test_cli_finding_your_way.py::TestWhereTheProjectIs::test_a_folder_that_cannot_be_read",
+    "tests/unit/test_cli_finding_your_way.py::test_new_outside_the_root_writes_nothing",
+    "tests/unit/test_cli_finding_your_way.py::TestTestCommand::test_a_mistyped_name",
+    "tests/unit/test_cli_finding_your_way.py::TestTestCommand::test_nothing_close_is_not_guessed",
+    "tests/unit/test_cli_finding_your_way.py::TestTestCommand::test_a_pipeline_that_did_not_load_is_not_a_typo",
+    "tests/unit/test_cli_finding_your_way.py::TestTestCommand::test_no_name_lists_them",
+    "tests/unit/test_cli_finding_your_way.py::TestTestCommand::test_no_name_in_an_empty_project",
+    "tests/unit/test_cli_finding_your_way.py::TestTestCommand::test_the_wrong_folder",
+    "tests/unit/test_cli_build_run_new.py::TestNew::test_component_files_are_valid_python",
+    "tests/unit/test_cli_build_run_new.py::TestNew::test_new_push_pipeline_writes_a_registering_push_pipeline",
+]
+e2e = [
+    "tests/e2e/cli/test_finding_your_way.py::test_the_wrong_folder_is_said_and_nothing_is_written",
+    "tests/e2e/cli/test_finding_your_way.py::test_a_folder_with_no_project_points_to_init",
+    "tests/e2e/cli/test_finding_your_way.py::test_a_mistyped_name_and_no_name",
+    "tests/e2e/cli/test_finding_your_way.py::test_a_broken_file_is_said_beside_the_names",
+    "tests/e2e/cli/test_finding_your_way.py::test_new_in_a_project_without_src_writes_beside_its_pipelines",
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_new_writes_every_component_and_its_tests_run",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_cancel.py::test_finding_the_way_in_the_distributed_project",
+]
+e2e_exempt = { "reflowfy/cli/project.py:55-56" = "a folder that may not be read: unit-tested", "reflowfy/cli/project.py:69-70" = "a current folder that may not be listed: unit-tested" }
+
+[cover.observability]
+none = "what the CLI prints on the author's terminal, with its exit code: nothing runs in a service"
+
+[[cover]]
+what = """`reflowfy` alone shows the help, whose commands are in the order of use, one line each."""
+source = [
+    "reflowfy/cli/main.py",
+    "reflowfy/cli/commands/build.py",
+    "reflowfy/cli/commands/check.py",
+    "reflowfy/cli/commands/deploy.py",
+    "reflowfy/cli/commands/run.py",
+    "reflowfy/cli/commands/skill_cmd.py",
+]
+unit = [
+    "tests/unit/test_cli_finding_your_way.py::TestHelp::test_alone_it_shows_the_help_in_the_order_of_use",
+    "tests/unit/test_cli_finding_your_way.py::TestHelp::test_so_do_the_groups",
+]
+e2e = ["tests/e2e/cli/test_finding_your_way.py::test_alone_it_shows_the_help"]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_cancel.py::test_finding_the_way_in_the_distributed_project",
+]
+
+[cover.observability]
+none = "help text on the author's terminal only: nothing runs in a service"
+
+[[cover]]
+what = """`reflowfy init` says to run the sample first and leaves .env for a deploy; the sample
+pipeline and the example transformation are short and use @transformation."""
+source = [
+    "reflowfy/cli/commands/init_cmd.py",
+    "reflowfy/templates/pipeline_template.py",
+    "reflowfy/templates/transformation_template.py",
+]
+unit = [
+    "tests/unit/test_cli_build_run_new.py::TestInit::test_scaffolds_a_project",
+    "tests/unit/test_cli_build_run_new.py::TestInit::test_an_older_sample_gets_no_test_of_the_new_one",
+    "tests/unit/test_cli_build_run_new.py::TestInit::test_the_step_to_change_folder_is_quoted",
+    "tests/unit/test_cli_build_run_new.py::TestInit::test_an_older_project_is_told_how_to_get_the_test_tools",
+    "tests/unit/test_pipeline_template.py::test_rendered_template_registers_with_a_params_type",
+    "tests/unit/test_pipeline_template.py::test_rendered_template_runs_its_transformations",
+    "tests/unit/test_pipeline_template.py::test_template_destination_is_the_console",
+    "tests/unit/test_templates_and_sources_gaps.py::TestTransformationTemplate::test_tags_every_record_with_the_execution",
+    "tests/unit/test_templates_and_sources_gaps.py::TestTransformationTemplate::test_strict_mode_fails_an_empty_batch",
+    "tests/unit/test_templates_and_sources_gaps.py::TestPipelineTemplate::test_uppercase_leaves_records_without_names_untouched",
+]
+e2e = [
+    "tests/e2e/cli/test_finding_your_way.py::test_the_next_steps_after_init_run_as_printed",
+    "tests/e2e/cli/test_finding_your_way.py::test_the_sample_step_marks_records_with_the_run",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_cancel.py::test_scaffolding_in_the_distributed_project",
+]
+e2e_exempt = { "reflowfy/templates/pipeline_template.py:1-82" = "init copies the template into the project, and that copy is what runs end to end", "reflowfy/templates/transformation_template.py:1-33" = "init copies the template into the project, and that copy is what runs end to end" }
+
+[cover.observability]
+none = "scaffolded files and printed next steps only: nothing runs in a service"

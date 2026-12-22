@@ -206,7 +206,6 @@ class TestAsking:
 
     def test_a_query_is_timed_and_logged_at_debug(self, caplog: Any) -> None:
         queries, _ = asking([])
-        timed = metrics.analytics_query_seconds.labels(query="pipeline_errors")
 
         def count() -> float:
             [sample] = [

@@ -216,3 +216,50 @@ def test_module_level_load_query_uses_cwd(tmp_path: Path, monkeypatch: Any) -> N
 
     assert load_query("global.json") == {"a": 1}
     assert load_query_text("global.json") == '{"a": 1}'
+
+
+def _call_from(path: Path, name: str, *args: Any) -> Any:
+    """Call the module-level ``name`` from a file at ``path``, as a project's module does."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"from reflowfy import {name}\n\ndef call(*args):\n    return {name}(*args)\n")
+    scope: Any = {"__file__": str(path)}
+    exec(compile(path.read_text(), str(path), "exec"), scope)
+    return scope["call"](*args)
+
+
+def test_module_level_load_query_finds_the_projects_src_queries(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The scaffold's layout: run from the project folder, the queries are in src/queries."""
+    queries = tmp_path / "src" / "queries" / "sub"
+    queries.mkdir(parents=True)
+    (queries / "customer.json").write_text('{"a": "{{ id }}"}')
+    monkeypatch.chdir(tmp_path)
+    step = tmp_path / "src" / "transformations" / "add_customer.py"
+
+    assert _call_from(step, "load_query", "customer.json") == {"a": "{{ id }}"}
+    assert _call_from(step, "load_query_text", "customer.json") == '{"a": "{{ id }}"}'
+    # A helper outside the project (an installed package) finds them too.
+    helper = tmp_path.parent / f"{tmp_path.name}-installed" / "helper.py"
+    assert _call_from(helper, "load_query", "customer.json") == {"a": "{{ id }}"}
+
+
+def test_module_level_load_query_still_reads_the_current_folder(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A queries/ folder above the caller without the file does not hide <cwd>/queries."""
+    (tmp_path / "src" / "queries").mkdir(parents=True)
+    (tmp_path / "queries").mkdir()
+    (tmp_path / "queries" / "q.sql").write_text("SELECT 1")
+    monkeypatch.chdir(tmp_path)
+    step = tmp_path / "src" / "transformations" / "t.py"
+
+    assert _call_from(step, "load_query", "q.sql") == "SELECT 1"
+    with pytest.raises(FileNotFoundError, match="src/queries"):
+        _call_from(step, "load_query", "missing.sql")
+
+
+def test_module_level_load_query_with_no_folder_anywhere(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(FileNotFoundError, match="missing.sql"):
+        _call_from(tmp_path / "t.py", "load_query", "missing.sql")

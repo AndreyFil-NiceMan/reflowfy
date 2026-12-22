@@ -67,7 +67,7 @@ def test_the_scaffold_compose_reaches_services_on_the_host(temp_workspace):
     with open("src/pipelines/test_project.py") as handle:
         starter = handle.read()
     assert "/test endpoint" not in starter
-    assert "POST /pipelines/test_project/run" in starter
+    assert "reflowfy test test_project" in starter
 
 
 def test_reflowfy_new_pipeline(temp_workspace):

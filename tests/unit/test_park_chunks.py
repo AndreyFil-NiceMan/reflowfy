@@ -5,7 +5,7 @@ import os
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, delete, select
+from sqlalchemy import create_engine, delete, event, select
 from sqlalchemy.orm import Session
 
 from reflowfy.reflow_manager.job_manager import JobManager
@@ -81,6 +81,33 @@ async def test_restart_reads_persisted_format_and_requested_window(storage, monk
         assert (plan.records_input, plan.runtime_params) == (220, {"p": [9]})
     if chunked:
         assert await worker._load_park_plan(job, 999, 2) is None
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+async def test_resuming_never_unpacks_the_records_in_the_database(storage, monkeypatch, chunked):
+    """json_array_elements over the saved plan took PostgreSQL 24 times the plan's size on
+    every resume. The column is read as it is, whatever the database."""
+    worker, _db, job = storage
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", "1" if chunked else "0")
+    assert await worker._save_park_plan(
+        job, "owner", ParkPlan([{"i": i} for i in range(150)], {}, [])
+    )
+    monkeypatch.setattr(worker._engine.dialect, "name", "postgresql")
+    statements = []
+    event.listen(
+        worker._engine.sync_engine,
+        "before_cursor_execute",
+        lambda conn, cursor, statement, *_: statements.append(statement),
+    )
+
+    plan = await worker._load_park_plan(job, 140, 2)
+
+    start = 140 - plan.offset
+    assert plan.records[start : start + 2] == [{"i": 140}, {"i": 141}]
+    assert plan.total == 150
+    assert statements and not any("json_" in s for s in statements), statements
+    assert len(statements) == (2 if chunked else 1)
+    assert await worker._load_park_plan("no-such-job", 0, 1) is None
 
 
 async def test_partial_chunk_save_rolls_back_and_fences_replacement(storage, monkeypatch):

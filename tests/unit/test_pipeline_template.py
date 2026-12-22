@@ -91,18 +91,15 @@ def test_rendered_template_runs_its_transformations(rendered, isolated_registry)
 
     assert report.ok, report.error
     assert report.fetched == 50
-    # mock_source(batch_size=10): 5 jobs, each running the same three steps.
+    # mock_source(batch_size=10): 5 jobs, each running the same two steps.
     assert [s.name for s in report.applied] == [
         "filter_active_users",
         "uppercase_names",
-        "add_processing_info",
     ] * 5
     assert report.transformed, "sample data should contain active users"
     for record in report.transformed:
         assert record["data"]["active"] is True
         assert record["data"]["first_name"] == record["data"]["first_name"].upper()
-        assert record["_processed_by"] == "reflowfy"
-        assert record["_execution_id"] != "unknown"
     assert len(module.SAMPLE_DATA) == 500
 
 
@@ -128,3 +125,13 @@ def test_template_sends_through_destination(rendered, isolated_registry, monkeyp
     assert report.sent_count == 2  # mock_source(batch_size=10) -> 2 jobs
     sent = [r for call in sink.send_with_retry.call_args_list for r in call.args[0]]
     assert sent == report.transformed
+
+
+def test_every_scaffolded_hook_is_marked_override(rendered):
+    """@override is what makes a type checker report a misspelled hook."""
+    from reflowfy.cli.commands.new_cmd import _push_pipeline_source
+
+    for text in (rendered.read_text(), _push_pipeline_source("orders", "OrdersPipeline")):
+        lines = [line.strip() for line in text.splitlines()]
+        hooks = [n for n, line in enumerate(lines) if line.startswith("def define_")]
+        assert hooks and all(lines[n - 1] == "@override" for n in hooks)
