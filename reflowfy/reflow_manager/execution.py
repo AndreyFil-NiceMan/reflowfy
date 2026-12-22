@@ -244,9 +244,9 @@ class ExecutionManager:
         return query.first()
 
     def list_executions(
-        self, page: "ExecutionPage", limit: int = 50, offset: int = 0
+        self, page: "ExecutionPage", limit: Optional[int] = 50, offset: int = 0
     ) -> List[Execution]:
-        """Executions, newest first, filtered by ``page``.
+        """Executions, newest first, filtered by ``page`` (``limit`` None: all).
 
         Raises ``LookupError`` when ``page.before`` names no execution.
         """

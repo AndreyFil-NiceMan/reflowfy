@@ -167,9 +167,7 @@ class LiveFeed:
             manager = make_manager(db)
             find = manager.execution_manager.list_executions
             newest = find(ExecutionPage(), limit=EXECUTIONS_FOLLOWED)
-            still_open = find(
-                ExecutionPage(states=list(ExecutionState.ACTIVE)), limit=EXECUTIONS_FOLLOWED
-            )
+            still_open = find(ExecutionPage(states=list(ExecutionState.ACTIVE)), limit=None)
             read = {e.execution_id: e.summary_dict() for e in [*still_open, *newest]}
             moving = [key for key, row in read.items() if self._counts_may_move(key, row)]
             counted = manager.job_manager.counts_by_execution(moving)

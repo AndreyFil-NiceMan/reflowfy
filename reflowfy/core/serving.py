@@ -19,6 +19,9 @@ STARTUP_FAILURE = 3
 
 # What ends each open stream. Called from the signal handler, so each only schedules.
 _open_streams: Set[Callable[[], None]] = set()
+# The server was told to exit. It goes on taking requests for a moment after that, so a
+# stream may still be opened: it ends at once.
+_exiting = False
 
 
 async def until_exit(chunks: AsyncGenerator[bytes, None]) -> AsyncGenerator[bytes, None]:
@@ -33,7 +36,7 @@ async def until_exit(chunks: AsyncGenerator[bytes, None]) -> AsyncGenerator[byte
     leave = asyncio.ensure_future(exiting.wait())
     following: Optional["asyncio.Future[bytes]"] = None
     try:
-        while True:
+        while not _exiting:
             following = asyncio.ensure_future(chunks.__anext__())
             await asyncio.wait({following, leave}, return_when=asyncio.FIRST_COMPLETED)
             if not following.done():
@@ -54,7 +57,10 @@ async def until_exit(chunks: AsyncGenerator[bytes, None]) -> AsyncGenerator[byte
 
 
 def end_streams() -> None:
-    """End every stream open through :func:`until_exit` (safe in a signal handler)."""
+    """End every stream sent through :func:`until_exit`, open now or opened from now on
+    (safe in a signal handler)."""
+    global _exiting
+    _exiting = True
     for end in list(_open_streams):
         end()
 

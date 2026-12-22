@@ -7,6 +7,7 @@ import logging
 import signal
 import socket
 import threading
+import time
 from datetime import datetime, timedelta
 from typing import Any, AsyncGenerator, Dict, List, Tuple
 
@@ -23,6 +24,12 @@ from reflowfy.reflow_manager.live_feed import LiveFeed
 from reflowfy.store.models import Base, Execution, Job
 
 T0 = datetime(2026, 12, 1, 12, 0, 0)
+
+
+@pytest.fixture(autouse=True)
+def _not_exiting(monkeypatch):
+    """A server told to exit stays so for its process; here that is the tests'."""
+    monkeypatch.setattr(serving, "_exiting", False)
 
 
 @pytest.fixture
@@ -126,10 +133,19 @@ class TestFeed:
 
     async def test_an_open_run_older_than_the_list_is_followed(self, sessions, monkeypatch):
         monkeypatch.setattr(live_feed, "EXECUTIONS_FOLLOWED", 1)
-        _add(sessions, _execution("old"), _execution("new", "completed", 5))
+        _add(
+            sessions,
+            _execution("old"),
+            _execution("older", "paused", -5),
+            _execution("new", "completed", 5),
+        )
         feed = LiveFeed(sessions)
         stream = feed.stream(None)
-        assert {row["execution_id"] for row in (await _next(stream))[1]} == {"old", "new"}
+        assert {row["execution_id"] for row in (await _next(stream))[1]} == {
+            "old",
+            "older",
+            "new",
+        }
         await stream.aclose()
         await _stopped(feed)
 
@@ -239,6 +255,28 @@ class TestFeed:
         await stream.aclose()
         await _stopped(feed)
 
+    async def test_a_slow_read_is_followed_by_a_longer_rest(self, sessions, monkeypatch):
+        monkeypatch.setattr(live_feed, "REST_PER_READ", 5.0)
+        feed = LiveFeed(sessions)
+        real, reads = feed._read, []
+
+        def slow(open_runs: Any) -> Any:
+            began = time.monotonic()
+            time.sleep(0.05)
+            answer = real(open_runs)
+            reads.append((began, time.monotonic()))
+            return answer
+
+        monkeypatch.setattr(feed, "_read", slow)
+        stream = feed.stream(None)
+        await stream.__anext__()
+        while len(reads) < 2:
+            await asyncio.sleep(0.01)
+        (_, ended), (next_began, _) = reads
+        assert next_began - ended >= 5 * 0.05
+        await stream.aclose()
+        await _stopped(feed)
+
     async def test_open_streams_are_counted(self, sessions):
         before = live_feed.live_streams._value.get()
         feed = LiveFeed(sessions)
@@ -286,6 +324,28 @@ class TestUntilExit:
         with pytest.raises(StopAsyncIteration):
             await asyncio.wait_for(stream.__anext__(), 5)
         assert closed == [True]
+
+    async def test_one_opened_after_the_signal_ends_at_once(self):
+        """The server still takes requests until it looks at the signal."""
+
+        async def endless() -> AsyncGenerator[bytes, None]:
+            while True:
+                yield b"1"
+
+        serving.end_streams()
+        assert [chunk async for chunk in serving.until_exit(endless())] == []
+        assert serving._open_streams == set()
+
+    async def test_one_that_never_waits_ends_too(self):
+        async def endless() -> AsyncGenerator[bytes, None]:
+            while True:
+                yield b"1"
+
+        stream = serving.until_exit(endless())
+        assert await stream.__anext__() == b"1"
+        serving.end_streams()
+        with pytest.raises(StopAsyncIteration):
+            await stream.__anext__()
 
 
 class TestServer:

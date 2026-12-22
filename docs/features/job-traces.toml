@@ -411,13 +411,15 @@ none = "Two more reads through Queries.rows, which already times, counts and log
 
 [[cover]]
 what = """GET /events streams the executions as they change, as server-sent events: the manager
-reads them once a second for every open console together, only while one watches, and sends the
+reads them once a second (less often when a read is slow: it rests five times as long) for every
+open console together, only while one watches, and sends the
 rows that changed, with the stats of the run on the screen; the API passes the stream on with
 the token. A failed read ends the streams, so consoles poll until one opens again; a service
-told to stop ends its open streams first, so none holds the stop. Request spans leave it out."""
+told to stop ends its open streams first, and any opened after that at once, so none holds the stop. Request spans leave it out."""
 source = [
     "reflowfy/reflow_manager/live_feed.py",
     "reflowfy/reflow_manager/event_routes.py",
+    "reflowfy/reflow_manager/execution.py",
     "reflowfy/reflow_manager/app.py",
     "reflowfy/api/event_routes.py",
     "reflowfy/api/app.py",
@@ -436,7 +438,10 @@ unit = [
     "tests/unit/test_live_feed.py::TestFeed::test_credentials_are_hidden",
     "tests/unit/test_live_feed.py::TestFeed::test_a_quiet_stream_is_kept_open",
     "tests/unit/test_live_feed.py::TestFeed::test_a_failed_read_ends_the_streams_and_a_new_one_starts_over",
+    "tests/unit/test_live_feed.py::TestFeed::test_a_slow_read_is_followed_by_a_longer_rest",
     "tests/unit/test_live_feed.py::TestFeed::test_open_streams_are_counted",
+    "tests/unit/test_live_feed.py::TestUntilExit::test_one_opened_after_the_signal_ends_at_once",
+    "tests/unit/test_live_feed.py::TestUntilExit::test_one_that_never_waits_ends_too",
     "tests/unit/test_live_feed.py::TestUntilExit::test_ends_when_the_source_ends",
     "tests/unit/test_live_feed.py::TestUntilExit::test_a_source_that_raises_raises",
     "tests/unit/test_live_feed.py::TestUntilExit::test_told_to_exit_it_ends_and_closes_its_source",
@@ -463,7 +468,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_live_updates.py::test_the_jobs_the_workers_finish_are_told_as_they_do",
 ]
-e2e_exempt = { "reflowfy/core/serving.py:80-81" = "Ctrl-C in a terminal; the e2e services stop on SIGTERM; unit-tested (test_ctrl_c_is_an_ordinary_stop)", "reflowfy/core/serving.py:82-83" = "a server that could not start (its port taken): the container would not come up, and one stopped by SIGTERM ends inside run(), where uvicorn raises the signal again; unit-tested (test_a_server_that_cannot_start_exits_as_uvicorn_does)", "reflowfy/api/event_routes.py:72-74" = "a manager from before the route, or with another token, during an upgrade; the e2e stack runs one version; unit-tested (test_no_stream_from_the_manager_is_a_502)" }
+e2e_exempt = { "reflowfy/core/serving.py:86-87" = "Ctrl-C in a terminal; the e2e services stop on SIGTERM; unit-tested (test_ctrl_c_is_an_ordinary_stop)", "reflowfy/core/serving.py:88-89" = "a server that could not start (its port taken): the container would not come up, and one stopped by SIGTERM ends inside run(), where uvicorn raises the signal again; unit-tested (test_a_server_that_cannot_start_exits_as_uvicorn_does)", "reflowfy/api/event_routes.py:72-74" = "a manager from before the route, or with another token, during an upgrade; the e2e stack runs one version; unit-tested (test_no_stream_from_the_manager_is_a_502)" }
 
 [cover.observability]
 logs = ["live_feed_started", "live_feed_stopped", "live_feed_failed", "live_stream_unavailable", "live_stream_lost"]
