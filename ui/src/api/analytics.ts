@@ -165,6 +165,67 @@ export function dailyRuns(p: Pipeline, range: RangeKey): DailyRow[] {
   })
 }
 
+// ---- GET /analytics/overview and /analytics/pipelines -------------------------------------------
+
+/** Every pipeline's finished jobs over a range. `failures` counts attempts; `days` holds hours
+ * for the last 24. */
+export interface OverviewHistory {
+  jobs: number
+  failures: number
+  success_rate: number | null
+  records_out: number
+  top_failing: A.PipelineFailures[]
+  days: DailyRow[]
+}
+
+export function overviewHistory(pipelines: Pipeline[], range: RangeKey): OverviewHistory {
+  const each = pipelines.map((p) => ({ pipeline: p.name, days: dailyRuns(p, range) }))
+  const days = each[0].days.map((d, i) => ({
+    at: d.at,
+    jobs: each.reduce((a, p) => a + p.days[i].jobs, 0),
+    failed: each.reduce((a, p) => a + p.days[i].failed, 0),
+  }))
+  const jobs = days.reduce((a, d) => a + d.jobs, 0)
+  const failures = days.reduce((a, d) => a + d.failed, 0)
+  return {
+    jobs,
+    failures,
+    success_rate: 1 - failures / jobs,
+    records_out: jobs * 840,
+    top_failing: each
+      .map((p) => ({ pipeline: p.pipeline, failures: p.days.reduce((a, d) => a + d.failed, 0) }))
+      .sort((a, b) => b.failures - a.failures),
+    days,
+  }
+}
+
+export function pipelineSummaries(pipelines: Pipeline[], range: RangeKey): Map<string, A.PipelineHistory> {
+  return new Map(
+    pipelines.map((p) => {
+      const days = dailyRuns(p, range)
+      const r = rng(hash(p.name + 'summary' + range))
+      const runs = 20 + Math.round(r() * 200)
+      const failed = Math.round(runs * r() * 0.08)
+      const p50 = 200 + r() * 2_000
+      const summary: A.PipelineHistory = {
+        pipeline: p.name,
+        runs,
+        runs_by_state: { completed: runs - failed, failed },
+        success_rate: (runs - failed) / runs,
+        records_in: runs * 5_000,
+        records_out: runs * 4_950,
+        jobs: days.reduce((a, d) => a + d.jobs, 0),
+        job_p50_ms: p50,
+        job_p95_ms: p50 * (2 + r() * 2),
+        last_run_at: new Date(NOW).toISOString(),
+        last_state: 'completed',
+        daily_jobs: days.map((d) => ({ day: d.at, jobs: d.jobs })),
+      }
+      return [p.name, summary]
+    }),
+  )
+}
+
 // ---- GET /analytics/system and /analytics/status -------------------------------------------------
 
 /** Points of the last hour, one a minute, wandering around `level`. */
@@ -255,7 +316,7 @@ export function jobTrace(job: Job, p: Pipeline | undefined): A.JobTrace {
     })
   add('process_job', null, 0, total, { outcome: s.skip_reason ? 'skipped' : job.state, batch: job.batch_number }, failed)
   let t = Math.round(total * 0.18)
-  add('source.fetch', 's0', 0, t, { source: p?.source.type ?? job.source.type, records_out: s.records_fetched })
+  add('source.fetch', 's0', 0, t, { source: p?.source.type ?? job.source?.type, records_out: s.records_fetched })
   for (const st of s.steps) {
     const retries = s.step_retries[st.name] ?? 0
     const events = Array.from({ length: retries }, (_, i) => ({

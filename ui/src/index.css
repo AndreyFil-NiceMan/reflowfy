@@ -2365,6 +2365,10 @@ dialog[open] {
   align-items: center;
 }
 
+.pipe-row-history {
+  grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(0, 1fr) auto;
+}
+
 .pipe-row:hover {
   background: #fafbfd;
 }
@@ -3889,6 +3893,40 @@ kbd {
 .minibars .bad {
   background: var(--fail);
   border-radius: 2px 2px 0 0;
+}
+
+.bars-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s-3);
+  margin-top: 6px;
+  font-size: var(--t-12);
+  color: var(--ink-3);
+}
+
+.history-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+
+.history-grid > div + div {
+  border-left: 1px solid var(--line);
+}
+
+.history-side {
+  font-size: var(--t-13);
+  padding: var(--s-3) var(--s-4) 0;
+}
+
+@media (max-width: 860px) {
+  .history-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .history-grid > div + div {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
 }
 
 .err-list {

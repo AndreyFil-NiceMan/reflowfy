@@ -1,8 +1,10 @@
 // The console's reads of /analytics/* (run history in ClickHouse), each answer shaped as the
 // row the screens already draw. The mock's stand-ins for the same routes are in analytics.ts.
 import { call } from './client'
+import { fromAttempt } from './live'
 import type * as A from './schema'
-import type { DailyRow, ErrorRow, RangeKey, StepRow } from './analytics'
+import type { Job } from './types'
+import type { DailyRow, ErrorRow, OverviewHistory, RangeKey, StepRow } from './analytics'
 import { NEVER_RETRIED, RANGE_HOURS } from './analytics'
 
 const none = {}
@@ -106,12 +108,50 @@ export async function daily(pipeline: string, range: RangeKey, maxDays: number, 
     call('GET /analytics/pipelines/{pipeline_name}/timeseries', { pipeline_name: pipeline }, { query: { ...query, metric } })
   const [jobs, failures] = await Promise.all([read('jobs'), read('failures')])
   const at = (points: A.Point[]) => new Map(points.map((p) => [Date.parse(p.at), p.value ?? 0]))
-  const jobsAt = at(jobs.points)
-  const failedAt = at(failures.points)
-  const first = Math.floor(Date.parse(query.from) / step) * step
+  return everyInterval(query.from, now, step, at(jobs.points), at(failures.points))
+}
+
+/** One row per interval from `from` to `now`, a zero where nothing finished. */
+function everyInterval(from: string, now: number, step: number, jobs: Map<number, number>, failed: Map<number, number>): DailyRow[] {
   const rows: DailyRow[] = []
-  for (let t = first; t <= now; t += step) rows.push({ at: new Date(t).toISOString(), jobs: jobsAt.get(t) ?? 0, failed: failedAt.get(t) ?? 0 })
+  for (let t = Math.floor(Date.parse(from) / step) * step; t <= now; t += step)
+    rows.push({ at: new Date(t).toISOString(), jobs: jobs.get(t) ?? 0, failed: failed.get(t) ?? 0 })
   return rows
+}
+
+/** Every pipeline's jobs over the range: `GET /analytics/overview`, its hours added up per day
+ * past 24 h. */
+export async function overview(range: RangeKey, maxDays: number, now = Date.now()): Promise<OverviewHistory> {
+  const query = fromRange(range, maxDays, now)
+  const answer = await call('GET /analytics/overview', none, { query })
+  const step = range === '24h' ? HOUR : DAY
+  const jobs = new Map<number, number>()
+  const failed = new Map<number, number>()
+  for (const h of answer.hourly) {
+    const t = Math.floor(Date.parse(h.hour) / step) * step
+    jobs.set(t, (jobs.get(t) ?? 0) + Object.values(h.jobs).reduce((a, b) => a + b, 0))
+    failed.set(t, (failed.get(t) ?? 0) + (h.jobs.failed ?? 0))
+  }
+  return {
+    jobs: answer.jobs,
+    failures: answer.failures,
+    success_rate: answer.success_rate,
+    records_out: answer.records_out,
+    top_failing: answer.top_failing,
+    days: everyInterval(query.from, now, step, jobs, failed),
+  }
+}
+
+/** Each pipeline's runs over the range, by its name: `GET /analytics/pipelines`. */
+export async function pipelines(range: RangeKey, maxDays: number): Promise<Map<string, A.PipelineHistory>> {
+  const answer = await call('GET /analytics/pipelines', none, { query: fromRange(range, maxDays) })
+  return new Map(answer.pipelines.map((p) => [p.pipeline, p]))
+}
+
+/** Every finished attempt of a job, newest first: `GET /analytics/jobs/{id}`. */
+export async function jobAttempts(jobId: string, executionId: string): Promise<Job[]> {
+  const answer = await call('GET /analytics/jobs/{job_id}', { job_id: jobId }, { query: { execution_id: executionId } })
+  return answer.attempts.map(fromAttempt)
 }
 
 /** What a job did, span by span; `traceId`: one of its earlier runs, else the newest. */

@@ -1,14 +1,17 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ArrowRight, CircleAlert, Clock3, Pause } from 'lucide-react'
-import { errorsFor, overview, useDayOnOpen, useStore } from '../api/store'
+import { overviewHistory, rangeAllowed, type RangeKey } from '../api/analytics'
+import * as historyRead from '../api/history'
+import { errorsFor, overview, useDayOnOpen, useMaxRangeDays, useStore } from '../api/store'
 import type { Execution, Schedule } from '../api/types'
+import { useHistory } from '../api/useHistory'
 import { Crumbs } from '../components/Crumbs'
-import { Capacity, Flap, JobFlow, MiniPlate, Remark, Skeleton, Spark, StateBadge, useLoaded, useNow } from '../components/bits'
+import { Capacity, Empty, Flap, JobBars, JobFlow, MiniPlate, Remark, Skeleton, Spark, StateBadge, useLoaded, useNow } from '../components/bits'
 import { RunTimeline } from '../components/RunTimeline'
-import { SyncedAgo } from '../components/levels'
+import { RangePicker, SyncedAgo, useLevel } from '../components/levels'
 import { ThroughputChart } from '../components/ThroughputChart'
-import { ago, clock, countdown, cronText, duration, num, short, triggerLabel } from '../lib/format'
+import { ago, clock, countdown, cronText, duration, num, rate, short, triggerLabel } from '../lib/format'
 
 export function NowRunningBoard({
   rows,
@@ -206,6 +209,91 @@ export function NextRunsBoard({ schedules, limit = 8 }: { schedules: Schedule[];
   )
 }
 
+/** Every pipeline's jobs over days or weeks: `GET /analytics/overview`. A deployment without
+ * history has nothing past the last 24 hours, which the panels above show. */
+function HistoryPanel() {
+  const pipelines = useStore((s) => s.pipelines)
+  const { history } = useLevel()
+  const maxDays = useMaxRangeDays()
+  const [picked, setRange] = useState<RangeKey>('7d')
+  const range: RangeKey = rangeAllowed(picked, history, maxDays) ? picked : '24h'
+  const read = useHistory(`overview ${range}`, () => historyRead.overview(range, maxDays), () => overviewHistory(pipelines, range), history)
+  if (!history) return null
+  const h = read.data
+  const failing = h?.top_failing.slice(0, 5) ?? []
+  const per = range === '24h' ? 'hour' : 'day'
+  return (
+    <section className="panel" aria-labelledby="h-history">
+      <div className="panel-head">
+        <h2 id="h-history">History</h2>
+        <SyncedAgo />
+        <div className="right">
+          <RangePicker value={range} onChange={setRange} />
+        </div>
+      </div>
+      {read.error ? (
+        <Empty title="The history could not be read">{read.error}</Empty>
+      ) : !h ? (
+        <div className="panel-body">
+          <Skeleton rows={5} />
+        </div>
+      ) : h.jobs === 0 ? (
+        <p className="empty">No job finished in this range.</p>
+      ) : (
+        <div className="history-grid">
+          <div>
+            <dl className="totals" aria-label="Totals of the range">
+              <div>
+                <dt>Jobs finished</dt>
+                <dd className="num">{num(h.jobs)}</dd>
+              </div>
+              <div>
+                <dt>Succeeded</dt>
+                <dd className="num">{rate(h.success_rate)}</dd>
+              </div>
+              <div>
+                <dt>Failed attempts</dt>
+                <dd className={h.failures > 0 ? 'num fail' : 'num'}>{num(h.failures)}</dd>
+              </div>
+              <div>
+                <dt>Records out</dt>
+                <dd className="num">{short(h.records_out)}</dd>
+              </div>
+            </dl>
+            <div className="panel-body">
+              <JobBars days={h.days} per={per} />
+              <div className="bars-axis num">
+                <span>{per === 'hour' ? clock(h.days[0].at) : day(h.days[0].at)}</span>
+                <span>jobs per {per}, failed in red</span>
+                <span>now</span>
+              </div>
+            </div>
+          </div>
+          <div>
+            <h3 className="history-side">Most failures</h3>
+            {failing.length === 0 ? (
+              <p className="empty">No job failed.</p>
+            ) : (
+              <ul className="err-list">
+                {failing.map((f) => (
+                  <li key={f.pipeline}>
+                    <Link className="primary-cell" to={`/pipelines/${f.pipeline}`}>
+                      {f.pipeline}
+                    </Link>
+                    <span className="num">{num(f.failures)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
+const day = (at: string) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+
 export function Overview() {
   useDayOnOpen()
   const executions = useStore((s) => s.executions)
@@ -345,6 +433,8 @@ export function Overview() {
           </ul>
         </section>
       )}
+
+      <HistoryPanel />
 
       <div className="grid-2-even">
         <section className="panel" aria-labelledby="h-failures">

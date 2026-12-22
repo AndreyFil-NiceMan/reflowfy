@@ -249,6 +249,61 @@ test('a finished run’s steps are read back from the history', async ({ page, r
   }).toPass({ timeout: 45_000 })
 })
 
+test('the overview and the pipelines list read their trends from the history', async ({ page, request }) => {
+  const status = await request.get(`${API}/analytics/status`, { failOnStatusCode: false })
+  test.skip(!status.ok(), 'this deployment keeps no history (ANALYTICS_ENABLED is off)')
+  await startRun(page, 'e2e_ui_gateway')
+  await expect(header(page)).toContainText('Completed', { timeout: 30_000 })
+  await expect(async () => {
+    await open(page, '/pipelines')
+    await page.reload()
+    const row = page.locator('.pipe-row').filter({ has: page.getByRole('link', { name: 'e2e_ui_gateway', exact: true }) })
+    await expect(row).toContainText(/Succeeded · 7 days\d+(\.\d)?%p95/, { timeout: 3_000 })
+  }).toPass({ timeout: 45_000 })
+  await open(page, '/')
+  const panel = page.getByRole('region', { name: 'History', exact: true })
+  await expect(panel.getByLabel('Totals of the range')).toContainText(/Jobs finished[1-9]/)
+  await panel.getByRole('button', { name: '24 h' }).click()
+  await expect(panel.getByRole('img', { name: 'Jobs per hour, failed in red' })).toBeVisible()
+})
+
+test('a run Postgres no longer holds opens its jobs from the history', async ({ page, request, errors }) => {
+  const status = await request.get(`${API}/analytics/status`, { failOnStatusCode: false })
+  test.skip(!status.ok(), 'this deployment keeps no history (ANALYTICS_ENABLED is off)')
+  await startRun(page, 'e2e_ui_gateway')
+  await expect(header(page)).toContainText('Completed', { timeout: 30_000 })
+  const id = /executions\/([^/?#]+)/.exec(page.url())![1]
+  await expect(async () => {
+    expect((await request.get(`${API}/analytics/executions/${id}/jobs`)).ok()).toBe(true)
+    expect((await (await request.get(`${API}/analytics/executions/${id}/jobs`)).json()).jobs).not.toHaveLength(0)
+  }).toPass({ timeout: 45_000 })
+  // Purging takes a day; the browser is told what the API answers after it, for this run alone.
+  const purged = (path: string) => path === `/executions/${id}` || path.startsWith(`/executions/${id}/`)
+  await page.route(
+    (url) => purged(url.pathname),
+    (route) => route.fulfill({ status: 404, json: { detail: 'Execution not found' } }),
+  )
+  await page.route(
+    (url) => url.pathname === '/analytics/executions' || url.pathname === '/executions',
+    async (route) => {
+      const answer = await route.fetch()
+      const body = await answer.json()
+      const left = (rows: { execution_id: string }[]) => rows.filter((e) => e.execution_id !== id)
+      await route.fulfill({ response: answer, json: Array.isArray(body) ? left(body) : { ...body, executions: left(body.executions) } })
+    },
+  )
+  await page.reload()
+  await expect(page.getByRole('note')).toContainText('Shown from history')
+  await page.getByRole('button', { name: /^Open job/ }).first().click()
+  const job = page.getByRole('dialog')
+  await expect(job).toContainText('ui_gateway_skip_three')
+  await expect(job).toContainText('ConsoleDestination')
+  await expect(job.getByRole('region', { name: 'Trace' })).toBeVisible()
+  // The browser logs the 404s this test answered with; any other error still fails it.
+  const answered = errors.filter((e) => e.includes('404') && e.includes(`/executions/${id}`))
+  for (const e of answered) errors.splice(errors.indexOf(e), 1)
+})
+
 test('a failed job shows its trace, and a retried one the run that failed', async ({ page, request }) => {
   const status = await request.get(`${API}/analytics/status`, { failOnStatusCode: false })
   test.skip(!status.ok() || !(await status.json()).telemetry, 'this deployment has no telemetry (TELEMETRY_ENABLED is off)')

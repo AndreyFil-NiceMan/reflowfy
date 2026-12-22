@@ -87,6 +87,11 @@ export function pct(part: number, whole: number): number {
   return whole <= 0 ? 0 : Math.round((part / whole) * 1000) / 10
 }
 
+/** A rate of `/analytics/*` (0 to 1); a dash when nothing ran. Rounded down, so 100% means all of them. */
+export function rate(value: number | null): string {
+  return value === null ? '—' : `${Math.floor(Math.round(value * 10_000) / 10) / 10}%`
+}
+
 /** "every 15 minutes" style reading of the cron shapes the mock uses. */
 export function cronText(cron: string): string {
   const [m, h] = cron.split(' ')

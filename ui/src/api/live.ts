@@ -307,7 +307,7 @@ function sliceOf(payload: Row): { type: string; slice: string } {
 
 const STEP_MODES: StepStat['mode'][] = ['sync', 'async', 'per_record', 'skipped', 'route', 'validate']
 
-function toStep(x: A.StepStats): StepStat {
+function toStep(x: A.StepStats | A.HistoryStep): StepStat {
   return {
     name: x.name,
     // Stored by the worker that ran the job: one of another version reads as sync.
@@ -341,6 +341,7 @@ export function toJob(r: A.JobRow): Job {
           : null,
     error_type: s.error_type ?? (r.error_message ? splitError(r.error_message).type : null),
     error_message: r.error_message ?? null,
+    error_traceback: r.error_traceback ?? null,
     source: sliceOf(r.job_payload),
     payload_truncated: obj(r.job_payload._truncated) as Record<string, number>,
     stats: {
@@ -373,6 +374,50 @@ export function toJob(r: A.JobRow): Job {
       destination_type: s.destination_type ?? null,
     },
   }
+}
+
+/** One finished attempt of `GET /analytics/jobs/{id}`, as the job drawer draws a job. */
+export function fromAttempt(a: A.HistoryJobAttempt): Job {
+  return {
+    job_id: a.job_id,
+    execution_id: a.execution_id,
+    // History names a job dropped by SkipJob `skipped`; its row in Postgres says completed.
+    state: a.outcome === 'skipped' ? 'completed' : (a.outcome as Job['state']),
+    batch_number: null,
+    attempts: a.attempts,
+    created_at: a.created_at,
+    updated_at: a.completed_at,
+    duration_ms: a.duration_ms,
+    error_type: a.error_type,
+    error_message: a.error_message,
+    error_traceback: a.error_traceback,
+    source: null,
+    payload_truncated: {},
+    stats: {
+      records_fetched: a.records_input,
+      records_sent: a.records_output,
+      records_skipped: a.records_skipped,
+      records_deduplicated: a.records_deduplicated,
+      record_skip_reasons: sumReasons(a.steps),
+      steps: a.steps.map(toStep),
+      step_retries: a.step_retries,
+      retry_count: a.retry_count,
+      trace_id: a.trace_id,
+      error_history: a.error_history.map((h) => ({ type: h.type, message: h.message, at: h.at ?? '' })),
+      retry_scheduled: false,
+      retry_in_seconds: null,
+      skip_reason: a.skip_reason,
+      started_pipelines: Object.fromEntries(Object.entries(a.started_pipelines).map(([name, runs]) => [name, { runs, records: null }])),
+      destinations: null,
+      destination_type: a.destination_type,
+    },
+  }
+}
+
+function sumReasons(steps: A.HistoryStep[]): Record<string, number> {
+  const total: Record<string, number> = {}
+  for (const s of steps) for (const [reason, n] of Object.entries(s.skip_reasons)) total[reason] = (total[reason] ?? 0) + n
+  return total
 }
 
 /** `GET /executions/{id}/errors?group=error_type` (and the groups of `/stats/errors`): one row
