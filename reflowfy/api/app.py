@@ -92,9 +92,9 @@ def create_app() -> FastAPI:
     async def health_check() -> Dict[str, Any]:
         return {"status": "healthy", "service": "reflowfy-api", "version": __version__}
 
-    # List all pipelines
+    # List all pipelines (plain def: get_transformation_names() runs the user's hooks)
     @app.get("/pipelines")
-    async def list_pipelines() -> Dict[str, Any]:
+    def list_pipelines() -> Dict[str, Any]:
         pipelines = pipeline_registry.list_all()
         return {
             "pipelines": [
