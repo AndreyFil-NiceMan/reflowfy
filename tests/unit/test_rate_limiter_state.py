@@ -89,11 +89,6 @@ def test_a_slow_rate_still_holds_one_whole_token(db, clock):
     assert state.max_tokens == 1.0  # never below one job, or nothing could ever pass
 
 
-def test_the_default_rate_applies_without_an_override(db, clock):
-    RateLimiter(db, default_rate=300).consume_tokens("p", count=0)
-    assert _state(db).refill_rate == 5.0
-
-
 def test_tokens_refill_with_elapsed_time(db, clock):
     limiter = RateLimiter(db)
     assert limiter.consume_tokens("p", rate_limit=120) is True

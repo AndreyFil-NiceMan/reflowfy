@@ -75,7 +75,6 @@ class DistributedExecutor:
         self,
         reflow_manager_url: str = "http://localhost:8001",
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
-        mode: Optional[str] = None,
     ):
         """
         Initialize distributed executor.
@@ -83,12 +82,9 @@ class DistributedExecutor:
         Args:
             reflow_manager_url: ReflowManager service URL
             timeout: HTTP request timeout
-            mode: Default execution mode ('local' or 'distributed'), when a call
-                does not name one; None leaves it to the manager's EXECUTION_MODE
         """
         self.reflow_manager_url = reflow_manager_url.rstrip("/")
         self.timeout = timeout
-        self.mode = mode
         self._client: Optional[httpx.Client] = None
 
     def _get_client(self) -> httpx.Client:
@@ -160,7 +156,7 @@ class DistributedExecutor:
                 "execution_id": execution_id,
                 "rate_limit": rate_limit,
                 "record_rate_limit": record_rate_limit_override,
-                "mode": mode or self.mode,
+                "mode": mode,
             }
             run_response = client.post(f"{self.reflow_manager_url}/run", json=run_request)
 

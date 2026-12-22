@@ -208,12 +208,3 @@ class TestS3Source:
         )
 
         assert source.config["endpoint_url"] == "http://minio:9000"
-
-
-class TestS3SourceIntegration:
-    """Integration-style tests (still mocked but more realistic)."""
-
-    def test_full_pipeline_simulation(self, mocker):
-        """Simulate a full pipeline flow with mocked S3."""
-        # This would be expanded for actual integration testing
-        pass

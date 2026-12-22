@@ -150,7 +150,7 @@ class TestIDBasedAPISource:
             body={"ids": [1, 2]},
             response_key="users",
         )
-        records = source._fetch_batch([1, 2])
+        records = source._fetch_batch()
 
         assert records == [{"data": {"id": 1}}, {"data": {"id": 2}}]
         _, kwargs = mock_client.request.call_args
@@ -173,7 +173,7 @@ class TestIDBasedAPISource:
             body="<query><id>1</id></query>",
             response_key="users",
         )
-        records = source._fetch_batch([1])
+        records = source._fetch_batch()
 
         assert records == [{"data": {"id": 1}}]
         _, kwargs = mock_client.request.call_args
@@ -194,7 +194,7 @@ class TestIDBasedAPISource:
             endpoint_template="/users/batch",
             method="POST",
         )
-        source._fetch_batch([9])
+        source._fetch_batch()
 
         _, kwargs = mock_client.request.call_args
         assert kwargs.get("json") is None

@@ -2,7 +2,7 @@
 
 import logging
 import threading
-from typing import Any, Dict, List, Optional, Type
+from typing import Any, Dict, Optional, Type
 
 logger = logging.getLogger(__name__)
 
@@ -84,34 +84,6 @@ class TransformationRegistry:
         """
         with self._registry_lock:
             return self._transformations.get(name)
-
-    def list_all(self) -> List[str]:
-        """
-        Get all registered transformation names.
-
-        Returns:
-            List of transformation names
-        """
-        with self._registry_lock:
-            return list(self._transformations.keys())
-
-    def exists(self, name: str) -> bool:
-        """
-        Check if a transformation is registered.
-
-        Args:
-            name: Transformation name
-
-        Returns:
-            True if transformation exists, False otherwise
-        """
-        with self._registry_lock:
-            return name in self._transformations
-
-    def clear(self) -> None:
-        """Clear all registered transformations (mainly for testing)."""
-        with self._registry_lock:
-            self._transformations.clear()
 
 
 # Global singleton instance

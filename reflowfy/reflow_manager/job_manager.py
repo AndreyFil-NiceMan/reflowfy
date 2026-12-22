@@ -429,9 +429,7 @@ class JobManager:
         self,
         job_id: str,
         state: str,
-        processed_records: Optional[int] = None,
         error_message: Optional[str] = None,
-        stats: Optional[Dict[str, Any]] = None,
     ) -> Optional[Job]:
         """
         Update job state.
@@ -445,12 +443,8 @@ class JobManager:
 
         if state in JobState.FINISHED:  # deduplicated is finished too
             update_data["completed_at"] = datetime.now(timezone.utc).replace(tzinfo=None)
-        if processed_records is not None:
-            update_data["processed_records"] = processed_records
         if error_message:
             update_data["error_message"] = error_message
-        if stats:
-            update_data["stats"] = stats
 
         updated = (
             self.db.query(Job)

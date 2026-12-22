@@ -1,0 +1,26 @@
+feature = "Remove code nothing calls"
+
+[[cover]]
+what = "unused parameters, methods and helpers are gone; limited and unlimited runs of a batch API source still deliver every record"
+source = [
+  "reflowfy/destinations/base.py",
+  "reflowfy/execution/distributed_executor.py",
+  "reflowfy/reflow_manager/job_manager.py",
+  "reflowfy/reflow_manager/local_dispatcher.py",
+  "reflowfy/reflow_manager/manager.py",
+  "reflowfy/reflow_manager/rate_limiter.py",
+  "reflowfy/sources/api.py",
+  "reflowfy/transformations/registry.py",
+]
+unit = [
+  "tests/unit/test_rate_limit_resolution.py::test_buckets_are_per_execution_and_deleted",
+  "tests/unit/test_job_manager_queries.py::test_update_job_state_to_completed",
+  "tests/unit/test_transformation_registry.py::test_subclass_without_a_name_is_not_registered",
+  "tests/unit/test_distributed_executor.py::TestExecute::test_success_forwards_the_run_and_reports_dispatched_jobs",
+  "tests/unit/sources/test_api_source.py::TestIDBasedAPISource::test_fetch_batch_sends_body_verbatim",
+]
+e2e = ["tests/e2e/test_round2_fixes.py::TestApiSourceResponseKey::test_a_limited_and_an_unlimited_run_deliver_the_same_records"]
+e2e_dist = ["tests/e2e_distributed/test_round2_fixes.py::test_a_limited_and_an_unlimited_run_deliver_the_same_records"]
+
+[cover.observability]
+none = "only code nothing called was removed: no outcome, log, metric or stat changes"

@@ -11,7 +11,6 @@ from reflowfy.reflow_manager.dispatcher import (
     OnSent,
     ShouldStop,
 )
-from reflowfy.reflow_manager.rate_limiter import RateLimiter
 
 if TYPE_CHECKING:
     from reflowfy.worker.executor import WorkerExecutor
@@ -34,9 +33,6 @@ class LocalDispatcher(BaseDispatcher):
     execution — and closed by :meth:`close` at the end of it: a Kafka producer
     belongs to the loop that started it.
     """
-
-    def __init__(self, rate_limiter: RateLimiter, db_session: Any = None):
-        super().__init__(rate_limiter)
 
     def _create_executor(self) -> "WorkerExecutor":
         """Create a fresh WorkerExecutor instance."""
