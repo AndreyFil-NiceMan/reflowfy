@@ -4,7 +4,9 @@ On SIGTERM uvicorn stops taking connections, then waits for every answer in prog
 the app's own shutdown runs. A stream has no end of its own, so one open console would hold
 that wait until the pod is killed, and the manager would never hand its runs over.
 :class:`StreamingServer` ends the open streams first; a stream is one the server can end when
-it is sent through :func:`until_exit`.
+it is sent through :func:`until_exit`. A client that has stopped reading (a suspended laptop, a
+stalled proxy) takes no end either, of a stream or of any large answer: what is not taken within
+``STOP_SECONDS`` is cut off.
 """
 
 import asyncio
@@ -13,6 +15,11 @@ from types import FrameType
 from typing import Any, AsyncGenerator, Callable, List, Optional, Set
 
 import uvicorn
+
+#: How long a stopping service waits for clients to take their answers (uvicorn's own default is
+#: for ever). The callers of an ordinary answer wait 10 s for it at most, and the manager needs
+#: the rest of its pod's 120 s to hand its runs over and let its hooks finish.
+STOP_SECONDS = 10
 
 #: The exit code uvicorn itself uses for a server that could not start.
 STARTUP_FAILURE = 3
@@ -66,7 +73,12 @@ def end_streams() -> None:
 
 
 class StreamingServer(uvicorn.Server):
-    """A uvicorn server that ends the open streams when it is told to exit."""
+    """A uvicorn server that ends the open streams when it is told to exit, and waits for
+    its clients no longer than ``STOP_SECONDS``."""
+
+    def __init__(self, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        config.timeout_graceful_shutdown = STOP_SECONDS
 
     def handle_exit(self, sig: int, frame: Optional[FrameType]) -> None:
         end_streams()

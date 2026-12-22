@@ -11,8 +11,8 @@ per-test ``run`` key (``/gaps/{run}/{name}``), so tests never see each other's r
 - ``e2e_r32f_pause_self``: ``jobs`` one-record jobs, sent to ``/gaps/{run}/paused``. The
   first job to start sleeps 1.2 s (so the dispatch loop checks the execution's state again at
   the next one's start); the second to start, whichever it is (the jobs of a plan are sent in
-  no promised order), pauses its own execution through ``manager_url`` and returns at once, so the next
-  jobs are claimed before the loop sees the pause: the worker hands them back
+  no promised order), pauses its own execution through ``manager_url`` and returns at once,
+  so the next jobs are claimed before the loop sees the pause: the worker hands them back
   (``job_paused``).
 - ``e2e_r32f_unhealthy_dedup``: ``enable_duplicate_records = False``; one job of three
   records to ``fan_out(/gaps/{run}/req, /gaps/{run}/opt, optional=[opt])``. With
