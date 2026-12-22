@@ -197,10 +197,11 @@ HTTP POST /run → API (FastAPI) ──┐
   and Elasticsearch lines keep them). `reflowfy run --build` uses Docker's cache; `run -d` prints
   the addresses `docker compose port` reports. The scaffolded `pyproject.toml` has `reflowfy[test]`
   in its `dev` group (the images sync `--no-dev`). Map: `docs/features/everyday-loop.toml`.
-  A project's root is a folder with `src/<component>/` (or the component folders themselves, for a
-  project without `src/`): `cli/project.components_dir()`. Elsewhere `new` writes nothing and exits
-  1, and `new`, `test` and `validate` print `not_in_project()`: `Run: cd <the project>`, looking up
-  and one folder down. `reflowfy test` with no name lists the pipelines (exit 2);
+  A project's root holds `src/pipelines/` (or `pipelines/` itself, for a project without `src/`; the
+  folder is `PIPELINE_MODULE`'s), or at least a `src/`: `cli/project.components_dir()`. Elsewhere `new` writes nothing and exits
+  1, and `new`, `test` and `validate` print `not_in_project()`: `Run: cd <the project>`, looking one
+  folder down, then up. `reflowfy test` with no name lists the pipelines (exit 2, or 1 when a file
+  of the project is broken);
   `did_you_mean` is the one "closest name" hint. A new command needs a place in `main._BY_USE` (the
   order of `--help`) and a first docstring line that fits one row. Map:
   `docs/features/finding-your-way.toml`.

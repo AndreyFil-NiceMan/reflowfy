@@ -2,17 +2,18 @@
 
 import re
 import secrets
-import shlex
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Optional
 
 import typer
+from rich.markup import escape
 
 from reflowfy.agent import AGENT_CHOICES
 from reflowfy.cli.commands.new_cmd import check_name
 from reflowfy.cli.commands.skill_cmd import DOCS_URL_HELP, report_install, shown_mcp_url
+from reflowfy.cli.project import cd
 from reflowfy.cli.project import template_path as project_template
 from reflowfy.cli.utils import console, get_dockerfiles_path, get_package_path
 
@@ -186,7 +187,7 @@ class {class_name}(AbstractPipeline):
             if not conftest.exists():
                 conftest.write_text(conftest_template.read_text())
             test_file = tests_dir / f"test_{name}.py"
-            if "SimpleTestPipeline" in sample_pipeline.read_text() and not test_file.exists():
+            if "def filter_active_users" in sample_pipeline.read_text() and not test_file.exists():
                 test_file.write_text(
                     test_template.read_text()
                     .replace("__PIPELINE_MODULE__", name)
@@ -303,7 +304,7 @@ class {class_name}(AbstractPipeline):
         has_tools = pyproject.exists() and "reflowfy[test]" in pyproject.read_text()
         add_tools = "" if has_tools else ' (needs: uv add --dev "reflowfy\\[test]")'
         # Nothing to change to when the project was made in this folder.
-        steps = [] if target_dir.resolve() == Path.cwd() else [f"cd {shlex.quote(path)}"]
+        steps = [] if target_dir.resolve() == Path.cwd() else [escape(cd(path))]
         steps += [
             f"reflowfy test {name} --dry-run   — run the sample; no Docker needed",
             f"Edit src/pipelines/{name}.py, and try it again the same way",

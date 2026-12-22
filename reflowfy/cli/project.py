@@ -4,7 +4,8 @@ The image names, the Helm release, the registry requirement and where a bundled
 template is found used to be written into each command separately.
 """
 
-import shlex
+import os
+import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -46,36 +47,42 @@ def template_path(name: str) -> Path:
     return bundled if bundled.exists() else Path("reflowfy/templates") / name
 
 
-#: The folders of a project's own code: under src/ as `reflowfy init` makes them, or beside
-#: each other in a project that has no src/.
-COMPONENTS = ("pipelines", "sources", "destinations", "transformations")
+def _has_pipelines(folder: Path) -> bool:
+    """Whether the services would find a project's pipelines in ``folder``."""
+    module = os.getenv("PIPELINE_MODULE", "pipelines")
+    try:
+        return folder.joinpath(*module.split(".")).is_dir()
+    except OSError:  # a folder of somebody else's
+        return False
 
 
-def _holds_components(folder: Path) -> bool:
-    return any((folder / name).is_dir() for name in COMPONENTS)
+def _is_root(folder: Path) -> bool:
+    """A project keeps its code in src/, or right in its root. A project's own src/ holds the
+    pipelines too, but is not its root."""
+    return _has_pipelines(folder / "src") or (folder.name != "src" and _has_pipelines(folder))
 
 
 def components_dir() -> Optional[Path]:
-    """Where this folder's project keeps its components (``src``, or ``.`` for a project
-    without one), or None when this folder is not the root of a project."""
-    if _holds_components(Path("src")):
-        return Path("src")
-    # In a project's own src/ the components are right here too, but it is not the root.
-    if _holds_components(Path(".")) and not _holds_components(Path("..") / "src"):
-        return Path(".")
-    return None
+    """Where the project in this folder keeps its code: ``src``, or ``.`` for a project without
+    one. None when this folder is not the root of a project."""
+    if _is_root(Path.cwd()):
+        return Path("src") if _has_pipelines(Path("src")) else Path(".")
+    return Path("src") if Path("src").is_dir() else None  # no pipeline yet
 
 
 def _nearby_projects() -> List[Path]:
-    """The project this folder is inside of, else the ones directly under it."""
+    """The projects directly under this folder, else the one it is inside of."""
     here = Path.cwd()
-    for folder in here.parents:
-        if _holds_components(folder / "src"):
-            return [folder]
     try:
-        return sorted(d for d in here.iterdir() if _holds_components(d / "src"))
+        below = sorted(folder for folder in here.iterdir() if _is_root(folder))
     except OSError:
-        return []
+        below = []
+    return below or [folder for folder in here.parents if _is_root(folder)][:1]
+
+
+def cd(folder: str) -> str:
+    """The command that changes to ``folder``, quoted as every shell takes it, cmd.exe too."""
+    return f'cd "{folder}"' if re.search(r"[^\w./\\:-]", folder) else f"cd {folder}"
 
 
 def not_in_project() -> str:
@@ -84,8 +91,6 @@ def not_in_project() -> str:
     if not found:
         return "This folder is not a Reflowfy project. Make one with: reflowfy init"
     first = found[0]
-    where = str(first if first in Path.cwd().parents else first.relative_to(Path.cwd()))
+    where = first.name if first.parent == Path.cwd() else str(first)
     others = f" (or {', '.join(d.name for d in found[1:])})" if found[1:] else ""
-    return (
-        f"This folder is not the root of a Reflowfy project. Run: cd {shlex.quote(where)}{others}"
-    )
+    return f"This folder is not the root of a Reflowfy project. Run: {cd(where)}{others}"

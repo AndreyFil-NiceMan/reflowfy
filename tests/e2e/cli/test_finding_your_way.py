@@ -19,6 +19,10 @@ def test_a_mistyped_name_and_no_name(project):
     cases.test_a_mistyped_name_and_no_name(project)
 
 
+def test_a_broken_file_is_said_beside_the_names(project):
+    cases.test_a_broken_file_is_said_beside_the_names(project)
+
+
 def test_alone_it_shows_the_help(cli_anywhere):
     cases.test_alone_it_shows_the_help(cli_anywhere)
 

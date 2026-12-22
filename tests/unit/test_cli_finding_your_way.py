@@ -69,7 +69,7 @@ class TestWhereTheProjectIs:
         (root / folder).mkdir(exist_ok=True)
         monkeypatch.chdir(root / folder)
         assert components_dir() is None
-        assert not_in_project() == f"{NOT_THE_ROOT}'{root}'"
+        assert not_in_project() == f'{NOT_THE_ROOT}"{root}"'
 
     def test_above_it(self, tmp_path):
         _project(tmp_path / "one")
@@ -77,16 +77,46 @@ class TestWhereTheProjectIs:
         _project(tmp_path / "two")
         assert not_in_project() == f"{NOT_THE_ROOT}one (or two)"
 
+        flat = tmp_path / "zflat"
+        (flat / "pipelines").mkdir(parents=True)  # a project without src/
+        assert not_in_project() == f"{NOT_THE_ROOT}one (or two, zflat)"
+
+    def test_a_folder_of_other_code_is_not_the_project(self, tmp_path, monkeypatch):
+        (tmp_path / "src" / "sources").mkdir(parents=True)
+        (tmp_path / "work" / "etl" / "pipelines").mkdir(parents=True)
+        monkeypatch.chdir(tmp_path / "work")
+        assert not_in_project() == f"{NOT_THE_ROOT}etl"
+        monkeypatch.chdir(tmp_path / "work" / "etl")
+        assert components_dir() == Path(".")
+
+    def test_a_project_with_no_pipeline_yet(self, tmp_path):
+        (tmp_path / "src").mkdir()
+        assert cli("new", "source", "orders").exit_code == 0
+        assert (tmp_path / "src" / "sources" / "orders.py").is_file()
+
+    def test_pipelines_under_another_name(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("PIPELINE_MODULE", "jobs.flows")
+        (tmp_path / "proj" / "src" / "jobs" / "flows").mkdir(parents=True)
+        assert not_in_project() == f"{NOT_THE_ROOT}proj"
+
     def test_nowhere_near(self):
         assert not_in_project() == (
             "This folder is not a Reflowfy project. Make one with: reflowfy init"
         )
 
-    def test_a_folder_that_cannot_be_read(self, monkeypatch):
-        def refuse(self: Path) -> Any:
-            raise PermissionError(self)
+    def test_a_folder_that_cannot_be_read(self, tmp_path, monkeypatch):
+        _project(tmp_path / "shop")
+        (tmp_path / "locked").mkdir()
+        is_dir = Path.is_dir
 
-        monkeypatch.setattr(Path, "iterdir", refuse)
+        def refuse(self: Path, **kwargs: Any) -> Any:
+            if "locked" in self.parts:
+                raise PermissionError(self)
+            return is_dir(self, **kwargs)
+
+        monkeypatch.setattr(Path, "is_dir", refuse)
+        assert not_in_project() == f"{NOT_THE_ROOT}shop"
+        monkeypatch.setattr(Path, "iterdir", lambda self: refuse(Path("locked")))
         assert "Make one with: reflowfy init" in not_in_project()
 
 

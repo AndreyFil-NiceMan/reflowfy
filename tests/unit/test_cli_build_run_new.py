@@ -508,6 +508,17 @@ class TestInit:
         assert 'dev = [\n    "reflowfy[test]",\n]' in (root / "pyproject.toml").read_text()
         assert "uv add --dev" not in result.output + test_text
 
+    def test_an_older_sample_gets_no_test_of_the_new_one(self, tmp_path):
+        """Its test would import steps the older sample does not have."""
+        pipelines = tmp_path / "old" / "src" / "pipelines"
+        pipelines.mkdir(parents=True)
+        (pipelines / "my_pipeline.py").write_text("class SimpleTestPipeline: ...\n")
+        assert cli("init", "old").exit_code == 0
+        assert not (tmp_path / "old" / "tests" / "test_my_pipeline.py").exists()
+
+    def test_the_step_to_change_folder_is_quoted(self, tmp_path):
+        assert '1. cd "my[proj] x"' in cli("init", "my[proj] x", "--no-lock").output
+
     def test_an_older_project_is_told_how_to_get_the_test_tools(self, tmp_path):
         (tmp_path / "old").mkdir()
         (tmp_path / "old" / "pyproject.toml").write_text('[project]\nname = "old"\n')
