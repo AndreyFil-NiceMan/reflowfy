@@ -251,6 +251,13 @@ async def test_a_parked_job_waits_with_its_plan_and_figures(db, db_file, monkeyp
     assert job.parked_records is not None
     assert (job.stats["records_input"], job.stats["records_output"]) == (12, 0)
 
+    # A later slice failed and was scheduled again: waiting must not refill its retries.
+    retried = {"retry_count": 1, "error_history": [{"type": "X", "message": "y"}]}
+    _set(db, (Job, Job.job_id == "j"), stats={**job.stats, **retried}, next_attempt_at=None)
+    assert await _run(db_file, payload) is True
+    job = _job(db)
+    assert {key: job.stats[key] for key in retried} == retried
+
     _set(db, (Job, Job.job_id == "first"), state="completed")
     for _ in range(3):
         _due(db)
@@ -259,7 +266,7 @@ async def test_a_parked_job_waits_with_its_plan_and_figures(db, db_file, monkeyp
     assert job.state == "completed"
     assert _ids(destination.sent) == list(range(2, 12))
     assert (job.stats["records_input"], job.stats["records_output"]) == (12, 10)
-    assert (job.stats["records_deduplicated"], job.stats["dedup_waits"]) == (2, 1)
+    assert (job.stats["records_deduplicated"], job.stats["dedup_waits"]) == (2, 2)
 
 
 async def test_a_job_whose_execution_ended_does_not_wait(db, db_file, monkeypatch, caplog) -> None:

@@ -891,7 +891,7 @@ class JobStore:
                     # Its plan is saved, so later deliveries do not fetch (or, transformed
                     # whole, transform) again: keep this one's figures, as a slice not sent.
                     unsent = {**stats.to_dict(), "success": False}
-                    saved = {**merge_parked_stats(row[0], unsent), "success": True}
+                    saved = {**saved, **merge_parked_stats(row[0], unsent), "success": True}
                 values: Dict[str, Any] = {
                     "state": JobState.PENDING,
                     "attempts": 0,
