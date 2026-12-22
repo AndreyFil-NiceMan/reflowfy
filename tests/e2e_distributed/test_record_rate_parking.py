@@ -121,6 +121,23 @@ class TestSlicesKeepTheRate:
         assert job["stats"]["record_rate_parks"] == 2, job["stats"]
         assert job["processed_records"] == 60
 
+    def test_a_transformation_that_grows_the_records_runs_as_each_slice_is_sent(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        # 60 ids in one job, 300 KB each once transformed (18 MB), over any workers.
+        execution = manager.run(
+            PIPELINE, params(total=60, per_job=60, grow=300_000), record_rate_limit=120
+        )
+
+        stats = manager.wait(execution, timeout=180)
+
+        assert stats["state"] == "completed", stats
+        assert_exactly_once(sink, channel, range(1, 61))
+        job = _job(manager, execution)
+        assert job["stats"]["transformed_per_slice"] is True, job["stats"]
+        assert job["stats"]["record_rate_parks"] == 2, job["stats"]
+        assert job["stats"]["records_input"] == job["stats"]["records_output"] == 60
+
 
 @pytest.mark.chaos
 class TestChaos:

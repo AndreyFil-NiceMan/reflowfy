@@ -39,5 +39,22 @@ The planning peak no longer grows with the run. A resume still costs about three
 (plus the whole job over the network on every slice); [chunk storage](../parked-record-chunks.md)
 bounds that by the chunk instead.
 
+## Records that grow in a transformation
+
+An id in, a 5 MB record out, 200 to a job, at 5 records a minute. The job was transformed whole
+and its output saved on the job row, then read back for every slice. When every transformation
+works per record (or the pipeline sets `transform_per_slice = True`) the row now holds the
+records as fetched, and each delivery transforms only what it sends
+([record rate delivery](../record-rate-delivery.md#transforming-per-slice)).
+`scripts/bench_transform_per_slice.py`, a real worker, two deliveries:
+
+| job | | saved on the row | PostgreSQL, first delivery | PostgreSQL, a resume | worker process |
+|---|---|---:|---:|---:|---:|
+| 20 × 5 MB | whole | 105 MB | 522 MB | 319 MB | 643 MB |
+| 60 × 5 MB | whole | 315 MB | 1 573 MB | 948 MB | 1 672 MB |
+| 200 × 5 MB | per slice | **2.7 KB** | **4 MB** | **4 MB** | **131 MB** |
+
+(200 × 5 MB transformed whole was not run: about 1 GB in one value, PostgreSQL's limit.)
+
 What is left: a job larger than 4 MiB is still one statement, and a `PushPipeline` that defines an
 end-of-run hook still stores its whole pushed list as one value on the execution.

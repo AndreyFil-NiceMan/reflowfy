@@ -13,6 +13,15 @@ meanwhile, and whichever worker claims it reads the plan (the claim returns
 the records left and sends the next slice. The last slice completes the job and clears
 the plan.
 
+**Transformed per slice.** When every transformation works on one record at a time (or the
+pipeline sets ``transform_per_slice``), the first delivery transforms only the slice it
+sends (``execution/job_runner.JobSlices``) and the plan holds the records **as fetched**
+(``source_records``), with the params they started from; each delivery transforms its own
+slice. An id that a transformation turns into 5 MB is then never 5 MB in PostgreSQL. The
+start requests the slices make are added to the plan as the job parks. A worker from
+before this finds no ``records`` in such a plan and fails the job rather than sending
+records that were not transformed.
+
 Saved before the first send, the plan bounds what a crash re-sends: a worker that dies
 mid-slice leaves the row ``running`` at the last saved position, and once the lease
 expires the next delivery sends that slice again (at most ``RECORD_RATE_PARK_SECONDS``
@@ -28,6 +37,7 @@ that cannot be saved (not JSON, or a database error), each logged as
 """
 
 import json
+import logging
 import os
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, cast
@@ -44,6 +54,8 @@ from reflowfy.worker.job_store import JobStore
 logger = get_logger("worker.parking")
 
 DEFAULT_PARK_SECONDS = 30.0
+# A saved plan of transformed records above this is worth a warning: each resume reads it.
+LARGE_PLAN_BYTES = 16 * 1024 * 1024
 # A parked job comes back this much before its next token is due, so the time it takes
 # to be sent again and claimed is not lost from the rate (the pacer waits the rest).
 RESUME_EARLY_SECONDS = 2.0
@@ -112,6 +124,11 @@ class ParkPlan:
     offset: int = 0
     plan_size: Optional[int] = None
     records_input: Optional[int] = None
+    #: The records are as fetched: each delivery transforms the ones it sends.
+    untransformed: bool = False
+    #: What the job row holds (without the records of a chunked plan).
+    saved: Optional[Dict[str, Any]] = None
+    saved_bytes: int = 0
 
     @property
     def total(self) -> int:
@@ -120,19 +137,33 @@ class ParkPlan:
     def to_json(self, *, chunked: bool = False) -> Dict[str, Any]:
         """The column's value; raises TypeError/ValueError for what JSON cannot hold."""
         value: Dict[str, Any] = {
-            "records": [] if chunked else self.records,
+            ("source_records" if self.untransformed else "records"): (
+                [] if chunked else self.records
+            ),
             "records_input": self.records_input,
             "runtime_params": self.runtime_params,
             "starts": [asdict(s) for s in self.starts],
         }
         if chunked:
-            value.update(format=record_chunks.FORMAT, record_count=len(self.records))
+            value.update(
+                format=record_chunks.SOURCE_FORMAT if self.untransformed else record_chunks.FORMAT,
+                record_count=len(self.records),
+            )
         # Exactly what the column will hold (a tuple comes back a list): the delivery
         # that resumes must see what this one would have sent.
         serialized = json.dumps(value, allow_nan=False)
         if chunked and len(serialized) > record_chunks.MAX_BYTES:
             raise record_chunks.ParkChunkTooLarge("Parked metadata exceeds the 1 MiB limit")
-        return cast(Dict[str, Any], json.loads(serialized))
+        self.saved_bytes = len(serialized)
+        self.saved = cast(Dict[str, Any], json.loads(serialized))
+        return self.saved
+
+    def with_starts(self, starts: List[StartRequest]) -> Optional[Dict[str, Any]]:
+        """The column's value with the start requests made so far (None: as it is)."""
+        value = [asdict(s) for s in starts]
+        if self.saved is None or value == self.saved["starts"]:
+            return None
+        return {**self.saved, "starts": value}
 
     @classmethod
     def from_json(cls, value: Any, previous_stats: Any) -> Optional["ParkPlan"]:
@@ -140,7 +171,8 @@ class ParkPlan:
         if not isinstance(value, dict):
             return None
         raw = cast(Dict[str, Any], value)
-        records: Any = raw.get("records")
+        untransformed = "source_records" in raw
+        records: Any = raw.get("source_records" if untransformed else "records")
         params: Any = raw.get("runtime_params")
         starts: Any = raw.get("starts") or []
         if not isinstance(records, list) or not isinstance(params, dict):
@@ -149,6 +181,8 @@ class ParkPlan:
             records=cast(List[Any], records),
             runtime_params=cast(Dict[str, Any], params),
             records_input=raw.get("records_input"),
+            untransformed=untransformed,
+            saved=raw,
             starts=[StartRequest(**cast(Dict[str, Any], s)) for s in cast(List[Any], starts)],
             previous_stats=(
                 cast(Dict[str, Any], previous_stats) if isinstance(previous_stats, dict) else None
@@ -214,6 +248,26 @@ class JobParking(JobStore):
             return False
         if not saved and claim_token:
             raise RuntimeError("Job ownership changed before the parking plan was saved")
+        large = plan.saved_bytes > LARGE_PLAN_BYTES and not plan.untransformed
+        logger.log(
+            logging.WARNING if large else logging.INFO,
+            "Saved the %d %s records of a job its record rate limit holds back (%d bytes)%s",
+            len(plan.records),
+            "untransformed" if plan.untransformed else "transformed",
+            plan.saved_bytes,
+            (
+                ": every slice reads them all. Make the transformations per_record, or set "
+                "transform_per_slice = True on the pipeline, to save them untransformed"
+                if large
+                else ""
+            ),
+            extra={
+                "event": "record_rate_plan_saved",
+                "plan_records": len(plan.records),
+                "plan_bytes": plan.saved_bytes,
+                "transformed_per_slice": plan.untransformed,
+            },
+        )
         return saved
 
     async def _load_park_plan(
@@ -240,18 +294,16 @@ class JobParking(JobStore):
                 return None
             value, stats = row
             total = None
-            if (
-                isinstance(value, dict)
-                and cast(Dict[str, Any], value).get("format") == record_chunks.FORMAT
-            ):
-                header = cast(Dict[str, Any], value)
+            header = cast(Dict[str, Any], value) if isinstance(value, dict) else {}
+            if header.get("format") in record_chunks.FORMATS:
                 total = int(header["record_count"])
                 if not 0 <= offset < total:
                     return None
                 stop = min(offset + limit, total) if limit is not None else total
                 records = await record_chunks.load_records(db, job_id, offset, stop)
-                value = {**header, "records": records}
+                key = "source_records" if "source_records" in header else "records"
+                value = {**header, key: records}
             plan = ParkPlan.from_json(value, stats)
             if plan is not None and total is not None:
-                plan.offset, plan.plan_size = offset, total
+                plan.offset, plan.plan_size, plan.saved = offset, total, header
             return plan

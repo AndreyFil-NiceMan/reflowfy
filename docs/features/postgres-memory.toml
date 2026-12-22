@@ -17,3 +17,25 @@ e2e = ["tests/e2e/test_record_delivery.py::test_a_large_parked_job_resumes_witho
 e2e_dist = ["tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_job_of_large_records_resumes_at_its_position"]
 [cover.observability]
 none = "Same outcome read with a cheaper query; job_resumed already logs each resume and its position."
+
+[[cover]]
+what = "A rate-limited job is transformed slice by slice, so PostgreSQL holds the records as fetched, never as transformed"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/execution/transformation_runner.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/worker/job_store.py",
+    "reflowfy/worker/parking.py",
+    "reflowfy/worker/record_chunks.py",
+]
+unit = ["tests/unit/test_transform_per_slice.py"]
+e2e = [
+    "tests/e2e/test_transform_per_slice.py",
+    "tests/e2e/test_record_rate_limit.py::TestParking::test_a_transformation_that_grows_the_records_never_saves_them",
+]
+e2e_dist = ["tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_transformation_that_grows_the_records_runs_as_each_slice_is_sent"]
+[cover.observability]
+logs = ["record_rate_plan_saved"]
+job_stats = ["transformed_per_slice"]

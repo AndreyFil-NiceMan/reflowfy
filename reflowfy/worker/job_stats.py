@@ -108,6 +108,10 @@ class JobStats:
         self.records_left = 0
         self.resume_in_seconds = 0.0
         self.record_rate_parks = 0
+        # The job is transformed one slice at a time, as it is sent (``JobSlices``).
+        self.transformed_per_slice = False
+        # What the job row's saved plan becomes when this delivery parks (None: unchanged).
+        self.parked_plan: Optional[Dict[str, Any]] = None
         # The row's stats before this delivery of a parked job (merged into what it saves).
         self.previous_stats: Optional[Dict[str, Any]] = None
 
@@ -216,6 +220,7 @@ class JobStats:
             **({"record_rate_stopped": True} if self.record_rate_stopped else {}),
             # Only for a job that was parked, so other jobs' stats keep their shape.
             **({"record_rate_parks": self.record_rate_parks} if self.record_rate_parks else {}),
+            **({"transformed_per_slice": True} if self.transformed_per_slice else {}),
             **(
                 {
                     "parked": True,
@@ -233,7 +238,8 @@ class JobStats:
 def report_steps(applied: List[AppliedStep], stats: "JobStats", pipeline_name: str) -> None:
     """Time, log and count each applied step; its skipped records go on ``stats``."""
     for step in applied:
-        stats.transformation_times[step.name] = round(step.duration, 3)
+        spent = stats.transformation_times.get(step.name, 0) + step.duration
+        stats.transformation_times[step.name] = round(spent, 3)
         logger.debug(
             "Applied transformation %s (%s, %.3fs, %d -> %d records)",
             step.name,
@@ -282,7 +288,8 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
 
     ``previous`` is what the row held before this delivery (None or not a dict: this is
     the first). Counts are summed, the first delivery's fetch and transformation figures
-    kept (later ones neither fetch nor transform), skip reasons and step retries added
+    kept (later ones neither fetch nor transform, unless the job is transformed per
+    slice: then the times add up), skip reasons and step retries added
     up, and the duration and throughput recomputed over the whole job.
     """
     if not isinstance(previous, dict):
@@ -296,13 +303,17 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
             total = (previous.get(key) or 0) + (now.get(key) or 0)
             merged[key] = round(total, 3) if isinstance(total, float) else total
     for key in _FIRST:
-        if key in previous:
+        if previous.get(key) is not None:
             merged[key] = previous[key]
-    for key in ("record_skip_reasons", "step_retries"):
-        summed: Dict[str, int] = dict(previous.get(key) or {})
-        current: Dict[str, int] = now.get(key) or {}
-        for name, times in current.items():
-            summed[name] = summed.get(name, 0) + times
+    added = ["record_skip_reasons", "step_retries"]
+    if now.get("transformed_per_slice"):
+        added.append("transformation_times")  # every delivery transformed its own slice
+    for key in added:
+        summed: Dict[str, float] = dict(previous.get(key) or {})
+        current: Dict[str, float] = now.get(key) or {}
+        for name, value in current.items():
+            total = summed.get(name, 0) + value
+            summed[name] = round(total, 3) if isinstance(total, float) else total
         if summed:
             merged[key] = summed
     end = merged.get("end_time") or merged.get("start_time") or 0

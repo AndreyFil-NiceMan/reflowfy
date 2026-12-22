@@ -25,6 +25,7 @@ from typing import Any, Dict, List
 import httpx
 import pytest
 from aiokafka import AIOKafkaConsumer
+from tests.e2e.conftest import SQL_CONNECTION_URL
 from tests.e2e.polling import POLL_INTERVAL
 
 REFLOW_MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
@@ -647,6 +648,48 @@ class TestParking:
         assert _job_of(manager, execution_id)["state"] == "cancelled"
         received = [int(r["item_id"]) for r in _items(run_key)]
         assert received == sorted(set(received)) and len(received) < 10, received
+
+    def test_a_transformation_that_grows_the_records_never_saves_them(
+        self, manager, run_key, check_postgres
+    ):
+        # 25 ids in one job, 400 KB each once transformed: 10 MB, of which PostgreSQL
+        # used to hold (and read back for every slice) all. Now it holds the ids.
+        from sqlalchemy import create_engine, text
+
+        execution_id = _start(
+            manager,
+            {"run": run_key, "count": 25, "batch_size": 25, "grow": 400_000},
+            record_rate_limit=60,
+        )
+        saved: List[int] = []
+        engine = create_engine(SQL_CONNECTION_URL)
+        try:
+            deadline = time.time() + MAX_WAIT
+            while time.time() < deadline:
+                with engine.connect() as db:
+                    size = db.execute(
+                        text(
+                            "SELECT max(octet_length(parked_records::text)) FROM jobs"
+                            " WHERE execution_id = :id"
+                        ),
+                        {"id": execution_id},
+                    ).scalar()
+                if size:
+                    saved.append(size)
+                if manager.get(f"/executions/{execution_id}/stats").json()["state"] == "completed":
+                    break
+                time.sleep(0.3)
+        finally:
+            engine.dispose()
+
+        assert saved and max(saved) < 10_000, max(saved, default=None)
+        received = _items(run_key)
+        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 26))  # once each
+        job = _job_of(manager, execution_id)
+        assert job["state"] == "completed", job
+        assert job["stats"]["transformed_per_slice"] is True, job["stats"]
+        assert job["stats"]["record_rate_parks"] == 2, job["stats"]
+        assert job["stats"]["records_input"] == job["stats"]["records_output"] == 25
 
     def test_a_fan_out_slices_by_tokens_and_reaches_both_destinations(self, manager, run_key):
         # 30 records to two destinations at 120 tokens/min (2 a second): 60 tokens, slices

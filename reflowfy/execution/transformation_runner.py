@@ -12,6 +12,7 @@ runs in a thread, so it never stalls that loop (and with it the Kafka heartbeat)
 """
 
 import asyncio
+import copy
 import time
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
@@ -20,6 +21,7 @@ from reflowfy.core.async_utils import call_hook
 from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import RetryConfig, retry_async
+from reflowfy.core.start_buffer import collect_starts
 from reflowfy.observability.logging import get_logger
 from reflowfy.transformations.output_type import step_output_type
 from reflowfy.transformations.base import (
@@ -183,6 +185,30 @@ def _decides_steps(pipeline: Any) -> bool:
     if hook is None:
         return False
     return hook is not AbstractPipeline.should_apply_transformation
+
+
+async def transforms_per_record(
+    pipeline: Any, records: List[Any], runtime_params: Dict[str, Any]
+) -> bool:
+    """Whether every step ``pipeline`` resolves for ``records`` works on one record at a
+    time, so a job may be transformed in parts. No steps, or a pipeline that decides on
+    the batch which steps apply: no.
+    """
+    if _decides_steps(pipeline):
+        return False
+    try:
+        # A question, not a run: starts it asks for are dropped with this buffer.
+        with collect_starts():
+            steps = as_transformations(
+                await call_hook(
+                    pipeline.define_transformations,
+                    copy.deepcopy(records),
+                    copy.deepcopy(runtime_params),
+                )
+            )
+    except Exception:
+        return False  # the run itself raises it, with its context
+    return bool(steps) and all(isinstance(step, RecordTransformation) for step in steps)
 
 
 async def _should_apply(

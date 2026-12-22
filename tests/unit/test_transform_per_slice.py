@@ -1,0 +1,436 @@
+"""A rate-limited job transformed one slice at a time (``JobSlices``, ``worker/parking.py``).
+
+The case it was built for: 200 ids a job, each turned into a 5 MB record by a
+transformation, at a few records a minute. Transforming the job first saved 1 GB in one
+row, read back for every slice. Now the row holds the ids. Same worker, database and
+helpers as ``test_record_rate_parking.py``: slices of 5 records.
+"""
+
+# ruff: noqa: F811 (fixtures of another module, taken as arguments)
+
+import json
+from types import SimpleNamespace
+from typing import Any, Dict, List
+
+import pytest
+
+from reflowfy import SkipJob, SkipRecord, transformation
+from reflowfy.core.pipeline_starts import start_pipeline
+from reflowfy.core.registry import pipeline_registry
+from reflowfy.destinations.decorators import destination as record_destination
+from reflowfy.destinations.pipeline import pipeline_destination
+from reflowfy.execution.job_runner import JobSlices, run_job_records_async
+from reflowfy.sources.static import StaticSource
+from reflowfy.store.models import JobRecordChunk, PipelineStart
+from reflowfy.worker import parking
+from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_stats import JobStats, merge_parked_stats
+from reflowfy.worker.parking import ParkPlan
+
+from tests.unit.test_record_rate_parking import (  # noqa: F401 (fixtures)
+    PIPE,
+    RATE,
+    _events,
+    _ids,
+    _job,
+    _payload,
+    _propagate_logs,
+    _PushChild,
+    _run,
+    _Sent,
+    _short_slices,
+    db,
+    db_file,
+)
+
+pytestmark = pytest.mark.real_claim
+
+BIG = "x" * 10_000
+calls: List[Any] = []
+
+
+@transformation("slice_enlarge", per_record=True)
+def enlarge(record: Any, params: Any) -> Any:
+    calls.append(record["id"])
+    record["body"] = BIG  # in place: the saved id must not grow
+    params["seen"] = params.get("seen", 0) + 1
+    return record
+
+
+def _use(monkeypatch, destination: Any, steps: Any, **attributes: Any) -> List[int]:
+    """Register the test pipeline; returns how many records each define_destination saw."""
+    calls.clear()
+    seen: List[int] = []
+
+    def define_destination(records: Any, params: Any) -> Any:
+        seen.append(len(records))
+        return destination
+
+    pipe = SimpleNamespace(
+        name=PIPE,
+        define_transformations=steps if callable(steps) else lambda records, params: steps,
+        define_destination=define_destination,
+        **attributes,
+    )
+    real_get = pipeline_registry.get
+    monkeypatch.setattr(
+        pipeline_registry, "get", lambda name: pipe if name == PIPE else real_get(name)
+    )
+    return seen
+
+
+async def _finish(db, db_file, payload: Dict[str, Any], most: int = 12) -> Any:
+    for _ in range(most):
+        assert await _run(db_file, payload) is True
+        if _job(db).state != "pending":
+            break
+    return _job(db)
+
+
+@pytest.mark.parametrize("chunks", ["0", "1"])
+async def test_only_the_slice_being_sent_is_transformed(db, db_file, monkeypatch, caplog, chunks):
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", chunks)
+    caplog.set_level("INFO")
+    out = _Sent()
+    seen = _use(monkeypatch, out, [enlarge])
+
+    assert await _run(db_file, _payload()) is True
+    job = _job(db)
+    assert (job.state, job.parked_sent, calls) == ("pending", 5, [0, 1, 2, 3, 4])
+    saved = json.dumps(job.parked_records) + json.dumps(
+        [c.records for c in db.query(JobRecordChunk).all()]
+    )
+    assert "body" not in saved and '"id": 11' in saved
+    assert "seen" not in job.parked_records["runtime_params"]
+    assert job.stats["transformed_per_slice"] is True
+
+    job = await _finish(db, db_file, _payload())
+    assert (job.state, job.parked_records, job.parked_sent) == ("completed", None, None)
+    assert db.query(JobRecordChunk).count() == 0
+    assert _ids(out.sent) == calls == list(range(12))  # each once, in order
+    assert all(r["body"] == BIG for r in out.sent)
+    assert seen == [5, 5, 2]
+    assert (job.stats["records_input"], job.stats["records_output"]) == (12, 12)
+    assert job.stats["record_rate_parks"] == 2
+    (plan,) = _events(caplog, "record_rate_plan_saved")
+    assert plan.transformed_per_slice is True and plan.plan_records == 12
+    assert plan.plan_bytes < 1000
+
+
+async def test_a_crash_mid_slice_transforms_and_sends_that_slice_again(db, db_file, monkeypatch):
+    out = _Sent(fail_after=7, error=SystemExit())
+    _use(monkeypatch, out, [enlarge])
+    await _run(db_file, _payload())
+    with pytest.raises(SystemExit):
+        await _run(db_file, _payload())
+    job = _job(db)
+    assert job.parked_sent == 5
+    job.state = "pending"  # the lease sweep
+    db.commit()
+    out.fail_after = None
+
+    assert (await _finish(db, db_file, _payload())).state == "completed"
+    assert _ids(out.sent) == [0, 1, 2, 3, 4, 5, 6, 5, 6, 7, 8, 9, 10, 11]
+
+
+@pytest.mark.parametrize("choice, per_slice", [(None, False), (True, True)])
+async def test_a_batch_step_is_sliced_only_when_the_pipeline_says_so(
+    db, db_file, monkeypatch, choice, per_slice
+):
+    sizes: List[int] = []
+
+    @transformation("slice_batch")
+    def batch(records: Any, params: Any) -> Any:
+        sizes.append(len(records))
+        return records
+
+    out = _Sent()
+    _use(monkeypatch, out, [batch], transform_per_slice=choice)
+    job = await _finish(db, db_file, _payload())
+    assert job.state == "completed" and _ids(out.sent) == list(range(12))
+    assert sizes == ([5, 5, 2] if per_slice else [12])
+
+
+async def test_a_pipeline_can_keep_transforming_the_whole_job(db, db_file, monkeypatch, caplog):
+    monkeypatch.setattr(parking, "LARGE_PLAN_BYTES", 1000)
+    out = _Sent()
+    _use(monkeypatch, out, [enlarge], transform_per_slice=False)
+    await _run(db_file, _payload())
+    assert calls == list(range(12))
+    assert _job(db).parked_records["records"][11]["body"] == BIG
+    (plan,) = _events(caplog, "record_rate_plan_saved")  # a warning: it is large
+    assert plan.levelname == "WARNING" and "transform_per_slice" in plan.getMessage()
+
+
+async def test_slices_whose_records_are_all_skipped_are_passed_over(db, db_file, monkeypatch):
+    @transformation("slice_filter", per_record=True)
+    def only_last(record: Any, params: Any) -> Any:
+        if record["id"] < 11:
+            raise SkipRecord("early")
+        return record
+
+    out = _Sent()
+    seen = _use(monkeypatch, out, [only_last])
+    assert await _run(db_file, _payload()) is True
+    job = _job(db)
+    assert (job.state, _ids(out.sent), seen) == ("completed", [11], [1])
+    assert job.stats["record_skip_reasons"] == {"early": 11}
+
+
+async def test_a_router_that_skips_a_whole_slice_goes_on_to_the_next(db, db_file, monkeypatch):
+    out = _Sent()
+
+    @record_destination(per_record=True)
+    def router(record: Any, params: Any) -> Any:
+        if record["id"] < 5:
+            raise SkipRecord("not wanted")
+        return out
+
+    _use(monkeypatch, router, [enlarge])
+    assert await _run(db_file, _payload()) is True
+    assert (_job(db).parked_sent, _ids(out.sent)) == (10, [5, 6, 7, 8, 9])
+
+
+def _dropping(at: int) -> Any:
+    @transformation("slice_drop", per_record=True)
+    def drop(record: Any, params: Any) -> Any:
+        if record["id"] == at:
+            raise SkipJob("enough", extra={"at": at})
+        start_pipeline(_PushChild.name, records=[{"id": record["id"]}])
+        return record
+
+    return drop
+
+
+async def test_a_job_dropped_after_a_slice_keeps_what_was_sent(db, db_file, monkeypatch):
+    out = _Sent()
+    _use(monkeypatch, out, [_dropping(7)])
+    job = await _finish(db, db_file, _payload())
+    assert (job.state, job.parked_records, _ids(out.sent)) == ("completed", None, [0, 1, 2, 3, 4])
+    assert (job.stats["skip_reason"], job.stats["records_output"]) == ("enough", 5)
+    (start,) = db.query(PipelineStart).all()
+    assert _ids(start.records) == [0, 1, 2, 3, 4]
+
+
+async def test_a_job_dropped_in_its_first_slice_sends_and_starts_nothing(db, db_file, monkeypatch):
+    out = _Sent()
+    _use(monkeypatch, out, [_dropping(3)])
+    job = await _finish(db, db_file, _payload())
+    assert (job.state, out.sent, db.query(PipelineStart).count()) == ("completed", [], 0)
+
+
+async def test_the_starts_of_every_slice_are_saved_once(db, db_file, monkeypatch):
+    out = _Sent(fail_after=7, error=SystemExit())
+    _use(monkeypatch, out, [_dropping(99)])
+    await _run(db_file, _payload())
+    with pytest.raises(SystemExit):
+        await _run(db_file, _payload())
+    _job(db).state = "pending"
+    db.commit()
+    out.fail_after = None
+    assert (await _finish(db, db_file, _payload())).state == "completed"
+    (start,) = db.query(PipelineStart).all()
+    assert sorted(_ids(start.records)) == list(range(12))
+
+
+async def test_a_crash_in_the_first_slice_does_not_double_its_starts(db, db_file, monkeypatch):
+    out = _Sent(fail_after=2, error=SystemExit())
+    _use(monkeypatch, out, [_dropping(99)])
+    with pytest.raises(SystemExit):
+        await _run(db_file, _payload())
+    job = _job(db)
+    assert (job.parked_sent, job.parked_records["starts"]) == (0, [])
+    job.state = "pending"
+    db.commit()
+    out.fail_after = None
+    await _finish(db, db_file, _payload())
+    (start,) = db.query(PipelineStart).all()
+    assert sorted(_ids(start.records)) == list(range(12))
+
+
+@pytest.mark.parametrize("many", [0, 6])
+async def test_records_a_step_multiplies_are_saved_as_transformed(db, db_file, monkeypatch, many):
+    # Record ``many`` becomes 12: more than one delivery may send.
+    @transformation("slice_explode", per_record=True)
+    def explode(record: Any, params: Any) -> Any:
+        calls.append(record["id"])
+        copies = 12 if record["id"] == many else 1
+        return [{"id": record["id"], "n": n} for n in range(copies)]
+
+    out = _Sent()
+    _use(monkeypatch, out, [explode])
+    job = await _finish(db, db_file, _payload())
+    assert job.state == "completed"
+    assert calls == list(range(12))
+    assert [(r["id"], r["n"]) for r in out.sent] == [
+        (i, n) for i in range(12) for n in range(12 if i == many else 1)
+    ]
+    assert (job.stats["records_input"], job.stats["records_output"]) == (12, 23)
+
+
+async def test_a_job_sending_to_a_pipeline_is_transformed_whole(db, db_file, monkeypatch):
+    seen = _use(monkeypatch, pipeline_destination(_PushChild.name), [enlarge])
+    assert await _run(db_file, _payload()) is True
+    assert (_job(db).state, seen) == ("completed", [5, 12])
+    (start,) = db.query(PipelineStart).all()
+    assert _ids(start.records) == list(range(12)) == calls
+
+
+async def test_a_batch_step_that_turns_up_later_starts_the_job_over(db, db_file, monkeypatch):
+    sizes: List[int] = []
+
+    @transformation("slice_late_batch")
+    def late(records: Any, params: Any) -> Any:
+        sizes.append(len(records))
+        return records
+
+    out = _Sent()
+    _use(
+        monkeypatch,
+        out,
+        lambda records, params: [enlarge, late] if params.get("seen") else [enlarge],
+    )
+    job = await _finish(db, db_file, _payload())
+    assert job.state == "completed" and _ids(out.sent) == list(range(12))
+    assert sizes == [5, 12]
+    assert "transformed_per_slice" not in job.stats
+
+
+async def test_a_plan_that_cannot_be_saved_sends_nothing(db, db_file, monkeypatch):
+    out = _Sent()
+    _use(monkeypatch, out, [enlarge])
+
+    async def refuse(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(WorkerExecutor, "_save_park_plan", refuse)
+    assert await _run(db_file, _payload()) is False
+    assert (_job(db).state, out.sent) == ("failed", [])
+
+
+async def test_a_lifted_limit_transforms_and_sends_the_rest(db, db_file, monkeypatch):
+    from reflowfy.reflow_manager.rate_limiter import RateLimiter
+    from reflowfy.store.token_bucket import record_bucket_key
+
+    out = _Sent()
+    seen = _use(monkeypatch, out, [enlarge])
+    await _run(db_file, _payload())
+    RateLimiter(db).set_bucket_rate(record_bucket_key(PIPE, "e"), 0)
+    db.commit()
+    assert await _run(db_file, _payload()) is True
+    assert (_job(db).state, seen, _ids(out.sent)) == ("completed", [5, 7], list(range(12)))
+
+
+async def test_a_window_past_the_loaded_chunk_is_read(db, db_file, monkeypatch):
+    # A resumed slice that skips all its records reads the next one from the chunks.
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", "1")
+
+    @transformation("slice_middle", per_record=True)
+    def not_the_middle(record: Any, params: Any) -> Any:
+        return None if 5 <= record["id"] < 10 else record
+
+    out = _Sent()
+    _use(monkeypatch, out, [not_the_middle])
+    await _run(db_file, _payload())
+    assert await _run(db_file, _payload()) is True
+    assert (_job(db).state, _ids(out.sent)) == ("completed", [0, 1, 2, 3, 4, 10, 11])
+
+
+async def test_saved_records_gone_between_two_slices_fail_the_job(db, db_file, monkeypatch):
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", "1")
+    dropped: List[Any] = []
+
+    @transformation("slice_gone", per_record=True)
+    def gone(record: Any, params: Any) -> Any:
+        return None if dropped else record
+
+    out = _Sent()
+    _use(monkeypatch, out, [gone])
+    await _run(db_file, _payload())
+    dropped.append(1)
+    load = WorkerExecutor._load_park_plan
+
+    async def once(self: Any, job_id: str, offset: int = 0, limit: Any = None) -> Any:
+        return await load(self, job_id, offset, limit) if offset == 5 else None
+
+    monkeypatch.setattr(WorkerExecutor, "_load_park_plan", once)
+    assert await _run(db_file, _payload()) is False
+    assert "saved records are gone" in _job(db).error_message
+
+
+def _slices() -> JobSlices:
+    return JobSlices(size=2, whole_job=lambda *_: False)
+
+
+def _pipe(steps: Any, **attributes: Any) -> Any:
+    return SimpleNamespace(
+        name=PIPE,
+        define_transformations=steps,
+        define_destination=lambda records, params: _Sent(),
+        **attributes,
+    )
+
+
+async def test_what_is_not_sliced() -> None:
+    from reflowfy.core.abstract_pipeline import AbstractPipeline
+
+    class Decides(AbstractPipeline[Any]):
+        name = "slice_decides"
+
+        def should_apply_transformation(self, *_: Any) -> bool:
+            return True
+
+        def define_source(self, params: Any) -> Any: ...
+        def define_transformations(self, records: Any, params: Any) -> Any:
+            return [enlarge]
+
+        def define_destination(self, records: Any, params: Any) -> Any: ...
+
+    def broken(records: Any, params: Any) -> Any:
+        raise KeyError("x")
+
+    three = [{"id": i} for i in range(3)]
+    assert await _slices().begin(_pipe(lambda r, p: [enlarge]), three, {}) is True
+    assert await _slices().begin(_pipe(lambda r, p: [enlarge]), three[:2], {}) is False  # short
+    assert await _slices().begin(_pipe(lambda r, p: []), three, {}) is False  # no steps
+    assert await _slices().begin(_pipe(broken), three, {}) is False  # the run raises it
+    assert await _slices().begin(Decides(), three, {}) is False  # decides on the batch
+    # What JSON cannot hold cannot be saved: sent whole.
+    assert await _slices().begin(_pipe(lambda r, p: [enlarge]), three, {"o": object()}) is False
+    assert await _slices().begin(_pipe(lambda r, p: [enlarge]), [float("nan")] * 3, {}) is False
+
+
+async def test_the_record_check_sees_the_whole_job_first() -> None:
+    from typing_extensions import TypedDict
+
+    class Row(TypedDict):
+        id: int
+
+    slices = _slices()
+    pipe = _pipe(lambda r, p: [enlarge], record_type=Row, on_invalid_record="skip")
+    records = [{"id": 0}, {"id": "bad"}, {"id": 2}, {"id": 3}]
+    _, sent, applied, _ = await run_job_records_async(
+        StaticSource(records), pipe, {}, slices=slices
+    )
+    assert _ids(sent) == [0, 2] and slices.active and slices.total == 3
+    assert [s.name for s in applied] == ["record_type", "slice_enlarge"]
+
+
+def test_a_worker_from_before_refuses_the_plan() -> None:
+    # It reads "records", and the format "chunks-v1": neither is there.
+    plan = ParkPlan([{"id": 1}], {}, [], untransformed=True)
+    assert "records" not in plan.to_json()
+    assert plan.to_json(chunked=True)["format"] == "source-chunks-v1"
+    back = ParkPlan.from_json(plan.to_json(), None)
+    assert back is not None and back.untransformed and back.records == [{"id": 1}]
+    assert back.with_starts([]) is None
+
+
+def test_step_times_add_up_over_the_slices() -> None:
+    before = {"transformation_times": {"a": 1.0}, "skip_reason": None}
+    now = JobStats()
+    now.transformation_times = {"a": 0.5, "b": 0.25}
+    assert merge_parked_stats(before, now.to_dict())["transformation_times"] == {"a": 1.0}
+    now.transformed_per_slice = True
+    merged = merge_parked_stats(before, now.to_dict())
+    assert merged["transformation_times"] == {"a": 1.5, "b": 0.25}

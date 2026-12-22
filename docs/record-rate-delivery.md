@@ -25,6 +25,25 @@ transformations still process the initial job. Resumes route the next window.
 Choose a destination that supports parking and keep saved data JSON serializable.
 If a required window cannot be saved, the job fails to protect unsent records.
 
+### Transforming per slice
+
+When every step `define_transformations` returns is per record, a job longer than one slice is
+transformed slice by slice, as it is sent: the job row holds the records as fetched, never as
+transformed. `transform_per_slice` on the pipeline class decides: `None` (default) is that rule,
+`True` slices batch steps too (each call then sees one slice's records), `False` transforms the
+whole job first. A pipeline that overrides `should_apply_transformation` is not sliced unless it
+sets `True`, since that hook may decide on the whole batch.
+
+- Every slice starts from the job's params as they were before any transformation.
+- `record_type` still checks all the job's records before the first send.
+- A record that fails, or a `SkipJob`, in a later slice does so after earlier slices were sent.
+  A failed job resumes from its position; a dropped one ends `completed` with what it sent.
+- A slice whose records are all skipped is passed over in the same delivery.
+- A step that turns a slice into more records than a delivery may send, or a destination that
+  cannot be parked, makes the job fall back to being transformed whole.
+- A worker from before this refuses such a saved plan (the job fails, nothing untransformed is
+  sent). Upgrade every worker; `/retry-failed` sends such a job on from its position.
+
 At 12 records per minute or below the manager allows one job in flight for that run
 and checks when the next token is due. The worker checks its budget
 before sending. A parked job frees the worker between windows. Raising or lifting

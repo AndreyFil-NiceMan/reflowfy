@@ -14,9 +14,11 @@ test/preview paths cannot drift from what the worker actually runs.
 
 import asyncio
 import copy
+import json
 import time
 import uuid
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple, cast
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, cast
 
 from reflowfy.core.async_utils import call_hook, run_coroutine_sync
 from reflowfy.core.execution_context import ExecutionContext, build_flat_runtime_params
@@ -24,7 +26,12 @@ from reflowfy.core.exceptions import RecordValidationError, SkipJob, pipeline_st
 from reflowfy.core.planning import PlannedJob
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
-from reflowfy.core.start_buffer import ORIGIN_DEFINE_DESTINATION, origin_scope
+from reflowfy.core.start_buffer import (
+    ORIGIN_DEFINE_DESTINATION,
+    attempt_scope,
+    drop_current,
+    origin_scope,
+)
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
@@ -32,6 +39,7 @@ from reflowfy.execution.transformation_runner import (
     AppliedStep,
     StepMode,
     apply_transformations_iteratively_async,
+    transforms_per_record,
 )
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.record_steps import count_skip_reason, skip_log_extra, top_skip_reasons
@@ -321,6 +329,157 @@ async def resolve_destination_async(
     return routed.records, destination, step
 
 
+class _BatchStep(Exception):
+    """A batch step turned up in a job sliced because its steps looked per record."""
+
+
+@dataclass
+class JobSlices:
+    """A rate-limited job transformed one slice at a time, as it is sent.
+
+    A job its record rate limit holds back is sent over many deliveries. Transforming all
+    of it first meant keeping the output somewhere until its turn came (the job row): 200
+    ids that a transformation turns into 5 MB each were 1 GB in PostgreSQL. Sliced, only
+    the records as fetched are kept, and each delivery transforms the ``size`` it sends.
+
+    ``whole_job(destination, transformed, taken)`` says that the job must be transformed
+    whole after all: its destination cannot be sent to in slices, or ``taken`` records
+    became more than one delivery may send.
+    """
+
+    size: int
+    whole_job: Callable[[Any, List[Any], int], bool]
+    active: bool = False
+    #: Nothing is sent yet and the steps only look per record: a batch step that turns up
+    #: later (the list may grow as steps run) starts the job over, transformed whole.
+    can_start_over: bool = False
+    #: The records as fetched (and checked), read by position. Never handed to user code:
+    #: a step may change a record in place, and the job keeps these for its later slices.
+    read: Optional[Callable[[int, int], Awaitable[List[Any]]]] = None
+    records: List[Any] = field(default_factory=lambda: cast(List[Any], []))
+    total: int = 0
+    #: Position in the records as fetched: the next slice starts here.
+    taken: int = 0
+    #: The runtime params before any transformation: every slice starts from these.
+    params: Dict[str, Any] = field(default_factory=lambda: cast(Dict[str, Any], {}))
+
+    async def begin(self, pipeline: Any, records: List[Any], runtime_params: Any) -> bool:
+        """Slice the job if it is longer than a slice and its steps allow it."""
+        choice = getattr(pipeline, "transform_per_slice", None)
+        if choice is False or len(records) <= self.size:
+            return False
+        if choice is not True and not await transforms_per_record(
+            pipeline, records, runtime_params
+        ):
+            return False
+        try:
+            # What the job row will hold. Not JSON: the job is sent whole, as ever.
+            params = json.loads(json.dumps(runtime_params, allow_nan=False))
+            json.dumps(records, allow_nan=False)
+        except (TypeError, ValueError):
+            return False
+
+        async def read(start: int, stop: int) -> List[Any]:
+            return records[start:stop]
+
+        self.read, self.records, self.total, self.params = read, records, len(records), params
+        self.active, self.can_start_over = True, choice is not True
+        return True
+
+
+async def _run_slice(
+    pipeline: Any,
+    slices: JobSlices,
+    runtime_params: Dict[str, Any],
+    applied: List[AppliedStep],
+) -> Tuple[List[Any], List[Any], Any]:
+    """Transform the job's next slice and resolve its destination.
+
+    Goes on to the next slice while the transformations drop every record of one, so a
+    job is not handed back with nothing sent. Returns the records taken, those to send
+    and their destination; steps are added to ``applied`` as they run.
+    """
+    assert slices.read is not None
+    taken: List[Any] = []
+    while True:
+        window = await slices.read(slices.taken, min(slices.taken + slices.size, slices.total))
+        taken.extend(window)
+        runtime_params.clear()
+        runtime_params.update(copy.deepcopy(slices.params))
+        with attempt_scope():
+            transformed, steps = await apply_transformations_iteratively_async(
+                pipeline, copy.deepcopy(window), runtime_params
+            )
+            if slices.can_start_over and any(
+                s.mode in (StepMode.SYNC, StepMode.ASYNC) for s in steps
+            ):
+                raise _BatchStep
+        applied.extend(steps)
+        slices.taken += len(window)
+        more = slices.taken < slices.total
+        if not transformed and more:
+            continue
+        routed, destination, route = await resolve_destination_async(
+            pipeline, transformed, runtime_params
+        )
+        if slices.whole_job(destination, routed, len(taken)):
+            if more:
+                rest = await slices.read(slices.taken, slices.total)
+                taken.extend(rest)
+                transformed, steps = await apply_transformations_iteratively_async(
+                    pipeline, copy.deepcopy(rest), runtime_params
+                )
+                applied.extend(steps)
+                await destination.close()
+                drop_current(ORIGIN_DEFINE_DESTINATION)
+                routed, destination, rest_route = await resolve_destination_async(
+                    pipeline, routed + transformed, runtime_params
+                )
+                route = rest_route or route
+            slices.active = False
+        if route is not None:
+            applied.append(route)
+        if routed or not more or not slices.active:
+            return taken, routed, destination
+        await destination.close()
+        drop_current(ORIGIN_DEFINE_DESTINATION)
+
+
+def _dropped(
+    pipeline: Any, exc: SkipJob, steps: List[AppliedStep], runtime_params: Dict[str, Any]
+) -> Tuple[List[Any], List[Any], List[AppliedStep], Any]:
+    """What a job dropped with ``SkipJob`` returns: the shape of an empty slice, which
+    every caller already treats as a no-op (no destination write, no failure).
+
+    The reason rides on ``runtime_params`` (a per-job dict) so the caller can put it in
+    the job's stats/metrics. Steps that ran before the drop (and the records they
+    skipped) are still reported: a SkipRecord followed by a SkipJob must show both.
+    """
+    name = getattr(pipeline, "name", "<unknown>")
+    runtime_params["skip_reason"] = str(exc)
+    if exc.extra:
+        runtime_params["skip_extra"] = exc.extra
+    logger.debug(
+        "Pipeline '%s': job dropped (%s)",
+        name,
+        exc,
+        extra={"event": "skipjob_raised", "pipeline_name": name, "skip_reason": str(exc)},
+    )
+    return [], [], steps + exc.applied_steps, None
+
+
+async def resume_job_slice_async(
+    pipeline: Any, slices: JobSlices, runtime_params: Dict[str, Any]
+) -> Tuple[List[Any], List[Any], List[AppliedStep], Any]:
+    """:func:`run_job_records_async` for the next slice of a job already fetched."""
+    applied: List[AppliedStep] = []
+    try:
+        taken, routed, destination = await _run_slice(pipeline, slices, runtime_params, applied)
+    except SkipJob as exc:
+        return _dropped(pipeline, exc, applied, runtime_params)
+    return taken, routed, applied, destination
+
+
 async def run_job_records_async(
     source: Any,
     pipeline: Any,
@@ -328,6 +487,7 @@ async def run_job_records_async(
     limit: Optional[int] = None,
     *,
     routing_window: Optional[Tuple[int, List[Any]]] = None,
+    slices: Optional[JobSlices] = None,
 ) -> Tuple[List[Any], List[Any], List[AppliedStep], Any]:
     """Run the v2 per-job core for one (already-narrowed) source.
 
@@ -357,6 +517,9 @@ async def run_job_records_async(
     transformation runner. A job dropped with ``SkipJob`` returns
     ``([], [], applied, None)``: ``applied`` holds the steps that ran before the
     drop, so records they skipped are still reported.
+
+    With ``slices`` (the worker, under a record rate limit) only the job's first slice
+    is transformed when the job can be sliced: ``slices.active`` says so afterwards.
     """
     name = getattr(pipeline, "name", "<unknown>")
     steps: List[AppliedStep] = []  # what ran so far, reported even if the job is dropped
@@ -377,6 +540,17 @@ async def run_job_records_async(
             checked, check = await asyncio.to_thread(check_record_type, pipeline, records)
             checks.append(check)
         steps = checks
+        checks_run = list(checks)
+        if slices is not None and await slices.begin(pipeline, checked, runtime_params):
+            try:
+                _, routed, destination = await _run_slice(pipeline, slices, runtime_params, steps)
+                return records, routed, steps, destination
+            except _BatchStep:
+                steps.clear()
+                steps.extend(checks_run)
+                slices.active = False
+                runtime_params.clear()
+                runtime_params.update(slices.params)
         transformed_records, applied = await apply_transformations_iteratively_async(
             pipeline, checked, runtime_params
         )
@@ -392,20 +566,5 @@ async def run_job_records_async(
         if route is not None:
             applied.append(route)
     except SkipJob as exc:
-        # The pipeline dropped this job. Same shape as an empty slice, which every
-        # caller already treats as a no-op — no destination write, no failure.
-        # Reason rides on runtime_params (a per-job dict) so the caller can put it
-        # in the job's stats/metrics without run_job_records growing a 5th return.
-        runtime_params["skip_reason"] = str(exc)
-        if exc.extra:
-            runtime_params["skip_extra"] = exc.extra
-        logger.debug(
-            "Pipeline '%s': job dropped (%s)",
-            name,
-            exc,
-            extra={"event": "skipjob_raised", "pipeline_name": name, "skip_reason": str(exc)},
-        )
-        # Steps that ran before the drop (and the records they skipped) are still
-        # reported: a SkipRecord followed by a SkipJob must show both, not just the drop.
-        return [], [], steps + exc.applied_steps, None
+        return _dropped(pipeline, exc, steps, runtime_params)
     return records, transformed_records, applied, destination
