@@ -48,7 +48,7 @@ def _finished_run() -> str:
         time.sleep(POLL_INTERVAL)
         state = httpx.get(f"{MANAGER}/executions/{execution_id}/stats", timeout=30).json()["state"]
     assert state == "completed"
-    wait_until_copied([execution_id])
+    wait_until_copied([execution_id], "job_outcomes")  # its own stream, after executions
     return execution_id
 
 

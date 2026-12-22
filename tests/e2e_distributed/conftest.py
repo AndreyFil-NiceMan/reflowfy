@@ -50,8 +50,8 @@ START_CLICKHOUSE_CMD = os.getenv("E2E_DIST_START_CLICKHOUSE_CMD", "")
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "chaos: kills pods; needs E2E_DIST_*_CMD to be set")
-    # The chaos runners (scripts/e2e_dev.sh, the nightly workflow) run `-k manager` one
-    # test at a time; -k matches marker names too, so this marker puts a test there.
+    # The chaos runner (scripts/e2e_dev.sh) runs `-k manager` one test at a time; -k
+    # matches marker names too, so this marker puts a test there.
     config.addinivalue_line(
         "markers",
         "exclusive_manager: restarts the manager or changes state every run shares"

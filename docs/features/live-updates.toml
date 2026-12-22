@@ -108,7 +108,7 @@ none = "the supervisor's dispatch_recovered, stop_runs' runs_handed_over and the
 
 [[cover]]
 what = """The manager's event loop, which the live stream and the Kafka check of /system/health share,
-is not held by the reads. Every GET route with a database session is a plain def (run in a thread):
+is not held by the reads. Every GET route with a database session, and POST /dlq/schedule, is a plain def (run in a thread):
 the polled stats, lists, job pages, errors and statistics waited for Postgres on the loop. And the
 analytics sync looks for late rows by their keys: each round it loaded, redacted and built every
 row of the last 30 seconds only to drop those ClickHouse had, a third of a busy manager's CPU.

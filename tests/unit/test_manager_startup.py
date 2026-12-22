@@ -466,7 +466,7 @@ def test_no_read_with_a_database_session_runs_on_the_event_loop() -> None:
         route
         for route in app_module.app.routes
         if isinstance(route, APIRoute)
-        and "GET" in (route.methods or set())
+        and ("GET" in (route.methods or set()) or route.path == "/dlq/schedule")
         and needs_a_session(route.dependant)
     ]
     assert "/executions/{execution_id}/stats" in {route.path for route in reads}
