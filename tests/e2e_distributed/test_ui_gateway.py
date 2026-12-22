@@ -1,7 +1,8 @@
 """The public API as the web UI uses it, over a run that went through Kafka to the workers.
 
 The UI reads executions, jobs and stats from the API only, which forwards to the manager
-(api/manager_proxy.py), so these tests go through ``E2E_DIST_API_URL``, which they require.
+(api/manager_proxy.py), so these tests go through ``E2E_DIST_API_URL`` (the local
+Docker stack's API by default).
 """
 
 import os
@@ -15,11 +16,10 @@ import pytest
 
 from tests.e2e.contract_answers import check_console_reads
 from tests.e2e.jobs_indexes import assert_the_next_manager_builds_them
-from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
+from tests.e2e_distributed.helpers import API_URL, Manager, Sink, assert_exactly_once
 
 Params = Callable[..., Dict[str, Any]]
 PIPELINE = "dist_abstract"
-API_URL = os.getenv("E2E_DIST_API_URL", "")
 TOKEN = os.getenv("REFLOWFY_API_TOKEN", "").strip()
 # As the UI does once signed in: the token when the deployment needs one.
 HEADERS = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
@@ -29,7 +29,6 @@ HEADERS = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
 def ui() -> Iterator[httpx.Client]:
     # Through the API or not at all: the manager's own routes would prove nothing about
     # the forwarding these tests are for.
-    assert API_URL, "set E2E_DIST_API_URL to the deployment's API (the UI's only backend)"
     with httpx.Client(base_url=API_URL, timeout=60.0, headers=HEADERS) as client:
         yield client
 
@@ -148,7 +147,7 @@ def test_the_pipeline_metadata_carries_its_description(manager: Manager, ui: htt
     pipeline = manager.http.get(f"/pipelines/{PIPELINE}").json()
 
     assert pipeline["description"] == "Distributed E2E: generated records -> sink"
-    # The API's list (the ui fixture needs E2E_DIST_API_URL) adds what kind it is.
+    # The API's list (the ui fixture) adds what kind it is.
     listed = {p["name"]: p for p in ui.get("/pipelines").json()["pipelines"]}
     assert listed[PIPELINE]["description"] == pipeline["description"]
     assert listed[PIPELINE]["kind"] == "pull"
@@ -169,7 +168,6 @@ def test_the_pipeline_metadata_carries_its_description(manager: Manager, ui: htt
 
 
 def test_the_api_tells_the_ui_its_version_and_whether_a_token_is_needed(manager: Manager):
-    assert API_URL, "set E2E_DIST_API_URL: /config is served by the API only"
     with httpx.Client(base_url=API_URL, timeout=30.0, headers=HEADERS) as api:
         config = api.get("/config").json()
         health = manager.http.get("/health").json()
@@ -182,7 +180,6 @@ def test_the_api_tells_the_ui_its_version_and_whether_a_token_is_needed(manager:
 
 
 def test_the_api_serves_the_console(manager: Manager):
-    assert API_URL, "set E2E_DIST_API_URL: the console is served by the API"
     # No token: the console's files are open (they hold no data); its data is not.
     with httpx.Client(base_url=API_URL, timeout=30.0) as api:
         page = api.get("/ui/")

@@ -7,9 +7,8 @@ from typing import Any, Callable, Dict
 import httpx
 
 from tests.e2e.live_events import events, follow
-from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
+from tests.e2e_distributed.helpers import API_URL, Manager, Sink, assert_exactly_once
 
-API_URL = os.getenv("E2E_DIST_API_URL", "")
 TOKEN = os.getenv("REFLOWFY_API_TOKEN", "").strip()
 HEADERS = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
 
@@ -17,7 +16,6 @@ HEADERS = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
 def test_the_jobs_the_workers_finish_are_told_as_they_do(
     manager: Manager, sink: Sink, channel: str, params: Callable[..., Dict[str, Any]]
 ) -> None:
-    assert API_URL, "set E2E_DIST_API_URL to the deployment's API (the UI's only backend)"
     execution = manager.run("dist_abstract", params(total=600, per_job=50, slow_s=2))
     seen = set()
     with httpx.stream(
