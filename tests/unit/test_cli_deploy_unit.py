@@ -54,6 +54,11 @@ DEPLOY_ENV = [
     "DATABASE_URL",
     "REFLOWFY_API_TOKEN",
     "REFLOWFY_API_TOKEN_SECRET",
+    "DEPLOY_PLATFORM",
+    "INGRESS_API_HOST",
+    "INGRESS_MANAGER_HOST",
+    "INGRESS_CLASS",
+    "INGRESS_TLS_SECRET",
 ]
 
 
@@ -566,3 +571,101 @@ class TestApiToken:
             result.output.split()
         )
         assert "auth.apiToken" not in secrets(calls[0])
+
+
+KUBERNETES = [*BASE, "--platform", "kubernetes"]
+
+
+class TestKubernetesPlatform:
+    """`--platform kubernetes` (Rancher): no `oc`, an Ingress instead of Routes."""
+
+    def test_runs_helm_only(self, calls):
+        result = deploy(*KUBERNETES)
+        assert result.exit_code == 0, result.output
+        assert [c["cmd"][0] for c in calls] == ["helm"]
+        values = set_map(calls[0]["cmd"])
+        # Without an fsGroup PostgreSQL cannot write to its volume outside OpenShift.
+        assert values["postgresql.primary.podSecurityContext.enabled"] == "true"
+        assert not any(k.startswith("ingress.") for k in values)
+
+    def test_openshift_stays_the_default(self, calls):
+        result = deploy(*BASE)
+        assert result.exit_code == 0, result.output
+        assert [c["cmd"][0] for c in calls] == ["helm", "oc", "oc"]
+        values = set_map(calls[0]["cmd"])
+        assert "postgresql.primary.podSecurityContext.enabled" not in values
+        assert not any(k.startswith("ingress.") for k in values)
+        assert "oc get routes -n reflowfy" in result.output
+
+    def test_ingress_options_reach_the_chart(self, calls):
+        result = deploy(
+            *KUBERNETES,
+            "--api-host",
+            "api.lab",
+            "--manager-host",
+            "manager.lab",
+            "--ingress-class",
+            "nginx",
+            "--ingress-tls-secret",
+            "lab-tls",
+        )
+        assert result.exit_code == 0, result.output
+        values = set_map(calls[0]["cmd"])
+        assert {k: v for k, v in values.items() if k.startswith("ingress.")} == {
+            "ingress.apiHost": "api.lab",
+            "ingress.managerHost": "manager.lab",
+            "ingress.className": "nginx",
+            "ingress.tlsSecret": "lab-tls",
+        }
+        assert "this deploy exposes api.lab and manager.lab" in result.output
+
+    def test_settings_come_from_the_environment(self, calls, monkeypatch):
+        monkeypatch.setenv("DEPLOY_PLATFORM", "kubernetes")
+        monkeypatch.setenv("INGRESS_API_HOST", "api.lab")
+        monkeypatch.setenv("INGRESS_MANAGER_HOST", "")  # as `reflowfy init` writes it
+        result = deploy(*BASE)
+        assert result.exit_code == 0, result.output
+        assert [c["cmd"][0] for c in calls] == ["helm"]
+        values = set_map(calls[0]["cmd"])
+        assert values["ingress.apiHost"] == "api.lab"
+        assert "ingress.managerHost" not in values
+
+    def test_next_steps_use_kubectl(self, calls):
+        result = deploy(*KUBERNETES, "--namespace", "team", "--api-host", "api.lab")
+        assert result.exit_code == 0, result.output
+        assert "kubectl get pods -n team" in result.output
+        assert "kubectl get ingress -n team" in result.output
+        assert "API:     api.lab" in result.output
+        assert "kubectl port-forward -n team svc/reflowfy-reflow-manager 8001:8001" in result.output
+        assert "oc get" not in result.output
+
+    def test_without_hosts_the_services_are_reached_by_port_forward(self, calls):
+        result = deploy(*KUBERNETES)
+        assert "kubectl port-forward -n reflowfy svc/reflowfy-api 8000:8000" in result.output
+        assert "kubectl get ingress" not in result.output
+        assert "is reachable by every pod in the cluster" in result.output
+
+    def test_pg_route_is_refused(self, calls):
+        result = deploy(*KUBERNETES, "--pg-route", "--postgres-password", "pw")
+        assert result.exit_code == 1
+        assert "svc/reflowfy-postgresql 5432:5432" in result.output
+        assert calls == []
+
+    def test_an_external_database_needs_no_postgres_settings(self, calls, monkeypatch):
+        monkeypatch.setenv("DATABASE_URL", "postgresql://user@db.example/reflow")
+        monkeypatch.setenv("POSTGRES_ROUTE_ENABLED", "true")  # no PostgreSQL to expose
+        result = deploy(*KUBERNETES, "--no-deploy-postgres")
+        assert result.exit_code == 0, result.output
+        assert set_map(calls[0]["cmd"])["postgresql.enabled"] == "false"
+
+    @pytest.mark.parametrize("option", ["--api-host", "--manager-host"])
+    def test_hosts_are_refused_on_openshift(self, calls, option):
+        result = deploy(*BASE, option, "x.lab")
+        assert result.exit_code == 1
+        assert "add --platform kubernetes" in result.output
+        assert calls == []
+
+    def test_an_unknown_platform_is_refused(self, calls):
+        result = deploy(*BASE, "--platform", "nomad")
+        assert result.exit_code == 2
+        assert calls == []

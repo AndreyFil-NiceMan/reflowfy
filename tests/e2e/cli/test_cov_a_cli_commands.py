@@ -473,3 +473,61 @@ def test_deploy_passes_the_api_token_to_the_chart(project, tmp_path):
     assert "cov-a-t0ken" not in shown, shown
     assert "-f <secret values file>" in shown, shown
     assert "No API token" not in shown, shown
+
+
+def test_deploy_to_rancher_needs_no_oc(project, tmp_path):
+    """--platform kubernetes: helm gets the Ingress hosts and PostgreSQL's fsGroup, `oc` is
+    never called, and the next steps are kubectl's. Settings may come from the project's .env."""
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / ".env").write_text(
+        "DEPLOY_PLATFORM=kubernetes\nNAMESPACE=team\nINGRESS_API_HOST=api.lab\n"
+        'INGRESS_MANAGER_HOST="manager.lab"\nINGRESS_CLASS=nginx\nINGRESS_TLS_SECRET=""\n'
+    )
+    called = tmp_path / "called"
+    env = _tools(
+        tmp_path,
+        helm=f'echo "helm $@" >> {called}',
+        oc=f'echo "oc $@" >> {called}',
+        kubectl='echo "pods: $@"',
+    )
+    deploy = [*DEPLOY, "--no-kafka-sasl"]
+
+    done = project.cli(*deploy, cwd=work, env=env)
+    assert done.code == 0, str(done)
+    ran = called.read_text()
+    assert ran.startswith("helm ") and "oc expose" not in ran, ran
+    for value in (
+        "ingress.apiHost=api.lab",
+        "ingress.managerHost=manager.lab",
+        "ingress.className=nginx",
+        "postgresql.primary.podSecurityContext.enabled=true",
+    ):
+        assert value in ran, ran
+    assert "ingress.tlsSecret" not in ran, ran
+    shown = flat(done)
+    assert "kubectl get ingress -n team" in shown and "oc get" not in shown, shown
+    assert "this deploy exposes api.lab and manager.lab" in shown, shown
+
+    check = project.cli("check", cwd=work, env=env)
+    assert check.code == 0 and "-n team" in check.out, str(check)
+
+    # Without hosts: no Ingress, and how to reach the services without one.
+    called.unlink()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    no_hosts = project.cli(*deploy, "--platform", "kubernetes", cwd=plain, env=env)
+    assert no_hosts.code == 0 and "ingress." not in called.read_text(), str(no_hosts)
+    assert "kubectl port-forward -n reflowfy svc/reflowfy-api 8000:8000" in flat(no_hosts)
+    assert "reachable by every pod" in flat(no_hosts), str(no_hosts)
+
+    # What only one platform has is refused on the other, before helm runs.
+    called.unlink()
+    route = project.cli(
+        *deploy, "--platform", "kubernetes", "--pg-route", "--postgres-password", "x",
+        cwd=plain, env=env,
+    )  # fmt: skip
+    assert route.code == 1 and "creates an OpenShift Route" in flat(route), str(route)
+    hosts = project.cli(*deploy, "--api-host", "api.lab", cwd=plain, env=env)
+    assert hosts.code == 1 and "add --platform kubernetes" in flat(hosts), str(hosts)
+    assert not called.exists()

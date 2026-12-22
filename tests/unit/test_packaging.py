@@ -118,6 +118,42 @@ def test_helm_lint_and_template(chart: Path):
     assert re.search(r"^kind: ", rendered.stdout, re.MULTILINE)
 
 
+def _ingress(*values: str) -> list[dict[str, Any]]:
+    """The Ingress objects the chart renders with these ``--set`` values."""
+    assert _helm is not None
+    args = [_helm, "template", "smoke", str(HELM_DIR / "reflowfy")]
+    for value in ("kafka.sasl.password=smoke", *values):
+        args += ["--set", value]
+    rendered = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = [d for d in yaml.safe_load_all(rendered.stdout) if d]
+    return [d for d in docs if d["kind"] == "Ingress"]
+
+
+@pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
+def test_the_chart_renders_an_ingress_only_for_the_hosts_given():
+    assert _ingress() == []
+
+    (both,) = _ingress(
+        "ingress.apiHost=api.lab",
+        "ingress.managerHost=manager.lab",
+        "ingress.className=nginx",
+        "ingress.tlsSecret=lab-tls",
+    )
+    spec = both["spec"]
+    assert spec["ingressClassName"] == "nginx"
+    assert spec["tls"] == [{"secretName": "lab-tls", "hosts": ["api.lab", "manager.lab"]}]
+    assert {
+        r["host"]: r["http"]["paths"][0]["backend"]["service"]["name"] for r in spec["rules"]
+    } == {"api.lab": "smoke-api", "manager.lab": "smoke-reflow-manager"}
+    # A pushed /run body is larger than ingress-nginx's 1 MB default.
+    assert both["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-body-size"] == "0"
+
+    (api_only,) = _ingress("ingress.apiHost=api.lab")
+    assert [r["host"] for r in api_only["spec"]["rules"]] == ["api.lab"]
+    assert "ingressClassName" not in api_only["spec"] and "tls" not in api_only["spec"]
+
+
 # --- CLI -------------------------------------------------------------------------
 
 

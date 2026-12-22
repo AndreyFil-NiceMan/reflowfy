@@ -1,0 +1,33 @@
+feature = "Deploy to Rancher / any Kubernetes from the CLI"
+
+[[cover]]
+what = """`reflowfy deploy --platform kubernetes` installs without `oc`: an Ingress for the
+hosts given, an fsGroup for PostgreSQL's volume, kubectl next steps. OpenShift stays the
+default and unchanged; what only one platform has is refused on the other."""
+source = ["reflowfy/cli/commands/deploy.py"]
+unit = [
+    "tests/unit/test_cli_deploy_unit.py::TestKubernetesPlatform::test_runs_helm_only",
+    "tests/unit/test_cli_deploy_unit.py::TestKubernetesPlatform::test_openshift_stays_the_default",
+    "tests/unit/test_cli_deploy_unit.py::TestKubernetesPlatform::test_ingress_options_reach_the_chart",
+    "tests/unit/test_cli_deploy_unit.py::TestKubernetesPlatform::test_next_steps_use_kubectl",
+    "tests/unit/test_cli_deploy_unit.py::TestKubernetesPlatform::test_pg_route_is_refused",
+    "tests/unit/test_packaging.py::test_the_chart_renders_an_ingress_only_for_the_hosts_given",
+]
+e2e = [
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_deploy_to_rancher_needs_no_oc",
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_deploy_builds_the_helm_command",
+]
+e2e_dist = ["tests/e2e_distributed/test_cli_deploy.py::test_a_rancher_deploy_exposes_the_manager_version_that_is_running"]
+
+[cover.observability]
+none = "a CLI command run by hand: it prints what it did and exits 1 on failure; no service code changes"
+
+[[cover]]
+what = "`reflowfy check` looks in the deployment's namespace (--namespace / NAMESPACE); init's hint names both platforms"
+source = ["reflowfy/cli/commands/check.py", "reflowfy/cli/commands/init_cmd.py"]
+unit = ["tests/unit/test_cli_check.py::TestCheckCommand::test_check_looks_in_the_namespace_of_the_deployment"]
+e2e = ["tests/e2e/cli/test_cov_a_cli_commands.py::test_deploy_to_rancher_needs_no_oc"]
+e2e_dist = ["tests/e2e_distributed/test_cli_deploy.py::test_a_rancher_deploy_exposes_the_manager_version_that_is_running"]
+
+[cover.observability]
+none = "a CLI command run by hand: kubectl's output and exit code are the result; no service code changes"

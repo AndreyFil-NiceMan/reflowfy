@@ -320,7 +320,7 @@ Next steps:
   6. reflowfy test {name} --dry-run   (no Docker, fastest loop)
   7. uv run pytest           (your pipeline tests; needs: uv add --dev "reflowfy\\[test]")
   8. reflowfy run --build    (run the full stack locally)
-  9. reflowfy deploy        (deploy to OpenShift - reads from .env)
+  9. reflowfy deploy        (deploy to OpenShift, or Rancher/Kubernetes with --platform kubernetes)
 
 {agents_note}
 """,
