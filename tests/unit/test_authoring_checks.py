@@ -11,6 +11,7 @@ import pytest
 from typing_extensions import override
 
 from reflowfy import AbstractPipeline, PushPipeline, RuntimeParams, console_destination
+from reflowfy.cli.commands.preview_inputs import load_from_path
 from reflowfy.cli.commands.preview_report import user_frames
 from reflowfy.core import authoring_checks as checks
 from reflowfy.core import pipeline_discovery
@@ -107,6 +108,11 @@ class TestReturnedNone:
 
 
 class TestMisspelled:
+    @pytest.fixture(autouse=True)
+    def nothing_is_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """This file, the classes' own, names every one of them."""
+        monkeypatch.setattr(checks, "_names_read", lambda path: set())
+
     @pytest.mark.parametrize(
         ("written", "meant"),
         [
@@ -144,30 +150,88 @@ class TestMisspelled:
     def test_names_of_the_authors_own(self, names: Dict[str, Any]) -> None:
         assert checks.misspelled_names(_make(**names)) == {}
 
-    def test_a_name_the_author_reads_has_an_effect(self) -> None:
-        def by_attribute(self: Any, params: Any) -> Any:
-            return self.rate_limits["eu"]
 
-        def by_string(self: Any, params: Any) -> Any:
-            return (lambda: getattr(self, "rate_limits", {}))()
+@pytest.fixture
+def project_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A project whose pipelines package is ``ac_pipelines``; its modules are dropped after."""
+    (tmp_path / "ac_pipelines").mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("PIPELINE_MODULE", "ac_pipelines")
+    failures = dict(pipeline_discovery._load_failures)
+    yield tmp_path / "ac_pipelines"
+    for name in [n for n in pipeline_registry.list_names() if n.startswith("ac_")]:
+        pipeline_registry.unregister(name)
+    pipeline_discovery._load_failures.clear()
+    pipeline_discovery._load_failures.update(failures)
+    for name in [
+        m
+        for m in sys.modules
+        if m.split(".")[0] in ("ac_pipelines", "ac_helper", "test_pipeline_module")
+    ]:
+        del sys.modules[name]
 
-        for reader in (
-            by_attribute,
-            by_string,
-            property(lambda self: self.rate_limits),
-            staticmethod(lambda: Shared.rate_limits),
-        ):
-            assert checks.misspelled_names(_make(rate_limits={"eu": 5}, reads=reader)) == {}
 
-        class Shared(_Base):
-            rate_limits = {"eu": 5}
+HOOKS = """
+    def define_source(self, runtime_params): return []
+    def define_transformations(self, records, runtime_params): return []
+    def define_destination(self, records, runtime_params): return None
+"""
 
-    def test_setting_it_in_init_is_not_reading_it(self) -> None:
-        def init(self: Any) -> None:
-            self.ratelimit = 5
 
-        cls = _make(__init__=init)
-        assert checks.misspelled_names(cls, {"ratelimit": 5}) == {"ratelimit": "rate_limit"}
+READS = {
+    "a hook": "    def define_rate_limit(self, params): return self.rate_limits['eu']\n",
+    "a cached property": (
+        "    @functools.cached_property\n    def eu(self): return self.rate_limits['eu']\n"
+    ),
+    "the class body": "    _all = sum(rate_limits.values())\n",
+    "a name in a tuple": "    def f(self): return [getattr(self, k) for k in ('rate_limits', 'x')]\n",
+    "a step": "@transformation\ndef ac_step(records, params): return Orders.rate_limits and records\n",
+    "the module": "EU = Orders.rate_limits['eu']\n",
+}
+
+
+class TestReadByTheAuthor:
+    def _file(self, project_dir: Path, tail: str) -> Path:
+        path = project_dir / "p.py"
+        path.write_text(
+            "import functools\nfrom reflowfy import AbstractPipeline, transformation\n"
+            f"class Shared(AbstractPipeline):{HOOKS}\n"
+            "class Orders(Shared):\n    name = 'ac_reads'\n    rate_limits = {'eu': 5}\n" + tail
+        )
+        return path
+
+    def _problems(self) -> List[str]:
+        return [p for p in checks.misspelling_problems() if "ac_reads" in p]
+
+    @pytest.mark.parametrize("where", READS)
+    def test_it_has_an_effect(self, project_dir: Path, where: str) -> None:
+        self._file(project_dir, READS[where])
+        pipeline_discovery.discover_and_load_pipelines()
+        assert pipeline_registry.get("ac_reads") is not None
+        assert self._problems() == []
+
+    def test_read_by_another_file_of_the_project(self, project_dir: Path) -> None:
+        (project_dir.parent / "ac_helper.py").write_text("def eu(p): return p.rate_limits['eu']\n")
+        self._file(project_dir, "import ac_helper\n")
+        pipeline_discovery.discover_and_load_pipelines()
+        assert self._problems() == []
+
+    def test_only_setting_it_is_not_reading_it(self, project_dir: Path) -> None:
+        self._file(project_dir, "    def __init__(self):\n        self.rate_limits = {}\n")
+        pipeline_discovery.discover_and_load_pipelines()
+        assert len(self._problems()) == 1
+
+    def test_a_file_loaded_by_its_path(self, project_dir: Path, tmp_path_factory: Any) -> None:
+        path = self._file(project_dir, READS["the module"])
+        outside = tmp_path_factory.mktemp("outside") / "orders.py"
+        path.rename(outside)
+        load_from_path(outside)
+        assert pipeline_registry.get("ac_reads") is not None
+        assert self._problems() == []
+
+    def test_a_file_that_cannot_be_read_reads_nothing(self, tmp_path: Path) -> None:
+        assert checks._names_read(str(tmp_path / "gone.py")) == set()
 
 
 class TestMissingHooks:
@@ -197,28 +261,6 @@ class TestMissingHooks:
         assert checks.source_file(Path) == sys.modules[Path.__module__].__file__
 
 
-@pytest.fixture
-def project_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """A project whose pipelines package is ``ac_pipelines``; its modules are dropped after."""
-    (tmp_path / "ac_pipelines").mkdir()
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setenv("PIPELINE_MODULE", "ac_pipelines")
-    failures = dict(pipeline_discovery._load_failures)
-    yield tmp_path / "ac_pipelines"
-    pipeline_discovery._load_failures.clear()
-    pipeline_discovery._load_failures.update(failures)
-    for name in [m for m in sys.modules if m.split(".")[0] in ("ac_pipelines", "ac_helper")]:
-        del sys.modules[name]
-
-
-HOOKS = """
-    def define_source(self, runtime_params): return []
-    def define_transformations(self, records, runtime_params): return []
-    def define_destination(self, records, runtime_params): return None
-"""
-
-
 def _discover(caplog: pytest.LogCaptureFixture) -> List[str]:
     with caplog.at_level(logging.WARNING):
         pipeline_discovery.discover_and_load_pipelines()
@@ -234,12 +276,15 @@ class TestDiscovery:
         self, project_dir: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         (project_dir / "p.py").write_text(
-            "from reflowfy import AbstractPipeline\n"
+            "from reflowfy import AbstractPipeline, pipeline_registry\n"
             f"class Shared(AbstractPipeline):{HOOKS}\n"
             "class Named(Shared):\n    name = 'ac_named'\n    ratelimit = 5\n"
             "class Unnamed(Shared):\n    pass\n"
             "class Unfinished(AbstractPipeline):\n    pass\n"
             "class _ForOthers(Shared):\n    pass\n"
+            "class ByHand(Shared):\n"
+            "    def __init__(self):\n        self.name = 'ac_by_hand'\n        super().__init__()\n"
+            "pipeline_registry.register(ByHand())\n"
         )
         logged = _discover(caplog)
 

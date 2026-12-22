@@ -37,14 +37,19 @@ def build_flat_params(pipeline: "AbstractPipeline[Any]", params: Dict[str, Any])
     return preview_runtime_params(pipeline.name, literal_params(pipeline, params))
 
 
+#: The module name of a pipeline file loaded on its own.
+_BY_PATH = "test_pipeline_module"
+
+
 def load_from_path(path: Path) -> None:
     """Import a single pipeline file, triggering metaclass registration."""
-    spec = importlib.util.spec_from_file_location("test_pipeline_module", str(path))
+    spec = importlib.util.spec_from_file_location(_BY_PATH, str(path))
     if spec is None or spec.loader is None:
         console.print(f"[red]❌ Cannot load: {path}[/red]")
         raise typer.Exit(1)
     try:
         module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module  # what the checks of its classes find the file by
         spec.loader.exec_module(module)
     except Exception as exc:
         console.print(f"[red]❌ Error loading pipeline file: {exc}[/red]")
@@ -106,8 +111,11 @@ def check_project(target: Optional[str] = None) -> None:
 
 def _say_why_not_registered(known: Dict[str, str]) -> None:
     """The pipelines of a file loaded on its own that did not register, beyond ``known``."""
+    from reflowfy.core.authoring_checks import unnamed_pipelines
     from reflowfy.core.registry import pipeline_registry
 
+    for problem in unnamed_pipelines([_BY_PATH]):
+        console.print(f"[yellow]⚠️  {escape(problem)}[/yellow]")
     for name, reason in sorted(pipeline_registry.failures().items()):
         if known.get(name) != reason:
             console.print(
@@ -143,6 +151,7 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     """
     from reflowfy.core.registry import pipeline_registry
 
+    from reflowfy.core.authoring_checks import loaded_files
     from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
 
     path = Path(target)
@@ -155,9 +164,10 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
         discover_and_load_pipelines()
         check_project()
         pipelines = _pipelines_in_file(path.resolve())
-        if not pipelines:
+        if not pipelines and str(path.resolve()) not in loaded_files():
             # A file outside the project's pipeline folders. Imported on its own, once:
-            # a file discovery already imported would register its steps twice.
+            # a file discovery already imported would register its steps twice (and
+            # what is wrong in it was said).
             before = set(pipeline_registry.list_names())
             broken = pipeline_registry.failures()
             load_from_path(path.resolve())

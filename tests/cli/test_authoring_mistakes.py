@@ -79,7 +79,8 @@ def test_a_misspelled_hook_is_one_short_error(project):
     text = pipeline("orders", define_transformations="", define_transformation="return []")
     project.write_pipeline("orders", text)
 
-    for command in (("test", "orders", "--no-input"), ("validate",)):
+    by_path = ("test", "src/pipelines/orders.py", "--no-input")
+    for command in (("test", "orders", "--no-input"), by_path, ("validate",)):
         result = project.cli(*command)
         assert result.code == 1, str(result)
         assert "does not implement define_transformations" in flat(result)
@@ -112,6 +113,10 @@ def test_a_file_outside_the_project_says_why_its_pipeline_is_missing(project):
     assert result.code == 1, str(result)
     assert "Pipeline 'orders' failed to register: KeyError: 'ES_URL'" in flat(result), str(result)
     assert "scratch/orders.py, line" in flat(result), str(result)
+
+    unnamed = project.write("scratch/unnamed.py", pipeline("unnamed", named=False))
+    result = project.cli("test", str(unnamed), "--no-input", "--dry-run")
+    assert "unnamed.py: pipeline class Orders has no name of its own" in flat(result), str(result)
 
     taken = project.write("scratch/taken.py", pipeline("my_pipeline"))
     result = project.cli("test", str(taken), "--no-input", "--dry-run")
