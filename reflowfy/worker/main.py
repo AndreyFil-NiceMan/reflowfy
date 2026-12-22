@@ -15,6 +15,7 @@ from reflowfy.observability import metrics
 from reflowfy.observability.logging import setup_logging
 from reflowfy.observability.tracing import init_tracing
 from reflowfy.worker.consumer import KafkaJobConsumer
+from reflowfy.worker.job_timeout import job_timeout_seconds
 
 from prometheus_client import start_http_server
 from reflowfy.store.leases import JobLeases
@@ -50,6 +51,8 @@ def main() -> None:
 
     kafka = KafkaSettings.from_env()
     JobLeases.from_env().warn_if_inconsistent(logger)
+    if job_timeout := job_timeout_seconds():  # a bad value stops the worker here
+        logger.info("Jobs time out after %gs", job_timeout, extra={"event": "service_config"})
     database_url = env_database_url()
 
     # Database host only — never log credentials.

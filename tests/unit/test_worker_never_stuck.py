@@ -21,13 +21,15 @@ from reflowfy.core.exceptions import (
     UserCodeError,
     failure_type,
 )
+from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.decorators import destination
 from reflowfy.execution.job_runner import run_job_records_async
 from reflowfy.sources.base import AsyncSource
 from reflowfy.sources.static import StaticSource
-from reflowfy.worker import job_store, parking
+from reflowfy.worker import job_store, job_timeout, parking
+from reflowfy.store.token_bucket import Grant
 from reflowfy.worker.consumer import KafkaJobConsumer
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats
@@ -494,3 +496,151 @@ class TestLargeRecordsLeaveTheLoopFree:
         assert text == json.dumps(value) and back == value
         with pytest.raises(ValueError):
             job_store.encode_json({"records": [float("nan")]})
+
+
+class TestTheTimeLimit:
+    @pytest.mark.parametrize("raw, seconds", [("", 0.0), (" 0 ", 0.0), ("1.5", 1.5)])
+    def test_the_setting(self, monkeypatch, raw, seconds):
+        monkeypatch.setenv("JOB_TIMEOUT_SECONDS", raw)
+        assert job_timeout.job_timeout_seconds() == seconds
+
+    @pytest.mark.parametrize("raw", ["ten", "-1", "nan", "inf"])
+    def test_a_bad_setting_is_refused(self, monkeypatch, raw):
+        monkeypatch.setenv("JOB_TIMEOUT_SECONDS", raw)
+        with pytest.raises(ValueError, match="JOB_TIMEOUT_SECONDS must be a number"):
+            job_timeout.job_timeout_seconds()
+
+    def test_the_clock_leaves_overlapping_waits_out(self, monkeypatch):
+        now = [100.0]
+        monkeypatch.setattr(job_timeout.time, "monotonic", lambda: now[0])
+        clock = job_timeout.JobClock()
+        now[0] += 1
+        with clock.paused():
+            now[0] += 10
+            with clock.paused():
+                now[0] += 10
+            now[0] += 10
+            assert clock.elapsed() == 1
+        now[0] += 2
+        assert clock.elapsed() == 3
+        with job_timeout.not_counted():  # no job: nothing to stop
+            pass
+
+    async def test_no_limit_by_default(self, worker, monkeypatch):
+        register(monkeypatch, Pipe())
+        assert await worker.execute_job(payload("never_stuck")) is True
+        assert worker._job_threads is None and not await worker.is_stuck()
+
+    def test_exit_process_flushes_the_logs_first(self, monkeypatch):
+        calls: List[Any] = []
+        monkeypatch.setattr(job_timeout.logging, "shutdown", lambda: calls.append("logs"))
+        monkeypatch.setattr(job_timeout.os, "_exit", calls.append)
+        job_timeout.exit_process()
+        assert calls == ["logs", 1]
+
+
+@pytest.fixture
+def release() -> Any:
+    """Set at the end, so a thread a test left waiting goes away."""
+    event = threading.Event()
+    yield event
+    event.set()
+
+
+@pytest.fixture
+def limit(on_db, monkeypatch) -> Any:
+    monkeypatch.setenv("JOB_TIMEOUT_SECONDS", "0.3")
+    monkeypatch.setattr(job_timeout, "THREAD_GRACE_SECONDS", 0.2)
+    monkeypatch.setattr(job_timeout, "CANCEL_GRACE_SECONDS", 0.3)
+    return on_db
+
+
+@pytest.mark.real_claim
+class TestAJobThatNeverReturns:
+    async def test_a_hung_thread_fails_the_job_and_ends_the_worker(
+        self, limit, rows, monkeypatch, release, caplog
+    ):
+        def hang(*_: Any) -> Any:
+            release.wait()
+
+        register(monkeypatch, Pipe(transformation("ns_hang")(hang)))
+        exits: List[int] = []
+        monkeypatch.setattr(job_timeout, "exit_process", lambda: exits.append(1))
+        kafka = AsyncMock()
+        message = SimpleNamespace(value=json.dumps(payload("never_stuck")).encode())
+        kafka.getmany.return_value = {"p": [message]}
+        monkeypatch.setattr("reflowfy.worker.consumer.AIOKafkaConsumer", lambda *_, **__: kafka)
+        consumer = KafkaJobConsumer("k:1", "t")
+        consumer.executor = limit
+
+        with caplog.at_level("INFO"):
+            await asyncio.wait_for(consumer.start(), 10)
+
+        row = await rows[1]()
+        assert row.state == "failed" and "more than 0.3s (JOB_TIMEOUT_SECONDS)" in row.error_message
+        assert row.stats["error_type"] == "JobTimeoutError"
+        kafka.commit.assert_awaited_once()  # recorded, so not to be run again
+        kafka.stop.assert_awaited_once()
+        assert exits == [1] and kafka.getmany.await_count == 1
+        events = {getattr(r, "event", None): r for r in caplog.records}
+        assert "worker_stuck_exit" in events
+        assert "release.wait()" in events["job_timed_out"].stuck_at
+
+    async def test_an_async_step_is_cancelled_and_the_worker_goes_on(
+        self, limit, rows, monkeypatch
+    ):
+        async def hang(*_: Any) -> Any:
+            await asyncio.Event().wait()
+
+        dest = Dest()
+        register(monkeypatch, Pipe(transformation("ns_hang_async")(hang), destination=dest))
+        assert await limit.execute_job(payload("never_stuck")) is False
+        assert (await rows[1]()).state == "failed" and dest.sent == []
+        assert not await limit.is_stuck()
+
+    async def test_job_retry_decides_as_for_any_error(self, limit, rows, monkeypatch):
+        async def hang(*_: Any) -> Any:
+            await asyncio.Event().wait()
+
+        register(monkeypatch, Pipe(transformation("ns_hang_retry")(hang)))
+        job = payload("never_stuck")
+        job["metadata"]["job_retry"] = JobRetryConfig(max_retries=1).to_dict()
+        assert await limit.execute_job(job) is False
+        row = await rows[1]()
+        assert row.state == "pending" and row.stats["error_history"]
+
+    async def test_a_step_that_ignores_being_cancelled(self, limit, rows, monkeypatch, release):
+        async def stubborn(*_: Any) -> Any:
+            while not release.is_set():
+                try:
+                    await asyncio.sleep(0.05)
+                except asyncio.CancelledError:
+                    pass
+
+        register(monkeypatch, Pipe(transformation("ns_stubborn")(stubborn)))
+        assert await limit.execute_job(payload("never_stuck")) is False
+        assert (await rows[1]()).state == "failed"
+        assert await limit.is_stuck()
+
+    async def test_a_hung_cleanup_does_not_undo_a_saved_outcome(self, limit, rows, monkeypatch):
+        dest = Dest()
+        monkeypatch.setattr(dest, "close", asyncio.Event().wait)
+        register(monkeypatch, Pipe(destination=dest))
+        assert await limit.execute_job(payload("never_stuck")) is True
+        assert (await rows[1]()).state == "completed"
+
+    async def test_waiting_for_tokens_does_not_count(self, limit, rows, monkeypatch):
+        """A rate-limited job sleeps longer than the limit and completes."""
+        monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0")
+        monkeypatch.setattr(limit, "_record_rate_now", AsyncMock(return_value=60.0))
+        grants = iter([0, 1])
+
+        async def take(key: str, want: int) -> Grant:
+            await asyncio.sleep(0.25)  # its turn in the queue
+            return Grant(next(grants), 1.0, 0.0)
+
+        monkeypatch.setattr("reflowfy.worker.executor.database_take", lambda _: take)
+        dest = Dest()
+        register(monkeypatch, Pipe(destination=dest))
+        assert await limit.execute_job(payload("never_stuck")) is True
+        assert dest.sent == [{"id": 1}] and (await rows[1]()).state == "completed"

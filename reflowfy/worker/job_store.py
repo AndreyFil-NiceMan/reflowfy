@@ -41,6 +41,7 @@ from reflowfy.store.leases import JobLeases
 from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
 
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
+from reflowfy.worker.job_timeout import not_counted
 
 logger = get_logger("worker.executor")
 
@@ -177,7 +178,8 @@ class JobStore:
         stop_seen: Optional[float] = None
         while True:
             try:
-                value = await operation()
+                with not_counted():
+                    value = await operation()
             except Exception as error:
                 if not _connection_error(error):
                     raise
@@ -195,7 +197,8 @@ class JobStore:
                         stop_seen = stop_seen or now
                         if now - stop_seen >= self._stop_db_wait_seconds:
                             raise
-                    await asyncio.sleep(min(retry_at - now, 0.5))
+                    with not_counted():
+                        await asyncio.sleep(min(retry_at - now, 0.5))
                 backoff = min(backoff * 2, 30.0)
             else:
                 if attempt:
@@ -488,7 +491,9 @@ class JobStore:
 
         for attempt, delay in enumerate((*self._save_retry_delays, None), start=1):
             try:
-                return await self._retry_db_operation(write, "save_job_outcome")
+                written = await self._retry_db_operation(write, "save_job_outcome")
+                stats.outcome_saved = written is JobWrite.SAVED
+                return written
             except Exception as e:
                 if delay is None or _connection_error(e):  # given up on: the worker stops
                     # Left `running`: once its heartbeat stops, the lease sweep puts it

@@ -18,7 +18,13 @@ import httpx
 
 from reflowfy.worker.rate_budget import BudgetClient
 from reflowfy.core.async_utils import await_user_code, call_hook
-from reflowfy.core.exceptions import ForcedExit, UserCodeError, failure_type, pipeline_step
+from reflowfy.core.exceptions import (
+    ForcedExit,
+    JobTimeoutError,
+    UserCodeError,
+    failure_type,
+    pipeline_step,
+)
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
 from reflowfy.core.record_rate import RecordRateStopped, delivery_scope
@@ -41,6 +47,7 @@ from reflowfy.execution.record_rate import (
     HeldTokens,
     JobPacer,
     RateOf,
+    Take,
     cached_rate_of,
     database_error_fields,
     database_give_back,
@@ -62,9 +69,10 @@ from reflowfy.observability.context import log_context
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import extract_and_attach
 from reflowfy.store.states import JobState
-from reflowfy.store.token_bucket import record_bucket_key
+from reflowfy.store.token_bucket import Grant, record_bucket_key
 
 from reflowfy.worker.job_stats import JobStats, report_steps
+from reflowfy.worker import job_timeout
 from reflowfy.worker.job_store import PAUSED_EXECUTION, ClaimAbandoned, JobWrite
 from reflowfy.worker.parking import (
     JobParking,
@@ -135,6 +143,14 @@ class WorkerExecutor(JobParking):
     5. Rate limiting
     6. Update job status directly in PostgreSQL (async)
     """
+
+    #: The event loop's threads, when JOB_TIMEOUT_SECONDS is set.
+    _job_threads: Optional[job_timeout.JobThreads] = None
+
+    @cached_property
+    def _left_behind(self) -> List[Callable[[], bool]]:
+        """Whether each thing a timed-out job left behind still runs."""
+        return []
 
     @staticmethod
     def record_job_metrics(pipeline: str, stats: JobStats) -> None:
@@ -338,16 +354,27 @@ class WorkerExecutor(JobParking):
         if per_minute is None:
             return None
         wanted = tokens()
+        take: Take = (
+            BudgetClient(self._budget_client, stats)
+            if stats.scheduler_url
+            else database_take(self._async_session)
+        )
+
+        async def uncounted_take(key: str, want: int) -> Optional[Grant]:
+            with job_timeout.not_counted():  # it may queue for its turn
+                return await take(key, want)
+
+        async def uncounted_sleep(seconds: float) -> None:
+            with job_timeout.not_counted():
+                await asyncio.sleep(seconds)
+
         pacer = JobPacer(
             key,
             stats.record_rate_limit or 0.0,
-            (
-                BudgetClient(self._budget_client, stats)
-                if stats.scheduler_url
-                else database_take(self._async_session)
-            ),
+            uncounted_take,
             wanted,
             held=None if stats.scheduler_url else self._held_tokens,
+            sleep=uncounted_sleep,
         )
         expected, limit = pacer.expected_seconds(), max_poll_seconds()
         if expected > 0.8 * limit:
@@ -797,7 +824,8 @@ class WorkerExecutor(JobParking):
             # is merely long.
             heartbeat = asyncio.create_task(self._heartbeat_job(job_id, stats.claim_token))
             return await self._run_job(
-                self._run_claimed_job(job_payload, stats, execution_id, job_id, pipeline_name)
+                self._run_claimed_job(job_payload, stats, execution_id, job_id, pipeline_name),
+                stats,
             )
         except ClaimAbandoned:
             raise
@@ -815,18 +843,34 @@ class WorkerExecutor(JobParking):
                 # raises the task's CancelledError, and an outer cancel still propagates.
                 await asyncio.wait({heartbeat})
 
-    @staticmethod
-    async def _run_job(work: Coroutine[Any, Any, bool]) -> bool:
+    async def _run_job(self, work: Coroutine[Any, Any, bool], stats: JobStats) -> bool:
         """Run a claimed job in a task of its own, and tell who cancelled it.
 
         This task cancelled: the worker is stopping, and the job stops with it, its row left
         for another delivery. Only the job's task cancelled: the pipeline's code did it (a
         future it had cancelled, say). That used to look like a stop: it ended the worker,
         and then every worker that took the job after it.
+
+        A job past ``JOB_TIMEOUT_SECONDS`` is cancelled too, and raises ``JobTimeoutError``.
         """
+        limit = self._job_timeout
+        clock = job_timeout.JobClock() if limit else None
+        if limit and self._job_threads is None:
+            self._new_job_threads()
+        in_job = job_timeout.job_clock.set(clock)
         job = asyncio.ensure_future(work)
+        job_timeout.job_clock.reset(in_job)
         try:
-            await asyncio.wait({job})
+            while not job.done():
+                left = limit - clock.elapsed() if clock is not None else None
+                if left is not None and left <= 0:
+                    await self._stop_overdue(job, limit)
+                    if stats.outcome_saved:  # only its cleanup hung
+                        return stats.success
+                    raise JobTimeoutError(
+                        f"The job ran for more than {limit:g}s (JOB_TIMEOUT_SECONDS) and was stopped"
+                    )
+                await asyncio.wait({job}, timeout=None if left is None else max(left, 0.05))
         except asyncio.CancelledError:
             # asyncio.run ending cancels every task, this one's job too: once is enough (a
             # second cancel cut its cleanup short). Python 3.10 cannot tell.
@@ -838,6 +882,48 @@ class WorkerExecutor(JobParking):
             return job.result()
         except asyncio.CancelledError as exc:
             raise UserCodeError(exc) from exc
+
+    @cached_property
+    def _job_timeout(self) -> float:
+        return job_timeout.job_timeout_seconds()
+
+    def _new_job_threads(self) -> None:
+        self._job_threads = job_timeout.JobThreads()
+        asyncio.get_running_loop().set_default_executor(self._job_threads)
+
+    async def _stop_overdue(self, job: "asyncio.Future[bool]", limit: float) -> None:
+        """Cancel a job past its time limit. What it leaves running is in ``_left_behind``."""
+        threads = self._job_threads
+        assert threads is not None
+        logger.error(
+            "Job timed out after %gs (JOB_TIMEOUT_SECONDS); stopping it (%d threads busy)",
+            limit,
+            threads.busy,
+            extra={
+                "event": "job_timed_out",
+                "timeout_seconds": limit,
+                "busy_threads": threads.busy,
+                "stuck_at": threads.where(),
+            },
+        )
+        # Its threads may all be taken for good: what is left to do gets new ones.
+        self._new_job_threads()
+        self._left_behind.append(lambda: threads.busy > 0)
+        job.add_done_callback(lambda done: done.cancelled() or done.exception())  # retrieved
+        job.cancel()
+        await asyncio.wait({job}, timeout=job_timeout.CANCEL_GRACE_SECONDS)
+        if not job.done():
+            self._left_behind.append(lambda: not job.done())
+
+    async def is_stuck(self) -> bool:
+        """Whether code of a job that timed out still runs: only a new process is rid of it."""
+        give_up = time.monotonic() + job_timeout.THREAD_GRACE_SECONDS
+        while any(running() for running in self._left_behind):
+            if time.monotonic() >= give_up:
+                return True
+            await asyncio.sleep(0.05)
+        self._left_behind = []
+        return False
 
     async def _run_claimed_job(
         self,

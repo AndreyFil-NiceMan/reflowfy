@@ -14,6 +14,7 @@ from aiokafka.errors import CommitFailedError, KafkaError
 from reflowfy.core.kafka_settings import connection_kwargs
 from reflowfy.destinations.pool import close_loop_pool, open_loop_pool
 from reflowfy.observability import metrics
+from reflowfy.worker import job_timeout
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_store import ClaimAbandoned
 
@@ -80,6 +81,7 @@ class KafkaJobConsumer:
         self.executor = WorkerExecutor(database_url=database_url)
         self._running = False
         self._stop_requested = False
+        self._stuck = False
 
     async def start(self) -> None:
         """Start consuming and processing jobs asynchronously."""
@@ -161,12 +163,20 @@ class KafkaJobConsumer:
         try:
             await self._consume_until_stopped()
         finally:
-            # Leaves the group cleanly, so the partitions move to another worker
-            # right away instead of after the session timeout.
-            await self.consumer.stop()
-            await self.executor.close()
-            # Drained: no job is sending any more, so every pooled connection closes.
-            await close_loop_pool()
+            if self._stuck:
+                closing = asyncio.ensure_future(self._close(self.consumer))
+                await asyncio.wait({closing}, timeout=job_timeout.CANCEL_GRACE_SECONDS)
+                job_timeout.exit_process()
+            else:
+                await self._close(self.consumer)
+
+    async def _close(self, consumer: AIOKafkaConsumer) -> None:
+        # Leaves the group cleanly, so the partitions move to another worker
+        # right away instead of after the session timeout.
+        await consumer.stop()
+        await self.executor.close()
+        # Drained: no job is sending any more, so every pooled connection closes.
+        await close_loop_pool()
 
     async def _consume_until_stopped(self) -> None:
         """Process messages one at a time until :meth:`request_stop`.
@@ -180,6 +190,14 @@ class KafkaJobConsumer:
             for messages in batch.values():
                 for msg in messages:
                     await self._process_message(msg)
+                    if await self.executor.is_stuck():
+                        logger.error(
+                            "Code of a job that timed out is still running and cannot be "
+                            "stopped; restarting this worker",
+                            extra={"event": "worker_stuck_exit"},
+                        )
+                        self._stuck = True
+                        self.request_stop()
 
     async def _process_message(self, msg: Any) -> None:
         """Decode, execute, and commit a single Kafka message."""

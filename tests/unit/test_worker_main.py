@@ -266,3 +266,15 @@ def test_build_version_is_logged(harness, monkeypatch):
     with capture_logs(main_mod.logger.name) as logs:
         main_mod.main()
     assert any("build abc123" in m for m in logs)
+
+
+def test_a_job_time_limit_is_said_at_startup_and_a_bad_one_stops_the_worker(harness, monkeypatch):
+    monkeypatch.setenv("JOB_TIMEOUT_SECONDS", "90")
+    with capture_logs("reflowfy.worker.main") as logs:
+        main_mod.main()
+    assert "Jobs time out after 90s" in logs
+
+    monkeypatch.setenv("JOB_TIMEOUT_SECONDS", "1h")
+    with pytest.raises(ValueError, match="JOB_TIMEOUT_SECONDS"):
+        main_mod.main()
+    assert len(FakeConsumer.instances) == 1

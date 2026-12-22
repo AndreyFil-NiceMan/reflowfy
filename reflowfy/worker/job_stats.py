@@ -74,6 +74,8 @@ class JobStats:
         # expired and another delivery claimed it, or it was cancelled / failed by the
         # lease sweep): the row is not ours to write.
         self.claim_lost = False
+        # The outcome is on the job row: a timeout after it changes nothing.
+        self.outcome_saved = False
         # The job could not be claimed (ClaimAbandoned): it did not run, nothing is counted.
         self.not_run = False
         # start_pipeline / pipeline_destination: the child runs to save with the job's

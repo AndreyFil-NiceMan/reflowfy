@@ -76,6 +76,11 @@ class UserCodeError(RuntimeError):
         super().__init__(f"{error!r} escaped from the pipeline's code{hint}")
 
 
+class JobTimeoutError(TimeoutError):
+    """The job ran longer than ``JOB_TIMEOUT_SECONDS``. A ``TimeoutError``: ``job_retry``
+    retries it unless the pipeline names it in ``never_retry``."""
+
+
 class ForcedExit(SystemExit):
     """The process itself is ending now (a worker's second SIGTERM), whatever code the
     signal interrupted: never taken for a pipeline's ``sys.exit()``."""
