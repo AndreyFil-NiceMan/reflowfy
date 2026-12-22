@@ -98,6 +98,13 @@ def require_mock_server():
 
 class TestPerRequestPacing:
     def test_records_arrive_at_the_rate_and_the_jobs_say_they_waited(self, manager, run_key):
+        # The first run on a fresh stack also pays for imports and connections: its first
+        # requests arrive late, and the span measured that instead of the rate.
+        warm = _run_and_wait(
+            manager, {"run": f"{run_key}-warm", "count": 10}, record_rate_limit=60000
+        )
+        assert warm["state"] == "completed", warm
+
         stats = _run_and_wait(manager, {"run": run_key, "count": 30, "batch_size": 10})
 
         assert stats["state"] == "completed", stats
