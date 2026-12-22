@@ -925,6 +925,8 @@ hook, `await source.fetch_async(runtime_params)` in an `async def`. `BaseSource.
   `hook_fetch_not_kept`). A fetch in a step is never kept.
 - The worker's own calls of `define_destination` (a resumed parked job, after dedup dropped
   records) run in a `job_fetches()` of their own; the counts add up (`add_fetches`).
+- A job transformed per slice (`JobSlices`) opens one `job_fetches()` per delivery and marks its
+  records and params again after reading them from the job row, which does not keep the marks.
 - A source whose `fetch` reads another source leaves the pool (`_in_pool`), or 32 of them would
   wait for each other forever.
 - Elasticsearch: such a lookup is one plain search; only a full page falls back to a scroll.
