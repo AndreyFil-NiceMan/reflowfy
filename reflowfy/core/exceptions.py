@@ -52,6 +52,24 @@ def pipeline_step(step: str, pipeline_name: str) -> Generator[None, None, None]:
         ) from exc
 
 
+class UserCodeError(RuntimeError):
+    """Pipeline code let an exception out that Python or asyncio gives a meaning of its own.
+
+    A ``StopIteration`` leaving a thread is never delivered to the coroutine awaiting it
+    (Python 3.11 and 3.12: the job waited for ever). It is raised as this error instead,
+    with the original as its cause, and a failed job is counted under the original's type.
+    """
+
+    counted_as_cause: ClassVar[bool] = True
+
+    def __init__(self, error: BaseException) -> None:
+        self.original_error = error
+        super().__init__(
+            f"{error!r} escaped from the pipeline's code (a next() that found nothing? "
+            "use next(iterator, default))"
+        )
+
+
 def failure_type(error: BaseException) -> str:
     """The class a failed job is counted under: the cause a framework wrapper hid.
 

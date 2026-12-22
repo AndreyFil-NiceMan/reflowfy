@@ -21,7 +21,7 @@ from typing import (
 
 from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.query_loader import QueryLoaderMixin
-from reflowfy.core.async_utils import wait_for
+from reflowfy.core.async_utils import run_in_thread, wait_for
 from reflowfy.core.retry import RetryConfig, retry_async, retry_sync
 from reflowfy.core.record_steps import (
     count_skip_reason,
@@ -498,7 +498,7 @@ class SyncRecordTransformation(RecordTransformation):
         return 1
 
     async def _apply_all(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
-        return await asyncio.to_thread(self._apply_all_sync, records, runtime_params)
+        return await run_in_thread(self._apply_all_sync, records, runtime_params)
 
     def _apply_all_sync(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
         results: List[Any] = []

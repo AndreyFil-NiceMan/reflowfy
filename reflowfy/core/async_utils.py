@@ -7,6 +7,7 @@ import inspect
 import time
 from typing import Any, Awaitable, Callable, Coroutine, Sequence, TypeVar
 
+from reflowfy.core.exceptions import UserCodeError
 from reflowfy.core.start_buffer import follow_seconds, following
 
 T = TypeVar("T")
@@ -66,6 +67,23 @@ async def wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
             await asyncio.gather(task, return_exceptions=True)
 
 
+def call_user_code(fn: Callable[..., T], *args: Any) -> T:
+    """Call a pipeline's synchronous code in a thread; see :class:`UserCodeError`."""
+    try:
+        return fn(*args)
+    except StopIteration as exc:
+        raise UserCodeError(exc) from exc
+
+
+async def run_in_thread(fn: Callable[..., T], *args: Any) -> T:
+    """``asyncio.to_thread`` for anything that runs a pipeline's code.
+
+    Never use ``asyncio.to_thread`` for it: a ``StopIteration`` the code lets out cannot be
+    set on the future, and on Python 3.11 and 3.12 the caller then waits for ever.
+    """
+    return await asyncio.to_thread(call_user_code, fn, *args)
+
+
 async def call_hook(fn: Callable[..., Any], *args: Any) -> Any:
     """Call a user hook from the event loop, whichever way it was written.
 
@@ -76,7 +94,7 @@ async def call_hook(fn: Callable[..., Any], *args: Any) -> Any:
     if inspect.iscoroutinefunction(fn):
         result = await fn(*args)
     else:
-        result = await asyncio.to_thread(fn, *args)
+        result = await run_in_thread(fn, *args)
     if inspect.isawaitable(result):
         result = await result
     return result

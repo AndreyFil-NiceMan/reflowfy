@@ -66,7 +66,7 @@ from typing import (
 from typing_extensions import Concatenate
 
 from reflowfy.core.record_rate import RecordRateNotSupported, RecordRateStopped
-from reflowfy.core.async_utils import for_each_concurrently, wait_for
+from reflowfy.core.async_utils import for_each_concurrently, run_in_thread, wait_for
 from reflowfy.core.options import option_binder
 from reflowfy.core.exceptions import PipelineError, SkipJob, SkipRecord
 from reflowfy.destinations.base import BaseDestination, ConnectionPool, check_concurrency
@@ -328,7 +328,7 @@ class RecordDestination(BaseDestination):
                         results[index] = self._checked(produced, at[index], of)
 
             # User code: off the event loop, which the worker's Kafka heartbeat needs.
-            await asyncio.to_thread(route_all)
+            await run_in_thread(route_all)
 
         # Every slot was filled: each record either got targets, was skipped, or raised.
         return cast(List[Union[RouteTargets, RouteSkip]], results)

@@ -31,7 +31,7 @@ from typing import (
     cast,
 )
 
-from reflowfy.core.async_utils import call_hook, run_coroutine_sync
+from reflowfy.core.async_utils import call_hook, run_coroutine_sync, run_in_thread
 from reflowfy.core.execution_context import ExecutionContext, build_flat_runtime_params
 from reflowfy.core.exceptions import (
     RecordValidationError,
@@ -298,7 +298,7 @@ async def fetch_records(source: Any, runtime_params: Dict[str, Any]) -> List[Any
     def fetch() -> List[Any]:
         return materialize_fetch(source.fetch(runtime_params), source)
 
-    raw = await retry_async(lambda: asyncio.to_thread(fetch), retry, step=step)
+    raw = await retry_async(lambda: run_in_thread(fetch), retry, step=step)
     return await asyncio.to_thread(to_json_safe, raw)
 
 
@@ -595,7 +595,7 @@ async def run_job_records_async(
         checked = records
         checks: List[AppliedStep] = []
         if getattr(pipeline, "record_type", None) is not None:
-            checked, check = await asyncio.to_thread(check_record_type, pipeline, records)
+            checked, check = await run_in_thread(check_record_type, pipeline, records)
             checks.append(check)
         steps = checks
         checks_run = list(checks)
