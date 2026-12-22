@@ -17,6 +17,7 @@ import uuid
 
 import httpx
 import pytest
+from tests.e2e.jobs_indexes import assert_the_next_manager_builds_them
 from tests.e2e.polling import POLL_INTERVAL
 
 # Configuration
@@ -261,6 +262,21 @@ class TestCrashRecovery:
         assert stats["jobs_failed"] == 0
         handover = ("dispatch_handed_over", "runs_handed_over")
         assert _manager_events(restarted_at, handover) == set(handover)
+
+    def test_a_jobs_table_from_before_the_dispatch_indexes_gets_them(self):
+        """The dispatch loop's indexes of an upgraded deployment, which has the table without
+        them: the manager builds them, with the definitions a new table has."""
+        from sqlalchemy import create_engine
+
+        def restart() -> None:
+            _restart_manager()
+            _wait_for_manager()
+
+        engine = create_engine(DATABASE_URL)
+        try:
+            assert_the_next_manager_builds_them(engine, restart)
+        finally:
+            engine.dispose()
 
     def test_indexes_are_built_concurrently_while_the_manager_serves(self):
         """The manager builds the indexes an upgrade adds with CREATE INDEX CONCURRENTLY on a

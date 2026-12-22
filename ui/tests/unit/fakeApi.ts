@@ -528,7 +528,7 @@ export interface FakeApi {
   /** `GET /events`: null, a 404, as an API from before the route; `[]`, served, and each open
    * stream is in it. */
   streams: Stream[] | null
-  sent(method: string, route: RegExp): Call[]
+  /** The requests made to a route, method and path regex. */
   sent(method: string, route: RegExp): Call[]
   token: string | null
   fetch: ReturnType<typeof vi.fn>

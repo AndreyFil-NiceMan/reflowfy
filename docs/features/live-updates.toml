@@ -6,7 +6,12 @@ reads them once a second (less often when a read is slow: it rests five times as
 open console together, only while one watches, and sends the
 rows that changed, with the stats of the run on the screen; the API passes the stream on with
 the token. A failed read ends the streams, so consoles poll until one opens again; a service
-told to stop ends its open streams first, and any opened after that at once, so none holds the stop. Request spans leave it out."""
+told to stop ends its open streams first, and any opened after that at once, so none holds the stop. Request spans leave it out.
+
+The console follows it (outside the feature gates, same change; `ui/src/api/events.ts`, `store.ts`):
+one stream per tab, closed while the tab is hidden, polling only while no stream is open, and an
+answer asked for before an event never put over it. Its tests: `ui/tests/unit/liveUpdates.test.ts`
+(vitest) and `ui/tests/e2e/live/live.spec.ts` in a browser against the e2e stack."""
 source = [
     "reflowfy/reflow_manager/live_feed.py",
     "reflowfy/reflow_manager/event_routes.py",
@@ -53,6 +58,8 @@ e2e = [
     "tests/e2e/test_live_updates.py::test_the_managers_metrics_count_the_streams",
     "tests/e2e/test_live_updates.py::test_a_quiet_stream_is_kept_open",
     "tests/e2e/test_live_updates.py::TestServicesStop::test_an_open_stream_does_not_hold_a_managers_stop",
+    "tests/e2e/test_live_updates.py::TestServicesStop::test_an_open_stream_does_not_hold_the_apis_stop",
+    "tests/e2e/test_live_updates.py::test_a_stream_makes_no_request_span",
     "tests/e2e/test_live_updates.py::TestServicesStop::test_a_manager_that_dies_ends_the_stream",
     "tests/e2e/test_live_updates.py::TestServicesStop::test_without_the_database_the_stream_ends_and_opens_again_with_it",
 ]
@@ -82,8 +89,8 @@ unit = [
     "tests/unit/test_dispatch_supervisor.py::test_the_supervisor_stops_before_the_runs_are_handed_over",
     "tests/unit/test_db_hardening.py::test_the_jobs_indexes_built_later_are_the_ones_a_new_table_gets",
 ]
-e2e = ["tests/e2e/test_live_updates.py::TestServicesStop::test_an_open_stream_does_not_hold_a_managers_stop"]
-e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_the_deployments_manager_built_every_index_the_console_reads_through", "tests/e2e_distributed/test_ui_gateway.py::test_a_jobs_table_from_before_the_dispatch_indexes_gets_them"]
+e2e = ["tests/e2e/test_reflow_manager.py::TestCrashRecovery::test_a_jobs_table_from_before_the_dispatch_indexes_gets_them"]
+e2e_dist = ["tests/e2e_distributed/test_abstract_pipelines.py::TestChaos::test_a_run_the_supervisor_took_over_is_handed_over_too", "tests/e2e_distributed/test_ui_gateway.py::test_the_deployments_manager_built_every_index_the_console_reads_through", "tests/e2e_distributed/test_ui_gateway.py::test_a_jobs_table_from_before_the_dispatch_indexes_gets_them"]
 e2e_exempt = { "reflowfy/reflow_manager/supervisor.py:100" = "only distributed mode has a supervisor, and the e2e stack is local; unit-tested (test_a_run_taken_over_is_handed_over_when_the_manager_stops)" }
 
 [cover.observability]

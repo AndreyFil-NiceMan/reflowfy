@@ -13,9 +13,11 @@ import httpx
 
 from tests.e2e.conftest import API_URL, REFLOW_MANAGER_URL
 from tests.e2e.live_events import events, follow
+from tests.e2e.received_traces import received, wait_for_span
 
 PIPELINE = "e2e_ui_gateway"
 MANAGER = "reflofy-e2e-reflow-manager"
+API = "reflofy-e2e-api"
 POSTGRES = os.getenv("E2E_POSTGRES_CONTAINER", "reflofy-e2e-postgres")
 
 
@@ -96,6 +98,29 @@ def test_the_managers_metrics_count_the_streams() -> None:
         assert metric("reflowfy_live_feed_read_seconds_count") >= 1
 
 
+def test_a_stream_makes_no_request_span() -> None:
+    """A span as long as a console stays open says nothing. Both requests come with a trace
+    id every sampler keeps (its low half is tiny): the list's span arrives, sent after the
+    stream ended, and the stream's trace has none."""
+
+    def trace() -> str:
+        return uuid.uuid4().hex[:16] + "0000" + uuid.uuid4().hex[:12]
+
+    def headers(trace_id: str) -> Any:
+        return {"traceparent": f"00-{trace_id}-{uuid.uuid4().hex[:16]}-01"}
+
+    for service in (API_URL, REFLOW_MANAGER_URL):
+        streamed, listed = trace(), trace()
+        with httpx.stream(
+            "GET", f"{service}/events", headers=headers(streamed), timeout=30
+        ) as answer:
+            assert next(events(answer))[0] == "executions"
+        answer = httpx.get(f"{service}/executions", headers=headers(listed), timeout=60)
+        assert answer.status_code == 200
+        wait_for_span(listed, "GET /executions")
+        assert received(streamed) == []
+
+
 def test_a_quiet_stream_is_kept_open() -> None:
     """Nothing runs beside this test, so nothing is told, and the comments show."""
     deadline = time.monotonic() + 90
@@ -141,6 +166,21 @@ class TestServicesStop:
             finally:
                 _docker("start", MANAGER)
                 _wait_until_served(f"{REFLOW_MANAGER_URL}/health")
+        assert took < 20
+
+    def test_an_open_stream_does_not_hold_the_apis_stop(self) -> None:
+        with stream() as answer:
+            told = events(answer)
+            next(told)
+            began = time.monotonic()
+            _docker("stop", "-t", "60", API)
+            took = time.monotonic() - began
+            try:
+                for _ in told:  # ends as an answer does, not cut off
+                    pass
+            finally:
+                _docker("start", API)
+                _wait_until_served(f"{API_URL}/health")
         assert took < 20
 
     def test_a_manager_that_dies_ends_the_stream(self) -> None:

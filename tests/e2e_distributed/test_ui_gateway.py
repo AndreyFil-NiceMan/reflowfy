@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from tests.e2e.contract_answers import check_console_reads
+from tests.e2e.jobs_indexes import assert_the_next_manager_builds_them
 from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
 
 Params = Callable[..., Dict[str, Any]]
@@ -243,35 +244,11 @@ def test_the_deployments_manager_built_every_index_the_console_reads_through(
 
 
 @pytest.mark.chaos
+@pytest.mark.exclusive_manager
 def test_a_jobs_table_from_before_the_dispatch_indexes_gets_them(database: Any, chaos: Any):
     """As an upgrade finds it: the table is there, the dispatch loop's indexes are not. The
     manager that starts next builds them, with the definitions a new table has."""
-    from sqlalchemy import text
-
-    from reflowfy.reflow_manager.database import INDEXES
-
-    names = [name for name in INDEXES if name.startswith("ix_jobs_")]
-    assert len(names) == 5
-    _wait_for_every_index(database)
-
-    def definitions() -> Dict[str, str]:
-        with database.connect() as conn:
-            rows = conn.execute(
-                text("SELECT indexname, indexdef FROM pg_indexes WHERE indexname = ANY(:names)"),
-                {"names": names},
-            )
-            return {name: definition for name, definition in rows}
-
-    as_created = definitions()
-    with database.begin() as conn:
-        for name in names:
-            conn.execute(text(f"DROP INDEX {name}"))
-    assert definitions() == {}
-
-    chaos.restart_manager()
-
-    _wait_for_every_index(database)
-    assert definitions() == as_created
+    assert_the_next_manager_builds_them(database, chaos.restart_manager)
 
 
 def test_the_platform_health_reads_the_kafka_lag_and_the_workers_through_the_api(
