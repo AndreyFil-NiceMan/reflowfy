@@ -5,12 +5,16 @@ Each takes the row as a route returns it (``public_row``: ``to_dict()`` through
 ``redact_row``), so nothing leaves Postgres that a route would not show: no job payload
 or raw params, credentials masked in messages and tracebacks. The ``stats`` JSON is
 exploded into typed columns here; a key missing from older rows becomes its zero.
+:func:`fitted` then makes every value one its column can hold: ClickHouse refuses a whole
+batch for one value, and the sync would send that batch again for ever.
 """
 
 import json
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional, Tuple, cast
+from functools import lru_cache, partial
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
+from reflowfy.analytics import schema
 from reflowfy.store.states import JobState
 
 Row = Tuple[Any, ...]
@@ -237,3 +241,91 @@ def pipeline_start_row(row: Mapping[str, Any]) -> Row:
         _time(row.get("started_at")),
         _required_time(row.get("updated_at"), "updated_at"),
     )
+
+
+# ----- values their columns can hold ---------------------------------------------------
+
+_Fit = Callable[[Any], Any]
+
+
+def fitted(table: str, rows: Sequence[Row]) -> Tuple[List[Row], Dict[str, int]]:
+    """``rows`` with every value one its column can hold, and how many were changed, by
+    column: a number past the column's range is its limit, and text that is not Unicode
+    (half of a surrogate pair, from a cut emoji) has ``?`` in its place."""
+    fits = _fits(table)
+    changed: Dict[str, int] = {}
+    good: List[Row] = []
+    for row in rows:
+        values = list(row)
+        for index, column, fit in fits:
+            values[index] = fit(row[index])
+            if values[index] is not row[index]:
+                changed[column] = changed.get(column, 0) + 1
+        good.append(tuple(values))
+    return good, changed
+
+
+@lru_cache(maxsize=None)
+def _fits(table: str) -> List[Tuple[int, str, _Fit]]:
+    """The columns of ``table`` a value may not fit: position, name and what makes it."""
+    types = schema.column_types(table)
+    fits = [(i, column, _fit(types[column])) for i, column in enumerate(schema.COLUMNS[table])]
+    return [one for one in fits if one[2] is not _as_is]
+
+
+def _fit(kind: str) -> _Fit:
+    """What makes a value one the ClickHouse type ``kind`` holds (the same object if it
+    already is)."""
+    outer, _, rest = kind.partition("(")
+    inner = rest[:-1]
+    if outer in ("LowCardinality", "Nullable"):
+        return _fit(inner)
+    if outer == "String":
+        return _text
+    if outer.startswith("UInt"):
+        return partial(_within, 2 ** int(outer[4:]) - 1)
+    if outer == "Array":
+        return partial(_each, _fit(inner))
+    if outer == "Tuple":  # (name type, ...)
+        return partial(_fields, [_fit(f.split(" ", 1)[1]) for f in inner.split(", ")])
+    if outer == "Map":
+        key, value = inner.split(", ")
+        return partial(_entries, _fit(key), _fit(value))
+    return _as_is
+
+
+def _as_is(value: Any) -> Any:
+    return value
+
+
+def _text(value: str) -> str:
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return value.encode(errors="replace").decode()
+    return value
+
+
+def _within(top: int, value: Optional[int]) -> Optional[int]:
+    return None if value is None else max(0, min(value, top))
+
+
+def _each(fit: _Fit, value: List[Any]) -> List[Any]:
+    fits = [fit(item) for item in value]
+    return value if _same(value, fits) else fits
+
+
+def _fields(fits: Sequence[_Fit], value: Tuple[Any, ...]) -> Tuple[Any, ...]:
+    new = tuple(fit(item) for fit, item in zip(fits, value))
+    return value if _same(value, new) else new
+
+
+def _entries(key: _Fit, count: _Fit, value: Dict[Any, Any]) -> Dict[Any, Any]:
+    keys, counts = [key(k) for k in value], [count(v) for v in value.values()]
+    if _same(list(value), keys) and _same(list(value.values()), counts):
+        return value
+    return dict(zip(keys, counts))
+
+
+def _same(old: Sequence[Any], new: Sequence[Any]) -> bool:
+    return all(a is b for a, b in zip(old, new))

@@ -186,3 +186,70 @@ def test_a_finished_row_without_its_time_is_refused() -> None:
 
     with pytest.raises(ValueError, match="completed_at"):
         facts.job_outcome_row(_job(completed_at=None), "p", 0, 10)
+
+
+class TestFitted:
+    """A value its column cannot hold fails the whole insert, and the sync would send the
+    same batch again for ever."""
+
+    def test_every_column_the_sync_fills_has_a_type(self) -> None:
+        for table, columns in schema.COLUMNS.items():
+            assert set(columns) <= set(schema.column_types(table)), table
+        # A later version's columns, and a type with commas in it
+        types = schema.column_types("job_outcomes")
+        assert types["error_trace_ids"] == "Array(String)" and types["trace_kept"] == "Bool"
+        assert types["error_history"].startswith("Array(Tuple(type String, message String, at ")
+
+    def _changed(self, table: str, **values: Any) -> Any:
+        """The values of a row that holds ``values`` as they are sent, and what changed."""
+        columns = schema.COLUMNS[table]
+        sent = {
+            "Map": {},
+            "Array": [],
+            "UInt": 0,
+        }
+        row = tuple(
+            values.get(column, next((v for k, v in sent.items() if kind.startswith(k)), "ok"))
+            for column, kind in ((c, schema.column_types(table)[c]) for c in columns)
+        )
+        [out], changed = facts.fitted(table, [row])
+        return {c: v for c, v in zip(columns, out) if c in values}, changed
+
+    def test_a_number_past_its_column_is_the_columns_limit(self) -> None:
+        sent, changed = self._changed(
+            "job_steps", concurrency=100_000, records_in=-1, step_index=7, skip_reasons={"a": 2**70}
+        )
+        assert sent == {
+            "concurrency": 65_535,
+            "records_in": 0,
+            "step_index": 7,
+            "skip_reasons": {"a": 2**64 - 1},
+        }
+        assert changed == {"concurrency": 1, "records_in": 1, "skip_reasons": 1}
+
+    def test_text_that_is_not_unicode_is_replaced_wherever_it_is(self) -> None:
+        cut = "Bob\ud83d"
+        sent, changed = self._changed(
+            "job_outcomes",
+            skip_reason=cut,
+            destination_type=cut,
+            skip_reasons={cut: 2},
+            error_history=[("OSError", cut, None), ("KeyError", "x", AT)],
+            error_trace_ids=["t1", cut],
+        )
+        assert sent == {
+            "skip_reason": "Bob?",
+            "destination_type": "Bob?",
+            "skip_reasons": {"Bob?": 2},
+            "error_history": [("OSError", "Bob?", None), ("KeyError", "x", AT)],
+            "error_trace_ids": ["t1", "Bob?"],
+        }
+        assert set(changed) == set(sent)
+
+    def test_a_row_that_fits_is_sent_as_it_is(self) -> None:
+        row = facts.job_outcome_row(_job(), "p", 1, 100)
+        steps = facts.job_step_rows(_job(), "p")
+        assert facts.fitted("job_outcomes", [row]) == ([row], {})
+        assert facts.fitted("job_steps", steps) == (steps, {})
+        nothing, changed = self._changed("job_steps", concurrency=None)
+        assert nothing == {"concurrency": None} and changed == {}

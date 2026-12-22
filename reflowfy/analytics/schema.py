@@ -114,6 +114,14 @@ START_COLUMNS: Tuple[str, ...] = (
     "updated_at",
 )
 
+#: The columns the sync fills, by table.
+COLUMNS: Dict[str, Tuple[str, ...]] = {
+    "executions": EXECUTION_COLUMNS,
+    "job_outcomes": JOB_COLUMNS,
+    "job_steps": STEP_COLUMNS,
+    "pipeline_starts": START_COLUMNS,
+}
+
 #: Every table this version creates, in creation order (the view after its target).
 TABLES: Tuple[str, ...] = (
     "schema_migrations",
@@ -288,8 +296,23 @@ GROUP BY pipeline_name, hour, outcome""",
     ],
 }
 
+_TABLE = re.compile(r"TABLE (?:IF NOT EXISTS )?\{db\}\.(\w+)")
+_COLUMN = re.compile(
+    r"^    (?:ADD COLUMN IF NOT EXISTS )?([a-z_]+) (.+?)(?: (?:CODEC|DEFAULT).*)?,?$", re.MULTILINE
+)
 _ENGINE = re.compile(r"\{engine:(\w+)(?::(\w+))?\}")
 _TTL_DAYS = re.compile(r"(?:toIntervalDay\((\d+)\)|INTERVAL (\d+) DAY)")
+
+
+def column_types(table: str) -> Dict[str, str]:
+    """Each column of ``table`` and its type, as the migrations declare them."""
+    types: Dict[str, str] = {}
+    for version in sorted(MIGRATIONS):
+        for statement in MIGRATIONS[version]:
+            named = _TABLE.search(statement)
+            if named and named.group(1) == table:
+                types.update(_COLUMN.findall(statement))
+    return types
 
 
 def _engine(name: str, version: Optional[str], cluster: str) -> str:

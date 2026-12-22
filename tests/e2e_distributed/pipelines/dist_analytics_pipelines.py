@@ -3,7 +3,10 @@
 dist_analytics  a PushPipeline: ``records_per_job`` records per job, each delivered to the
                 sink channel ``run`` (one request per job). A record with ``"fail": true``
                 fails its job (``KeyError``, never retried), so a run has one outcome of each
-                kind the history keeps apart.
+                kind the history keeps apart. ``"seconds": n`` keeps a job running that long.
+
+dist_analytics_wide  the same with a second step, whose concurrency is more than its
+                history column holds.
 
 dist_analytics_idle  plans no job, so its runs end ``no_data``: a pipeline with runs and no
                 job durations in the history.
@@ -11,6 +14,7 @@ dist_analytics_idle  plans no job, so its runs end ``no_data``: a pipeline with 
 Copy into a project with ``sync_pipelines.sh`` like the other ``dist_*.py`` files.
 """
 
+import time
 from typing import Any, Dict, Iterable
 
 from typing_extensions import Annotated, NotRequired, Required
@@ -42,7 +46,15 @@ def dist_analytics_check(records: Records, runtime_params: DistAnalyticsParams) 
     for record in records:
         if record.get("fail"):
             raise KeyError("a record that fails its job")
+        time.sleep(record.get("seconds", 0))
     return records
+
+
+@transformation("dist_analytics_wide_step", per_record=True, concurrency=100_000)
+async def dist_analytics_wide_step(
+    record: Dict[str, Any], runtime_params: DistAnalyticsParams
+) -> Dict[str, Any]:
+    return record
 
 
 class DistAnalytics(PushPipeline[DistAnalyticsParams]):
@@ -61,6 +73,16 @@ class DistAnalytics(PushPipeline[DistAnalyticsParams]):
         body: Dict[str, Any] = {"records": [{"id": r["id"]} for r in records]}
         url = f"{runtime_params.get('sink_url', SINK)}/ingest/{runtime_params['run']}"
         return api_destination(url=url, body=body)
+
+
+class DistAnalyticsWide(DistAnalytics):
+    name = "dist_analytics_wide"
+    description = "Distributed E2E: a number its history column cannot hold"
+
+    def define_transformations(
+        self, records: Records, runtime_params: DistAnalyticsParams
+    ) -> Transformations:
+        return [dist_analytics_check(), dist_analytics_wide_step()]
 
 
 class DistAnalyticsIdle(AbstractPipeline[RuntimeParams]):
