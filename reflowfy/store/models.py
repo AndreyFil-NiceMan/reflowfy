@@ -13,9 +13,9 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     String,
-    Text,
 )
 from reflowfy.store.db_clock import utc_now
+from reflowfy.store.storable import StorableText
 from reflowfy.store.states import DLQStatus, JobState, PipelineStartStatus, ScheduleEnabled
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -59,7 +59,7 @@ class Execution(Base):
     # column stays None until its next move to running (a resume or /retry-failed), which
     # it then reports.
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     # Deferred: loaded only when read. A PushPipeline's runtime_params hold every pushed
     # record (40 MB for 200k), and the manager reads the row about once a second to check
     # its state; loading this with it made Postgres serve (and the manager decode) the
@@ -98,7 +98,7 @@ class Execution(Base):
     # Lifecycle hooks: when they were fired (exactly once per terminal state, claimed by
     # setting this), and what went wrong in them. Never changes `state`.
     hooks_fired_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    hook_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    hook_error: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     hooks_finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # The execution that started this one (run_pipeline from a hook, or start_pipeline /
     # pipeline_destination from one of its jobs), if any.
@@ -260,8 +260,8 @@ class Job(Base):
 
     # Worker results
     processed_records: Mapped[int] = mapped_column(Integer, default=0)
-    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    error_traceback: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    error_traceback: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     stats: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
 
     # Timestamps
@@ -354,7 +354,7 @@ class DLQJob(Base):
     status: Mapped[str] = mapped_column(String(50), default=DLQStatus.PENDING, index=True)
     retry_count: Mapped[int] = mapped_column(Integer, default=0)
     max_retries: Mapped[int] = mapped_column(Integer, default=5)
-    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
@@ -403,7 +403,7 @@ class DLQJobArchive(Base):
     delay_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     retry_count: Mapped[int] = mapped_column(Integer, nullable=False)
     max_retries: Mapped[int] = mapped_column(Integer, nullable=False)
-    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     archived_at: Mapped[datetime] = mapped_column(
         DateTime,
@@ -472,7 +472,7 @@ class PipelineStart(Base):
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default=PipelineStartStatus.PENDING, index=True
     )
-    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
@@ -546,7 +546,7 @@ class PipelineSchedule(Base):
     enabled: Mapped[str] = mapped_column(String(10), default=ScheduleEnabled.TRUE, nullable=False)
     paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     paused_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    paused_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    paused_reason: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),

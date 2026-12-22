@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, replace
 import traceback
 from functools import cached_property
-from typing import Any, Callable, Dict, List, Optional, cast
+from typing import Any, Callable, Dict, List, Optional, Set, cast
 
 
 import httpx
@@ -21,7 +21,7 @@ from reflowfy.core.async_utils import call_hook
 from reflowfy.core.exceptions import failure_type, pipeline_step
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
-from reflowfy.core.record_rate import RecordRateStopped, delivery_scope
+from reflowfy.core.record_rate import RecordRateStopped, acknowledged_scope, delivery_scope
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.literal import literal, literal_params, unmark_records
 from reflowfy.core.retry import count_retries
@@ -73,7 +73,7 @@ from reflowfy.worker.job_stats import (
     destination_type,
     report_steps,
 )
-from reflowfy.worker.job_store import PAUSED_EXECUTION, JobWrite
+from reflowfy.worker.job_store import PAUSED_EXECUTION, ClaimedFor, JobWrite
 from reflowfy.worker.parking import (
     JobParking,
     ParkPlan,
@@ -793,7 +793,13 @@ class WorkerExecutor(JobParking):
         # job_id/execution_id/pipeline_name are bound onto every record here by the
         # log_context() the caller entered — no need to pass them per call.
         claimed_record_hashes: List[bytes] = []
-        claimed_for: Dict[int, List[bytes]] = {}  # per destination group, for optional ones
+        claimed_for: ClaimedFor = {}
+        sent_hashes: Set[bytes] = set()  # claims of the records a destination acknowledged
+
+        def acknowledged(target: Any, records: List[Any]) -> None:
+            held = claimed_for.get(id(target), {})
+            sent_hashes.update(held[id(r)] for r in records if id(r) in held)
+
         destination: Any = None
         heartbeat: Optional["asyncio.Task[None]"] = None
 
@@ -969,7 +975,7 @@ class WorkerExecutor(JobParking):
             if job_payload.get("dedup_check", False) and transformed_records:
                 job_params: Optional[Dict[str, Any]] = job_payload.get("job_params") or None
                 with open_step("dedup", records_in=len(transformed_records)) as dedup:
-                    kept, claimed_record_hashes = await self._claim_records(
+                    kept, claimed_record_hashes, sent_before = await self._claim_records(
                         pipeline,
                         pipeline_name,
                         job_id,
@@ -987,7 +993,7 @@ class WorkerExecutor(JobParking):
                     # This slice was sent by other jobs; the rest of the job still waits.
                     stats.records_output = 0
                     return await self._park(execution_id, job_id, stats, more, pipeline_name)
-                if not kept and not self._sent_before(stats):
+                if not kept and not sent_before and not self._sent_before(stats):
                     logger.info(
                         "Content already processed — deduplicated",
                         extra={"event": "job_deduplicated"},
@@ -1016,7 +1022,8 @@ class WorkerExecutor(JobParking):
                     # it again against what is actually being sent. Not a record
                     # destination: each record's destination was built from that record
                     # alone, and routing again would report its skips twice.
-                    if not isinstance(destination, RecordDestination):
+                    if kept and not isinstance(destination, RecordDestination):
+                        held = claimed_for.pop(id(destination), {})
                         await destination.close()
                         # Starts the first call asked for are replaced by this call's.
                         drop_current(ORIGIN_DEFINE_DESTINATION)
@@ -1031,6 +1038,7 @@ class WorkerExecutor(JobParking):
                                     pipeline.define_destination, literal(kept), runtime_params
                                 )
                             )
+                        claimed_for[id(destination)] = held
                 transformed_records = kept
                 stats.records_output = len(kept)
 
@@ -1043,9 +1051,10 @@ class WorkerExecutor(JobParking):
                 # nothing is sent, as reflowfy test and the docs say. A batch
                 # api_destination used to POST its body built from no records.
                 if stats.records_deduplicated:
-                    # A parked job's last slice: other jobs sent it; its earlier ones were sent.
+                    # A parked job's last slice that other jobs sent, or a job run again
+                    # after it had sent everything: its work is done, its starts are its own.
                     logger.info(
-                        "Nothing to send: every record of the job's last slice was already sent",
+                        "Nothing to send: every record left of the job was already sent",
                         extra={"event": "job_sent_nothing", "records_in": stats.records_input},
                     )
                 else:
@@ -1103,8 +1112,12 @@ class WorkerExecutor(JobParking):
                         destination=stats.destination_type,
                         records=len(transformed_records),
                     ):
-                        async with delivery_scope(pacer, progress, pipeline=pipeline):
-                            await destination.send_with_retry(transformed_records, runtime_params)
+                        observer = acknowledged if claimed_record_hashes else None
+                        with acknowledged_scope(observer):
+                            async with delivery_scope(pacer, progress, pipeline=pipeline):
+                                await destination.send_with_retry(
+                                    transformed_records, runtime_params
+                                )
                 finally:
                     if pacer is not None:
                         self._report_pacing(stats, pacer, time.time() - dest_start)
@@ -1113,7 +1126,7 @@ class WorkerExecutor(JobParking):
                     # Logged by the destination as each failed; kept on the job here.
                     stats.destinations_failed_optional = len(destination.failed_optional)
                     await self._release_failed_optional(
-                        destination, claimed_for, claimed_record_hashes, job_id
+                        destination, claimed_for, claimed_record_hashes, job_id, sent_hashes
                     )
 
             if more:
@@ -1154,7 +1167,7 @@ class WorkerExecutor(JobParking):
             stats.error = mask_error_text(str(e))
             stats.end_time = time.time()
             if claimed_record_hashes:
-                await self._release_claims(claimed_record_hashes, job_id)
+                await self._release_claims(claimed_record_hashes, job_id, sent_hashes)
             self._drop_starts(pipeline_name, "its execution ended")
             await self._update_job_in_db(execution_id, job_id, stats)
             return True
@@ -1181,7 +1194,7 @@ class WorkerExecutor(JobParking):
             stats.end_time = time.time()
 
             if claimed_record_hashes:
-                await self._release_claims(claimed_record_hashes, job_id)
+                await self._release_claims(claimed_record_hashes, job_id, sent_hashes)
             self._drop_starts(pipeline_name, "the job failed")
 
             if (stats.scheduler_url or stats.record_rate_limit) and stats.claim_token is None:
@@ -1196,12 +1209,15 @@ class WorkerExecutor(JobParking):
             # Shutdown mid-job (SIGTERM's SystemExit, or the task cancelled on a
             # scale-down/rollout) bypasses `except Exception`. Release the claim so the
             # redelivered message runs again; left held, the redelivery was marked
-            # deduplicated and the unwritten rest of the job was silently lost.
+            # deduplicated and the unwritten rest of the job was silently lost. (Not the
+            # claims of what a destination acknowledged.)
             if claimed_record_hashes:
                 # Shielded: a second cancel must not stop the release half way, and
                 # must not replace the shutdown being re-raised below.
                 try:
-                    await asyncio.shield(self._release_claims(claimed_record_hashes, job_id))
+                    await asyncio.shield(
+                        self._release_claims(claimed_record_hashes, job_id, sent_hashes)
+                    )
                 except BaseException:
                     pass  # the original shutdown below is what matters
             raise

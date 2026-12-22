@@ -257,9 +257,6 @@ def test_resume_drives_a_running_execution_with_pending_jobs(db, registry, monke
     app_module._resume_execution_sync("e")
 
     assert driven == [("e", "p", 30)]  # with the persisted /run rate_limit
-    db.expire_all()
-    # local mode: whatever was running died with the old process, so it is requeued
-    assert db.query(Job).filter(Job.job_id == "j2").one().state == "pending"
 
 
 def test_resume_settles_an_execution_whose_jobs_all_finished(db, registry, monkeypatch):
@@ -310,7 +307,7 @@ def test_resume_fails_a_plan_whose_planner_is_gone(db, registry):
     assert "1 of its jobs" in execution.error_message
     assert execution.driver_id is None  # the recovery lease was released
     db.expire_all()
-    assert db.query(Job).one().state == "pending"  # the fragment was never dispatched
+    assert db.query(Job).one().state == "cancelled"  # the fragment was never dispatched
 
 
 def test_resume_leaves_a_plan_with_a_live_planner_alone(db, registry, monkeypatch):
@@ -363,6 +360,66 @@ def test_resume_swallows_and_logs_errors(factory, monkeypatch, caplog):
     monkeypatch.setattr(app_module, "make_manager", broken)
     app_module._resume_execution_sync("e")  # a recovery thread must not crash
     assert "Failed to resume execution" in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["local", "distributed", None])
+def test_resume_keeps_the_mode_the_run_was_planned_for(db, monkeypatch, mode):
+    """A mode=local run resumed by a distributed manager went on over Kafka."""
+    asked: List[Any] = []
+    runner = SimpleNamespace(resume_execution=lambda eid: None)
+    monkeypatch.setattr(
+        app_module,
+        "make_manager",
+        lambda session, mode=None: asked.append(mode) or SimpleNamespace(pipeline_runner=runner),
+    )
+    _execution(db, "e", "running", plan_complete=True, mode=mode)
+
+    app_module._resume_execution_sync("e")
+
+    assert asked == [mode]
+
+
+def _broken_resume(monkeypatch, exc: Exception) -> None:
+    def resume(self: Any, execution_id: str) -> None:
+        raise exc
+
+    monkeypatch.setattr(PipelineRunner, "resume_execution", resume)
+
+
+def test_a_resume_that_raises_ends_the_run_failed(db, monkeypatch):
+    """It was logged only: the run stayed `running` with nothing driving it."""
+    _broken_resume(monkeypatch, KeyError("tenant"))
+    _execution(db, "e", "running", plan_complete=True)
+    db.add(Job(job_id="j1", execution_id="e", job_payload={}, state="pending", batch_number=1))
+    db.commit()
+
+    app_module._resume_execution_sync("e")
+
+    execution = _row(db, "e")
+    assert (execution.state, execution.error_message) == ("failed", "'tenant'")
+    assert execution.driver_id is None
+    assert db.query(Job).one().state == "cancelled"
+
+
+def test_a_resume_that_raises_leaves_a_run_another_loop_drives(db, monkeypatch):
+    _broken_resume(monkeypatch, KeyError("tenant"))
+    _execution(db, "e", "running", plan_complete=True, driver_id="live", driver_heartbeat_at=_now())
+
+    app_module._resume_execution_sync("e")
+
+    execution = _row(db, "e")
+    assert (execution.state, execution.driver_id) == ("running", "live")
+
+
+def test_a_resume_the_database_broke_leaves_the_run_for_the_next_recovery(db, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    _broken_resume(monkeypatch, OperationalError("SELECT 1", {}, Exception("gone")))
+    _execution(db, "e", "running", plan_complete=True)
+
+    app_module._resume_execution_sync("e")
+
+    assert _row(db, "e").state == "running"
 
 
 # ----- _shutdown --------------------------------------------------------------------

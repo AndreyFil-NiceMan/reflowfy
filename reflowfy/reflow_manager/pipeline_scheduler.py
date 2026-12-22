@@ -242,8 +242,21 @@ class PipelineScheduler(PeriodicTask):
                     )
 
                 else:
-                    # Re-enable if it was previously disabled
-                    existing.enabled = ScheduleEnabled.TRUE
+                    if existing.enabled != ScheduleEnabled.TRUE:
+                        # Declared again: count from now. A cron time that passed while it
+                        # was not declared would fire at once.
+                        existing.enabled = ScheduleEnabled.TRUE
+                        existing.next_run_at = self._compute_next_run(run.cron, now)
+                        logger.info(
+                            "Schedule '%s' for '%s' is declared again",
+                            run.name,
+                            pipeline.name,
+                            extra={
+                                "event": "schedule_reenabled",
+                                "schedule_name": run.name,
+                                "pipeline_name": pipeline.name,
+                            },
+                        )
 
                     if existing.cron_expression != run.cron:
                         # Cron expression changed — recalculate next fire time

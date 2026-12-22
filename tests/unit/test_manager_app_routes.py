@@ -701,6 +701,24 @@ def test_retry_failed_filters_by_error(client, db, background):
     }
 
 
+def test_retry_failed_by_error_type_requeues_what_its_group_counts(client, db, background):
+    _execution(db, "failed", error_message="4 jobs failed", completed_at=_now())
+    _job(db, "k1", "failed", stats={"error_type": "KeyError"})
+    _job(db, "k2", "failed", stats={"error_type": "KeyError"})
+    _job(db, "v1", "failed", stats={"error_type": "ValueError"})
+    _job(db, "none", "failed")  # the lease sweep's: no stats
+    _job(db, "blank", "failed", stats={"records_input": 1})
+
+    for error_type in ("KeyError", None, "ValueError"):
+        groups = client.get("/executions/e/errors", params={"group": "error_type"}).json()
+        (group,) = [g for g in groups if g["error_type"] == error_type]
+        answer = client.post("/executions/e/retry-failed", params={"error_type": error_type or ""})
+        assert answer.json()["requeued"] == group["count"]
+        left = client.get("/executions/e/errors", params={"group": "error_type"}).json()
+        assert error_type not in [g["error_type"] for g in left]
+    assert client.post("/executions/e/retry-failed?error_type=Nope").json()["requeued"] == 0
+
+
 def test_retry_failed_on_a_running_execution_reuses_its_loop(client, db, background):
     _failed_run(db, state="running")
     assert client.post("/executions/e/retry-failed").json()["requeued"] == 2
@@ -735,19 +753,24 @@ def test_retry_failed_waits_while_a_failure_is_not_in_clickhouse(
     _failed_run(db)
     asked: List[str] = []
 
-    def waiting(session: Session, execution_id: str, error_contains: Optional[str]) -> int:
-        asked.append(f"{execution_id}:{error_contains}")
+    def waiting(
+        session: Session,
+        execution_id: str,
+        error_contains: Optional[str],
+        error_type: Optional[str],
+    ) -> int:
+        asked.append(f"{execution_id}:{error_contains}:{error_type}")
         return 2
 
     monkeypatch.setattr(analytics_sync, "failed_jobs_waiting", waiting)
     monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
 
     with caplog.at_level(logging.INFO, logger=app_module.__name__):
-        response = client.post("/executions/e/retry-failed?error_contains=boom")
+        response = client.post("/executions/e/retry-failed?error_contains=boom&error_type=KeyError")
 
     assert response.status_code == 409
     assert "2 failed job(s) is not synced yet" in response.json()["detail"]
-    assert asked == ["e:boom"] and background["resume"] == []
+    assert asked == ["e:boom:KeyError"] and background["resume"] == []
     db.expire_all()
     assert {j.state for j in db.query(Job) if j.job_id != "j3"} == {"failed"}
     (refused,) = [
@@ -765,7 +788,9 @@ def test_retry_failed_with_force_retries_and_counts_what_history_loses(
     from reflowfy.reflow_manager import analytics_sync
 
     _failed_run(db)
-    monkeypatch.setattr(analytics_sync, "failed_jobs_waiting", lambda session, eid, contains: 2)
+    monkeypatch.setattr(
+        analytics_sync, "failed_jobs_waiting", lambda session, eid, contains, kind: 2
+    )
     monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
     dropped = metrics.analytics_rows_dropped_total.labels(stream="jobs")
     before = dropped._value.get()
@@ -812,6 +837,26 @@ def test_jobs_list_and_state_filter(client, with_jobs):
     failed = client.get("/executions/e/jobs", params={"state": "failed"}).json()
     assert {j["job_id"] for j in failed} == {"j2", "j4"}
     assert client.get("/executions/e/jobs", params={"state": "running"}).json() == []
+
+
+def test_one_job_is_its_row_of_the_compact_list(client, db):
+    _execution(db, "running")
+    _execution(db, "running", "other")
+    payload = {"source": {"config": {"records": list(range(50)), "password": "hunter2"}}}
+    _job(db, "j1", "completed", stats={"records_input": 50})
+    db.query(Job).update({"job_payload": payload})
+    db.commit()
+    _job(db, "theirs", "completed", eid="other")
+
+    (listed,) = client.get("/executions/e/jobs", params={"compact": "true"}).json()
+    response = client.get("/executions/e/jobs/j1")
+
+    assert (response.status_code, response.json()) == (200, listed)
+    assert "hunter2" not in response.text
+    assert listed["job_payload"]["_truncated"]
+    for path in ("/executions/e/jobs/theirs", "/executions/e/jobs/no", "/executions/no/jobs/j1"):
+        assert client.get(path).status_code == 404
+    assert client.get("/executions/e/jobs/page").json()["items"]  # not read as a job id
 
 
 def test_jobs_are_paged_in_a_stable_order(client, db):

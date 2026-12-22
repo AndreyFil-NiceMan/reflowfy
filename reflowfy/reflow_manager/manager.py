@@ -331,6 +331,9 @@ class ReflowManager:
                 func.count(Job.job_id).label("total_jobs"),
                 func.sum(case((Job.state == JobState.PENDING, 1), else_=0)).label("pending"),
                 func.sum(case((Job.state == JobState.COMPLETED, 1), else_=0)).label("completed"),
+                func.sum(case((Job.state == JobState.DEDUPLICATED, 1), else_=0)).label(
+                    "deduplicated"
+                ),
                 func.sum(case((Job.state == JobState.FAILED, 1), else_=0)).label("failed"),
             )
             .filter(Job.execution_id == execution_id, Job.batch_number.isnot(None))
@@ -341,12 +344,14 @@ class ReflowManager:
 
         batches: List[Dict[str, Any]] = []
         for row in results:
-            # Determine batch state
+            # Determine batch state. A deduplicated job is finished too: its records were
+            # already sent.
+            done = (row.completed or 0) + (row.deduplicated or 0)
             if row.failed and row.failed > 0:
                 state = "failed"
-            elif row.completed == row.total_jobs:
+            elif done == row.total_jobs:
                 state = "completed"
-            elif row.completed and row.completed > 0:
+            elif done > 0:
                 state = "in_progress"
             else:
                 state = "pending"
