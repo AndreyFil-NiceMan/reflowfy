@@ -478,6 +478,8 @@ class JobStore:
                         parked_sent=stats.parked_sent,
                         next_attempt_at=now + timedelta(seconds=stats.resume_in_seconds),
                     )
+                    if stats.parked_plan is not None:
+                        update_data["parked_records"] = stats.parked_plan
                 elif stats.parked_sent is not None and state in _PLAN_DONE:
                     # Done with its saved records. A failed one keeps them, and so does one
                     # job_retry sends again (pending): run again, it sends on from its position.
@@ -550,7 +552,7 @@ class JobStore:
                         return JobWrite.EXECUTION_ENDED
                     return JobWrite.UNSAVED
 
-                if "parked_records" in update_data:
+                if "parked_records" in update_data and not stats.parked:
                     await db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id == job_id))
 
                 if stats.pipeline_starts and retry_in is None and stats.success:

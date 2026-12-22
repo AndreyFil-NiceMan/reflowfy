@@ -94,7 +94,8 @@ def _children(manager: Manager, execution: str, count: int) -> List[Dict[str, An
     deadline = time.time() + 60
     runs: List[Dict[str, Any]] = []
     while time.time() < deadline and len(runs) < count:
-        runs = manager.stats(execution)["child_pipelines"]["runs"]
+        listed = manager.stats(execution)["child_pipelines"]["runs"]
+        runs = [run for run in listed if run["state"]]  # none until the manager starts it
         time.sleep(1)
     assert len(runs) == count, runs
     return [manager.wait(r["execution_id"], states=TERMINAL, timeout=180) for r in runs]

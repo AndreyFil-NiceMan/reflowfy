@@ -642,6 +642,13 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     record_rate_limit: Optional[float] = None
     # Opt in only when routing can work independently on each delivery window.
     record_rate_windowed_routing: bool = False
+    # A job its record rate limit holds back for long is sent in slices. Whether each slice's
+    # records are transformed only when that slice is sent, so the job saves its records as
+    # they were fetched, never as transformed:
+    #   None  = when every transformation is per record (default)
+    #   True  = always: a batch transformation then sees one slice's records per call
+    #   False = never: the whole job is transformed first and its output saved
+    transform_per_slice: Optional[bool] = None
 
     # Additional configuration
     config: Dict[str, Any] = {}

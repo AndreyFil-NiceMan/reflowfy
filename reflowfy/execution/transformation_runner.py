@@ -12,7 +12,9 @@ runs in a thread, so it never stalls that loop (and with it the Kafka heartbeat)
 """
 
 import asyncio
+import copy
 import time
+from datetime import date, timedelta
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
@@ -20,6 +22,7 @@ from reflowfy.core.async_utils import call_hook
 from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import RetryConfig, retry_async
+from reflowfy.core.start_buffer import collect_starts
 from reflowfy.observability.logging import get_logger
 from reflowfy.transformations.output_type import step_output_type
 from reflowfy.transformations.base import (
@@ -183,6 +186,75 @@ def _decides_steps(pipeline: Any) -> bool:
     if hook is None:
         return False
     return hook is not AbstractPipeline.should_apply_transformation
+
+
+def _keeps_nothing(step: Any) -> bool:
+    """Whether ``step`` surely treats each record on its own: a per-record function whose
+    options are plain values. A subclass may keep state across the records it is given
+    (``setup``, ``self.seen``), and so may an option that can change (a set, a client).
+    """
+    if not isinstance(step, RecordTransformation) or "_transform_fn" not in vars(type(step)):
+        return False
+    options: Dict[str, Any] = getattr(step, "options", {})
+    return all(
+        value is None or isinstance(value, (str, bytes, int, float, date, timedelta))
+        for option in options.values()
+        for value in (cast(Tuple[Any, ...], option) if isinstance(option, tuple) else (option,))
+    )
+
+
+async def per_record_steps(
+    pipeline: Any, records: List[Any], runtime_params: Dict[str, Any], size: int
+) -> Optional[List[str]]:
+    """The names of the steps ``pipeline`` runs on ``records``, if the job may be
+    transformed ``size`` records at a time with the same result; else None.
+
+    So: every step is a per-record function that keeps nothing between records, and
+    ``define_transformations`` answers the same for each part as for the whole job, the
+    params it writes included (it may look at the records). No steps, or a pipeline that
+    decides on the batch which steps apply: None.
+    """
+    if _decides_steps(pipeline):
+        return None
+
+    # Every question starts from the params as they are, as every slice will: what one
+    # answer writes must not reach the next. Only a PushPipeline's records are copied
+    # once for them all (copied per slice, a large job took minutes).
+    pushed: Dict[str, Any] = {}
+
+    async def resolve(part: List[Any]) -> Tuple[List[Any], Dict[str, Any]]:
+        params = {
+            key: pushed[key] if key in pushed else copy.deepcopy(value)
+            for key, value in runtime_params.items()
+        }
+        given = await asyncio.to_thread(copy.deepcopy, part)
+        steps = as_transformations(await call_hook(pipeline.define_transformations, given, params))
+        if given != part:
+            raise ValueError("define_transformations changed the records")  # answers: None
+        # What the answer wrote for its steps to read (a total of the batch) counts too.
+        written = {k: v for k, v in params.items() if k not in pushed or v is not pushed[k]}
+        return steps, written
+
+    try:
+        for key in ("records", "pushed_records"):
+            if key in runtime_params:
+                pushed[key] = copy.deepcopy(runtime_params[key])
+        # Questions, not runs: starts they ask for are dropped with this buffer.
+        with collect_starts():
+            steps, written = await resolve(records)
+            if not steps or not all(map(_keeps_nothing, steps)):
+                return None
+            for start in range(0, len(records), size):
+                part, part_written = await resolve(records[start : start + size])
+                if part_written != written or [(type(s), vars(s)) for s in part] != [
+                    (type(s), vars(s)) for s in steps
+                ]:
+                    return None
+            if any(runtime_params[key] != copied for key, copied in pushed.items()):
+                return None  # an answer changed them: the next ones built on it
+    except Exception:
+        return None  # the run itself raises it, with its context
+    return [step_name(step) for step in steps]
 
 
 async def _should_apply(

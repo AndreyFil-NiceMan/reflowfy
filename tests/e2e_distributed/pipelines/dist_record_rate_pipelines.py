@@ -16,11 +16,13 @@ from reflowfy import (
     AbstractPipeline,
     BaseDestination,
     Param,
+    Record,
     Records,
     RuntimeParams,
     Transformations,
     chunk,
     job,
+    transformation,
 )
 from reflowfy.destinations.api import api_destination
 from reflowfy.destinations.base import RetryConfig
@@ -35,6 +37,15 @@ class DistRecordRateParams(RuntimeParams, total=False):
     ]
     total: Annotated[NotRequired[int], Param("Records to generate", default=240)]
     per_job: Annotated[NotRequired[int], Param("Records per job", default=20)]
+    pad: Annotated[NotRequired[int], Param("Extra characters in every record", default=0)]
+    grow: Annotated[
+        NotRequired[int], Param("Characters a per-record transformation adds", default=0)
+    ]
+
+
+@transformation("dist_record_rate_grow", per_record=True)
+def dist_record_rate_grow(record: Record, runtime_params: DistRecordRateParams) -> Record:
+    return {**record, "body": "x" * runtime_params.get("grow", 0)}
 
 
 class DistRecordRate(AbstractPipeline[DistRecordRateParams]):
@@ -46,7 +57,7 @@ class DistRecordRate(AbstractPipeline[DistRecordRateParams]):
 
     def define_jobs(self, runtime_params: DistRecordRateParams) -> Iterator[Any]:
         records = [
-            {"id": i, "run": runtime_params["run"]}
+            {"id": i, "run": runtime_params["run"], "pad": "x" * runtime_params.get("pad", 0)}
             for i in range(1, runtime_params.get("total", 240) + 1)
         ]
         for part in chunk(records, runtime_params.get("per_job", 20)):
@@ -55,7 +66,7 @@ class DistRecordRate(AbstractPipeline[DistRecordRateParams]):
     def define_transformations(
         self, records: Records, runtime_params: DistRecordRateParams
     ) -> Transformations:
-        return []
+        return [dist_record_rate_grow] if runtime_params.get("grow") else []
 
     def define_destination(
         self, records: Records, runtime_params: DistRecordRateParams
