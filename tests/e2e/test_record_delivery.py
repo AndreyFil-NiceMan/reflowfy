@@ -268,6 +268,7 @@ async def test_a_large_parked_job_resumes_without_unpacking_it_in_postgres(
         reads = [s for s in statements if "parked_records" in s]
         assert len(reads) == 3
         assert not any("json_" in s for s in statements), statements
+        assert await worker._load_park_plan(uuid4().hex, 0, 1) is None  # the job is gone
     finally:
         await worker.close()
         with Session(engine) as db:
