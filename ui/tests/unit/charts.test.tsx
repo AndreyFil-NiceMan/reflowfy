@@ -101,10 +101,26 @@ describe('ThroughputChart', () => {
     expect(screen.getByText('Per 10 minutes, all pipelines')).toBeInTheDocument()
   })
 
+  it('says how long a bar is from the data, and draws hours without a job', () => {
+    const hours = Array.from({ length: 24 }, (_, i) => ({ at: iso(NOW + i * 60 * 60_000), completed: i === 3 ? 7 : 0, failed: 0 }))
+    const { container, rerender } = render(<ThroughputChart data={hours} incident={null} />)
+    expect(screen.getByRole('img')).toHaveAccessibleName('Jobs finished per hour over the last 24 hours. Peak 7.')
+    expect(screen.getByText('Per hour, all pipelines')).toBeInTheDocument()
+    fireEvent.mouseEnter(container.querySelectorAll('.hover-col')[3])
+    const [, from, to] = /(\d\d:\d\d)–(\d\d:\d\d): 7 finished/.exec(container.textContent)!
+    expect(from.slice(3)).toBe(to.slice(3))
+    expect(from).not.toBe(to)
+
+    for (const data of [hours.map((h) => ({ ...h, completed: 0 })), []]) {
+      rerender(<ThroughputChart data={data} incident={null} />)
+      expect(container.innerHTML).not.toContain('NaN')
+    }
+  })
+
   it('has no incident marker without one, or when it is after the data', () => {
     const data = buckets(6)
     const { container, rerender } = render(<ThroughputChart data={data} incident={null} />)
-    expect(screen.getByRole('img')).toHaveAccessibleName('Jobs finished per 10 minutes over the last 6 hours. Peak 150.')
+    expect(screen.getByRole('img')).toHaveAccessibleName('Jobs finished per 10 minutes over the last hour. Peak 150.')
     expect(container.querySelector('.onset')).toBeNull()
     rerender(<ThroughputChart data={data} incident={{ at: iso(NOW + H), label: 'later' }} />)
     expect(container.querySelector('.onset')).toBeNull()

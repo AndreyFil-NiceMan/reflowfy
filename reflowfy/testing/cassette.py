@@ -51,6 +51,7 @@ from typing import (
     Set,
     Tuple,
     Union,
+    cast,
 )
 
 import httpx
@@ -58,6 +59,7 @@ from aiokafka.client import AIOKafkaClient
 from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.response import HTTPResponse
 
+from reflowfy.core.literal import literal
 from reflowfy.core.secrets import REDACTED, mask_url_password
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.types import wrap_as_record
@@ -138,7 +140,11 @@ def source_key(source: Any) -> Tuple[str, str]:
     invalidate a fixture. A lookup whose query depends on the record gets a key
     of its own, because the query is part of the config.
     """
-    config = without_secrets(to_json_safe(getattr(source, "config", None)))
+    config: Any = without_secrets(to_json_safe(getattr(source, "config", None)))
+    known = cast(Dict[str, Any], config if isinstance(config, dict) else {})
+    if "ids" in known:
+        # id_based_api_source without ids: None now, [] in fixtures saved before 1.1.19.
+        config = {**known, "ids": known["ids"] or []}
     canonical = _json.dumps(config, sort_keys=True, default=str)
     return type(source).__name__, hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
@@ -519,13 +525,13 @@ class Session:
         )
         stubbed = self.sources.find(source)
         if stubbed is not None:
-            return stubbed
+            return literal(stubbed)
         key = source_key(source)
         with self._lock:
             queue = self._source_queue.get(key)
             stored = copy.deepcopy(self._next(queue)) if queue else None
         if stored is not None:
-            return stored
+            return literal(stored)
         if self.mode == "replay" and self.strict_sources and self.in_job:
             raise self.refuse(
                 f"a fetch on {key[0]}",

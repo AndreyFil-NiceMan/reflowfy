@@ -30,7 +30,7 @@ class MockSource(BaseSource):
         }
         super().__init__(config)
 
-    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> Records:
+    def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """
         Fetch data from mock source.
 

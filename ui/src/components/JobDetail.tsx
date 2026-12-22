@@ -6,22 +6,6 @@ import { duration, fullTime, num, stepModeLabel } from '../lib/format'
 import { CopyText, StateBadge } from './bits'
 import { JobTraceSection } from './JobTrace'
 
-/** The v2 message the manager put on reflow.jobs for this job (no records travel on the wire). */
-function jobMessage(job: Job, source: NonNullable<Job['source']>, pipelineName: string, params: Record<string, unknown>) {
-  return {
-    schema_version: 2,
-    execution_id: job.execution_id,
-    job_id: job.job_id,
-    pipeline_name: pipelineName,
-    source: { type: source.type, config: { slice: source.slice } },
-    metadata: {
-      runtime_params: params,
-      batch_number: job.batch_number,
-      ...(job.stats.retry_count > 0 ? { retry_count: job.stats.retry_count, is_retry: true } : {}),
-    },
-  }
-}
-
 /** The worker's log events for this job, in order, as the JSON formatter names them. */
 function jobLog(job: Job): string[] {
   const s = job.stats
@@ -58,7 +42,7 @@ function jobMetric(job: Job): string {
 /** What one job did: its outcome, records, steps, errors and trace. A job read from history has
  * no batch, source slice or message (Postgres held those); `traceOf` is its newest attempt when
  * `job` is an earlier one, since the trace panel offers every kept run of the job itself. */
-export function JobDetail({ job, pipelineName, params, traceOf = job }: { job: Job; pipelineName?: string; params?: Record<string, unknown>; traceOf?: Job }) {
+export function JobDetail({ job, pipelineName, traceOf = job }: { job: Job; pipelineName?: string; traceOf?: Job }) {
   const s = job.stats
   const demo = useStore((x) => x.source === 'mock')
   const reasons = Object.entries(s.record_skip_reasons)
@@ -97,7 +81,7 @@ export function JobDetail({ job, pipelineName, params, traceOf = job }: { job: J
           </>
         )}
         <dt>Claims</dt>
-        <dd className="num">{job.attempts} of 3 (JOB_MAX_ATTEMPTS)</dd>
+        <dd className="num">{job.attempts}</dd>
         <dt>Created</dt>
         <dd className="num">{fullTime(job.created_at)}</dd>
         <dt>Last update</dt>
@@ -247,13 +231,13 @@ export function JobDetail({ job, pipelineName, params, traceOf = job }: { job: J
 
       <JobTraceSection key={job.job_id} job={traceOf} pipelineName={pipelineName} />
 
-      {pipelineName && job.source && (
+      {job.payload && (
         <section className="section">
           <div className="section-head">
-            <h3 style={{ fontSize: 14 }}>Message on reflow.jobs</h3>
-            <span className="meta">schema v2 · no records on the wire</span>
+            <h3 style={{ fontSize: 14 }}>Job message</h3>
+            <span className="meta">what the worker is given · credentials masked, long lists cut</span>
           </div>
-          <pre className="code">{JSON.stringify(jobMessage(job, job.source, pipelineName, params ?? {}), null, 2)}</pre>
+          <pre className="code">{JSON.stringify(job.payload, null, 2)}</pre>
         </section>
       )}
 

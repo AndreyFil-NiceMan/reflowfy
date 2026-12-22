@@ -25,6 +25,8 @@ from typing import (
     Union,
 )
 
+from reflowfy.core.authoring_checks import refuse_unplannable
+from reflowfy.core.literal import literal_params
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
@@ -41,7 +43,7 @@ from reflowfy.execution.job_runner import (
     preview_runtime_params,
     run_job_records,
 )
-from reflowfy.execution.transformation_runner import AppliedStep, resolved_steps
+from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.observability.context import log_context
 from reflowfy.observability.logging import get_logger
@@ -58,7 +60,7 @@ from reflowfy.testing.cassette import (
 from reflowfy.testing.destinations import CaptureDestination
 from reflowfy.testing.result import JobResult, PipelineResult
 from reflowfy.testing.transforms import run_step
-from reflowfy.transformations.base import BaseTransformation
+from reflowfy.transformations.base import BaseTransformation, as_transformations
 from reflowfy.core.exceptions import TransformationError
 
 logger = get_logger("testing")
@@ -116,7 +118,9 @@ def make_params(pipeline: PipelineRef, **overrides: Any) -> Dict[str, Any]:
     For calling a hook or a transformation directly in a test.
     """
     resolved = resolve_pipeline(pipeline)
-    return preview_runtime_params(resolved.name, dict(resolved.apply_defaults(dict(overrides))))
+    return preview_runtime_params(
+        resolved.name, literal_params(resolved, dict(resolved.apply_defaults(dict(overrides))))
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +194,7 @@ def _instrument(
     original = fork.define_transformations
 
     def swap(resolved: Any) -> List[Any]:
-        steps: List[Any] = resolved_steps(fork, resolved)
+        steps: List[Any] = as_transformations(resolved, original)
         position = progress.resolutions
         progress.resolutions += 1
         if position < len(steps):
@@ -559,7 +563,7 @@ def run_pipeline(
     errors = fork.validate_parameters(checked)
     if errors:
         raise ValueError(f"Invalid parameters: {'; '.join(errors)}")
-    flat = preview_runtime_params(fork.name, user_params)
+    flat = preview_runtime_params(fork.name, literal_params(fork, user_params))
 
     def one_job(items: Any) -> Any:
         # A source, or a `reflowfy.job(...)`, is used as it is.
@@ -575,7 +579,7 @@ def run_pipeline(
             return [one_job(items) for items in jobs]
         if source is not None:
             return source
-        return fork.define_jobs(flat)
+        return refuse_unplannable(fork.define_jobs, fork.define_jobs(flat))
 
     def go(session: Session) -> PipelineResult:
         for source_type, stubbed in (source_stubs or {}).items():

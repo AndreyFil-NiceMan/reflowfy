@@ -16,6 +16,7 @@ BAD = ["class", "lambda", "9lives", "Bad-Name", "with space"]
 
 @pytest.fixture(autouse=True)
 def _in_tmp(tmp_path, monkeypatch) -> None:
+    (tmp_path / "src" / "pipelines").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
 
 

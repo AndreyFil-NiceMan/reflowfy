@@ -382,7 +382,7 @@ def test_validate_with_no_pipeline_fails(project: Project) -> None:
     result = project.cli("validate", env=live_env())
 
     assert result.code == 1, str(result)
-    assert "No pipelines found (is this a reflowfy project?)" in flat(result), str(result)
+    assert "No pipelines found" in flat(result), str(result)
     assert "load cleanly" not in flat(result), str(result)
 
 

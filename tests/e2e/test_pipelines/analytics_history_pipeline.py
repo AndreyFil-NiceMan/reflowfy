@@ -2,10 +2,12 @@
 
 Two records a job. A job holding a record with ``"fail": true`` fails (``KeyError`` from
 its step: not retried), one with ``"skip": true`` is dropped by ``SkipJob``, the others
-complete through two steps to the console. The history in ClickHouse is compared with
+complete through two steps to the console; ``"seconds": n`` keeps a job running that long.
+The history in ClickHouse is compared with
 the job rows in Postgres.
 """
 
+import time
 from typing import Any, Dict, Iterable
 
 from reflowfy import (
@@ -29,6 +31,7 @@ def e2e_history_check(records: Records, runtime_params: Dict[str, Any]) -> Recor
             raise SkipJob("asked to skip")
         if record.get("fail"):
             raise KeyError("missing_field")
+        time.sleep(record.get("seconds", 0))
     return records
 
 
@@ -53,6 +56,26 @@ def e2e_history_price(record: Dict[str, Any], runtime_params: Dict[str, Any]) ->
     if record.get("drop"):
         raise SkipRecord("no price")
     return record
+
+
+@transformation("e2e_history_wide", per_record=True, concurrency=100_000)
+async def e2e_history_wide(
+    record: Dict[str, Any], runtime_params: Dict[str, Any]
+) -> Dict[str, Any]:
+    return record
+
+
+class E2EAnalyticsWide(PushPipeline[RuntimeParams]):
+    """A step whose concurrency its history column (``UInt16``) cannot hold."""
+
+    name = "e2e_analytics_wide"
+    records_per_job = 2
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Transformations:
+        return [e2e_history_wide()]
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Destinations:
+        return e2e_console(max_records_display=1)
 
 
 class E2EAnalyticsApi(PushPipeline[RuntimeParams]):

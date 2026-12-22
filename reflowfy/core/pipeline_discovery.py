@@ -18,6 +18,12 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, cast
 
+from reflowfy.core.authoring_checks import (
+    failure_reason,
+    misspelling_problems,
+    unnamed_pipelines,
+)
+
 logger = logging.getLogger(__name__)
 
 # Component files that raised on import (a SyntaxError, an ImportError, a pipeline
@@ -75,7 +81,7 @@ def _scan_directory(module_name: str, label: str) -> int:
                     loaded_count += 1
                     _load_failures.pop(where, None)
                 except Exception as exc:
-                    _load_failures[where] = f"{type(exc).__name__}: {exc}"
+                    _load_failures[where] = failure_reason(exc, where)
                     logger.warning(
                         "Failed to load %s %s",
                         label,
@@ -112,7 +118,7 @@ def discover_and_load_pipelines(module_name: Optional[str] = None) -> int:
         Number of pipeline files loaded
     """
     if module_name is None:
-        module_name = os.getenv("PIPELINE_MODULE", "pipelines")
+        module_name = _pipeline_module()
 
     # A fresh scan: a file deleted or fixed since the last one is no longer a failure.
     _load_failures.clear()
@@ -153,7 +159,25 @@ def discover_and_load_pipelines(module_name: Optional[str] = None) -> int:
             },
         )
 
+    # A setting that has no effect, or a pipeline that is not there, looks like a healthy
+    # start otherwise: "why is there no rate limit?" needs a line to find.
+    for problem in misspelling_problems() + unnamed_pipelines(_component_packages(module_name)):
+        logger.warning("%s", problem, extra={"event": "pipeline_code_problem"})
+
     return total_loaded
+
+
+def _pipeline_module() -> str:
+    return os.getenv("PIPELINE_MODULE", "pipelines")
+
+
+def _component_packages(module_name: str) -> List[str]:
+    return ["sources", "destinations", "transformations", module_name]
+
+
+def unnamed_problems() -> List[str]:
+    """Pipeline classes of the project that are not registered for want of a ``name``."""
+    return unnamed_pipelines(_component_packages(_pipeline_module()))
 
 
 def load_failures() -> Dict[str, str]:
@@ -164,9 +188,9 @@ def load_failures() -> Dict[str, str]:
 def project_problems() -> List[str]:
     """What is wrong with the discovered project, one line each, for the CLI to show.
 
-    A file that failed to import, a pipeline whose construction raised, and a
-    pipeline name claimed by two classes. Empty when every file loaded and every
-    pipeline registered under a name of its own.
+    A file that failed to import, a pipeline whose construction raised, a pipeline
+    name claimed by two classes, a misspelled setting and a pipeline with no name. Empty
+    when every file loaded and every pipeline registered under a name of its own.
     """
     from reflowfy.core.registry import pipeline_registry
 
@@ -179,34 +203,11 @@ def project_problems() -> List[str]:
         f"pipeline name '{name}' is used by {len(places)} classes: {', '.join(places)}"
         for name, places in sorted(pipeline_registry.conflicts().items())
     ]
+    problems += misspelling_problems()
+    problems += unnamed_problems()
     problems += _reserved_param_problems()
     problems += _schedule_problems()
     return problems
-
-
-def project_warnings() -> List[str]:
-    """What looks like a mistake in the project but may be meant, one line each: an
-    attribute close to a setting's name, and a framework key callers are asked for. Not
-    :func:`project_problems`: these must not fail a CI check."""
-    from reflowfy.core.abstract_pipeline import AbstractPipeline, restated_framework_keys
-    from reflowfy.core.hook_contracts import misspelt_attributes
-    from reflowfy.core.registry import pipeline_registry
-
-    warnings: List[str] = []
-    for pipeline in sorted(pipeline_registry.list_all(), key=lambda p: p.name):
-        if not isinstance(cast(object, pipeline), AbstractPipeline):
-            continue
-        where = f"pipeline '{pipeline.name}': "
-        warnings += [where + line for line in misspelt_attributes(type(pipeline))]
-        params_type = pipeline.params_type
-        if params_type is None:
-            continue
-        for key in restated_framework_keys(params_type):
-            warnings.append(
-                f"{where}{params_type.__name__}.{key} is declared as a parameter, but reflowfy "
-                f"sets {key!r} on every job, over the value a caller passes"
-            )
-    return warnings
 
 
 def _schedule_problems() -> List[str]:

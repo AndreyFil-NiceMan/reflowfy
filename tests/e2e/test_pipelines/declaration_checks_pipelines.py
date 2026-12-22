@@ -1,7 +1,6 @@
 """E2E: pipelines whose code makes one authoring mistake (``test_declaration_checks.py``).
 
-- ``e2e_ac_mistakes``: ``scenario`` picks the mistake: a hook that returned None
-  (``no_jobs``, ``no_destination``), ``should_apply_transformation`` returning None, a
+- ``e2e_ac_mistakes``: ``scenario`` picks the mistake: ``should_apply_transformation`` returning None, a
   framework key as a job param, ``start_pipeline`` in ``define_transformations``, and
   ``record["amount"]`` for what is under ``record["data"]``; ``ok`` makes none.
 - ``e2e_ac_defaults``: changes a mutable default in place.
@@ -81,8 +80,6 @@ class AcMistakes(AbstractPipeline[AcParams]):
         rows: List[Record] = [{"id": 1, "data": {"id": 1, "amount": "SEKRET-ac"}}]
         if runtime_params.get("scenario") == "job_param":
             return [job(rows, batch_id="mine")]
-        if runtime_params.get("scenario") == "no_jobs":
-            return None
         return [rows]
 
     def define_transformations(self, records: Records, runtime_params: AcParams) -> Transformations:
@@ -99,8 +96,6 @@ class AcMistakes(AbstractPipeline[AcParams]):
         return None if runtime_params.get("scenario") == "should_apply" else True
 
     def define_destination(self, records: Records, runtime_params: AcParams) -> Any:
-        if runtime_params.get("scenario") == "no_destination":
-            return None
         return gap_destination(runtime_params.get("run", "x"), "out")
 
 

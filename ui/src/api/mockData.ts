@@ -496,6 +496,7 @@ RUNS.forEach((seed, i) => {
     error_message: seed.error ?? null,
     runtime_params: { ...(seed.params ?? {}), ...(i === 0 ? { api_token: '***' } : {}) },
     rate_history: rateHistory(seed, r),
+    stats_read: true,
   })
 })
 
@@ -643,11 +644,26 @@ export function jobAt(e: Execution, index: number): Job {
   if (e.children.length && ran && state !== 'failed') {
     started[e.children[0].pipeline_name] = { runs: 1, records: Math.round(fetched * 0.4) }
   }
+  const jobId = uuid(rand)
+  const source = {
+    type: pipeline.source.type,
+    slice:
+      pipeline.source.type === 'sql'
+        ? `id >= ${index * 2000} AND id < ${(index + 1) * 2000}`
+        : pipeline.source.type === 'elastic'
+          ? `search_after [${1733000000000 + index * 86400}] · size 5000`
+          : pipeline.source.type === 's3'
+            ? `invoices-raw/2026-12-15/part-${String(index).padStart(4, '0')}.csv`
+            : pipeline.source.type === 'push'
+              ? `${perJob} pushed records (job ${index + 1})`
+              : `base=${['EUR', 'USD', 'GBP', 'CHF', 'JPY', 'SEK'][index % 6]}`,
+  }
+  const batch = Math.floor(index / 500) + 1
   return {
-    job_id: uuid(rand),
+    job_id: jobId,
     execution_id: e.execution_id,
     state,
-    batch_number: Math.floor(index / 500) + 1,
+    batch_number: batch,
     attempts: state === 'pending' || state === 'dispatched' || state === 'cancelled' ? 0 : 1,
     created_at: iso(created),
     updated_at: iso(created + (duration ?? 0) + 4000),
@@ -655,18 +671,14 @@ export function jobAt(e: Execution, index: number): Job {
     error_type: err?.type ?? null,
     error_message: err?.message ?? null,
     error_traceback: null,
-    source: {
-      type: pipeline.source.type,
-      slice:
-        pipeline.source.type === 'sql'
-          ? `id >= ${index * 2000} AND id < ${(index + 1) * 2000}`
-          : pipeline.source.type === 'elastic'
-            ? `search_after [${1733000000000 + index * 86400}] · size 5000`
-            : pipeline.source.type === 's3'
-              ? `invoices-raw/2026-12-15/part-${String(index).padStart(4, '0')}.csv`
-              : pipeline.source.type === 'push'
-                ? `${perJob} pushed records (job ${index + 1})`
-                : `base=${['EUR', 'USD', 'GBP', 'CHF', 'JPY', 'SEK'][index % 6]}`,
+    source,
+    payload: {
+      schema_version: 2,
+      execution_id: e.execution_id,
+      job_id: jobId,
+      pipeline_name: e.pipeline_name,
+      source: { type: source.type, config: { slice: source.slice } },
+      metadata: { runtime_params: e.runtime_params, batch_number: batch },
     },
     payload_truncated: pipeline.source.type === 'push' && perJob > 20 ? { 'source.config.records': perJob } : {},
     stats: {

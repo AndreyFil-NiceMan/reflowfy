@@ -39,12 +39,23 @@ class TestCheckCommand:
         """Check should call kubectl with correct label selector."""
         mock_subprocess.run.return_value.returncode = 0
 
-        result = runner.invoke(app, ["check"])
+        result = runner.invoke(app, ["check"], env={"NAMESPACE": ""})
 
         assert result.exit_code == 0
         mock_subprocess.run.assert_called_once_with(
             ["kubectl", "get", "pods", "-l", "app.kubernetes.io/instance=reflowfy"]
         )
+
+    @patch("reflowfy.cli.commands.check.subprocess")
+    def test_check_looks_in_the_namespace_of_the_deployment(self, mock_subprocess, temp_workspace):
+        """NAMESPACE (what `deploy` reads from .env) or --namespace, not kubectl's current one."""
+        mock_subprocess.run.return_value.returncode = 0
+        base = ["kubectl", "get", "pods", "-l", "app.kubernetes.io/instance=reflowfy"]
+
+        assert runner.invoke(app, ["check"], env={"NAMESPACE": "team"}).exit_code == 0
+        assert mock_subprocess.run.call_args.args[0] == [*base, "-n", "team"]
+        assert runner.invoke(app, ["check", "--namespace", "other"]).exit_code == 0
+        assert mock_subprocess.run.call_args.args[0] == [*base, "-n", "other"]
 
     @patch("reflowfy.cli.commands.check.subprocess")
     def test_check_outputs_status_message(self, mock_subprocess, temp_workspace):

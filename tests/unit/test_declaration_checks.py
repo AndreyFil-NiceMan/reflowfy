@@ -1,11 +1,10 @@
 """Mistakes in a pipeline's code are reported by the hook that made them.
 
-What a hook returned, the parameters it takes, misspelt class attributes, the framework's
+What a hook returned (other than None: test_authoring_checks.py), the parameters it takes, the framework's
 own keys used as parameters, a start asked for in define_transformations, shared defaults
 and the hint on a missing key.
 """
 
-import logging
 import types
 from typing import Any, Dict, Iterator, List
 
@@ -18,7 +17,6 @@ from reflowfy import (
     PipelineParameter,
     PushPipeline,
     RuntimeParams,
-    ScheduledRun,
     console_destination,
     job,
     mock_source,
@@ -26,10 +24,10 @@ from reflowfy import (
     transformation,
 )
 from reflowfy.core import pipeline_discovery
-from reflowfy.core.exceptions import HookReturnError, PipelineError, TransformationError
-from reflowfy.core.hook_contracts import takes
+from reflowfy.core.authoring_checks import HookResultError, takes
+from reflowfy.core.exceptions import PipelineError, TransformationError
 from reflowfy.core.job_retry import JobRetryConfig
-from reflowfy.core.pipeline_discovery import project_problems, project_warnings
+from reflowfy.core.pipeline_discovery import project_problems
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.start_buffer import collect_starts
 from reflowfy.execution.job_runner import plan_slices, run_job_records
@@ -46,26 +44,6 @@ def own_registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch.setattr(pipeline_registry, attribute, {})
     monkeypatch.setattr(pipeline_discovery, "_load_failures", {})
     yield
-
-
-@pytest.fixture
-def warnings() -> Iterator[List[logging.LogRecord]]:
-    """Warnings off the 'reflowfy' logger itself (setup_logging stops propagation)."""
-    records: List[logging.LogRecord] = []
-
-    class Collector(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record)
-
-    handler = Collector(level=logging.WARNING)
-    logger = logging.getLogger("reflowfy")
-    logger.addHandler(handler)
-    yield records
-    logger.removeHandler(handler)
-
-
-def events(records: List[logging.LogRecord], event: str) -> List[str]:
-    return [r.getMessage() for r in records if getattr(r, "event", None) == event]
 
 
 def make(base: Any = AbstractPipeline, **namespace: Any) -> Any:
@@ -90,50 +68,60 @@ def noop(records: Any, runtime_params: Any) -> Any:
     return records
 
 
-def undecorated(records: Any, runtime_params: Any) -> Any:
-    return records
+@transformation("ac_drop_all")
+def drop_all(records: Any, runtime_params: Any) -> Any:
+    return []
 
 
 # ----- 1. what a hook returned -------------------------------------------------------
 
 
-@pytest.mark.parametrize("returned, what", [(None, "None"), ("kafka", "str"), ({"a": 1}, "dict")])
+@pytest.mark.parametrize("returned, what", [("kafka", "str"), ({"a": 1}, "dict"), (3, "int")])
 @pytest.mark.parametrize("hook", ["define_source", "define_jobs"])
 def test_a_plan_hook_that_returned_no_plan_is_named(hook: str, returned: Any, what: str) -> None:
     pipeline = make(**{hook: lambda self, runtime_params: returned})
-    with pytest.raises(PipelineError, match=f"{hook} of pipeline 'ac_p' returned {what}"):
+    with pytest.raises(PipelineError, match=f"returned {what}; it returns a source, or"):
         pipeline().resolve({})
 
 
-@pytest.mark.parametrize("returned, what", [(None, "None"), ("kafka", "str")])
-def test_a_destination_hook_that_returned_none_fails_run_pipeline(returned: Any, what: str) -> None:
-    pipeline = make(define_destination=lambda self, records, runtime_params: returned)
+def test_a_plan_the_cli_hands_on_is_checked_too() -> None:
+    with pytest.raises(HookResultError, match="define_jobs returned str"):
+        list(plan_slices("kafka", {}))
+
+
+def test_a_destination_hook_that_returned_no_destination_fails_run_pipeline() -> None:
+    pipeline = make(define_destination=lambda self, records, runtime_params: "kafka")
     result = run_pipeline(pipeline)
     assert not result.ok
-    message = str(result.error)
-    assert f"define_destination of pipeline 'ac_p' returned {what}" in message
-    assert ("forget `return`" in message) == (returned is None)
+    assert "returned str; it returns a destination such as kafka_destination" in str(result.error)
+
+
+def test_no_destination_for_no_records_is_a_fair_hook() -> None:
+    pipeline = make(
+        define_transformations=lambda self, records, runtime_params: [drop_all],
+        define_destination=lambda self, records, runtime_params: None,
+    )
+    assert run_job_records(StaticSource(ROWS), pipeline(), {})[3] is None
 
 
 @pytest.mark.parametrize(
     "returned, expected",
     [
-        (None, "define_transformations of pipeline 'ac_p' returned None"),
-        (noop(), "define_transformations of pipeline 'ac_p' returned "),
-        ([noop, undecorated], "returned undecorated as step 2, which is not a transformation"),
-        ([None], "returned NoneType as step 1"),
+        (noop, "it returns a list of steps: put a single one in a list"),
+        (noop(), "it returns a list of steps: put a single one in a list"),
+        ([noop, None], "returned NoneType; it returns steps: functions decorated"),
     ],
 )
 def test_a_steps_hook_is_named(returned: Any, expected: str) -> None:
     pipeline = make(define_transformations=lambda self, records, runtime_params: returned)
-    with pytest.raises(HookReturnError) as info:
+    with pytest.raises(HookResultError) as info:
         run_job_records(StaticSource(ROWS), pipeline(), {})
     assert expected in str(info.value)
-    assert "define_transformations" in str(run_pipeline(pipeline).error)
+    assert expected in str(run_pipeline(pipeline).error)
 
 
 def test_a_wrong_return_is_never_retried() -> None:
-    error = HookReturnError("x")
+    error = HookResultError("x")
     assert not JobRetryConfig(max_retries=1).should_retry(error)
 
 
@@ -174,17 +162,14 @@ def test_a_framework_key_declared_with_another_type_does_not_register() -> None:
     assert "Params.created_at: 'created_at' is a key reflowfy sets on every job" in failure()
 
 
-def test_a_framework_key_restated_is_a_warning_only_when_callers_are_asked_for_it() -> None:
+def test_a_framework_key_restated_with_its_own_type_registers() -> None:
     class Params(RuntimeParams, total=False):
         batch_id: Required[str]
         created_at: Annotated[NotRequired[str], Param("when")]
         execution_id: str
-        skip_reason: Annotated[str, Param(internal=True)]
 
     make(AbstractPipeline[Params])
     assert failure() == "" and project_problems() == []
-    asked = [line.split(" is declared")[0] for line in project_warnings()]
-    assert asked == ["pipeline 'ac_p': Params.batch_id", "pipeline 'ac_p': Params.created_at"]
 
 
 def test_a_framework_key_in_define_parameters_is_refused() -> None:
@@ -213,47 +198,15 @@ def test_should_apply_returning_none_fails_the_job_and_false_skips() -> None:
         )()
 
     with pytest.raises(
-        TransformationError, match="'ac_noop'.*should_apply_transformation returned"
+        TransformationError,
+        match="'ac_noop'.*should_apply_transformation raised HookResultError.*returned None",
     ):
         run_job_records(StaticSource(ROWS), pipeline(None), {})
     applied = run_job_records(StaticSource(ROWS), pipeline(0), {})[2]
     assert [a.name for a in applied if a.mode == "skipped"] == ["ac_noop"]
 
 
-# ----- 7. attributes ------------------------------------------------------------------
-
-
-def test_a_misspelt_attribute_is_a_warning_not_a_problem(
-    warnings: List[logging.LogRecord],
-) -> None:
-    make(
-        rate_limits=5,
-        job_retries=None,
-        on_execution_completed=lambda self: None,
-        tenant="acme",
-        _rate_limit_=1,
-    )
-    lines = events(warnings, "pipeline_attribute_misspelt")
-    assert len(lines) == 3
-    assert "AcPipeline.rate_limits is not read by reflowfy; did you mean 'rate_limit'?" in lines[0]
-    assert "'job_retry'" in lines[1] and "'on_execution_complete'" in lines[2]
-    assert len(project_warnings()) == 3 and project_problems() == []
-
-
-def test_an_attribute_beside_the_real_setting_is_the_authors_own() -> None:
-    make(rate_limits={"eu": 5}, rate_limit=5)
-    assert project_warnings() == []
-
-
-def test_project_warnings_leaves_other_registered_objects_alone(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class Fake:
-        name = "ac_fake"
-        rate_limits = 1
-
-    monkeypatch.setattr(pipeline_registry, "_pipelines", {"ac_fake": Fake()})
-    assert project_warnings() == []
+# ----- 7. rates ----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("attribute", ["rate_limit", "record_rate_limit"])
@@ -311,7 +264,7 @@ def test_a_builtin_without_a_signature_is_taken_as_callable(
     def unreadable(function: Any) -> Any:
         raise ValueError("no signature found")
 
-    monkeypatch.setattr("reflowfy.core.hook_contracts.inspect.signature", unreadable)
+    monkeypatch.setattr("reflowfy.core.authoring_checks.inspect.signature", unreadable)
     assert takes(max, 2)
 
 
@@ -385,8 +338,3 @@ def test_no_hint_when_the_key_is_not_there(row: Any) -> None:
     with pytest.raises(TransformationError) as info:
         run_job_records(StaticSource([row]), pipeline(), {})
     assert "record['data']" not in str(info.value)
-
-
-def test_a_schedule_is_unaffected() -> None:
-    make(schedules=[ScheduledRun(name="daily", cron="0 0 * * *")])
-    assert project_problems() == [] and project_warnings() == []

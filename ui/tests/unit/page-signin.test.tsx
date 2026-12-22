@@ -73,7 +73,7 @@ describe('Sign-in on the API', () => {
     api.fail('GET', /^\/config$/, 200, { hello: 'world' })
     await user.type(field(), 's3cret')
     await user.click(submit())
-    expect(await screen.findByText('The API answered with something else. Is this the Reflowfy API?')).toBeInTheDocument()
+    expect(await screen.findByText('Something else answered. Is this the Reflowfy API?')).toBeInTheDocument()
   })
 
   it('says when the API does not answer', async () => {

@@ -54,7 +54,7 @@ class _Pipeline:
 
     def __init__(self, steps: Any, destination: Any = DESTINATION):
         self._steps = steps
-        self._destination = destination
+        self._destination = destination or console_destination()
 
     def define_transformations(self, records: List[Any], params: Dict[str, Any]) -> List[Any]:
         return self._steps(params) if callable(self._steps) else self._steps

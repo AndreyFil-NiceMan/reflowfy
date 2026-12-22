@@ -2,6 +2,13 @@ import { useState } from 'react'
 import type { ThroughputBucket } from '../api/types'
 import { clock, num } from '../lib/format'
 
+/** The first round number the bars fit under, whose half is a whole number of jobs too. */
+function axisTop(max: number): number {
+  for (let unit = 1; ; unit *= 10) for (const step of [2, 4, 10]) if (max <= step * unit) return step * unit
+}
+
+/** Jobs finished over time, a bar per bucket. How long a bucket is comes from the data: hours from
+ * the manager, 10 minutes from the runs in hand. */
 export function ThroughputChart({ data, incident }: { data: ThroughputBucket[]; incident: { at: string; label: string } | null }) {
   const [hover, setHover] = useState<number | null>(null)
   const W = 720
@@ -9,9 +16,12 @@ export function ThroughputChart({ data, incident }: { data: ThroughputBucket[]; 
   const pad = { l: 40, r: 8, t: 22, b: 24 }
   const iw = W - pad.l - pad.r
   const ih = H - pad.t - pad.b
-  const max = Math.max(...data.map((d) => d.completed + d.failed))
-  const top = Math.ceil(max / 100) * 100
-  const bw = iw / data.length
+  const max = Math.max(0, ...data.map((d) => d.completed + d.failed))
+  const top = axisTop(max)
+  const bw = iw / Math.max(1, data.length)
+  const bucketMs = data.length > 1 ? Date.parse(data[1].at) - Date.parse(data[0].at) : 3_600_000
+  const per = bucketMs === 3_600_000 ? 'hour' : `${Math.round(bucketMs / 60_000)} minutes`
+  const hours = Math.round((bucketMs * data.length) / 3_600_000)
   const y = (v: number) => pad.t + ih - (v / top) * ih
   const ticks = [0, top / 2, top]
   const onsetIdx = incident ? data.findIndex((d) => Date.parse(d.at) >= Date.parse(incident.at)) : -1
@@ -19,7 +29,7 @@ export function ThroughputChart({ data, incident }: { data: ThroughputBucket[]; 
 
   return (
     <div style={{ position: 'relative' }}>
-      <svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Jobs finished per 10 minutes over the last 6 hours. Peak ${num(max)}.${incident ? ` ${incident.label} at ${clock(incident.at)}.` : ''}`}>
+      <svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Jobs finished per ${per} over the last ${hours === 1 ? 'hour' : `${hours} hours`}. Peak ${num(max)}.${incident ? ` ${incident.label} at ${clock(incident.at)}.` : ''}`}>
         <defs>
           <pattern id="hatch-fail" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <rect width="5" height="5" fill="var(--surface)" />
@@ -77,7 +87,7 @@ export function ThroughputChart({ data, incident }: { data: ThroughputBucket[]; 
           <i style={{ background: 'var(--hatch-fail)' }} /> Jobs failed
         </span>
         <span className="dim" style={{ marginLeft: 'auto' }} aria-live="polite">
-          {h ? `${clock(h.at)}–${clock(Date.parse(h.at) + 600_000)}: ${num(h.completed)} finished, ${num(h.failed)} failed` : 'Per 10 minutes, all pipelines'}
+          {h ? `${clock(h.at)}–${clock(Date.parse(h.at) + bucketMs)}: ${num(h.completed)} finished, ${num(h.failed)} failed` : `Per ${per}, all pipelines`}
         </span>
       </div>
     </div>

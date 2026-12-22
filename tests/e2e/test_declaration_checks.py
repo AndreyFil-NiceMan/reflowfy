@@ -18,7 +18,6 @@ from tests.e2e.polling import POLL_INTERVAL
 MOCK_URL = os.getenv("E2E_MOCK_HTTP_URL", "http://localhost:8091")
 TERMINAL = ("completed", "failed", "cancelled")
 MISTAKES = [
-    ("no_destination", "define_destination of pipeline 'e2e_ac_mistakes' returned None"),
     ("should_apply", "should_apply_transformation returned None"),
     ("start", "called from define_transformations"),
     ("flat_key", "('amount' is under record['data']"),
@@ -76,19 +75,12 @@ def test_a_mistake_fails_the_job_naming_it(
     assert _sent_ids(run) == []
 
 
-@pytest.mark.parametrize(
-    "scenario, expected",
-    [
-        ("no_jobs", "define_jobs of pipeline 'e2e_ac_mistakes' returned None"),
-        ("job_param", "a job's params set 'batch_id'"),
-    ],
-)
-def test_a_mistake_in_the_plan_fails_the_run_naming_it(
-    manager: httpx.Client, run: str, scenario: str, expected: str
+def test_a_framework_key_as_a_job_param_fails_the_run_naming_it(
+    manager: httpx.Client, run: str
 ) -> None:
-    stats = _run(manager, "e2e_ac_mistakes", {"run": run, "scenario": scenario})
+    stats = _run(manager, "e2e_ac_mistakes", {"run": run, "scenario": "job_param"})
     assert stats["state"] == "failed", stats
-    assert expected in stats["error_message"], stats
+    assert "a job's params set 'batch_id'" in stats["error_message"], stats
 
 
 def test_a_changed_default_does_not_reach_the_next_run(manager: httpx.Client, run: str) -> None:

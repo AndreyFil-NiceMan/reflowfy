@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import typer
 from datetime import datetime, timezone
+from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -14,6 +15,14 @@ import reflowfy
 from reflowfy.cli.utils import console, get_helm_chart_path, require_tool
 from reflowfy.cli.history_values import history_notes, history_values
 from reflowfy.cli.project import RELEASE, image_repository, require_registry
+
+
+class Platform(str, Enum):
+    """Where the release runs: decides how the services are reached from outside."""
+
+    openshift = "openshift"  # Routes, created with `oc`
+    kubernetes = "kubernetes"  # Rancher (RKE2, K3s) or any other cluster: an Ingress
+
 
 _SECRET_KEY_MARKERS = ("password", "secret", "token")
 
@@ -80,11 +89,100 @@ def _set_pair(key: str, value: str) -> List[str]:
     return ["--set", f"{key}={value}"]
 
 
+def create_routes(namespace: str) -> None:
+    """Expose the API and the manager as OpenShift Routes with `oc`."""
+    console.print("\n🌐 Creating OpenShift Routes...", style="blue")
+    try:
+        routes_ok = True
+        for service, route in (
+            ("reflowfy-api", "reflowfy-api"),
+            ("reflowfy-reflow-manager", "reflowfy-manager"),
+        ):
+            result = subprocess.run(
+                ["oc", "expose", f"svc/{service}", f"--name={route}", "-n", namespace],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            # A route left by an earlier deploy is fine; anything else is not.
+            if result.returncode != 0 and "AlreadyExists" not in (result.stderr or ""):
+                routes_ok = False
+                console.print(
+                    f"⚠️ Could not create route {route}: {(result.stderr or '').strip()}",
+                    style="yellow",
+                )
+        if routes_ok:
+            console.print("✅ Routes created/verified", style="green")
+    except FileNotFoundError:
+        console.print("⚠️ 'oc' command not found. Skipping route creation.", style="yellow")
+
+
+def next_steps(
+    platform: Platform, namespace: str, api_host: Optional[str], manager_host: Optional[str]
+) -> str:
+    """The commands the final panel shows, for the client the platform's users have."""
+    if platform is Platform.openshift:
+        return f"""📋 Check status:
+   oc get pods -n {namespace}
+   oc get routes -n {namespace}
+
+📊 KEDA status (if enabled):
+   oc get scaledobject -n {namespace}"""
+    ingress = f"\n   kubectl get ingress -n {namespace}" if api_host or manager_host else ""
+    api = api_host or f"kubectl port-forward -n {namespace} svc/reflowfy-api 8000:8000"
+    manager = (
+        manager_host or f"kubectl port-forward -n {namespace} svc/reflowfy-reflow-manager 8001:8001"
+    )
+    return f"""📋 Check status:
+   kubectl get pods -n {namespace}{ingress}
+
+🌐 Reach the services:
+   API:     {api}
+   Manager: {manager}
+
+📊 KEDA status (if enabled):
+   kubectl get scaledobject -n {namespace}"""
+
+
 def register(app: typer.Typer) -> None:
     """Register the deploy command."""
 
     @app.command()
     def deploy(
+        platform: Platform = typer.Option(
+            Platform.openshift,
+            "--platform",
+            envvar="DEPLOY_PLATFORM",
+            help=(
+                "The cluster's kind: openshift (exposes the services as Routes with oc) or "
+                "kubernetes (Rancher or any other cluster kubectl is logged in to; exposes them "
+                "as an Ingress, see --api-host) (or set DEPLOY_PLATFORM in .env)"
+            ),
+        ),
+        api_host: Optional[str] = typer.Option(
+            None,
+            "--api-host",
+            envvar="INGRESS_API_HOST",
+            help="Kubernetes: DNS name the Ingress serves the API on (or set INGRESS_API_HOST in .env)",
+        ),
+        manager_host: Optional[str] = typer.Option(
+            None,
+            "--manager-host",
+            envvar="INGRESS_MANAGER_HOST",
+            help="Kubernetes: DNS name the Ingress serves the manager on (or set INGRESS_MANAGER_HOST in .env)",
+        ),
+        ingress_class: Optional[str] = typer.Option(
+            None,
+            "--ingress-class",
+            envvar="INGRESS_CLASS",
+            help="Kubernetes: ingress class, e.g. nginx or traefik; the cluster's default when not set (or set INGRESS_CLASS in .env)",
+        ),
+        ingress_tls_secret: Optional[str] = typer.Option(
+            None,
+            "--ingress-tls-secret",
+            envvar="INGRESS_TLS_SECRET",
+            help="Kubernetes: name of an existing TLS secret the Ingress serves both hosts with (or set INGRESS_TLS_SECRET in .env)",
+        ),
         registry: Optional[str] = typer.Option(
             None,
             envvar="REGISTRY",
@@ -248,7 +346,10 @@ def register(app: typer.Typer) -> None:
         ),
     ) -> None:
         """
-        Deploy Reflowfy to Kubernetes/OpenShift using Helm.
+        Deploy to OpenShift or Kubernetes with Helm.
+
+        --platform openshift (the default) also creates Routes with oc. --platform kubernetes is for
+        Rancher or any other cluster: it uses the cluster kubectl is logged in to and needs no oc.
 
         Reads configuration from .env file if present. Command-line options override .env values.
 
@@ -281,6 +382,35 @@ def register(app: typer.Typer) -> None:
             )
             raise typer.Exit(code=1)
 
+        if platform is Platform.kubernetes and deploy_postgres and pg_route:
+            console.print(
+                "❌ --pg-route creates an OpenShift Route, which this platform does not have. Use "
+                f"kubectl port-forward -n {namespace} svc/reflowfy-postgresql 5432:5432 instead, "
+                "and leave out --pg-route / POSTGRES_ROUTE_ENABLED.",
+                style="red",
+            )
+            raise typer.Exit(code=1)
+        ingress = {
+            "apiHost": api_host,
+            "managerHost": manager_host,
+            "className": ingress_class,
+            "tlsSecret": ingress_tls_secret,
+        }
+        if platform is Platform.openshift and any(ingress.values()):
+            console.print(
+                "❌ --api-host, --manager-host, --ingress-class and --ingress-tls-secret configure "
+                "an Ingress: add --platform kubernetes (or DEPLOY_PLATFORM=kubernetes in .env). On "
+                "OpenShift the Routes get their hosts from the cluster.",
+                style="red",
+            )
+            raise typer.Exit(code=1)
+        if any(ingress.values()) and not (api_host or manager_host):
+            console.print(
+                "❌ An Ingress needs a host: add --api-host and/or --manager-host "
+                "(or INGRESS_API_HOST / INGRESS_MANAGER_HOST in .env).",
+                style="red",
+            )
+            raise typer.Exit(code=1)
         try:
             history = history_values()
         except ValueError as e:
@@ -348,6 +478,14 @@ def register(app: typer.Typer) -> None:
             "--set",
             "reflowManager.service.type=ClusterIP",
         ]
+
+        if platform is Platform.kubernetes:
+            # OpenShift gives every pod an fsGroup; elsewhere the volume stays root's and
+            # PostgreSQL, which is not root, cannot create its data directory.
+            cmd.extend(["--set", "postgresql.primary.podSecurityContext.enabled=true"])
+            for key, value in ingress.items():
+                if value:
+                    cmd.extend(["--set", f"ingress.{key}={value}"])
 
         # Image pull secret
         if image_pull_secret:
@@ -500,10 +638,14 @@ def register(app: typer.Typer) -> None:
         elif api_token and api_token.strip():
             cmd.extend(["--set", f"auth.apiToken={api_token.strip()}"])
         else:
+            exposure = "is reachable by every pod in the cluster"
+            if platform is Platform.openshift:
+                exposure = "exposes both as OpenShift Routes"
+            elif api_host or manager_host:
+                exposure = f"exposes {' and '.join(filter(None, (api_host, manager_host)))}"
             console.print(
                 "⚠️  No API token (--api-token / REFLOWFY_API_TOKEN, or --api-token-secret): "
-                "the API and the manager accept every request, and this deploy exposes both "
-                "as OpenShift Routes.",
+                f"the API and the manager accept every request, and this deploy {exposure}.",
                 style="yellow",
             )
 
@@ -531,43 +673,15 @@ def register(app: typer.Typer) -> None:
             if secrets_file is not None:
                 os.unlink(secrets_file)
 
-        # OpenShift Routes
-        console.print("\n🌐 Creating OpenShift Routes...", style="blue")
-        try:
-            routes_ok = True
-            for service, route in (
-                ("reflowfy-api", "reflowfy-api"),
-                ("reflowfy-reflow-manager", "reflowfy-manager"),
-            ):
-                result = subprocess.run(
-                    ["oc", "expose", f"svc/{service}", f"--name={route}", "-n", namespace],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-                # A route left by an earlier deploy is fine; anything else is not.
-                if result.returncode != 0 and "AlreadyExists" not in (result.stderr or ""):
-                    routes_ok = False
-                    console.print(
-                        f"⚠️ Could not create route {route}: {(result.stderr or '').strip()}",
-                        style="yellow",
-                    )
-            if routes_ok:
-                console.print("✅ Routes created/verified", style="green")
-        except FileNotFoundError:
-            console.print("⚠️ 'oc' command not found. Skipping route creation.", style="yellow")
+        if platform is Platform.openshift:
+            create_routes(namespace)
 
         console.print(
             Panel(
                 f"""
 🎉 Deployment Complete!
 
-📋 Check status:
-   oc get pods -n {namespace}
-   oc get routes -n {namespace}
-
-📊 KEDA status (if enabled):
-   oc get scaledobject -n {namespace}
+{next_steps(platform, namespace, api_host, manager_host)}
 """,
                 style="bold green",
             )

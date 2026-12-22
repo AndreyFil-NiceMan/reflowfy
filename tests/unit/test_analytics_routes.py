@@ -675,6 +675,43 @@ class TestTelemetry:
             {"name": "retry", "offset_ms": 1.0, "attributes": {"attempt": "1"}}
         ]
 
+    def test_no_postgres_transaction_is_open_while_clickhouse_answers(
+        self,
+        client: TestClient,
+        db: Session,
+        queries: FakeQueries,
+        on: _Telemetry,
+        monkeypatch: Any,
+    ) -> None:
+        """A connection waiting for ClickHouse with its transaction open is one fewer for
+        the manager's runs, for as long as ClickHouse takes."""
+        self._job(db, trace_id="t1", trace_kept=True)
+        on.answers = [[span("s1")]]
+        opened: List[Session] = []
+        real_get_db = app_module.app.dependency_overrides[get_db]
+
+        def watched() -> Iterator[Session]:
+            for session in real_get_db():
+                opened.append(session)
+                yield session
+
+        app_module.app.dependency_overrides[get_db] = watched
+        open_then: List[bool] = []
+        job, rows = queries.job, on.query_named
+
+        def history(*args: Any) -> Any:
+            open_then.append(opened[0].in_transaction())
+            return job(*args)
+
+        def spans(*args: Any) -> Any:
+            open_then.append(opened[0].in_transaction())
+            return rows(*args)
+
+        monkeypatch.setattr(queries, "job", history)
+        monkeypatch.setattr(on, "query_named", spans)
+        assert client.get("/analytics/jobs/j1/trace").json()["available"] is True
+        assert open_then == [False, False]
+
     def test_an_earlier_run_is_asked_for_by_its_trace(
         self, client: TestClient, db: Session, on: _Telemetry
     ) -> None:

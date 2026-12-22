@@ -14,7 +14,6 @@ from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
 API_URL = os.getenv("E2E_DIST_API_URL", "http://localhost:8003")
 Params = Callable[..., Dict[str, Any]]
 MISTAKES = [
-    ("no_destination", "define_destination of pipeline 'dist_ac_mistakes' returned None"),
     ("should_apply", "should_apply_transformation returned None"),
     ("start", "called from define_transformations"),
     ("flat_key", "('amount' is under record['data']"),

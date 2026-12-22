@@ -8,10 +8,12 @@ from pathlib import Path
 from typing import Optional
 
 import typer
+from rich.markup import escape
 
 from reflowfy.agent import AGENT_CHOICES
 from reflowfy.cli.commands.new_cmd import check_name
 from reflowfy.cli.commands.skill_cmd import DOCS_URL_HELP, report_install, shown_mcp_url
+from reflowfy.cli.project import cd
 from reflowfy.cli.project import template_path as project_template
 from reflowfy.cli.utils import console, get_dockerfiles_path, get_package_path
 
@@ -110,8 +112,7 @@ def register(app: typer.Typer) -> None:
         docs_url: Optional[str] = typer.Option(None, "--docs-url", help=DOCS_URL_HELP),
     ) -> None:
         """
-        Initialize a new Reflowfy project with sources, destinations,
-        transformations, and a sample pipeline.
+        Make a new project with a sample pipeline and its tests.
         """
         from rich.panel import Panel
 
@@ -186,7 +187,7 @@ class {class_name}(AbstractPipeline):
             if not conftest.exists():
                 conftest.write_text(conftest_template.read_text())
             test_file = tests_dir / f"test_{name}.py"
-            if "SimpleTestPipeline" in sample_pipeline.read_text() and not test_file.exists():
+            if "def filter_active_users" in sample_pipeline.read_text() and not test_file.exists():
                 test_file.write_text(
                     test_template.read_text()
                     .replace("__PIPELINE_MODULE__", name)
@@ -299,6 +300,20 @@ class {class_name}(AbstractPipeline):
                     "server is configured: reflowfy skill install --docs-url <address>."
                 )
 
+        # A project from before the dev group was scaffolded keeps its own pyproject.toml.
+        pyproject = target_dir / "pyproject.toml"
+        has_tools = pyproject.exists() and "reflowfy[test]" in pyproject.read_text()
+        add_tools = "" if has_tools else ' (needs: uv add --dev "reflowfy\\[test]")'
+        # Nothing to change to when the project was made in this folder.
+        steps = [] if target_dir.resolve() == Path.cwd() else [escape(cd(path))]
+        steps += [
+            f"reflowfy test {name} --dry-run   — run the sample; no Docker needed",
+            f"Edit src/pipelines/{name}.py, and try it again the same way",
+            f"uv run pytest   — run its tests{add_tools}",
+            "reflowfy run --build   — run the whole stack in Docker",
+        ]
+        next_steps = "\n".join(f"  {n}. {step}" for n, step in enumerate(steps, 1))
+
         console.print(
             Panel(
                 f"""
@@ -310,18 +325,16 @@ Project structure:
   src/destinations/       — Reusable destination configurations (plain functions)
   src/transformations/    — Shared transformations (@transformation decorator)
   src/queries/            — Reusable query templates for sources (SQL, Elastic, etc.)
-  tests/                  — Tests for your pipelines (uv add --dev "reflowfy\\[test]", then uv run pytest)
+  tests/                  — Tests for your pipelines (uv run pytest)
 
 Next steps:
-  1. cd {target_dir.absolute()}
-  2. Edit .env to configure Kafka, Registry, and Database
-  3. Edit src/pipelines/{name}.py to customize your pipeline
-  4. reflowfy new pipeline|source|destination|transformation <name>
-  5. uv add <package>       (project dependencies; commit pyproject.toml + uv.lock)
-  6. reflowfy test {name} --dry-run   (no Docker, fastest loop)
-  7. uv run pytest           (your pipeline tests; needs: uv add --dev "reflowfy\\[test]")
-  8. reflowfy run --build    (run the full stack locally)
-  9. reflowfy deploy        (deploy to OpenShift - reads from .env)
+{next_steps}
+
+Later:
+  reflowfy new pipeline <name>   — add a pipeline (or source, destination, transformation)
+  uv add <package>               — add a dependency; commit pyproject.toml and uv.lock
+  Before a deploy, fill in .env (Kafka, registry, database). Then run
+  reflowfy build and reflowfy deploy (--platform kubernetes for Rancher).
 
 {agents_note}
 """,

@@ -2500,7 +2500,11 @@ dialog[open] {
   top: 80px;
 }
 
-.settings-nav a {
+.settings-nav button {
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
   padding: 6px var(--s-3);
   color: var(--ink-2);
   text-decoration: none;
@@ -2509,7 +2513,7 @@ dialog[open] {
   border-radius: var(--radius);
 }
 
-.settings-nav a:hover {
+.settings-nav button:hover {
   background: var(--surface);
   color: var(--ink);
 }
