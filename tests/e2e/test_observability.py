@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 
+from tests.e2e.api_starts import startup_events
 from tests.e2e.conftest import API_URL, ELASTICSEARCH_URL, REFLOW_MANAGER_URL
 from tests.e2e.polling import POLL_INTERVAL
 
@@ -136,3 +137,5 @@ def test_the_api_restarts_quickly_and_ships_its_startup_logs(check_elasticsearch
             break
         time.sleep(POLL_INTERVAL)
     assert hits, "the API's startup line (service_listen) never reached Elasticsearch"
+    # main() built every pipeline's route, then the app's startup built them all again.
+    assert startup_events(ELASTICSEARCH_URL, restarted_at).count("routes_ready") == 1

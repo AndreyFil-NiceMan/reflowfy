@@ -151,3 +151,15 @@ e2e_dist = ["tests/e2e_distributed/test_review32_f.py::test_a_resume_that_lands_
 
 [cover.observability]
 none = "the hand-back already logs job_paused and counts status=paused; a job handed back in this race now gets both instead of job_redelivered"
+
+[[cover]]
+what = """Each start of the API loads the pipelines and builds their routes once. main() did it and
+the app's own startup did it again: every route was built and registered twice, a second of each
+start with 350 pipelines."""
+source = ["reflowfy/api/app.py"]
+unit = ["tests/unit/test_api_app.py::TestMain::test_main_discovers_wires_and_serves_on_configured_host_port"]
+e2e = ["tests/e2e/test_observability.py::test_the_api_restarts_quickly_and_ships_its_startup_logs"]
+e2e_dist = ["tests/e2e_distributed/test_abstract_pipelines.py::TestChaos::test_a_restarted_api_serves_at_once_and_its_runs_arrive"]
+
+[cover.observability]
+none = "service_start and routes_ready already tell of a start; they are now logged once per start instead of twice"

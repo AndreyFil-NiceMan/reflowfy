@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict
 import httpx
 import pytest
 
+from tests.e2e.api_starts import startup_events
 from tests.e2e_distributed.helpers import (
     Manager,
     Sink,
@@ -625,8 +626,11 @@ class TestChaos:
         lock; joining the shipper there deadlocked until its 5 s timeout, so the API took
         ~6.4 s to serve after every restart. A run sent through the restarted API then goes
         over Kafka to the workers like any other."""
+        restarted_at = datetime.now(timezone.utc)
         took = restart_api(chaos)
         assert took < API_RESTART_BUDGET_S, f"the API took {took:.1f} s to serve again"
+        # Each start builds every pipeline's route once: twice was a second of it.
+        assert startup_events(LOGS_ES_URL, restarted_at).count("routes_ready") == 1
 
         listed = httpx.get(f"{API_URL}/pipelines", timeout=30).json()["pipelines"]
         run_path = next(p["run_path"] for p in listed if p["name"] == PIPELINE)
