@@ -28,23 +28,23 @@ from reflowfy.worker.parking import ParkPlan
 
 # As pytest names it (no package here): a second name would register its steps twice.
 import test_record_rate_parking as parking_tests
-    PIPE,
-    RATE,
-    _events,
-    _ids,
-    _job,
-    _payload,
-    _propagate_logs,
-    _PushChild,
-    _run,
-    _Sent,
-    _short_slices,
-    db,
-    db_file,
-)
 
 pytestmark = pytest.mark.real_claim
 
+# Its helpers and fixtures: pytest finds a fixture by its name in this module.
+PIPE = parking_tests.PIPE
+RATE = parking_tests.RATE
+_events = parking_tests._events
+_ids = parking_tests._ids
+_job = parking_tests._job
+_payload = parking_tests._payload
+_propagate_logs = parking_tests._propagate_logs
+_PushChild = parking_tests._PushChild
+_run = parking_tests._run
+_Sent = parking_tests._Sent
+_short_slices = parking_tests._short_slices
+db = parking_tests.db
+db_file = parking_tests.db_file
 
 BIG = "x" * 10_000
 calls: List[Any] = []
