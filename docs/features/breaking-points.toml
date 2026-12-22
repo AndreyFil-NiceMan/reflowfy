@@ -19,6 +19,7 @@ e2e = [
     "tests/e2e/test_reflow_manager.py::TestCrashRecovery::test_pipeline_recovers_after_manager_restart",
 ]
 e2e_dist = ["tests/e2e_distributed/test_manager_never_locks_up.py::test_a_run_goes_through_while_more_runs_are_open_than_the_routes_have_threads"]
+e2e_exempt = { "reflowfy/core/async_utils.py:174-174" = "a cancellation Python before 3.12 drops because it lands with a result: a race; covered by the unit suite", "reflowfy/observability/tracing.py:46-48" = "runs as the process leaves, after its coverage data is written, and needs an OTLP endpoint; covered by the unit suite", "reflowfy/reflow_manager/app.py:953-964" = "a resume that raises something other than a database error, on a run nobody else drives; covered by the unit suite", "reflowfy/reflow_manager/app.py:1007-1014" = "the last statements of the process, after coverage wrote its data on SIGTERM; test_pipeline_recovers_after_manager_restart failed 3 times in 5 without them; covered by the unit suite", "reflowfy/reflow_manager/local_dispatcher.py:65-65" = "a run stopped while 40 others are executing jobs; covered by the unit suite" }
 [cover.observability]
 none = "Same outcomes on another thread: run_accepted, recovery_resume_scheduled and dispatch_failed already log each step."
 
@@ -96,6 +97,7 @@ unit = [
 ]
 e2e = ["tests/e2e/test_database_trouble.py::test_more_slow_plans_than_pooled_connections_leave_the_manager_answering"]
 e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_more_slow_plans_than_pooled_connections_leave_the_manager_answering"]
+e2e_exempt = { "reflowfy/reflow_manager/lease_keeper.py:50-50" = "start() called twice by a caller that retries; covered by the unit suite", "reflowfy/reflow_manager/lease_keeper.py:64-65" = "the database failing at this very statement: test_runs_outlive_a_database_outage kills PostgreSQL, but which statement meets the outage is chance; covered by the unit suite" }
 [cover.observability]
 logs = ["plan_heartbeat_error", "plan_lease_error"]
 
@@ -117,6 +119,7 @@ e2e = [
     "tests/e2e/test_database_trouble.py::test_pause_and_resume_during_a_job_finishes_the_run_and_writes_once",
 ]
 e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_connection_ended_while_sent_jobs_are_marked_does_not_fail_the_run"]
+e2e_exempt = { "reflowfy/reflow_manager/drive_loop.py:249-275" = "the database failing at this very statement: test_runs_outlive_a_database_outage kills PostgreSQL, but which statement meets the outage is chance; covered by the unit suite", "reflowfy/reflow_manager/drive_loop.py:333-373" = "the database failing at this very statement: test_runs_outlive_a_database_outage kills PostgreSQL, but which statement meets the outage is chance, or a loop that ends while it waits for a lease; covered by the unit suite", "reflowfy/reflow_manager/drive_loop.py:829-836" = "a database error after a send and before its marks; covered by the unit suite", "reflowfy/reflow_manager/drive_loop.py:998-1023" = "the database failing at this very statement: test_runs_outlive_a_database_outage kills PostgreSQL, but which statement meets the outage is chance; covered by the unit suite", "reflowfy/reflow_manager/recovery.py:54-63" = "the database failing at this very statement: test_runs_outlive_a_database_outage kills PostgreSQL, but which statement meets the outage is chance; covered by the unit suite", "reflowfy/reflow_manager/recovery.py:116-117" = "a manager stopped between a run's last job and its end; covered by the unit suite" }
 [cover.observability]
 logs = ["mark_sent_error", "resume_db_error", "rollback_error", "sent_jobs_unmarked"]
 
@@ -134,6 +137,7 @@ unit = [
 ]
 e2e = ["tests/e2e/test_database_trouble.py::test_a_run_whose_planner_is_gone_is_failed_without_a_restart"]
 e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_run_whose_planner_is_gone_is_failed_without_a_restart"]
+e2e_exempt = { "reflowfy/reflow_manager/recovery.py:174-204" = "a plan that moved on in the instant between being seen abandoned and being claimed; covered by the unit suite", "reflowfy/reflow_manager/recovery.py:232-263" = "a manager restarting while another one's planning lease is fresh or just stale; covered by the unit suite", "reflowfy/reflow_manager/supervisor.py:130-131" = "the database failing at this very statement: test_runs_outlive_a_database_outage kills PostgreSQL, but which statement meets the outage is chance; covered by the unit suite" }
 [cover.observability]
 logs = ["plan_abandoned", "plan_recovery_error"]
 metrics = ['reflowfy_dispatch_recoveries_total{result="plan_failed"}']
@@ -149,6 +153,7 @@ unit = [
 ]
 e2e = ["tests/e2e/test_database_trouble.py::test_a_plan_that_fails_part_way_leaves_no_pending_jobs"]
 e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_connection_ended_while_sent_jobs_are_marked_does_not_fail_the_run"]
+e2e_exempt = { "reflowfy/reflow_manager/start.py:106-106" = "building the runner failing, which only a wrong configuration does; covered by the unit suite", "reflowfy/reflow_manager/start.py:141-141" = "a finished plan whose loop raises something other than a database error; covered by the unit suite", "reflowfy/reflow_manager/start.py:175-175" = "building the runner failing, which only a wrong configuration does; covered by the unit suite" }
 [cover.observability]
 logs = ["execution_mark_failed_retry", "jobs_failed_with_run"]
 
@@ -180,6 +185,7 @@ unit = [
 ]
 e2e = ["tests/e2e/test_database_trouble.py::test_a_started_pipelines_records_are_kept_only_until_its_jobs_hold_them"]
 e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_started_pipelines_records_are_kept_only_until_its_jobs_hold_them"]
+e2e_exempt = { "reflowfy/reflow_manager/content_dedup_scheduler.py:134-134" = "retention switched off (0 hours); the stack uses the default; covered by the unit suite", "reflowfy/reflow_manager/content_dedup_scheduler.py:213-213" = "runs older than the retention: the sweep is hourly and the stack minutes old; covered by the unit suite" }
 [cover.observability]
 logs = ["run_requests_purged"]
 
@@ -202,6 +208,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_database_trouble.py::test_a_limited_run_outlives_a_clock_set_back",
     "tests/e2e_distributed/test_record_rate_limit.py::TestOneRateForThePool::test_the_workers_share_the_rate_and_deliver_every_record_once",
 ]
+e2e_exempt = { "reflowfy/reflow_manager/rate_limiter.py:240-242" = "an empty bucket at the moment the clock is set back; the e2e test meets one with a token in it; covered by the unit suite", "reflowfy/reflow_manager/rate_scheduler.py:78-80" = "distributed only: the e2e stack is local mode, without this service path; the mapped e2e_dist tests run over it; covered by the unit suite", "reflowfy/reflow_manager/rate_scheduler.py:113-113" = "distributed only: the e2e stack is local mode, without this service path; the mapped e2e_dist tests run over it; covered by the unit suite", "reflowfy/reflow_manager/rate_scheduler.py:173-178" = "distributed only: the e2e stack is local mode, without this service path; the mapped e2e_dist tests run over it; covered by the unit suite", "reflowfy/store/token_bucket.py:63-63" = "a database other than PostgreSQL; the stack has PostgreSQL; covered by the unit suite" }
 [cover.observability]
 none = "The same rate, measured with another clock: record_rate_paced and rate_limit_wait already log what a limit did."
 
@@ -250,7 +257,7 @@ e2e = [
 
     "tests/e2e/test_step_fetch.py::TestStepFetch::test_each_kind_of_step_reads_its_source","tests/e2e/test_worker_never_stuck.py::test_the_job_fails_with_its_own_error_and_the_next_one_runs"]
 e2e_dist = ["tests/e2e_distributed/test_worker_never_stuck.py::test_the_workers_outlive_the_jobs_code"]
-e2e_exempt = { "reflowfy/worker/main.py:11-98" = "the worker's entry point: tests/e2e runs in local mode, with no worker service; the distributed stack runs it, and test_worker_main.py covers it" }
+e2e_exempt = { "reflowfy/core/async_utils.py:106-108" = "a second SIGTERM during an async call, and sys.exit() in an async hook; covered by the unit suite", "reflowfy/core/async_utils.py:137-137" = "a plain function returning an awaitable (a wrapped async hook); covered by the unit suite", "reflowfy/core/record_rate.py:143-146" = "a user's rate callback that cancels itself or calls sys.exit(); covered by the unit suite", "reflowfy/destinations/record.py:346-346" = "an async router without a timeout; the e2e router has one; covered by the unit suite", "reflowfy/sources/step_fetch.py:261-261" = "a source that reads another source from inside a fetch thread; covered by the unit suite", "reflowfy/worker/executor.py:892-899" = "the worker's own task cancelled, or a cancel raised by the job's code: worker process only; covered by the unit suite", "reflowfy/worker/executor.py:1294-1296" = "a job of a deduplicating pipeline ending in sys.exit() after its claims; covered by the unit suite", "reflowfy/worker/main.py:11-98" = "the worker's entry point: tests/e2e runs in local mode, with no worker service; the distributed stack runs it, and test_worker_main.py covers it" }
 [cover.observability]
 none = "The outcome is the ordinary failed job (job_failed, error_type in stats and jobs_failed_total), under the original exception's type."
 
@@ -281,6 +288,7 @@ e2e = [
     "tests/e2e/test_worker_never_stuck.py::test_the_job_fails_with_its_own_error_and_the_next_one_runs",
 ]
 e2e_dist = ["tests/e2e_distributed/test_worker_never_stuck.py::test_the_workers_outlive_the_jobs_code"]
+e2e_exempt = { "reflowfy/worker/executor.py:1349-1349" = "a limited job that runs with no proof of its claim; covered by the unit suite", "reflowfy/worker/job_store.py:281-309" = "distributed only: the e2e stack is local mode, without this service path; the mapped e2e_dist tests run over it; covered by the unit suite", "reflowfy/worker/job_store.py:560-560" = "the database failing at this very statement: test_runs_outlive_a_database_outage kills PostgreSQL, but which statement meets the outage is chance; covered by the unit suite", "reflowfy/worker/job_store.py:694-694" = "a commit that succeeded and whose answer was lost; covered by the unit suite" }
 [cover.observability]
 logs = ["job_claim_abandoned"]
 
@@ -299,6 +307,7 @@ unit = [
 ]
 e2e = ["tests/e2e/test_worker_never_stuck.py::test_large_records_are_hashed_and_parked_as_before"]
 e2e_dist = ["tests/e2e_distributed/test_worker_never_stuck.py::test_a_large_parked_job_resumes_and_is_deduplicated"]
+e2e_exempt = { "reflowfy/worker/job_store.py:622-622" = "a parked plan written with the outcome: its size and rate decide; covered by the unit suite", "reflowfy/worker/parking.py:221-221" = "a plan JSON cannot hold; covered by the unit suite" }
 [cover.observability]
 none = "The same work with the same result, off the event loop."
 
@@ -337,6 +346,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_worker_never_stuck.py::test_the_workers_outlive_the_jobs_code",
     "tests/e2e_distributed/test_worker_never_stuck.py::test_a_worker_whose_job_never_returns_fails_it_and_restarts",
 ]
+e2e_exempt = { "reflowfy/worker/executor.py:884-884" = "a job whose outcome is saved and whose clean-up then hangs past the time limit; covered by the unit suite", "reflowfy/worker/job_timeout.py:65-68" = "a setting that is not a number stops the service at its start; covered by the unit suite", "reflowfy/worker/job_timeout.py:150-152" = "the worker process leaving with a thread stuck: there is no worker in local mode; the mapped e2e_dist tests do it; covered by the unit suite" }
 [cover.observability]
 logs = ["job_timed_out", "worker_stuck_exit"]
 
@@ -465,6 +475,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_review32_b.py::test_a_kafka_message_too_large_fails_the_workers_job_at_once",
 ]
 
+e2e_exempt = { "reflowfy/destinations/api.py:183-183" = "an empty path value; the e2e test sends the None and '..' ones, refused by the same function; covered by the unit suite" }
 [cover.observability]
 none = "An ordinary failed job: job_failed, error_type and reflowfy_jobs_failed_total already tell it, with the record's position in the error."
 
@@ -645,6 +656,6 @@ e2e_dist = [
     "tests/e2e_distributed/test_large_job_messages.py::test_job_retry_sends_a_large_job_again",
     "tests/e2e_distributed/test_large_job_messages.py::test_retry_failed_sends_a_large_job_again",
 ]
-e2e_exempt = { "reflowfy/reflow_manager/dispatcher.py:190-205" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/reflow_manager/dispatcher.py:225-254" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/reflow_manager/dispatcher.py:108-108" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/consumer.py:9-9" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/consumer.py:18-18" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/consumer.py:238-338" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/job_store.py:252-280" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/store/job_reference.py:10-36" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests" }
+e2e_exempt = { "reflowfy/reflow_manager/job_manager.py:95-95" = "more than 32 MiB of jobs in one fetch; covered by the unit suite", "reflowfy/reflow_manager/dispatcher.py:190-205" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/reflow_manager/dispatcher.py:225-254" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/reflow_manager/dispatcher.py:108-108" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/consumer.py:9-9" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/consumer.py:18-18" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/consumer.py:238-338" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/job_store.py:252-280" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/store/job_reference.py:10-36" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests" }
 [cover.observability]
 logs = ["job_payload_by_reference", "job_payload_missing", "payload_load_ms"]
