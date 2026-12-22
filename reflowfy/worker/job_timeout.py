@@ -21,7 +21,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import FrameType
-from typing import Callable, Dict, Generator, List, Optional, Set, TypeVar
+from typing import Callable, Dict, Generator, List, Optional, Set, TypeVar, cast
 
 from typing_extensions import ParamSpec
 
@@ -31,6 +31,27 @@ T = TypeVar("T")
 #: How long a cancelled job may take to clean up, and its threads to come back.
 CANCEL_GRACE_SECONDS = 10.0
 THREAD_GRACE_SECONDS = 5.0
+
+#: The threads ``await source.fetch_async()`` reads in (``sources/step_fetch.py``).
+_FETCH_THREADS = "source-fetch"
+
+
+def _frames() -> Dict[int, FrameType]:
+    """The line every thread is at."""
+    return cast(Dict[int, FrameType], getattr(sys, "_current_frames")())
+
+
+def _fetching() -> Set[int]:
+    """The fetch threads at work. A pool of its own, so :class:`JobThreads` does not see
+    them; an idle one is in the pool's own ``_worker`` loop."""
+    frames = _frames()
+    return {
+        thread.ident
+        for thread in threading.enumerate()
+        if thread.name.startswith(_FETCH_THREADS)
+        and thread.ident in frames
+        and frames[thread.ident].f_code.co_name != "_worker"
+    }
 
 
 def job_timeout_seconds() -> float:
@@ -89,7 +110,8 @@ def not_counted() -> Generator[None, None, None]:
 
 
 class JobThreads(ThreadPoolExecutor):
-    """The event loop's threads while there is a limit: it knows which are still busy."""
+    """The event loop's threads while there is a limit. ``busy`` counts those still running
+    a job's code, and the fetch threads that do."""
 
     def __init__(self) -> None:
         super().__init__(thread_name_prefix="reflowfy-job")
@@ -107,14 +129,14 @@ class JobThreads(ThreadPoolExecutor):
 
     @property
     def busy(self) -> int:
-        return len(self._busy)
+        return len(self._busy | _fetching())
 
     def where(self) -> str:
         """The innermost lines each busy thread is at (for the log: code, no values)."""
-        frames: Dict[int, FrameType] = getattr(sys, "_current_frames")()
+        frames = _frames()
         stacks: List[str] = [
             "".join(traceback.format_stack(frames[ident])[-4:])
-            for ident in list(self._busy)
+            for ident in self._busy | _fetching()
             if ident in frames
         ]
         return "\n".join(stacks[:3])

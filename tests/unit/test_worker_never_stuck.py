@@ -22,11 +22,12 @@ from reflowfy.core.exceptions import (
     failure_type,
 )
 from reflowfy.core.job_retry import JobRetryConfig
+from reflowfy.core.record_rate import delivery_scope
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.decorators import destination
 from reflowfy.execution.job_runner import run_job_records_async
-from reflowfy.sources.base import AsyncSource
+from reflowfy.sources.base import AsyncSource, BaseSource
 from reflowfy.sources.static import StaticSource
 from reflowfy.worker import job_store, job_timeout, parking
 from reflowfy.store.token_bucket import Grant
@@ -310,6 +311,25 @@ class TestARealStop:
                 await job
         assert worker.saved == [] and len(closed) == 2
 
+    async def test_a_stop_ends_a_sent_callback_that_waits(self, caplog):
+        """Told apart from a callback that cancels itself: that only ends the callbacks."""
+        waiting = asyncio.Event()
+
+        async def hook(*_: Any) -> None:
+            waiting.set()
+            await asyncio.Event().wait()
+
+        async def deliver() -> None:
+            async with delivery_scope(None, None, SimpleNamespace(on_record_sent=hook)):
+                await Dest().send_with_retry([{"id": 1}])
+
+        delivery = asyncio.ensure_future(deliver())
+        await asyncio.wait_for(waiting.wait(), 5)
+        delivery.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(delivery, 5)
+        assert "record_sent_hook_cancelled" not in [getattr(r, "event", "") for r in caplog.records]
+
     def test_the_second_sigterm_ends_the_process(self, worker, monkeypatch):
         async def second_signal(*_: Any) -> None:
             raise ForcedExit(1)
@@ -352,6 +372,20 @@ def outage(worker: Any, monkeypatch: Any) -> Any:
     monkeypatch.setattr(worker, "_async_session", session)
     monkeypatch.setattr(job_store.random, "uniform", lambda low, high: 0.01)
     return down
+
+
+async def test_a_limited_job_whose_claim_fails_is_left_to_its_lease(worker, monkeypatch):
+    """No proof it owns the job, so it does not write a failure on the row either."""
+    monkeypatch.setattr(worker, "_claim_job", AsyncMock(side_effect=RuntimeError("no execution")))
+    job = payload("never_stuck")
+    job["metadata"]["record_rate_limit"] = 60
+    assert await worker.execute_job(job) is False
+    assert worker.saved == []
+
+
+def test_a_connect_timeout_is_an_outage_on_every_python():
+    assert job_store._connection_error(asyncio.TimeoutError())
+    assert not job_store._connection_error(ValueError())
 
 
 @pytest.mark.real_claim
@@ -587,6 +621,33 @@ class TestAJobThatNeverReturns:
         events = {getattr(r, "event", None): r for r in caplog.records}
         assert "worker_stuck_exit" in events
         assert "release.wait()" in events["job_timed_out"].stuck_at
+
+    async def test_a_lookup_that_hangs_in_the_fetch_threads_ends_the_worker(
+        self, limit, rows, monkeypatch, release, caplog
+    ):
+        """``fetch_async`` of a sync source reads in a pool of its own: each hung lookup kept
+        one of its threads for ever, until no job's lookup could start any more."""
+
+        class Hung(BaseSource):
+            def fetch(self, params: Any, limit: Any = None) -> Any:
+                release.wait()
+                return []
+
+            def health_check(self) -> bool:
+                return True
+
+        async def look_up(records: Any, params: Any) -> Any:
+            return await Hung({}).fetch_async(params)
+
+        register(monkeypatch, Pipe(transformation("ns_hung_lookup")(look_up)))
+        with caplog.at_level("ERROR"):
+            assert await limit.execute_job(payload("never_stuck")) is False
+        assert (await rows[1]()).stats["error_type"] == "JobTimeoutError"
+        (timed_out,) = [r for r in caplog.records if getattr(r, "event", "") == "job_timed_out"]
+        assert timed_out.busy_threads == 1 and "release.wait()" in timed_out.stuck_at
+        assert await limit.is_stuck()
+        release.set()
+        assert not await limit.is_stuck()  # its thread is idle in the pool again
 
     async def test_an_async_step_is_cancelled_and_the_worker_goes_on(
         self, limit, rows, monkeypatch
