@@ -31,7 +31,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy import Text, and_, cast, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import QueryableAttribute, Session, defer, undefer
 from sqlalchemy.sql.elements import ColumnElement
@@ -237,11 +237,17 @@ def _outcome_counts(db: Session, execution_ids: Sequence[str]) -> Dict[str, Dict
     """Each execution's jobs by history outcome (``facts.outcome_of``)."""
     if not execution_ids:
         return {}
-    skipped = Job.stats["skip_reason"].as_string()
+    # The stats as text: Postgres reads no key of a JSON value that holds half a surrogate
+    # pair (in any string of it), and the text is as json.dumps wrote it.
+    stats = func.coalesce(cast(Job.stats, Text), "")
+    skipped = and_(
+        stats.contains('"skip_reason": "', autoescape=True),
+        stats.not_like('%"skip/_reason": ""%', escape="/"),
+    )
     rows = db.execute(
-        select(Job.execution_id, Job.state, skipped.is_not(None), func.count())
+        select(Job.execution_id, Job.state, skipped, func.count())
         .where(Job.execution_id.in_(execution_ids))
-        .group_by(Job.execution_id, Job.state, skipped.is_not(None))
+        .group_by(Job.execution_id, Job.state, skipped)
     ).all()
     counts: Dict[str, Dict[str, int]] = {}
     for execution_id, state, was_skipped, count in rows:
@@ -268,14 +274,6 @@ def ensure_state_rows(db: Session) -> None:
         db.commit()
     except IntegrityError:
         db.rollback()
-
-
-COLUMNS: Dict[str, Tuple[str, ...]] = {
-    "executions": schema.EXECUTION_COLUMNS,
-    "job_outcomes": schema.JOB_COLUMNS,
-    "job_steps": schema.STEP_COLUMNS,
-    "pipeline_starts": schema.START_COLUMNS,
-}
 
 
 class SchemaNotReady(RuntimeError):
@@ -666,15 +664,33 @@ class AnalyticsSync(PeriodicTask):
         # The key table last: the late-row check looks a row up there, so it must show
         # the row only once every other table has it too.
         for table in sorted(by_table, key=lambda t: t == stream.key_table):
-            rows = by_table[table]
+            rows, changed = facts.fitted(table, by_table[table])
             if not rows:
                 continue
+            if changed:
+                self._log_changed(table, changed)
             client.insert(
-                f"{self.settings.database}.{table}", rows, COLUMNS[table], f"{token}:{table}"
+                f"{self.settings.database}.{table}", rows, schema.COLUMNS[table], f"{token}:{table}"
             )
             metrics.analytics_rows_synced_total.labels(
                 stream="job_steps" if table == "job_steps" else stream.name
             ).inc(len(rows))
+
+    @staticmethod
+    def _log_changed(table: str, changed: Dict[str, int]) -> None:
+        """By column and count: the values are the run's data."""
+        columns = ", ".join(f"{column} x{count}" for column, count in sorted(changed.items()))
+        logger.warning(
+            "Analytics sync changed values %s could not hold (%s)",
+            table,
+            columns,
+            extra={
+                "event": "analytics_values_changed",
+                "table": table,
+                "columns": columns,
+                "values_changed": sum(changed.values()),
+            },
+        )
 
     def _advance(self, db: Session, state: AnalyticsSyncState, end: Key, now: datetime) -> None:
         previous = state.watermark_ts

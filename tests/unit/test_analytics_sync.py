@@ -217,6 +217,45 @@ class TestCopy:
         assert [(r.stream, r.rows) for r in synced] == [(EXECUTIONS, 1)]
 
 
+class TestValuesThatDoNotFit:
+    def test_they_are_changed_and_counted_and_the_copy_goes_on(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, caplog: Any
+    ) -> None:
+        add_execution(db)
+        step = {"name": "s", "mode": "per_record", "concurrency": 100_000}
+        add_job(db, "j1", steps=[step], skip_reason="Bob\ud83d")
+        caplog.set_level(logging.WARNING, logger=analytics_sync.__name__)
+        make_sync(factory, clickhouse).tick()
+        assert clickhouse.rows["job_steps"][0]["concurrency"] == 65_535
+        assert clickhouse.rows["job_outcomes"][0]["skip_reason"] == "Bob?"
+        assert clickhouse.rows["executions"][0]["jobs_skipped"] == 1
+        logged = [
+            (r.table, r.columns, r.values_changed)
+            for r in caplog.records
+            if getattr(r, "event", "") == "analytics_values_changed"
+        ]
+        assert logged == [
+            ("job_steps", "concurrency x1", 1),
+            ("job_outcomes", "skip_reason x1", 1),
+        ]
+        assert "Bob" not in caplog.text
+
+    def test_a_job_counts_as_skipped_by_its_own_reason_only(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j1", skip_reason=None)
+        add_job(db, "j2", skip_reason="")
+        add_job(db, "j3", record_skip_reasons={'"skip_reason": "x"': 1, "skip_reason": 2})
+        add_job(db, "j4", skip_reason="empty")
+        add_job(db, "j5").stats = None
+        db.commit()
+        make_sync(factory, clickhouse).tick()
+        [run] = clickhouse.rows["executions"]
+        assert (run["jobs_completed"], run["jobs_skipped"]) == (4, 1)
+        assert [r["outcome"] for r in clickhouse.rows["job_outcomes"]].count("skipped") == 1
+
+
 class TestLateRows:
     def test_a_row_committed_behind_the_watermark_is_sent_once(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse
