@@ -132,3 +132,35 @@ def test_what_a_parked_job_sent_stays_sent_when_its_run_fails(client, run):
     assert _end(client, second) == "completed"
     assert _sent(run) == Counter({i: 1 for i in range(1, 15)})
     assert _job(client, second)["stats"]["records_deduplicated"] >= len(parked)
+
+
+def test_a_retried_job_gets_past_its_own_claims(client, run):
+    """Its worker died holding the claims; the retry runs the same job, so it sends."""
+    first = _start(client, {"run": run})
+    assert _end(client, first) == "completed"
+    engine = create_engine(SQL_CONNECTION_URL)
+    with engine.begin() as db:
+        db.execute(
+            text("UPDATE jobs SET state = 'failed' WHERE execution_id = :run"), {"run": first}
+        )
+    engine.dispose()
+
+    retried = client.post(f"/executions/{first}/retry-failed")
+    assert retried.status_code < 300, retried.text
+    assert _until(lambda: sum(_sent(run).values()) == 8)
+    assert _end(client, first) == "completed"
+    assert _sent(run) == Counter({i: 2 for i in range(1, 5)})
+
+
+def test_a_parked_job_waits_between_two_slices(client, run):
+    """60 records a minute, 10 a slice: the second slice's records are held by another run."""
+    other = _start(client, {"run": run, "first": 11, "last": 14, "hold_s": 20, "fail": True})
+    _until(lambda: _claiming(client, other))
+    limited = _start(client, {"run": run, "last": 14}, record_rate_limit=60)
+
+    assert _end(client, limited) == "completed"
+    assert _end(client, other) == "failed"
+    assert _sent(run) == Counter({i: 1 for i in range(1, 15)})
+    stats = _job(client, limited)["stats"]
+    assert stats["record_rate_parks"] >= 1
+    assert stats["dedup_waits"] >= 1
