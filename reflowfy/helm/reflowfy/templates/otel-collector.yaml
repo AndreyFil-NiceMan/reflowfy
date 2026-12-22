@@ -133,11 +133,12 @@ spec:
             - name: CLICKHOUSE_USER
               value: {{ $ch.users.collector | default $ch.users.writer | quote }}
             - name: CLICKHOUSE_PASSWORD
-              {{- if or $ch.existingSecret $ch.writerPassword }}
+              {{- if or $ch.existingSecret (ternary $ch.collectorPassword $ch.writerPassword (not (empty $ch.users.collector))) }}
               valueFrom:
                 secretKeyRef:
                   name: {{ $ch.existingSecret | default (printf "%s-clickhouse" .Release.Name) }}
                   key: {{ if $ch.users.collector }}collector-password{{ else }}writer-password{{ end }}
+                  optional: true  # a user without a password
               {{- else }}
               value: ''
               {{- end }}
@@ -237,12 +238,9 @@ receivers:
               action: drop
             - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
               regex: api|reflow-manager|worker
-              target_label: job
-              replacement: $$0
-              action: replace
-            - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
-              regex: api|reflow-manager|worker
               action: keep
+            - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+              target_label: job
             {{- range $component, $port := dict "api" 8000 "reflow-manager" 8001 "worker" 9100 }}
             - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component, __meta_kubernetes_pod_ip]
               regex: {{ $component }};(.+)

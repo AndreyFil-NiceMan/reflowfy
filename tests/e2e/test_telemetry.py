@@ -169,6 +169,49 @@ def test_system_shows_each_service_as_scraped(api: httpx.Client) -> None:
         assert process["logs_dropped"] == 0, process
 
 
+def test_a_failed_scrape_is_not_a_restart(api: httpx.Client) -> None:
+    """The collector stores a scrape that failed as a 0 flagged "no value": read as one, the
+    process would have used all its CPU time, and dropped all its log lines, again."""
+    service = f"flagged-{uuid.uuid4().hex[:8]}"
+    end = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(minutes=2)
+
+    def store(table: str, metric: str, values: List[float]) -> None:
+        rows = ", ".join(
+            f"(map('service.instance.id', 'p1'), '{service}', '{metric}', "
+            f"'{end - timedelta(seconds=90 - 30 * i):%Y-%m-%d %H:%M:%S}', "
+            f"{value}, {int(value == 0)})"
+            for i, value in enumerate(values)
+        )
+        columns = "ResourceAttributes, ServiceName, MetricName, TimeUnix, Value, Flags"
+        query(f"INSERT INTO otel.{table} ({columns}) VALUES {rows}")
+
+    store("otel_metrics_sum", "process_cpu_seconds_total", [5000, 0, 5003])
+    store("otel_metrics_sum", "reflowfy_logs_dropped_total", [40, 0, 41])
+    store("otel_metrics_gauge", "process_resident_memory_bytes", [7, 8, 0])
+    since = (end - timedelta(minutes=10)).isoformat()
+    answer = api.get("/analytics/system", params={"from": since}).json()
+    [process] = [p for p in answer["processes"] if p["service"] == service]
+    assert [p["value"] for p in process["cpu_cores"]] == [3 / 60], process
+    assert process["logs_dropped"] == 1
+    assert {p["value"] for p in process["memory_bytes"]} <= {7, 8}
+
+
+def test_a_job_run_again_by_hand_keeps_the_first_runs_trace(
+    api: httpx.Client, jobs: List[Job]
+) -> None:
+    """/retry-failed clears the job's row; the trace of the run it clears is in the history."""
+    job = _numbered(jobs, FAILING)
+    first = job["stats"]["trace_id"]
+    with httpx.Client(base_url=MANAGER_URL, timeout=60.0) as manager:
+        retried = manager.post(f"/executions/{job['execution_id']}/retry-failed")
+        assert retried.status_code == 200, retried.text
+        _wait(manager, job["execution_id"])
+    answer = _trace(api, job["job_id"])
+    ids = [t["trace_id"] for t in answer["traces"]]
+    assert answer["trace_id"] == ids[0] != first and ids[-1] == first
+    assert _trace(api, job["job_id"], trace_id=first)["spans"][0]["failed"] is True
+
+
 def test_a_range_past_the_history_kept_is_refused(api: httpx.Client) -> None:
     response = api.get("/analytics/system", params={"from": "2020-01-01T00:00:00"})
     assert response.status_code == 422 and "at most 30 days" in response.text

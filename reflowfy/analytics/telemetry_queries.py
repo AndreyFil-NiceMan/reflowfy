@@ -18,6 +18,10 @@ LOGS_DROPPED = "reflowfy_logs_dropped_total"
 DLQ_DEPTH = "reflowfy_dlq_depth"
 PREFIX = "reflowfy."
 
+#: A scrape that failed, or a target that went away, is stored as a point of value 0 with
+#: this flag (OTLP's "no recorded value"): no measurement.
+RECORDED = "bitAnd(Flags, 1) = 0"
+
 
 def _attributes(raw: Any) -> Dict[str, str]:
     """A span's or an event's attributes, Reflowfy's own without their prefix."""
@@ -33,17 +37,15 @@ def spans(queries: Queries, trace_id: str) -> Tuple[List[Dict[str, Any]], bool]:
     rows = queries.rows(
         "job_trace",
         """WITH
-    (SELECT min(Start) FROM {db}.otel_traces_trace_id_ts WHERE TraceId = {trace_id:String})
-        AS first,
-    (SELECT max(End) + 1 FROM {db}.otel_traces_trace_id_ts WHERE TraceId = {trace_id:String})
-        AS last
+    (SELECT (min(Start), max(End) + 1) FROM {db}.otel_traces_trace_id_ts
+     WHERE TraceId = {trace_id:String}) AS span
 SELECT SpanId AS span_id, ParentSpanId AS parent, SpanName AS name, ServiceName AS service,
        Timestamp AS started_at, toUnixTimestamp64Nano(Timestamp) AS nanos,
        Duration AS duration, StatusCode AS status, SpanAttributes AS attributes,
        Events.Name AS event_names, Events.Attributes AS event_attributes,
        arrayMap(t -> toUnixTimestamp64Nano(t), Events.Timestamp) AS event_nanos
 FROM {db}.otel_traces
-WHERE Timestamp >= first AND Timestamp <= last AND TraceId = {trace_id:String}
+WHERE Timestamp >= span.1 AND Timestamp <= span.2 AND TraceId = {trace_id:String}
 ORDER BY Timestamp, SpanId
 LIMIT 1 BY SpanId
 LIMIT {limit:UInt32}""",
@@ -109,7 +111,9 @@ FROM (
            if(before IS NULL, 0,
               dateDiff('second', lagInFrame(TimeUnix) OVER scrapes, TimeUnix)) AS seconds
     FROM {db}.otel_metrics_sum
-    WHERE MetricName IN {metrics:Array(String)}
+    WHERE MetricName IN {metrics:Array(String)} AND """
+        + RECORDED
+        + """
       AND TimeUnix >= {start:DateTime64(3, 'UTC')} AND TimeUnix < {end:DateTime64(3, 'UTC')}
     WINDOW scrapes AS (
         PARTITION BY ServiceName, instance, MetricName, cityHash64(Attributes)
@@ -125,7 +129,9 @@ ORDER BY service, instance, at""",
        toStartOfInterval(TimeUnix, toIntervalSecond({step:UInt32})) AS at,
        max(Value) AS value, max(TimeUnix) AS seen
 FROM {db}.otel_metrics_gauge
-WHERE MetricName = {metric:String}
+WHERE MetricName = {metric:String} AND """
+        + RECORDED
+        + """
   AND TimeUnix >= {start:DateTime64(3, 'UTC')} AND TimeUnix < {end:DateTime64(3, 'UTC')}
 GROUP BY service, instance, at
 ORDER BY service, instance, at""",
@@ -137,7 +143,9 @@ ORDER BY service, instance, at""",
         """SELECT toStartOfInterval(TimeUnix, toIntervalSecond({step:UInt32})) AS at,
        max(Value) AS value
 FROM {db}.otel_metrics_gauge
-WHERE MetricName = {metric:String}
+WHERE MetricName = {metric:String} AND """
+        + RECORDED
+        + """
   AND TimeUnix >= {start:DateTime64(3, 'UTC')} AND TimeUnix < {end:DateTime64(3, 'UTC')}
 GROUP BY at
 ORDER BY at""",

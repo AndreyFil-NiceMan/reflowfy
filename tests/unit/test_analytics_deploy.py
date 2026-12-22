@@ -77,6 +77,13 @@ def test_telemetry_is_off_by_default_and_wired_when_on() -> None:
     compose = (ROOT / "templates/docker-compose.yml").read_text()
     assert "profiles: ['telemetry']" in compose
     assert "TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-false}" in compose
+    # No token set, no header: spans may go to an APM server that is not ours
+    assert compose.count("${OTLP_TOKEN:+authorization=Bearer%20${OTLP_TOKEN}}") == 2
+    assert "OTLP_TOKEN: ${OTLP_TOKEN:-}" in compose
+    # Each password's key is there when that password is set, whichever others are not
+    secret = (CHART / "templates/secret.yaml").read_text()
+    for user in ("writer", "reader", "collector"):
+        assert f"{{{{- if .Values.clickhouse.{user}Password }}}}\n  {user}-password:" in secret
 
 
 def test_every_collector_configuration_is_closed_and_makes_no_tables() -> None:

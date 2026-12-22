@@ -285,7 +285,8 @@ telemetry:
   enabled: false
   database: otel
   retentionDays: 30            # spans and metrics kept in ClickHouse (the tables' TTL)
-  token: ''                    # what the services send the collector; blank: generated
+  token: ''                    # what the services send the collector; blank: generated. Pods
+                               # read it when they start: after changing it, restart them all
   existingSecret: ''           # or a pre-created Secret with key token (GitOps: `helm template`
                                # cannot see the generated one and would make a new one each time)
   collector:

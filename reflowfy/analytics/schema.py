@@ -495,11 +495,10 @@ def status(client: HistoryClient, settings: AnalyticsSettings) -> Status:
     kept: Dict[str, int] = {}
     for one in _retentions(settings):
         kept.update(ttl_days(client, one.database, one.moments))
-    missing_telemetry = (
-        [t for t in telemetry.TABLES if t not in _table_names(client, settings.telemetry_database)]
-        if settings.telemetry
-        else []
-    )
+    missing_telemetry: List[str] = []
+    if settings.telemetry:
+        there = _table_names(client, settings.telemetry_database)
+        missing_telemetry = [t for t in telemetry.TABLES if t not in there]
     return Status(
         server_version=version,
         applied=applied,

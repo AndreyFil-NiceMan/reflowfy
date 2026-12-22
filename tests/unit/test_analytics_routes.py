@@ -649,9 +649,9 @@ class TestTelemetry:
         overrides[get_telemetry] = lambda: Queries("otel", lambda: reader)
         return reader
 
-    def _job(self, db: Session, **stats: Any) -> None:
+    def _job(self, db: Session, state: str = "completed", **stats: Any) -> None:
         db.add(Execution(execution_id="e1", pipeline_name="orders", state="completed"))
-        db.add(Job(job_id="j1", execution_id="e1", job_payload={}, state="completed", stats=stats))
+        db.add(Job(job_id="j1", execution_id="e1", job_payload={}, state=state, stats=stats))
         db.commit()
 
     def test_a_live_jobs_newest_trace_then_the_failed_runs_before_it(
@@ -720,6 +720,36 @@ class TestTelemetry:
         on.answers = [[span("s1"), span("s2")]]
         body = client.get("/analytics/jobs/j1/trace").json()
         assert len(body["spans"]) == 1 and body["truncated"] is True
+
+    def test_a_job_run_again_keeps_its_earlier_runs_traces(
+        self, client: TestClient, db: Session, queries: FakeQueries, on: _Telemetry
+    ) -> None:
+        """/retry-failed clears the row's stats: the first run's trace is in the history."""
+        self._job(db, state="pending")
+        assert "not finished" in client.get("/analytics/jobs/j1/trace").json()["reason"]
+        first = {"trace_id": "t1", "trace_kept": True, "error_type": "OSError"}
+        queries.attempts = [{**history_job("j1", NOW), **first, "error_history": []}]
+        on.answers = [[span("s1")], [span("s1")]]
+        assert client.get("/analytics/jobs/j1/trace").json()["trace_id"] == "t1"
+        # read by the tables' keys, the run being known
+        assert queries.asked[-1] == ("job", "j1", "e1")
+        job = db.get(Job, "j1")
+        assert job is not None
+        job.state, job.stats = "completed", {"trace_id": "t2", "trace_kept": True}
+        db.commit()
+        body = client.get("/analytics/jobs/j1/trace", params={"trace_id": "t1"}).json()
+        assert [t["trace_id"] for t in body["traces"]] == ["t2", "t1"]
+
+    def test_the_system_range_is_the_telemetrys_retention(
+        self, client: TestClient, on: _Telemetry
+    ) -> None:
+        overrides = app_module.app.dependency_overrides
+        overrides[get_settings] = lambda: settings(telemetry=True, telemetry_retention_days=60)
+        on.answers = [[], [], []]
+        long = {"from": ago(hours=24 * 50).isoformat()}
+        assert client.get("/analytics/system", params=long).status_code == 200
+        overrides[get_settings] = lambda: settings(telemetry=True, telemetry_retention_days=7)
+        assert client.get("/analytics/system", params=long).status_code == 422
 
     def test_a_purged_jobs_traces_come_from_its_history(
         self, client: TestClient, queries: FakeQueries, on: _Telemetry

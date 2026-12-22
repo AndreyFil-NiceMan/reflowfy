@@ -110,10 +110,13 @@ def get_queries(settings: AnalyticsSettings = Depends(get_settings)) -> Iterator
 
 
 def _window(
-    settings: AnalyticsSettings, start: Optional[datetime], end: Optional[datetime]
+    settings: AnalyticsSettings,
+    start: Optional[datetime],
+    end: Optional[datetime],
+    max_days: Optional[int] = None,
 ) -> TimeRange:
     try:
-        return TimeRange.of(start, end, settings.range_days)
+        return TimeRange.of(start, end, max_days or settings.range_days)
     except QueryError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -603,23 +606,29 @@ def analytics_job_trace(
     if not settings.telemetry:
         return {"available": False, "reason": NO_TELEMETRY}
     row = JobManager(db).get_job(job_id)
+    # The row holds the job's last run only: /retry-failed clears it, the retention sweep
+    # deletes it. The history has every finished one.
+    run: Optional[Dict[str, Any]] = None
     if row is not None:
-        traced, traces = _live_traces(public_row(row))
-    else:
-        attempts = _ask(lambda: queries.job(job_id, None))
-        if not attempts:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
-        traced, traces = _history_traces(attempts)
+        name = select(Execution.pipeline_name).where(Execution.execution_id == row.execution_id)
+        run = {"pipeline_name": db.scalar(name), "execution_id": row.execution_id}
+    attempts = _ask(lambda: queries.job(job_id, run))
+    if row is None and not attempts:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+    traced, traces = _history_traces(attempts)
+    if row is not None:
+        live_traced, live = _live_traces(public_row(row))
+        traced, traces = traced or live_traced, _distinct([*live, *traces])
     if trace_id is not None and trace_id not in {t["trace_id"] for t in traces}:
         raise HTTPException(status_code=422, detail="trace_id is one of the job's traces")
     if not traces:
-        return {
-            "available": False,
-            "reason": (
-                "this job's trace was not kept (sampling)" if traced else "the job was not traced"
-            ),
-            "traces": [],
-        }
+        if row is not None and row.state not in OUTCOMES:
+            reason = "the job has not finished"
+        elif traced:
+            reason = "this job's trace was not kept (sampling)"
+        else:
+            reason = "the job was not traced"
+        return {"available": False, "reason": reason, "traces": []}
     shown = trace_id or str(traces[0]["trace_id"])
     spans, truncated = _ask(lambda: telemetry_queries.spans(telemetry, shown))
     if not spans:
@@ -649,5 +658,7 @@ def analytics_system(
     DLQ's depth (``GET /system/health`` has the platform as it is now)."""
     if not settings.telemetry:
         return {"available": False, "reason": NO_TELEMETRY}
-    window = _window(settings, start, end)
+    window = _window(
+        settings, start, end, settings.max_range_days or settings.telemetry_retention_days
+    )
     return _ask(lambda: telemetry_queries.system(telemetry, window))

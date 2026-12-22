@@ -79,7 +79,7 @@ services:
       ELASTIC_LOG_VERIFY_CERTS: ${ELASTIC_LOG_VERIFY_CERTS:-false}
       ELASTIC_LOG_CA_CERTS: ${ELASTIC_LOG_CA_CERTS:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-authorization=Bearer%20${OTLP_TOKEN:-reflowfy}}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-${OTLP_TOKEN:+authorization=Bearer%20${OTLP_TOKEN}}}
       OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-traceidratio}
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
       # Which jobs' traces are kept (jobs run in this service in local mode)
@@ -105,7 +105,7 @@ services:
       ANALYTICS_RETENTION_DAYS: ${ANALYTICS_RETENTION_DAYS:-30}
       ANALYTICS_SYNC_INTERVAL_SECONDS: ${ANALYTICS_SYNC_INTERVAL_SECONDS:-10}
       # Spans and platform metrics in the same ClickHouse. In .env, besides the analytics
-      # settings: TELEMETRY_ENABLED=true and
+      # settings: TELEMETRY_ENABLED=true, an OTLP_TOKEN of your choice and
       # OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318; then
       # `docker compose --profile analytics --profile telemetry up -d` and
       # `reflowfy analytics init`.
@@ -157,8 +157,9 @@ services:
     command: ['--config=/etc/reflowfy/otel-collector.yaml']
     mem_limit: 512m
     environment:
-      # The services send it as OTEL_EXPORTER_OTLP_HEADERS
-      OTLP_TOKEN: ${OTLP_TOKEN:-reflowfy}
+      # Set it in .env: the services send it (OTEL_EXPORTER_OTLP_HEADERS); without one the
+      # collector does not start
+      OTLP_TOKEN: ${OTLP_TOKEN:-}
       CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-reflowfy}
@@ -204,7 +205,7 @@ services:
       ELASTIC_LOG_VERIFY_CERTS: ${ELASTIC_LOG_VERIFY_CERTS:-false}
       ELASTIC_LOG_CA_CERTS: ${ELASTIC_LOG_CA_CERTS:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-authorization=Bearer%20${OTLP_TOKEN:-reflowfy}}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-${OTLP_TOKEN:+authorization=Bearer%20${OTLP_TOKEN}}}
       OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-traceidratio}
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
     networks:
