@@ -116,7 +116,7 @@ class MyPipeline(AbstractPipeline[MyParams]):
 - `chunk(rows, size=N)` slices a list into job-sized lists.
 - `job(records, **params)` gives one job its own params (tenant, shard, id). They merge into that job's `runtime_params` only.
 - Jobs are written to Postgres in checkpoint groups of `CHECKPOINT_BATCH_SIZE`, in inserts of at most about 4 MiB (`PLAN_FLUSH_BYTES`); `plan_complete` is set only after the last job is saved.
-- Records returned from `define_jobs` travel inside the Kafka message, so keep them under about 1 MB. Return re-fetching sources for bigger payloads.
+- Records returned from `define_jobs` are saved in PostgreSQL with the job and travel inside its Kafka message. A job too large for a Kafka message (1 MiB by default) is sent as a reference, and the worker reads its records from PostgreSQL. Return re-fetching sources for large payloads all the same: they keep the database small. Upgrade the workers before the manager: an older worker skips such a message, and the job is sent again after `JOB_DISPATCH_LEASE_SECONDS`.
 
 ### Writing your own source
 

@@ -249,6 +249,36 @@ class JobStore:
         if self._engine:
             await self._engine.dispose()
 
+    async def load_payload(self, execution_id: str, job_id: str) -> Optional[Dict[str, Any]]:
+        """The job's saved message (its Kafka one only refers to it), or None with no row.
+
+        Waits while PostgreSQL is unreachable, like :meth:`_claim_job`, and like it raises
+        :class:`ClaimAbandoned` when the worker is asked to stop meanwhile.
+        """
+        from sqlalchemy import select
+
+        async def read() -> Any:
+            async with self._async_session() as db:
+                return (
+                    await db.execute(
+                        select(Job.job_payload).where(
+                            Job.job_id == job_id, Job.execution_id == execution_id
+                        )
+                    )
+                ).scalar_one_or_none()
+
+        try:
+            payload = await self._retry_db_operation(read, "load_job_payload")
+        except Exception as error:
+            if _connection_error(error):
+                raise ClaimAbandoned("PostgreSQL is unreachable and the worker is stopping") from (
+                    error
+                )
+            raise
+        if isinstance(payload, EncodedJson):  # large: decoded off the event loop
+            payload = await asyncio.to_thread(json.loads, payload)
+        return cast(Optional[Dict[str, Any]], payload)
+
     async def _claim_job(self, job_id: str, stats: Optional["JobStats"] = None) -> Optional[str]:
         """Claim a job for this delivery: pending/dispatched -> running, attempts + 1,
         and a fresh ``claimed_by`` token (kept on ``stats.claim_token``) that fences this

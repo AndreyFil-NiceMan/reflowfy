@@ -12,6 +12,7 @@ from aiokafka.errors import KafkaError, MessageSizeTooLargeError
 
 from reflowfy.core.kafka_settings import connection_kwargs
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
+from reflowfy.store.job_reference import reference_to
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,7 @@ class KafkaDispatcher(BaseDispatcher):
         self._producer: Optional[AIOKafkaProducer] = None
         self._producer_loop: Optional[asyncio.AbstractEventLoop] = None
         self._started = False
+        self._by_reference: Optional[str] = None  # the last execution logged as such
 
     async def _get_producer(self) -> AIOKafkaProducer:
         """Get or create Kafka producer."""
@@ -185,21 +187,17 @@ class KafkaDispatcher(BaseDispatcher):
 
             # Dispatch
             try:
-                await producer.send_and_wait(
-                    topic=self.kafka_topic,
-                    value=json.dumps(job).encode("utf-8"),
-                )
+                await self._send(producer, job)
                 dispatched += 1
                 if on_sent:
                     on_sent(job)
 
             except MessageSizeTooLargeError as e:
-                # The records ride inside the job message, so this job can never be sent:
-                # retrying it (as a transient error would be) loops forever and the
-                # execution never ends. Fail the job and carry on with the rest.
+                # Even without its data (a tiny max.message.bytes on the topic): it can never
+                # be sent, and retrying it would loop forever. Fail it, go on with the rest.
                 reason = (
-                    f"The job message is too large for Kafka ({e}). Records travel inside the "
-                    "message: use fewer records per job, or a source that re-fetches on the worker."
+                    f"The job message is too large for Kafka even without the job's data ({e}): "
+                    "raise the topic's max.message.bytes."
                 )
                 logger.error(
                     "Job cannot be sent: %s",
@@ -223,6 +221,35 @@ class KafkaDispatcher(BaseDispatcher):
                 break
 
         return dispatched
+
+    async def _send(self, producer: AIOKafkaProducer, job: Dict[str, Any]) -> None:
+        """Send the job's message, or a reference to its row when Kafka refuses the size.
+
+        The producer refuses a message over its ``max_request_size`` before sending it, the
+        broker one over the topic's ``max.message.bytes`` (which only it knows).
+        """
+        value = json.dumps(job).encode("utf-8")
+        try:
+            await producer.send_and_wait(topic=self.kafka_topic, value=value)
+            return
+        except MessageSizeTooLargeError:
+            reference = json.dumps(reference_to(job)).encode("utf-8")
+        await producer.send_and_wait(topic=self.kafka_topic, value=reference)
+        first = self._by_reference != job.get("execution_id")
+        self._by_reference = job.get("execution_id")
+        logger.log(
+            logging.INFO if first else logging.DEBUG,
+            "Job message of %d bytes is too large for Kafka; the worker reads it from the "
+            "database%s",
+            len(value),
+            " (later ones of this run: debug)" if first else "",
+            extra={
+                "event": "job_payload_by_reference",
+                "job_id": job.get("job_id"),
+                "message_bytes": len(value),
+                "sent_bytes": len(reference),
+            },
+        )
 
     async def _discard_producer(self) -> None:
         """Drop a producer whose start failed, so the next call builds a new one."""

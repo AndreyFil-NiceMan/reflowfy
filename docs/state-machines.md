@@ -170,7 +170,7 @@ stateDiagram-v2
     running --> pending: local-mode resume (orphans)
     pending --> cancelled: cancel_unstarted_jobs
     dispatched --> cancelled: cancel_unstarted_jobs
-    pending --> failed: on_unsendable (message too large)
+    pending --> failed: on_unsendable (refused even without the job's data)
     failed --> pending: /retry-failed (requeue_failed)
 ```
 

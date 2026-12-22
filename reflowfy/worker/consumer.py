@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from typing import Any, List, Optional, Union
 
 from aiokafka import AIOKafkaConsumer
@@ -14,6 +15,7 @@ from aiokafka.errors import CommitFailedError, KafkaError
 from reflowfy.core.kafka_settings import connection_kwargs
 from reflowfy.destinations.pool import close_loop_pool, open_loop_pool
 from reflowfy.observability import metrics
+from reflowfy.store.job_reference import REFERENCE_SCHEMA_VERSION, resolve_reference
 from reflowfy.worker import job_timeout
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_store import ClaimAbandoned
@@ -233,6 +235,28 @@ class KafkaJobConsumer:
                 "pipeline_name": job_payload.get("pipeline_name"),
             }
 
+            load_ms: Optional[int] = None
+            if job_payload.get("schema_version") == REFERENCE_SCHEMA_VERSION:
+                # Too large for Kafka: the message only refers to the job's row.
+                execution_id = job_payload.get("execution_id")
+                if not isinstance(job_id, str) or not isinstance(execution_id, str):
+                    raise _InvalidPayload("a job reference without its job_id or execution_id")
+                started = time.monotonic()
+                saved = await self.executor.load_payload(execution_id, job_id)
+                if saved is None:
+                    # The run was deleted: nothing to run, and no row to fail.
+                    logger.error(
+                        "Job has no row to read its data from; skipping",
+                        extra={**log_ctx, "event": "job_payload_missing"},
+                    )
+                    metrics.count_job(
+                        job_payload.get("pipeline_name") or "unknown", metrics.JobOutcome.INVALID
+                    )
+                    await self.consumer.commit()
+                    return
+                job_payload = resolve_reference(job_payload, saved)
+                load_ms = round((time.monotonic() - started) * 1000)
+
             version = job_payload.get("schema_version")
             if version != 2:
                 logger.error(
@@ -254,6 +278,7 @@ class KafkaJobConsumer:
                     "event": "job_received",
                     "kafka_partition": getattr(msg, "partition", None),
                     "kafka_offset": getattr(msg, "offset", None),
+                    **({} if load_ms is None else {"payload_load_ms": load_ms}),
                 },
             )
 
@@ -310,7 +335,7 @@ class KafkaJobConsumer:
             )
 
         except Exception:
-            logger.exception("Job processing error", extra={"event": "message_error"})
+            logger.exception("Job processing error", extra={**log_ctx, "event": "message_error"})
             # Not committed, but not retried either: the next message's commit()
             # advances the whole partition past it (see above). Only a restart before
             # that redelivers it.

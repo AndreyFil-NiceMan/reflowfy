@@ -1,0 +1,27 @@
+feature = "Jobs larger than a Kafka message"
+
+[[cover]]
+what = "A job whose message Kafka refuses for its size is sent as a reference to its row (schema_version 3), and the worker reads the data from PostgreSQL"
+source = [
+    "reflowfy/reflow_manager/dispatcher.py",
+    "reflowfy/store/job_reference.py",
+    "reflowfy/worker/consumer.py",
+    "reflowfy/worker/job_store.py",
+]
+unit = [
+    "tests/unit/test_large_job_messages.py",
+    "tests/unit/test_kafka_dispatcher.py",
+    "tests/unit/test_consumer_lifecycle.py",
+]
+e2e = [
+    "tests/e2e/test_large_job_messages.py::test_jobs_of_several_mb_arrive_whole_and_once",
+    "tests/e2e/test_large_job_messages.py::test_a_failed_job_of_several_mb_can_be_retried",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_large_job_messages.py::test_large_and_small_jobs_of_a_run_arrive_exactly_once",
+    "tests/e2e_distributed/test_large_job_messages.py::test_job_retry_sends_a_large_job_again",
+    "tests/e2e_distributed/test_large_job_messages.py::test_retry_failed_sends_a_large_job_again",
+]
+e2e_exempt = { "reflowfy/reflow_manager/dispatcher.py:190-205" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/reflow_manager/dispatcher.py:225-254" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/reflow_manager/dispatcher.py:108-108" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/consumer.py:9-9" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/consumer.py:18-18" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/consumer.py:238-338" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/job_store.py:252-280" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/store/job_reference.py:10-36" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests" }
+[cover.observability]
+logs = ["job_payload_by_reference", "job_payload_missing", "payload_load_ms"]
