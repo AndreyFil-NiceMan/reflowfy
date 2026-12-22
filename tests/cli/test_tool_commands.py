@@ -108,8 +108,9 @@ def test_check_lists_the_pods_and_passes_kubectls_exit_code_on(project, bin_dir)
     fake(bin_dir, "kubectl")
     ok = project.cli("check", env=only(bin_dir))
     assert ok.code == 0, str(ok)
+    # In the namespace `deploy` installs into: NAMESPACE of the scaffolded .env.
     assert calls(project) == [
-        ["kubectl", "get", "pods", "-l", "app.kubernetes.io/instance=reflowfy"]
+        ["kubectl", "get", "pods", "-l", "app.kubernetes.io/instance=reflowfy", "-n", "reflowfy"]
     ]
     failed = project.cli("check", env=only(bin_dir, FAKE_EXIT="1"))
     assert failed.code == 1, str(failed)

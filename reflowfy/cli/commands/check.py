@@ -1,6 +1,8 @@
 """Verify deployment health."""
 
 import subprocess
+from typing import Optional
+
 import typer
 
 from reflowfy.cli.project import RELEASE
@@ -11,15 +13,22 @@ def register(app: typer.Typer) -> None:
     """Register the check command."""
 
     @app.command()
-    def check() -> None:
+    def check(
+        namespace: Optional[str] = typer.Option(
+            None,
+            envvar="NAMESPACE",
+            help="Namespace of the deployment; kubectl's current one when not set (or set NAMESPACE in .env)",
+        ),
+    ) -> None:
         """
         Verify deployment health.
         """
         require_tool("kubectl", "check the deployment's pods")
         console.print("🔍 Checking Pod Status...")
-        result = subprocess.run(
-            ["kubectl", "get", "pods", "-l", f"app.kubernetes.io/instance={RELEASE}"]
-        )
+        cmd = ["kubectl", "get", "pods", "-l", f"app.kubernetes.io/instance={RELEASE}"]
+        if namespace:
+            cmd += ["-n", namespace]
+        result = subprocess.run(cmd)
         if result.returncode != 0:
             console.print(f"❌ kubectl failed (exit {result.returncode})", style="red")
             raise typer.Exit(code=result.returncode)
