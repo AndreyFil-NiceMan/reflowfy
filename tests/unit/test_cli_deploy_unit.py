@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 import reflowfy
 from reflowfy.cli.commands import deploy as deploy_mod
+from reflowfy.cli.deploy_values import CHART_VALUES
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
 
@@ -54,6 +55,8 @@ DEPLOY_ENV = [
     "DATABASE_URL",
     "REFLOWFY_API_TOKEN",
     "REFLOWFY_API_TOKEN_SECRET",
+    "PIPELINE_ENV_SECRET",
+    *CHART_VALUES,
 ]
 
 

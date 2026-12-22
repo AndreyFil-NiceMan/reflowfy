@@ -9,7 +9,8 @@ import yaml
 
 from reflowfy.analytics.settings import AnalyticsSettings
 from reflowfy.cli.commands.deploy import _set_pair
-from reflowfy.cli.history_values import _TRACES, history_values
+from reflowfy.cli.deploy_values import CHART_VALUES
+from reflowfy.cli.history_values import history_values
 from tests.unit.test_cli_deploy_unit import BASE, calls, deploy, secrets, set_map
 
 __all__ = ["calls"]  # the fixture, shared rather than copied
@@ -39,7 +40,7 @@ FULL = {
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in {*FULL, *_TRACES.values(), "KIBANA_URL"} | {
+    for name in {*FULL, *CHART_VALUES, "KIBANA_URL"} | {
         "CLICKHOUSE_CA_CERTS",
         "CLICKHOUSE_DATABASE",
         "CLICKHOUSE_EXISTING_SECRET",
@@ -86,7 +87,7 @@ def test_what_the_env_says_reaches_the_chart(
 
 def test_every_value_sent_is_one_the_chart_has(monkeypatch: pytest.MonkeyPatch) -> None:
     """Helm ignores a key the chart does not know: a typo would turn nothing on."""
-    _set_env(monkeypatch, **{**FULL, **{name: "1" for name in _TRACES.values()}})
+    _set_env(monkeypatch, **FULL)
     sent = history_values()
     _set_env(monkeypatch, CLICKHOUSE_EXISTING_SECRET="ch", OTLP_TOKEN_SECRET="otlp")
     sent.update(history_values())
@@ -155,7 +156,7 @@ def test_the_env_template_names_the_variables_that_are_read(
         for line in TEMPLATE.read_text().splitlines()
         if "=" in line and not line.startswith("#")
     }
-    read = {*FULL, *_TRACES.values(), "CLICKHOUSE_EXISTING_SECRET", "OTLP_TOKEN_SECRET"}
+    read = {*FULL, "CLICKHOUSE_EXISTING_SECRET", "OTLP_TOKEN_SECRET"}
     fine_tuning = {"ANALYTICS_MAX_RESULT_ROWS", "CLICKHOUSE_CLUSTER", "OTEL_COLLECTOR_IMAGE"}
     assert read - fine_tuning - named == set()
     assert {"KIBANA_URL", "CLICKHOUSE_DATABASE", "ANALYTICS_RETENTION_DAYS"} <= named

@@ -50,3 +50,17 @@ def test_custom_source_slices_are_rebuilt_and_fetched(client, wait_for_pipeline_
         # the literal key is in the job row, but never in an API response
         assert source["config"]["api_key"] == "***"
         assert "e2e-literal-key" not in str(job)
+
+
+def test_a_secret_of_env_pipelines_reaches_the_services(client, wait_for_pipeline_completion):
+    """Compose gave the containers only the settings it names, so ``secret("MY_TOKEN")``
+    worked in `reflowfy test` and failed in the stack."""
+    response = client.post("/run", json={"pipeline_name": "e2e_own_env", "runtime_params": {}})
+    assert response.status_code == 202, response.text
+    execution_id = response.json()["execution_id"]
+
+    stats = wait_for_pipeline_completion(execution_id)
+    assert stats["state"] == "completed", stats
+    job = client.get(f"/executions/{execution_id}/jobs").json()[0]
+    assert job["job_payload"]["source"]["config"]["api_key"] == {"$secret": "E2E_PIPELINE_TOKEN"}
+    assert "e2e-own-token" not in str(job)

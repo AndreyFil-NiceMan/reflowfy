@@ -3,6 +3,8 @@
 import subprocess
 import typer
 
+from reflowfy.cli.deploy_values import compose_env_note
+from reflowfy.cli.project import project_root
 from reflowfy.cli.utils import (
     base_image,
     check_uv_project,
@@ -27,6 +29,10 @@ def register(app: typer.Typer) -> None:
 
         console.print(Panel("🚀 Starting Local Development Stack"))
         require_tool("docker", "run the stack with Docker Compose")
+
+        note = compose_env_note(project_root())
+        if note:
+            console.print(note, style="yellow", markup=False)
 
         if build:
             check_uv_project()

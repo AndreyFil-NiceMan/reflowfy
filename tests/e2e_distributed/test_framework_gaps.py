@@ -41,6 +41,16 @@ class TestCustomSourceOnWorkers:
         assert payload["type"] == "DistGeneratedSource"
         assert payload["config"]["token"] == {"$secret": "HOSTNAME"}
 
+    def test_a_secret_of_env_pipelines_is_read_by_the_workers(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        """The deployment needs E2E_PIPELINE_TOKEN: scripts/e2e_lib.sh writes it to
+        .env.pipelines; on a cluster, deploy with --env-from-secret."""
+        execution = manager.run("dist_own_env", params(per_job=5))
+        assert manager.wait(execution)["state"] == "completed"
+        assert_exactly_once(sink, channel, ids(20))
+        assert all(b["meta"]["token_resolved"] for b in sink.batches(channel))
+
 
 class TestTransformations:
     def test_options_declined_step_and_skipped_records(

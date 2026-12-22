@@ -42,6 +42,7 @@ services:
       # Prometheus metrics (worker/main.py METRICS_PORT): tests read job outcomes
       # counted in the worker, e.g. test_skip_job's status="skipped".
       - "9102:9100"
+    env_file: [.env.pipelines]  # as the scaffold's services (e2e_lib.sh writes it)
     depends_on:
       postgres:
         condition: service_healthy

@@ -114,6 +114,15 @@ class DistGapsSource(AbstractPipeline[GapsParams]):
         )
 
 
+class DistOwnEnv(DistGapsSource):
+    """Its secret is a variable of the project's ``.env.pipelines``."""
+
+    name = "dist_own_env"
+
+    def define_source(self, runtime_params: GapsParams) -> Any:
+        return DistGeneratedSource(1, 20, secret("E2E_PIPELINE_TOKEN"))
+
+
 # --------------------------------------------------------------------------------
 # Transformations: options (#10), should_apply_transformation (#3),
 # on_error="skip" (#11), the per-record return contract (#14)

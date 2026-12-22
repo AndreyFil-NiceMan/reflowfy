@@ -134,7 +134,7 @@ Planning proves the config round-trips (`SourceRoundTripError` if not). Reusable
 
 ### Secrets
 
-`secret("ENV_NAME")` holds the value of an environment variable but serializes as `{"$secret": "ENV_NAME"}`, so the credential never travels in a job message. Each worker reads it from its own environment. A literal credential in a source config logs `literal_secret_serialized`.
+`secret("ENV_NAME")` holds the value of an environment variable but serializes as `{"$secret": "ENV_NAME"}`, so the credential never travels in a job message. Each worker reads it from its own environment: locally from `.env.pipelines` (`reflowfy test` and docker compose), on a cluster from the Secret named by `reflowfy deploy --env-from-secret`. A literal credential in a source config logs `literal_secret_serialized`.
 
 ## 4. Transformations
 
@@ -426,7 +426,7 @@ These follow from the destinations above rather than from a dedicated feature: a
 
 ### `reflowfy test`
 
-Fetches a capped sample through the same execution core the worker uses, applies the steps, and reports what each did (`5 -> 2 records (-3)`). A failing step names itself, the failing record index and the line. Exit code is non-zero on failure, so it works as a CI gate.
+Fetches a capped sample through the same execution core the worker uses, applies the steps, and reports what each did (`5 -> 2 records (-3)`). A failing step names itself, the failing record index and the line. Exit code is non-zero on failure, so it works as a CI gate. The exception: when only some jobs of a `PushPipeline` fail, the exit code is 0 (`"ok": false` in `--json`); pass `--fail-fast` in CI.
 
 | Flag | Effect |
 | --- | --- |
@@ -481,7 +481,7 @@ Install with `pip install "reflowfy[test]"`. Everything runs through the worker'
 
 - **Local:** `reflowfy run` starts API, manager, Postgres and mock services through Docker Compose in `local` mode.
 - **Distributed:** the same images with `EXECUTION_MODE=distributed`, Kafka, and a worker service from `Dockerfile.worker`.
-- **Kubernetes and OpenShift:** `reflowfy deploy` installs packaged Helm charts for API, manager and worker, with options for registry, project, Kafka (and SASL, username, password or existing secret), namespace, image pull secret, in-cluster Postgres (image, route, password), worker count, tag, topic and group id, log destination and Elasticsearch log credentials.
+- **Kubernetes and OpenShift:** `reflowfy deploy` installs packaged Helm charts for API, manager and worker, with options for registry, project, Kafka (and SASL, username, password or existing secret), namespace, image pull secret, in-cluster Postgres (image, route, password), worker count, tag, topic and group id, log destination and Elasticsearch log credentials. The other settings of `.env` (log level and format, SASL protocol and mechanism, tracing, run history) are sent too. `--env-from-secret NAME` gives every service the keys of a Secret, for the variables your pipelines read; in the chart, `extraEnv` and `extraEnvFrom`.
 - **KEDA:** autoscale workers from Kafka lag (`--keda`, `--keda-min`, `--keda-max`, `--keda-lag-threshold`).
 - **Worker pod:** 120 s termination grace for draining.
 - **Images:** a base image holds the framework; service images install your project from `uv.lock`, run as user 10001 for OpenShift.

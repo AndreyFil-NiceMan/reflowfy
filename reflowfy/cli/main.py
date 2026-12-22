@@ -5,7 +5,6 @@ Shared utilities live in `utils.py`.
 """
 
 import typer
-from pathlib import Path
 from dotenv import load_dotenv
 from typing import Optional
 
@@ -21,6 +20,8 @@ from reflowfy.cli.commands import (
     test,
     validate,
 )
+from reflowfy.cli.deploy_values import PIPELINES_ENV
+from reflowfy.cli.project import project_root
 from reflowfy import __version__
 
 # Create the main typer app
@@ -53,12 +54,13 @@ def version_cmd() -> None:
     typer.echo(f"reflowfy {__version__}")
 
 
-# Load .env file if it exists
-env_path = Path(".") / ".env"
+# Load the project's .env file if it exists
+env_path = project_root() / ".env"
 if env_path.exists():
     load_dotenv(dotenv_path=env_path)
 else:
     load_dotenv()
+load_dotenv(dotenv_path=project_root() / PIPELINES_ENV)  # may be absent
 
 # Register all commands
 build.register(app)

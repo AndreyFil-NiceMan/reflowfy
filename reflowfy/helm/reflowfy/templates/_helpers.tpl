@@ -235,7 +235,7 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
 - name: LOG_DESTINATION
   value: {{ .Values.observability.logDestination | default "stdout" | quote }}
 - name: LOG_JSON
-  value: {{ .Values.observability.logJson | default true | quote }}
+  value: {{ .Values.observability.logJson | quote }}
 {{- with .Values.observability.elasticLog }}
 {{- if .url }}
 - name: ELASTIC_LOG_URL
@@ -244,6 +244,12 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
   value: {{ .index | default "reflowfy-logs" | quote }}
 - name: ELASTIC_LOG_VERIFY_CERTS
   value: {{ .verifyCerts | default false | quote }}
+- name: ELASTIC_LOG_FLUSH_DOCS
+  value: {{ .flushDocs | quote }}
+- name: ELASTIC_LOG_FLUSH_SECONDS
+  value: {{ .flushSeconds | quote }}
+- name: ELASTIC_LOG_QUEUE_MAX
+  value: {{ .queueMax | quote }}
 {{- if .caCerts }}
 - name: ELASTIC_LOG_CA_CERTS
   value: {{ .caCerts | quote }}
@@ -283,7 +289,7 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
 - name: OTEL_TRACES_SAMPLER
   value: "traceidratio"
 - name: OTEL_TRACES_SAMPLER_ARG
-  value: {{ .tracesSamplerArg | default "0.1" | quote }}
+  value: {{ .tracesSamplerArg | quote }}
 {{- with .jobs }}
 {{- if not (or (kindIs "invalid" .sampleRatio) (eq (toString .sampleRatio) "")) }}
 - name: REFLOWFY_TRACE_SAMPLE_RATIO
@@ -298,9 +304,20 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
 - name: REFLOWFY_TRACE_STEPS
   value: {{ .steps | quote }}
 - name: REFLOWFY_TRACE_MAX_BUFFERED_SPANS
-  value: {{ .maxBufferedSpans | default 500 | quote }}
+  value: {{ .maxBufferedSpans | quote }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+What the user's pipelines read (extraEnv, extraEnvFrom), in every service: the manager plans
+with their sources and the api describes them. An `env` entry wins over an envFrom key.
+*/}}
+{{- define "reflowfy.extraEnvFrom" -}}
+{{- with .Values.extraEnvFrom }}
+envFrom:
+  {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- end -}}
 
