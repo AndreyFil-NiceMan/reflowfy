@@ -17,8 +17,16 @@ import re
 from typing import Any, Collection, Dict, List, Mapping, Optional, Tuple, cast
 from urllib.parse import urlsplit, urlunsplit
 
+from reflowfy.core.literal import LiteralStr, literal
+
 #: Key of the wire form of a secret reference: ``{"$secret": "ENV_NAME"}``.
 SECRET_MARKER = "$secret"
+
+#: Key of the wire form of data taken as it is: ``{"$literal": value}``. A string marked with
+#: ``literal`` (still not a template on the worker), or a record that itself looks like one
+#: of these two forms: a pushed ``{"$secret": "ENV_NAME"}`` was read from the worker's
+#: environment and sent on.
+LITERAL_MARKER = "$literal"
 
 #: What a redacted value is replaced with.
 REDACTED = "***"
@@ -102,10 +110,13 @@ _PLAIN_SCALARS = frozenset({str, int, float, bool, type(None)})
 def encode_secret_refs(value: Any) -> Any:
     """Copy of ``value`` with every :class:`SecretRef` replaced by its wire form.
 
-    Tuples become lists, as JSON would make them anyway.
+    Tuples become lists, as JSON would make them anyway. Data that must not be read as
+    a template or as a reference is wrapped (:data:`LITERAL_MARKER`).
     """
     if isinstance(value, SecretRef):
         return {SECRET_MARKER: value.env_name}
+    if isinstance(value, LiteralStr) or _is_marker(value) or _is_literal(value):
+        return {LITERAL_MARKER: value}
     # Plain scalars are taken as they are, without a call each: a job's config can hold
     # its records (a PushPipeline's), so this runs over every field of every record.
     if isinstance(value, dict):
@@ -126,8 +137,18 @@ def _is_marker(value: Any) -> bool:
     return len(mapping) == 1 and isinstance(mapping.get(SECRET_MARKER), str)
 
 
+def _is_literal(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    mapping = cast(Dict[Any, Any], value)
+    return len(mapping) == 1 and LITERAL_MARKER in mapping
+
+
 def decode_secret_refs(value: Any) -> Any:
     """Inverse of :func:`encode_secret_refs`: resolve each reference from the environment."""
+    if _is_literal(value):
+        inner = cast(Dict[str, Any], value)[LITERAL_MARKER]
+        return LiteralStr(inner) if isinstance(inner, str) else literal(inner)
     if _is_marker(value):
         return secret(cast(Dict[str, str], value)[SECRET_MARKER])
     if isinstance(value, dict):
@@ -242,7 +263,9 @@ def _is_public_header(key: Any) -> bool:
 
 def _redact_secret_value(value: Any) -> Any:
     """Redact a value that is known to hold a credential."""
-    if value is None or value == "" or _is_marker(value) or isinstance(value, SecretRef):
+    if value is None or value == "" or _is_marker(value):
+        return value
+    if isinstance(value, SecretRef):
         return encode_secret_refs(value)
     if isinstance(value, str):
         masked = mask_url_password(value)
@@ -266,7 +289,9 @@ def _redact_secret_value(value: Any) -> Any:
 
 
 def _redact(value: Any, secret_fields: Collection[str]) -> Any:
-    if _is_marker(value) or isinstance(value, SecretRef):
+    if _is_marker(value):
+        return value
+    if isinstance(value, SecretRef):
         return encode_secret_refs(value)
     if isinstance(value, dict):
         mapping = cast(Dict[Any, Any], value)
@@ -312,7 +337,7 @@ def _is_sensitive_key_cached(key: Any) -> bool:
 
 
 def _redaction_may_change(value: Any) -> bool:
-    """False only when ``_redact(value, ())`` is surely ``encode_secret_refs(value)``.
+    """False only when ``_redact(value, ())`` is surely equal to ``value`` (encoded).
 
     Redaction changes a value only below a credential-named key or in a string holding
     a URL (``mask_url_password`` needs ``://``), so with neither anywhere it is a plain
@@ -355,5 +380,5 @@ def literal_secret_fields(config: Mapping[str, Any], secret_fields: Collection[s
         key
         for key, value in config.items()
         if (key in secret_fields or is_sensitive_key(key) or _redaction_may_change(value))
-        and _redact({key: value}, secret_fields) != {key: encode_secret_refs(value)}
+        and _redact({key: value}, secret_fields) != {key: value}
     ]

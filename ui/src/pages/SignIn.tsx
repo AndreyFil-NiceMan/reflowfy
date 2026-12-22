@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Eye, EyeOff, KeyRound } from 'lucide-react'
-import { ApiError, TOKEN_KEY, api, isConfig } from '../api/client'
-import { reloadLive, useStore } from '../api/store'
+import { TOKEN_KEY } from '../api/client'
+import { refusal, signIn, useStore } from '../api/store'
 
 /**
  * One token for the whole console (D15): REFLOWFY_API_TOKEN, entered once per tab and kept in
@@ -26,30 +26,18 @@ export function SignIn() {
       return
     }
     setBusy(true)
-    if (source !== 'live') {
+    if (source === 'mock') {
       sessionStorage.setItem(TOKEN_KEY, 'mock')
       navigate('/')
       return
     }
-    const t = token.trim()
-    // .catch, not .then's second argument: it must also see the error thrown for a non-config answer.
-    api<unknown>('/config', { token: t })
-      .then((cfg) => {
-        if (!isConfig(cfg)) throw new ApiError(0, 'The API answered with something else. Is this the Reflowfy API?')
-        sessionStorage.setItem(TOKEN_KEY, t)
-        reloadLive()
-        navigate('/')
-      })
-      .catch((err: unknown) => {
+    signIn(token.trim()).then(
+      () => navigate('/'),
+      (err: unknown) => {
         setBusy(false)
-        setError(
-          err instanceof ApiError && err.status === 401
-            ? 'The API refused this token. Check REFLOWFY_API_TOKEN on the api.'
-            : err instanceof Error
-              ? err.message
-              : 'The API did not answer.',
-        )
-      })
+        setError(refusal(err))
+      },
+    )
   }
 
   return (
@@ -61,7 +49,7 @@ export function SignIn() {
         </div>
         <div>
           <h1>Sign in</h1>
-          <p>{source === 'live' ? `reflowfy-api${config ? ` ${config.version}` : ''}` : 'Demo data: no API behind this page'}</p>
+          <p>{source === 'mock' ? 'Demo data: no API behind this page' : `reflowfy-api${config ? ` ${config.version}` : ''}`}</p>
         </div>
         <div className="field">
           <label htmlFor="token">API token</label>

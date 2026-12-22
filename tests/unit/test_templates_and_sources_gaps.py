@@ -14,6 +14,7 @@ from reflowfy.destinations.kafka import KafkaDestination
 from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.sources.elastic import ElasticSource
 from reflowfy.sources.static import StaticSource
+from reflowfy.testing import apply_transformation
 from reflowfy.transformations.registry import transformation_registry
 
 TEMPLATES = get_package_path() / "templates"
@@ -73,8 +74,8 @@ class TestTransformationTemplate:
     @pytest.fixture
     def transform(self, isolated_component_registries: None) -> Any:
         module = _import("transformation_template.py")
-        assert transformation_registry.get("example_transform") is module.ExampleTransform
-        return module.ExampleTransform()
+        assert transformation_registry.get("example_transform") is module.example_transform
+        return module.example_transform()
 
     def test_tags_every_record_with_the_execution(self, transform: Any) -> None:
         records = transform.apply([{"id": 1}, {"id": 2}], {"execution_id": "e-1"})
@@ -107,7 +108,7 @@ class TestPipelineTemplate:
     def test_uppercase_leaves_records_without_names_untouched(self, module: Any) -> None:
         records = [{"data": {"id": 1}}, {"data": {"first_name": "ada", "id": 2}}]
 
-        out = module.UppercaseNames().apply(records, {})
+        out, _ = apply_transformation(module.uppercase_names, records)
 
         assert out == [{"data": {"id": 1}}, {"data": {"first_name": "ADA", "id": 2}}]
         assert records[1]["data"]["first_name"] == "ada"  # input not mutated

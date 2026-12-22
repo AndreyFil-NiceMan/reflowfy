@@ -5,7 +5,19 @@ from pathlib import Path
 
 import typer
 
-from reflowfy.cli.project import project_root
+from reflowfy.cli.project import components_dir, not_in_project
+
+
+def _folder(kind: str) -> Path:
+    """The project's folder for new ``kind`` files. Exits 1 outside a project's root, with
+    nothing written: a second src/ made there is one the services never load."""
+    base = components_dir()
+    if base is None:
+        from reflowfy.cli.utils import console
+
+        console.print(f"❌ {not_in_project()}", style="red", markup=False, soft_wrap=True)
+        raise typer.Exit(1)
+    return base / kind
 
 
 def check_name(name: str, what: str) -> None:
@@ -24,27 +36,11 @@ def check_name(name: str, what: str) -> None:
     raise typer.Exit(2)
 
 
-def _project() -> Path:
-    """Where the new file goes: the project's root, from any folder in it."""
-    root = project_root()
-    if not (root / "src" / "pipelines").is_dir():
-        from reflowfy.cli.utils import console
-
-        console.print(
-            f"⚠️  {Path.cwd()} is not in a reflowfy project (no src/pipelines): the file is "
-            "written here. `reflowfy init` makes a project.",
-            style="yellow",
-            markup=False,
-            soft_wrap=True,
-        )
-    return root
-
-
 def _pipeline_test(name: str, push: bool = False) -> str:
     """The starter test written beside a new pipeline.
 
-    The new pipeline does nothing yet, so while its hooks raise "is not implemented"
-    the test reports an expected failure; once they work it checks what was sent.
+    The new pipeline does nothing yet (its hooks raise "not implemented"), so that error is
+    an expected failure; once the hooks are written the test simply runs.
 
     For a PushPipeline ``records`` is the pushed input, sent as it is; for any other
     pipeline it replaces the source and is wrapped as built-in sources return it.
@@ -57,7 +53,8 @@ def _pipeline_test(name: str, push: bool = False) -> str:
         expected = '[{"data": {"id": 1, "name": "example"}}]'
     return f'''"""
 Tests for the {name} pipeline. Run them with:  uv run pytest
-(needs: uv add --dev "reflowfy[test]")
+(needs reflowfy[test] in the dev dependencies; if it is not there yet:
+uv add --dev "reflowfy[test]")
 
 reflowfy.testing runs the pipeline through the same code the worker runs, on the
 records you give it, and keeps what it would have sent in memory: no Docker,
@@ -112,6 +109,8 @@ of records_per_job. Auto-registered — no need to call pipeline_registry.regist
 
 from typing import Any, List, Sequence
 
+from typing_extensions import override
+
 from reflowfy import BaseTransformation, PushPipeline, RuntimeParams
 from reflowfy import BaseDestination, PipelineError, get_logger
 
@@ -133,17 +132,20 @@ class {class_name}(PushPipeline[{class_name}Params]):
     # as keys instead, implement define_source; the job's share is
     # runtime_params.get("pushed_records"):
     #
+    # @override
     # def define_source(self, runtime_params: {class_name}Params) -> BaseSource:
     #     from reflowfy import id_based_api_source
     #     return id_based_api_source(base_url="https://api.example.com",
     #                                endpoint_template="/users/{{id}}",
     #                                ids=runtime_params.get("pushed_records", []))
 
+    @override
     def define_transformations(
         self, records: List[Any], runtime_params: {class_name}Params
     ) -> Sequence[BaseTransformation]:
         return []
 
+    @override
     def define_destination(
         self, records: List[Any], runtime_params: {class_name}Params
     ) -> BaseDestination:
@@ -157,7 +159,9 @@ class {class_name}(PushPipeline[{class_name}Params]):
 def register(app: typer.Typer) -> None:
     """Register the new command."""
 
-    new_app = typer.Typer(help="Scaffold new Reflowfy components.")
+    new_app = typer.Typer(
+        help="Add a pipeline, source, destination or transformation.", no_args_is_help=True
+    )
     app.add_typer(new_app, name="new")
 
     @new_app.command()
@@ -176,7 +180,7 @@ def register(app: typer.Typer) -> None:
         console = Console()
 
         check_name(name, "pipeline")
-        target = _project() / "src" / "pipelines" / f"{name}.py"
+        target = _folder("pipelines") / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
             raise typer.Exit(1)
@@ -197,6 +201,8 @@ Auto-registered — no need to call pipeline_registry.register().
 """
 
 from typing import Any, List, Sequence
+
+from typing_extensions import override
 
 from reflowfy import AbstractPipeline, BaseTransformation, RuntimeParams
 from reflowfy import BaseDestination, BaseSource, PipelineError, get_logger
@@ -237,6 +243,7 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
     # define_parameters() is derived from {class_name}Params. Override it to
     # build the list by hand instead.
 
+    @override
     def define_source(self, runtime_params: {class_name}Params) -> BaseSource:
         logger.info("Resolving source for {name}")
         # Raise from any define_* hook to fail deliberately; the message, type and
@@ -251,11 +258,13 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
     # Or, to split the work into jobs yourself, implement define_jobs INSTEAD
     # of define_source — each element of the returned list is one job:
     #
+    # @override
     # def define_jobs(self, runtime_params: {class_name}Params) -> Iterable[Any]:
     #     from reflowfy import chunk
     #     rows = httpx.get(runtime_params["url"]).json()["items"]
     #     return chunk(rows, size=10)   # 10 records per job
 
+    @override
     def define_destination(
         self, records: List[Any], runtime_params: {class_name}Params
     ) -> BaseDestination:
@@ -265,6 +274,7 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
         # return kafka_destination(bootstrap_servers="kafka:9092", topic="output")
         raise PipelineError("define_destination is not implemented for {name}")
 
+    @override
     def define_transformations(
         self, records: List[Any], runtime_params: {class_name}Params
     ) -> Sequence[BaseTransformation]:
@@ -278,11 +288,11 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
             markup=False,
         )
 
-        test_file = project_root() / "tests" / f"test_{name}.py"
+        test_file = Path("tests") / f"test_{name}.py"
         if not test_file.exists():
             test_file.parent.mkdir(parents=True, exist_ok=True)
             test_file.write_text(_pipeline_test(name, push))
-            console.print(f"✅ Created test: {test_file}  (run: pytest)", style="green")
+            console.print(f"✅ Created test: {test_file}  (run: uv run pytest)", style="green")
 
     @new_app.command(name="source")
     def source_(
@@ -294,7 +304,7 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
         console = Console()
 
         check_name(name, "source")
-        target = _project() / "src" / "sources" / f"{name}.py"
+        target = _folder("sources") / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
             raise typer.Exit(1)
@@ -338,7 +348,7 @@ def {name}(**overrides: Any) -> BaseSource:
         console = Console()
 
         check_name(name, "destination")
-        target = _project() / "src" / "destinations" / f"{name}.py"
+        target = _folder("destinations") / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
             raise typer.Exit(1)
@@ -383,7 +393,7 @@ def {name}(**overrides: Any) -> BaseDestination:
         console = Console()
 
         check_name(name, "transformation")
-        target = _project() / "src" / "transformations" / f"{name}.py"
+        target = _folder("transformations") / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
             raise typer.Exit(1)

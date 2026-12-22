@@ -5,8 +5,11 @@ Shared utilities live in `utils.py`.
 """
 
 import typer
+from pathlib import Path
 from dotenv import load_dotenv
-from typing import Optional
+from typing import Any, List, Optional
+
+from typer.core import TyperGroup
 
 from reflowfy.cli.commands import (
     analytics_cmd,
@@ -21,11 +24,36 @@ from reflowfy.cli.commands import (
     validate,
 )
 from reflowfy.cli.deploy_values import PIPELINES_ENV
-from reflowfy.cli.project import project_root
 from reflowfy import __version__
 
+#: `reflowfy --help` lists the commands in the order a project needs them.
+_BY_USE = [
+    "init",
+    "new",
+    "test",
+    "validate",
+    "run",
+    "build",
+    "deploy",
+    "check",
+    "analytics",
+    "skill",
+    "version",
+]
+
+
+class _ByUse(TyperGroup):
+    # Any: typer 0.29+ has a click of its own, so there is no one Context type to name.
+    def list_commands(self, ctx: Any) -> List[str]:
+        return sorted(super().list_commands(ctx), key=_BY_USE.index)
+
+
 # Create the main typer app
-app = typer.Typer(help="Reflowfy CLI Tool for easy deployment and management.")
+app = typer.Typer(
+    cls=_ByUse,
+    no_args_is_help=True,
+    help="Reflowfy: make a data pipeline, try it on this machine, then run and deploy it.",
+)
 
 
 def version_callback(value: bool) -> None:
@@ -54,13 +82,13 @@ def version_cmd() -> None:
     typer.echo(f"reflowfy {__version__}")
 
 
-# Load the project's .env file if it exists
-env_path = project_root() / ".env"
+# Load .env file if it exists
+env_path = Path(".") / ".env"
 if env_path.exists():
     load_dotenv(dotenv_path=env_path)
 else:
     load_dotenv()
-load_dotenv(dotenv_path=project_root() / PIPELINES_ENV)  # may be absent
+load_dotenv(dotenv_path=Path(".") / PIPELINES_ENV)  # may be absent
 
 # Register all commands
 build.register(app)

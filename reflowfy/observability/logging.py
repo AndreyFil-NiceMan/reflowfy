@@ -123,14 +123,23 @@ class TextFormatter(logging.Formatter):
 
     def __init__(self) -> None:
         super().__init__("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+        self.leave_out: Dict[str, Optional[str]] = {}
+        """Context fields not to show: with this value, or (None) with any."""
 
     def formatException(self, ei: Any) -> str:
         # As in the JSON line: an exception quoting a database URL carries its password.
         return mask_url_passwords_in_text(super().formatException(ei)) or ""
 
+    def _left_out(self, key: str, value: object) -> bool:
+        return key in self.leave_out and self.leave_out[key] in (None, value)
+
     def format(self, record: logging.LogRecord) -> str:
         line = super().format(record)
-        tags = [f"{k}={getattr(record, k)}" for k in _TEXT_CONTEXT if getattr(record, k, None)]
+        tags = [
+            f"{k}={getattr(record, k)}"
+            for k in _TEXT_CONTEXT
+            if getattr(record, k, None) and not self._left_out(k, getattr(record, k))
+        ]
         # Fields a line asks to show (a SkipRecord/SkipJob's extra=): only in JSON before.
         shown: object = getattr(record, "_text_fields", ())
         if isinstance(shown, tuple):

@@ -108,7 +108,7 @@ def pipelines_env_note(root: Path, secret: Optional[str]) -> Optional[str]:
     return (
         f"⚠️  Not sent to the cluster: {names}. deploy knows no setting of that name, so a "
         f'pipeline that reads one (secret("...")) fails there. Put them in {PIPELINES_ENV}, run '
-        f"`oc create secret generic reflowfy-pipelines --from-env-file={PIPELINES_ENV}` and "
+        f"`kubectl create secret generic reflowfy-pipelines -n NAMESPACE --from-env-file={PIPELINES_ENV}` and "
         "deploy with --env-from-secret reflowfy-pipelines (or PIPELINE_ENV_SECRET in .env)."
     )
 

@@ -31,7 +31,7 @@ export interface PipelineParameter {
   type: ParamType
   required: boolean
   description: string
-  default?: string | number | boolean
+  default?: unknown
   choices?: string[]
 }
 
@@ -124,8 +124,9 @@ export interface Execution {
   /** Jobs finished per minute, oldest first: `/stats` jobs_per_minute when live (the last 30
    * minutes); until /stats answers, what the list polls saw. */
   rate_history: number[]
-  /** True once rate_history is the manager's per-minute count, not the polls' deltas. */
-  rate_from_manager?: boolean
+  /** The manager's `/stats` has been read: what is in flight and `rate_history` are known. A row of
+   * a list says neither. */
+  stats_read: boolean
 }
 
 /** What started a run: the manager's ExecutionTrigger values (executions.triggered_by). */
@@ -163,6 +164,8 @@ export interface Job {
   /** Where it was raised, cut and masked. */
   error_traceback: string | null
   source: { type: string; slice: string } | null
+  /** The job row's `job_payload` as the manager shows it; null where it is not kept. */
+  payload: Record<string, unknown> | null
   /** Lists the job view was sent cut short (`/jobs?compact=true`): path → full length. */
   payload_truncated: Record<string, number>
   stats: {
@@ -234,8 +237,9 @@ export interface ThroughputBucket {
 export interface Overview {
   services: ServiceHealth[]
   workers: { online: number; busy: number; partitions: number }
-  jobs_last_24h: { completed: number; failed: number; deduplicated: number; retried: number }
-  records_last_24h: { in: number; out: number; skipped: number; deduplicated: number }
+  jobs_last_24h: { completed: number; failed: number; deduplicated: number }
+  /** Null: not counted for this time by the deployment. */
+  records_last_24h: { in: number; out: number; skipped: number | null; deduplicated: number | null }
   throughput: ThroughputBucket[]
   incident: { at: string; label: string } | null
   failures_by_type: { error_type: string; count: number; pipelines: string[] }[]

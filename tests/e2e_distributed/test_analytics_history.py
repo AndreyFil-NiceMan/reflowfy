@@ -89,6 +89,49 @@ def test_every_job_a_worker_ran_is_in_the_history_once(
     assert_exactly_once(sink, channel, [r["id"] for r in records if r["id"] not in (6, 7)])
 
 
+def test_a_number_its_column_cannot_hold_does_not_stop_the_copy(
+    manager: Manager, params: Params
+) -> None:
+    execution_id = manager.run("dist_analytics_wide", params(records=_records(4)))
+    assert manager.wait(execution_id, timeout=180)["state"] == "completed"
+    assert len(_wait_for_jobs(execution_id, 2)) == 2
+    steps = query(
+        f"SELECT concurrency FROM {DATABASE}.job_steps FINAL "
+        "WHERE execution_id = {id:String} AND step_name = 'dist_analytics_wide_step'",
+        id=execution_id,
+    )
+    assert [int(s["concurrency"]) for s in steps] == [65_535] * 2
+
+
+def test_a_cancelled_runs_row_counts_the_jobs_that_finished_after_it(
+    manager: Manager, sink: Sink, channel: str, params: Params
+) -> None:
+    """The jobs in hand at the cancel finish on their workers after the run's row was
+    copied: the row goes again with them."""
+    execution_id = manager.run(PIPELINE, params(records=[{"id": 0, "seconds": 8}, {"id": 1}]))
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        if [j["state"] for j in manager.jobs(execution_id)] == ["running"]:
+            break
+        time.sleep(0.2)
+    assert manager.post(f"/executions/{execution_id}/cancel").status_code == 200
+    wait_until_copied([execution_id])
+    assert [j["state"] for j in manager.jobs(execution_id)] == ["running"]
+
+    assert list(_wait_for_jobs(execution_id, 1).values()) == [["completed"]]
+    [run] = query(
+        f"SELECT state, jobs_completed, records_out FROM {DATABASE}.executions FINAL "
+        "WHERE execution_id = {id:String}",
+        id=execution_id,
+    )
+    assert (run["state"], int(run["jobs_completed"]), int(run["records_out"])) == (
+        "cancelled",
+        1,
+        2,
+    )
+    assert_exactly_once(sink, channel, [0, 1])
+
+
 @pytest.mark.chaos
 @pytest.mark.exclusive_manager
 def test_a_manager_restart_mid_run_copies_each_job_once(

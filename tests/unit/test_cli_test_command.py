@@ -1443,7 +1443,7 @@ class TestOutputAccuracy:
 
         assert quiet.exit_code == 0, quiet.output
         assert loud.exit_code == 0, loud.output
-        assert quiet_lines == ["Failed to load pipeline broken.py"]
+        assert quiet_lines == []  # check_project prints a file that failed, in one line
         assert loud_lines == ["Discovering components...", "Failed to load pipeline broken.py"]
         assert discovery_log.level == before  # put back when the command closes
 

@@ -130,7 +130,7 @@ record that caused it — instead of a framework traceback:
 | ---- | ------------ |
 | `--dry-run` | Print records instead of writing to the destination |
 | `-l, --limit N` | Cap records fetched (default 100) |
-| `-v`, `-vv` | Add step timings, `runtime_params` and full tracebacks; `-vv` shows every record |
+| `-v`, `-vv` | Add each job's steps, step timings, `runtime_params` and full tracebacks; `-vv` shows every record |
 | `-p, --param k=v` | Set a parameter without being prompted (repeatable) |
 | `--no-input` | Never prompt; fail if a required parameter is missing |
 | `--json` | Machine-readable report, for CI |
@@ -764,7 +764,7 @@ Reflowfy natively supports OpenShift/Kubernetes via `reflowfy deploy`.
 2. **Give your pipelines their variables** (`secret("ORDERS_DB_URL")`): make a Secret of
    `.env.pipelines` and name it. `deploy` lists the names it did not send, never the values.
    ```bash
-   oc create secret generic reflowfy-pipelines --from-env-file=.env.pipelines
+   kubectl create secret generic reflowfy-pipelines -n NAMESPACE --from-env-file=.env.pipelines
    echo 'PIPELINE_ENV_SECRET=reflowfy-pipelines' >> .env   # or --env-from-secret
    ```
 3. **Deploy**:

@@ -60,7 +60,7 @@ class TestRunCommand:
         assert len(calls) == 2
 
         # First call: build
-        assert calls[0] == call(["docker", "compose", "build", "--no-cache"], check=True)
+        assert calls[0] == call(["docker", "compose", "build"], check=True)
         # Second call: up
         assert calls[1] == call(["docker", "compose", "up"])
 
@@ -72,7 +72,7 @@ class TestRunCommand:
         result = runner.invoke(app, ["run", "--detach"])
 
         assert result.exit_code == 0
-        mock_subprocess.run.assert_called_once_with(["docker", "compose", "up", "-d"])
+        assert mock_subprocess.run.call_args_list[0] == call(["docker", "compose", "up", "-d"])
 
     @patch("reflowfy.cli.commands.run.subprocess")
     def test_run_with_build_and_detach(self, mock_subprocess, temp_workspace):
@@ -84,9 +84,9 @@ class TestRunCommand:
 
         assert result.exit_code == 0
         calls = mock_subprocess.run.call_args_list
-        assert len(calls) == 2
+        assert len(calls) == 4  # and two to ask where the services are
 
         # Build step
-        assert calls[0] == call(["docker", "compose", "build", "--no-cache"], check=True)
+        assert calls[0] == call(["docker", "compose", "build"], check=True)
         # Up step with -d
         assert calls[1] == call(["docker", "compose", "up", "-d"])

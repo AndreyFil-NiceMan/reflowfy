@@ -1,10 +1,14 @@
 """Every setting of the scaffolded ``.env`` reaches the chart on every deploy, or is known
 to be this machine's; what the user's pipelines read is passed on, or named as not sent."""
 
+import importlib.util
+import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
+import typer
 import typer.main
 import yaml
 from dotenv import dotenv_values
@@ -18,6 +22,7 @@ from reflowfy.cli.deploy_values import (
     pipelines_env_note,
 )
 from reflowfy.cli.main import app
+from reflowfy.cli.utils import quiet_loading
 from tests.unit.test_cli_deploy_unit import BASE, calls, deploy, runner, set_map
 
 __all__ = ["calls"]  # the fixture, shared rather than copied
@@ -219,3 +224,34 @@ def test_an_older_compose_file_is_told_the_line_it_needs(project: Path) -> None:
     assert "env_file: [{path: .env.pipelines, required: false}]" in note
     (project / "docker-compose.yml").unlink()
     assert "ORDERS_DB_URL" in str(compose_env_note(project))
+
+
+def test_the_cli_reads_both_env_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    names = ("ENV_PROBE_A", "ENV_PROBE_B")
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("ENV_PROBE_A=env\n")
+    (tmp_path / ".env.pipelines").write_text("ENV_PROBE_A=pipelines\nENV_PROBE_B=mine\n")
+    main_file = ROOT / "cli/main.py"
+    spec = importlib.util.spec_from_file_location("env_probe_cli_main", main_file)
+    assert spec is not None and spec.loader is not None
+    try:
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+        assert [os.environ.get(n) for n in names] == ["env", "mine"]  # .env wins
+    finally:
+        for name in names:
+            os.environ.pop(name, None)
+
+
+@pytest.mark.parametrize("level, quiet", [("", True), ("INFO", True), (" debug ", False)])
+def test_the_loading_log_is_kept_when_debugging(
+    monkeypatch: pytest.MonkeyPatch, level: str, quiet: bool
+) -> None:
+    monkeypatch.setenv("LOG_LEVEL", level)
+    log = logging.getLogger("reflowfy.core.pipeline_discovery")
+    before = log.level
+    with typer.Context(typer.main.get_command(app)) as ctx:
+        quiet_loading(ctx)
+        assert (log.level == logging.CRITICAL) == quiet
+    assert log.level == before

@@ -25,6 +25,8 @@ from typing import (
     Union,
 )
 
+from reflowfy.core.authoring_checks import refuse_none
+from reflowfy.core.literal import literal_params
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
@@ -116,7 +118,9 @@ def make_params(pipeline: PipelineRef, **overrides: Any) -> Dict[str, Any]:
     For calling a hook or a transformation directly in a test.
     """
     resolved = resolve_pipeline(pipeline)
-    return preview_runtime_params(resolved.name, dict(resolved.apply_defaults(dict(overrides))))
+    return preview_runtime_params(
+        resolved.name, literal_params(resolved, dict(resolved.apply_defaults(dict(overrides))))
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +194,7 @@ def _instrument(
     original = fork.define_transformations
 
     def swap(resolved: Any) -> List[Any]:
-        steps: List[Any] = as_transformations(resolved)
+        steps: List[Any] = as_transformations(resolved, original)
         position = progress.resolutions
         progress.resolutions += 1
         if position < len(steps):
@@ -546,7 +550,7 @@ def run_pipeline(
     errors = fork.validate_parameters(checked)
     if errors:
         raise ValueError(f"Invalid parameters: {'; '.join(errors)}")
-    flat = preview_runtime_params(fork.name, user_params)
+    flat = preview_runtime_params(fork.name, literal_params(fork, user_params))
 
     def one_job(items: Any) -> Any:
         # A source, or a `reflowfy.job(...)`, is used as it is.
@@ -562,7 +566,7 @@ def run_pipeline(
             return [one_job(items) for items in jobs]
         if source is not None:
             return source
-        return fork.define_jobs(flat)
+        return refuse_none(fork.define_jobs, fork.define_jobs(flat))
 
     def go(session: Session) -> PipelineResult:
         for source_type, stubbed in (source_stubs or {}).items():

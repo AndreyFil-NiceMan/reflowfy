@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ArrowRight, CircleAlert, Clock3, Pause } from 'lucide-react'
 import { overviewHistory, rangeAllowed, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
-import { errorsFor, overview, useDayOnOpen, useMaxRangeDays, useStore } from '../api/store'
+import { errorsFor, overview, useDayOnOpen, useMaxRangeDays, useStatsOf, useStore } from '../api/store'
 import type { Execution, Schedule } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { Crumbs } from '../components/Crumbs'
@@ -11,7 +11,7 @@ import { Capacity, Empty, Flap, JobBars, JobFlow, MiniPlate, Remark, Skeleton, S
 import { RunTimeline } from '../components/RunTimeline'
 import { RangePicker, SyncedAgo, useLevel } from '../components/levels'
 import { ThroughputChart } from '../components/ThroughputChart'
-import { ago, clock, countdown, cronText, duration, num, rate, short, triggerLabel } from '../lib/format'
+import { ago, clock, countdown, cronText, dayWord, duration, num, rate, short, triggerLabel } from '../lib/format'
 
 export function NowRunningBoard({
   rows,
@@ -28,6 +28,7 @@ export function NowRunningBoard({
   const pushed = useStore((s) => s.pushed)
   const navigate = useNavigate()
   const pipelines = useStore((s) => s.pipelines)
+  useStatsOf(rows)
   return (
     <section className="board" aria-labelledby="board-now" data-guide="running">
       <div className="board-head">
@@ -107,16 +108,22 @@ export function NowRunningBoard({
                     </td>
                     {!compact && (
                       <td className="c-flight">
-                        <Capacity used={e.in_flight} max={e.max_in_flight} />
+                        {e.stats_read ? <Capacity used={e.in_flight} max={e.max_in_flight} /> : <span className="dim">—</span>}
                       </td>
                     )}
                     {!compact && (
                       <td className="c-rate">
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <Spark values={e.rate_history} width={72} height={20} color="var(--blue)" />
-                          <span className="num">
-                            <Flap value={e.state === 'running' ? short(Math.round(rate)) : '0'} />
-                          </span>
+                          {e.stats_read ? (
+                            <>
+                              <Spark values={e.rate_history} width={72} height={20} color="var(--blue)" />
+                              <span className="num">
+                                <Flap value={e.state === 'running' ? short(Math.round(rate)) : '0'} />
+                              </span>
+                            </>
+                          ) : (
+                            <span className="dim">—</span>
+                          )}
                         </div>
                         {e.rate_limit && <span className="via num">limit {num(e.rate_limit)}/min</span>}
                       </td>
@@ -174,6 +181,7 @@ export function NextRunsBoard({ schedules, limit = 8 }: { schedules: Schedule[];
                   <span className="time num" style={s.paused ? { color: 'var(--board-dim)', textDecoration: 'line-through' } : undefined}>
                     {clock(s.next_run_at)}
                   </span>
+                  {dayWord(s.next_run_at) && <span className="via">{dayWord(s.next_run_at)}</span>}
                 </td>
                 <td className="c-pipe">
                   <div className="pipe-id">
@@ -308,6 +316,7 @@ export function Overview() {
   const health = useStore((s) => s.health)
   const ov = useMemo(() => overview({ executions, day, health }), [executions, day, health])
   void version
+  const { skipped, deduplicated } = ov.records_last_24h
 
   const active = executions.filter((e) => e.state === 'running' || e.state === 'paused' || e.state === 'pending')
   const finished = executions
@@ -347,7 +356,6 @@ export function Overview() {
         <section className="panel" aria-labelledby="h-throughput">
           <div className="panel-head">
             <h2 id="h-throughput">Throughput</h2>
-            <span className="meta">last 6 hours</span>
           </div>
           <dl className="totals" aria-label="Last 24 hours">
             <div>
@@ -359,21 +367,17 @@ export function Overview() {
               <dd className="num fail">{num(ov.jobs_last_24h.failed)}</dd>
             </div>
             <div>
-              <dt>Retried by job_retry</dt>
-              <dd className="num">{num(ov.jobs_last_24h.retried)}</dd>
-            </div>
-            <div>
               <dt>Records in → out</dt>
               <dd className="num">
                 {recordsKnown ? `${short(ov.records_last_24h.in)} → ${short(ov.records_last_24h.out)}` : '—'}
               </dd>
             </div>
-            <div>
-              <dt>Skipped · deduplicated</dt>
-              <dd className="num">
-                {recordsKnown ? `${short(ov.records_last_24h.skipped)} · ${short(ov.records_last_24h.deduplicated)}` : '—'}
-              </dd>
-            </div>
+            {skipped !== null && deduplicated !== null && (
+              <div>
+                <dt>Skipped · deduplicated</dt>
+                <dd className="num">{recordsKnown ? `${short(skipped)} · ${short(deduplicated)}` : '—'}</dd>
+              </div>
+            )}
           </dl>
           <div className="panel-body">{loaded ? <ThroughputChart data={ov.throughput} incident={ov.incident} /> : <Skeleton rows={6} />}</div>
         </section>

@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useMemo } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { ArrowRight } from 'lucide-react'
-import { errorsExplorer, errorsFromManager, rangeAllowed, type RangeKey } from '../api/analytics'
+import { errorsExplorer, errorsFromManager, rangeAllowed, RANGE_HOURS, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
 import { useHistory } from '../api/useHistory'
 import { useDayOnOpen, useMaxRangeDays, useStore } from '../api/store'
@@ -18,8 +18,16 @@ export function Errors() {
   // Live: the manager's grouping of the last 24 hours, once it answered.
   const day = useStore((s) => (s.source === 'live' ? s.day : null))
   const { history } = useLevel()
-  const [range, setRange] = useState<RangeKey>('24h')
-  const [pipeline, setPipeline] = useState('')
+  // In the address, so Back from a job shows the same list.
+  const [params, setParams] = useSearchParams()
+  const range = (Object.keys(RANGE_HOURS) as RangeKey[]).find((r) => r === params.get('range')) ?? '24h'
+  const pipeline = params.get('pipeline') ?? ''
+  const set = (name: string, value: string) => {
+    const next = new URLSearchParams(params)
+    if (value) next.set(name, value)
+    else next.delete(name)
+    setParams(next, { replace: true })
+  }
   const maxDays = useMaxRangeDays()
   const effective: RangeKey = rangeAllowed(range, history, maxDays) ? range : '24h'
   const settled = useLoaded(`${effective}${pipeline}`, 300)
@@ -49,7 +57,7 @@ export function Errors() {
         </div>
         <div className="actions page-tools">
           <SyncedAgo />
-          <select className="select select-sm" aria-label="Pipeline" value={pipeline} onChange={(e) => setPipeline(e.target.value)}>
+          <select className="select select-sm" aria-label="Pipeline" value={pipeline} onChange={(e) => set('pipeline', e.target.value)}>
             <option value="">All pipelines</option>
             {pipelines.map((p) => (
               <option key={p.name} value={p.name}>
@@ -57,7 +65,7 @@ export function Errors() {
               </option>
             ))}
           </select>
-          <RangePicker value={effective} onChange={setRange} />
+          <RangePicker value={effective} onChange={(r) => set('range', r === '24h' ? '' : r)} />
         </div>
       </div>
 

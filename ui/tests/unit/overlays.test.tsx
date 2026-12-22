@@ -86,6 +86,11 @@ describe('Dialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'open' }))
     fireEvent.click(screen.getByText('Body'))
     expect(dlg.open).toBe(true)
+    // Text selected from inside to outside: the browser clicks the dialog itself.
+    fireEvent.mouseDown(screen.getByText('Body'))
+    fireEvent.click(dlg)
+    expect(dlg.open).toBe(true)
+    fireEvent.mouseDown(dlg)
     fireEvent.click(dlg)
     expect(dlg.open).toBe(false)
 
@@ -118,6 +123,7 @@ describe('Drawer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'open' }))
     fireEvent.click(screen.getByText('Details'))
     expect(dlg.open).toBe(true)
+    fireEvent.mouseDown(dlg)
     fireEvent.click(dlg)
     expect(dlg.open).toBe(false)
   })

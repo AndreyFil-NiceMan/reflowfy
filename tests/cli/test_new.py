@@ -128,6 +128,31 @@ def test_generated_pipelines_type_check(project, import_root):
     errors = [d for d in report["generalDiagnostics"] if d["severity"] == "error"]
     assert errors == [], json.dumps(errors, indent=1)
 
+    # The settings init writes turn the same checks on for the author: a forgotten return
+    # and a misspelled hook (the templates' @override) are errors in a new project.
+    (project.path / "pyrightconfig.json").unlink()
+    settings = project.path / "pyproject.toml"
+    text = settings.read_text()
+    assert 'extraPaths = ["src"]' in text
+    # An editable install cannot be followed; a user's project has reflowfy in its .venv.
+    paths = f'extraPaths = ["src", "{import_root}"]'
+    settings.write_text(text.replace('extraPaths = ["src"]', paths))
+
+    def said() -> list[str]:
+        argv = [pyright, "--outputjson", "--pythonpath", sys.executable]
+        found = json.loads(run(argv, project.path, env).out)["generalDiagnostics"]
+        return [d["message"] for d in found if d["severity"] == "error"]
+
+    assert said() == []
+    orders = project.path / "src/pipelines/orders.py"
+    code = orders.read_text().replace("def define_transformations(", "def define_transformation(")
+    raises = 'raise PipelineError("define_source is not implemented for orders")'
+    assert raises in code
+    orders.write_text(code.replace(raises, "print(runtime_params)"))
+    errors = "\n".join(said())
+    assert 'Method "define_transformation" is marked as override' in errors, errors
+    assert "must return value on all code paths" in errors, errors
+
 
 def test_generated_transformation_runs_in_a_pipeline(project):
     _new(project, "transformation", "add_tax")
@@ -156,11 +181,3 @@ def test_generated_transformation_runs_in_a_pipeline(project):
     result = project.cli("test", "taxed", "--no-input", "--dry-run", "-v")
     assert result.code == 0, str(result)
     assert "add_tax" in result.text
-
-
-def test_new_from_a_subfolder_writes_into_the_project(project):
-    inside = project.path / "src" / "pipelines"
-    result = project.cli("new", "transformation", "deep_step", cwd=inside)
-    assert result.code == 0, str(result)
-    assert (project.path / "src/transformations/deep_step.py").is_file()
-    assert not (inside / "src").exists()

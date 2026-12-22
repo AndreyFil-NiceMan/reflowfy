@@ -89,7 +89,7 @@ export function toPipeline(r: A.ListedPipeline, schedules: Schedule[]): Pipeline
         type: PARAM_TYPES[p.type] ?? (p.type as ParamType),
         required: p.required,
         description: p.description ?? '',
-        default: p.default as string | number | boolean | undefined,
+        default: p.default ?? undefined,
         choices: p.choices ? p.choices.map(String) : undefined,
       })),
     rate_limit: r.rate_limit ?? null,
@@ -155,8 +155,6 @@ export function fromHistory(r: A.HistoryExecution, prev: Execution | undefined, 
   )
 }
 
-const ZERO_JOBS: Record<JobState, number> = { pending: 0, dispatched: 0, running: 0, completed: 0, failed: 0, deduplicated: 0, cancelled: 0 }
-
 /** Not ended: it can still change. */
 export const isOpen = (state: Execution['state']) => state === 'running' || state === 'paused' || state === 'pending'
 
@@ -166,24 +164,30 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
   const id = r.execution_id
   const state = r.state
   const total = r.total_jobs
-  const completed = r.jobs_completed
   const failed = r.jobs_failed
   const deduplicated = r.deduplicated_jobs
+  // The row counts a deduplicated job as completed too; `/stats` and the console keep them apart.
+  const completed = Math.max(0, r.jobs_completed - deduplicated)
   const finished = completed + failed + deduplicated
   const rest = Math.max(0, total - finished)
   const open = isOpen(state)
-  // Keep the split /stats gave while the totals agree; otherwise show what the row says.
-  const jobs: Record<JobState, number> =
-    prev && prev.total_jobs === total && prev.jobs.completed === completed && prev.jobs.failed === failed
-      ? prev.jobs
-      : { ...ZERO_JOBS, completed, failed, deduplicated, pending: open ? rest : 0, cancelled: state === 'cancelled' ? rest : 0 }
+  // What is in flight is only in /stats: keep what it last said, as far as jobs are left.
+  const running = open ? Math.min(prev?.jobs.running ?? 0, rest) : 0
+  const dispatched = open ? Math.min(prev?.jobs.dispatched ?? 0, rest - running) : 0
+  const jobs: Record<JobState, number> = {
+    completed,
+    failed,
+    deduplicated,
+    running,
+    dispatched,
+    pending: open ? rest - running - dispatched : 0,
+    cancelled: state === 'cancelled' ? rest : 0,
+  }
   const parent = r.parent_execution_id ?? null
   const hooks =
     r.hooks_fired_at || r.hook_error
       ? { fired_at: iso(r.hooks_fired_at), finished_at: iso(r.hooks_finished_at), error: r.hook_error ?? null }
       : null
-  // Jobs finished per poll, so the sparkline is what this tab watched, not a stored history.
-  const delta = prev ? Math.max(0, finished - (prev.jobs.completed + prev.jobs.failed + prev.jobs.deduplicated)) : 0
   return {
     execution_id: id,
     pipeline_name: r.pipeline_name,
@@ -224,9 +228,8 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
     error_message: r.error_message ?? null,
     // A list row has no runtime_params: keep what /stats gave rather than blank them each poll.
     runtime_params: r.runtime_params ?? prev?.runtime_params ?? {},
-    // Once /stats gave the manager's per-minute counts, a list poll leaves them alone.
-    rate_history: prev?.rate_from_manager ? prev.rate_history : [...(prev?.rate_history ?? Array<number>(30).fill(0)).slice(1), delta],
-    rate_from_manager: prev?.rate_from_manager ?? false,
+    rate_history: prev?.rate_history ?? [],
+    stats_read: prev?.stats_read ?? false,
   }
 }
 
@@ -260,7 +263,7 @@ export function withStats(e: Execution, s: A.ExecutionStats): Execution {
     in_flight: jobs.dispatched + jobs.running,
     max_in_flight: s.max_in_flight,
     rate_history: s.jobs_per_minute,
-    rate_from_manager: true,
+    stats_read: true,
     checkpoints_total: s.checkpoints.length,
     checkpoints_done: s.checkpoints.filter((c) => c.state === 'completed').length,
     children,
@@ -346,6 +349,7 @@ export function toJob(r: A.JobRow): Job {
     error_message: r.error_message ?? null,
     error_traceback: r.error_traceback ?? null,
     source: sliceOf(r.job_payload),
+    payload: Object.keys(r.job_payload).length > 0 ? r.job_payload : null,
     payload_truncated: obj(r.job_payload._truncated) as Record<string, number>,
     stats: {
       records_fetched: s.records_input ?? 0,
@@ -395,6 +399,7 @@ export function fromAttempt(a: A.HistoryJobAttempt): Job {
     error_message: a.error_message,
     error_traceback: a.error_traceback,
     source: null,
+    payload: null,
     payload_truncated: {},
     stats: {
       records_fetched: a.records_input,
@@ -575,6 +580,26 @@ export const read = {
 
 // ---- Writes ----------------------------------------------------------------------------------
 
+/** What a pipeline's run route takes: list/dict parameters in the body, everything else in the
+ * query. `mode` null leaves it to the manager's EXECUTION_MODE. */
+export function runRequest(p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode | null, rateLimit: number | null) {
+  const bodyNames = new Set(p.parameters.filter((x) => !x.choices && (x.type === 'list' || x.type === 'dict')).map((x) => x.name))
+  // A push pipeline's records are not among its parameters (toPipeline), and always go in the body.
+  if (p.kind === 'push') bodyNames.add('records')
+  const query: Record<string, string | number | null> = { mode, rate_limit: rateLimit }
+  const body: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(params)) {
+    if (bodyNames.has(k)) body[k] = v
+    else if (v !== undefined && v !== null && v !== '') query[k] = typeof v === 'object' ? JSON.stringify(v) : String(v)
+  }
+  return { query, body: bodyNames.size ? body : undefined }
+}
+
+/** `POST /dlq/schedule` takes a wait in whole minutes, not a time. */
+export function scheduleBody(pipeline: string, params: Record<string, unknown>, at: Date) {
+  return { pipeline_name: pipeline, job_payload: params, delay_minutes: Math.max(0, Math.ceil((at.getTime() - Date.now()) / 60_000)) }
+}
+
 export const write = {
   cancel: (id: string) => call('POST /executions/{execution_id}/cancel', { execution_id: id }),
   pause: (id: string) => call('POST /executions/{execution_id}/pause', { execution_id: id }),
@@ -583,23 +608,9 @@ export const write = {
     call('POST /executions/{execution_id}/retry-failed', { execution_id: id }, { query: { error_contains: errorContains } }),
   forceFail: (id: string, message: string) =>
     call('PATCH /executions/{execution_id}/state', { execution_id: id }, { body: { state: 'failed', error_message: message || null } }),
-  /** The typed run route: list/dict parameters in the body, everything else in the query. */
-  run: (p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode, rateLimit: number | null) => {
-    const bodyNames = new Set(p.parameters.filter((x) => !x.choices && (x.type === 'list' || x.type === 'dict')).map((x) => x.name))
-    // A push pipeline's records are not among its parameters (toPipeline), and always go in the body.
-    if (p.kind === 'push') bodyNames.add('records')
-    const query: Record<string, string | number | null> = { mode, rate_limit: rateLimit }
-    const body: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(params)) {
-      if (bodyNames.has(k)) body[k] = v
-      else if (v !== undefined && v !== null && v !== '') query[k] = typeof v === 'object' ? JSON.stringify(v) : String(v)
-    }
+  run: (p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode | null, rateLimit: number | null) => {
     // Each pipeline's own route (not in the generated document: added once pipelines load).
-    return api<A.PipelineRunResponse>(p.run_path, {
-      method: 'POST',
-      query,
-      body: bodyNames.size ? body : undefined,
-    })
+    return api<A.PipelineRunResponse>(p.run_path, { method: 'POST', ...runRequest(p, params, mode, rateLimit) })
   },
   pauseSchedules: (pipeline: string, schedule: string | null, reason: string) => {
     const body = reason ? { reason } : {}
@@ -614,11 +625,5 @@ export const write = {
   cancelDlq: (id: string) => call('DELETE /dlq/jobs/{job_id}', { job_id: id }),
   dispatchDlq: (id: string) => call('POST /dlq/jobs/{job_id}/dispatch', { job_id: id }),
   scheduleDlq: (pipeline: string, payload: Record<string, unknown>, at: string) =>
-    call('POST /dlq/schedule', none, {
-      body: {
-        pipeline_name: pipeline,
-        job_payload: payload,
-        delay_minutes: Math.max(0, Math.ceil((Date.parse(at) - Date.now()) / 60_000)),
-      },
-    }),
+    call('POST /dlq/schedule', none, { body: scheduleBody(pipeline, payload, new Date(at)) }),
 }

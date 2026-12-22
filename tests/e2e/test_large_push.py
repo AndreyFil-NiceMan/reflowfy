@@ -6,6 +6,7 @@ keeps only the records' count, which the routes show as ``{"count": n}``; a pipe
 with an end-of-run hook keeps the records too, and its hook gets them all.
 """
 
+import json
 import os
 import time
 import uuid
@@ -89,6 +90,30 @@ class TestLargePush:
         assert {b["batch_number"] for b in bodies} == {1, 2}
         # The execution keeps the count, not the records (the jobs carry those).
         assert stats["runtime_params"] == {"run": run, "records": {"count": RECORDS}}
+
+    def test_a_plan_of_large_jobs_is_saved_in_bounded_inserts(self, manager):
+        """2 000 records of 5 KB in 100 jobs: one checkpoint batch, over 10 MB. It was one
+        INSERT, which takes PostgreSQL three times its size in memory (1.2 GB for 200k
+        records of 2 KB). Each insert stamps its jobs with one created_at, which is how
+        this sees them."""
+        run = f"large-bytes-{uuid.uuid4().hex[:8]}"
+        records = [{"id": i, "pad": "x" * 5000} for i in range(2000)]
+        execution_id = _start(manager, {"run": run, "records": records})
+
+        stats = _wait(manager, execution_id)
+
+        assert stats["state"] == "completed", stats.get("error_message")
+        assert (stats["total_jobs"], stats["jobs_completed"]) == (100, 100)
+        assert sorted(r["body"]["first"] for r in _requests(run)) == list(range(0, 2000, PER_JOB))
+        jobs = manager.get(f"/executions/{execution_id}/jobs").json()
+        assert {j["batch_number"] for j in jobs} == {1}
+        inserts: Dict[str, int] = {}
+        for j in jobs:
+            size = len(json.dumps(j["job_payload"]))
+            inserts[j["created_at"]] = inserts.get(j["created_at"], 0) + size
+        assert sum(inserts.values()) > 10_000_000
+        assert max(inserts.values()) <= 4 * 1024 * 1024, inserts
+        assert 3 <= len(inserts) <= 20, inserts  # split by size, not one insert per job
 
     def test_an_end_hook_still_gets_every_pushed_record(self, manager):
         run = f"large-hook-{uuid.uuid4().hex[:8]}"

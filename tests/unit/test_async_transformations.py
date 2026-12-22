@@ -23,6 +23,7 @@ from reflowfy import (
     transformation,
 )
 from reflowfy.core.async_utils import run_coroutine_sync
+from reflowfy.destinations.console import console_destination
 from reflowfy.execution.job_runner import run_job_records, run_job_records_async
 from reflowfy.execution.transformation_runner import (
     apply_transformations_iteratively_async,
@@ -51,7 +52,7 @@ class _Pipeline:
 
     def __init__(self, steps: Any, destination: Any = None):
         self._steps = steps
-        self._destination = destination
+        self._destination = destination or console_destination()
 
     def define_transformations(self, records: List[Any], params: Dict[str, Any]) -> List[Any]:
         return self._steps(params) if callable(self._steps) else self._steps

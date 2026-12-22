@@ -11,6 +11,7 @@ reads its own query templates the same way. Code with no ``self`` to hang it on
 module-level :func:`load_query` / :func:`load_query_text` instead.
 """
 
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -70,7 +71,10 @@ class QueryLoaderMixin:
         The folder is located by walking upward from this pipeline's defining
         module file and is searched recursively by filename.
         """
-        queries_dir = self._resolve_queries_dir()
+        return self._find_query(self._resolve_queries_dir(), filename)
+
+    @staticmethod
+    def _find_query(queries_dir: Path, filename: str) -> Path:
         matches = sorted(queries_dir.rglob(filename))
         if not matches:
             raise FileNotFoundError(f"Query '{filename}' not found under {queries_dir}")
@@ -91,20 +95,63 @@ class QueryLoaderMixin:
         Falls back to ``<cwd>/queries`` when the module file is unavailable.
         """
         module = sys.modules.get(type(self).__module__)
-        module_file = getattr(module, "__file__", None)
-        if module_file:
-            for parent in Path(module_file).resolve().parents:
-                candidate = parent / "queries"
-                if candidate.is_dir():
-                    return candidate
-        return Path.cwd() / "queries"
+        return _queries_above(getattr(module, "__file__", None)) or Path.cwd() / "queries"
 
 
-# ponytail: one shared instance so `from reflowfy import load_query` works outside a
-# pipeline (decorator transformations, plain helpers). It has no project module of its
-# own, so it resolves via the mixin's <cwd>/queries fallback — which is the project root
-# both locally and in the containers (WORKDIR /app).
-_global_loader = QueryLoaderMixin()
+def _queries_above(module_file: Optional[str]) -> Optional[Path]:
+    """The nearest ``queries/`` folder in a folder above ``module_file``."""
+    if not module_file:
+        return None
+    for parent in Path(module_file).resolve().parents:
+        candidate = parent / "queries"
+        if candidate.is_dir():
+            return candidate
+    return None
 
-load_query = _global_loader.load_query
-load_query_text = _global_loader.load_query_text
+
+def _caller_file() -> Optional[str]:
+    """The file of the code that called ``load_query`` (this function's caller's caller)."""
+    frame = inspect.currentframe()
+    for _ in range(2):
+        frame = frame.f_back if frame else None
+    return frame.f_globals.get("__file__") if frame else None
+
+
+class _FunctionLoader(QueryLoaderMixin):
+    """The loader behind the module-level functions, for one calling file."""
+
+    _query_text_cache = {}  # shared: the functions keep one cache of the files' text
+
+    def __init__(self, caller_file: Optional[str]) -> None:
+        self._caller_file = caller_file
+
+    def _resolve_query_path(self, filename: str) -> Path:
+        """``filename`` in the first ``queries/`` folder that has it.
+
+        Above the calling file (the scaffold keeps it in ``src/queries``, while commands
+        and containers run from the folder above ``src``), then in the current folder and
+        its ``src``, for a helper installed outside the project.
+        """
+        above = _queries_above(self._caller_file)
+        folders = [above] if above else []
+        folders += [Path.cwd() / "queries", Path.cwd() / "src" / "queries"]
+        for folder in folders:
+            if any(folder.rglob(filename)):
+                return self._find_query(folder, filename)
+        existing = [folder for folder in folders if folder.is_dir()]
+        return self._find_query((existing or folders)[0], filename)
+
+
+def load_query(filename: str) -> Any:
+    """:meth:`QueryLoaderMixin.load_query` for code with no ``self``: a decorated function::
+
+    @transformation(per_record=True)
+    def add_customer(record, runtime_params):
+        source = sql_source(connection_url=..., query=load_query("customer_by_id.sql"))
+    """
+    return _FunctionLoader(_caller_file()).load_query(filename)
+
+
+def load_query_text(filename: str) -> str:
+    """:func:`load_query` as raw text, a ``.json`` file included."""
+    return _FunctionLoader(_caller_file()).load_query_text(filename)

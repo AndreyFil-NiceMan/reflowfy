@@ -25,12 +25,41 @@ transformations still process the initial job. Resumes route the next window.
 Choose a destination that supports parking and keep saved data JSON serializable.
 If a required window cannot be saved, the job fails to protect unsent records.
 
+### Transforming per slice
+
+When every step `define_transformations` returns is a `@transformation(per_record=True)` function
+whose options are plain values (text, numbers, dates, or tuples of them), a job longer than one slice is
+transformed slice by slice, as it is sent: the job row holds the records as fetched, never as
+transformed. `transform_per_slice` on the pipeline class decides: `None` (default) is that rule,
+`True` slices any steps (a batch step then sees one slice's records, and a `RecordTransformation`
+subclass runs `setup()` and starts its state again for each slice), `False` transforms the
+whole job first. A pipeline that overrides `should_apply_transformation` is not sliced unless it
+sets `True`, since that hook may decide on the whole batch.
+
+- The steps must be the same for every slice as for the whole job. A `define_transformations` that
+  chooses them (or writes params) by looking at the records, or a step that brings in more steps, keeps the job
+  whole; if a later slice runs other steps than the first, the job fails and says so.
+- A job whose large records become much smaller is saved transformed instead.
+- Fetched records or params that JSON would change (integer keys, tuples) keep the job whole.
+- Every slice starts from the job's params as they were before any transformation.
+- `record_type` still checks all the job's records before the first send.
+- A record that fails, or a `SkipJob`, in a later slice does so after earlier slices were sent.
+  A failed job resumes from its position; a dropped one ends `completed` with what it sent.
+- A slice whose records are all skipped is passed over in the same delivery.
+- A step that turns a slice into more records than a delivery may send, or a destination that
+  cannot be parked, makes the job fall back to being transformed whole.
+- `define_destination` sees one slice at a time, and what it asks `start_pipeline` for adds up
+  over the slices. If the records cannot be saved, the job fails before it sends any.
+- A worker from before this refuses such a saved plan (the job fails, nothing untransformed is
+  sent). Upgrade every worker; `/retry-failed` sends such a job on from its position.
+
 At 12 records per minute or below the manager allows one job in flight for that run
 and checks when the next token is due. The worker checks its budget
 before sending. A parked job frees the worker between windows. Raising or lifting
-the limit wakes parked jobs while preserving retry delays. PostgreSQL returns only
-the requested records on a limited resume and still processes the saved JSON on
-the server. Set `RECORD_RATE_PARK_SECONDS=0` to disable parking.
+the limit wakes parked jobs while preserving retry delays. A limited resume reads the
+job's whole saved plan and slices it in the worker: selecting the records in SQL cost
+PostgreSQL about 24 times the plan's size. With [chunk storage](parked-record-chunks.md)
+it reads only the chunks it needs. Set `RECORD_RATE_PARK_SECONDS=0` to disable parking.
 
 At higher rates workers use refill estimates to reduce empty requests and stagger
 repeated attempts under contention. Individual workers can receive unequal shares.

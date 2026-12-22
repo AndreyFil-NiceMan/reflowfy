@@ -138,6 +138,12 @@ def test_a_pipeline_whose_runs_had_no_job_has_no_durations(
     assert idle["success_rate"] == 1.0  # of its runs: each completed
 
 
+def test_a_time_no_history_can_hold_is_a_422(api: httpx.Client) -> None:
+    response = api.get("/analytics/overview", params={"to": "0001-01-01T05:00:00"})
+    assert response.status_code == 422, response.text
+    assert "times are from" in response.json()["detail"]
+
+
 def test_a_run_in_progress_is_live_and_ended_it_is_history_once(
     manager: Manager, sink: Sink, channel: str, params: Params, api: httpx.Client
 ) -> None:
