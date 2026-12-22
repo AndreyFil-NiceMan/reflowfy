@@ -574,7 +574,7 @@ def _listed(name: str, value: Optional[str], allowed: Tuple[str, ...]) -> List[s
 
 
 @app.get("/executions", response_model=List[ExecutionSummary], response_model_exclude_unset=True)
-async def list_executions(
+def list_executions(
     pipeline: Optional[str] = None,
     state: Optional[str] = Query(None, description="One state, or several comma-separated"),
     triggered_by: Optional[str] = Query(
@@ -709,7 +709,7 @@ def _job_page(
     response_model=List[JobRow],
     response_model_exclude_unset=True,
 )
-async def get_jobs(
+def get_jobs(
     execution_id: str,
     state: Optional[str] = None,
     limit: Optional[int] = Query(None, ge=1),
@@ -740,7 +740,7 @@ async def get_jobs(
 
 
 @app.get("/executions/{execution_id}/jobs/page")
-async def get_jobs_page(
+def get_jobs_page(
     execution_id: str,
     state: Optional[str] = None,
     limit: int = Query(100, ge=1, le=1000),
@@ -757,7 +757,7 @@ async def get_jobs_page(
     response_model=List[ErrorGroup] | List[FailedJob],
     response_model_exclude_unset=True,
 )
-async def get_execution_errors(
+def get_execution_errors(
     execution_id: str,
     group: Optional[Literal["error_type"]] = Query(
         None,
@@ -781,7 +781,7 @@ async def get_execution_errors(
 
 
 @app.get("/executions/{execution_id}/errors/page")
-async def get_execution_errors_page(
+def get_execution_errors_page(
     execution_id: str,
     limit: int = Query(100, ge=1, le=1000),
     cursor: Optional[str] = Query(None, max_length=4096),
@@ -991,7 +991,7 @@ def _dispatch_pipeline_jobs(
     response_model=ExecutionStats,
     response_model_exclude_unset=True,
 )
-async def get_execution_stats(
+def get_execution_stats(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:

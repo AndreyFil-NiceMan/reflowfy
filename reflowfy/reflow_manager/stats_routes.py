@@ -22,7 +22,7 @@ router = APIRouter(prefix="/stats", tags=["Stats"])
 
 
 @router.get("/overview", response_model=Overview, response_model_exclude_unset=True)
-async def get_overview_stats(
+def get_overview_stats(
     since: Optional[datetime] = Query(
         None,
         description="Also return `since` and `hourly`: the jobs finished in each hour from "
@@ -124,7 +124,7 @@ MAX_SINCE_DAYS = 31
 
 
 @router.get("/pipelines")
-async def get_pipeline_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
+def get_pipeline_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
     """
     Statistics grouped by pipeline name.
 
@@ -337,7 +337,7 @@ def get_pipeline_detail(
 
 
 @router.get("/failures")
-async def get_failure_stats(
+def get_failure_stats(
     pipeline_name: Optional[str] = None,
     limit: int = Query(20, ge=1),
     db: Session = Depends(get_db),
@@ -389,7 +389,7 @@ async def get_failure_stats(
 
 
 @router.get("/errors", response_model=ErrorReport, response_model_exclude_unset=True)
-async def get_error_groups(
+def get_error_groups(
     since: Optional[datetime] = Query(None, description="Failed at or after (UTC)"),
     pipeline: Optional[str] = None,
     error_type: Optional[str] = None,
@@ -410,7 +410,7 @@ async def get_error_groups(
 
 
 @router.get("/dlq")
-async def get_dlq_stats(
+def get_dlq_stats(
     pipeline_name: Optional[str] = None,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:

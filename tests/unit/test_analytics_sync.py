@@ -233,6 +233,30 @@ class TestLateRows:
         sync.tick()
         assert clickhouse.ids("job_outcomes", "job_id") == ["j1", "j2"]
 
+    def test_the_rows_already_copied_are_not_read_again(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        """Every round looks at the whole overlap: by its keys, not by loading (redacting,
+        building) each row only to drop it, which took a third of a busy manager's CPU."""
+        add_execution(db)
+        for i in range(5):
+            add_job(db, f"j{i}", seconds=i)
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        built: List[str] = []
+        real = analytics_sync.facts.job_outcome_row
+
+        def counting(job: Any, *args: Any) -> Any:
+            built.append(job["job_id"])
+            return real(job, *args)
+
+        monkeypatch.setattr(analytics_sync.facts, "job_outcome_row", counting)
+        sync.tick()
+        assert built == []
+        add_job(db, "late", seconds=1)
+        sync.tick()
+        assert built == ["late"]
+
     def test_without_an_overlap_late_rows_are_not_looked_for(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse
     ) -> None:

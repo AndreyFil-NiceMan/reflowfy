@@ -118,7 +118,7 @@ async def schedule_dlq_job(
 
 
 @router.get("/jobs", response_model=DLQJobListResponse)
-async def list_dlq_jobs(
+def list_dlq_jobs(
     pipeline_name: Optional[str] = None,
     status_filter: Optional[str] = None,
     limit: int = Query(100, ge=1),
@@ -143,7 +143,7 @@ async def list_dlq_jobs(
 
 
 @router.get("/jobs/{job_id}", response_model=DLQJobResponse)
-async def get_dlq_job(
+def get_dlq_job(
     job_id: int,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
