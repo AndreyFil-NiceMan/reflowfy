@@ -5,6 +5,8 @@ from pathlib import Path
 
 import typer
 
+from reflowfy.cli.project import project_root
+
 
 def check_name(name: str, what: str) -> None:
     """Refuse a name the generated code cannot use: it becomes a module, a function or a
@@ -22,12 +24,27 @@ def check_name(name: str, what: str) -> None:
     raise typer.Exit(2)
 
 
+def _project() -> Path:
+    """Where the new file goes: the project's root, from any folder in it."""
+    root = project_root()
+    if not (root / "src" / "pipelines").is_dir():
+        from reflowfy.cli.utils import console
+
+        console.print(
+            f"⚠️  {Path.cwd()} is not in a reflowfy project (no src/pipelines): the file is "
+            "written here. `reflowfy init` makes a project.",
+            style="yellow",
+            markup=False,
+            soft_wrap=True,
+        )
+    return root
+
+
 def _pipeline_test(name: str, push: bool = False) -> str:
     """The starter test written beside a new pipeline.
 
-    The new pipeline does nothing yet (its hooks raise "not implemented"), so the
-    test is marked as an expected failure. ``strict`` makes it fail the moment the
-    pipeline works, so the marker cannot be left behind by accident.
+    The new pipeline does nothing yet, so while its hooks raise "is not implemented"
+    the test reports an expected failure; once they work it checks what was sent.
 
     For a PushPipeline ``records`` is the pushed input, sent as it is; for any other
     pipeline it replaces the source and is wrapped as built-in sources return it.
@@ -159,7 +176,7 @@ def register(app: typer.Typer) -> None:
         console = Console()
 
         check_name(name, "pipeline")
-        target = Path("src") / "pipelines" / f"{name}.py"
+        target = _project() / "src" / "pipelines" / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
             raise typer.Exit(1)
@@ -261,7 +278,7 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
             markup=False,
         )
 
-        test_file = Path("tests") / f"test_{name}.py"
+        test_file = project_root() / "tests" / f"test_{name}.py"
         if not test_file.exists():
             test_file.parent.mkdir(parents=True, exist_ok=True)
             test_file.write_text(_pipeline_test(name, push))
@@ -277,7 +294,7 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
         console = Console()
 
         check_name(name, "source")
-        target = Path("src") / "sources" / f"{name}.py"
+        target = _project() / "src" / "sources" / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
             raise typer.Exit(1)
@@ -321,7 +338,7 @@ def {name}(**overrides: Any) -> BaseSource:
         console = Console()
 
         check_name(name, "destination")
-        target = Path("src") / "destinations" / f"{name}.py"
+        target = _project() / "src" / "destinations" / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
             raise typer.Exit(1)
@@ -366,7 +383,7 @@ def {name}(**overrides: Any) -> BaseDestination:
         console = Console()
 
         check_name(name, "transformation")
-        target = Path("src") / "transformations" / f"{name}.py"
+        target = _project() / "src" / "transformations" / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
             raise typer.Exit(1)

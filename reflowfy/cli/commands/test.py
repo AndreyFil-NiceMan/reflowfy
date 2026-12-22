@@ -28,7 +28,7 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
     from reflowfy.core.push_pipeline import PushPipeline
-from reflowfy.cli.utils import console, masked
+from reflowfy.cli.utils import console, masked, one_line_load_failures
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.async_utils import run_coroutine_sync
@@ -609,7 +609,9 @@ def register(app: typer.Typer) -> None:
         through the same execution core the worker uses, applies the
         transformations, and reports what each step did.
 
-        Exits non-zero if any batch fails, so it can gate CI.
+        Exits non-zero when the run fails, so it can gate CI. One exception: when only
+        some of a PushPipeline's jobs fail, they are reported (`"ok": false` in --json)
+        and the exit code is 0. In CI pass --fail-fast, which fails on any.
         """
         from rich.panel import Panel
 
@@ -661,7 +663,8 @@ def register(app: typer.Typer) -> None:
         if cwd not in sys.path:
             sys.path.insert(0, cwd)
 
-        resolved = resolve_pipeline(pipeline, no_input=no_input)
+        with one_line_load_failures():
+            resolved = resolve_pipeline(pipeline, no_input=no_input)
         console.print(Panel(f"🧪 Testing [bold]{resolved.name}[/bold]", style="cyan"))
 
         if update_fixture and fixture is None:

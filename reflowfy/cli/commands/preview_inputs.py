@@ -12,6 +12,7 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.cli.select import UNSET, interactive, label, select
+from reflowfy.cli.project import outside_project_note
 from reflowfy.cli.utils import console, masked_value
 from reflowfy.execution.job_runner import preview_runtime_params
 
@@ -95,6 +96,8 @@ def check_project() -> None:
             "[red]Fix the project first: the services would load it the same way "
             "(`reflowfy validate` lists every problem).[/red]"
         )
+        if broken:
+            console.print("[dim]-v shows the traceback.[/dim]")
         raise typer.Exit(1)
 
 
@@ -137,6 +140,8 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
         known = pipeline_registry.list_names()
         if known:
             console.print(f"[dim]Registered pipelines: {', '.join(sorted(known))}[/dim]")
+        elif note := outside_project_note():
+            console.print(note, style="yellow", markup=False, soft_wrap=True)
         raise typer.Exit(1)
 
     if not pipelines:

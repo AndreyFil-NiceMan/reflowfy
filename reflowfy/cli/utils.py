@@ -1,16 +1,39 @@
 """Shared utilities for CLI commands."""
 
+import logging
 import os
 import re
 import shutil
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Generator
 
 import typer
 from rich.console import Console
 
 console = Console()
+
+
+def _drop_traceback(record: logging.LogRecord) -> bool:
+    record.exc_info = None
+    return True
+
+
+@contextmanager
+def one_line_load_failures() -> Generator[None, None, None]:
+    """Discovery logs a file that fails to import with its traceback: right in a service's
+    log, but here the command says itself, file by file, what is wrong, and the import
+    machinery's frames pushed that off the screen. LOG_LEVEL=DEBUG (``-v``) keeps them."""
+    if os.getenv("LOG_LEVEL", "").upper() == "DEBUG":
+        yield
+        return
+    discovery = logging.getLogger("reflowfy.core.pipeline_discovery")
+    discovery.addFilter(_drop_traceback)
+    try:
+        yield
+    finally:
+        discovery.removeFilter(_drop_traceback)
 
 
 def get_package_path() -> Path:

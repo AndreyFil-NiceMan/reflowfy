@@ -156,3 +156,11 @@ def test_generated_transformation_runs_in_a_pipeline(project):
     result = project.cli("test", "taxed", "--no-input", "--dry-run", "-v")
     assert result.code == 0, str(result)
     assert "add_tax" in result.text
+
+
+def test_new_from_a_subfolder_writes_into_the_project(project):
+    inside = project.path / "src" / "pipelines"
+    result = project.cli("new", "transformation", "deep_step", cwd=inside)
+    assert result.code == 0, str(result)
+    assert (project.path / "src/transformations/deep_step.py").is_file()
+    assert not (inside / "src").exists()

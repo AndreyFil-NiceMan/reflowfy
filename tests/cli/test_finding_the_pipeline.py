@@ -113,3 +113,28 @@ def test_a_pipeline_whose_init_raised_says_why(proj):
     result = proj.cli("test", "bad_init", "--no-input")
     assert result.code == 1, str(result)
     assert "missing API key" in result.text
+
+
+def test_from_a_subfolder_a_name_says_where_to_run(proj):
+    result = proj.cli("test", "plain", "--no-input", cwd=proj.path / "src/pipelines")
+    assert result.code == 1, str(result)
+    assert f"run this from {proj.path.resolve()}." in result.out
+
+
+def test_a_broken_file_is_named_in_one_line_and_traced_with_v(proj):
+    proj.write_pipeline("broken", "import definitely_not_a_module_xyz\n")
+    for command in (["test", "plain", "--no-input", "--dry-run"], ["validate"]):
+        result = proj.cli(*command)
+        assert result.code == 1, str(result)
+        assert "No module named 'definitely_not_a_module_xyz'" in result.text
+        assert "Traceback" not in result.text, str(result)
+    traced = proj.cli("test", "plain", "--no-input", "--dry-run", "-v")
+    assert traced.code == 1 and "Traceback" in traced.text, str(traced)
+
+
+def test_a_pipeline_reads_its_secret_from_env_pipelines(proj):
+    proj.write_pipeline("plain", 'from reflowfy import secret\nsecret("CLI_OWN_TOKEN")\n' + P.PLAIN)
+    missing = proj.cli("test", "plain", "--no-input", "--dry-run")
+    assert missing.code == 1 and "CLI_OWN_TOKEN" in missing.text, str(missing)
+    (proj.path / ".env.pipelines").write_text("CLI_OWN_TOKEN=abc\n")
+    assert proj.cli("test", "plain", "--no-input", "--dry-run").code == 0
