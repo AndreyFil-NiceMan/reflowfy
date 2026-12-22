@@ -648,3 +648,24 @@ async def test_resuming_a_slice_outside_a_job_has_no_start_buffer(db, db_file, m
     )
     assert (_ids(sent), slices.taken) == ([1], 1)
     await worker.close()
+
+
+@pytest.mark.parametrize("nested", [False, True])
+async def test_steps_taken_from_the_first_record_keep_the_job_whole(
+    db, db_file, monkeypatch, nested
+):
+    # Kept in the params: the answer for the whole job must not answer for its slices.
+    @transformation("slice_head", per_record=True)
+    def head(record: Any, params: Any, *, first: int) -> Any:
+        return {**record, "first": first}
+
+    def steps(records: Any, params: Any) -> Any:
+        kept = params["kept"] if nested else params
+        return [head(first=kept.setdefault("first", records[0]["id"]))]
+
+    out = _Sent()
+    _use(monkeypatch, out, steps)
+    payload = _payload()
+    payload["metadata"]["runtime_params"] = {"kept": {}, "pushed_records": [{"id": 0}]}
+    assert (await _finish(db, db_file, payload)).state == "completed"
+    assert [r["first"] for r in out.sent] == [0] * 12

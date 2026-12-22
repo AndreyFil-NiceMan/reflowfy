@@ -200,20 +200,27 @@ async def per_record_steps(
     if _decides_steps(pipeline):
         return None
 
-    # One copy for all the questions: a PushPipeline's params hold all its records.
-    params: Dict[str, Any] = {}
+    # Every question starts from the params as they are, as every slice will: what one
+    # answer writes must not reach the next. Only a PushPipeline's records are copied
+    # once for them all (copied per slice, a large job took minutes).
+    pushed: Dict[str, Any] = {}
 
     async def resolve(part: List[Any]) -> List[Any]:
         return as_transformations(
             await call_hook(
                 pipeline.define_transformations,
                 copy.deepcopy(part),
-                params,
+                {
+                    key: pushed[key] if key in pushed else copy.deepcopy(value)
+                    for key, value in runtime_params.items()
+                },
             )
         )
 
     try:
-        params.update(copy.deepcopy(runtime_params))
+        for key in ("records", "pushed_records"):
+            if key in runtime_params:
+                pushed[key] = copy.deepcopy(runtime_params[key])
         # Questions, not runs: starts they ask for are dropped with this buffer.
         with collect_starts():
             steps = await resolve(records)

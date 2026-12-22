@@ -66,6 +66,7 @@ unit = [
     "tests/unit/test_transform_per_slice.py::test_the_whole_job_fallback_reports_the_first_slices_skips",
     "tests/unit/test_transform_per_slice.py::test_a_later_slice_that_runs_no_steps_says_so",
     "tests/unit/test_transform_per_slice.py::test_resuming_a_slice_outside_a_job_has_no_start_buffer",
+    "tests/unit/test_transform_per_slice.py::test_steps_taken_from_the_first_record_keep_the_job_whole",
 ]
 e2e = [
     "tests/e2e/test_transform_per_slice.py::test_every_turn_sends_each_record_once",
