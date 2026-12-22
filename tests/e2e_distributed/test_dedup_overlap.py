@@ -29,19 +29,28 @@ def _wait_until_running(manager: Manager, execution: str) -> None:
 def test_the_overlapping_run_sends_what_the_failed_one_did_not(
     manager: Manager, sink: Sink, channel: str, params: Params
 ):
-    sink.rules(channel, delay_s=6, fail_next=1, fail_status=400)
-    same = params(total=100, per_job=100, stable_identity=True)
-    first = manager.run(PIPELINE, same, enable_duplicate_records=False)
-    _wait_until_running(manager, first)
-    time.sleep(1.5)  # it has claimed its records and waits for the sink's answer
-    second = manager.run(PIPELINE, same, enable_duplicate_records=False)
+    """Kafka may queue the second job behind the first, on the same worker: then the runs do not
+    overlap and there is nothing to wait for. Every try must deliver each record once; it goes
+    on until one try did overlap."""
+    for attempt in range(6):
+        target = f"{channel}-{attempt}"
+        sink.rules(target, delay_s=6, fail_next=1, fail_status=400)
+        same = params(run=target, total=100, per_job=100, stable_identity=True)
+        first = manager.run(PIPELINE, same, enable_duplicate_records=False)
+        _wait_until_running(manager, first)
+        time.sleep(1.5)  # it has claimed its records and waits for the sink's answer
+        second = manager.run(PIPELINE, same, enable_duplicate_records=False)
 
-    assert manager.wait(first)["state"] == "failed"
-    stats = manager.wait(second)
-    assert stats["state"] == "completed", stats
-    assert_exactly_once(sink, channel, ids(100))
-    (job,) = manager.jobs(second)
-    assert job["stats"]["dedup_waits"] >= 1 and job["stats"]["records_deduplicated"] == 0
+        assert manager.wait(first)["state"] == "failed"
+        stats = manager.wait(second)
+        assert stats["state"] == "completed", stats
+        assert_exactly_once(sink, target, ids(100))
+        (job,) = manager.jobs(second)
+        assert job["stats"]["records_deduplicated"] == 0
+        sink.reset(target)
+        if job["stats"].get("dedup_waits", 0) >= 1:
+            return
+    raise AssertionError("no try had the second run wait for the first")
 
 
 def test_many_runs_at_once_send_each_record_once_though_some_fail(
