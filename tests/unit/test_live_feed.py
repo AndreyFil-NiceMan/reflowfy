@@ -149,6 +149,15 @@ class TestFeed:
         await stream.aclose()
         await _stopped(feed)
 
+    async def test_every_open_run_is_followed_however_many(self, sessions):
+        many = live_feed.EXECUTIONS_FOLLOWED + 5
+        _add(sessions, *(_execution(f"open-{n}", "paused", n) for n in range(many)))
+        feed = LiveFeed(sessions)
+        stream = feed.stream(None)
+        assert len((await _next(stream))[1]) == many
+        await stream.aclose()
+        await _stopped(feed)
+
     async def test_viewers_share_one_read_and_a_late_one_gets_everything(self, sessions, caplog):
         caplog.set_level(logging.INFO, logger="reflowfy")
         _add(sessions, _execution("a"))

@@ -494,7 +494,8 @@ async function call<T>(fn: () => Promise<T>): Promise<T> {
 
 /** Execution ids a schedule or the DLQ started, so the list can say how a run began. */
 let startedBy = { schedule: new Set<string>(), dlq: new Set<string>() }
-let watched: Execution[] = []
+/** The executions opened by id: they keep their place when the list no longer has them. */
+const watched = new Set<string>()
 
 async function pollExecutions() {
   const asked = pushes
@@ -505,8 +506,13 @@ async function pollExecutions() {
     return known && pushedSince(r.execution_id, asked) ? known : live.toExecution(r, known, startedBy.schedule, startedBy.dlq)
   })
   const ids = new Set(listed.map((e) => e.execution_id))
-  // An execution opened by id that is older than the page keeps its place.
-  commit({ executions: [...listed, ...watched.filter((e) => !ids.has(e.execution_id))], poll_error: null })
+  // Not in the answer is not gone: it holds the newest ones, as they were when it was asked for.
+  const beside = state.executions.filter(
+    (e) =>
+      !ids.has(e.execution_id) &&
+      (watched.has(e.execution_id) || pushedSince(e.execution_id, asked) || (state.pushed && live.isOpen(e.state))),
+  )
+  commit({ executions: beside.length ? [...listed, ...beside].sort(newestFirst) : listed, poll_error: null })
 }
 
 // ---- Live updates: GET /events -----------------------------------------------------------------
@@ -538,7 +544,7 @@ function applyStats(s: A.ExecutionStats) {
   const id = s.execution_id
   const current = state.executions.find((e) => e.execution_id === id)
   const next = live.withStats(current ?? live.toExecution(s, undefined, startedBy.schedule, startedBy.dlq), s)
-  if (!current) watched = [...watched.filter((e) => e.execution_id !== id), next]
+  watched.add(id)
   commit({ executions: current ? state.executions.map((e) => (e.execution_id === id ? next : e)) : [...state.executions, next] })
 }
 

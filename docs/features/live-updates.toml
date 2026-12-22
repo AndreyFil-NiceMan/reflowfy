@@ -10,7 +10,8 @@ told to stop ends its open streams first, and any opened after that at once, so 
 
 The console follows it (outside the feature gates, same change; `ui/src/api/events.ts`, `store.ts`):
 one stream per tab, closed while the tab is hidden, polling only while no stream is open, and an
-answer asked for before an event never put over it. Its tests: `ui/tests/unit/liveUpdates.test.ts`
+answer asked for before an event never put over it (nor a run told since taken off the list for
+being missing from it; an open run older than the list's page stays while the stream tells it). Its tests: `ui/tests/unit/liveUpdates.test.ts`
 (vitest) and `ui/tests/e2e/live/live.spec.ts` in a browser against the e2e stack."""
 source = [
     "reflowfy/reflow_manager/live_feed.py",
@@ -28,6 +29,7 @@ unit = [
     "tests/unit/test_live_feed.py::TestFeed::test_the_run_asked_for_comes_with_its_stats",
     "tests/unit/test_live_feed.py::TestFeed::test_an_unknown_execution_only_has_no_stats",
     "tests/unit/test_live_feed.py::TestFeed::test_an_open_run_older_than_the_list_is_followed",
+    "tests/unit/test_live_feed.py::TestFeed::test_every_open_run_is_followed_however_many",
     "tests/unit/test_live_feed.py::TestFeed::test_viewers_share_one_read_and_a_late_one_gets_everything",
     "tests/unit/test_live_feed.py::TestFeed::test_a_slow_viewer_is_sent_the_latest_state_not_a_backlog",
     "tests/unit/test_live_feed.py::TestFeed::test_the_jobs_of_an_ended_run_are_not_counted_again",

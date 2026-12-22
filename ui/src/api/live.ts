@@ -157,6 +157,9 @@ export function fromHistory(r: A.HistoryExecution, prev: Execution | undefined, 
 
 const ZERO_JOBS: Record<JobState, number> = { pending: 0, dispatched: 0, running: 0, completed: 0, failed: 0, deduplicated: 0, cancelled: 0 }
 
+/** Not ended: it can still change. */
+export const isOpen = (state: Execution['state']) => state === 'running' || state === 'paused' || state === 'pending'
+
 /** A row of `GET /executions`. The list carries finished-job counts only; the in-flight split
  * comes from `/stats` once the execution is open (`withStats`). */
 export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.ExecutionRow['runtime_params'] }, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>): Execution {
@@ -168,7 +171,7 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
   const deduplicated = r.deduplicated_jobs
   const finished = completed + failed + deduplicated
   const rest = Math.max(0, total - finished)
-  const open = state === 'running' || state === 'paused' || state === 'pending'
+  const open = isOpen(state)
   // Keep the split /stats gave while the totals agree; otherwise show what the row says.
   const jobs: Record<JobState, number> =
     prev && prev.total_jobs === total && prev.jobs.completed === completed && prev.jobs.failed === failed

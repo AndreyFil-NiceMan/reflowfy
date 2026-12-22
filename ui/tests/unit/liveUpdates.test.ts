@@ -154,6 +154,71 @@ describe('the stream', () => {
   })
 })
 
+describe('the list, still read now and then', () => {
+  /** The next answers of the list wait until the function it returns is called. */
+  function holdTheList() {
+    let answer = () => {}
+    const real = vi.mocked(fetch).getMockImplementation()
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const response = await real!(url, init)
+      if (/\/executions(\?|$)/.test(String(url))) await new Promise<void>((go) => (answer = go))
+      return response
+    })
+    return () =>
+      act(async () => {
+        answer()
+        await vi.advanceTimersByTimeAsync(1)
+      })
+  }
+
+  it('does not undo what was pushed after it was asked for', async () => {
+    const { api, state, streams } = await following()
+    await send(streams[0], 'executions', [row({})])
+    const answer = holdTheList()
+    const before = lists(api)
+    await pass(15_000)
+    expect(lists(api)).toBe(before + 1) // asked, not answered
+
+    // One that has already ended, so nothing but its event says it is there.
+    const fresh = row({ execution_id: 'e-new-0009', state: 'completed', created_at: ago(0) })
+    await send(streams[0], 'executions', [fresh, row({ jobs_completed: 9 })])
+    await answer()
+
+    expect(state().executions.map((e) => e.execution_id)).toEqual(['e-new-0009', 'e-run-0001', 'e-done-0002', 'e-old-0003'])
+    expect(state().executions[1].jobs.completed).toBe(9)
+  })
+
+  it('keeps an open run older than the page while it is followed, and drops it once it ended', async () => {
+    const { api, state, streams } = await following()
+    const has = () => state().executions.some((e) => e.execution_id === 'e-ancient-01')
+    const ancient = { execution_id: 'e-ancient-01', created_at: ago(60 * 24 * 9) }
+    await send(streams[0], 'executions', [row({ ...ancient, state: 'paused' })])
+    const before = lists(api)
+    await pass(16_000)
+    expect(lists(api)).toBeGreaterThan(before)
+    expect(has()).toBe(true)
+
+    await send(streams[0], 'executions', [row({ ...ancient, state: 'cancelled' })])
+    expect(has()).toBe(true)
+    await pass(16_000)
+    expect(has()).toBe(false)
+  })
+
+  it('keeps the latest stats of a run opened by id that it does not have', async () => {
+    const { api, store, state, streams } = await following()
+    const old = execution({ execution_id: 'e-ancient-01', created_at: ago(60 * 24 * 9) })
+    const page = renderHook(() => store.useWatchExecution('e-ancient-01'))
+    await waitFor(() => expect(last(streams).execution).toBe('e-ancient-01'))
+    await send(last(streams), 'execution', { ...stats(old), jobs_running: 5 })
+    await send(last(streams), 'execution', { ...stats(old), jobs_running: 6 })
+    page.unmount()
+    const before = lists(api)
+    await pass(16_000)
+    expect(lists(api)).toBeGreaterThan(before)
+    expect(state().executions.find((e) => e.execution_id === 'e-ancient-01')?.jobs.running).toBe(6)
+  })
+})
+
 describe('the run on the screen', () => {
   it('has its stats pushed, over the one stream there is', async () => {
     const { api, store, state, streams } = await following()
