@@ -122,9 +122,9 @@ def _loads(code: types.CodeType, name: str) -> bool:
     return any(isinstance(const, types.CodeType) and _loads(const, name) for const in inner)
 
 
-def misspellings(pipeline: Any) -> List[str]:
+def misspellings(pipeline: object) -> List[str]:
     """Each setting or hook of ``pipeline`` that is a typo of reflowfy's, as a line to show."""
-    cls: type = type(pipeline)
+    cls = type(pipeline)
     return [
         f"{cls.__name__}.{written} has no effect; did you mean {meant}? "
         "(if it is a name of your own, start it with _)"

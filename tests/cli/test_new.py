@@ -128,40 +128,30 @@ def test_generated_pipelines_type_check(project, import_root):
     errors = [d for d in report["generalDiagnostics"] if d["severity"] == "error"]
     assert errors == [], json.dumps(errors, indent=1)
 
-
-def test_a_new_project_reports_mistakes_as_you_type(project, import_root):
-    """init turns type checking on: with the project's own settings its files are clean, and
-    a forgotten return and a misspelled hook (the templates' @override) are errors."""
-    pyright = shutil.which("pyright", path=str(Path(sys.executable).parent))
-    if pyright is None:
-        pytest.skip("pyright is not installed")
-    _new(project, "pipeline", "orders")
+    # The settings init writes turn the same checks on for the author: a forgotten return
+    # and a misspelled hook (the templates' @override) are errors in a new project.
+    (project.path / "pyrightconfig.json").unlink()
     settings = project.path / "pyproject.toml"
     text = settings.read_text()
     assert 'extraPaths = ["src"]' in text
     # An editable install cannot be followed; a user's project has reflowfy in its .venv.
-    settings.write_text(
-        text.replace('extraPaths = ["src"]', f'extraPaths = ["src", "{import_root}"]')
-    )
-    env = {k: v for k, v in project.env.items() if "proxy" not in k.lower()}
-    env.update({k: v for k, v in os.environ.items() if "proxy" in k.lower()})
+    paths = f'extraPaths = ["src", "{import_root}"]'
+    settings.write_text(text.replace('extraPaths = ["src"]', paths))
 
-    def errors() -> list[str]:
+    def said() -> list[str]:
         argv = [pyright, "--outputjson", "--pythonpath", sys.executable]
-        report = json.loads(run(argv, project.path, env).out)
-        found = [d for d in report["generalDiagnostics"] if d["severity"] == "error"]
-        return [f"{Path(d['file']).name}: {d['message']}" for d in found]
+        found = json.loads(run(argv, project.path, env).out)["generalDiagnostics"]
+        return [d["message"] for d in found if d["severity"] == "error"]
 
-    assert errors() == []
-
+    assert said() == []
     orders = project.path / "src/pipelines/orders.py"
     code = orders.read_text().replace("def define_transformations(", "def define_transformation(")
     raises = 'raise PipelineError("define_source is not implemented for orders")'
     assert raises in code
     orders.write_text(code.replace(raises, "print(runtime_params)"))
-    said = "\n".join(errors())
-    assert 'Method "define_transformation" is marked as override' in said, said
-    assert "must return value on all code paths" in said, said
+    errors = "\n".join(said())
+    assert 'Method "define_transformation" is marked as override' in errors, errors
+    assert "must return value on all code paths" in errors, errors
 
 
 def test_generated_transformation_runs_in_a_pipeline(project):
