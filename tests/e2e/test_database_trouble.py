@@ -231,3 +231,36 @@ def test_a_manager_stopped_during_a_job_leaves_it_to_the_next_one(
     stats = _wait(manager, execution_id, timeout=90)
     assert (stats["state"], stats["jobs_completed"]) == ("completed", 2), stats
     assert _written(run) == {1: 1, 2: 1}
+
+
+def test_runs_outlive_a_database_outage(manager: httpx.Client) -> None:
+    sending = _run_key()
+    sent = _start(manager, run=sending, slices=12, job_seconds=1)
+    planned = _start(manager, run=_run_key(), slices=15, slice_seconds=1)
+    deadline = time.time() + 30
+    while not _job_states(manager, sent)["running"]:
+        assert time.time() < deadline, "no job started"
+        time.sleep(POLL_INTERVAL)
+
+    postgres = "reflofy-e2e-postgres"
+    subprocess.run(["docker", "kill", postgres], check=True, stdout=subprocess.DEVNULL)
+    try:
+        time.sleep(8)
+    finally:
+        subprocess.run(["docker", "start", postgres], check=True, stdout=subprocess.DEVNULL)
+    while True:
+        try:
+            _sql("SELECT 1")
+            break
+        except psycopg2.OperationalError:
+            assert time.time() < deadline + 60, "PostgreSQL did not come back"
+            time.sleep(POLL_INTERVAL)
+
+    stats = _wait(manager, sent)
+    assert (stats["state"], stats["jobs_completed"]) == ("completed", 12), stats
+    assert _written(sending) == {n: 1 for n in range(1, 13)}
+    # A plan cannot go on where it stopped, so that run ends, saying why, once there is a
+    # database to write it to. It used to stay ``running`` for good.
+    stats = _wait(manager, planned)
+    assert stats["state"] == "failed" and "OperationalError" in stats["error_message"], stats
+    assert "pending" not in _job_states(manager, planned)

@@ -112,7 +112,10 @@ unit = [
     "tests/unit/test_database_trouble.py::test_a_resume_waits_the_database_out",
     "tests/unit/test_database_trouble.py::test_a_resume_with_nothing_left_settles_on_the_counts_it_read",
 ]
-e2e = ["tests/e2e/test_database_trouble.py::test_pause_and_resume_during_a_job_finishes_the_run_and_writes_once"]
+e2e = [
+    "tests/e2e/test_database_trouble.py::test_runs_outlive_a_database_outage",
+    "tests/e2e/test_database_trouble.py::test_pause_and_resume_during_a_job_finishes_the_run_and_writes_once",
+]
 e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_connection_ended_while_sent_jobs_are_marked_does_not_fail_the_run"]
 [cover.observability]
 logs = ["mark_sent_error", "resume_db_error", "rollback_error", "sent_jobs_unmarked"]
@@ -237,6 +240,14 @@ unit = [
     "tests/unit/test_worker_never_stuck.py::TestARealStop::test_the_second_sigterm_ends_the_process",
 ]
 e2e = [
+    "tests/e2e/test_start_pipeline.py::test_a_push_pipeline_class_as_the_destination",
+    "tests/e2e/test_start_pipeline.py::test_start_pipeline_starts_the_child_with_the_records",
+    "tests/e2e/test_typed_records.py::TestTypedRecords::test_skip_drops_the_invalid_record_and_delivers_the_rest",
+    "tests/e2e/test_typed_records.py::TestTypedRecords::test_validate_steps_fails_the_step_that_broke_its_return_type",
+    "tests/e2e/test_streaming_source.py::test_records_arrive_and_the_async_hook_decides",
+    "tests/e2e/test_framework_gaps.py::TestTransformations::test_options_declined_step_and_skipped_records",
+    "tests/e2e/destinations/test_record_destination.py::test_unknown_regions_are_skipped_and_the_rest_is_sent",
+
     "tests/e2e/test_step_fetch.py::TestStepFetch::test_each_kind_of_step_reads_its_source","tests/e2e/test_worker_never_stuck.py::test_the_job_fails_with_its_own_error_and_the_next_one_runs"]
 e2e_dist = ["tests/e2e_distributed/test_worker_never_stuck.py::test_the_workers_outlive_the_jobs_code"]
 e2e_exempt = { "reflowfy/worker/main.py:11-98" = "the worker's entry point: tests/e2e runs in local mode, with no worker service; the distributed stack runs it, and test_worker_main.py covers it" }
