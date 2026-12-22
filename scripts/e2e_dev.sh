@@ -25,8 +25,8 @@
 # that suite's pipelines loaded. tests/e2e also runs in it (over Kafka).
 #
 # What it does NOT test, unlike the full run: the wheel, `reflowfy init` as a user
-# runs it, the scaffolded Dockerfiles and `uv sync --locked` in the images. CI, the
-# nightly workflow and `scripts/feature_gate.py run e2e` use the full run; run it
+# runs it, the scaffolded Dockerfiles and `uv sync --locked` in the images.
+# `scripts/feature_gate.py run e2e` uses the full run; run it
 # once before calling a feature done. Not supported here: E2E_COVERAGE_DIR.
 #
 # Shares e2e_workspace/, the container names and the lock with the full run: only
@@ -361,7 +361,7 @@ set_mode() {
     echo "$want" > "$WORKSPACE/$MODE_FILE"
 }
 
-# What tests/e2e_distributed reads (the same values as the nightly workflow).
+# What tests/e2e_distributed reads.
 export_dist_env() {
     # `-p tests.e2e_distributed.long_first` is imported before pytest adds the rootdir.
     export PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}"
