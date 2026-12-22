@@ -2,13 +2,10 @@
 project's preview prints and locks."""
 
 import json
-import shutil
 import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
-
-import pytest
 
 from tests.cli import test_init as init_cases
 
@@ -87,7 +84,6 @@ def check_run_build_and_addresses(project: Any) -> None:
         subprocess.run(["docker", "image", "rm", "-f", f"{name}-built"], capture_output=True)
 
 
-@pytest.mark.skipif(shutil.which("docker") is None, reason="needs docker")
 def test_run_reuses_the_build_cache_and_says_where_the_stack_is(project):
     check_run_build_and_addresses(project)
 
@@ -161,7 +157,6 @@ class SomeJobs(AbstractPipeline[RuntimeParams]):
 """
 
 
-@pytest.mark.skipif(not WORKSPACE.exists(), reason="needs the e2e_workspace the script scaffolds")
 def test_the_locked_project_has_the_test_tools_and_the_images_do_not():
     """The workspace is a scaffolded project locked by `uv lock`: its dev group brings
     pytest for `uv run pytest`, and `--no-dev`, as the images sync, leaves it out."""
