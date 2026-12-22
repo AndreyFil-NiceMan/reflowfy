@@ -256,6 +256,40 @@ class TestValuesThatDoNotFit:
         assert [r["outcome"] for r in clickhouse.rows["job_outcomes"]].count("skipped") == 1
 
 
+class TestARunThatEndedBeforeItsJobs:
+    def test_its_row_is_sent_again_with_the_jobs_that_finished_after_it(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        """Cancelled with jobs in hand: they finish after the run's row was copied."""
+        run = add_execution(db, state="cancelled", seconds=10)
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        add_job(db, "j1", seconds=60)
+        add_job(db, "j2", seconds=61)
+        run.records_out = 4
+        db.commit()
+        before = metrics.analytics_rows_synced_total.labels(stream=EXECUTIONS)._value.get()
+        sync.tick()
+        first, last = clickhouse.rows["executions"]  # the two jobs send it once
+        assert (first["jobs_completed"], last["jobs_completed"]) == (0, 2)
+        assert last["records_out"] == 4
+        # The same key: the table keeps the newest
+        assert first["completed_at"] == last["completed_at"]
+        assert mark(db, EXECUTIONS) == (NOW + timedelta(seconds=10), "e1")
+        after = metrics.analytics_rows_synced_total.labels(stream=EXECUTIONS)._value.get()
+        assert after == before + 1
+        sync.tick()
+        assert len(clickhouse.rows["executions"]) == 2
+
+    def test_a_run_whose_jobs_ended_long_before_it_is_sent_once(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_job(db, "j1", seconds=1)
+        add_execution(db, state="failed", seconds=100)
+        make_sync(factory, clickhouse).tick()
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
+
+
 class TestLateRows:
     def test_a_row_committed_behind_the_watermark_is_sent_once(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse

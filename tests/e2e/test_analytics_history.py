@@ -6,6 +6,8 @@ stack, tables made by ``reflowfy analytics init`` in scripts/e2e_lib.sh).
 - ``/retry-failed`` right after the end has the sync copy the failure first: the
   re-run's failure is a second row. With ClickHouse down it answers 409, and
   ``force=true`` retries all the same (ClickHouse stopped: serial).
+- A run cancelled with a job in hand: its row counts that job once it has finished.
+- A number its column cannot hold is copied as the column's limit, and the copy goes on.
 - A job's child-run requests (``pipeline_starts``) are history too, and a retried job's
   error history.
 - A row ClickHouse lost behind the watermark is sent again (the overlap; serial).
@@ -47,9 +49,9 @@ def client(check_reflow_manager: Any) -> Iterator[httpx.Client]:
         yield c
 
 
-def _run(client: httpx.Client, records: List[Dict[str, Any]]) -> str:
+def _run(client: httpx.Client, records: List[Dict[str, Any]], pipeline: str = PIPELINE) -> str:
     response = client.post(
-        "/run", json={"pipeline_name": PIPELINE, "runtime_params": {"records": records}}
+        "/run", json={"pipeline_name": pipeline, "runtime_params": {"records": records}}
     )
     assert response.status_code == 202, response.text
     return str(response.json()["execution_id"])
@@ -163,6 +165,44 @@ def _hourly_jobs() -> int:
         p=PIPELINE,
     )
     return int(rows[0]["n"]) if rows else 0
+
+
+def test_a_cancelled_runs_row_counts_the_job_that_finished_after_it(client: httpx.Client) -> None:
+    execution_id = _run(client, [{"id": 1, "seconds": 6}, {"id": 2}])
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        if [j["state"] for j in _postgres_jobs(execution_id)] == ["running"]:
+            break
+        time.sleep(POLL_INTERVAL)
+    assert client.post(f"/executions/{execution_id}/cancel").status_code == 200
+    wait_until_copied([execution_id])  # as it was at the cancel: the job still running
+    [job] = _postgres_jobs(execution_id)
+    assert job["state"] == "running", job
+
+    wait_until_copied([job["job_id"]], "job_outcomes", "job_id")
+    [run] = query(
+        f"SELECT state, jobs_completed, records_out FROM {DATABASE}.executions FINAL "
+        "WHERE execution_id = {id:String}",
+        id=execution_id,
+    )
+    assert (run["state"], int(run["jobs_completed"]), int(run["records_out"])) == (
+        "cancelled",
+        1,
+        2,
+    )
+
+
+def test_a_number_its_column_cannot_hold_does_not_stop_the_copy(client: httpx.Client) -> None:
+    execution_id = _run(client, [{"id": 1}], pipeline="e2e_analytics_wide")
+    assert _ended(client, execution_id)["state"] == "completed"
+    [job] = _postgres_jobs(execution_id)
+    wait_until_copied([job["job_id"]], "job_outcomes", "job_id")
+    [step] = query(
+        f"SELECT concurrency FROM {DATABASE}.job_steps FINAL "
+        "WHERE execution_id = {id:String} AND step_name = 'e2e_history_wide'",
+        id=execution_id,
+    )
+    assert int(step["concurrency"]) == 65_535
 
 
 def test_a_retried_failure_adds_a_second_row(client: httpx.Client) -> None:

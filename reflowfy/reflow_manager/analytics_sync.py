@@ -31,7 +31,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import Text, and_, cast, exists, func, or_, select, update
+from sqlalchemy import Text, and_, case, cast, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import QueryableAttribute, Session, defer, undefer
 from sqlalchemy.sql.elements import ColumnElement
@@ -157,14 +157,20 @@ class _Executions(_Stream):
         ]
 
 
+#: How a run ends while it still has jobs running.
+_ENDED_BY_HAND = (ExecutionState.CANCELLED, ExecutionState.FAILED)
+
+
 class _Jobs(_Stream):
     name = JOBS
     key_table = "job_outcomes"
     key_columns = ("job_id", "completed_at")
 
-    def __init__(self, traceback_max_chars: int) -> None:
+    def __init__(self, traceback_max_chars: int, overlap_seconds: int = 0) -> None:
         super().__init__(Job.completed_at, Job.job_id)
         self.traceback_max_chars = traceback_max_chars
+        self.overlap = timedelta(seconds=overlap_seconds)
+        self.executions = _Executions()
 
     def finished(self) -> ColumnElement[bool]:
         return and_(Job.state.in_(FINISHED_JOB_STATES), self.ts.is_not(None))
@@ -172,14 +178,25 @@ class _Jobs(_Stream):
     def read(self, db: Session, where: ColumnElement[bool], limit: Optional[int]) -> List[_Read]:
         # The payload stays in Postgres (a push job's holds its records): never loaded.
         query = (
-            select(Job, Execution.pipeline_name, Execution.depth)
+            select(
+                Job,
+                Execution.pipeline_name,
+                Execution.depth,
+                # Cancelled or failed by hand, a run ends before its jobs in hand do.
+                case(
+                    (Execution.state.in_(_ENDED_BY_HAND), Execution.completed_at),
+                ).label("ended_at"),
+            )
             .join(Execution, Job.execution_id == Execution.execution_id)
             .options(defer(Job.job_payload))
             .where(self.finished(), where)
             .order_by(self.ts, self.id)
         )
         reads: List[_Read] = []
-        for job, pipeline_name, depth in db.execute(query.limit(limit) if limit else query):
+        outlasted: Dict[str, _Read] = {}  # execution id -> its last job in this batch
+        for job, pipeline_name, depth, ended_at in db.execute(
+            query.limit(limit) if limit else query
+        ):
             public = redact_row(job.summary_dict())
             reads.append(
                 _Read(
@@ -194,6 +211,15 @@ class _Jobs(_Stream):
                     },
                 )
             )
+            # Within the overlap too: its transaction may have committed after the run's end
+            if ended_at is not None and job.completed_at >= ended_at - self.overlap:
+                outlasted[job.execution_id] = reads[-1]
+        if outlasted:
+            # The run was copied when it ended, and its counts moved since: its row goes
+            # again with the jobs, and the newest copy is the one read.
+            again = self.executions.read(db, Execution.execution_id.in_(outlasted), None)
+            for execution in again:
+                outlasted[execution.key[1]].tables.update(execution.tables)
         return reads
 
 
@@ -305,7 +331,7 @@ class AnalyticsSync(PeriodicTask):
         self._client: Optional[HistoryClient] = None
         self._streams: Dict[str, _Stream] = {
             EXECUTIONS: _Executions(),
-            JOBS: _Jobs(settings.traceback_max_chars),
+            JOBS: _Jobs(settings.traceback_max_chars, settings.sync_overlap_seconds),
             STARTS: _Starts(),
         }
         self._failures = 0
@@ -673,7 +699,7 @@ class AnalyticsSync(PeriodicTask):
                 f"{self.settings.database}.{table}", rows, schema.COLUMNS[table], f"{token}:{table}"
             )
             metrics.analytics_rows_synced_total.labels(
-                stream="job_steps" if table == "job_steps" else stream.name
+                stream=stream.name if table == stream.key_table else table
             ).inc(len(rows))
 
     @staticmethod
