@@ -86,11 +86,8 @@ def call_user_code(fn: Callable[..., T], *args: Any) -> T:
         raise UserCodeError(exc) from exc
 
 
-def _being_cancelled() -> bool:
-    """Whether someone asked the current task to stop. Unknown before Python 3.11: yes
-    (the worker then finds out itself, see ``WorkerExecutor._run_job``)."""
-    cancelling = getattr(asyncio.current_task(), "cancelling", None)
-    return cancelling is None or cancelling() > 0
+# ``Task.cancelling()``, Python 3.11: whether someone asked a task to stop.
+_KNOWS_CANCELLING = hasattr(asyncio.Task, "cancelling")
 
 
 async def await_user_code(call: Awaitable[T]) -> T:
@@ -100,6 +97,22 @@ async def await_user_code(call: Awaitable[T]) -> T:
     sibling record failed, a timeout). ``KeyboardInterrupt`` passes too: on the event loop
     it is Ctrl-C.
     """
+    if _KNOWS_CANCELLING:
+        return await _await_user_code(call)
+    # Python 3.10: in a task of its own, only a cancel of ours is raised by the wait.
+    task = asyncio.ensure_future(_await_user_code(call))
+    try:
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+    if task.cancelled():
+        raise UserCodeError(asyncio.CancelledError())
+    return task.result()
+
+
+async def _await_user_code(call: Awaitable[T]) -> T:
     try:
         return await call
     except ForcedExit:
@@ -107,7 +120,8 @@ async def await_user_code(call: Awaitable[T]) -> T:
     except SystemExit as exc:
         raise UserCodeError(exc) from exc
     except asyncio.CancelledError as exc:
-        if _being_cancelled():
+        task: Any = asyncio.current_task()
+        if not _KNOWS_CANCELLING or task.cancelling():
             raise
         raise UserCodeError(exc) from exc
 

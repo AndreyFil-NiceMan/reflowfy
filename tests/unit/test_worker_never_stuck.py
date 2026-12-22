@@ -193,6 +193,14 @@ BATCH = [
 ]
 
 
+@pytest.fixture(params=["this Python", "3.10"])
+def cancelling(request, monkeypatch) -> None:
+    """Python 3.10 has no ``Task.cancelling()``."""
+    if request.param == "3.10":
+        monkeypatch.setattr(async_utils, "_KNOWS_CANCELLING", False)
+
+
+@pytest.mark.usefixtures("cancelling")
 class TestTheWorkerOutlivesTheCode:
     @pytest.mark.parametrize("fn, error_type", BATCH, ids=lambda v: getattr(v, "__name__", v))
     async def test_a_batch_step_fails_its_job_only(self, worker, monkeypatch, fn, error_type):
@@ -274,19 +282,8 @@ class TestTheWorkerOutlivesTheCode:
         with pytest.raises(UserCodeError, match="SystemExit"):
             await call_hook(leave_async)
 
-    async def test_python_3_10_cannot_tell_so_the_worker_does(self, worker, monkeypatch):
-        """No Task.cancelling() there: the step lets the error through, the job still fails."""
-        monkeypatch.setattr(async_utils, "_being_cancelled", lambda: True)
-        register(monkeypatch, Pipe(transformation("ns_310")(leak_cancelled)))
 
-        assert await worker.execute_job(payload("never_stuck")) is False
-
-        assert worker.saved[0].error_type == "CancelledError"
-        monkeypatch.undo()
-        monkeypatch.setattr(asyncio, "current_task", lambda: object())
-        assert async_utils._being_cancelled() is True
-
-
+@pytest.mark.usefixtures("cancelling")
 class TestARealStop:
     """The worker's own end still leaves the job to another delivery, as it did."""
 
