@@ -4,19 +4,18 @@ import pytest
 
 from tests.cli.authoring_mistakes import pipeline
 
+FORGOTTEN = [
+    ("define_source", "mock_source(data=[{'id': 1}])", "did it forget `return`?"),
+    ("define_destination", "console_destination()", "did it forget `return`?"),
+    ("define_transformations", "pass", "return [] for no steps"),
+]
+
 
 def flat(result) -> str:
     return " ".join(result.text.split())
 
 
-@pytest.mark.parametrize(
-    ("hook", "body", "says"),
-    [
-        ("define_source", "mock_source(data=[{'id': 1}])", "did it forget `return`?"),
-        ("define_destination", "console_destination()", "did it forget `return`?"),
-        ("define_transformations", "pass", "return [] for no steps"),
-    ],
-)
+@pytest.mark.parametrize(("hook", "body", "says"), FORGOTTEN)
 def test_a_forgotten_return_names_the_hook_and_its_line(project, hook, body, says):
     path = project.write_pipeline("orders", pipeline("orders", **{hook: body}))
     line = next(n for n, text in enumerate(path.read_text().splitlines(), 1) if hook in text)
@@ -92,11 +91,39 @@ def test_a_misspelled_hook_is_one_short_error(project):
 def test_a_failed_import_is_one_line_with_the_authors_line(project):
     project.write_pipeline("orders", "import json\n\nimport pandaz\n")
 
-    for command in (("test", "simple_test_pipeline", "--no-input"), ("validate",)):
+    for command in (("test", "my_pipeline", "--no-input"), ("validate",)):
         result = project.cli(*command)
         assert result.code == 1, str(result)
         assert "No module named 'pandaz' (line 3)" in flat(result), str(result)
         assert "Traceback" not in result.text and "importlib" not in result.text
 
-    loud = project.cli("test", "simple_test_pipeline", "--no-input", "-v")
+    loud = project.cli("test", "my_pipeline", "--no-input", "-v")
     assert "Traceback" in loud.text, str(loud)
+
+
+def test_a_file_outside_the_project_says_why_its_pipeline_is_missing(project):
+    raising = pipeline("orders", __init__="raise KeyError('ES_URL')").replace(
+        "__init__(self, records: Any, runtime_params: Any) -> Any", "__init__(self) -> None"
+    )
+    path = project.write("scratch/orders.py", raising)
+
+    result = project.cli("test", str(path), "--no-input", "--dry-run")
+
+    assert result.code == 1, str(result)
+    assert "Pipeline 'orders' failed to register: KeyError: 'ES_URL'" in flat(result), str(result)
+    assert "scratch/orders.py, line" in flat(result), str(result)
+
+    taken = project.write("scratch/taken.py", pipeline("my_pipeline"))
+    result = project.cli("test", str(taken), "--no-input", "--dry-run")
+    assert result.code == 1, str(result)
+    assert "'my_pipeline' is used by 2 classes" in flat(result), str(result)
+
+
+def test_a_setting_the_author_reads_is_not_a_misspelling(project):
+    reads = "return self.rate_limits['eu']"
+    text = pipeline("orders", settings="rate_limits = {'eu': 600}", define_rate_limit=reads)
+    text = text.replace("define_rate_limit(self, records: Any, ", "define_rate_limit(self, ")
+    project.write_pipeline("orders", text)
+
+    assert project.cli("test", "orders", "--no-input", "--dry-run").code == 0
+    assert project.cli("validate").code == 0

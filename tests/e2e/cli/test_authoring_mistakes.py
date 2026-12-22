@@ -1,18 +1,39 @@
 """The `reflowfy` executable on a pipeline with a mistake, with the services up.
 
-Every case of tests/cli/test_authoring_mistakes.py runs here too (the gate measures the CLI
-in this suite), plus the one that needs a service: a misspelled limit is refused before
-anything is sent.
+The cases of tests/cli/test_authoring_mistakes.py run here too (the gate measures the CLI in
+this suite), plus the one that needs a service: a misspelled limit is refused before anything
+is sent.
 """
 
 import uuid
 
 import httpx
 
+from tests.cli import test_authoring_mistakes as cases
 from tests.cli.authoring_mistakes import pipeline
-from tests.cli.test_authoring_mistakes import *  # noqa: F401,F403
-from tests.cli.test_authoring_mistakes import flat
 from tests.e2e.cli.conftest import WEBHOOK, live_env
+
+
+def test_a_hook_that_returned_nothing_usable_is_shown_at_its_line(project):
+    for hook, body, says in cases.FORGOTTEN:
+        cases.test_a_forgotten_return_names_the_hook_and_its_line(project, hook, body, says)
+    cases.test_a_plain_function_as_a_step_says_to_decorate_it(project)
+
+
+def test_a_misspelled_name_is_refused_and_the_authors_own_is_not(project):
+    cases.test_a_misspelled_setting_stops_test_and_validate(project)
+    cases.test_a_name_of_the_authors_own_is_left_alone(project)
+    cases.test_a_setting_the_author_reads_is_not_a_misspelling(project)
+
+
+def test_a_pipeline_that_did_not_register_says_why(project):
+    cases.test_a_pipeline_without_a_name_is_reported(project)
+    cases.test_a_misspelled_hook_is_one_short_error(project)
+    cases.test_a_failed_import_is_one_line_with_the_authors_line(project)
+
+
+def test_a_file_outside_the_project_says_why_its_pipeline_is_missing(project):
+    cases.test_a_file_outside_the_project_says_why_its_pipeline_is_missing(project)
 
 
 def test_a_misspelled_limit_sends_nothing(project):
@@ -27,7 +48,7 @@ def test_a_misspelled_limit_sends_nothing(project):
     project.write_pipeline("orders", text)
     refused = project.cli("test", "orders", "--no-input", env=live_env())
     assert refused.code == 1, str(refused)
-    assert "did you mean record_rate_limit?" in flat(refused)
+    assert "did you mean record_rate_limit?" in cases.flat(refused)
     assert sent() == 0
 
     project.write_pipeline("orders", text.replace("record_ratelimit = 5", "rate_limit = 600"))

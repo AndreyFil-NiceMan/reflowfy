@@ -200,9 +200,10 @@ class PipelineMeta(ABCMeta):
             # Check if this is a concrete pipeline with a name
             if "name" in namespace and namespace["name"]:
                 pipeline_name = namespace["name"]
-                unfinished = missing_hooks_error(cls)
+                unfinished = None
 
                 try:
+                    unfinished = missing_hooks_error(cls)
                     if unfinished is not None:
                         raise unfinished
                     instance = cls()

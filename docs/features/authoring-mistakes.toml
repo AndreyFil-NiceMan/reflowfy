@@ -13,23 +13,34 @@ source = [
     "reflowfy/execution/job_runner.py",
     "reflowfy/execution/transformation_runner.py",
     "reflowfy/testing/runner.py",
+    "reflowfy/testing/fixtures.py",
     "reflowfy/cli/commands/preview_report.py",
     "reflowfy/cli/commands/test.py",
 ]
 unit = [
-    "tests/unit/test_authoring_checks.py",
-    "tests/unit/test_literal_values.py",
-    "tests/unit/test_transformation_authoring.py",
-    "tests/unit/test_async_transformations.py",
-    "tests/unit/test_skip_extra_logging.py",
-    "tests/unit/test_step_retry.py",
-    "tests/unit/test_cli_gaps.py",
+    "tests/unit/test_authoring_checks.py::TestReturnedNone::test_the_error_names_the_hook_and_carries_its_line",
+    "tests/unit/test_authoring_checks.py::TestReturnedNone::test_the_line_of_a_decorated_hook_is_its_def",
+    "tests/unit/test_authoring_checks.py::TestReturnedNone::test_define_jobs_in_a_users_own_test",
+    "tests/unit/test_authoring_checks.py::TestReturnedNone::test_define_jobs",
+    "tests/unit/test_authoring_checks.py::TestReturnedNone::test_the_source_of_a_push_pipeline",
+    "tests/unit/test_authoring_checks.py::TestReturnedNone::test_a_destination_is_needed_only_for_records",
+    "tests/unit/test_authoring_checks.py::TestReturnedNone::test_steps",
+    "tests/unit/test_authoring_checks.py::TestReturnedNone::test_a_plain_function_is_not_a_step",
+    "tests/unit/test_literal_values.py::test_a_resumed_jobs_records_are_data_in_define_destination",
+    "tests/unit/test_literal_values.py::test_records_and_params_of_a_job_are_data_in_its_hooks",
+    "tests/unit/test_transformation_authoring.py::TestShouldApplyTransformation::test_a_real_pipeline_through_the_job_runner",
+    "tests/unit/test_cli_gaps.py::test_fail_fast_stops_at_the_first_batch_whose_chain_fails",
 ]
 e2e = [
-    "tests/e2e/test_authoring_mistakes.py",
-    "tests/e2e/cli/test_authoring_mistakes.py",
+    "tests/e2e/cli/test_authoring_mistakes.py::test_a_hook_that_returned_nothing_usable_is_shown_at_its_line",
+    "tests/e2e/test_authoring_mistakes.py::test_a_job_whose_hook_returned_nothing_usable_fails_saying_so",
+    "tests/e2e/test_authoring_mistakes.py::test_a_source_hook_that_returned_nothing_fails_the_plan",
+    "tests/e2e/test_authoring_mistakes.py::test_the_same_pipeline_without_a_mistake_completes",
 ]
-e2e_dist = ["tests/e2e_distributed/test_authoring_mistakes.py"]
+e2e_dist = [
+    "tests/e2e_distributed/test_authoring_mistakes.py::test_a_worker_fails_the_job_once_naming_the_hook",
+    "tests/e2e_distributed/test_authoring_mistakes.py::test_a_source_hook_that_returned_nothing_fails_the_plan",
+]
 
 [cover.observability]
 none = "an ordinary failed job: error_type HookResultError in its stats and reflowfy_jobs_failed_total, through the existing failure path (both asserted by the e2e tests)"
@@ -43,19 +54,39 @@ source = [
     "reflowfy/core/authoring_checks.py",
     "reflowfy/core/abstract_pipeline.py",
     "reflowfy/core/pipeline_discovery.py",
+    "reflowfy/core/registry.py",
     "reflowfy/cli/commands/preview_inputs.py",
     "reflowfy/cli/commands/test.py",
     "reflowfy/cli/commands/validate.py",
     "reflowfy/cli/utils.py",
 ]
 unit = [
-    "tests/unit/test_authoring_checks.py",
-    "tests/unit/test_pipeline_discovery.py",
-    "tests/unit/test_cli_validate.py",
-    "tests/unit/test_cli_test_command.py",
+    "tests/unit/test_authoring_checks.py::TestMisspelled::test_a_setting",
+    "tests/unit/test_authoring_checks.py::TestMisspelled::test_a_hook_and_a_setting_of_a_push_pipeline",
+    "tests/unit/test_authoring_checks.py::TestMisspelled::test_one_set_in_init",
+    "tests/unit/test_authoring_checks.py::TestMisspelled::test_names_of_the_authors_own",
+    "tests/unit/test_authoring_checks.py::TestMisspelled::test_a_name_the_author_reads_has_an_effect",
+    "tests/unit/test_authoring_checks.py::TestMisspelled::test_setting_it_in_init_is_not_reading_it",
+    "tests/unit/test_authoring_checks.py::TestMissingHooks::test_the_failure_is_one_line_without_a_traceback",
+    "tests/unit/test_authoring_checks.py::TestMissingHooks::test_no_steps_is_an_empty_list",
+    "tests/unit/test_authoring_checks.py::TestMissingHooks::test_a_class_with_no_file",
+    "tests/unit/test_authoring_checks.py::TestDiscovery::test_problems_are_logged_and_listed",
+    "tests/unit/test_authoring_checks.py::TestDiscovery::test_a_failed_import_names_the_authors_line",
+    "tests/unit/test_authoring_checks.py::TestDiscovery::test_a_pipeline_that_raised_names_the_authors_line",
+    "tests/unit/test_authoring_checks.py::TestDiscovery::test_an_error_with_no_frame_of_the_project",
+    "tests/unit/test_pipeline_discovery.py::test_a_file_that_fails_to_import_is_recorded_with_its_error",
+    "tests/unit/test_cli_test_command.py::TestOutputAccuracy::test_discovery_progress_is_hidden_unless_verbose",
+    "tests/unit/test_cli_validate.py::test_every_problem_is_listed_and_exits_1",
 ]
-e2e = ["tests/e2e/cli/test_authoring_mistakes.py"]
-e2e_dist = ["tests/e2e_distributed/test_authoring_mistakes.py"]
+e2e = [
+    "tests/e2e/cli/test_authoring_mistakes.py::test_a_misspelled_name_is_refused_and_the_authors_own_is_not",
+    "tests/e2e/cli/test_authoring_mistakes.py::test_a_pipeline_that_did_not_register_says_why",
+    "tests/e2e/cli/test_authoring_mistakes.py::test_a_file_outside_the_project_says_why_its_pipeline_is_missing",
+    "tests/e2e/cli/test_authoring_mistakes.py::test_a_misspelled_limit_sends_nothing",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_authoring_mistakes.py::test_validate_passes_a_deployed_pipeline_and_lists_each_mistake_beside_it",
+]
 
 [cover.observability]
 logs = ["pipeline_code_problem"]
@@ -65,9 +96,19 @@ what = """New projects have type checking on ([tool.pyright] in the scaffolded p
 and the generated pipelines mark their hooks @override, so an editor reports a forgotten
 return and a misspelled hook."""
 source = ["reflowfy/cli/commands/new_cmd.py", "reflowfy/templates/pipeline_template.py"]
-unit = ["tests/unit/test_pipeline_template.py", "tests/unit/test_authoring_checks.py"]
-e2e = ["tests/e2e/cli/test_authoring_mistakes.py"]
-e2e_dist = ["tests/e2e_distributed/test_authoring_mistakes.py"]
+unit = [
+    "tests/unit/test_pipeline_template.py::test_rendered_template_registers_with_a_params_type",
+    "tests/unit/test_pipeline_template.py::test_rendered_template_runs_its_transformations",
+    "tests/unit/test_pipeline_template.py::test_template_destination_is_the_console",
+    "tests/unit/test_pipeline_template.py::test_template_sends_through_destination",
+    "tests/unit/test_pipeline_template.py::test_every_scaffolded_hook_is_marked_override",
+]
+e2e = [
+    "tests/e2e/cli/test_authoring_mistakes.py::test_new_projects_have_type_checking_on",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_authoring_mistakes.py::test_validate_passes_a_deployed_pipeline_and_lists_each_mistake_beside_it",
+]
 
 [cover.observability]
 none = "scaffolded files only: nothing runs in a service"

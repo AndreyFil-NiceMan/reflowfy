@@ -6,13 +6,15 @@ error naming code the author never wrote. A type checker finds most of them firs
 (``reflowfy init`` turns one on); these checks are for the rest.
 """
 
+import dis
 import inspect
+import linecache
 import os
 import sys
 import types
 from difflib import SequenceMatcher
 from traceback import FrameSummary, extract_tb
-from typing import Any, Dict, Iterator, List, Mapping, Optional
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
 #: How alike a name must be to a framework one to be its misspelling: ``ratelimit`` and
 #: ``rate_limt`` are, ``max_rate_limit`` and ``my_rate_limit`` are names of their own.
@@ -30,10 +32,21 @@ class HookResultError(TypeError):
 
     def __init__(self, message: str, hook: Any = None) -> None:
         super().__init__(message)
-        code = getattr(hook, "__code__", None)
+        code = getattr(inspect.unwrap(hook) if callable(hook) else None, "__code__", None)
         self.frame: Optional[FrameSummary] = (
-            FrameSummary(code.co_filename, code.co_firstlineno, code.co_name) if code else None
+            FrameSummary(code.co_filename, _def_line(code), code.co_name) if code else None
         )
+
+
+def _def_line(code: types.CodeType) -> int:
+    """The ``def`` line of a function: ``co_firstlineno`` is its first decorator's."""
+    first = code.co_firstlineno
+    if linecache.getline(code.co_filename, first).lstrip().startswith("@"):
+        for number in range(first, first + 50):
+            line = linecache.getline(code.co_filename, number).lstrip()
+            if line.startswith(("def ", "async def ")):
+                return number
+    return first
 
 
 def refuse_none(hook: Any, returned: Any, hint: str = "") -> Any:
@@ -65,8 +78,9 @@ def misspelled_names(cls: type, own: Optional[Mapping[str, Any]] = None) -> Dict
     """Names the author gave ``cls`` that look like a framework one: written -> meant.
 
     ``own`` holds what the instance set in ``__init__``. A name is left alone when the
-    class also sets the framework's (``rate_limit`` beside ``rate_limits``), starts with
-    ``_``, or is of the other kind (a method named like a setting).
+    class also sets the framework's (``rate_limit`` beside ``rate_limits``), when its own
+    file reads it (``self.rate_limits["eu"]`` in ``define_rate_limit``: it has an effect),
+    when it starts with ``_``, or is of the other kind (a method named like a setting).
     """
     known = _framework_names(cls)
     written: Dict[str, Any] = dict(own or {})
@@ -80,9 +94,32 @@ def misspelled_names(cls: type, own: Optional[Mapping[str, Any]] = None) -> Dict
         is_hook = isinstance(value, types.FunctionType)
         candidates = [k for k, hook in known.items() if hook == is_hook and k not in written]
         meant = _closest(name, candidates)
-        if meant is not None:
+        if meant is not None and not _reads(cls, name):
             found[name] = meant
     return found
+
+
+def _reads(cls: type, name: str) -> bool:
+    """Whether the author's classes, or a function in their files, use ``name``."""
+    for base in cls.__mro__:
+        if base is object or base.__module__.startswith("reflowfy."):
+            continue
+        module = sys.modules.get(base.__module__)
+        for holder in (vars(base), vars(module) if module else {}):
+            values: List[Any] = list(holder.values())
+            for value in values:
+                value = getattr(value, "fget", None) or getattr(value, "__func__", value)
+                if isinstance(value, types.FunctionType) and _loads(value.__code__, name):
+                    return True
+    return False
+
+
+def _loads(code: types.CodeType, name: str) -> bool:
+    # Setting it (`self.ratelimit = 5`) is a STORE; `getattr(self, "x")` loads the string.
+    if any(s.opname.startswith("LOAD_") and s.argval == name for s in dis.get_instructions(code)):
+        return True
+    inner: Tuple[Any, ...] = code.co_consts  # comprehensions, lambdas, nested functions
+    return any(isinstance(const, types.CodeType) and _loads(const, name) for const in inner)
 
 
 def misspellings(pipeline: Any) -> List[str]:
@@ -100,7 +137,7 @@ def misspelling_problems() -> List[str]:
 
     return [
         f"pipeline '{pipeline.name}': {line}"
-        for pipeline in sorted(pipeline_registry.list_all(), key=lambda p: p.name)
+        for pipeline in sorted(pipeline_registry.list_all(), key=lambda p: str(p.name))
         for line in misspellings(pipeline)
     ]
 
@@ -128,34 +165,41 @@ def source_file(cls: type) -> str:
     path: Optional[str] = getattr(sys.modules.get(cls.__module__), "__file__", None)
     if not path:
         return cls.__module__
-    relative = os.path.relpath(path)
-    return path if relative.startswith("..") else relative
+    return _shown(path)
 
 
-def import_failure(exc: BaseException, path: str) -> str:
-    """``"Type: message (line N)"`` for a component file that raised on import.
+def _shown(path: str) -> str:
+    here = os.getcwd() + os.sep
+    return path[len(here) :] if path.startswith(here) else path
 
-    The line is the last one of the project's own code: the traceback around it is
-    importlib's. A ``SyntaxError`` already names its line.
+
+def failure_reason(exc: BaseException, path: str = "") -> str:
+    """``"Type: message (line N)"`` for a file or pipeline of the project that raised.
+
+    The line is the last one of the project's own code, named with its file unless that is
+    ``path``: the traceback around it is importlib's or reflowfy's. A ``SyntaxError``
+    already names its line.
     """
     text = f"{type(exc).__name__}: {exc}"
     if isinstance(exc, SyntaxError):
         return text
     own = [
-        frame
-        for frame in extract_tb(exc.__traceback__)
-        if frame.filename == path or _in_project(frame.filename)
+        f for f in extract_tb(exc.__traceback__) if f.filename == path or _in_project(f.filename)
     ]
     if not own:
         return text
     last = own[-1]
-    where = "" if last.filename == path else f"{os.path.relpath(last.filename)}, "
+    where = "" if last.filename == path else f"{_shown(last.filename)}, "
     return f"{text} ({where}line {last.lineno})"
 
 
+#: reflowfy's own folder: inside the project when it runs from a checkout.
+_FRAMEWORK = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
+
+
 def _in_project(filename: str) -> bool:
-    inside = os.path.abspath(filename).startswith(os.getcwd() + os.sep)
-    return inside and "site-packages" not in filename and not filename.startswith("<")
+    inside = filename.startswith(os.getcwd() + os.sep)
+    return inside and "site-packages" not in filename and not filename.startswith(_FRAMEWORK)
 
 
 def _subclasses(cls: type) -> Iterator[type]:
@@ -167,8 +211,8 @@ def _subclasses(cls: type) -> Iterator[type]:
 def unnamed_pipelines(packages: List[str]) -> List[str]:
     """Pipeline classes in ``packages`` that are not registered for want of a ``name``.
 
-    A class another one extends is a shared base, and one missing a hook is unfinished
-    or a base: neither is reported.
+    A class another one extends is a shared base, one named ``_Like`` this is marked as
+    one, and one missing a hook is unfinished or a base: none is reported.
     """
     from reflowfy.core.abstract_pipeline import AbstractPipeline
 
@@ -179,11 +223,13 @@ def unnamed_pipelines(packages: List[str]) -> List[str]:
             any(cls.__module__.startswith(f"{p}.") for p in packages)
             and getattr(module, cls.__name__, None) is cls  # not one an earlier import left
             and not vars(cls).get("name")
+            and not cls.__name__.startswith("_")
             and not cls.__subclasses__()
             and not inspect.isabstract(cls)
         ):
             found.append(
                 f"{source_file(cls)}: pipeline class {cls.__name__} has no name of its own, "
-                f'so it is not registered; add name = "..." to it'
+                f'so it is not registered; add name = "..." to it '
+                "(or start the class's name with _ if it is a base for others)"
             )
     return sorted(found)

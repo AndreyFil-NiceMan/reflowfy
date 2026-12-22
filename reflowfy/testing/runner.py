@@ -25,6 +25,7 @@ from typing import (
     Union,
 )
 
+from reflowfy.core.authoring_checks import refuse_none
 from reflowfy.core.literal import literal_params
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
@@ -565,7 +566,7 @@ def run_pipeline(
             return [one_job(items) for items in jobs]
         if source is not None:
             return source
-        return fork.define_jobs(flat)
+        return refuse_none(fork.define_jobs, fork.define_jobs(flat))
 
     def go(session: Session) -> PipelineResult:
         for source_type, stubbed in (source_stubs or {}).items():

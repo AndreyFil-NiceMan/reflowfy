@@ -104,6 +104,22 @@ def check_project(target: Optional[str] = None) -> None:
         raise typer.Exit(1)
 
 
+def _say_why_not_registered(known: Dict[str, str]) -> None:
+    """The pipelines of a file loaded on its own that did not register, beyond ``known``."""
+    from reflowfy.core.registry import pipeline_registry
+
+    for name, reason in sorted(pipeline_registry.failures().items()):
+        if known.get(name) != reason:
+            console.print(
+                f"[red]❌ Pipeline '{escape(name)}' failed to register: {escape(reason)}[/red]"
+            )
+    for name, places in sorted(pipeline_registry.conflicts().items()):
+        console.print(
+            f"[red]❌ Pipeline name '{escape(name)}' is used by {len(places)} classes: "
+            f"{escape(', '.join(places))} — rename one[/red]"
+        )
+
+
 def refuse_misspelled(pipeline: "AbstractPipeline[Any]") -> None:
     """Exit 1 when ``pipeline`` has a setting or hook that is a typo of reflowfy's.
 
@@ -143,7 +159,9 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
             # A file outside the project's pipeline folders. Imported on its own, once:
             # a file discovery already imported would register its steps twice.
             before = set(pipeline_registry.list_names())
+            broken = pipeline_registry.failures()
             load_from_path(path.resolve())
+            _say_why_not_registered(broken)
             pipelines = [p for p in pipeline_registry.list_all() if p.name not in before]
     else:
         discover_and_load_pipelines()

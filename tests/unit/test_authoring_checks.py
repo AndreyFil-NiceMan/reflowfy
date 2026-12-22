@@ -1,5 +1,6 @@
 """Mistakes Python accepts in a pipeline's code (core/authoring_checks.py)."""
 
+import functools
 import logging
 import sys
 import types
@@ -7,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List
 
 import pytest
+from typing_extensions import override
 
 from reflowfy import AbstractPipeline, PushPipeline, RuntimeParams, console_destination
 from reflowfy.cli.commands.preview_report import user_frames
@@ -16,6 +18,7 @@ from reflowfy.core.exceptions import PipelineError, failure_type
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.execution.job_runner import resolve_destination_async
 from reflowfy.sources.mock import MockSource
+from reflowfy.testing import run_pipeline
 from reflowfy.transformations.base import as_transformations
 
 
@@ -46,6 +49,23 @@ class TestReturnedNone:
         [frame] = user_frames(caught.value)
         assert (frame.filename, frame.name) == (__file__, "define_source")
         assert frame.lineno == define_source.__code__.co_firstlineno
+
+    def test_the_line_of_a_decorated_hook_is_its_def(self) -> None:
+        @override
+        def define_source(self: Any, runtime_params: Any) -> Any: ...
+
+        @functools.wraps(define_source)
+        def wrapped(*args: Any) -> Any: ...
+
+        for hook in (define_source, wrapped):
+            frame = checks.HookResultError("x", hook).frame
+            assert frame is not None and frame.line is not None
+            assert frame.line.startswith("def define_source(")
+
+    def test_define_jobs_in_a_users_own_test(self) -> None:
+        _make(name="ac_jobs_none_test", define_jobs=lambda self, runtime_params: None)
+        result = run_pipeline("ac_jobs_none_test")
+        assert result.error is not None and "returned None" in str(result.error)
 
     def test_define_jobs(self) -> None:
         _make(name="ac_jobs_none", define_jobs=lambda self, runtime_params: None)
@@ -124,6 +144,31 @@ class TestMisspelled:
     def test_names_of_the_authors_own(self, names: Dict[str, Any]) -> None:
         assert checks.misspelled_names(_make(**names)) == {}
 
+    def test_a_name_the_author_reads_has_an_effect(self) -> None:
+        def by_attribute(self: Any, params: Any) -> Any:
+            return self.rate_limits["eu"]
+
+        def by_string(self: Any, params: Any) -> Any:
+            return (lambda: getattr(self, "rate_limits"))()  # noqa: B009
+
+        for reader in (
+            by_attribute,
+            by_string,
+            property(lambda self: self.rate_limits),
+            staticmethod(lambda: Shared.rate_limits),  # type: ignore[attr-defined]
+        ):
+            assert checks.misspelled_names(_make(rate_limits={"eu": 5}, reads=reader)) == {}
+
+        class Shared(_Base):
+            rate_limits = {"eu": 5}
+
+    def test_setting_it_in_init_is_not_reading_it(self) -> None:
+        def init(self: Any) -> None:
+            self.ratelimit = 5
+
+        cls = _make(__init__=init)
+        assert checks.misspelled_names(cls, {"ratelimit": 5}) == {"ratelimit": "rate_limit"}
+
 
 class TestMissingHooks:
     def test_the_failure_is_one_line_without_a_traceback(
@@ -194,6 +239,7 @@ class TestDiscovery:
             "class Named(Shared):\n    name = 'ac_named'\n    ratelimit = 5\n"
             "class Unnamed(Shared):\n    pass\n"
             "class Unfinished(AbstractPipeline):\n    pass\n"
+            "class _ForOthers(Shared):\n    pass\n"
         )
         logged = _discover(caplog)
 
@@ -216,5 +262,17 @@ class TestDiscovery:
         assert reasons["bad.py"] == "KeyError: 'region' (ac_helper.py, line 3)"
         assert reasons["syntax.py"].count("line 1") == 1
 
+    def test_a_pipeline_that_raised_names_the_authors_line(self, project_dir: Path) -> None:
+        (project_dir / "p.py").write_text(
+            "from reflowfy import AbstractPipeline\n"
+            f"class Shared(AbstractPipeline):{HOOKS}\n"
+            "class Named(Shared):\n    name = 'ac_raises'\n"
+            "    def __init__(self):\n        raise KeyError('ES_URL')\n"
+        )
+        pipeline_discovery.discover_and_load_pipelines()
+
+        reason = pipeline_registry.failures()["ac_raises"]
+        assert reason == "KeyError: 'ES_URL' (ac_pipelines/p.py, line 10)"
+
     def test_an_error_with_no_frame_of_the_project(self) -> None:
-        assert checks.import_failure(ImportError("x"), "/nowhere/p.py") == "ImportError: x"
+        assert checks.failure_reason(ImportError("x"), "/nowhere/p.py") == "ImportError: x"

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, cast
 
 from reflowfy.core.authoring_checks import (
-    import_failure,
+    failure_reason,
     misspelling_problems,
     unnamed_pipelines,
 )
@@ -81,7 +81,7 @@ def _scan_directory(module_name: str, label: str) -> int:
                     loaded_count += 1
                     _load_failures.pop(where, None)
                 except Exception as exc:
-                    _load_failures[where] = import_failure(exc, where)
+                    _load_failures[where] = failure_reason(exc, where)
                     logger.warning(
                         "Failed to load %s %s",
                         label,
