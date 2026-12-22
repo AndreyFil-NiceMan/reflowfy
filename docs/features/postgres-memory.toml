@@ -78,6 +78,8 @@ e2e = [
     "tests/e2e/test_transform_per_slice.py::test_a_broken_define_transformations_fails_with_its_own_error",
     "tests/e2e/test_transform_per_slice.py::test_a_plan_that_cannot_be_saved_or_is_gone_sends_no_more",
     "tests/e2e/test_transform_per_slice.py::test_a_slice_the_router_skips_is_passed_over",
+    "tests/e2e/test_transform_per_slice.py::test_a_job_dropped_in_its_first_slice_sends_nothing",
+    "tests/e2e/test_transform_per_slice.py::test_a_failed_slice_is_counted_when_it_is_sent",
     "tests/e2e/test_record_rate_limit.py::TestParking::test_a_transformation_that_grows_the_records_never_saves_them",
 ]
 e2e_dist = ["tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_transformation_that_grows_the_records_runs_as_each_slice_is_sent"]

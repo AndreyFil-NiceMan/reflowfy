@@ -53,9 +53,9 @@ def step(record: Any, params: Any) -> Any:
         return {"id": number}
     if mode == "later" and number == 7:
         params["more"] = True
-    if mode == "drop" and number == 7:
-        raise SkipJob("enough")
-    if mode == "explode" and number == 0:
+    if (mode, number) in (("drop", 7), ("drop_first", 3)):
+        raise SkipJob("enough", extra={"at": number})
+    if (mode, number) in (("explode", 0), ("explode_later", 6)):
         return [{"id": number}] * 12
     if mode == "starts":
         start_pipeline(SliceChild.name, records=[record])
@@ -189,6 +189,7 @@ async def _to_the_end(case: _Case, worker: WorkerExecutor) -> Any:
         ("middle", [0, 1, 2, 3, 4, 10, 11]),
         ("drop", [0, 1, 2, 3, 4]),
         ("explode", [0] * 12 + list(range(1, 12))),
+        ("explode_later", [*range(6), *[6] * 12, *range(7, 12)]),
         ("late_batch", list(range(12))),
         ("chosen", list(range(12))),
         ("tail", list(range(10))),
@@ -312,3 +313,29 @@ async def test_a_slice_the_router_skips_is_passed_over(case, monkeypatch):
     monkeypatch.setattr(SlicePipeline, "define_destination", lambda self, records, params: router)
     assert (await _to_the_end(made, worker)).state == "completed"
     assert sent.pop(made.run) == list(range(5, 12))
+
+
+async def test_a_job_dropped_in_its_first_slice_sends_nothing(case):
+    made, worker = case("drop_first")
+    assert await made.deliver(worker) is True
+    assert (made.job.state, made.job.stats["skip_reason"]) == ("completed", "enough")
+    assert made.run not in sent
+
+
+async def test_a_failed_slice_is_counted_when_it_is_sent(case, monkeypatch):
+    made, worker = case("plain")
+    await made.deliver(worker)
+    send = Keep.send
+
+    async def fail(*_: Any, **__: Any) -> None:
+        raise ValueError("no")
+
+    monkeypatch.setattr(Keep, "send", fail)
+    assert await made.deliver(worker) is False
+    assert (made.job.state, made.job.stats["records_output"]) == ("failed", 5)
+    monkeypatch.setattr(Keep, "send", send)
+    made.job.state = "pending"  # /retry-failed
+    made.db.commit()
+    job = await _to_the_end(made, worker)
+    assert (job.state, job.stats["records_output"]) == ("completed", 12)
+    assert sent.pop(made.run) == list(range(12))
