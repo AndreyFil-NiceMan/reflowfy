@@ -7,10 +7,18 @@ import inspect
 import time
 from typing import Any, Awaitable, Callable, Coroutine, Sequence, TypeVar
 
-from reflowfy.core.exceptions import UserCodeError
+from reflowfy.core.exceptions import ForcedExit, UserCodeError
 from reflowfy.core.start_buffer import follow_seconds, following
 
 T = TypeVar("T")
+
+_NOT_FROM_A_THREAD = (
+    StopIteration,
+    SystemExit,
+    KeyboardInterrupt,
+    asyncio.CancelledError,
+    concurrent.futures.CancelledError,
+)
 
 
 def run_coroutine_sync(coro: Coroutine[Any, Any, T]) -> T:
@@ -68,10 +76,39 @@ async def wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
 
 
 def call_user_code(fn: Callable[..., T], *args: Any) -> T:
-    """Call a pipeline's synchronous code in a thread; see :class:`UserCodeError`."""
+    """Call a pipeline's synchronous code, in a thread; see :class:`UserCodeError`.
+
+    A thread is never cancelled and never sees a signal: all of these are the code's own.
+    """
     try:
         return fn(*args)
-    except StopIteration as exc:
+    except _NOT_FROM_A_THREAD as exc:
+        raise UserCodeError(exc) from exc
+
+
+def _being_cancelled() -> bool:
+    """Whether someone asked the current task to stop. Unknown before Python 3.11: yes
+    (the worker then finds out itself, see ``WorkerExecutor._run_job``)."""
+    cancelling = getattr(asyncio.current_task(), "cancelling", None)
+    return cancelling is None or cancelling() > 0
+
+
+async def await_user_code(call: Awaitable[T]) -> T:
+    """Await a pipeline's asynchronous code; see :class:`UserCodeError`.
+
+    A ``CancelledError`` passes when this task is being cancelled (the worker stops, a
+    sibling record failed, a timeout). ``KeyboardInterrupt`` passes too: on the event loop
+    it is Ctrl-C.
+    """
+    try:
+        return await call
+    except ForcedExit:
+        raise
+    except SystemExit as exc:
+        raise UserCodeError(exc) from exc
+    except asyncio.CancelledError as exc:
+        if _being_cancelled():
+            raise
         raise UserCodeError(exc) from exc
 
 
@@ -79,7 +116,8 @@ async def run_in_thread(fn: Callable[..., T], *args: Any) -> T:
     """``asyncio.to_thread`` for anything that runs a pipeline's code.
 
     Never use ``asyncio.to_thread`` for it: a ``StopIteration`` the code lets out cannot be
-    set on the future, and on Python 3.11 and 3.12 the caller then waits for ever.
+    set on the future, and on Python 3.11 and 3.12 the caller then waits for ever; a
+    ``sys.exit()`` ends the process.
     """
     return await asyncio.to_thread(call_user_code, fn, *args)
 
@@ -92,11 +130,11 @@ async def call_hook(fn: Callable[..., Any], *args: Any) -> Any:
     returns an awaitable (a wrapper around an async hook) has it awaited as well.
     """
     if inspect.iscoroutinefunction(fn):
-        result = await fn(*args)
+        result = await await_user_code(fn(*args))
     else:
         result = await run_in_thread(fn, *args)
     if inspect.isawaitable(result):
-        result = await result
+        result = await await_user_code(result)
     return result
 
 

@@ -6,6 +6,7 @@ deliveries, a crash mid-slice re-sending only that slice, start requests made on
 failures, a cancel while parked, and the manager's view (stall warning, retry count).
 """
 
+import asyncio
 import logging
 import time
 from types import SimpleNamespace
@@ -115,6 +116,19 @@ def test_park_seconds(monkeypatch, value, expected) -> None:
     assert parking.park_seconds() == expected
 
 
+# ``_Sent(error=WORKER_DIES)``: the send never returns and _dies() kills the worker in it.
+WORKER_DIES = object()
+
+
+async def _dies(destination: Any, delivery: Any) -> None:
+    """Run a delivery whose worker is killed (its task cancelled) during the send."""
+    worker = asyncio.ensure_future(delivery)
+    await asyncio.wait_for(destination.dying.wait(), 10)
+    worker.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await worker
+
+
 class _Sent(BaseDestination):
     """A batch destination that keeps what it was sent (and can fail once it has)."""
 
@@ -123,10 +137,14 @@ class _Sent(BaseDestination):
         self.sent: List[Any] = []
         self.fail_after = fail_after
         self.error = error
+        self.dying = asyncio.Event()
 
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         for record in records:
             if self.fail_after is not None and len(self.sent) >= self.fail_after:
+                if self.error is WORKER_DIES:
+                    self.dying.set()
+                    await asyncio.sleep(60)
                 raise self.error
             self.sent.append(record)
 
@@ -392,9 +410,8 @@ async def test_a_crash_mid_slice_sends_that_slice_again_and_nothing_before(
     _register(monkeypatch, destination)
     assert await _run(db_file, _payload()) is True  # 0..4, parked at 5
 
-    destination.fail_after, destination.error = 7, SystemExit()  # dies after 5, 6
-    with pytest.raises(SystemExit):
-        await _run(db_file, _payload())
+    destination.fail_after, destination.error = 7, WORKER_DIES  # dies after 5, 6
+    await _dies(destination, _run(db_file, _payload()))
     job = _job(db)
     assert (job.state, job.parked_sent) == ("running", 5)  # the lease sweep's to requeue
     db.query(Job).update({"state": "pending"})
@@ -951,10 +968,9 @@ def test_rate_raise_wakes_parked_work_without_cutting_short_job_retry(db):
 
 
 async def test_crash_before_first_park_preserves_source_count(db, db_file, monkeypatch):
-    destination = _Sent(fail_after=2, error=SystemExit())
+    destination = _Sent(fail_after=2, error=WORKER_DIES)
     _register(monkeypatch, destination)
-    with pytest.raises(SystemExit):
-        await _run(db_file, _payload())
+    await _dies(destination, _run(db_file, _payload()))
     assert _job(db).parked_sent == 0
     db.query(Job).update({"state": "pending"})
     db.commit()

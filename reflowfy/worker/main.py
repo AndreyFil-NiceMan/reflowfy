@@ -8,6 +8,7 @@ from types import FrameType
 from typing import Optional
 
 from reflowfy.store.db_settings import database_url as env_database_url
+from reflowfy.core.exceptions import ForcedExit
 from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
 from reflowfy.observability import metrics
@@ -91,7 +92,7 @@ def main() -> None:
             logger.warning(
                 "Second shutdown signal, exiting now", extra={"event": "shutdown_forced"}
             )
-            sys.exit(1)
+            raise ForcedExit(1)
         logger.info(
             "Shutdown signal received; finishing the current job, then stopping",
             extra={"event": "shutdown_drain"},

@@ -77,6 +77,14 @@ def failed_by_type(pipeline: str, error_type: str) -> float:
     )
 
 
+async def cancelled_in(work: Any, seconds: float) -> None:
+    """Cancel ``work`` from outside after ``seconds``, as a worker's shutdown does."""
+    task = asyncio.ensure_future(work)
+    await asyncio.sleep(seconds)
+    task.cancel()
+    await task
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
@@ -456,14 +464,15 @@ class TestContentDedup:
     ):
         """A cancelled task (scale-down) bypasses `except Exception`; the claims must
         still be released so the redelivered message is not marked deduplicated."""
-        dest = FakeDest(send_error=asyncio.CancelledError())
+        dest = FakeDest(send_delay=30)
         register(FakePipeline("p2-release-c", dest))
         _claims(monkeypatch)
         release = AsyncMock(side_effect=asyncio.CancelledError())  # swallowed as well
         monkeypatch.setattr(executor_mod, "release_record_hashes", release)
 
         with pytest.raises(asyncio.CancelledError):
-            await stub_worker.execute_job(_payload("p2-release-c", dedup_check=True))
+            work = stub_worker.execute_job(_payload("p2-release-c", dedup_check=True))
+            await cancelled_in(work, 0.2)
 
         release.assert_awaited_once()
         assert stub_worker.updates == []  # the row is left for the redelivery

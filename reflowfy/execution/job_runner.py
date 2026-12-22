@@ -31,7 +31,12 @@ from typing import (
     cast,
 )
 
-from reflowfy.core.async_utils import call_hook, run_coroutine_sync, run_in_thread
+from reflowfy.core.async_utils import (
+    await_user_code,
+    call_hook,
+    run_coroutine_sync,
+    run_in_thread,
+)
 from reflowfy.core.execution_context import ExecutionContext, build_flat_runtime_params
 from reflowfy.core.exceptions import (
     RecordValidationError,
@@ -290,7 +295,8 @@ async def fetch_records(source: Any, runtime_params: Dict[str, Any]) -> List[Any
     if isinstance(source, AsyncSource):
 
         async def fetch_async() -> List[Any]:
-            return materialize_fetch(await source.fetch_async(runtime_params), source)
+            fetched = await await_user_code(source.fetch_async(runtime_params))
+            return materialize_fetch(fetched, source)
 
         raw = await retry_async(fetch_async, retry, step=step)
         return await asyncio.to_thread(to_json_safe, raw)

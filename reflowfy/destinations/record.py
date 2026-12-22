@@ -66,9 +66,15 @@ from typing import (
 from typing_extensions import Concatenate
 
 from reflowfy.core.record_rate import RecordRateNotSupported, RecordRateStopped
-from reflowfy.core.async_utils import for_each_concurrently, run_in_thread, wait_for
+from reflowfy.core.async_utils import (
+    await_user_code,
+    call_user_code,
+    for_each_concurrently,
+    run_in_thread,
+    wait_for,
+)
 from reflowfy.core.options import option_binder
-from reflowfy.core.exceptions import PipelineError, SkipJob, SkipRecord
+from reflowfy.core.exceptions import PipelineError, SkipJob, SkipRecord, error_name
 from reflowfy.destinations.base import BaseDestination, ConnectionPool, check_concurrency
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.observability.logging import get_logger
@@ -321,7 +327,9 @@ class RecordDestination(BaseDestination):
             def route_all() -> None:
                 for index, record in enumerate(records):
                     try:
-                        produced = self.destination_for_record(record, runtime_params)
+                        produced = call_user_code(
+                            self.destination_for_record, record, runtime_params
+                        )
                     except Exception as exc:
                         results[index] = self._on_failure(exc, at[index], of)
                     else:
@@ -335,10 +343,11 @@ class RecordDestination(BaseDestination):
 
     async def _call_async(self, record: Any, runtime_params: Any) -> Any:
         if self.timeout is None:
-            return await self.destination_for_record(record, runtime_params)
+            return await await_user_code(self.destination_for_record(record, runtime_params))
         try:
             return await wait_for(
-                lambda: self.destination_for_record(record, runtime_params), self.timeout
+                lambda: await_user_code(self.destination_for_record(record, runtime_params)),
+                self.timeout,
             )
         except asyncio.TimeoutError as exc:
             # The bare asyncio.TimeoutError says nothing on its own.
@@ -376,10 +385,10 @@ class RecordDestination(BaseDestination):
         if self.on_error == "skip":
             # The type, not the message: a message can carry record values, and
             # reasons are counted.
-            return RouteSkip(type(exc).__name__)
+            return RouteSkip(error_name(exc))
         raise RecordDestinationError(
             f"record_destination {self.name!r} failed on record {index + 1} of {total}: "
-            f"{type(exc).__name__}",
+            f"{error_name(exc)}",
             original_error=exc,
         ) from exc
 
@@ -549,7 +558,7 @@ class RecordDestination(BaseDestination):
         healthy: List[bool] = [True] * len(keys)
 
         async def check(index: int, key: str) -> None:
-            healthy[index] = await checks[key].health_check()
+            healthy[index] = await await_user_code(checks[key].health_check())
 
         await for_each_concurrently(keys, self.effective_concurrency(), check)
         for key, ok in zip(keys, healthy):
@@ -575,7 +584,7 @@ class RecordDestination(BaseDestination):
 
         async def close_one(index: int, destination: BaseDestination) -> None:
             try:
-                await destination.close()
+                await await_user_code(destination.close())
             except Exception as exc:
                 errors[index] = exc
 

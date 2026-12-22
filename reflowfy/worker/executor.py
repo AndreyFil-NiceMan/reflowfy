@@ -11,14 +11,14 @@ import time
 from dataclasses import dataclass, replace
 import traceback
 from functools import cached_property
-from typing import Any, Callable, Dict, List, Optional, cast
+from typing import Any, Callable, Coroutine, Dict, List, Optional, cast
 
 
 import httpx
 
 from reflowfy.worker.rate_budget import BudgetClient
-from reflowfy.core.async_utils import call_hook
-from reflowfy.core.exceptions import failure_type, pipeline_step
+from reflowfy.core.async_utils import await_user_code, call_hook
+from reflowfy.core.exceptions import ForcedExit, UserCodeError, failure_type, pipeline_step
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
 from reflowfy.core.record_rate import RecordRateStopped, delivery_scope
@@ -755,12 +755,9 @@ class WorkerExecutor(JobParking):
         job_id: str,
         pipeline_name: str,
     ) -> bool:
-        """Fetch the slice, transform, write to destination, report to Postgres."""
+        """Claim the job, run it, and report to Postgres."""
         # job_id/execution_id/pipeline_name are bound onto every record here by the
         # log_context() the caller entered — no need to pass them per call.
-        claimed_record_hashes: List[bytes] = []
-        claimed_for: Dict[int, List[bytes]] = {}  # per destination group, for optional ones
-        destination: Any = None
         heartbeat: Optional["asyncio.Task[None]"] = None
 
         try:
@@ -795,7 +792,61 @@ class WorkerExecutor(JobParking):
             # short (a dead worker is noticed in minutes) without re-running a job that
             # is merely long.
             heartbeat = asyncio.create_task(self._heartbeat_job(job_id, stats.claim_token))
+            return await self._run_job(
+                self._run_claimed_job(job_payload, stats, execution_id, job_id, pipeline_name)
+            )
+        except Exception as e:
+            # The claim failed, or the job's code cancelled it: _run_claimed_job records
+            # every other failure itself.
+            return await self._record_failure(
+                job_payload, stats, execution_id, job_id, pipeline_name, e
+            )
+        finally:
+            if heartbeat is not None:
+                heartbeat.cancel()
+                # Let it actually stop: cancelled mid-write, it still held a database
+                # connection while the job (and close()) went on. asyncio.wait never
+                # raises the task's CancelledError, and an outer cancel still propagates.
+                await asyncio.wait({heartbeat})
 
+    @staticmethod
+    async def _run_job(work: Coroutine[Any, Any, bool]) -> bool:
+        """Run a claimed job in a task of its own, and tell who cancelled it.
+
+        This task cancelled: the worker is stopping, and the job stops with it, its row left
+        for another delivery. Only the job's task cancelled: the pipeline's code did it (a
+        future it had cancelled, say). That used to look like a stop: it ended the worker,
+        and then every worker that took the job after it.
+        """
+        job = asyncio.ensure_future(work)
+        try:
+            await asyncio.wait({job})
+        except asyncio.CancelledError:
+            # asyncio.run ending cancels every task, this one's job too: once is enough (a
+            # second cancel cut its cleanup short). Python 3.10 cannot tell.
+            if not getattr(job, "cancelling", int)():
+                job.cancel()
+            await asyncio.wait({job})  # it gives back its dedup claims and closes
+            raise
+        try:
+            return job.result()
+        except asyncio.CancelledError as exc:
+            raise UserCodeError(exc) from exc
+
+    async def _run_claimed_job(
+        self,
+        job_payload: Dict[str, Any],
+        stats: "JobStats",
+        execution_id: str,
+        job_id: str,
+        pipeline_name: str,
+    ) -> bool:
+        """Fetch the slice, transform, write to destination, record the outcome."""
+        claimed_record_hashes: List[bytes] = []
+        claimed_for: Dict[int, List[bytes]] = {}  # per destination group, for optional ones
+        destination: Any = None
+
+        try:
             metadata = job_payload.get("metadata", {})
             source_descriptor: Dict[str, Any] = job_payload.get("source") or {}
 
@@ -1112,42 +1163,9 @@ class WorkerExecutor(JobParking):
             await self._update_job_in_db(execution_id, job_id, stats)
             return True
 
-        except Exception as e:
-            # Stored on the job and served by the API: a database error's traceback
-            # repeats the statement's bound values, which error_message leaves out.
-            tb_str = mask_error_text(traceback.format_exc())
-            # Served by /executions/{id}/jobs as stats.error and shipped with the log: an
-            # error quoting a database URL carried its password in clear in both.
-            error_text = mask_error_text(str(e))
-            logger.error(
-                "Job failed: %s",
-                error_text,
-                exc_info=True,
-                extra={"event": "job_failed", "error_type": failure_type(e)},
-            )
-
-            # Both the summary and the full traceback are kept on the job.
-            stats.success = False
-            stats.error = error_text
-            stats.error_type = failure_type(e)
-            stats.error_traceback = tb_str
-            stats.end_time = time.time()
-
-            if claimed_record_hashes:
-                await self._release_claims(claimed_record_hashes, job_id)
-            self._drop_starts(pipeline_name, "the job failed")
-
-            if (stats.scheduler_url or stats.record_rate_limit) and stats.claim_token is None:
-                # No ownership proof. Leave the row for lease recovery.
-                return False
-            # Failed, or back to pending when the pipeline's job_retry retries this error.
-            await self._finish_failed_job(job_payload, execution_id, job_id, stats, e)
-
-            return False
-
-        except BaseException:
-            # Shutdown mid-job (SIGTERM's SystemExit, or the task cancelled on a
-            # scale-down/rollout) bypasses `except Exception`. Release the claim so the
+        except (asyncio.CancelledError, GeneratorExit, ForcedExit):
+            # The worker is stopping mid-job (a second SIGTERM, or its task cancelled), or
+            # the job's code cancelled it (_run_job tells which). Release the claim so the
             # redelivered message runs again; left held, the redelivery was marked
             # deduplicated and the unwritten rest of the job was silently lost.
             if claimed_record_hashes:
@@ -1159,22 +1177,67 @@ class WorkerExecutor(JobParking):
                     pass  # the original shutdown below is what matters
             raise
 
+        except BaseException as e:
+            # Any other BaseException too: raised by the pipeline's code, it must not take
+            # the worker down.
+            if claimed_record_hashes:
+                await self._release_claims(claimed_record_hashes, job_id)
+            if not isinstance(e, Exception):
+                e = UserCodeError(e)
+            return await self._record_failure(
+                job_payload, stats, execution_id, job_id, pipeline_name, e
+            )
+
         finally:
-            if heartbeat is not None:
-                heartbeat.cancel()
-                # Let it actually stop: cancelled mid-write, it still held a database
-                # connection while the job (and close()) went on. asyncio.wait never
-                # raises the task's CancelledError, and an outer cancel still propagates.
-                await asyncio.wait({heartbeat})
             # Always release the per-job destination's resources (e.g. the
             # Kafka producer started during health_check/send). Without this,
             # every job leaks a broker connection and a background sender task.
             if destination is not None:
                 try:
-                    await destination.close()
+                    await await_user_code(destination.close())
                 except Exception as close_err:
                     logger.warning(
                         "Failed to close destination: %s",
                         close_err,
                         extra={"event": "destination_close_error"},
                     )
+
+    async def _record_failure(
+        self,
+        job_payload: Dict[str, Any],
+        stats: "JobStats",
+        execution_id: str,
+        job_id: str,
+        pipeline_name: str,
+        e: Exception,
+    ) -> bool:
+        """Record why the job failed: ``failed``, or ``pending`` when job_retry retries it."""
+        # Stored on the job and served by the API: a database error's traceback
+        # repeats the statement's bound values, which error_message leaves out.
+        tb_str = mask_error_text(traceback.format_exc())
+        # Served by /executions/{id}/jobs as stats.error and shipped with the log: an
+        # error quoting a database URL carried its password in clear in both.
+        error_text = mask_error_text(str(e))
+        logger.error(
+            "Job failed: %s",
+            error_text,
+            exc_info=True,
+            extra={"event": "job_failed", "error_type": failure_type(e)},
+        )
+
+        # Both the summary and the full traceback are kept on the job.
+        stats.success = False
+        stats.error = error_text
+        stats.error_type = failure_type(e)
+        stats.error_traceback = tb_str
+        stats.end_time = time.time()
+
+        self._drop_starts(pipeline_name, "the job failed")
+
+        if (stats.scheduler_url or stats.record_rate_limit) and stats.claim_token is None:
+            # No ownership proof. Leave the row for lease recovery.
+            return False
+        # Failed, or back to pending when the pipeline's job_retry retries this error.
+        await self._finish_failed_job(job_payload, execution_id, job_id, stats, e)
+
+        return False
