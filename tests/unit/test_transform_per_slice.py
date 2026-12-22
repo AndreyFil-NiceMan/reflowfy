@@ -209,6 +209,7 @@ async def test_a_job_dropped_after_a_slice_keeps_what_was_sent(db, db_file, monk
     job = await _finish(db, db_file, _payload())
     assert (job.state, job.parked_records, _ids(out.sent)) == ("completed", None, [0, 1, 2, 3, 4])
     assert (job.stats["skip_reason"], job.stats["records_output"]) == ("enough", 5)
+    assert job.stats["transformed_per_slice"] is True
     (start,) = db.query(PipelineStart).all()
     assert _ids(start.records) == [0, 1, 2, 3, 4]
 
@@ -597,3 +598,39 @@ async def test_a_failed_slice_counts_its_skips_once(db, db_file, monkeypatch):
     out.fail_after = None
     job = await _finish(db, db_file, _payload())
     assert (job.stats["records_skipped"], job.stats["records_output"]) == (1, 11)
+
+
+async def test_a_destination_the_limit_does_not_count_is_sent_whole(db, db_file, monkeypatch):
+    out = _Sent()
+    out.record_pacing = "none"
+    _use(monkeypatch, out, [enlarge])
+    assert await _run(db_file, _payload()) is True
+    assert (_job(db).state, _ids(out.sent)) == ("completed", list(range(12)))
+
+
+async def test_the_whole_job_fallback_reports_the_first_slices_skips(db, db_file, monkeypatch):
+    @transformation("slice_triple", per_record=True)
+    def triple(record: Any, params: Any) -> Any:
+        return [dict(record) for _ in range(3)]
+
+    out = _Sent()
+
+    @record_destination("slice_skips_zero", per_record=True)
+    def router(record: Any, params: Any) -> Any:
+        if record["id"] == 0:
+            raise SkipRecord("zero")
+        return out
+
+    _use(monkeypatch, router, [triple])
+    job = await _finish(db, db_file, _payload(), most=20)
+    assert job.state == "completed" and len(out.sent) == 33
+    assert job.stats["record_skip_reasons"] == {"zero": 3}
+
+
+async def test_a_later_slice_that_runs_no_steps_says_so(db, db_file, monkeypatch):
+    deliveries: List[int] = []
+    _use(monkeypatch, _Sent(), lambda records, params: [] if deliveries else [enlarge])
+    await _run(db_file, _payload())
+    deliveries.append(1)
+    assert await _run(db_file, _payload()) is False
+    assert "transform_per_slice = False" in _job(db).error_message

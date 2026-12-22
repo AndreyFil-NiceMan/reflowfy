@@ -532,6 +532,7 @@ class WorkerExecutor(JobParking):
             # delivery may: saved as transformed, they are parked between too.
             return (
                 why_not_parked(destination) is not None
+                or bool(transformed and not tokens_for(destination, transformed))
                 or (
                     len(transformed) > len(window)
                     and slice_size(destination, transformed, rate, seconds) < len(transformed)
@@ -604,7 +605,6 @@ class WorkerExecutor(JobParking):
 
         The first delivery saves the plan, the records as fetched, before it sends.
         """
-        stats.transformed_per_slice = True
         if slices.taken >= slices.total:
             return None
         if plan is None:
@@ -870,6 +870,7 @@ class WorkerExecutor(JobParking):
                 )
                 stats.records_input = len(records)
 
+            stats.transformed_per_slice = slices is not None and slices.active
             if not records:
                 # SkipJob leaves its reason on runtime_params; without one this is
                 # just an empty slice. Steps that ran before a SkipJob (and the

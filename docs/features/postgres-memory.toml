@@ -62,6 +62,9 @@ unit = [
     "tests/unit/test_transform_per_slice.py::test_a_large_fetched_record_is_not_chunked_but_transformed",
     "tests/unit/test_transform_per_slice.py::test_records_that_shrink_are_saved_transformed",
     "tests/unit/test_transform_per_slice.py::test_a_failed_slice_counts_its_skips_once",
+    "tests/unit/test_transform_per_slice.py::test_a_destination_the_limit_does_not_count_is_sent_whole",
+    "tests/unit/test_transform_per_slice.py::test_the_whole_job_fallback_reports_the_first_slices_skips",
+    "tests/unit/test_transform_per_slice.py::test_a_later_slice_that_runs_no_steps_says_so",
 ]
 e2e = [
     "tests/e2e/test_transform_per_slice.py::test_every_turn_sends_each_record_once",

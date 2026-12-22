@@ -294,7 +294,11 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
     """
     if not now.get("success", True) and now.get("transformed_per_slice"):
         # The retry transforms and sends the failed slice again: count it then.
-        now = {**now, "records_output": 0, "records_skipped": 0, "record_skip_reasons": {}}
+        now = {
+            **now,
+            **dict.fromkeys(("records_output", "records_skipped", "records_deduplicated"), 0),
+            "record_skip_reasons": {},
+        }
     if not isinstance(previous, dict):
         return now
     merged = dict(now)

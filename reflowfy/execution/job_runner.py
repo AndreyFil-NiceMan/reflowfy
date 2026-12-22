@@ -401,7 +401,7 @@ class JobSlices:
         if self.can_start_over:
             raise _StepsChanged
         raise TransformationError(
-            transformation_name=ran[-1],
+            transformation_name=(ran or self.steps)[-1],
             message=(
                 f"this slice of the job ran {ran}, its earlier slices ran {self.steps}. Set "
                 "transform_per_slice = False on the pipeline to transform the whole job first"
@@ -459,10 +459,9 @@ async def _run_slice(
         if more and not slices.active:
             _, rest = await transform(slices.total)
             await destination.close()
-            routed, destination, rest_route = await resolve_destination_async(
-                pipeline, routed + rest, runtime_params
+            routed, destination, route = await resolve_destination_async(
+                pipeline, transformed + rest, runtime_params
             )
-            route = rest_route or route
         elif job_starts is not None:
             job_starts.extend(starts.requests)
         if route is not None:

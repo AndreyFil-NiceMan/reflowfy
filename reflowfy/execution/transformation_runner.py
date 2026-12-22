@@ -200,16 +200,20 @@ async def per_record_steps(
     if _decides_steps(pipeline):
         return None
 
+    # One copy for all the questions: a PushPipeline's params hold all its records.
+    params: Dict[str, Any] = {}
+
     async def resolve(part: List[Any]) -> List[Any]:
         return as_transformations(
             await call_hook(
                 pipeline.define_transformations,
                 copy.deepcopy(part),
-                copy.deepcopy(runtime_params),
+                params,
             )
         )
 
     try:
+        params.update(copy.deepcopy(runtime_params))
         # Questions, not runs: starts they ask for are dropped with this buffer.
         with collect_starts():
             steps = await resolve(records)
