@@ -163,3 +163,31 @@ e2e_dist = ["tests/e2e_distributed/test_abstract_pipelines.py::TestChaos::test_a
 
 [cover.observability]
 none = "service_start and routes_ready already tell of a start; they are now logged once per start instead of twice"
+
+[[cover]]
+what = """`reflowfy deploy` sends run history (ClickHouse), telemetry and Kibana to the chart. Helm starts
+from the chart's defaults on every deploy and the command did not know these settings, so a history
+turned on by hand with helm was off again after the next deploy. They are read from .env by the class
+the manager and `reflowfy analytics` use (AnalyticsSettings), so the deployed services use the tables
+`analytics init` made; settings that cannot work stop the deploy before helm runs, and passwords go
+in the secret values file."""
+source = ["reflowfy/cli/commands/deploy.py", "reflowfy/cli/history_values.py"]
+unit = [
+    "tests/unit/test_cli_deploy_history.py::test_what_the_env_says_reaches_the_chart",
+    "tests/unit/test_cli_deploy_history.py::test_every_value_sent_is_one_the_chart_has",
+    "tests/unit/test_cli_deploy_history.py::test_existing_secrets_are_named_and_no_password_is_sent",
+    "tests/unit/test_cli_deploy_history.py::test_the_user_is_the_one_analytics_init_connects_as",
+    "tests/unit/test_cli_deploy_history.py::test_off_sends_nothing_and_says_what_it_resets",
+    "tests/unit/test_cli_deploy_history.py::test_settings_that_cannot_work_stop_before_helm",
+    "tests/unit/test_cli_deploy_history.py::test_a_ca_file_of_this_machine_is_pointed_out",
+    "tests/unit/test_cli_deploy_history.py::test_what_helm_would_read_as_syntax_is_escaped",
+]
+e2e = [
+    "tests/e2e/cli/test_deploy_history.py::test_the_values_a_deploy_sends_read_the_managers_history",
+    "tests/e2e/cli/test_deploy_history.py::test_existing_secrets_and_a_local_ca_file",
+    "tests/e2e/cli/test_deploy_history.py::test_settings_that_cannot_work_stop_the_deploy",
+]
+e2e_dist = ["tests/e2e_distributed/test_deploy_history.py::test_the_values_a_deploy_sends_read_what_the_workers_did"]
+
+[cover.observability]
+none = "a CLI command: it prints where history goes, or that this deploy turns it off, before helm runs"
