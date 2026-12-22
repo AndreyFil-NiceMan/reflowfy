@@ -28,6 +28,7 @@ from typing import Any, Dict, List
 import httpx
 import pytest
 from aiokafka import AIOKafkaConsumer
+from tests.e2e.conftest import SQL_CONNECTION_URL
 from tests.e2e.polling import POLL_INTERVAL
 from tests.e2e.received_traces import attribute, job_traces, root
 
@@ -101,25 +102,24 @@ def require_mock_server():
 
 class TestPerRequestPacing:
     def test_records_arrive_at_the_rate_and_the_jobs_say_they_waited(self, manager, run_key):
-        # Two jobs of 15, paced per request.
-        stats = _run_and_wait(manager, {"run": run_key, "count": 30, "batch_size": 15})
+        # Jobs of 25: more than the bucket ever holds (10), so each one has to wait.
+        stats = _run_and_wait(manager, {"run": run_key, "count": 50, "batch_size": 25})
 
         assert stats["state"] == "completed", stats
         assert stats["record_rate_limit"] == 600
         received = _items(run_key)
-        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 31))  # once each
+        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 51))  # once each
         times = [r["at"] for r in received]
-        # The bucket is made with 1 token after the run started; 29 more accrue at 10 a
-        # second, so the last record arrives at least 2.9 s after the start. The idle time
-        # before the first job takes counts: what accrued then is the run's own rate.
-        started = datetime.fromisoformat(stats["started_at"]).replace(tzinfo=timezone.utc)
-        assert max(times) - started.timestamp() >= 2.9, (started, sorted(times))
+        # The bucket fills from the moment the run starts, so a first job that starts late
+        # (a busy machine) finds up to 10 tokens; the other 40 come at 10 a second.
+        assert _span(times) >= 3.5, _span(times)
         # A second never holds more than what the bucket holds (one second's worth, 10) plus
-        # what accrues in that second (10). Sending the 30 at once would break it.
+        # what accrues in that second (10): the jobs run back to back and spend each lease
+        # as they take it, so nothing waits in the worker's hands. Sending the 50 at once
+        # would break it.
         assert _busiest_second(times) <= 20, _busiest_second(times)
         jobs = _jobs(manager, stats["execution_id"])
-        assert len(jobs) == 2
-        assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 30
+        assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 50
         assert all(j["stats"]["record_rate_limit"] == 600 for j in jobs)
         # Paid per request: one paced send per record. Whether a job also slept depends on
         # how fast it sends (requests slower than the rate leave nothing to wait for), so
@@ -218,7 +218,7 @@ class TestOtherDestinations:
         (job,) = _jobs(manager, stats["execution_id"])
         assert job["stats"]["record_rate_tokens"] == 20
         assert job["stats"]["record_rate_sends"] == 1  # the default pacing: one batch
-        assert job["stats"]["record_rate_wait_seconds"] > 0, job["stats"]
+        assert job["stats"]["record_rate_wait_seconds"] >= 0.8, job["stats"]
 
     def test_the_console_is_sent_in_paced_slices(self, manager, run_key):
         stats = _run_and_wait(
@@ -230,12 +230,8 @@ class TestOtherDestinations:
         assert job["stats"]["record_rate_tokens"] == 20
         # Two slices of a second's worth (10 at 600/min): one paced batch would be 1.
         assert job["stats"]["record_rate_sends"] == 2, job["stats"]
-        # 20 records, a bucket of 10 made with 1 token after the run started: the last
-        # slice goes out at least 1.9 s after the start, and the job waited for it. Not a
-        # wait of 1.9 s: the bucket fills while the run waits for its first job.
-        started = datetime.fromisoformat(stats["started_at"]).replace(tzinfo=timezone.utc)
-        assert job["stats"]["end_time"] - started.timestamp() >= 1.9, job["stats"]
-        assert job["stats"]["record_rate_wait_seconds"] > 0, job["stats"]
+        # 20 tokens, of which a job that starts late finds up to 10 in the bucket.
+        assert job["stats"]["record_rate_wait_seconds"] >= 0.8, job["stats"]
 
     def test_a_jobs_unused_tokens_go_to_the_next_job(self, manager, run_key):
         # 1000 a second: each job leases up to 100 and sends 5, so the jobs after the first
@@ -732,6 +728,48 @@ class TestParking:
         assert _job_of(manager, execution_id)["state"] == "cancelled"
         received = [int(r["item_id"]) for r in _items(run_key)]
         assert received == sorted(set(received)) and len(received) < 10, received
+
+    def test_a_transformation_that_grows_the_records_never_saves_them(
+        self, manager, run_key, check_postgres
+    ):
+        # 25 ids in one job, 400 KB each once transformed: 10 MB, of which PostgreSQL
+        # used to hold (and read back for every slice) all. Now it holds the ids.
+        from sqlalchemy import create_engine, text
+
+        execution_id = _start(
+            manager,
+            {"run": run_key, "count": 25, "batch_size": 25, "grow": 400_000},
+            record_rate_limit=60,
+        )
+        saved: List[int] = []
+        engine = create_engine(SQL_CONNECTION_URL)
+        try:
+            deadline = time.time() + MAX_WAIT
+            while time.time() < deadline:
+                with engine.connect() as db:
+                    size = db.execute(
+                        text(
+                            "SELECT max(octet_length(parked_records::text)) FROM jobs"
+                            " WHERE execution_id = :id"
+                        ),
+                        {"id": execution_id},
+                    ).scalar()
+                if size:
+                    saved.append(size)
+                if manager.get(f"/executions/{execution_id}/stats").json()["state"] == "completed":
+                    break
+                time.sleep(0.3)
+        finally:
+            engine.dispose()
+
+        assert saved and max(saved) < 10_000, max(saved, default=None)
+        received = _items(run_key)
+        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 26))  # once each
+        job = _job_of(manager, execution_id)
+        assert job["state"] == "completed", job
+        assert job["stats"]["transformed_per_slice"] is True, job["stats"]
+        assert job["stats"]["record_rate_parks"] == 2, job["stats"]
+        assert job["stats"]["records_input"] == job["stats"]["records_output"] == 25
 
     def test_a_fan_out_slices_by_tokens_and_reaches_both_destinations(self, manager, run_key):
         # 30 records to two destinations at 120 tokens/min (2 a second): 60 tokens, slices

@@ -287,11 +287,7 @@ CONFIGS: List[Dict[str, Any]] = [
 
 def _reference(config: Dict[str, Any], fields: Any) -> List[str]:
     """literal_secret_fields as it was: redact every field and compare."""
-    return [
-        key
-        for key, value in config.items()
-        if _redact({key: value}, fields) != {key: encode_secret_refs(value)}
-    ]
+    return [key for key, value in config.items() if _redact({key: value}, fields) != {key: value}]
 
 
 @pytest.mark.parametrize("config", CONFIGS)

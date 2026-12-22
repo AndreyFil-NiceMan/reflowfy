@@ -1,6 +1,7 @@
 """Base transformation class with automatic registration."""
 
 import asyncio
+import inspect
 import logging
 from abc import ABCMeta, abstractmethod
 from typing import (
@@ -19,6 +20,7 @@ from typing import (
     get_origin,
 )
 
+from reflowfy.core.authoring_checks import HookResultError, refuse_none
 from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.query_loader import QueryLoaderMixin
 from reflowfy.core.async_utils import wait_for
@@ -171,11 +173,24 @@ def as_transformation(step: Any) -> Any:
     if isinstance(step, type) and issubclass(step, BaseTransformation):
         built: BaseTransformation = step()
         return built
-    return cast(Any, step)
+    given = cast(Any, step)  # not a step class: `Any` again for the type checker
+    if inspect.isroutine(given):
+        # It has no `apply`: the job failed on `<unknown>` with an AttributeError.
+        name = getattr(given, "__name__", repr(given))
+        raise HookResultError(
+            f"define_transformations returned the plain function {name}; a step is a "
+            "function decorated with @transformation (or @transformation(per_record=True))",
+            given,
+        )
+    return given
 
 
-def as_transformations(steps: Any) -> List[Any]:
-    """Every step of a ``define_transformations`` result, classes built (:func:`as_transformation`)."""
+def as_transformations(steps: Any, hook: Any = None) -> List[Any]:
+    """Every step of a ``define_transformations`` result, classes built (:func:`as_transformation`).
+
+    ``hook`` is the pipeline's method, named in the error when it returned None.
+    """
+    steps = refuse_none(hook, steps, " return [] for no steps")
     return [as_transformation(step) for step in steps]
 
 

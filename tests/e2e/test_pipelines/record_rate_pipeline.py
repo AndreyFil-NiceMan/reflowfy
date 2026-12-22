@@ -14,6 +14,9 @@ minute, 10 a second, unless ``/run`` overrides it):
   the job;
 - ``fan_out``: every record to ``PUT /items/<run>/<id>`` and ``PUT /items/<run>-b/<id>`` (two
   tokens a record).
+
+``grow`` (bytes) makes every record that much larger in a per-record transformation: an id
+in, a large record out.
 """
 
 import os
@@ -27,6 +30,7 @@ from reflowfy import (
     BaseDestination,
     Destinations,
     Param,
+    Record,
     Records,
     RuntimeParams,
     Transformations,
@@ -56,12 +60,22 @@ class RecordRateParams(RuntimeParams, total=False):
         NotRequired[Literal["api", "kafka", "console", "custom", "batch_api", "fan_out"]],
         Param("Where the records go", default="api"),
     ]
+    grow: Annotated[NotRequired[int], Param("Bytes a transformation adds a record", default=0)]
 
 
 @transformation("record_rate_shape")
 def record_rate_shape(records: Records, runtime_params: RecordRateParams) -> Records:
     # The mock source wraps every item as {"data": item}.
     return [{"id": r["data"]["id"], "run": runtime_params["run"]} for r in records]
+
+
+@transformation("record_rate_grow", per_record=True)
+def record_rate_grow(record: Record, runtime_params: RecordRateParams) -> Record:
+    return {
+        "id": record["data"]["id"],
+        "run": runtime_params["run"],
+        "body": "x" * runtime_params.get("grow", 0),
+    }
 
 
 class ItemsOneByOne(BaseDestination):
@@ -107,7 +121,7 @@ class E2ERecordRatePipeline(AbstractPipeline[RecordRateParams]):
     def define_transformations(
         self, records: Records, runtime_params: RecordRateParams
     ) -> Transformations:
-        return [record_rate_shape()]
+        return [record_rate_grow if runtime_params.get("grow") else record_rate_shape]
 
     def define_destination(
         self, records: Records, runtime_params: RecordRateParams

@@ -4,6 +4,7 @@
 loop (``drive_loop``), one class per concern stacked by inheritance.
 """
 
+import json
 import logging
 import os
 import socket
@@ -40,6 +41,11 @@ logger = logging.getLogger(__name__)
 # (planning stays streaming) and tags each with a batch_number, which the stats
 # endpoint reports as "checkpoints". It no longer gates dispatch.
 CHECKPOINT_BATCH_SIZE = int(os.getenv("CHECKPOINT_BATCH_SIZE", "1000"))
+# The buffered jobs are also written once their payloads reach this many bytes. They go in
+# one INSERT, and PostgreSQL needs about three times a statement's size to parse and run
+# it: 1000 jobs that carry their records (200 of 2 KB each) were one 400 MB statement and
+# took 1.2 GB in the server. A job larger than this is written alone.
+PLAN_FLUSH_BYTES = 4 * 1024 * 1024
 
 
 def _iter_plan(pipeline_name: str, slices: Iterator[Any]) -> Iterator[Any]:
@@ -375,6 +381,8 @@ class PipelineRunner(Recovery):
         job_count = 0
         current_job_ids: List[str] = []
         job_rows: List[Dict[str, Any]] = []
+        buffered_bytes = 0
+        plan_bytes = 0
 
         plan = _iter_plan(pipeline_name, plan_slices(resolved.jobs, enriched_params))
         last_state_check = 0.0
@@ -414,6 +422,11 @@ class PipelineRunner(Recovery):
                 job_params=planned.params,
             )
             job_payload = to_json_safe(job_payload)
+            payload_bytes = len(json.dumps(job_payload))
+            if job_rows and buffered_bytes + payload_bytes > PLAN_FLUSH_BYTES:
+                self.job_manager.create_jobs(job_rows)
+                job_rows = []
+                buffered_bytes = 0
 
             job_rows.append(
                 {
@@ -423,6 +436,8 @@ class PipelineRunner(Recovery):
                     "batch_number": batch_number,
                 }
             )
+            buffered_bytes += payload_bytes
+            plan_bytes += payload_bytes
             current_job_ids.append(job_id)
             job_count += 1
             if len(current_job_ids) >= CHECKPOINT_BATCH_SIZE:
@@ -430,6 +445,7 @@ class PipelineRunner(Recovery):
                 # buffer never holds more than one batch of job payloads.
                 self.job_manager.create_jobs(job_rows)
                 job_rows = []
+                buffered_bytes = 0
                 batch_number += 1
                 current_job_ids = []
 
@@ -456,7 +472,12 @@ class PipelineRunner(Recovery):
             "Saved %d jobs to database in %d batches",
             job_count,
             total_batches,
-            extra={"event": "plan_complete", "jobs_total": job_count, "batches": total_batches},
+            extra={
+                "event": "plan_complete",
+                "jobs_total": job_count,
+                "batches": total_batches,
+                "plan_bytes": plan_bytes,
+            },
         )
         if job_count == 0 and self._finish_empty_plan(execution_id, pipeline_name):
             # Nothing to move: ended here instead of driving a loop over no jobs. (If

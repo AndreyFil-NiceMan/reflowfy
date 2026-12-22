@@ -52,11 +52,47 @@ describe('choosing the data', () => {
     expect(store.start()()).toBeUndefined()
   })
 
-  it('uses the mock when the API is down', async () => {
+  it('invents nothing while the API does not answer or fails, and goes live once it does', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi()
+    const answer = globalThis.fetch
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('down'))))
     const { state, store } = await load()
+    expect(state()).toMatchObject({ source: 'probing', executions: [], pipelines: [], loaded: false })
     store.start()
-    await waitFor(() => expect(state().source).toBe('mock'))
+    await waitFor(() => expect(state().poll_error).toBe('The API did not answer. Nothing was changed.'))
+
+    vi.stubGlobal('fetch', answer)
+    const heal = api.fail('GET', /^\/config$/, 503, { detail: 'starting' })
+    await act(async () => vi.advanceTimersByTimeAsync(3100))
+    await waitFor(() => expect(state().poll_error).toBe('starting'))
+    expect(state()).toMatchObject({ source: 'probing', executions: [], loaded: false })
+
+    heal()
+    await act(async () => vi.advanceTimersByTimeAsync(3100))
+    await waitFor(() => expect(state()).toMatchObject({ source: 'live', loaded: true, poll_error: null }))
+  })
+
+  it('uses the mock when the server has no such route', async () => {
+    const api = fakeApi()
+    api.fail('GET', /^\/config$/, 404)
+    const { state, store } = await load()
+    store.start()
+    await waitFor(() => expect(state()).toMatchObject({ source: 'mock', loaded: true }))
+  })
+
+  it('has not loaded until the catalog came too, asks sooner for it, and keeps saying why', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi()
+    const heal = api.fail('GET', /^\/pipelines$/, 502, { error: 'no manager' })
+    const { state, store } = await load()
+    store.start()
+    await waitFor(() => expect(state().executions).toHaveLength(3))
+    // The runs answered; the catalog's failure still stands.
+    await waitFor(() => expect(state()).toMatchObject({ loaded: false, poll_error: 'no manager' }))
+    heal()
+    await act(async () => vi.advanceTimersByTimeAsync(3100))
+    await waitFor(() => expect(state()).toMatchObject({ loaded: true, poll_error: null }))
   })
 
   it('goes live when /config answers, and polls the API', async () => {
@@ -480,8 +516,8 @@ describe('the live store', () => {
     const { store, state } = await liveStore(api)
     await waitFor(() => expect(state().day).not.toBeNull())
     const ov = store.overview(state())
-    expect(ov.jobs_last_24h).toMatchObject({ completed: 6, failed: 1, deduplicated: 2 })
-    expect(ov.records_last_24h).toMatchObject({ in: 44, out: 34 })
+    expect(ov.jobs_last_24h).toMatchObject({ completed: 8, failed: 1, deduplicated: 2 })
+    expect(ov.records_last_24h).toEqual({ in: 44, out: 34, skipped: null, deduplicated: null })
     expect(ov.throughput).toEqual([
       { at: '2026-12-01T09:00:00Z', completed: 7, failed: 1 },
       { at: '2026-12-01T10:00:00Z', completed: 1, failed: 0 },

@@ -9,7 +9,7 @@ import json
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 
 import reflowfy
@@ -18,6 +18,7 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     pass
 from reflowfy.cli.utils import console, masked
+from reflowfy.core.authoring_checks import HookResultError
 from reflowfy.core.exceptions import DestinationError, PipelineError, SkipRecord
 from reflowfy.destinations.record import RecordDestinationError
 from reflowfy.core.start_buffer import StartRequest
@@ -80,6 +81,8 @@ class BatchReport:
     """Jobs run: the source's split() divides a batch into jobs, as the manager does."""
     transformed: List[Any] = field(default_factory=lambda: [])
     applied: List[AppliedStep] = field(default_factory=lambda: [])
+    job_steps: List[List[AppliedStep]] = field(default_factory=lambda: [])
+    """``applied``, one list per job (empty: the batch is one job)."""
     error: Optional[BaseException] = None
     sent: bool = False
     sent_count: int = 0
@@ -242,7 +245,10 @@ def user_frames(exc: BaseException) -> List[traceback.FrameSummary]:
     nothing (the failure really was inside the framework), return everything
     rather than an empty trace.
     """
-    tb = root_cause(exc).__traceback__ or exc.__traceback__
+    cause = root_cause(exc)
+    if isinstance(cause, HookResultError) and cause.frame is not None:
+        return [cause.frame]  # the hook had returned: the traceback has none of its lines
+    tb = cause.__traceback__ or exc.__traceback__
     if tb is None:
         return []
     frames = traceback.extract_tb(tb)
@@ -266,13 +272,93 @@ def summarize(value: Any, verbose: int) -> str:
     return f"{cut}… [dim](+{len(text) - REPR_BUDGET} chars, -vv for full)[/dim]"
 
 
+@dataclass
+class StepTotal:
+    """One step of the chain over every job of a batch."""
+
+    step: AppliedStep
+    jobs: int = 1
+    emptied: int = 0
+    """Jobs whose batch the step emptied."""
+
+
+def _emptied(step: AppliedStep) -> bool:
+    return step.mode != SKIPPED_MODE and step.records_out == 0 and step.records_in > 0
+
+
+def total_steps(job_steps: List[List[AppliedStep]]) -> List[StepTotal]:
+    """The jobs' steps added up, in chain order: one line for ten jobs, not ten.
+
+    A step only some jobs have goes after the step it followed there. A step listed
+    twice in the chain stays two lines, and so do the jobs that ran a step and those
+    whose ``should_apply_transformation`` declined it.
+    """
+    totals: Dict[Tuple[str, int, bool], StepTotal] = {}
+    order: List[Tuple[str, int, bool]] = []
+    for steps in job_steps:
+        seen: Dict[str, int] = {}
+        place = 0
+        for step in steps:
+            seen[step.name] = seen.get(step.name, 0) + 1
+            key = (step.name, seen[step.name], step.mode == SKIPPED_MODE)
+            total = totals.get(key)
+            if total is None:
+                totals[key] = StepTotal(step, emptied=int(_emptied(step)))
+                order.insert(place, key)
+                place += 1
+                continue
+            place = max(place, order.index(key) + 1)
+            reasons = dict(total.step.skip_reasons or {})
+            for reason, times in (step.skip_reasons or {}).items():
+                reasons[reason] = reasons.get(reason, 0) + times
+            total.step = total.step._replace(
+                duration=total.step.duration + step.duration,
+                records_in=total.step.records_in + step.records_in,
+                records_out=total.step.records_out + step.records_out,
+                skip_reasons=reasons,
+            )
+            total.jobs += 1
+            total.emptied += _emptied(step)
+    return [totals[key] for key in order]
+
+
 def render_steps(report: BatchReport, opts: TestOptions, indent: str = "") -> None:
-    """One line per transformation: real in/out counts, and timing under -v."""
-    for step in report.applied:
+    """One line per transformation, its counts added up over the batch's jobs.
+
+    Under -v each job's own lines, with timing.
+    """
+    jobs = report.job_steps or [report.applied]
+    if opts.verbose >= 1:
+        for number, steps in enumerate(jobs, 1):
+            if len(jobs) > 1:
+                console.print(f"{indent}  [bold]Job {number}/{len(jobs)}[/bold]")
+            _render_step_lines([StepTotal(s, emptied=_emptied(s)) for s in steps], 1, opts, indent)
+    else:
+        _render_step_lines(total_steps(jobs), len(jobs), opts, indent)
+
+    # The step that broke the chain, in the same shape as the ones that worked.
+    error = report.error
+    if isinstance(error, TransformationError):
+        received = f"{error.records_in} records in" if error.records_in is not None else ""
+        console.print(
+            f"{indent}  [red]✗[/red] [bold red]{error.transformation_name}[/bold red]  "
+            f"[red]{received} → failed[/red]"
+        )
+
+    if opts.verbose >= 1 and report.applied:
+        total = sum(s.duration for s in report.applied)
+        console.print(f"{indent}  [dim]total transform time: {total * 1000:.1f}ms[/dim]")
+
+
+def _render_step_lines(totals: List[StepTotal], jobs: int, opts: TestOptions, indent: str) -> None:
+    for total in totals:
+        step = total.step
+        # The others fetched nothing, ended before the step, or declined or never listed it.
+        some = f" in {total.jobs} of {jobs} jobs" if total.jobs < jobs else ""
         if step.mode == SKIPPED_MODE:
             # Shown whatever the verbosity: "why didn't my step run?" is the question.
             console.print(
-                f"{indent}  [dim]– {step.name}  not applied "
+                f"{indent}  [dim]– {step.name}  not applied{some} "
                 f"(should_apply_transformation declined it)[/dim]"
             )
             continue
@@ -291,7 +377,7 @@ def render_steps(report: BatchReport, opts: TestOptions, indent: str = "") -> No
         marker = "[green]✓[/green]"
         line = (
             f"{indent}  {marker} [bold]{step.name}[/bold]  "
-            f"{step.records_in} → {step.records_out} records  ({change}){timing}"
+            f"{step.records_in} → {step.records_out} records  ({change}){some}{timing}"
         )
         console.print(line)
         for reason, times in sorted((step.skip_reasons or {}).items(), key=lambda kv: -kv[1]):
@@ -299,23 +385,16 @@ def render_steps(report: BatchReport, opts: TestOptions, indent: str = "") -> No
 
         # An empty batch after a step is the most common silent bug: everything
         # downstream is a no-op and the run still "succeeds".
-        if step.records_out == 0 and step.records_in > 0:
+        if _emptied(step) and total.jobs == jobs:
             console.print(
                 f"{indent}    [yellow]⚠️  this step emptied the batch — "
                 f"nothing downstream will run[/yellow]"
             )
-    # The step that broke the chain, in the same shape as the ones that worked.
-    error = report.error
-    if isinstance(error, TransformationError):
-        received = f"{error.records_in} records in" if error.records_in is not None else ""
-        console.print(
-            f"{indent}  [red]✗[/red] [bold red]{error.transformation_name}[/bold red]  "
-            f"[red]{received} → failed[/red]"
-        )
-
-    if opts.verbose >= 1 and report.applied:
-        total = sum(s.duration for s in report.applied)
-        console.print(f"{indent}  [dim]total transform time: {total * 1000:.1f}ms[/dim]")
+        elif total.emptied:
+            console.print(
+                f"{indent}    [yellow]⚠️  this step emptied {total.emptied} of {jobs} jobs — "
+                f"their later steps get no records (-v shows each job)[/yellow]"
+            )
 
 
 def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> None:

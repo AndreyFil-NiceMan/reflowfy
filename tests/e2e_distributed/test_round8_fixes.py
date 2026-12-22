@@ -92,7 +92,8 @@ def _children(manager: Manager, execution: str, timeout: float = 60) -> List[Dic
     deadline = time.time() + timeout
     runs: List[Dict[str, Any]] = []
     while time.time() < deadline and not runs:
-        runs = manager.stats(execution)["child_pipelines"]["runs"]
+        listed = manager.stats(execution)["child_pipelines"]["runs"]
+        runs = [run for run in listed if run["state"]]  # none until the manager starts it
         time.sleep(1)
     return runs
 

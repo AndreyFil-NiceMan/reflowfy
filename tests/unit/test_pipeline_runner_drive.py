@@ -14,6 +14,7 @@ Everything runs on SQLite with fake dispatchers; no clock sleeps longer than a f
 """
 
 import asyncio
+import json
 import logging
 import socket
 import sys
@@ -1070,6 +1071,50 @@ def test_planning_flushes_one_checkpoint_batch_at_a_time(db, monkeypatch):
     assert execution.plan_complete is True
     assert execution.state == "running"
     assert seen == {"rate": 30.0}  # the class rate_limit, no /run override
+
+
+def test_planning_splits_a_batch_of_large_jobs_into_bounded_inserts(db, monkeypatch, caplog):
+    """One INSERT of 1000 jobs that carry their records took PostgreSQL three times its size
+    in memory (1.2 GB for 200k records of 2 KB). The bytes bound it now, and the batches
+    ("checkpoints") a run reports stay counted in jobs."""
+
+    class _LargeJobs(_BatchedPlan):
+        name = "runner_large_jobs_plan"
+
+        def define_jobs(self, runtime_params: Any):
+            for i, size in enumerate([10, 4000, 4000, 9000, 10, 10, 4000]):
+                yield job([{"pad": "x" * size}], slice_id=i)
+
+    monkeypatch.setattr(runner_mod, "CHECKPOINT_BATCH_SIZE", 6)
+    monkeypatch.setattr(runner_mod, "PLAN_FLUSH_BYTES", 8000)
+    db.add(Execution(execution_id="e", pipeline_name=_LargeJobs.name, state="pending"))
+    db.commit()
+    runner = _runner(db)
+    inserts: List[List[int]] = []
+    real_create = runner.job_manager.create_jobs
+
+    def spy_create(rows):
+        inserts.append([row["job_payload"]["job_params"]["slice_id"] for row in rows])
+        real_create(rows)
+
+    monkeypatch.setattr(runner.job_manager, "create_jobs", spy_create)
+    monkeypatch.setattr(runner, "_drive_execution", lambda eid, name, rate: (0, 0, 0))
+
+    with caplog.at_level("INFO"):
+        runner.run_pipeline_jobs("e", _LargeJobs.name, {})
+
+    # Under 8000 bytes each; the 9000-byte job is written alone. The sixth job ends batch 1.
+    assert inserts == [[0, 1], [2], [3], [4, 5], [6]]
+    db.expire_all()
+    jobs = db.query(Job).all()
+    assert sorted((j.job_payload["job_params"]["slice_id"], j.batch_number) for j in jobs) == [
+        *((i, 1) for i in range(6)),
+        (6, 2),
+    ]
+    assert runner._total_batches == {"e": 2}
+    assert _exec(db).total_jobs == 7
+    (planned,) = [r for r in caplog.records if getattr(r, "event", "") == "plan_complete"]
+    assert planned.plan_bytes == sum(len(json.dumps(j.job_payload)) for j in jobs)
 
 
 class _CountedPlan(AbstractPipeline[RuntimeParams]):

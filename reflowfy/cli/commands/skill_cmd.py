@@ -18,7 +18,9 @@ DOCS_URL_HELP = (
 def register(app: typer.Typer) -> None:
     """Register the skill command group."""
 
-    skill_app = typer.Typer(help="The Reflowfy skill for coding agents (Claude Code, OpenCode).")
+    skill_app = typer.Typer(
+        help="Set up coding agents (Claude Code, OpenCode) for a project.", no_args_is_help=True
+    )
     app.add_typer(skill_app, name="skill")
 
     @skill_app.command("install")

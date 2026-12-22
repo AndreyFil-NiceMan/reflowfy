@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { CircleAlert, CircleCheck, CornerDownLeft, Search, X } from 'lucide-react'
 import { useStore } from '../api/store'
@@ -43,6 +43,21 @@ export const useToast = () => useContext(ToastCtx)
 
 // ---- Dialog (a native <dialog>, so focus is trapped and Esc closes) -------------------------
 
+/** Close on a click beside the dialog. A press that began inside it is not one: selecting text in
+ * a field and letting go outside gives a click on the backdrop too. */
+function useBackdrop(ref: RefObject<HTMLDialogElement | null>, onClose: () => void) {
+  const pressed = useRef(false)
+  return {
+    onMouseDown: (e: MouseEvent) => {
+      pressed.current = e.target === ref.current
+    },
+    onClick: (e: MouseEvent) => {
+      if (pressed.current && e.target === ref.current) onClose()
+      pressed.current = false
+    },
+  }
+}
+
 export function Dialog({
   open,
   onClose,
@@ -67,6 +82,7 @@ export function Dialog({
     if (open && !d.open) d.showModal()
     if (!open && d.open) d.close()
   }, [open])
+  const backdrop = useBackdrop(ref, onClose)
   const id = labelledBy ?? 'dlg-title'
   return (
     <dialog
@@ -74,9 +90,7 @@ export function Dialog({
       className={className}
       aria-labelledby={title ? id : undefined}
       onClose={onClose}
-      onClick={(e) => {
-        if (e.target === ref.current) onClose()
-      }}
+      {...backdrop}
     >
       {open && (
         <>
@@ -101,15 +115,14 @@ export function Drawer({ open, onClose, title, sub, children }: { open: boolean;
     if (open && !d.open) d.showModal()
     if (!open && d.open) d.close()
   }, [open])
+  const backdrop = useBackdrop(ref, onClose)
   return (
     <dialog
       ref={ref}
       className="drawer"
       aria-labelledby="drawer-title"
       onClose={onClose}
-      onClick={(e) => {
-        if (e.target === ref.current) onClose()
-      }}
+      {...backdrop}
     >
       {open && (
         <>

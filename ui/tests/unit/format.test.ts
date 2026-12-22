@@ -95,8 +95,13 @@ describe('cronText', () => {
   it('reads the common shapes and returns the rest as written', () => {
     expect(cronText('*/15 * * * *')).toBe('every 15 min')
     expect(cronText('5 * * * *')).toBe('hourly at :05')
-    expect(cronText('30 2 * * *')).toBe('daily at 02:30')
-    expect(cronText('0 1-5 * * 1')).toBe('0 1-5 * * 1')
+    expect(cronText('* * * * *')).toBe('every minute')
+    expect(cronText('30 2 * * *')).toBe('daily at 02:30 UTC')
+    expect(cronText('30 2 * * 1-5')).toBe('weekdays at 02:30 UTC')
+    expect(cronText('0 6 * * 1')).toBe('Mondays at 06:00 UTC')
+    expect(cronText('0 6 * * 7')).toBe('Sundays at 06:00 UTC')
+    expect(cronText('0 0 1 * *')).toBe('monthly on day 1 at 00:00 UTC')
+    for (const other of ['0 1-5 * * 1', '0 6 1 1 *', '0 6 1 * 1', '*/5 * * * 1', '0,30 * * * *', '0 6 * * MON', '*/15 8 * * *', 'x']) expect(cronText(other)).toBe(other)
   })
 })
 

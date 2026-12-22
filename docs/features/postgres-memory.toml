@@ -1,0 +1,98 @@
+feature = "Bounded PostgreSQL memory for large plans and parked jobs"
+
+[[cover]]
+what = "Planning writes jobs in INSERTs bounded by bytes, not only by job count"
+source = ["reflowfy/reflow_manager/pipeline_runner.py"]
+unit = ["tests/unit/test_pipeline_runner_drive.py::test_planning_splits_a_batch_of_large_jobs_into_bounded_inserts"]
+e2e = ["tests/e2e/test_large_push.py::TestLargePush::test_a_plan_of_large_jobs_is_saved_in_bounded_inserts"]
+e2e_dist = ["tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_large_jobs_are_saved_in_bounded_inserts_and_arrive_once"]
+[cover.observability]
+logs = ["plan_bytes"]
+
+[[cover]]
+what = "Resuming a parked job reads its saved plan without unpacking it in PostgreSQL"
+source = ["reflowfy/worker/parking.py"]
+unit = ["tests/unit/test_park_chunks.py::test_resuming_never_unpacks_the_records_in_the_database"]
+e2e = ["tests/e2e/test_record_delivery.py::test_a_large_parked_job_resumes_without_unpacking_it_in_postgres"]
+e2e_dist = ["tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_job_of_large_records_resumes_at_its_position"]
+[cover.observability]
+none = "Same outcome read with a cheaper query; job_resumed already logs each resume and its position."
+
+[[cover]]
+what = "A rate-limited job is transformed slice by slice, so PostgreSQL holds the records as fetched, never as transformed"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/execution/transformation_runner.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/worker/job_store.py",
+    "reflowfy/worker/parking.py",
+    "reflowfy/worker/record_chunks.py",
+]
+unit = [
+    "tests/unit/test_transform_per_slice.py::test_only_the_slice_being_sent_is_transformed",
+    "tests/unit/test_transform_per_slice.py::test_a_crash_mid_slice_transforms_and_sends_that_slice_again",
+    "tests/unit/test_transform_per_slice.py::test_a_batch_step_is_sliced_only_when_the_pipeline_says_so",
+    "tests/unit/test_transform_per_slice.py::test_a_pipeline_can_keep_transforming_the_whole_job",
+    "tests/unit/test_transform_per_slice.py::test_slices_whose_records_are_all_skipped_are_passed_over",
+    "tests/unit/test_transform_per_slice.py::test_a_router_that_skips_a_whole_slice_goes_on_to_the_next",
+    "tests/unit/test_transform_per_slice.py::test_a_job_dropped_after_a_slice_keeps_what_was_sent",
+    "tests/unit/test_transform_per_slice.py::test_a_job_dropped_in_its_first_slice_sends_and_starts_nothing",
+    "tests/unit/test_transform_per_slice.py::test_the_starts_of_every_slice_are_saved_once",
+    "tests/unit/test_transform_per_slice.py::test_a_crash_in_the_first_slice_does_not_double_its_starts",
+    "tests/unit/test_transform_per_slice.py::test_records_a_step_multiplies_are_saved_as_transformed",
+    "tests/unit/test_transform_per_slice.py::test_a_job_sending_to_a_pipeline_is_transformed_whole",
+    "tests/unit/test_transform_per_slice.py::test_a_batch_step_that_turns_up_later_starts_the_job_over",
+    "tests/unit/test_transform_per_slice.py::test_a_plan_that_cannot_be_saved_sends_nothing",
+    "tests/unit/test_transform_per_slice.py::test_a_lifted_limit_transforms_and_sends_the_rest",
+    "tests/unit/test_transform_per_slice.py::test_a_window_past_the_loaded_chunk_is_read",
+    "tests/unit/test_transform_per_slice.py::test_saved_records_gone_between_two_slices_fail_the_job",
+    "tests/unit/test_transform_per_slice.py::test_what_is_not_sliced",
+    "tests/unit/test_transform_per_slice.py::test_the_record_check_sees_the_whole_job_first",
+    "tests/unit/test_transform_per_slice.py::test_a_worker_from_before_refuses_the_plan",
+    "tests/unit/test_transform_per_slice.py::test_step_times_add_up_over_the_slices",
+    "tests/unit/test_transform_per_slice.py::test_define_destination_starts_cover_every_slice",
+    "tests/unit/test_transform_per_slice.py::test_dedup_resolving_again_keeps_the_earlier_slices_starts",
+    "tests/unit/test_transform_per_slice.py::test_a_last_slice_with_nothing_left_asks_for_no_destination",
+    "tests/unit/test_transform_per_slice.py::test_steps_chosen_by_the_records_keep_the_job_whole",
+    "tests/unit/test_transform_per_slice.py::test_a_later_slice_that_runs_other_steps_fails_loudly",
+    "tests/unit/test_transform_per_slice.py::test_starting_over_does_not_double_the_starts",
+    "tests/unit/test_transform_per_slice.py::test_a_raised_rate_sets_when_the_job_resumes",
+    "tests/unit/test_transform_per_slice.py::test_a_large_fetched_record_is_not_chunked_but_transformed",
+    "tests/unit/test_transform_per_slice.py::test_records_that_shrink_are_saved_transformed",
+    "tests/unit/test_transform_per_slice.py::test_a_failed_slice_counts_its_skips_once",
+    "tests/unit/test_transform_per_slice.py::test_a_destination_the_limit_does_not_count_is_sent_whole",
+    "tests/unit/test_transform_per_slice.py::test_the_whole_job_fallback_reports_the_first_slices_skips",
+    "tests/unit/test_transform_per_slice.py::test_a_later_slice_that_runs_no_steps_says_so",
+    "tests/unit/test_transform_per_slice.py::test_resuming_a_slice_outside_a_job_has_no_start_buffer",
+    "tests/unit/test_transform_per_slice.py::test_steps_taken_from_the_first_record_keep_the_job_whole",
+    "tests/unit/test_transform_per_slice.py::test_a_step_that_remembers_records_keeps_the_job_whole",
+    "tests/unit/test_transform_per_slice.py::test_an_answer_kept_in_the_pushed_records_keeps_the_job_whole",
+    "tests/unit/test_transform_per_slice.py::test_what_json_changes_is_not_saved_untransformed",
+    "tests/unit/test_transform_per_slice.py::test_records_changed_by_define_transformations_keep_the_job_whole",
+    "tests/unit/test_transform_per_slice.py::test_params_counted_from_the_batch_keep_the_job_whole",
+    "tests/unit/test_transform_per_slice.py::test_a_router_that_changes_its_records_routes_clean_ones_again",
+    "tests/unit/test_transform_per_slice.py::test_a_copy_of_what_has_no_deep_copy_is_shallow",
+    "tests/unit/test_transform_per_slice.py::test_the_whole_job_fallback_calls_define_destination_afresh",
+]
+e2e = [
+    "tests/e2e/test_transform_per_slice.py::test_every_turn_sends_each_record_once",
+    "tests/e2e/test_transform_per_slice.py::test_starts_of_every_slice_are_saved_with_the_last",
+    "tests/e2e/test_transform_per_slice.py::test_a_job_sending_to_a_pipeline_is_not_sliced",
+    "tests/e2e/test_transform_per_slice.py::test_a_pipeline_that_decides_on_the_batch_is_transformed_whole",
+    "tests/e2e/test_transform_per_slice.py::test_records_json_cannot_hold_are_sent_whole",
+    "tests/e2e/test_transform_per_slice.py::test_large_records_that_shrink_are_saved_transformed",
+    "tests/e2e/test_transform_per_slice.py::test_a_later_slice_that_runs_other_steps_fails_loudly",
+    "tests/e2e/test_transform_per_slice.py::test_a_broken_define_transformations_fails_with_its_own_error",
+    "tests/e2e/test_transform_per_slice.py::test_a_plan_that_cannot_be_saved_or_is_gone_sends_no_more",
+    "tests/e2e/test_transform_per_slice.py::test_a_slice_the_router_skips_is_passed_over",
+    "tests/e2e/test_transform_per_slice.py::test_a_job_dropped_in_its_first_slice_sends_nothing",
+    "tests/e2e/test_transform_per_slice.py::test_a_failed_slice_is_counted_when_it_is_sent",
+    "tests/e2e/test_transform_per_slice.py::test_what_a_later_slice_would_see_differently_keeps_the_job_whole",
+    "tests/e2e/test_record_rate_limit.py::TestParking::test_a_transformation_that_grows_the_records_never_saves_them",
+]
+e2e_dist = ["tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_transformation_that_grows_the_records_runs_as_each_slice_is_sent"]
+[cover.observability]
+logs = ["record_rate_plan_saved"]
+job_stats = ["transformed_per_slice"]

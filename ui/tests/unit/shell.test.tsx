@@ -166,3 +166,33 @@ describe('the shell on the API', () => {
     await waitFor(() => expect(rail()).toHaveTextContent('Not updating. Executions are unavailable. Showing the last answer.'))
   })
 })
+
+describe('before the first answer', () => {
+  it('says it cannot reach Reflowfy instead of showing empty or invented pages', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi()
+    const heal = api.fail('GET', /^\/config$/, 503, { detail: 'starting' })
+    await renderAt('/dlq')
+    expect(rail()).toHaveTextContent('Connecting')
+    expect(await screen.findByRole('alert')).toHaveTextContent('starting')
+    expect(screen.queryByRole('heading', { name: 'DLQ' })).not.toBeInTheDocument()
+    expect(rail()).not.toHaveTextContent('Mock data')
+
+    heal()
+    const manager = api.fail('GET', /^\/dlq\/jobs$/, 502, { error: 'The manager is unavailable' })
+    await act(async () => vi.advanceTimersByTimeAsync(3100))
+    await onSource('live')
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The manager is unavailable'))
+
+    manager()
+    await act(async () => vi.advanceTimersByTimeAsync(3100))
+    expect(await screen.findByRole('heading', { name: 'DLQ' })).toBeInTheDocument()
+  })
+
+  it('offers no sign-out where there is no sign-in', async () => {
+    fakeApi()
+    await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(within(rail()).queryByRole('link', { name: 'Sign out' })).not.toBeInTheDocument())
+  })
+})

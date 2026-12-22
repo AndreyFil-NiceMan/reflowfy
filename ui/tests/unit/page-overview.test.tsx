@@ -1,5 +1,5 @@
-import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 import { EXECUTIONS, SCHEDULES } from '../../src/api/mockData'
 import { fakeApi, history, noApi } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
@@ -55,6 +55,21 @@ describe('Overview live', () => {
     // Grouped from the run's error message until its /errors are read.
     expect(panel('Failures by error type')).toHaveTextContent('Errororders_sync2')
     expect(screen.queryByRole('region', { name: 'Needs attention' })).toBeNull()
+  })
+
+  it('shows how fast a run goes only once its /stats were read', async () => {
+    const api = fakeApi()
+    const heal = api.fail('GET', /^\/executions\/e-run-0001\/stats$/, 502)
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(panel('Now running')).toHaveTextContent('orders_sync'))
+    const row = () => within(panel('Now running')).getAllByRole('row')[1]
+    expect(row()).toHaveTextContent('—')
+    heal()
+    await act(async () => vi.advanceTimersByTimeAsync(10_100))
+    await waitFor(() => expect(row()).not.toHaveTextContent('—'))
+    vi.useRealTimers()
   })
 
   it('says nothing is running when nothing is', async () => {

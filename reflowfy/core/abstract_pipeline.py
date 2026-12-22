@@ -63,10 +63,12 @@ from datetime import datetime
 from croniter import croniter
 
 from reflowfy.core.async_utils import call_hook_sync
+from reflowfy.core.authoring_checks import missing_hooks_error, refuse_none
 from reflowfy.core.exceptions import pipeline_step
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.planning import PlannedJob, ResolvedPlan
+from reflowfy.core.literal import literal_params
 from reflowfy.core.query_loader import QueryLoaderMixin
 from reflowfy.core.runtime_params import P, Param, RuntimeParams
 from reflowfy.core.registry import pipeline_registry
@@ -200,8 +202,12 @@ class PipelineMeta(ABCMeta):
             # Check if this is a concrete pipeline with a name
             if "name" in namespace and namespace["name"]:
                 pipeline_name = namespace["name"]
+                unfinished = None
 
                 try:
+                    unfinished = missing_hooks_error(cls)
+                    if unfinished is not None:
+                        raise unfinished
                     instance = cls()
                     pipeline_registry.register(instance)
                 except Exception as exc:
@@ -212,7 +218,9 @@ class PipelineMeta(ABCMeta):
                         "Pipeline '%s' failed to register and will not be available: %s",
                         pipeline_name,
                         exc,
-                        exc_info=True,
+                        # A missing hook is said in full by the message; a traceback of
+                        # this metaclass adds nothing.
+                        exc_info=exc is not unfinished,
                         extra={"event": "pipeline_register_failed", "pipeline_name": pipeline_name},
                     )
                     pipeline_registry.record_failure(pipeline_name, exc)
@@ -644,6 +652,13 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     record_rate_limit: Optional[float] = None
     # Opt in only when routing can work independently on each delivery window.
     record_rate_windowed_routing: bool = False
+    # A job its record rate limit holds back for long is sent in slices. Whether each slice's
+    # records are transformed only when that slice is sent, so the job saves its records as
+    # they were fetched, never as transformed:
+    #   None  = when every transformation is per record (default)
+    #   True  = always: a batch transformation then sees one slice's records per call
+    #   False = never: the whole job is transformed first and its output saved
+    transform_per_slice: Optional[bool] = None
 
     # Additional configuration
     config: Dict[str, Any] = {}
@@ -840,6 +855,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             ...         yield job(rows_for(tenant), tenant=tenant)
         """
         source = self.define_source(runtime_params)
+        refuse_none(self.define_source, source)
         if isinstance(source, list):
             # Read as a plan, each element one job: a list of record dicts used to fail
             # with an error naming define_jobs, which the author never wrote.
@@ -1245,13 +1261,14 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         Raises:
             ValueError: the params are invalid.
         """
-        params = self.apply_defaults(runtime_params)
+        # The caller's values are data: one a hook puts into a query is not a template.
+        params = cast(P, literal_params(self, cast(Any, self.apply_defaults(runtime_params))))
         errors = self.validate_parameters(params)
         if errors:
             raise ValueError(f"Invalid parameters: {'; '.join(errors)}")
 
         with pipeline_step("define_jobs", self.name):
-            jobs = self.define_jobs(params)
+            jobs = refuse_none(self.define_jobs, self.define_jobs(params))
         return ResolvedPlan(
             params=cast(Dict[str, Any], params),
             jobs=jobs,

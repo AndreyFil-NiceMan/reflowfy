@@ -217,7 +217,116 @@ class TestCopy:
         assert [(r.stream, r.rows) for r in synced] == [(EXECUTIONS, 1)]
 
 
+class TestValuesThatDoNotFit:
+    def test_they_are_changed_and_counted_and_the_copy_goes_on(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, caplog: Any
+    ) -> None:
+        add_execution(db)
+        step = {"name": "s", "mode": "per_record", "concurrency": 100_000}
+        add_job(db, "j1", steps=[step], skip_reason="Bob\ud83d")
+        caplog.set_level(logging.WARNING, logger=analytics_sync.__name__)
+        make_sync(factory, clickhouse).tick()
+        assert clickhouse.rows["job_steps"][0]["concurrency"] == 65_535
+        assert clickhouse.rows["job_outcomes"][0]["skip_reason"] == "Bob?"
+        assert clickhouse.rows["executions"][0]["jobs_skipped"] == 1
+        logged = [
+            (r.table, r.columns, r.values_changed)
+            for r in caplog.records
+            if getattr(r, "event", "") == "analytics_values_changed"
+        ]
+        assert logged == [
+            ("job_steps", "concurrency x1", 1),
+            ("job_outcomes", "skip_reason x1", 1),
+        ]
+        assert "Bob" not in caplog.text
+
+    def test_a_job_counts_as_skipped_by_its_own_reason_only(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j1", skip_reason=None)
+        add_job(db, "j2", skip_reason="")
+        add_job(db, "j3", record_skip_reasons={'"skip_reason": "x"': 1, "skip_reason": 2})
+        add_job(db, "j4", skip_reason="empty")
+        add_job(db, "j5").stats = None
+        db.commit()
+        make_sync(factory, clickhouse).tick()
+        [run] = clickhouse.rows["executions"]
+        assert (run["jobs_completed"], run["jobs_skipped"]) == (4, 1)
+        assert [r["outcome"] for r in clickhouse.rows["job_outcomes"]].count("skipped") == 1
+
+
+class TestARunThatEndedBeforeItsJobs:
+    def test_its_row_is_sent_again_with_the_jobs_that_finished_after_it(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        """Cancelled with jobs in hand: they finish after the run's row was copied."""
+        run = add_execution(db, state="cancelled", seconds=10)
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        add_job(db, "j1", seconds=60)
+        add_job(db, "j2", seconds=61)
+        run.records_out = 4
+        db.commit()
+        before = metrics.analytics_rows_synced_total.labels(stream=EXECUTIONS)._value.get()
+        sync.tick()
+        first, last = clickhouse.rows["executions"]  # the two jobs send it once
+        assert (first["jobs_completed"], last["jobs_completed"]) == (0, 2)
+        assert last["records_out"] == 4
+        # The same key: the table keeps the newest
+        assert first["completed_at"] == last["completed_at"]
+        assert mark(db, EXECUTIONS) == (NOW + timedelta(seconds=10), "e1")
+        after = metrics.analytics_rows_synced_total.labels(stream=EXECUTIONS)._value.get()
+        assert after == before + 1
+        sync.tick()
+        assert len(clickhouse.rows["executions"]) == 2
+
+    def test_a_run_whose_jobs_ended_long_before_it_is_sent_once(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        add_job(db, "j1", seconds=1)
+        add_execution(db, state="failed", seconds=100)
+        make_sync(factory, clickhouse).tick()
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
+
+
 class TestLateRows:
+    def test_many_late_rows_go_in_batches_in_one_tick(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        """A cancel stamps every waiting job at once and commits them behind the
+        watermark: 150 000 rows went in one insert."""
+        add_execution(db)
+        add_job(db, "last", seconds=20)
+        sync = make_sync(factory, clickhouse, sync_batch=2)
+        sync.tick()
+        sent = len(clickhouse.tokens)
+        for i in range(4):
+            add_job(db, f"late{i}", seconds=5)
+        add_job(db, "new", seconds=21)
+        sync.tick()
+        jobs = [t for t in clickhouse.tokens[sent:] if t.endswith(":job_outcomes")]
+        assert len(jobs) == 3
+        assert clickhouse.ids("job_outcomes", "job_id") == sorted(
+            ["last", "new", *(f"late{i}" for i in range(4))]
+        )
+        assert mark(db, JOBS) == (NOW + timedelta(seconds=21), "new")
+
+    def test_late_rows_clickhouse_does_not_show_do_not_keep_the_tick(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        add_execution(db)
+        add_job(db, "last", seconds=20)
+        sync = make_sync(factory, clickhouse, sync_batch=1)
+        sync.tick()
+        sent = len(clickhouse.tokens)
+        for i in range(3):
+            add_job(db, f"late{i}", seconds=5)
+        monkeypatch.setattr(sync, "_present", lambda *_: set())
+        sync.tick()
+        jobs = [t for t in clickhouse.tokens[sent:] if t.endswith(":job_outcomes")]
+        assert len(jobs) == 4  # each of the overlap once ("last" too), then the tick ends
+
     def test_a_row_committed_behind_the_watermark_is_sent_once(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse
     ) -> None:
@@ -380,6 +489,66 @@ class TestLease:
         assert clickhouse.ids("job_outcomes", "job_id") == ["j0", "j1"]  # one batch, no more
         # The new holder reports the lag; this manager's gauge says nothing.
         assert metrics.analytics_sync_lag_seconds.collect()[0].samples == []
+
+    def _take_over(self, factory: Any) -> None:
+        with factory() as session:
+            session.execute(
+                update(AnalyticsSyncState)
+                .where(AnalyticsSyncState.stream == LEASE)
+                .values(owner="m2", heartbeat_at=analytics_sync.utc_now())
+            )
+            session.commit()
+
+    def test_a_manager_that_lost_the_lease_sends_nothing_of_the_next_stream(
+        self,
+        factory: Any,
+        db: Session,
+        clickhouse: FakeClickHouse,
+        monkeypatch: Any,
+        caplog: Any,
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j1")
+        insert = clickhouse.insert
+
+        def slow(table: str, *args: Any) -> None:
+            insert(table, *args)
+            self._take_over(factory)  # the insert outlasted the lease
+
+        monkeypatch.setattr(clickhouse, "insert", slow)
+        caplog.set_level(logging.INFO, logger=analytics_sync.__name__)
+        make_sync(factory, clickhouse).tick()
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
+        assert "job_outcomes" not in clickhouse.rows  # m2's to copy
+        leases = [
+            r.holding for r in caplog.records if getattr(r, "event", "") == "analytics_sync_lease"
+        ]
+        assert leases == [True, False]
+        assert not [r for r in caplog.records if getattr(r, "event", "") == "analytics_sync_failed"]
+
+    def test_a_batch_the_next_holder_confirmed_does_not_clear_its_own(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        add_execution(db)
+        insert = clickhouse.insert
+
+        def slow(table: str, *args: Any) -> None:
+            insert(table, *args)
+            self._take_over(factory)
+            with factory() as session:  # m2 resent this batch and is sending the next
+                session.execute(
+                    update(AnalyticsSyncState)
+                    .where(AnalyticsSyncState.stream == EXECUTIONS)
+                    .values(pending_ids=["e2"], pending_to_ts=NOW, pending_token="m2s")
+                )
+                session.commit()
+
+        monkeypatch.setattr(clickhouse, "insert", slow)
+        make_sync(factory, clickhouse).tick()
+        state = db.execute(
+            select(AnalyticsSyncState).where(AnalyticsSyncState.stream == EXECUTIONS)
+        ).scalar_one()
+        assert (state.pending_token, state.pending_ids, state.watermark_ts) == ("m2s", ["e2"], None)
 
     def test_a_lease_left_on_this_host_is_freed_at_the_first_tick(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, caplog: Any
@@ -572,7 +741,10 @@ class TestFailures:
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
     ) -> None:
         monkeypatch.setattr(analytics_sync, "database_now", lambda _: NOW + timedelta(hours=1))
-        lag = lambda stream: metrics.analytics_sync_lag_seconds.labels(stream=stream)._value.get()
+
+        def lag(stream: str) -> float:
+            return metrics.analytics_sync_lag_seconds.labels(stream=stream)._value.get()
+
         add_execution(db)
         add_job(db, "j1")
         sync = make_sync(factory, clickhouse)

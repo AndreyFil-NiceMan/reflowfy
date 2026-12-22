@@ -31,6 +31,7 @@ from reflowfy.core.retry import (
     step_defaults,
 )
 from reflowfy.destinations.base import BaseDestination
+from reflowfy.destinations.console import console_destination
 from reflowfy.execution.job_runner import fetch_records, plan_slices, run_job_records_async
 from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.sources.elastic import elastic_source
@@ -389,7 +390,7 @@ class _Pipeline:
         return self._steps
 
     def define_destination(self, records: List[Any], params: Dict[str, Any]) -> Any:
-        return None
+        return console_destination()
 
 
 async def run_steps(steps: List[Any], records: List[Any]) -> List[Any]:
