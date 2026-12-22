@@ -55,9 +55,10 @@ MODE_FILE=.e2e-dev-mode
 # /app/tests/e2e/test_pipelines, refreshed by `up` and `test`.
 DEV_PIPELINES=dev-pipelines
 
-# These two drive `reflowfy build` / `reflowfy run -d` on the workspace, i.e. the
+# The first two drive `reflowfy build` / `reflowfy run -d` on the workspace, i.e. the
 # Dockerfiles and image builds this mode skips; `run -d` would also replace the
-# dev containers with built ones. The full run covers them.
+# dev containers with built ones. The third reads the workspace's uv.lock, which only
+# the full run makes. The full run covers all three.
 DESELECT=(
     --deselect "tests/e2e/cli/test_cli_against_services.py::test_build_builds_the_three_images"
     --deselect "tests/e2e/cli/test_cli_against_services.py::test_run_detached_leaves_the_stack_answering"
