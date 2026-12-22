@@ -113,7 +113,7 @@ class MyPipeline(AbstractPipeline[MyParams]):
 - **Override `define_jobs`** to own the cut. Each element you return or `yield` is one job: a list of records, a `BaseSource`, or `job(records, **params)`. Yielding keeps memory constant for millions of jobs.
 - `chunk(rows, size=N)` slices a list into job-sized lists.
 - `job(records, **params)` gives one job its own params (tenant, shard, id). They merge into that job's `runtime_params` only.
-- Jobs are written to Postgres in checkpoint groups of `CHECKPOINT_BATCH_SIZE`; `plan_complete` is set only after the last job is saved.
+- Jobs are written to Postgres in checkpoint groups of `CHECKPOINT_BATCH_SIZE`, in inserts of at most about 4 MiB (`PLAN_FLUSH_BYTES`); `plan_complete` is set only after the last job is saved.
 - Records returned from `define_jobs` travel inside the Kafka message, so keep them under about 1 MB. Return re-fetching sources for bigger payloads.
 
 ### Writing your own source
