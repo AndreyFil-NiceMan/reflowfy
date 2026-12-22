@@ -49,8 +49,8 @@ def test_the_sample_step_marks_records_with_the_run(project):
     assert result.code == 0, str(result)
     batch = result.json["batches"][0]
     assert {s["name"] for s in batch["steps"]} == {
-        "filter_active_users",
-        "uppercase_names",
+        "my_pipeline_filter_active_users",
+        "my_pipeline_uppercase_names",
         "example_transform",
     }
     assert "Tagging" in result.err

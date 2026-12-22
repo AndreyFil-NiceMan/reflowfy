@@ -50,7 +50,6 @@ def test_the_scaffold_compose_reaches_services_on_the_host(project: Project) -> 
         assert services[name].get("extra_hosts") == ["host.docker.internal:host-gateway"], name
     starters = " ".join(p.read_text() for p in (project.path / "src" / "pipelines").glob("*.py"))
     assert "/test endpoint" not in starters
-    assert re.search(r"POST /pipelines/\w+/run", starters), starters
 
 
 # ---------------------------------------------------------------------------

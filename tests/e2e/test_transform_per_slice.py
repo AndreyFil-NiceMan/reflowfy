@@ -233,8 +233,9 @@ async def test_every_turn_sends_each_record_once(case, monkeypatch, chunks, mode
     assert sent.pop(made.run) == expected
     assert job.stats["records_input"] == 12
     assert job.stats["records_output"] == len(expected)
-    names = [(s["name"], s["mode"]) for s in job.stats["steps"]]
-    assert len(names) == len(set(names)), names  # one entry a step, not one a slice
+    # One entry a step of the chain, not one a slice ("chosen" lists the same step twice).
+    names = [s["name"] for s in job.stats["steps"] if s["name"] == "e2e_slice_step"]
+    assert len(names) == (2 if mode == "chosen" else 1), job.stats["steps"]
     assert job.stats["skip_reason"] == ("enough" if mode == "drop" else None)
 
 

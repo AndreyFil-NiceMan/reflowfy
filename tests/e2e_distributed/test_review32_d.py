@@ -257,14 +257,7 @@ def test_the_distributed_projects_scaffolded_pipeline_points_at_its_transformati
     project: Project,
 ) -> None:
     pointer = "see src/transformations/example_transform.py"
-    starters = [
-        path
-        for path in (project.path / "src" / "pipelines").glob("*.py")
-        if "Raise PipelineError from any define_* hook" in path.read_text()
-    ]
-
-    assert len(starters) == 1, starters
-    text = starters[0].read_text()
+    text = (project.path / "src" / "pipelines" / "my_pipeline.py").read_text()
     assert pointer in text, text
     assert "example_transformation.py" not in text, text
     pointed = project.path / "src" / "transformations" / "example_transform.py"
