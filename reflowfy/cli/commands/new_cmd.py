@@ -5,6 +5,20 @@ from pathlib import Path
 
 import typer
 
+from reflowfy.cli.project import components_dir, not_in_project
+
+
+def _folder(kind: str) -> Path:
+    """The project's folder for new ``kind`` files. Exits 1 outside a project's root, with
+    nothing written: a second src/ made there is one the services never load."""
+    base = components_dir()
+    if base is None:
+        from reflowfy.cli.utils import console
+
+        console.print(f"❌ {not_in_project()}", style="red", markup=False, soft_wrap=True)
+        raise typer.Exit(1)
+    return base / kind
+
 
 def check_name(name: str, what: str) -> None:
     """Refuse a name the generated code cannot use: it becomes a module, a function or a
@@ -25,9 +39,8 @@ def check_name(name: str, what: str) -> None:
 def _pipeline_test(name: str, push: bool = False) -> str:
     """The starter test written beside a new pipeline.
 
-    The new pipeline does nothing yet (its hooks raise "not implemented"), so the
-    test is marked as an expected failure. ``strict`` makes it fail the moment the
-    pipeline works, so the marker cannot be left behind by accident.
+    The new pipeline does nothing yet (its hooks raise "not implemented"), so that error is
+    an expected failure; once the hooks are written the test simply runs.
 
     For a PushPipeline ``records`` is the pushed input, sent as it is; for any other
     pipeline it replaces the source and is wrapped as built-in sources return it.
@@ -40,7 +53,8 @@ def _pipeline_test(name: str, push: bool = False) -> str:
         expected = '[{"data": {"id": 1, "name": "example"}}]'
     return f'''"""
 Tests for the {name} pipeline. Run them with:  uv run pytest
-(needs: uv add --dev "reflowfy[test]")
+(needs reflowfy[test] in the dev dependencies; if it is not there yet:
+uv add --dev "reflowfy[test]")
 
 reflowfy.testing runs the pipeline through the same code the worker runs, on the
 records you give it, and keeps what it would have sent in memory: no Docker,
@@ -145,7 +159,9 @@ class {class_name}(PushPipeline[{class_name}Params]):
 def register(app: typer.Typer) -> None:
     """Register the new command."""
 
-    new_app = typer.Typer(help="Scaffold new Reflowfy components.")
+    new_app = typer.Typer(
+        help="Add a pipeline, source, destination or transformation.", no_args_is_help=True
+    )
     app.add_typer(new_app, name="new")
 
     @new_app.command()
@@ -164,7 +180,7 @@ def register(app: typer.Typer) -> None:
         console = Console()
 
         check_name(name, "pipeline")
-        target = Path("src") / "pipelines" / f"{name}.py"
+        target = _folder("pipelines") / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
             raise typer.Exit(1)
@@ -276,7 +292,7 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
         if not test_file.exists():
             test_file.parent.mkdir(parents=True, exist_ok=True)
             test_file.write_text(_pipeline_test(name, push))
-            console.print(f"✅ Created test: {test_file}  (run: pytest)", style="green")
+            console.print(f"✅ Created test: {test_file}  (run: uv run pytest)", style="green")
 
     @new_app.command(name="source")
     def source_(
@@ -288,7 +304,7 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
         console = Console()
 
         check_name(name, "source")
-        target = Path("src") / "sources" / f"{name}.py"
+        target = _folder("sources") / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
             raise typer.Exit(1)
@@ -332,7 +348,7 @@ def {name}(**overrides: Any) -> BaseSource:
         console = Console()
 
         check_name(name, "destination")
-        target = Path("src") / "destinations" / f"{name}.py"
+        target = _folder("destinations") / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
             raise typer.Exit(1)
@@ -377,7 +393,7 @@ def {name}(**overrides: Any) -> BaseDestination:
         console = Console()
 
         check_name(name, "transformation")
-        target = Path("src") / "transformations" / f"{name}.py"
+        target = _folder("transformations") / f"{name}.py"
         if target.exists():
             console.print(f"⚠️  File already exists: {target}", style="yellow")
             raise typer.Exit(1)

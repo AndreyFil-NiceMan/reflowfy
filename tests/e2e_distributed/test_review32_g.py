@@ -120,7 +120,7 @@ def test_validate_in_the_distributed_project_says_when_no_pipeline_is_left(
     empty = project.cli("validate")
 
     assert empty.code == 1, str(empty)
-    assert "No pipelines found (is this a reflowfy project?)" in flat(empty.out), str(empty)
+    assert "No pipelines found" in flat(empty.out), str(empty)
     assert "load cleanly" not in empty.out, str(empty)
 
 

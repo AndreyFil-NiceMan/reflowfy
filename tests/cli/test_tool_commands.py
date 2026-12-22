@@ -70,11 +70,17 @@ def test_a_missing_tool_is_named_not_a_traceback(project, bin_dir, args, tool):
     assert "Traceback" not in result.text
 
 
+PORTS = [  # asked for the addresses it prints
+    ["docker", "compose", "port", "api", "8000"],
+    ["docker", "compose", "port", "reflow-manager", "8001"],
+]
+
+
 def test_run_calls_docker_compose(project, bin_dir):
     fake(bin_dir, "docker")
     result = project.cli("run", "-d", env=only(bin_dir))
     assert result.code == 0, str(result)
-    assert calls(project) == [["docker", "compose", "up", "-d"]]
+    assert calls(project) == [["docker", "compose", "up", "-d"], *PORTS]
 
 
 def test_run_build_rebuilds_first(project, bin_dir):
@@ -84,8 +90,9 @@ def test_run_build_rebuilds_first(project, bin_dir):
     assert result.code == 0, str(result)
     assert calls(project) == [
         ["docker", "image", "inspect", "reflowfy-base:latest"],
-        ["docker", "compose", "build", "--no-cache"],
+        ["docker", "compose", "build"],
         ["docker", "compose", "up", "-d"],
+        *PORTS,
     ]
 
 

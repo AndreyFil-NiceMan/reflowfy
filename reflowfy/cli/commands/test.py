@@ -39,7 +39,7 @@ from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import JobPacer, LocalBucket, tokens_for
 from reflowfy.sources.static import StaticSource
-from reflowfy.observability.logging import get_logger, setup_logging
+from reflowfy.observability.logging import TextFormatter, get_logger, setup_logging
 from reflowfy.core.exceptions import TransformationError
 from reflowfy.core.record_steps import top_skip_reasons
 from reflowfy.core.start_buffer import (
@@ -54,6 +54,7 @@ from reflowfy.cli.commands.preview_inputs import (
     collect_params,
     parse_param_flags,
     refuse_misspelled,
+    refuse_no_name,
     resolve_pipeline,
     split_fields,
 )
@@ -327,6 +328,7 @@ def run_batch(
         report.jobs = len(result.jobs)
         report.transformed = result.records
         report.applied = result.steps
+        report.job_steps = [job.steps for job in result.jobs]
         report.jobs_dropped = result.jobs_dropped
         report.started_pipelines = result.started_pipelines
         report.error = result.error
@@ -517,9 +519,11 @@ def register(app: typer.Typer) -> None:
     @app.command()
     def test(
         ctx: typer.Context,
-        pipeline: str = typer.Argument(
-            ...,
-            help="Pipeline name (e.g. my_pipeline) or file path (src/pipelines/my_pipeline.py)",
+        pipeline: Optional[str] = typer.Argument(
+            None,
+            show_default=False,
+            help="Pipeline name (e.g. my_pipeline) or file path "
+            "(src/pipelines/my_pipeline.py). Left out: lists the project's pipelines.",
         ),
         limit: int = typer.Option(
             100,
@@ -536,7 +540,8 @@ def register(app: typer.Typer) -> None:
             "--verbose",
             "-v",
             count=True,
-            help="Show more: -v adds timings, params and full tracebacks; -vv adds all records",
+            help="Show more: -v adds each job's steps, timings, params and full tracebacks; "
+            "-vv adds all records",
         ),
         param: List[str] = typer.Option(
             [], "--param", "-p", help="Set a parameter: -p key=value (repeatable)"
@@ -605,7 +610,7 @@ def register(app: typer.Typer) -> None:
         ),
     ) -> None:
         """
-        Test a pipeline locally without Docker.
+        Run one pipeline here, without Docker, and show what each step did.
 
         Resolves the pipeline by name (or file path), fetches a capped sample
         through the same execution core the worker uses, applies the
@@ -658,8 +663,15 @@ def register(app: typer.Typer) -> None:
         if cwd not in sys.path:
             sys.path.insert(0, cwd)
 
+        if pipeline is None:
+            refuse_no_name()
         resolved = resolve_pipeline(pipeline, no_input=no_input)
         refuse_misspelled(resolved)
+        # The ids mean nothing after a preview, and the tested pipeline's name is on the
+        # panel above; a pipeline it starts still shows its name.
+        for handler in logging.getLogger("reflowfy").handlers:
+            if isinstance(handler.formatter, TextFormatter):
+                handler.formatter.leave_out = {"execution_id": None, "pipeline_name": resolved.name}
         console.print(Panel(f"🧪 Testing [bold]{resolved.name}[/bold]", style="cyan"))
 
         if update_fixture and fixture is None:

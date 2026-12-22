@@ -434,7 +434,7 @@ Fetches a capped sample through the same execution core the worker uses, applies
 | --- | --- |
 | `--dry-run` | Print records instead of sending them. |
 | `-l, --limit N` | Cap records fetched (default 100). |
-| `-v`, `-vv` | Step timings and `runtime_params`; `-vv` shows every record and full tracebacks. |
+| `-v`, `-vv` | Each job's steps, step timings and `runtime_params`; `-vv` shows every record and full tracebacks. |
 | `-p, --param k=v` | Set a parameter without a prompt (repeatable). |
 | `--no-input` | Never prompt; fail on a missing required parameter. |
 | `--json` | Machine-readable report on stdout; pipeline prints go to stderr. |

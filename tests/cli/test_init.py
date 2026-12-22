@@ -31,6 +31,9 @@ def test_creates_the_project(project):
         assert (p / rel).is_file(), rel
     deps = tomllib.loads((p / "pyproject.toml").read_text())["project"]["dependencies"]
     assert any(d.startswith("reflowfy") for d in deps)
+    # What `uv run pytest` needs is there from the start.
+    groups = tomllib.loads((p / "pyproject.toml").read_text())["dependency-groups"]
+    assert groups["dev"] == ["reflowfy[test]"]
     # --no-lock: no uv.lock and no attempt to make one.
     assert not (p / "uv.lock").exists()
 
@@ -45,6 +48,31 @@ def test_starter_pipeline_runs_by_name_as_next_steps_say(project):
     result = project.cli("test", "my_pipeline", "--no-input")
     assert result.code == 0, str(result)
     assert "Test complete" in result.out
+
+
+def test_the_preview_adds_the_jobs_up_and_repeats_no_execution_id(project):
+    starter = project.path / "src/pipelines/my_pipeline.py"
+    text = starter.read_text().replace("return record if", "log.info('seen'); return record if")
+    starter.write_text(
+        text.replace(
+            "SAMPLE_DATA =",
+            "from reflowfy import get_logger\n\nlog = get_logger(__name__)\nSAMPLE_DATA =",
+            1,
+        )
+    )
+    short = project.cli("test", "my_pipeline", "--no-input", "--dry-run")
+    assert short.code == 0, str(short)
+    assert "Fetched 100 records in 10 jobs" in short.out
+    assert short.out.count("✓ filter_active_users  100 → ") == 1, str(short)
+    assert short.out.count("✓ uppercase_names") == 1
+    logged = [line for line in short.out.splitlines() if " - INFO - " in line]
+    assert logged and not any(
+        "execution" in line or "pipeline_name=" in line for line in logged
+    ), logged
+
+    each = project.cli("test", "my_pipeline", "--no-input", "--dry-run", "-v")
+    assert each.out.count("✓ filter_active_users  10 → ") == 10, str(each)
+    assert "Job 10/10" in each.out
 
 
 def test_starter_pipeline_runs_by_path(project):

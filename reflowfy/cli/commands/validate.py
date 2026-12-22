@@ -3,6 +3,7 @@
 import typer
 from rich.markup import escape
 
+from reflowfy.cli.project import components_dir, not_in_project
 from reflowfy.cli.utils import console, quiet_loading
 from reflowfy.observability.logging import get_logger
 
@@ -15,7 +16,9 @@ def register(app: typer.Typer) -> None:
     @app.command()
     def validate(ctx: typer.Context) -> None:
         """
-        Import every pipeline, source, destination and transformation file of the
+        Check that every pipeline loads the way the services load it.
+
+        Imports every pipeline, source, destination and transformation file of the
         project, as the API, manager and workers do at startup. Exits 1 if a file
         fails to import, a pipeline fails to construct, two pipelines share a name,
         a setting is misspelled, or a pipeline class has no name — a check for CI
@@ -49,6 +52,8 @@ def register(app: typer.Typer) -> None:
             console.print(f"\n[red]❌ {len(problems)} problem(s) found[/red]")
             raise typer.Exit(1)
         if not names:
-            console.print("[yellow]⚠️  No pipelines found (is this a reflowfy project?)[/yellow]")
+            console.print("[yellow]⚠️  No pipelines found[/yellow]")
+            if components_dir() is None:
+                console.print(not_in_project(), style="yellow", markup=False, soft_wrap=True)
             raise typer.Exit(1)
         console.print(f"\n[green]✅ {len(names)} pipeline(s) load cleanly[/green]")
