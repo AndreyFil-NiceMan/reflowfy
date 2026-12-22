@@ -245,6 +245,19 @@ observability:
     endpoint: ''               # e.g. http://apm-server:8200 — blank disables tracing
     tracesSamplerArg: '0.1'    # 10% head sampling
 
+# Ingress for clusters without OpenShift Routes (Rancher, any Kubernetes):
+# `reflowfy deploy --platform kubernetes --api-host ... --manager-host ...`.
+# A service without a host is not exposed; with neither, no Ingress is created.
+ingress:
+  apiHost: ''                  # e.g. reflowfy.apps.example.com
+  managerHost: ''              # e.g. reflowfy-manager.apps.example.com
+  className: ''                # nginx, traefik, ...; blank uses the cluster's default class
+  tlsSecret: ''                # existing kubernetes.io/tls Secret covering the hosts
+  annotations:
+    # ingress-nginx (RKE2's default) refuses bodies over 1 MB, and a /run body holds
+    # every record pushed to a PushPipeline. Other controllers ignore it.
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+
 # API authentication. When a token is set, the API and the reflow-manager require
 # "Authorization: Bearer <token>" on every route except /health and /metrics (probes
 # and Prometheus keep working). The API forwards the same token to the manager.
