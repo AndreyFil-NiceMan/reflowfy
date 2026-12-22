@@ -48,14 +48,15 @@ def _run(size: int = 4) -> str:
 
 
 def test_a_run_started_is_told_as_the_list_has_it_once_it_ended() -> None:
+    before = _run()
     with stream() as answer:
         assert answer.headers["content-type"].startswith("text/event-stream")
         assert answer.headers["cache-control"] == "no-store"
         assert answer.headers["x-accel-buffering"] == "no"
         name, first = next(events(answer))  # what is there before anything changes
         assert name == "executions"
-        listed = httpx.get(f"{API_URL}/executions", params={"limit": 500}, timeout=60).json()
-        assert {row["execution_id"] for row in first} <= {row["execution_id"] for row in listed}
+        # A run of its own: the tests beside this one add and delete theirs between two reads.
+        assert before in {row["execution_id"] for row in first}
 
     with stream() as answer:
         execution = _run()
