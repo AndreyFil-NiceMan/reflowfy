@@ -144,7 +144,7 @@ export function ExecutionDetail() {
           </span>
           {terminal && <SyncedAgo />}
         </div>
-        <div className="exec-actions">
+        <div className="exec-actions" data-guide="run-actions">
           {e.state === 'running' || e.state === 'pending' ? (
             <button className="btn" onClick={() => void act(async () => (await pauseExecution(e.execution_id), 'Paused. Jobs already in flight will finish; nothing new is sent.'))}>
               <Pause size={14} /> Pause
@@ -156,7 +156,7 @@ export function ExecutionDetail() {
             </button>
           )}
           {e.jobs.failed > 0 && e.state !== 'paused' && (
-            <button className="btn" onClick={() => setDialog('retry')}>
+            <button className="btn" data-guide="retry" onClick={() => setDialog('retry')}>
               <RotateCcw size={14} /> Retry failed jobs
             </button>
           )}
@@ -199,7 +199,7 @@ export function ExecutionDetail() {
         </div>
       )}
 
-      <section className="panel" aria-labelledby="h-jobs-state">
+      <section className="panel" aria-labelledby="h-jobs-state" data-guide="job-states">
         <div className="panel-head">
           <h2 id="h-jobs-state">Jobs</h2>
           <span className="meta num">
@@ -287,7 +287,7 @@ export function ExecutionDetail() {
               ['hooks', 'Hooks & timeline', null, Boolean(e.hooks?.error)],
             ] as [Tab, string, number | null, boolean][]
           ).map(([k, label, count, alert]) => (
-            <button key={k} role="tab" id={`tab-${k}`} aria-selected={tab === k} aria-controls={`panel-${k}`} className="tab" onClick={() => set({ tab: k })}>
+            <button key={k} role="tab" id={`tab-${k}`} data-guide={`tab-${k}`} aria-selected={tab === k} aria-controls={`panel-${k}`} className="tab" onClick={() => set({ tab: k })}>
               {label}
               {count !== null && <span className={`count num ${alert ? 'alert' : ''}`}>{short(count)}</span>}
               {count === null && alert && <span className="count alert">!</span>}
@@ -295,7 +295,7 @@ export function ExecutionDetail() {
           ))}
         </div>
 
-        <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="panel" style={{ borderTop: 0 }}>
+        <div role="tabpanel" data-guide="run-panel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="panel" style={{ borderTop: 0 }}>
           {!loaded || (tab === 'jobs' && jobs.loading) ? (
             <Skeleton rows={6} />
           ) : tab === 'jobs' ? (

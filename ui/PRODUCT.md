@@ -62,6 +62,10 @@ Confirmed API surface the mock mirrors:
 Not yet in the real API (the mock shows them; planned): a list of all executions, job detail, live updates.
 Terminology to keep: execution, job, pipeline, checkpoint, DLQ, schedule, dedup, skip reason, child pipeline.
 
+## Devices
+
+PCs only (the user, 2026-12-22): phone layouts are not designed, fixed or tested.
+
 ## Brand Commitments
 
 Name: Reflowfy. No logo or palette exists. The repository's docs are plain, exact, and name causes rather than

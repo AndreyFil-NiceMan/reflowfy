@@ -3981,3 +3981,128 @@ kbd {
 .nav-count-warn { background: #fdf1df; color: var(--warn); }
 .toast-ok svg { color: var(--ok); }
 .toast-fail svg { color: var(--fail); }
+
+/* ---------- Guide ---------- */
+
+button.nav-link {
+  width: 100%;
+  background: none;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.nav-link:hover {
+  background: var(--bp-raised);
+}
+
+[data-guide] {
+  scroll-margin: 80px 0 24px;
+}
+
+.guide-spot {
+  position: fixed;
+  z-index: 60;
+  border: 2px solid var(--blue);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 0 0 100vmax rgba(9, 18, 31, 0.32);
+  /* The page under it stays usable: a lesson asks the reader to press the real thing. */
+  pointer-events: none;
+}
+
+.guide-card {
+  position: fixed;
+  z-index: 61;
+  display: grid;
+  gap: var(--s-2);
+  width: 340px;
+  padding: var(--s-3) var(--s-4) var(--s-4);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 24px 48px -12px rgba(9, 18, 31, 0.35), 0 2px 6px rgba(9, 18, 31, 0.12);
+}
+
+.guide-card h2 {
+  font-size: var(--t-16);
+  font-weight: 600;
+  outline: none;
+}
+
+.guide-card p {
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+
+.guide-card .guide-task {
+  margin-top: var(--s-2);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.guide-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  font-size: var(--t-12);
+  color: var(--ink-3);
+}
+
+.guide-top .btn {
+  margin-right: calc(-1 * var(--s-2));
+}
+
+.guide-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+  margin-top: var(--s-2);
+}
+
+.guide-lessons {
+  display: grid;
+  margin: var(--s-4) 0 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.guide-lessons li {
+  border-bottom: 1px solid var(--line);
+}
+
+.guide-lessons button {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  width: 100%;
+  padding: var(--s-3) var(--s-2);
+  background: none;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.guide-lessons button:hover {
+  background: var(--surface-2);
+}
+
+.guide-lessons button > span:first-child {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+}
+
+.guide-lessons strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.guide-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ok);
+  font-weight: 600;
+}

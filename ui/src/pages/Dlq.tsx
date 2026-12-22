@@ -59,7 +59,7 @@ export function Dlq() {
           </p>
         </div>
         <div className="actions">
-          <button className="btn btn-primary" onClick={() => setAdding(true)}>
+          <button className="btn btn-primary" data-guide="queue-run" onClick={() => setAdding(true)}>
             <CalendarPlus size={14} /> Queue a run
           </button>
         </div>

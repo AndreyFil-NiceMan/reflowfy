@@ -29,7 +29,7 @@ export function NowRunningBoard({
   const navigate = useNavigate()
   const pipelines = useStore((s) => s.pipelines)
   return (
-    <section className="board" aria-labelledby="board-now">
+    <section className="board" aria-labelledby="board-now" data-guide="running">
       <div className="board-head">
         <h2 className="board-title" id="board-now">
           {title}
@@ -329,7 +329,7 @@ export function Overview() {
         </div>
       </div>
 
-      <div className="services" role="list" aria-label="Service health">
+      <div className="services" data-guide="services" role="list" aria-label="Service health">
         {ov.services.map((s) => (
           <div key={s.name} className="service" role="listitem">
             <span className={`light light-${s.status}`} aria-label={s.status} />
@@ -381,7 +381,7 @@ export function Overview() {
       </div>
 
       {(failingNow.length > 0 || dueDlq.length > 0 || pausedSchedules.length > 0) && (
-        <section className="panel" aria-labelledby="h-attention">
+        <section className="panel" aria-labelledby="h-attention" data-guide="attention">
           <div className="panel-head">
             <h2 id="h-attention">Needs attention</h2>
             <span className="meta num">{failingNow.length + pausedSchedules.length + (dueDlq.length > 0 ? 1 : 0)} items</span>

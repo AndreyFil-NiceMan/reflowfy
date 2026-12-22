@@ -193,7 +193,7 @@ export function RunPipeline() {
           <div className="form-section">
             <Plate p={p} />
           </div>
-          <div className="form-section">
+          <div className="form-section" data-guide="parameters">
             <h2>Parameters</h2>
             {p.parameters.length === 0 && p.kind !== 'push' && <p className="dim">This pipeline takes no parameters.</p>}
             {p.kind === 'push' && (
@@ -231,7 +231,7 @@ export function RunPipeline() {
             </div>
           </div>
 
-          <div className="form-section">
+          <div className="form-section" data-guide="run-options">
             <h2>Execution</h2>
             <div className="form-row">
               <div className="field">
@@ -293,7 +293,7 @@ export function RunPipeline() {
           </div>
         </div>
 
-        <aside className="panel summary" aria-labelledby="h-summary">
+        <aside className="panel summary" aria-labelledby="h-summary" data-guide="request">
           <div className="panel-head">
             <h2 id="h-summary">Request</h2>
           </div>

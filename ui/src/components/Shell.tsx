@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   Activity,
   CalendarClock,
   CircleAlert,
+  CircleHelp,
   LogOut,
   Inbox,
   LayoutGrid,
@@ -17,6 +18,8 @@ import {
 } from 'lucide-react'
 import { useStore } from '../api/store'
 import { CommandPalette } from './overlays'
+import { GuideLesson, GuideMenu } from './Guide'
+import { guideMarks, markGuide, type Lesson } from '../lib/guide'
 import { useNow } from './bits'
 
 function Clock() {
@@ -45,6 +48,13 @@ export function Shell() {
   const navigate = useNavigate()
   const [palette, setPalette] = useState(false)
   const [navOpen, setNavOpen] = useState(false)
+  const [guide, setGuide] = useState<'menu' | Lesson | null>(null)
+  const [marks, setMarks] = useState(guideMarks)
+  const openGuide = () => {
+    setMarks(markGuide('seen'))
+    setGuide('menu')
+  }
+  const closeGuide = useCallback(() => setGuide(null), [])
   const location = useLocation()
   const running = useStore((s) => s.executions.filter((e) => e.state === 'running' || e.state === 'pending').length)
   const failing = useStore((s) => s.executions.filter((e) => e.state === 'failed' && Date.parse(e.created_at) > Date.now() - 6 * 3600_000).length)
@@ -102,7 +112,7 @@ export function Shell() {
             </>
           )}
         </div>
-        <nav>
+        <nav data-guide="nav">
           {link('/', <LayoutGrid size={17} />, 'Overview')}
           {link(
             '/executions',
@@ -126,6 +136,9 @@ export function Shell() {
           <div className="rail-section">Admin</div>
           {link('/system', <Activity size={17} />, 'System')}
           {link('/settings', <Settings size={17} />, 'Settings')}
+          <button type="button" className="nav-link" onClick={openGuide}>
+            <CircleHelp size={17} /> Guide
+          </button>
           <Link to="/sign-in" className="nav-link" onClick={() => sessionStorage.removeItem('reflowfy.token')}>
             <LogOut size={17} /> Sign out
           </Link>
@@ -156,21 +169,49 @@ export function Shell() {
           </button>
           <div id="crumbs-slot" className="crumbs" />
           <div className="topbar-actions">
-            <button className="search-trigger" onClick={() => setPalette(true)} aria-label="Search (Ctrl K)">
+            <button className="search-trigger" data-guide="search" onClick={() => setPalette(true)} aria-label="Search (Ctrl K)">
               <Search size={15} />
               <span className="label">Search pipelines, runs…</span>
               <kbd>Ctrl K</kbd>
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => navigate('/pipelines?run=1')}>
+            <button type="button" className="btn btn-primary" data-guide="run-pipeline" onClick={() => navigate('/pipelines?run=1')}>
               <Play size={14} /> Run pipeline
             </button>
           </div>
         </header>
         <main className="page" id="main">
+          {location.pathname === '/' && !marks.includes('seen') && (
+            <div className="callout callout-info" role="note">
+              <CircleHelp size={16} />
+              <div>
+                <strong>New here?</strong> The guide shows you around on the real pages, one minute at a time.
+              </div>
+              <div className="actions">
+                <button className="btn btn-sm btn-ghost" onClick={() => setMarks(markGuide('seen'))}>
+                  No thanks
+                </button>
+                <button className="btn btn-sm" onClick={openGuide}>
+                  Open the guide
+                </button>
+              </div>
+            </div>
+          )}
           <Outlet />
         </main>
       </div>
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
+      <GuideMenu open={guide === 'menu'} done={marks} onClose={() => setGuide((g) => (g === 'menu' ? null : g))} onPick={setGuide} />
+      {guide !== null && guide !== 'menu' && (
+        <GuideLesson
+          key={guide.id}
+          lesson={guide}
+          onClose={closeGuide}
+          onDone={() => {
+            setMarks(markGuide(guide.id))
+            setGuide('menu')
+          }}
+        />
+      )}
     </div>
   )
 }

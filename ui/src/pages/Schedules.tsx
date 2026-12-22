@@ -47,7 +47,7 @@ export function Schedules() {
         </div>
       </div>
 
-      <section className="board" aria-labelledby="h-next">
+      <section className="board" aria-labelledby="h-next" data-guide="schedules">
         <div className="board-head">
           <h2 className="board-title" id="h-next">
             Next scheduled runs

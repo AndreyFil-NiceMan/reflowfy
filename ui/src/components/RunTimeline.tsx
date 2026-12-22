@@ -57,7 +57,7 @@ export function RunTimeline({
   for (let t = firstTick; t <= end; t += HOUR) if (Math.abs(t - now) > span * 0.05) ticks.push(t)
 
   return (
-    <section className="panel timeline" aria-labelledby="h-timeline">
+    <section className="panel timeline" aria-labelledby="h-timeline" data-guide="timeline">
       <div className="panel-head">
         <h2 id="h-timeline">Run timeline</h2>
         <span className="meta">

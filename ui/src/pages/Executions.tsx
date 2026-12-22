@@ -115,7 +115,7 @@ export function Executions() {
 
       <section className="panel">
         <div className="filters" role="search">
-          <div className="segmented" role="group" aria-label="State">
+          <div className="segmented" role="group" aria-label="State" data-guide="run-states">
             {STATE_FILTERS.map((f) => (
               <button key={f.value} aria-pressed={state === f.value} onClick={() => set('state', f.value === 'all' ? '' : f.value)}>
                 {f.label}
@@ -186,7 +186,7 @@ export function Executions() {
           </Empty>
         ) : (
           <div className="table-wrap">
-            <table className="table stack-sm">
+            <table className="table stack-sm" data-guide="runs">
               <thead>
                 <tr>
                   <th scope="col" aria-sort={sort.key === 'started' ? (sort.dir === -1 ? 'descending' : 'ascending') : 'none'}>

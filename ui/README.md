@@ -32,7 +32,7 @@ run it before `python -m build`. A wheel built without it has no `/ui`, and the 
 | `#/executions` | Every run: state filter with counts, search, pipeline, trigger and time range filters, sortable columns, paging |
 | `#/executions/:id` | Kibana link, "synced Ns ago" once finished; job flow, checkpoints, in-flight capacity, rate limit, job_retry; tabs for jobs, errors (grouped, retry by error text), child pipelines (lineage), params, lifecycle hooks; job drawer (trace waterfall when kept, v2 job message, worker log, Kibana link); pause, resume, retry failed, cancel, force fail |
 | `#/pipelines` | The registry by folder, each with its station plate, last run and schedule |
-| `#/pipelines/:name` | What a job does, **history** (slowest steps, jobs per day, top errors), the pipeline class, parameters, settings, schedules with pause and resume, recent runs |
+| `#/pipelines/:name` | What a job does, **history** (slowest steps, jobs per day, top errors), parameters, settings, schedules with pause and resume, recent runs |
 | `#/pipelines/:name/run` | Typed parameter form, pushed records for a PushPipeline, mode, rate-limit override, "run later" into the DLQ, the request it would send |
 | `#/schedules` | Next scheduled runs with countdowns; pause and resume per schedule or per pipeline, with a reason |
 | `#/dlq` | Runs queued for later, and the archive; run now, cancel, queue a run |
@@ -42,6 +42,12 @@ run it before `python -m build`. A wheel built without it has no `/ui`, and the 
 | `#/settings` | Session, the deployment's **data level** (mock switch: live only / history / telemetry), display, about |
 
 <kbd>Ctrl</kbd>/<kbd>⌘</kbd> <kbd>K</kbd> or <kbd>/</kbd> opens the command palette.
+
+**Guide** (in the sidebar, offered once on the Overview) holds short lessons: find your way around,
+find out why a run failed, run a pipeline, pause or plan runs. Each step points at the real control
+and moves on when the reader does it; it never starts, retries or stops anything itself. The lessons
+are data in `src/lib/guide.ts`: a step names the element it points at by its `data-guide` attribute,
+so keep the attribute when you rework a page (`tests/e2e/demo/guide.spec.ts` walks every step).
 
 ## Mock actions → manager routes
 
