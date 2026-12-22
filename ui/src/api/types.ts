@@ -152,14 +152,17 @@ export interface Job {
   job_id: string
   execution_id: string
   state: JobState
-  batch_number: number
+  /** null: read from history, which does not keep it (nor the source slice). */
+  batch_number: number | null
   attempts: number
   created_at: string
   updated_at: string
   duration_ms: number | null
   error_type: string | null
   error_message: string | null
-  source: { type: string; slice: string }
+  /** Where it was raised, cut and masked. */
+  error_traceback: string | null
+  source: { type: string; slice: string } | null
   /** Lists the job view was sent cut short (`/jobs?compact=true`): path → full length. */
   payload_truncated: Record<string, number>
   stats: {
@@ -177,7 +180,7 @@ export interface Job {
     retry_scheduled: boolean
     retry_in_seconds: number | null
     skip_reason: string | null
-    started_pipelines: Record<string, { runs: number; records: number }>
+    started_pipelines: Record<string, { runs: number; records: number | null }>
     destinations: number | null
     /** The destination class the job sent to (several, comma-separated, for a fan-out). */
     destination_type: string | null

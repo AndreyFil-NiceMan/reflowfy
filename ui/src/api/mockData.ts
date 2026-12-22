@@ -654,6 +654,7 @@ export function jobAt(e: Execution, index: number): Job {
     duration_ms: state === 'running' ? null : duration,
     error_type: err?.type ?? null,
     error_message: err?.message ?? null,
+    error_traceback: null,
     source: {
       type: pipeline.source.type,
       slice:

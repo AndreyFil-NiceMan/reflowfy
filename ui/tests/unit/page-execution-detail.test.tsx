@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
-import { fakeApi, history, historyStatus, jobRow, noApi, purgedRun, span } from './fakeApi'
+import { fakeApi, history, historyAttempt, historyStatus, jobRow, noApi, purgedRun, span } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
 const at = (i: number) => `/executions/${EXECUTIONS[i].execution_id}`
@@ -401,6 +401,84 @@ describe('A run Postgres no longer holds', () => {
     await onSource('live')
     await titled('Execution not found')
     expect(screen.getByText('No execution nope-000 in the history')).toBeInTheDocument()
+  })
+
+  it('opens a job: each attempt with its errors and steps, and the trace', async () => {
+    const api = fakeApi()
+    const at = (minutes: number) => new Date(Date.UTC(2026, 11, 19, 12, minutes)).toISOString()
+    const kept = 'c'.repeat(32)
+    api.db.history = history({
+      status: historyStatus({ telemetry: true }),
+      runs: { 'e-hist-1': purgedRun() },
+      attempts: {
+        'j-hist-00': [
+          historyAttempt({
+            job_id: 'j-hist-00',
+            outcome: 'skipped',
+            skip_reason: 'nothing new',
+            completed_at: at(9),
+            trace_id: 'd'.repeat(32),
+            started_pipelines: { enrich_users: 2 },
+            steps: [
+              { index: 0, name: 'stamp', mode: 'per_record', concurrency: 16, duration_ms: 12, records_in: 50, records_out: 47, records_skipped: 3, skip_reasons: { 'no email': 3 } },
+              { index: 1, name: 'add_tax', mode: 'sync', concurrency: null, duration_ms: 2, records_in: 47, records_out: 46, records_skipped: 1, skip_reasons: { 'no email': 1 } },
+            ],
+          }),
+          historyAttempt({
+            job_id: 'j-hist-00',
+            outcome: 'failed',
+            completed_at: at(1),
+            error_type: 'DestinationError',
+            error_message: 'HTTP 503 Service Unavailable',
+            error_traceback: 'Traceback (most recent call last): send',
+            error_history: [{ type: 'ConnectionError', message: 'refused', at: at(0), trace_id: null }],
+            step_retries: { 'destination:ApiDestination': 2 },
+          }),
+        ],
+      },
+      traces: {
+        'j-hist-00': {
+          available: true,
+          trace_id: kept,
+          traces: [{ trace_id: kept, error_type: 'DestinationError' }],
+          truncated: false,
+          spans: [span('r', null, 'process_job', 0, 2000), span('s', 'r', 'destination.send', 500, 1000)],
+        },
+      },
+    })
+    const { user, router } = await renderAt('/executions/e-hist-1')
+    await onSource('live')
+    await user.click((await screen.findAllByRole('button', { name: /^Open job/ }))[0])
+    expect(router.state.location.search).toBe('?job=j-hist-00')
+
+    await waitFor(() => expect(dialog()).toHaveTextContent('nothing new'))
+    expect(dialog()).toHaveTextContent('Completed')
+    expect(dialog()).toHaveTextContent('stamp')
+    expect(dialog()).toHaveTextContent('enrich_users2 runs')
+    // Not kept by the history: the batch, the slice and the message.
+    expect(dialog()).not.toHaveTextContent('Source slice')
+    expect(dialog()).not.toHaveTextContent('reflow.jobs')
+    expect(api.sent('GET', /^\/analytics\/jobs\/j-hist-00$/)[0].query).toEqual({ execution_id: 'e-hist-1' })
+    const trace = () => within(dialog()).getByRole('region', { name: 'Trace' })
+    await waitFor(() => expect(trace()).toHaveTextContent('destination.send'))
+    expect(trace()).toHaveTextContent('The last run’s trace was not kept')
+
+    await user.click(within(within(dialog()).getByRole('group', { name: 'Attempts of this job' })).getByRole('button', { name: /DestinationError/ }))
+    expect(dialog()).toHaveTextContent('HTTP 503 Service Unavailable')
+    expect(dialog()).toHaveTextContent('Traceback (most recent call last): send')
+    expect(dialog()).toHaveTextContent('refused')
+    expect(dialog()).toHaveTextContent('destination:ApiDestination')
+
+    await user.click(within(dialog()).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(router.state.location.search).toBe(''))
+  })
+
+  it('says so when a job is not in the history', async () => {
+    const api = fakeApi()
+    api.db.history = history({ runs: { 'e-hist-1': purgedRun() } })
+    await renderAt('/executions/e-hist-1?job=j-gone')
+    await onSource('live')
+    await waitFor(() => expect(dialog()).toHaveTextContent('Job not in the history'))
   })
 
   it('says so when its jobs cannot be read', async () => {

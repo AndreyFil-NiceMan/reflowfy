@@ -1,15 +1,39 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { CalendarClock, Play, Search } from 'lucide-react'
-import { useStore } from '../api/store'
+import { pipelineSummaries, rangeAllowed, type RangeKey } from '../api/analytics'
+import * as historyRead from '../api/history'
+import { useMaxRangeDays, useStore } from '../api/store'
+import type { PipelineHistory } from '../api/schema'
 import type { Execution, Pipeline } from '../api/types'
+import { useHistory } from '../api/useHistory'
 import { Crumbs } from '../components/Crumbs'
-import { Empty, Plate, StateBadge } from '../components/bits'
+import { Empty, Plate, Spark, StateBadge } from '../components/bits'
+import { useLevel } from '../components/levels'
 import { Dialog } from '../components/overlays'
-import { ago, cronText, num } from '../lib/format'
+import { ago, cronText, duration, num, rate } from '../lib/format'
 
 function lastRun(executions: Execution[], name: string) {
   return executions.find((e) => e.pipeline_name === name)
+}
+
+/** How the pipeline's runs went over the range (`GET /analytics/pipelines`). */
+function Record({ of: h, loading }: { of: PipelineHistory | undefined; loading: boolean }) {
+  if (loading) return <span className="dim">…</span>
+  if (!h || h.runs === 0) return <span className="dim">No finished run</span>
+  return (
+    <>
+      <span className={h.runs_by_state.failed ? 'num fail-text' : 'num'} title={`${num(h.runs_by_state.completed ?? 0)} of ${num(h.runs)} runs completed`}>
+        {rate(h.success_rate)}
+      </span>
+      {h.job_p95_ms !== null && (
+        <span className="dim num" title="95 of 100 jobs took this long or less">
+          p95 {duration(h.job_p95_ms)}
+        </span>
+      )}
+      {h.daily_jobs.length > 1 && <Spark values={h.daily_jobs.map((d) => d.jobs)} width={56} height={18} color="var(--blue)" />}
+    </>
+  )
 }
 
 export function Pipelines() {
@@ -21,6 +45,10 @@ export function Pipelines() {
   const [kind, setKind] = useState<'all' | 'pull' | 'push' | 'scheduled'>('all')
   const [pick, setPick] = useState('')
   const picking = params.get('run') === '1'
+  const { history } = useLevel()
+  const maxDays = useMaxRangeDays()
+  const range: RangeKey = rangeAllowed('7d', history, maxDays) ? '7d' : '24h'
+  const past = useHistory(`pipelines ${range}`, () => historyRead.pipelines(range, maxDays), () => pipelineSummaries(pipelines, range), history)
 
   const groups = useMemo(() => {
     const t = q.trim().toLowerCase()
@@ -69,6 +97,11 @@ export function Pipelines() {
             {num(pipelines.length)} pipelines in {new Set(pipelines.map((p) => p.folder)).size} folders
           </span>
         </div>
+        {past.error && (
+          <p className="fail-text" role="alert" style={{ fontSize: 13, padding: '8px 16px' }}>
+            Success rates could not be read: {past.error}
+          </p>
+        )}
 
         {groups.length === 0 ? (
           <Empty title="No pipeline matches" action={<button className="btn" onClick={() => { setQ(''); setKind('all') }}>Clear filters</button>}>
@@ -84,7 +117,7 @@ export function Pipelines() {
               {list.map((p) => {
                 const last = lastRun(executions, p.name)
                 return (
-                  <div key={p.name} className="pipe-row">
+                  <div key={p.name} className={history ? 'pipe-row pipe-row-history' : 'pipe-row'}>
                     <div>
                       <Plate p={p} />
                       <p className="dim" style={{ fontSize: 13, marginTop: 6, maxWidth: '70ch' }}>{p.description}</p>
@@ -104,6 +137,12 @@ export function Pipelines() {
                         )}
                       </div>
                     </div>
+                    {history && (
+                      <div>
+                        <div className="cell-label">Succeeded · {range === '7d' ? '7 days' : '24 h'}</div>
+                        <div className="cell-value">{past.error ? <span className="dim">Not read</span> : <Record of={past.data?.get(p.name)} loading={past.loading} />}</div>
+                      </div>
+                    )}
                     <div>
                       <div className="cell-label">Schedule</div>
                       <div className="cell-value">

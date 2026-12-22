@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS, SCHEDULES } from '../../src/api/mockData'
-import { fakeApi, noApi } from './fakeApi'
+import { fakeApi, history, noApi } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
 
 const panel = (name: string) => screen.getByRole('region', { name })
@@ -64,5 +64,68 @@ describe('Overview live', () => {
     await onSource('live')
     await waitFor(() => expect(panel('Now running')).toHaveTextContent('Nothing is running.'))
     expect(panel('Failures by error type')).toHaveTextContent('No job failed in the last 24 hours.')
+  })
+})
+
+describe('Overview history', () => {
+  const HOUR = 3_600_000
+  const hour = (ago: number) => new Date(Math.floor(Date.now() / HOUR) * HOUR - ago * HOUR).toISOString()
+
+  it('adds up every pipeline over the days asked for', async () => {
+    const api = fakeApi()
+    const base = history().overview
+    api.db.history = history({
+      overview: {
+        ...base,
+        jobs: 1200,
+        jobs_by_outcome: { completed: 1170, failed: 30 },
+        failures: 30,
+        success_rate: 0.975,
+        records_out: 45_000,
+        top_failing: [{ pipeline: 'orders_sync', failures: 30 }],
+        hourly: [{ hour: hour(50), jobs: { completed: 1170, failed: 30 }, records_out: 45_000 }],
+      },
+    })
+    const { user } = await renderAt('/')
+    await onSource('live')
+    const history_ = await screen.findByRole('region', { name: 'History' })
+    await waitFor(() => expect(within(history_).getByLabelText('Totals of the range')).toHaveTextContent('Jobs finished1,200Succeeded97.5%Failed attempts30Records out45k'))
+    expect(within(history_).getByRole('link', { name: 'orders_sync' })).toHaveAttribute('href', '/pipelines/orders_sync')
+    const bars = () => [...within(history_).getByRole('img').children].map((b) => b.getAttribute('title')!)
+    expect(bars()).toHaveLength(8)
+    expect(bars().filter((t) => t.endsWith('1,200 jobs, 30 failed'))).toHaveLength(1)
+
+    await user.click(within(history_).getByRole('button', { name: '24 h' }))
+    await waitFor(() => expect(within(history_).getByRole('img')).toHaveAccessibleName('Jobs per hour, failed in red'))
+    expect(bars()).toHaveLength(25)
+    const [week, today] = api.sent('GET', /^\/analytics\/overview$/).map((c) => (Date.now() - Date.parse(c.query.from)) / HOUR)
+    expect(Math.round(week)).toBe(168)
+    expect(Math.round(today)).toBe(24)
+  })
+
+  it('says when no job finished, when none failed, and when it cannot be read', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    const { user } = await renderAt('/')
+    await onSource('live')
+    const panel_ = await screen.findByRole('region', { name: 'History' })
+    await within(panel_).findByText('No job finished in this range.')
+
+    api.db.history.overview = { ...api.db.history.overview, jobs: 1, success_rate: 1, hourly: [{ hour: hour(1), jobs: { completed: 1 }, records_out: 1 }] }
+    await user.click(within(panel_).getByRole('button', { name: '24 h' }))
+    await within(panel_).findByText('No job failed.')
+
+    api.fail('GET', /^\/analytics\/overview$/, 503, { detail: 'ClickHouse did not answer' })
+    await user.click(within(panel_).getByRole('button', { name: '30 days' }))
+    await within(panel_).findByText('ClickHouse did not answer')
+  })
+
+  it('is not there on a deployment that keeps none', async () => {
+    const api = fakeApi()
+    await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(panel('Now running')).toHaveTextContent('orders_sync'))
+    expect(screen.queryByRole('region', { name: 'History' })).toBeNull()
+    expect(api.sent('GET', /^\/analytics\/overview$/)).toHaveLength(0)
   })
 })

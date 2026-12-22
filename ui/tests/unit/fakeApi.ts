@@ -291,6 +291,7 @@ export function overview(since: string | null | undefined, hourly: A.HourBucket[
 /** What `/analytics/*` answers: the status, and each pipeline's history by its name. */
 export interface History {
   status: A.AnalyticsStatus
+  overview: A.AnalyticsOverview
   pipelines: A.PipelineHistory[]
   errors: Record<string, A.ErrorTypeHistory[]>
   steps: Record<string, A.StepHistory[]>
@@ -298,6 +299,8 @@ export interface History {
   points: Record<string, A.Point[]>
   /** Runs only the history holds (purged from Postgres), with their job attempts. */
   runs: Record<string, { detail: A.HistoryExecutionDetail; jobs: A.HistoryJob[] }>
+  /** What `/analytics/jobs/{id}` answers: a job's finished attempts, newest first. */
+  attempts: Record<string, A.HistoryJobAttempt[]>
   /** What `/analytics/jobs/{id}/trace` answers, by job and by trace id. */
   traces: Record<string, A.JobTrace>
   /** What `/analytics/system` answers. */
@@ -344,6 +347,21 @@ export function historyJob(over: Partial<A.HistoryJob> = {}): A.HistoryJob {
     skip_reason: null,
     created_at: `${ago(60 * 24 * 3)}Z`,
     completed_at: `${ago(60 * 24 * 3 - 1)}Z`,
+    ...over,
+  }
+}
+
+/** One attempt of `/analytics/jobs/{id}`: the job's row, with its steps and errors. */
+export function historyAttempt(over: Partial<A.HistoryJobAttempt> = {}): A.HistoryJobAttempt {
+  return {
+    ...(historyJob() as A.HistoryJobAttempt),
+    error_traceback: null,
+    error_history: [],
+    step_retries: {},
+    started_pipelines: {},
+    trace_id: null,
+    trace_kept: false,
+    steps: [],
     ...over,
   }
 }
@@ -448,6 +466,7 @@ export function pipelineHistory(pipeline: string, over: Partial<A.PipelineHistor
 export function history(over: Partial<History> = {}): History {
   return {
     status: historyStatus(),
+    overview: { window: { start: ago(24 * 60), end: ago(0) }, jobs: 0, jobs_by_outcome: {}, records_out: 0, failures: 0, success_rate: null, top_failing: [], hourly: [] },
     pipelines: [pipelineHistory('orders_sync'), pipelineHistory('enrich_users', { jobs: 3 }), pipelineHistory('idle', { jobs: 0 })],
     errors: {
       orders_sync: [errorHistory()],
@@ -464,6 +483,7 @@ export function history(over: Partial<History> = {}): History {
     },
     points: {},
     runs: {},
+    attempts: {},
     traces: {},
     system: NO_TELEMETRY,
     ...over,
@@ -633,6 +653,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       if (!h) return json(404, { detail: 'Analytics is not enabled. Set ANALYTICS_ENABLED=true and CLICKHOUSE_URL.' })
       const window = { start: c.query.from ?? ago(24 * 60), end: ago(0) }
       if (c.path === '/analytics/status') return ok('GET /analytics/status', h.status)
+      if (c.path === '/analytics/overview') return ok('GET /analytics/overview', { ...h.overview, window })
       if (c.path === '/analytics/pipelines') return ok('GET /analytics/pipelines', { window, pipelines: h.pipelines })
       if ((hit = m(/^\/analytics\/pipelines\/([^/]+)\/(errors|steps|timeseries)$/))) {
         const pipeline = decodeURIComponent(hit[1])
@@ -649,6 +670,11 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       if ((hit = m(/^\/analytics\/jobs\/([^/]+)\/trace$/))) {
         const trace = h.traces[c.query.trace_id ?? decodeURIComponent(hit[1])]
         return trace ? ok('GET /analytics/jobs/{job_id}/trace', trace) : json(404, { detail: 'Job not found' })
+      }
+      if ((hit = m(/^\/analytics\/jobs\/([^/]+)$/))) {
+        const job_id = decodeURIComponent(hit[1])
+        const attempts = h.attempts[job_id]
+        return attempts ? ok('GET /analytics/jobs/{job_id}', { job_id, attempts }) : json(404, { detail: 'Job not in the history' })
       }
       if (c.path === '/analytics/system') return ok('GET /analytics/system', h.system)
       if ((hit = m(/^\/analytics\/executions\/([^/]+)(\/jobs)?$/))) {

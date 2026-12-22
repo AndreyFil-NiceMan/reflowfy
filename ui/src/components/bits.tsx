@@ -188,6 +188,21 @@ export function Spark({ values, width = 96, height = 24, color }: { values: numb
   )
 }
 
+/** Finished jobs per interval, the failed ones on top of the bar. */
+export function JobBars({ days, per }: { days: { at: string; jobs: number; failed: number }[]; per: 'hour' | 'day' }) {
+  const max = Math.max(1, ...days.map((d) => d.jobs))
+  return (
+    <div className="minibars" role="img" aria-label={`Jobs per ${per}, failed in red`}>
+      {days.map((d) => (
+        <span key={d.at} title={`${new Date(d.at).toLocaleString('en-GB')}: ${num(d.jobs)} jobs, ${num(d.failed)} failed`}>
+          <i className="ok" style={{ height: `${((d.jobs - d.failed) / max) * 100}%` }} />
+          <i className="bad" style={{ height: `${(d.failed / max) * 100}%` }} />
+        </span>
+      ))}
+    </div>
+  )
+}
+
 export function Skeleton({ rows = 4 }: { rows?: number }) {
   return (
     <div style={{ display: 'grid', gap: 12, padding: 16 }} aria-busy="true" aria-label="Loading">

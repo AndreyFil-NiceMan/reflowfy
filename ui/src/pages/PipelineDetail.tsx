@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { ArrowRight, Pause, Play } from 'lucide-react'
 import { failure, pauseSchedules, resumeSchedules, useMaxRangeDays, useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
-import { Empty, JobFlow, Magnitude, Plate, Skeleton, StateBadge } from '../components/bits'
+import { Empty, JobBars, JobFlow, Magnitude, Plate, Skeleton, StateBadge } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
 import { pipelineFile, pipelineSource } from '../lib/pipelineSource'
 import { dailyRuns, errorsExplorer, rangeAllowed, slowestSteps, type RangeKey } from '../api/analytics'
@@ -389,7 +389,6 @@ function PipelineHistory({ name }: { name: string }) {
     )
   }
   const { days, steps, errors } = read.data
-  const maxJobs = Math.max(1, ...days.map((d) => d.jobs))
   const totalJobs = days.reduce((a, d) => a + d.jobs, 0)
   const totalFailed = days.reduce((a, d) => a + d.failed, 0)
   const maxP95 = Math.max(1, ...steps.map((s) => s.p95_ms))
@@ -451,14 +450,7 @@ function PipelineHistory({ name }: { name: string }) {
               </span>
             </div>
             <div className="panel-body">
-              <div className="minibars" role="img" aria-label={`Jobs per ${range === '24h' ? 'hour' : 'day'}, failed in red`}>
-                {days.map((d) => (
-                  <span key={d.at} title={`${new Date(d.at).toLocaleString('en-GB')}: ${d.jobs} jobs, ${d.failed} failed`}>
-                    <i className="ok" style={{ height: `${((d.jobs - d.failed) / maxJobs) * 100}%` }} />
-                    <i className="bad" style={{ height: `${(d.failed / maxJobs) * 100}%` }} />
-                  </span>
-                ))}
-              </div>
+              <JobBars days={days} per={range === '24h' ? 'hour' : 'day'} />
             </div>
           </section>
           <section className="panel" aria-labelledby="h-perr">

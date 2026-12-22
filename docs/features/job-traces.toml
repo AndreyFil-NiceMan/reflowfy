@@ -300,7 +300,13 @@ row, or from the history once Postgres purged it. A job whose trace was not kept
 arrived, or that has not finished or never ran, says which. With telemetry off both routes, and
 /analytics/status (`telemetry`), say so. GET /analytics/system answers CPU (over the time the scrapes cover, a
 restart counted from 0), memory and dropped log lines per process, and the DLQ's depth. A span
-the collector stored twice (an insert retried) is answered once."""
+the collector stored twice (an insert retried) is answered once.
+
+The console reads both (outside the feature gates, same change): the job drawer
+(`ui/src/components/JobTrace.tsx`, also of a job only the history holds, `ExecutionHistory.tsx`) and
+the System page's processes. Their tests: `ui/tests/unit/spans.test.ts`, `page-execution-detail`,
+`page-system`, `page-overview`, `page-pipelines` (vitest), and `ui/tests/e2e/live/live.spec.ts` in a
+browser against the e2e stack."""
 source = [
     "reflowfy/analytics/telemetry_queries.py",
     "reflowfy/analytics/queries.py",
