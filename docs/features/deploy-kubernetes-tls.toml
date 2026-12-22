@@ -1,0 +1,22 @@
+feature = "Deploy to Kubernetes behind a TLS ingress"
+
+[[cover]]
+what = """The next steps give the addresses to open (https with a TLS secret), the printed helm
+command names the secrets it uses, and the chart keeps https in redirects and stops a redeploy
+from answering 502 (both checked on k3s with nginx and Traefik)."""
+source = ["reflowfy/cli/commands/deploy.py"]
+unit = [
+    "tests/unit/test_cli_deploy_unit.py::TestKubernetesPlatform::test_next_steps_give_the_addresses_to_open",
+    "tests/unit/test_cli_deploy_unit.py::TestKubernetesPlatform::test_ingress_options_reach_the_chart",
+    "tests/unit/test_cli_deploy_unit.py::TestKubernetesPlatform::test_next_steps_use_kubectl",
+    "tests/unit/test_packaging.py::test_redirects_keep_https_behind_a_tls_proxy",
+    "tests/unit/test_packaging.py::test_a_stopping_service_pod_waits_for_the_ingress_to_let_go",
+]
+e2e = [
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_deploy_to_rancher_needs_no_oc",
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_deploy_passes_the_api_token_to_the_chart",
+]
+e2e_dist = ["tests/e2e_distributed/test_cli_deploy.py::test_a_rancher_deploy_installs_the_version_that_is_running"]
+
+[cover.observability]
+none = "a CLI command run by hand and chart settings: no service code changes, no new outcome"

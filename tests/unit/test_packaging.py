@@ -12,7 +12,9 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
+import httpx
 import pytest
+import uvicorn
 import yaml
 from typer.testing import CliRunner
 
@@ -100,16 +102,19 @@ def test_helm_charts_are_in_package_data_and_manifest():
 _helm = shutil.which("helm")
 
 
-def _ingress(*values: str) -> list[dict[str, Any]]:
-    """The Ingress objects the chart renders with these ``--set`` values."""
+def _render(*values: str) -> list[dict[str, Any]]:
+    """The objects the umbrella chart renders with these ``--set`` values."""
     assert _helm is not None
     args = [_helm, "template", "smoke", str(HELM_DIR / "reflowfy")]
     for value in ("kafka.sasl.password=smoke", *values):
         args += ["--set", value]
     rendered = subprocess.run(args, capture_output=True, text=True, timeout=120)
     assert rendered.returncode == 0, rendered.stderr
-    docs = [d for d in yaml.safe_load_all(rendered.stdout) if d]
-    return [d for d in docs if d["kind"] == "Ingress"]
+    return [d for d in yaml.safe_load_all(rendered.stdout) if d]
+
+
+def _ingress(*values: str) -> list[dict[str, Any]]:
+    return [d for d in _render(*values) if d["kind"] == "Ingress"]
 
 
 def _check_the_ingress_renders_only_for_the_hosts_given() -> None:
@@ -155,6 +160,52 @@ def test_helm_lint_and_template(chart: Path):
     assert re.search(r"^kind: ", rendered.stdout, re.MULTILINE)
     if chart.name == "reflowfy":
         _check_the_ingress_renders_only_for_the_hosts_given()
+
+
+def _service_pods() -> dict[str, dict[str, Any]]:
+    """The pod specs of the two Deployments an Ingress or a Route sends requests to."""
+    specs = {
+        d["metadata"]["name"]: d["spec"]["template"]["spec"]
+        for d in _render()
+        if d["kind"] == "Deployment"
+    }
+    return {name: specs[name] for name in ("smoke-api", "smoke-reflow-manager")}
+
+
+@pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
+@pytest.mark.parametrize("name", ["smoke-api", "smoke-reflow-manager"])
+async def test_redirects_keep_https_behind_a_tls_proxy(name: str, monkeypatch: pytest.MonkeyPatch):
+    """TLS ends at the Ingress. With the chart's environment the services believe its
+    X-Forwarded-Proto: a redirect to http:// made clients drop the token and get a 401."""
+    from reflowfy.api.app import create_app
+    from reflowfy.reflow_manager.app import app as manager
+
+    async def location() -> str:
+        app, path = (create_app(), "/pipelines/") if name == "smoke-api" else (manager, "/schedules/")
+        config = uvicorn.Config(app, log_config=None)
+        config.load()
+        transport = httpx.ASGITransport(app=config.loaded_app, client=("10.42.0.7", 1234))
+        async with httpx.AsyncClient(transport=transport, base_url="http://api.lab") as client:
+            answer = await client.get(path, headers={"X-Forwarded-Proto": "https"})
+        assert answer.status_code == 307, answer.text
+        return answer.headers["location"]
+
+    monkeypatch.delenv("REFLOWFY_API_TOKEN", raising=False)
+    monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+    assert (await location()).startswith("http://api.lab/")  # what the setting is for
+
+    env = {e["name"]: e.get("value") for e in _service_pods()[name]["containers"][0]["env"]}
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", env["FORWARDED_ALLOW_IPS"])
+    assert (await location()).startswith("https://api.lab/")
+
+
+@pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
+def test_a_stopping_service_pod_waits_for_the_ingress_to_let_go():
+    """Without the wait every deploy answered 502 for a second or two."""
+    for name, pod in _service_pods().items():
+        command = pod["containers"][0]["lifecycle"]["preStop"]["exec"]["command"]
+        assert command[0] == "sleep", name
+        assert pod["terminationGracePeriodSeconds"] == 30 + int(command[1]), name
 
 
 # --- CLI -------------------------------------------------------------------------

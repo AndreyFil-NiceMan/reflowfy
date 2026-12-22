@@ -288,3 +288,30 @@ existing Secret is configured: unset, both services run without authentication).
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{/*
+Behind an Ingress or an edge Route, TLS ends at the proxy and the pod sees plain http.
+uvicorn believes X-Forwarded-Proto only from the addresses listed here (default: localhost),
+so without this its redirects (a path with a trailing slash) send an https client to http://.
+The proxy's pod IP is not known in advance; only the scheme and the client IP in the access
+log depend on it, never access.
+*/}}
+{{- define "reflowfy.proxy.env" -}}
+- name: FORWARDED_ALLOW_IPS
+  value: "*"
+{{- end -}}
+
+{{/*
+Keeps a stopping pod serving until the Ingress controller has stopped sending to it. SIGTERM
+arrives before the controller's endpoint list changes, so without this every deploy answered
+502 for a second or two. The grace period is Kubernetes' default 30 s plus this wait.
+*/}}
+{{- define "reflowfy.drain.podSpec" -}}
+terminationGracePeriodSeconds: 35
+{{- end -}}
+{{- define "reflowfy.drain.lifecycle" -}}
+lifecycle:
+  preStop:
+    exec:
+      command: ["sleep", "5"]
+{{- end -}}
