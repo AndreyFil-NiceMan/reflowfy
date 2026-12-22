@@ -93,6 +93,16 @@ def _outcomes(execution_id: str) -> List[Dict[str, Any]]:
     )
 
 
+def _copies(job_id: str) -> List[str]:
+    """When each copy of the job's row in ClickHouse was made (as stored: no ``FINAL``)."""
+    rows = query(
+        f"SELECT synced_at FROM {DATABASE}.job_outcomes WHERE job_id = {{id:String}} "
+        "ORDER BY synced_at",
+        id=job_id,
+    )
+    return [str(row["synced_at"]) for row in rows]
+
+
 MIXED = [
     {"id": 1},
     {"id": 2},
@@ -520,7 +530,8 @@ def test_a_row_clickhouse_lost_is_sent_again(client: httpx.Client) -> None:
     """A job row missing from ClickHouse behind the watermark (as a transaction that
     committed after a later one was copied leaves it) is found in the overlap and sent
     again. A later run moves the watermark past it first. Serial: a tick with nothing
-    new is the one that only resends."""
+    new is the one that only resends. Told by when the copy was made: the sync looks every
+    second, so the row can be back before a read sees it gone."""
     first = _run(client, [{"id": 1}, {"id": 2}, {"id": 3}])
     assert _ended(client, first)["state"] == "completed"
     jobs = [j["job_id"] for j in _postgres_jobs(first)]
@@ -530,13 +541,16 @@ def test_a_row_clickhouse_lost_is_sent_again(client: httpx.Client) -> None:
     wait_until_copied([j["job_id"] for j in _postgres_jobs(later)], "job_outcomes", "job_id")
 
     lost = jobs[0]
+    (copied_at,) = _copies(lost)
     query(
         f"ALTER TABLE {DATABASE}.job_outcomes DELETE WHERE job_id = {{id:String}} "
         "SETTINGS mutations_sync = 1",
         id=lost,
     )
-    assert not [o for o in _outcomes(first) if o["job_id"] == lost]
+    # The first copy is deleted: any copy there is now was sent again.
     wait_until_copied([lost], "job_outcomes", "job_id", timeout=30)
+    (sent_again_at,) = _copies(lost)
+    assert sent_again_at > copied_at
     assert sorted(o["job_id"] for o in _outcomes(first)) == sorted(jobs)
 
 
