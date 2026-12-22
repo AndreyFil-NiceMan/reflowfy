@@ -485,7 +485,8 @@ class TestLargeRecordsLeaveTheLoopFree:
         assert (await rows[1]()).parked_records == plan.saved  # once, not as a JSON string
         assert plan.saved["records"] == [{"i": [1, 2]}, {"i": 2}]
 
-        decoded = seen_threads(monkeypatch, parking.json, "loads")
+        monkeypatch.setattr(job_store, "LARGE_JSON_CHARS", 10)
+        decoded = seen_threads(monkeypatch, parking, "decode_json")
         back = await on_db._load_park_plan("j")
         assert back.records == plan.saved["records"] and back.runtime_params == {"p": 1}
         assert decoded and threading.main_thread() not in decoded
@@ -494,6 +495,7 @@ class TestLargeRecordsLeaveTheLoopFree:
         value = {"records": [{"a": 1}, "x"], "none": [], "params": {"é": None}, "n": None}
         text, back = job_store.encode_json(value)
         assert text == json.dumps(value) and back == value
+        assert job_store.decode_json(text) == value and job_store.decode_json("{}") == {}
         with pytest.raises(ValueError):
             job_store.encode_json({"records": [float("nan")]})
 

@@ -89,12 +89,21 @@ def storable(value: Any) -> Any:
     return value
 
 
+# A JSON column longer than this is read as text (EncodedJson): only a saved plan is.
+LARGE_JSON_CHARS = 4 * 1024 * 1024
+
+
 class EncodedJson(str):
-    """JSON text a JSON column stores as it is, so the event loop does not encode it."""
+    """The text of a JSON column, for a thread to encode and decode (:func:`encode_json`,
+    :func:`decode_json`) and not the database driver, which does it on the event loop."""
 
 
-def _json_column(value: Any) -> str:
+def _write_json(value: Any) -> str:
     return value if isinstance(value, EncodedJson) else json.dumps(value)
+
+
+def _read_json(text: str) -> Any:
+    return EncodedJson(text) if len(text) > LARGE_JSON_CHARS else json.loads(text)
 
 
 def encode_json(value: Dict[str, Any]) -> Tuple[EncodedJson, Dict[str, Any]]:
@@ -103,18 +112,39 @@ def encode_json(value: Dict[str, Any]) -> Tuple[EncodedJson, Dict[str, Any]]:
     For a thread. Lists are encoded an item at a time: one ``json`` call holds the GIL until
     it returns, so for hundreds of MB of records the event loop would stand still anyway.
     """
+    write = json.JSONEncoder(allow_nan=False).encode
     fields: List[str] = []
     back: Dict[str, Any] = {}
     for key, item in value.items():
         if isinstance(item, list):
-            texts = [json.dumps(i, allow_nan=False) for i in cast(List[Any], item)]
+            texts = [write(i) for i in cast(List[Any], item)]
             back[key] = [json.loads(text) for text in texts]
             fields.append(f"{json.dumps(key)}: [{', '.join(texts)}]")
         else:
-            text = json.dumps(item, allow_nan=False)
+            text = write(item)
             back[key] = json.loads(text)
             fields.append(f"{json.dumps(key)}: {text}")
     return EncodedJson(f"{{{', '.join(fields)}}}"), back
+
+
+def decode_json(text: str) -> Dict[str, Any]:
+    """What :func:`encode_json` (or ``json.dumps``) wrote, an item at a time like it."""
+    read = json.JSONDecoder().raw_decode
+    value: Dict[str, Any] = {}
+    at = 1
+    while text[at] != "}":
+        key, at = read(text, at + 2 * (text[at] == ","))
+        at += 2  # ": "
+        if text[at] != "[":
+            value[key], at = read(text, at)
+            continue
+        items: List[Any] = []
+        at += 1
+        while text[at] != "]":
+            item, at = read(text, at + 2 * (text[at] == ","))
+            items.append(item)
+        value[key], at = items, at + 1
+    return value
 
 
 class ClaimAbandoned(Exception):
@@ -155,7 +185,8 @@ class JobStore:
             **pool_settings(2, 1),
             pool_pre_ping=True,
             echo=False,
-            json_serializer=_json_column,
+            json_serializer=_write_json,
+            json_deserializer=_read_json,
             connect_args=async_connect_args(self.database_url),
         )
         self._async_session = async_sessionmaker(

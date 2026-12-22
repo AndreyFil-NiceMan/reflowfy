@@ -50,7 +50,7 @@ from reflowfy.execution.record_rate import SINGLE_SLOT_RPM, tokens_for
 from reflowfy.observability.logging import get_logger
 from reflowfy.store.models import Job, JobRecordChunk
 from reflowfy.worker import record_chunks
-from reflowfy.worker.job_store import EncodedJson, JobStore, encode_json
+from reflowfy.worker.job_store import EncodedJson, JobStore, decode_json, encode_json
 
 logger = get_logger("worker.parking")
 
@@ -331,19 +331,20 @@ class JobParking(JobStore):
     async def _read_park_plan(
         self, job_id: str, offset: int, limit: Optional[int]
     ) -> Optional[ParkPlan]:
-        from sqlalchemy import Text, select, type_coerce
+        from sqlalchemy import select
 
-        # As text: the driver's result would be decoded on the event loop.
-        column = type_coerce(Job.parked_records, Text)
         async with self._async_session() as db:
             # The whole column, sliced here. Projecting the window in SQL took PostgreSQL
             # about 24 times the plan's size per resume (json_array_elements copies every
             # record, and each -> de-TOASTs the column again); reading it takes 3 times.
-            row = (await db.execute(select(column, Job.stats).where(Job.job_id == job_id))).first()
-            if row is None or row[0] is None:
+            row = (
+                await db.execute(select(Job.parked_records, Job.stats).where(Job.job_id == job_id))
+            ).first()
+            if row is None:
                 return None
-            text, stats = row
-            value: Any = await asyncio.to_thread(json.loads, text)
+            value, stats = row
+            if isinstance(value, EncodedJson):
+                value = await asyncio.to_thread(decode_json, value)
             total = None
             header = cast(Dict[str, Any], value) if isinstance(value, dict) else {}
             if header.get("format") in record_chunks.FORMATS:
