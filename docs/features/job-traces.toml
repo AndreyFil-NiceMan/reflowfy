@@ -95,7 +95,7 @@ unit = [
     "tests/unit/test_tracing.py::TestShutdownTracing::test_the_api_starts_it_after_logging_and_flushes_when_it_stops",
     "tests/unit/test_tracing.py::TestInstrumentFastapi::test_no_op_without_endpoint",
     "tests/unit/test_tracing.py::TestInstrumentFastapi::test_instruments_app_when_enabled",
-    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_only_the_probes_are_left_out",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_only_the_probes_and_the_event_stream_are_left_out",
     "tests/unit/test_tracing.py::TestInstrumentFastapi::test_instrumentation_error_is_swallowed",
     "tests/unit/test_tracing_deploy.py::test_the_chart_passes_them_on",
     "tests/unit/test_packaging.py::test_helm_lint_and_template",
@@ -263,7 +263,7 @@ unit = [
     "tests/unit/test_tracing.py::TestShutdownTracing::test_the_api_starts_it_after_logging_and_flushes_when_it_stops",
     "tests/unit/test_tracing.py::TestInstrumentFastapi::test_no_op_without_endpoint",
     "tests/unit/test_tracing.py::TestInstrumentFastapi::test_instruments_app_when_enabled",
-    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_only_the_probes_are_left_out",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_only_the_probes_and_the_event_stream_are_left_out",
     "tests/unit/test_tracing.py::TestInstrumentFastapi::test_instrumentation_error_is_swallowed",
 ]
 e2e = [
