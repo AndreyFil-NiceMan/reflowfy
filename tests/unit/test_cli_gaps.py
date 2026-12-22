@@ -21,6 +21,7 @@ from reflowfy.cli.commands.preview_report import TestOptions as Opts
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
 from reflowfy.core.exceptions import PipelineError, SkipRecord
+from reflowfy.destinations.console import console_destination
 from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.runtime_params import RuntimeParams
@@ -482,7 +483,7 @@ def _failing_id_pipeline(name: str, bad_id: Any) -> None:
             data=[{"id": i} for i in p["pushed_records"]], batch_size=10
         ),
         "define_transformations": lambda self, records, p: [enrich],
-        "define_destination": lambda self, records, p: None,
+        "define_destination": lambda self, records, p: console_destination(),
     }
     types.new_class(f"_{name}", (PushPipeline[RuntimeParams],), {}, lambda n: n.update(ns))
 

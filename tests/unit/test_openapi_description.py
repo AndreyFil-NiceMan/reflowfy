@@ -15,7 +15,7 @@ class _Described(AbstractPipeline[RuntimeParams]):
     def define_transformations(self, records, runtime_params):  # type: ignore[no-untyped-def]
         return []
 
-    def define_destination(self, runtime_params):  # type: ignore[no-untyped-def]
+    def define_destination(self, records, runtime_params):  # type: ignore[no-untyped-def]
         raise NotImplementedError
 
 

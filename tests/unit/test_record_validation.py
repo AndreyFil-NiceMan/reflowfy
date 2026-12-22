@@ -24,9 +24,12 @@ from reflowfy.core.record_validation import (
     find_invalid_records,
     type_label,
 )
+from reflowfy.destinations.console import console_destination
 from reflowfy.execution.job_runner import RECORD_TYPE_STEP, run_job_records
 from reflowfy.transformations.output_type import step_output_type
 from reflowfy.worker.executor import WorkerExecutor
+
+DESTINATION = console_destination()
 
 
 class Order(TypedDict):
@@ -275,8 +278,8 @@ class _Pipeline:
         self.seen = records
         return self.steps
 
-    def define_destination(self, records: List[Any], runtime_params: Any) -> str:
-        return "dest"
+    def define_destination(self, records: List[Any], runtime_params: Any) -> Any:
+        return DESTINATION
 
 
 def test_valid_records_pass_and_the_check_is_reported_as_a_step():
@@ -285,7 +288,7 @@ def test_valid_records_pass_and_the_check_is_reported_as_a_step():
         _Source([_order(1), _order(2)]), pipeline, {}
     )
     assert len(records) == len(transformed) == 2
-    assert destination == "dest"
+    assert destination is DESTINATION
     (check,) = applied
     assert (check.name, check.mode, check.records_in, check.records_out) == (
         RECORD_TYPE_STEP,
@@ -409,7 +412,7 @@ class _Checked(AbstractPipeline[RuntimeParams]):
         return []
 
     def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
-        return None
+        return DESTINATION
 
 
 def test_the_pipeline_attributes_default_off():

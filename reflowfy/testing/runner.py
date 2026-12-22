@@ -41,7 +41,7 @@ from reflowfy.execution.job_runner import (
     preview_runtime_params,
     run_job_records,
 )
-from reflowfy.execution.transformation_runner import AppliedStep
+from reflowfy.execution.transformation_runner import AppliedStep, resolved_steps
 from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.observability.context import log_context
 from reflowfy.observability.logging import get_logger
@@ -58,7 +58,7 @@ from reflowfy.testing.cassette import (
 from reflowfy.testing.destinations import CaptureDestination
 from reflowfy.testing.result import JobResult, PipelineResult
 from reflowfy.testing.transforms import run_step
-from reflowfy.transformations.base import BaseTransformation, as_transformations
+from reflowfy.transformations.base import BaseTransformation
 from reflowfy.core.exceptions import TransformationError
 
 logger = get_logger("testing")
@@ -190,7 +190,7 @@ def _instrument(
     original = fork.define_transformations
 
     def swap(resolved: Any) -> List[Any]:
-        steps: List[Any] = as_transformations(resolved)
+        steps: List[Any] = resolved_steps(fork, resolved)
         position = progress.resolutions
         progress.resolutions += 1
         if position < len(steps):

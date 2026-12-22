@@ -184,6 +184,31 @@ def project_problems() -> List[str]:
     return problems
 
 
+def project_warnings() -> List[str]:
+    """What looks like a mistake in the project but may be meant, one line each: an
+    attribute close to a setting's name, and a framework key callers are asked for. Not
+    :func:`project_problems`: these must not fail a CI check."""
+    from reflowfy.core.abstract_pipeline import AbstractPipeline, restated_framework_keys
+    from reflowfy.core.hook_contracts import misspelt_attributes
+    from reflowfy.core.registry import pipeline_registry
+
+    warnings: List[str] = []
+    for pipeline in sorted(pipeline_registry.list_all(), key=lambda p: p.name):
+        if not isinstance(cast(object, pipeline), AbstractPipeline):
+            continue
+        where = f"pipeline '{pipeline.name}': "
+        warnings += [where + line for line in misspelt_attributes(type(pipeline))]
+        params_type = pipeline.params_type
+        if params_type is None:
+            continue
+        for key in restated_framework_keys(params_type):
+            warnings.append(
+                f"{where}{params_type.__name__}.{key} is declared as a parameter, but reflowfy "
+                f"sets {key!r} on every job, over the value a caller passes"
+            )
+    return warnings
+
+
 def _schedule_problems() -> List[str]:
     """Schedules whose params the pipeline refuses: each fire failed with only a log line
     (``schedule_trigger_error``), and ``validate`` passed them. An undeclared key (a typo of
@@ -214,7 +239,12 @@ def _reserved_param_problems() -> List[str]:
     """Pipelines with a parameter named like the run route's own: the API built no
     route for them, and only its log said so (``validate`` passed them).
     """
-    from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS, AbstractPipeline
+    from reflowfy.core.abstract_pipeline import (
+        RESERVED_ROUTE_PARAMS,
+        AbstractPipeline,
+        reserved_parameter,
+    )
+    from reflowfy.core.runtime_params import FRAMEWORK_KEYS
     from reflowfy.core.registry import pipeline_registry
 
     problems: List[str] = []
@@ -223,7 +253,10 @@ def _reserved_param_problems() -> List[str]:
         p for p in pipeline_registry.list_all() if isinstance(cast(object, p), AbstractPipeline)
     ]
     for pipeline in sorted(pipelines, key=lambda p: p.name):
-        clash = sorted(RESERVED_ROUTE_PARAMS & {p.name for p in pipeline.get_all_parameters()})
+        declared = {p.name for p in pipeline.get_all_parameters()}
+        for name in sorted(FRAMEWORK_KEYS & declared):
+            problems.append(f"pipeline '{pipeline.name}': {reserved_parameter(name)}")
+        clash = sorted(RESERVED_ROUTE_PARAMS & declared)
         if clash:
             problems.append(
                 f"pipeline '{pipeline.name}' declares parameter(s) {clash}, reserved by its run "

@@ -159,6 +159,14 @@ class SkipRecord(PipelineError):
         self.extra: Dict[str, Any] = dict(extra or {})
 
 
+class HookReturnError(PipelineError, TypeError):
+    """A pipeline hook returned something the framework cannot use, most often ``None``.
+
+    A ``TypeError`` too, so ``job_retry`` never retries it: the hook returns the same
+    thing every time.
+    """
+
+
 class RecordValidationError(PipelineError):
     """Fetched records do not match the pipeline's ``record_type``.
 

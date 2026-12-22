@@ -17,10 +17,13 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import call_hook
-from reflowfy.core.exceptions import SkipJob, SkipRecord
+from reflowfy.core.exceptions import HookReturnError, SkipJob, SkipRecord
+from reflowfy.core.hook_contracts import check_returned, describe_returned
+from reflowfy.core.record_steps import wrapped_key_hint
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import RetryConfig, retry_async
 from reflowfy.core.spans import open_step
+from reflowfy.core.start_buffer import ORIGIN_DEFINE_TRANSFORMATIONS, origin_scope
 from reflowfy.observability.logging import get_logger
 from reflowfy.transformations.output_type import step_output_type
 from reflowfy.transformations.base import (
@@ -197,10 +200,8 @@ async def _should_apply(
     """Ask the pipeline whether to run this step; its failure fails the job, naming the step."""
     try:
         # User code: in a thread like a sync apply, or awaited if it is an async def.
-        return bool(
-            await call_hook(
-                pipeline.should_apply_transformation, transformation, runtime_params, records
-            )
+        answer = await call_hook(
+            pipeline.should_apply_transformation, transformation, runtime_params, records
         )
     except SkipJob:
         raise
@@ -213,6 +214,41 @@ async def _should_apply(
             records_in=len(records),
             applied_steps=list(applied),
         ) from exc
+    if answer is None:
+        # Read as "no", a hook whose last branch had no return turned every step off.
+        raise TransformationError(
+            transformation_name=step_name(transformation),
+            message=(
+                f"should_apply_transformation {describe_returned(answer)}; it returns True "
+                "to run the step or False to skip it"
+            ),
+            step_index=step_index,
+            records_in=len(records),
+            applied_steps=list(applied),
+        )
+    return bool(answer)
+
+
+def resolved_steps(pipeline: Any, returned: Any) -> List[Any]:
+    """The steps ``define_transformations`` returned, bare classes built.
+
+    A step is anything with an ``apply``: a list holding a plain function, or a single
+    step returned without its list, is refused naming the hook.
+    """
+    hook = "define_transformations"
+    check_returned(
+        pipeline, hook, returned, hasattr(returned, "__iter__"), "a list of steps, e.g. [add_tax]"
+    )
+    steps = as_transformations(returned)
+    for position, step in enumerate(steps, start=1):
+        if not callable(getattr(step, "apply", None)):
+            what = getattr(step, "__name__", None) or type(step).__name__
+            raise HookReturnError(
+                f"{hook} of pipeline '{getattr(pipeline, 'name', '<unknown>')}' returned {what} "
+                f"as step {position}, which is not a transformation; decorate the function "
+                "with @transformation, or subclass BaseTransformation"
+            )
+    return steps
 
 
 async def apply_transformations_iteratively_async(
@@ -319,9 +355,13 @@ async def _apply_steps(
     decides_steps = _decides_steps(pipeline)
 
     async def resolve() -> List[Any]:
-        return as_transformations(
-            await call_hook(pipeline.define_transformations, original_records, runtime_params)
-        )
+        # It runs again before every step, so a start asked for here was asked for once
+        # per step: refused, by its origin (pipeline_starts.request_start).
+        with origin_scope(ORIGIN_DEFINE_TRANSFORMATIONS):
+            returned = await call_hook(
+                pipeline.define_transformations, original_records, runtime_params
+            )
+        return resolved_steps(pipeline, returned)
 
     while True:
         current = await resolve()
@@ -467,7 +507,7 @@ async def _apply_steps(
             # A per-record step knows exactly which record broke; no guessing.
             raise TransformationError(
                 transformation_name=step_name(transformation),
-                message=str(exc),
+                message=f"{exc}{wrapped_key_hint(exc.error, exc.record)}",
                 original_error=exc.error,
                 step_index=applied_count,
                 records_in=records_in,
@@ -481,7 +521,7 @@ async def _apply_steps(
                 transformation_name=step_name(transformation),
                 # Name the type: bare str(KeyError) is just "'user_id'", which
                 # tells the reader nothing about what went wrong.
-                message=f"{type(exc).__name__}: {exc}",
+                message=f"{type(exc).__name__}: {exc}{wrapped_key_hint(exc, culprit)}",
                 original_error=exc,
                 step_index=applied_count,
                 records_in=records_in,

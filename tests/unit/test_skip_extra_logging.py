@@ -7,6 +7,7 @@ import pytest
 
 from reflowfy import SkipJob, SkipRecord
 from reflowfy.core.record_steps import skip_log_extra
+from reflowfy.destinations.console import console_destination
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.job_runner import log_job_dropped, run_job_records
 from reflowfy.observability.context import log_context
@@ -68,7 +69,7 @@ class _Pipeline:
     def define_destination(self, records: Any, runtime_params: Any) -> Any:
         if self.drop:
             raise SkipJob("tenant disabled", extra={"tenant": "acme", "message": "clash"})
-        return None
+        return console_destination()
 
 
 def test_skip_extras_are_stored():

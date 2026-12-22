@@ -21,7 +21,9 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple, cast
 from reflowfy.core.async_utils import call_hook, run_coroutine_sync
 from reflowfy.core.execution_context import ExecutionContext, build_flat_runtime_params
 from reflowfy.core.exceptions import RecordValidationError, SkipJob, pipeline_step
+from reflowfy.core.hook_contracts import check_plan, check_returned
 from reflowfy.core.planning import PlannedJob
+from reflowfy.core.runtime_params import FRAMEWORK_KEYS
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
 from reflowfy.core.spans import open_step
@@ -184,6 +186,7 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
     from reflowfy.sources.static import StaticSource
 
     if isinstance(jobs, PlannedJob):
+        _check_job_params(jobs, runtime_params)
         source: Any = jobs.source
         if isinstance(source, list):
             source = StaticSource(cast(List[Any], source))
@@ -201,7 +204,8 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
             yield PlannedJob(narrowed)
         return
 
-    if isinstance(jobs, (str, bytes, dict)) or not hasattr(jobs, "__iter__"):
+    check_plan(str(runtime_params.get("pipeline_name", "<unknown>")), "define_jobs", jobs)
+    if not hasattr(jobs, "__iter__"):
         # Duck-typed or custom source with no split() — one job, the source itself.
         yield PlannedJob(jobs)
         return
@@ -222,6 +226,24 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
                 "Wrap records with chunk(records, size=N), or put them in a list "
                 "of one element for a single job."
             )
+
+
+def _check_job_params(planned: PlannedJob, runtime_params: Dict[str, Any]) -> None:
+    """Refuse a job param the framework writes itself: the worker replaced it, unsaid.
+
+    The execution's own value handed on (``job(rows, **{**params, "tenant": t})``) is no
+    claim to set it.
+    """
+    taken = sorted(
+        key
+        for key in FRAMEWORK_KEYS & planned.params.keys()
+        if key not in runtime_params or planned.params[key] != runtime_params[key]
+    )
+    if taken:
+        raise ValueError(
+            f"a job's params set {', '.join(map(repr, taken))}, which reflowfy sets on every job "
+            "over that value; give the param of job(...) another name"
+        )
 
 
 def _set_pushed_records(pipeline: Any, records: List[Any], runtime_params: Dict[str, Any]) -> None:
@@ -305,6 +327,13 @@ async def resolve_destination_async(
         # A list is several destinations: fan_out(...) sends every record to each.
         destination = as_destination(
             await call_hook(pipeline.define_destination, records, runtime_params)
+        )
+        check_returned(
+            pipeline,
+            "define_destination",
+            destination,
+            callable(getattr(destination, "send_with_retry", None)),
+            "a destination such as kafka_destination(...), or a list of them",
         )
     if not isinstance(destination, RecordDestination) or not records:
         return records, destination, None
