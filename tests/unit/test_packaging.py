@@ -100,24 +100,6 @@ def test_helm_charts_are_in_package_data_and_manifest():
 _helm = shutil.which("helm")
 
 
-@pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
-@pytest.mark.parametrize("chart", CHART_DIRS, ids=lambda p: p.name)
-def test_helm_lint_and_template(chart: Path):
-    assert _helm is not None
-    lint = subprocess.run([_helm, "lint", str(chart)], capture_output=True, text=True, timeout=120)
-    assert lint.returncode == 0, lint.stdout + lint.stderr
-    # The umbrella chart refuses to render with SASL on (its default) and no password,
-    # by design; give it one. Subcharts ignore the value.
-    rendered = subprocess.run(
-        [_helm, "template", "smoke", str(chart), "--set", "kafka.sasl.password=smoke"],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    assert rendered.returncode == 0, rendered.stdout + rendered.stderr
-    assert re.search(r"^kind: ", rendered.stdout, re.MULTILINE)
-
-
 def _ingress(*values: str) -> list[dict[str, Any]]:
     """The Ingress objects the chart renders with these ``--set`` values."""
     assert _helm is not None
@@ -130,8 +112,7 @@ def _ingress(*values: str) -> list[dict[str, Any]]:
     return [d for d in docs if d["kind"] == "Ingress"]
 
 
-@pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
-def test_the_chart_renders_an_ingress_only_for_the_hosts_given():
+def _check_the_ingress_renders_only_for_the_hosts_given() -> None:
     assert _ingress() == []
 
     (both,) = _ingress(
@@ -154,6 +135,26 @@ def test_the_chart_renders_an_ingress_only_for_the_hosts_given():
     (api_only,) = _ingress("ingress.apiHost=api.lab")
     assert [r["host"] for r in api_only["spec"]["rules"]] == ["api.lab"]
     assert "ingressClassName" not in api_only["spec"] and "tls" not in api_only["spec"]
+
+
+@pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
+@pytest.mark.parametrize("chart", CHART_DIRS, ids=lambda p: p.name)
+def test_helm_lint_and_template(chart: Path):
+    assert _helm is not None
+    lint = subprocess.run([_helm, "lint", str(chart)], capture_output=True, text=True, timeout=120)
+    assert lint.returncode == 0, lint.stdout + lint.stderr
+    # The umbrella chart refuses to render with SASL on (its default) and no password,
+    # by design; give it one. Subcharts ignore the value.
+    rendered = subprocess.run(
+        [_helm, "template", "smoke", str(chart), "--set", "kafka.sasl.password=smoke"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert rendered.returncode == 0, rendered.stdout + rendered.stderr
+    assert re.search(r"^kind: ", rendered.stdout, re.MULTILINE)
+    if chart.name == "reflowfy":
+        _check_the_ingress_renders_only_for_the_hosts_given()
 
 
 # --- CLI -------------------------------------------------------------------------

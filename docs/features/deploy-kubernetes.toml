@@ -14,7 +14,7 @@ unit = [
     "tests/unit/test_cli_deploy_unit.py::TestKubernetesPlatform::test_settings_come_from_the_environment",
     "tests/unit/test_cli_deploy_unit.py::TestKubernetesPlatform::test_an_ingress_needs_a_host",
     "tests/unit/test_cli_deploy_unit.py::TestKubernetesPlatform::test_ingress_options_are_refused_on_openshift",
-    "tests/unit/test_packaging.py::test_the_chart_renders_an_ingress_only_for_the_hosts_given",
+    "tests/unit/test_packaging.py::test_helm_lint_and_template",
 ]
 e2e = [
     "tests/e2e/cli/test_cov_a_cli_commands.py::test_deploy_to_rancher_needs_no_oc",
