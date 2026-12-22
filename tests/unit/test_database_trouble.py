@@ -480,6 +480,13 @@ def test_a_plan_that_moved_on_as_it_was_claimed_is_left_alone(db, monkeypatch, m
     assert row.state != "failed" and row.driver_id is None
 
 
+def test_a_run_cancelled_as_its_plan_is_failed_stays_cancelled(db, monkeypatch, caplog) -> None:
+    _execution(db, plan_complete=False)
+    monkeypatch.setattr(JobManager, "cancel_unstarted_jobs", lambda self, _: _cancel(db))
+    assert _runner(db).fail_abandoned_plan("e") is False
+    assert _row(db).state == "cancelled" and "plan_abandoned" not in caplog.text
+
+
 def test_a_plan_lease_the_database_refused_is_claimed_by_the_next_beat(
     engine, db, monkeypatch, caplog
 ) -> None:

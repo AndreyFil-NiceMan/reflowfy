@@ -348,3 +348,18 @@ def test_an_empty_bucket_recovers_from_a_clock_set_back(sessions, monkeypatch) -
 
     assert first is not None and first.count == 0
     assert second is not None and second.count > 0
+
+
+def test_a_refusal_with_the_clock_running_on_saves_nothing(sessions, monkeypatch) -> None:
+    now = datetime(2026, 1, 1, 12)
+    monkeypatch.setattr(service, "database_now", lambda db: now + timedelta(milliseconds=10))
+    with sessions() as db:
+        running(db)
+        db.query(RateLimitState).update({"tokens": 0, "last_update": now})
+        db.commit()
+
+    refused = RateScheduler(sessions)._take(request_for())
+
+    assert refused is not None and refused.count == 0
+    with sessions() as db:
+        assert db.query(RateLimitState).one().last_update == now
