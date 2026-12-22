@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from typing import (
+    TYPE_CHECKING,
     Any,
     Awaitable,
     Callable,
@@ -28,6 +29,9 @@ from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
 from reflowfy.destinations.delivered import one_send
 from reflowfy.destinations.pool import ConnectionPool, loop_pool
+
+if TYPE_CHECKING:
+    from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 
 __all__ = [
@@ -282,10 +286,12 @@ def is_retryable(error: BaseException) -> bool:
 Destinations = Union[
     BaseDestination,
     Type[BaseDestination],
-    Sequence[Union[BaseDestination, Type[BaseDestination]]],
+    Type["PushPipeline[Any]"],
+    Sequence[Union[BaseDestination, Type[BaseDestination], Type["PushPipeline[Any]"]]],
 ]
 """What ``define_destination`` returns: one destination, or a list sent every record.
 
 A ``@destination(per_record=True)`` that takes no options may be the class itself
 (``by_region``); a list may mix it with others: ``[by_region, pipeline_destination("x")]``.
+A bare ``PushPipeline`` class stands for ``pipeline_destination`` of its name.
 """

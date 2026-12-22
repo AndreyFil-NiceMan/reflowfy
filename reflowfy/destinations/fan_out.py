@@ -31,7 +31,19 @@ A ``@destination(per_record=True)`` function may return ``fan_out(...)`` (or a l
 a per-record multicast — of destinations, not of other ``@destination(per_record=True)``.
 """
 
-from typing import Any, ClassVar, Dict, Iterable, List, Optional, Sequence, Union, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Type,
+    Union,
+    cast,
+)
 
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.record import (
@@ -42,9 +54,12 @@ from reflowfy.destinations.record import (
     is_routable,
 )
 
-FanOutItem = Union[DestinationOrList, "type[RecordDestination]"]
-"""What ``fan_out`` takes: destinations, a list of them, or a ``@destination(per_record=True)``
-(bare or called)."""
+if TYPE_CHECKING:
+    from reflowfy.core.push_pipeline import PushPipeline
+
+FanOutItem = Union[DestinationOrList, Type[RecordDestination], Type["PushPipeline[Any]"]]
+"""What ``fan_out`` takes: destinations, a list of them, a ``@destination(per_record=True)``
+(bare or called), or a bare ``PushPipeline`` class."""
 
 
 class FanOut(RecordDestination):
