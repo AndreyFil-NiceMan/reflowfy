@@ -349,7 +349,7 @@ class ApiDestination(BaseDestination):
                 return
             mark_written(self, index)
             if observing_sends():
-                await report_sent(type(self).__name__, [records[index]], metadata)
+                await report_sent(self, [records[index]], metadata)
 
         await for_each_concurrently(pending, concurrency, send_one)
         if failures:
