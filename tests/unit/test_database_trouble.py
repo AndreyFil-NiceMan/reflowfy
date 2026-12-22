@@ -739,3 +739,25 @@ def test_the_sweep_purges_what_started_expired_runs(db, monkeypatch, caplog) -> 
     assert sorted(row.status for row in db.query(DLQJob)) == ["completed", "pending"]
     assert [row.id for row in db.query(DLQJobArchive)] == [2]
     assert "run_requests_purged" in _events(caplog)
+
+
+def test_a_run_being_planned_here_is_never_failed_as_abandoned(db) -> None:
+    _execution(db, plan_complete=False, driver_heartbeat_at=_now() - timedelta(hours=1))
+    runner_mod.live_plans.add("e")
+    try:
+        assert _runner(db).fail_abandoned_plan("e") is False
+    finally:
+        runner_mod.live_plans.discard("e")
+    assert _row(db).state != "failed"
+
+
+def test_recovery_looks_twice_before_it_fails_a_plan_whose_lease_is_old(db, monkeypatch) -> None:
+    """After a database outage a live planner's lease is old until its next heartbeat."""
+    old = _now() - timedelta(hours=1)
+    _execution(db, plan_complete=False, created_at=old, driver_id="plan:x", driver_heartbeat_at=old)
+    looks: List[str] = []
+    monkeypatch.setattr(
+        "reflowfy.reflow_manager.recovery.time.sleep", lambda _: looks.append(_row(db).state)
+    )
+    assert _runner(db)._recover_plan("e") is False
+    assert looks and "failed" not in looks and _row(db).state == "failed"

@@ -117,7 +117,7 @@ def start_in_background(
     threading.Thread(target=drive, name=f"run-{execution_id[:12]}", daemon=True).start()
 
 
-def _fail_run(db: Session, execution_id: str, error: str, log: logging.Logger) -> None:
+def fail_run(db: Session, execution_id: str, error: str, log: logging.Logger) -> None:
     """End a run that raised as ``failed``, in a way ``/retry-failed`` can bring back.
 
     The jobs of a finished plan that no worker started fail with it, carrying the same
@@ -172,7 +172,7 @@ def _fail_unstarted(execution_id: str, message: str, log: logging.Logger) -> Non
     try:
         db = SessionLocal()
         try:
-            _fail_run(db, execution_id, message, log)
+            fail_run(db, execution_id, message, log)
         finally:
             db.close()
     except Exception:
@@ -197,7 +197,7 @@ def drive_execution(
     ``make_runner(db)`` builds what runs it (a ``ReflowManager`` or ``PipelineRunner``);
     ``run_kwargs`` go to its ``run_pipeline_jobs``. Anything that goes wrong, building
     the runner included, is logged (``dispatch_failed``) and ends the execution
-    ``failed`` with the error as its message (:func:`_fail_run`). Never raises: it is the body of a
+    ``failed`` with the error as its message (:func:`fail_run`). Never raises: it is the body of a
     background thread or task.
     """
     try:
@@ -217,7 +217,7 @@ def drive_execution(
             },
         )
         try:
-            _fail_run(db, execution_id, str(exc) or type(exc).__name__, log)
+            fail_run(db, execution_id, str(exc) or type(exc).__name__, log)
         except Exception:
             log.exception(
                 "Failed to mark execution as failed",

@@ -7,7 +7,8 @@ failed with ``JobTimeoutError`` (``job_retry`` decides as for any error). Cancel
 ``async`` step; a thread cannot be stopped, so when one is still busy the worker commits the
 message and exits (``KafkaJobConsumer``), and the platform starts it again.
 
-Waiting for record-rate tokens or for PostgreSQL is not the job's time (:func:`not_counted`).
+Waiting for record-rate tokens or for PostgreSQL is not the job's time (:func:`not_counted`),
+so at a low rate a hung call beside records that wait for tokens is noticed late.
 """
 
 import logging

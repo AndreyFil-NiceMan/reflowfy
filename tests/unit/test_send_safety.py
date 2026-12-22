@@ -640,3 +640,21 @@ async def test_a_none_kafka_key_is_no_key(monkeypatch: pytest.MonkeyPatch) -> No
     await kafka_destination("k:9092", "t", key="{cid}").send(records)
     await kafka_destination("k:9092", "t", key="c-{cid}").send(records[:2])
     assert [m["key"] for m in producer.sent] == [None, b"7", b"None", b"c-None", b"c-7"]
+
+
+def test_an_empty_id_in_the_path_is_refused() -> None:
+    destination = api_destination(url="http://h/users/{id}", per_record=True)
+    with pytest.raises(ValueError, match="is empty"):
+        destination._build_requests([{"id": ""}])
+
+
+async def test_large_bodies_are_not_held_encoded_until_the_job_ends() -> None:
+    destination = api_destination(url="http://h/", per_record=True, body_field="text")
+    rows = [{"text": {"v": "x" * 100_000}}, {"text": {"v": "y"}}, {"text": b"z" * 100_000}]
+    large, small, raw = [r.body for r in destination._build_requests(rows)]
+    assert large.content is None and small.content == b'{"v":"y"}'
+    assert raw.content is rows[2]["text"]  # the record's own bytes: nothing to save
+    assert (
+        await large.bytes_to_send() == json.dumps(rows[0]["text"], separators=(",", ":")).encode()
+    )
+    assert await small.bytes_to_send() == small.content

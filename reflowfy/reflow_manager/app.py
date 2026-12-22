@@ -38,6 +38,7 @@ from reflowfy.reflow_manager.manager import ReflowManager  # noqa: E402
 from reflowfy.reflow_manager.execution import ExecutionManager  # noqa: E402
 from reflowfy.reflow_manager import lifecycle  # noqa: E402
 from reflowfy.core.kafka_settings import KafkaSettings  # noqa: E402
+from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS  # noqa: E402
 from reflowfy.reflow_manager.factory import make_manager  # noqa: E402
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner  # noqa: E402
 from reflowfy.reflow_manager.schemas import (  # noqa: E402
@@ -124,6 +125,7 @@ from reflowfy.reflow_manager.start import (  # noqa: E402
     PipelineNotFoundError,
     check_runnable,
     drive_execution,
+    fail_run,
 )
 
 
@@ -952,8 +954,21 @@ def _resume_execution_sync(execution_id: str) -> None:
     try:
         manager = make_manager(db)
         manager.pipeline_runner.resume_execution(execution_id)
-    except Exception:
+    except Exception as exc:
         logger.exception("Failed to resume execution", extra={"event": "resume_failed"})
+        # Left running it would have no loop and nothing would say so, unless another loop
+        # or planner has it (this one was waiting for its lease).
+        try:
+            db.rollback()
+            owner = f"failed:{socket.gethostname()}:{os.getpid()}:{execution_id}"
+            if ExecutionManager(db).claim_driver(execution_id, owner, DRIVER_LEASE_SECONDS):
+                fail_run(db, execution_id, str(exc) or type(exc).__name__, logger)
+                ExecutionManager(db).release_driver(execution_id, owner)
+        except Exception:
+            logger.exception(
+                "Could not end the execution that failed to resume",
+                extra={"event": "execution_mark_failed_error", "execution_id": execution_id},
+            )
     finally:
         db.close()
 

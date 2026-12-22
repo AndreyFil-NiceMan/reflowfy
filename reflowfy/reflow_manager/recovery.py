@@ -20,6 +20,7 @@ from reflowfy.store.states import JobState, ExecutionState
 
 from reflowfy.reflow_manager import drive_loop
 from reflowfy.reflow_manager.drive_loop import DriveLoop
+from reflowfy.reflow_manager.lease_keeper import live_plans
 from reflowfy.reflow_manager.rate_limiter import resolve_rate_limit
 
 logger = logging.getLogger(__name__)
@@ -169,6 +170,8 @@ class Recovery(DriveLoop):
         Startup recovery and the supervisor both end such a run here. False, and nothing
         changed, while a planner holds a fresh lease or if planning finished meanwhile.
         """
+        if execution_id in live_plans:
+            return False
         recovery_id = f"recover:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         manager = self.execution_manager
         if not manager.claim_driver(execution_id, recovery_id, drive_loop.DRIVER_LEASE_SECONDS):
@@ -180,7 +183,12 @@ class Recovery(DriveLoop):
             # releases the lease, so a plan that just finished shows here.
             if execution is None or execution.plan_complete:
                 return False
+            if execution.state not in (ExecutionState.PENDING, ExecutionState.RUNNING):
+                return False
             saved = self.job_manager.get_job_counts(execution_id)["total"]
+            # A fragment of a plan is never run, so its jobs are not left pending. They go
+            # first: a run already failed when the database goes away is not looked at again.
+            self.job_manager.cancel_unstarted_jobs(execution_id)
             failed = manager.update_execution_state(
                 execution_id,
                 ExecutionState.FAILED,
@@ -194,8 +202,6 @@ class Recovery(DriveLoop):
             )
             if failed is None:
                 return False
-            # A fragment of a plan is never run, so its jobs are not left pending.
-            self.job_manager.cancel_unstarted_jobs(execution_id)
             manager.notify_terminal(execution_id, ExecutionState.FAILED)
         finally:
             manager.release_driver(execution_id, recovery_id)
@@ -223,6 +229,7 @@ class Recovery(DriveLoop):
             False if there is nothing left to resume (failed here, or settled elsewhere).
         """
         announced = False
+        stale_lease = None  # the heartbeat of the lease found stale on the last look
         while True:
             self.execution_manager.db.expire_all()
             execution = self.execution_manager.get_execution(execution_id)
@@ -236,8 +243,16 @@ class Recovery(DriveLoop):
             age = (
                 datetime.now(timezone.utc).replace(tzinfo=None) - execution.created_at
             ).total_seconds()
-            if age >= drive_loop.DRIVER_LEASE_SECONDS and self.fail_abandoned_plan(execution_id):
+            # Two looks must find the same old lease: right after a database outage a live
+            # planner's looks stale until its next heartbeat.
+            lease = (execution.driver_id, execution.driver_heartbeat_at)
+            if (
+                age >= drive_loop.DRIVER_LEASE_SECONDS
+                and (lease == stale_lease or execution.driver_id is None)
+                and self.fail_abandoned_plan(execution_id)
+            ):
                 return False
+            stale_lease = lease
             if not announced:
                 logger.info(
                     "Execution is still being planned (or was just created); "

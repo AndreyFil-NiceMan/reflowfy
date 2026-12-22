@@ -10,7 +10,7 @@ import os
 import socket
 import time
 import uuid
-from typing import Any, Callable, Dict, Iterator, List, Optional, Set
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -23,7 +23,7 @@ from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
 from reflowfy.observability.tracing import inject_trace_context
 from reflowfy.reflow_manager.execution import ExecutionManager
-from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, renew_every
+from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, live_plans, renew_every
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.store.states import ExecutionState
 
@@ -106,10 +106,6 @@ def build_job_payload(
 
 
 PLAN_HEARTBEAT_SECONDS = 10.0
-
-# Executions this process is planning right now. The supervisor leaves them alone however
-# old their lease looks: it goes stale while the database is unreachable.
-live_plans: Set[str] = set()
 
 
 class _PlanLease(LeaseKeeper):

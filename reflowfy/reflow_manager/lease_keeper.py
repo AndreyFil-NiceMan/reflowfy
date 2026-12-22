@@ -2,7 +2,7 @@
 
 import logging
 import threading
-from typing import Any, Optional
+from typing import Any, Optional, Set
 
 from sqlalchemy.orm import Session
 
@@ -11,6 +11,10 @@ from reflowfy.reflow_manager.execution import ExecutionManager
 logger = logging.getLogger(__name__)
 
 RENEW_SECONDS = 10.0
+
+# Executions this process is planning right now. Nobody here fails one of them however old
+# its lease looks: it goes stale while the database is unreachable.
+live_plans: Set[str] = set()
 
 
 def renew_every(lease_seconds: float, longest: float = RENEW_SECONDS) -> float:

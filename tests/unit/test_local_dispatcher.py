@@ -255,3 +255,22 @@ async def test_failed_job_is_marked_failed_and_the_batch_continues(monkeypatch, 
         "j2": "completed",
     }
     assert rows["j1"].error_message == "destination rejected the batch"
+
+
+async def test_runs_over_the_limit_wait_their_turn_and_can_be_stopped(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(local_mod, "_executing", threading.BoundedSemaphore(1))
+    dispatcher = LocalDispatcher(rate_limiter=FakeRateLimiter())  # type: ignore[arg-type]
+    executor = FakeExecutor()
+    monkeypatch.setattr(dispatcher, "_create_executor", lambda: executor)
+    local_mod._executing.acquire()
+    stops = iter([False, True])
+    stopped = await dispatcher.dispatch_jobs_batch(
+        [{"job_id": "a"}], "p", should_stop=lambda: next(stops)
+    )
+    assert (stopped, executor.ran) == (0, [])
+    local_mod._executing.release()
+    assert await dispatcher.dispatch_jobs_batch([{"job_id": "a"}], "p") == 1
+    assert local_mod._executing.acquire(blocking=False)  # given back
+    await dispatcher.close()

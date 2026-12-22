@@ -168,14 +168,27 @@ async def for_each_concurrently(
 
     pending = iter(enumerate(items))
 
+    # Before Python 3.12 ``wait_for`` drops a cancellation that lands together with its
+    # result: a worker cancelled then went on to send the rest of the items.
+    stopped = False
+
     async def worker() -> None:
         for index, item in pending:
             await fn(index, item)
+            if stopped:
+                return
 
     workers = [asyncio.ensure_future(worker()) for _ in range(min(concurrency, len(items)))]
     try:
-        await asyncio.gather(*workers)
+        running = set(workers)
+        while running:
+            # Not gather(): cancelled, it cancels the workers before ``stopped`` is set.
+            done, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            for task in workers:
+                if task in done:
+                    task.result()
     except BaseException:
+        stopped = True
         for task in workers:
             task.cancel()
         await asyncio.gather(*workers, return_exceptions=True)

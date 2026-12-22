@@ -84,6 +84,18 @@ class _Body(NamedTuple):
 
     content: Optional[bytes]
     is_json: bool
+    #: A large body's value, encoded again when its request is sent (``content`` is None):
+    #: a job of 200 records of 5 MB would hold another GB of encoded bodies until its end.
+    value: Any = None
+
+    async def bytes_to_send(self) -> Optional[bytes]:
+        if self.value is None:
+            return self.content
+        return (await asyncio.to_thread(_encode_body, self.value)).content
+
+
+KEEP_ENCODED_BYTES = 64 * 1024
+"""A per-record body up to this size stays encoded from the check until it is sent."""
 
 
 def _encode_body(body: Any) -> _Body:
@@ -166,7 +178,10 @@ def _path_value(value: Any) -> str:
     """A ``{field}`` of a URL's host or path, URL-encoded."""
     if value is None:
         raise ValueError("is None")
-    return quote(str(value), safe="")
+    text = str(value)
+    if not text:
+        raise ValueError("is empty")  # /users/{id} would write to /users/
+    return quote(text, safe="")
 
 
 def _host_has_placeholder(url: str) -> bool:
@@ -552,6 +567,8 @@ class ApiDestination(BaseDestination):
                     f"api_destination: record {index + 1} of {total} is not JSON "
                     f"serializable: {json_problem(e)}"
                 ) from e
+            if body.content is not payload and len(body.content or b"") > KEEP_ENCODED_BYTES:
+                body = _Body(None, body.is_json, payload)
             requests.append(
                 _Request(
                     url=self._record_url(record, index, total),
@@ -704,13 +721,14 @@ class ApiDestination(BaseDestination):
         ):
             own["Content-Type"] = "application/json"
         extra: Dict[str, Any] = {"headers": wire_headers(own)} if own else {}
+        content = await request.body.bytes_to_send()
         timeout: Optional[float] = self.config["timeout"]
         try:
             response, body_error = await _answered(
                 client.request(
                     self.config["method"],
                     request.url,
-                    content=request.body.content,
+                    content=content,
                     params=request.params,
                     **extra,
                 ),

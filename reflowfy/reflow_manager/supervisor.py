@@ -22,7 +22,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from reflowfy.observability.metrics import dispatch_recoveries
 from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS
 from reflowfy.reflow_manager.factory import make_manager
-from reflowfy.reflow_manager.pipeline_runner import live_plans
+from reflowfy.reflow_manager.lease_keeper import live_plans
 from reflowfy.store.models import Execution
 from reflowfy.store.states import ExecutionState
 
