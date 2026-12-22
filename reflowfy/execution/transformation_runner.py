@@ -24,6 +24,7 @@ from reflowfy.core.record_validation import describe_invalid, find_invalid_recor
 from reflowfy.core.retry import RetryConfig, retry_async
 from reflowfy.core.start_buffer import collect_starts
 from reflowfy.observability.logging import get_logger
+from reflowfy.sources.step_fetch import asking, remembering
 from reflowfy.transformations.output_type import step_output_type
 from reflowfy.transformations.base import (
     AsyncTransformation,
@@ -221,6 +222,7 @@ async def per_record_steps(
     # answer writes must not reach the next. Only a PushPipeline's records are copied
     # once for them all (copied per slice, a large job took minutes).
     pushed: Dict[str, Any] = {}
+    known: Dict[bytes, bytes] = {}  # what they fetched: once for them all
 
     async def resolve(part: List[Any]) -> Tuple[List[Any], Dict[str, Any]]:
         params = {
@@ -228,7 +230,10 @@ async def per_record_steps(
             for key, value in runtime_params.items()
         }
         given = await asyncio.to_thread(copy.deepcopy, part)
-        steps = as_transformations(await call_hook(pipeline.define_transformations, given, params))
+        with remembering(), asking(known):
+            steps = as_transformations(
+                await call_hook(pipeline.define_transformations, given, params)
+            )
         if given != part:
             raise ValueError("define_transformations changed the records")  # answers: None
         # What the answer wrote for its steps to read (a total of the batch) counts too.
@@ -390,9 +395,10 @@ async def _apply_steps(
     decides_steps = _decides_steps(pipeline)
 
     async def resolve() -> List[Any]:
-        return as_transformations(
-            await call_hook(pipeline.define_transformations, original_records, runtime_params)
-        )
+        with remembering():  # called before every step: it fetches a source once
+            return as_transformations(
+                await call_hook(pipeline.define_transformations, original_records, runtime_params)
+            )
 
     while True:
         current = await resolve()

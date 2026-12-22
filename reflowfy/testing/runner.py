@@ -25,6 +25,7 @@ from typing import (
     Union,
 )
 
+from reflowfy.core.literal import literal_params
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
@@ -116,7 +117,9 @@ def make_params(pipeline: PipelineRef, **overrides: Any) -> Dict[str, Any]:
     For calling a hook or a transformation directly in a test.
     """
     resolved = resolve_pipeline(pipeline)
-    return preview_runtime_params(resolved.name, dict(resolved.apply_defaults(dict(overrides))))
+    return preview_runtime_params(
+        resolved.name, literal_params(resolved, dict(resolved.apply_defaults(dict(overrides))))
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -546,7 +549,7 @@ def run_pipeline(
     errors = fork.validate_parameters(checked)
     if errors:
         raise ValueError(f"Invalid parameters: {'; '.join(errors)}")
-    flat = preview_runtime_params(fork.name, user_params)
+    flat = preview_runtime_params(fork.name, literal_params(fork, user_params))
 
     def one_job(items: Any) -> Any:
         # A source, or a `reflowfy.job(...)`, is used as it is.

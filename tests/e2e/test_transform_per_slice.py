@@ -20,6 +20,7 @@ from reflowfy import (
     RuntimeParams,
     SkipJob,
     pipeline_destination,
+    sql_source,
     start_pipeline,
     transformation,
 )
@@ -32,11 +33,15 @@ from tests.e2e.conftest import SQL_CONNECTION_URL
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
 
 sent: Dict[str, List[int]] = {}
+found: Dict[str, List[Any]] = {}
 
 
 class Keep(BaseDestination):
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         sent.setdefault(self.config["run"], []).extend(r["id"] for r in records)
+        found.setdefault(self.config["run"], []).extend(
+            (r["name"], r["who"]) for r in records if "who" in r
+        )
 
     async def health_check(self) -> bool:
         return True
@@ -62,6 +67,12 @@ def step(record: Any, params: Any) -> Any:
         return [{"id": number}] * 12
     if mode == "starts":
         start_pipeline(SliceChild.name, records=[record])
+    if mode == "lookup":
+        # The values as another query gets them: data, never a template of its own.
+        given = {"name": record["name"], "who": params["who"]}
+        query = "SELECT CAST(:name AS text) AS name, CAST(:who AS text) AS who"
+        (row,) = sql_source(SQL_CONNECTION_URL, query, params=given).fetch(params)
+        return {**record, **row["data"]}
     return {**record, "body": "x" * 1000}
 
 
@@ -91,6 +102,9 @@ class SlicePipeline(AbstractPipeline[Any]):
             raise KeyError("mode")
         if runtime_params["mode"] == "late_batch" and runtime_params.get("ran"):
             return [step, batch]
+        if runtime_params["mode"] == "lookup":
+            nothing = sql_source(SQL_CONNECTION_URL, "SELECT 1 WHERE false")
+            assert nothing.fetch(runtime_params) == []
         if runtime_params["mode"] == "marks":
             records[0]["marked"] = True
         if runtime_params["mode"] == "pushed":
@@ -364,3 +378,24 @@ async def test_what_a_later_slice_would_see_differently_keeps_the_job_whole(case
     assert "body" in str(made.job.parked_records)
     assert (await _to_the_end(made, worker)).state == "completed"
     assert sent.pop(made.run) == list(range(12))
+
+
+@pytest.mark.parametrize("chunks", ["0", "1"])
+async def test_every_slice_looks_its_records_up(case, monkeypatch, chunks):
+    """A source read by the steps of a sliced job: values from outside are data in every
+    slice, and the fetches of all of them are counted on the job."""
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", chunks)
+    made, worker = case("lookup")
+    odd = "{{ 6*7 }}"
+    made.records = [{"id": i, "name": odd} for i in range(12)]
+    made.params = {"who": odd}
+    await made.deliver(worker)
+    assert made.job.stats["transformed_per_slice"] is True
+    job = await _to_the_end(made, worker)
+    assert job.state == "completed", job.error_message
+    assert sent.pop(made.run) == list(range(12))
+    assert found.pop(made.run) == [(odd, odd)] * 12
+    fetched = job.stats["source_fetches"]["SqlSource"]
+    # One per record. define_transformations' is empty, so asked for again before and after
+    # the step of each of the 3 slices; choosing to slice asked for it once.
+    assert (fetched["calls"], fetched["records"]) == (12 + 6 + 1, 12)

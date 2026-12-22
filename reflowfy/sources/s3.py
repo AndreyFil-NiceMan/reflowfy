@@ -7,8 +7,10 @@
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, cast
 import boto3
 from botocore.exceptions import ClientError
+from reflowfy.core.literal import literal
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.sources.base import BaseSource
+from reflowfy.sources.step_fetch import shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
@@ -95,15 +97,26 @@ class S3Source(BaseSource):
             # Every argument passed explicitly: boto3.client is typed by overloads on
             # the literal service name, and a **kwargs splat matches none of them —
             # which makes the returned client (and everything derived from it) Unknown.
-            key_id = self.config.get("aws_access_key_id")
-            self._client = boto3.client(  # pyright: ignore[reportUnknownMemberType]
-                "s3",
-                region_name=self.config["region_name"],
-                aws_access_key_id=key_id or None,
-                aws_secret_access_key=(self.config["aws_secret_access_key"] if key_id else None),
-                endpoint_url=self.config.get("endpoint_url") or None,
-            )
+            key_id = self.config.get("aws_access_key_id") or None
+            key = self.config["aws_secret_access_key"] if key_id else None
+            region = self.config["region_name"]
+            endpoint = self.config.get("endpoint_url") or None
 
+            def create() -> "S3Client":
+                client: "S3Client" = cast(Any, boto3).client(
+                    "s3",
+                    region_name=region,
+                    aws_access_key_id=key_id,
+                    aws_secret_access_key=key,
+                    endpoint_url=endpoint,
+                )
+                return client
+
+            settings = [region, key_id, key, endpoint]
+            shared = shared_client(self, settings, create, lambda client: client.close())
+            if shared is not None:
+                return shared
+            self._client = create()
         return self._client
 
     def _matches_pattern(self, key: str) -> bool:
@@ -159,7 +172,7 @@ class S3Source(BaseSource):
                 "s3", f"object {key} is not valid {content_type}: {type(e).__name__}: {e}", e
             ) from e
 
-    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> Records:
+    def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """
         Fetch data from S3 (local mode).
 
@@ -255,7 +268,7 @@ class S3Source(BaseSource):
             if not keys:
                 continue
             # The whole config, so nothing (extra boto3 kwargs included) is lost.
-            yield S3Source.from_config({**resolved, "page_size": page_size, "keys": keys})
+            yield S3Source.from_config({**resolved, "page_size": page_size, "keys": literal(keys)})
 
     def health_check(self) -> bool:
         """Check S3 bucket accessibility."""

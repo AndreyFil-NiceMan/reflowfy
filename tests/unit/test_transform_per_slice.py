@@ -12,7 +12,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from reflowfy import SkipJob, SkipRecord, transformation
+from reflowfy import SkipJob, SkipRecord, elastic_source, mock_source, transformation
 from reflowfy.core.pipeline_starts import start_pipeline
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.decorators import destination as record_destination
@@ -795,3 +795,91 @@ async def test_records_changed_by_define_transformations_keep_the_job_whole(
     _use(monkeypatch, out, steps)
     assert (await _finish(db, db_file, _payload())).state == "completed"
     assert [r["total"] for r in out.sent] == [12] * 12
+
+
+@pytest.mark.parametrize("chunks", ["0", "1"])
+async def test_a_slice_looks_its_records_up_like_a_whole_job(db, db_file, monkeypatch, chunks):
+    """Values from outside stay data in every slice (the job row does not keep the marks),
+    and what the slices fetch is counted together."""
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", chunks)
+    evil = "{{ 6*7 }}"
+    asked: List[Any] = []
+
+    def rendered(value: Any, params: Any) -> Any:
+        query = {"query": {"term": {"name": value}}}
+        source = elastic_source(url="http://es:9200", index="i", base_query=query)
+        return source.resolve_parameters(params)["base_query"]["query"]["term"]["name"]
+
+    @transformation("slice_lookup", per_record=True)
+    def look_up(record: Any, params: Any) -> Any:
+        asked.append((rendered(record["name"], params), rendered(params["who"], params)))
+        mock_source([{"n": 1}, {"n": 2}]).fetch(params)
+        # The second slice sends nothing, so its delivery reads the third one too.
+        return None if 5 <= record["id"] < 10 else record
+
+    def steps(records: Any, params: Any) -> Any:
+        mock_source([{"rate": 1}]).fetch(params)
+        return [look_up]
+
+    out = _Sent()
+    _use(monkeypatch, out, steps)
+    payload = _payload()
+    payload["source"]["config"]["records"] = [{"id": i, "name": evil} for i in range(12)]
+    payload["metadata"]["runtime_params"] = {"who": evil}
+
+    job = await _finish(db, db_file, payload)
+
+    assert job.state == "completed" and job.stats["transformed_per_slice"] is True
+    assert asked == [(evil, evil)] * 12
+    assert _ids(out.sent) == [0, 1, 2, 3, 4, 10, 11]
+    assert {type(r["name"]) for r in out.sent} == {str}
+    fetched = job.stats["source_fetches"]["MockSource"]
+    # Each record's own, and define_transformations' once per delivery (it reads the
+    # params, which a slice's steps do not change here).
+    assert (fetched["calls"], fetched["records"]) == (12 + 2, 24 + 2)
+
+
+@pytest.mark.parametrize("rows", [[], [{"text": "x" * 1_100_000}]], ids=["none", "over_1_mb"])
+async def test_asking_for_the_steps_of_every_slice_fetches_a_source_once(
+    db, db_file, monkeypatch, rows
+):
+    """Rows a job does not keep (none, or too many) are still not read once per slice."""
+
+    def steps(records: Any, params: Any) -> Any:
+        mock_source(rows).fetch(params)
+        return [enlarge]
+
+    _use(monkeypatch, _Sent(), steps)
+    assert await _run(db_file, _payload(records=100)) is True
+    job = _job(db)
+    assert job.stats["transformed_per_slice"] is True
+    # 21 questions (the job, then its 20 slices) are one fetch; then one before the step
+    # and one after it, as in any job.
+    assert job.stats["source_fetches"]["MockSource"]["calls"] == 3
+
+
+async def test_a_hook_that_waits_for_rows_is_not_given_the_empty_answer_again(
+    db, db_file, monkeypatch
+):
+    class Filling(StaticSource):
+        """Empty twice, then a row."""
+
+        answers = [[], [], [{"ready": 1}]]
+
+        def fetch(self, runtime_params: Any, limit: Any = None) -> Any:
+            return self.answers.pop(0) if self.answers else [{"ready": 1}]
+
+    questions: List[int] = []
+
+    def steps(records: Any, params: Any) -> Any:
+        questions.append(0)
+        while not Filling([]).fetch(params):
+            questions[-1] += 1
+            assert questions[-1] < 5, "still given the empty answer"
+        return [enlarge]
+
+    out = _Sent()
+    _use(monkeypatch, out, steps)
+    assert await _run(db_file, _payload()) is True
+    assert questions[0] == 2 and set(questions[1:]) == {0}
+    assert _job(db).stats["transformed_per_slice"] is True and _ids(out.sent) == [0, 1, 2, 3, 4]

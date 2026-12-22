@@ -94,5 +94,5 @@ src/pipelines/       one module per pipeline (subfolders become Swagger tags)
 src/sources/         reusable source factories (plain functions)
 src/destinations/    reusable destination factories and per-record routers
 src/transformations/ reusable @transformation functions
-src/queries/         query templates, read with self.load_query("file.sql")
+src/queries/         query templates, read with self.load_query("file.sql"), or load_query imported from reflowfy in a decorated function
 ```

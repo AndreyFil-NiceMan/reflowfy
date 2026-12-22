@@ -12,6 +12,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.app as app_module
+from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.registry import pipeline_registry
@@ -204,6 +205,13 @@ def test_the_hook_for_the_state_runs_once_with_the_summary_and_params(db, engine
     assert row.hooks_finished_at is not None
     assert row.state == "completed"
     assert "hook_fired" in [getattr(r, "event", None) for r in caplog.records]
+
+
+def test_the_params_a_hook_gets_are_data_not_templates(db, engine) -> None:
+    _execution(db, "completed", completed_at=_now(), runtime_params={"id": "{{ 6*7 }}"})
+    assert lifecycle.fire_execution_hooks(engine, "e") is True
+    [(_, _, params)] = CALLS.calls
+    assert parameter_resolver.resolve({"q": params["id"]}, {}) == {"q": "{{ 6*7 }}"}
 
 
 @pytest.mark.parametrize("state, kind", [("failed", "failed"), ("cancelled", "cancelled")])
