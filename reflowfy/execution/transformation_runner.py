@@ -209,9 +209,10 @@ async def per_record_steps(
     """The names of the steps ``pipeline`` runs on ``records``, if the job may be
     transformed ``size`` records at a time with the same result; else None.
 
-    So: every step is a per-record function that keeps nothing between records, and ``define_transformations`` answers the same for each
-    part as for the whole job (it may choose steps by looking at the records). No steps, or
-    a pipeline that decides on the batch which steps apply: None.
+    So: every step is a per-record function that keeps nothing between records, and
+    ``define_transformations`` answers the same for each part as for the whole job, the
+    params it writes included (it may look at the records). No steps, or a pipeline that
+    decides on the batch which steps apply: None.
     """
     if _decides_steps(pipeline):
         return None
@@ -221,17 +222,17 @@ async def per_record_steps(
     # once for them all (copied per slice, a large job took minutes).
     pushed: Dict[str, Any] = {}
 
-    async def resolve(part: List[Any]) -> List[Any]:
-        return as_transformations(
-            await call_hook(
-                pipeline.define_transformations,
-                copy.deepcopy(part),
-                {
-                    key: pushed[key] if key in pushed else copy.deepcopy(value)
-                    for key, value in runtime_params.items()
-                },
-            )
+    async def resolve(part: List[Any]) -> Tuple[List[Any], Dict[str, Any]]:
+        params = {
+            key: pushed[key] if key in pushed else copy.deepcopy(value)
+            for key, value in runtime_params.items()
+        }
+        steps = as_transformations(
+            await call_hook(pipeline.define_transformations, copy.deepcopy(part), params)
         )
+        # What the answer wrote for its steps to read (a total of the batch) counts too.
+        written = {k: v for k, v in params.items() if k not in pushed or v is not pushed[k]}
+        return steps, written
 
     try:
         for key in ("records", "pushed_records"):
@@ -239,12 +240,14 @@ async def per_record_steps(
                 pushed[key] = copy.deepcopy(runtime_params[key])
         # Questions, not runs: starts they ask for are dropped with this buffer.
         with collect_starts():
-            steps = await resolve(records)
+            steps, written = await resolve(records)
             if not steps or not all(map(_keeps_nothing, steps)):
                 return None
             for start in range(0, len(records), size):
-                part = await resolve(records[start : start + size])
-                if [(type(s), vars(s)) for s in part] != [(type(s), vars(s)) for s in steps]:
+                part, part_written = await resolve(records[start : start + size])
+                if part_written != written or [(type(s), vars(s)) for s in part] != [
+                    (type(s), vars(s)) for s in steps
+                ]:
                     return None
             if any(runtime_params[key] != copied for key, copied in pushed.items()):
                 return None  # an answer changed them: the next ones built on it

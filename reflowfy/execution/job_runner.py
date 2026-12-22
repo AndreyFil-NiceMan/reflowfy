@@ -409,6 +409,14 @@ class JobSlices:
         )
 
 
+def _copy(value: Any) -> Any:
+    """A deep copy; a shallow one when a step put something in it that has none (a client)."""
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return copy.copy(value)
+
+
 async def _run_slice(
     pipeline: Any,
     slices: JobSlices,
@@ -450,7 +458,8 @@ async def _run_slice(
         # Its own buffer: the whole job's define_destination replaces this slice's.
         job_starts = current_buffer()
         starts = StartBuffer(job_starts.depth if job_starts else 0, job_starts)
-        params = dict(runtime_params)
+        # The hook and a router may change both, and may be called again for the whole job.
+        clean, params = (_copy(transformed), _copy(runtime_params)) if more else ([], {})
         with collect_starts(buffer=starts):
             routed, destination, route = await resolve_destination_async(
                 pipeline, transformed, runtime_params
@@ -463,7 +472,7 @@ async def _run_slice(
             runtime_params.update(params)  # as the first call found them
             _, rest = await transform(slices.total)
             routed, destination, route = await resolve_destination_async(
-                pipeline, transformed + rest, runtime_params
+                pipeline, clean + rest, runtime_params
             )
         elif job_starts is not None:
             job_starts.extend(starts.requests)

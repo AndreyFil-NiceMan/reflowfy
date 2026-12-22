@@ -19,7 +19,7 @@ from reflowfy.core.pipeline_starts import start_pipeline
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.decorators import destination as record_destination
 from reflowfy.destinations.pipeline import pipeline_destination
-from reflowfy.execution.job_runner import JobSlices, run_job_records_async
+from reflowfy.execution.job_runner import JobSlices, _copy, run_job_records_async
 from reflowfy.sources.static import StaticSource
 from reflowfy.transformations.base import RecordTransformation
 from reflowfy.store.models import Job, JobRecordChunk, PipelineStart
@@ -743,3 +743,42 @@ async def test_the_whole_job_fallback_calls_define_destination_afresh(db, db_fil
     monkeypatch.setattr(pipeline_registry.get(PIPE), "define_destination", define_destination)
     assert (await _finish(db, db_file, _payload())).state == "completed"
     assert set(counted[1:]) == {24} and len(out.sent) == 24
+
+
+async def test_params_counted_from_the_batch_keep_the_job_whole(db, db_file, monkeypatch):
+    @transformation("slice_of_total", per_record=True)
+    def of_total(record: Any, params: Any) -> Any:
+        return {**record, "of": params["total"]}
+
+    def steps(records: Any, params: Any) -> Any:
+        params["total"] = len(records)
+        return [of_total]
+
+    out = _Sent()
+    _use(monkeypatch, out, steps)
+    assert (await _finish(db, db_file, _payload())).state == "completed"
+    assert [r["of"] for r in out.sent] == [12] * 12
+
+
+async def test_a_router_that_changes_its_records_routes_clean_ones_again(db, db_file, monkeypatch):
+    @transformation("slice_address", per_record=True)
+    def address(record: Any, params: Any) -> Any:
+        return {**record, "to": _PushChild.name}
+
+    @record_destination("slice_pops", per_record=True, on_error="skip")
+    def router(record: Any, params: Any) -> Any:
+        return pipeline_destination(record.pop("to"))
+
+    _use(monkeypatch, router, [address])
+    job = await _finish(db, db_file, _payload())
+    assert (job.state, job.stats["records_skipped"]) == ("completed", 0)
+    (start,) = db.query(PipelineStart).all()
+    assert _ids(start.records) == list(range(12))
+
+
+def test_a_copy_of_what_has_no_deep_copy_is_shallow() -> None:
+    import threading
+
+    value = {"lock": threading.Lock(), "a": 1}
+    copied = _copy(value)
+    assert copied == value and copied is not value

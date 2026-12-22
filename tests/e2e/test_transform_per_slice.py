@@ -5,6 +5,7 @@ turns a job can take on the way: a slice with nothing to send, a drop half way, 
 multiplies its records, a destination that cannot be sent to in slices.
 """
 
+import threading
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
@@ -45,6 +46,8 @@ class Keep(BaseDestination):
 def step(record: Any, params: Any) -> Any:
     mode, number = params["mode"], record["id"]
     params["ran"] = True
+    if mode == "to_pipeline":
+        params["lock"] = threading.Lock()  # like a client: it has no deep copy
     if mode == "middle" and 5 <= number < 10:
         return None
     if mode == "tail" and number >= 10:

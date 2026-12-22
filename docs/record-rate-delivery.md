@@ -37,7 +37,7 @@ whole job first. A pipeline that overrides `should_apply_transformation` is not 
 sets `True`, since that hook may decide on the whole batch.
 
 - The steps must be the same for every slice as for the whole job. A `define_transformations` that
-  chooses them by looking at the records, or a step that brings in more steps, keeps the job
+  chooses them (or writes params) by looking at the records, or a step that brings in more steps, keeps the job
   whole; if a later slice runs other steps than the first, the job fails and says so.
 - A job whose large records become much smaller is saved transformed instead.
 - Fetched records or params that JSON would change (integer keys, tuples) keep the job whole.
