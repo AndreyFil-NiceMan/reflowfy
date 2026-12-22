@@ -1,5 +1,6 @@
 """The CLI in the wrong folder, without a name, with a mistyped one, and on its own."""
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -173,7 +174,7 @@ class TestTestCommand:
 
 class TestHelp:
     def test_alone_it_shows_the_help_in_the_order_of_use(self):
-        shown = cli().output
+        shown = re.sub(r"\x1b\[[\d;]*m", "", cli().output)  # GitHub Actions turns colours on
         assert "Missing command" not in shown
         order = [
             line.split()[1]
