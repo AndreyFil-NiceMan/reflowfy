@@ -68,7 +68,7 @@ e2e_dist = [
 ]
 
 [cover.observability]
-none = "help text"
+none = "help text on the author's terminal only: nothing runs in a service"
 
 [[cover]]
 what = """`reflowfy init` says to run the sample first and leaves .env for a deploy; the sample
