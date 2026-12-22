@@ -23,6 +23,7 @@ from reflowfy.reflow_manager.execution import ExecutionPage, with_live_counts
 from reflowfy.reflow_manager.factory import make_manager
 from reflowfy.reflow_manager.redaction import redact_row
 from reflowfy.reflow_manager.schemas import ExecutionStats, ExecutionSummary
+from reflowfy.store.models import Execution
 from reflowfy.store.states import ExecutionState, JobState
 
 logger = get_logger(__name__)
@@ -44,14 +45,13 @@ KEEP_ALIVE_SECONDS = 10.0
 #: jobs in hand finish after it).
 _IN_HAND = (JobState.PENDING, JobState.DISPATCHED, JobState.RUNNING)
 
-_EXECUTIONS: TypeAdapter[List[ExecutionSummary]] = TypeAdapter(List[ExecutionSummary])
+_EXECUTION: TypeAdapter[ExecutionSummary] = TypeAdapter(ExecutionSummary)
 _STATS: TypeAdapter[ExecutionStats] = TypeAdapter(ExecutionStats)
 
 
-def _event(name: str, adapter: TypeAdapter[Any], value: Any) -> bytes:
-    """One server-sent event; ``value`` checked against the model the route answers with."""
-    data = adapter.dump_json(adapter.validate_python(value), exclude_unset=True)
-    return b"event: %s\ndata: %s\n\n" % (name.encode("ascii"), data)
+def _json(adapter: TypeAdapter[Any], row: Row) -> bytes:
+    """``row`` redacted, checked against the model the route answers with, and written."""
+    return adapter.dump_json(adapter.validate_python(redact_row(row)), exclude_unset=True)
 
 
 class _Viewer:
@@ -59,13 +59,13 @@ class _Viewer:
 
     def __init__(self, execution_id: Optional[str]):
         self.execution_id = execution_id
-        self.rows: Dict[str, Row] = {}
-        self.stats: Optional[Row] = None
+        self.rows: Dict[str, bytes] = {}
+        self.stats: Optional[bytes] = None
         self.ended = False
         self.news = asyncio.Event()
-        self._stats_seen: Optional[Row] = None
+        self._stats_seen: Optional[bytes] = None
 
-    def tell(self, rows: Mapping[str, Row], stats: Optional[Row]) -> None:
+    def tell(self, rows: Mapping[str, bytes], stats: Optional[bytes]) -> None:
         self.rows.update(rows)
         if stats is not None and stats != self._stats_seen:
             self.stats = self._stats_seen = stats
@@ -83,9 +83,9 @@ class _Viewer:
         self.news.clear()
         found: List[bytes] = []
         if rows:
-            found.append(_event("executions", _EXECUTIONS, rows))
+            found.append(b"event: executions\ndata: [%s]\n\n" % b",".join(rows))
         if stats is not None:
-            found.append(_event("execution", _STATS, stats))
+            found.append(b"event: execution\ndata: %s\n\n" % stats)
         return found
 
 
@@ -97,7 +97,7 @@ class LiveFeed:
         self._viewers: Set[_Viewer] = set()
         self._watching: Optional["asyncio.Task[None]"] = None
         #: What the viewers were last told, by execution id.
-        self._rows: Dict[str, Row] = {}
+        self._rows: Dict[str, bytes] = {}
         #: Rows of ended executions as read (before their live counts) and their counts,
         #: which cannot move any more: only the others' jobs are counted each round.
         self._settled: Dict[str, Tuple[Row, Dict[str, int]]] = {}
@@ -161,31 +161,38 @@ class LiveFeed:
             self._watching = None
             self._rows, self._settled = {}, {}
 
-    def _read(self, open_runs: FrozenSet[str]) -> Tuple[Dict[str, Row], Dict[str, Row]]:
-        """The rows followed and the stats of ``open_runs``, by execution id (in a thread)."""
+    def _read(self, open_runs: FrozenSet[str]) -> Tuple[Dict[str, bytes], Dict[str, bytes]]:
+        """The rows followed and the stats of ``open_runs``, by execution id, as they are
+        sent (in a thread)."""
         with self._session_factory() as db:
             manager = make_manager(db)
             find = manager.execution_manager.list_executions
             newest = find(ExecutionPage(), limit=EXECUTIONS_FOLLOWED)
             still_open = find(ExecutionPage(states=list(ExecutionState.ACTIVE)), limit=None)
             read = {e.execution_id: e.summary_dict() for e in [*still_open, *newest]}
+            # An older run that ended is in neither: its end, and what its jobs in hand did
+            # after it, are told too.
+            ending = [key for key in self._rows if key not in read and key not in self._settled]
+            if ending:
+                found_ending = db.query(Execution).filter(Execution.execution_id.in_(ending))
+                read.update({e.execution_id: e.summary_dict() for e in found_ending})
             moving = [key for key, row in read.items() if self._counts_may_move(key, row)]
             counted = manager.job_manager.counts_by_execution(moving)
             settled: Dict[str, Tuple[Row, Dict[str, int]]] = {}
-            rows: Dict[str, Row] = {}
+            rows: Dict[str, bytes] = {}
             for key, row in read.items():
                 counts = counted.get(key, {}) if key in moving else self._settled[key][1]
-                rows[key] = redact_row(with_live_counts(row, counts))
+                rows[key] = _json(_EXECUTION, with_live_counts(row, counts))
                 if row["state"] in ExecutionState.TERMINAL and not any(
                     counts.get(state) for state in _IN_HAND
                 ):
                     settled[key] = (row, counts)
             self._settled = settled
-            stats: Dict[str, Row] = {}
+            stats: Dict[str, bytes] = {}
             for key in open_runs:
                 found = manager.get_execution_stats(key)
                 if found:
-                    stats[key] = redact_row(found)
+                    stats[key] = _json(_STATS, found)
             return rows, stats
 
     def _counts_may_move(self, key: str, row: Row) -> bool:

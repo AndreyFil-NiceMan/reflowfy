@@ -7,6 +7,7 @@ import subprocess
 import time
 import uuid
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any, Iterator
 
 import httpx
@@ -18,6 +19,9 @@ from tests.e2e.received_traces import received, wait_for_span
 PIPELINE = "e2e_ui_gateway"
 MANAGER = "reflofy-e2e-reflow-manager"
 API = "reflofy-e2e-api"
+DATABASE_URL = os.getenv(
+    "E2E_DATABASE_URL", "postgresql://reflowfy:reflowfy@localhost:5433/reflowfy"
+)
 POSTGRES = os.getenv("E2E_POSTGRES_CONTAINER", "reflofy-e2e-postgres")
 
 
@@ -61,7 +65,7 @@ def test_a_run_is_told_from_start_to_end() -> None:
                 row["execution_id"] == execution and row["state"] == "completed" for row in event[1]
             )
 
-        _, rows = follow(answer, ended)
+        _, rows = follow(events(answer), ended)
     told = next(row for row in rows if row["execution_id"] == execution)
     listed = httpx.get(
         f"{API_URL}/executions", params={"pipeline": PIPELINE, "limit": 500}, timeout=60
@@ -77,7 +81,8 @@ def test_the_run_on_the_screen_comes_with_its_stats() -> None:
     execution = _run()
     with stream(execution=execution) as answer:
         _, stats = follow(
-            answer, lambda event: event[0] == "execution" and event[1]["state"] == "completed"
+            events(answer),
+            lambda event: event[0] == "execution" and event[1]["state"] == "completed",
         )
     assert (stats["execution_id"], stats["jobs_completed"]) == (execution, 2)
     asked = httpx.get(f"{API_URL}/executions/{execution}/stats", timeout=60).json()
@@ -119,6 +124,53 @@ def test_a_stream_makes_no_request_span() -> None:
         assert answer.status_code == 200
         wait_for_span(listed, "GET /executions")
         assert received(streamed) == []
+
+
+def test_the_end_of_a_run_older_than_the_list_is_told() -> None:
+    """The feed follows the newest 200 runs and every open one. An open run from before
+    those leaves both when it is cancelled, and the console has to hear of it."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from reflowfy.reflow_manager.live_feed import EXECUTIONS_FOLLOWED
+    from reflowfy.store.models import Execution
+
+    old = f"live-old-{uuid.uuid4().hex[:10]}"
+    engine = create_engine(DATABASE_URL)
+    with Session(engine) as db:
+        runs = [
+            Execution(execution_id=f"{old}-{n}", pipeline_name=PIPELINE, state="completed")
+            for n in range(EXECUTIONS_FOLLOWED)
+        ]
+        runs.append(
+            Execution(
+                execution_id=old,
+                pipeline_name=PIPELINE,
+                state="paused",
+                created_at=datetime(2020, 1, 1),
+            )
+        )
+        db.add_all(runs)
+        db.commit()
+
+    def told_as(state: str) -> Any:
+        return lambda event: (
+            event[0] == "executions"
+            and any((row["execution_id"], row["state"]) == (old, state) for row in event[1])
+        )
+
+    try:
+        with stream() as answer:
+            told = events(answer)
+            follow(told, told_as("paused"))
+            cancelled = httpx.post(f"{API_URL}/executions/{old}/cancel", timeout=60)
+            assert cancelled.status_code == 200, cancelled.text
+            follow(told, told_as("cancelled"))
+    finally:
+        with Session(engine) as db:
+            db.query(Execution).filter(Execution.execution_id.like(f"{old}%")).delete()
+            db.commit()
+        engine.dispose()
 
 
 def test_a_quiet_stream_is_kept_open() -> None:

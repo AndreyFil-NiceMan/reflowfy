@@ -4,7 +4,8 @@ feature = "Live updates: GET /events, and the console that follows it"
 what = """GET /events streams the executions as they change, as server-sent events: the manager
 reads them once a second (less often when a read is slow: it rests five times as long) for every
 open console together, only while one watches, and sends the
-rows that changed, with the stats of the run on the screen; the API passes the stream on with
+rows that changed (of the newest 200 runs and every older one until it has ended and its jobs in
+hand have too), with the stats of the run on the screen; the API passes the stream on with
 the token. A failed read ends the streams, so consoles poll until one opens again; a service
 told to stop ends its open streams first, and any opened after that at once, so none holds the stop. Request spans leave it out.
 
@@ -29,6 +30,8 @@ unit = [
     "tests/unit/test_live_feed.py::TestFeed::test_the_run_asked_for_comes_with_its_stats",
     "tests/unit/test_live_feed.py::TestFeed::test_an_unknown_execution_only_has_no_stats",
     "tests/unit/test_live_feed.py::TestFeed::test_an_open_run_older_than_the_list_is_followed",
+    "tests/unit/test_live_feed.py::TestFeed::test_the_end_of_a_run_older_than_the_list_is_told",
+    "tests/unit/test_live_feed.py::TestFeed::test_a_row_the_contract_refuses_ends_the_streams_and_is_logged",
     "tests/unit/test_live_feed.py::TestFeed::test_every_open_run_is_followed_however_many",
     "tests/unit/test_live_feed.py::TestFeed::test_viewers_share_one_read_and_a_late_one_gets_everything",
     "tests/unit/test_live_feed.py::TestFeed::test_a_slow_viewer_is_sent_the_latest_state_not_a_backlog",
@@ -58,6 +61,7 @@ e2e = [
     "tests/e2e/test_live_updates.py::test_a_run_is_told_from_start_to_end",
     "tests/e2e/test_live_updates.py::test_the_run_on_the_screen_comes_with_its_stats",
     "tests/e2e/test_live_updates.py::test_the_managers_metrics_count_the_streams",
+    "tests/e2e/test_live_updates.py::test_the_end_of_a_run_older_than_the_list_is_told",
     "tests/e2e/test_live_updates.py::test_a_quiet_stream_is_kept_open",
     "tests/e2e/test_live_updates.py::TestServicesStop::test_an_open_stream_does_not_hold_a_managers_stop",
     "tests/e2e/test_live_updates.py::TestServicesStop::test_an_open_stream_does_not_hold_the_apis_stop",

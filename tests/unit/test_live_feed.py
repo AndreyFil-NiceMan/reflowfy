@@ -149,6 +149,37 @@ class TestFeed:
         await stream.aclose()
         await _stopped(feed)
 
+    async def test_the_end_of_a_run_older_than_the_list_is_told(self, sessions, monkeypatch):
+        """Ended, it is neither open nor among the newest: a console that was never told
+        would show it running for good. What its job in hand does after the end is told too."""
+        monkeypatch.setattr(live_feed, "EXECUTIONS_FOLLOWED", 1)
+        _add(
+            sessions,
+            _execution("old"),
+            _execution("new", "completed", 5),
+            _job("j", "old", "running"),
+        )
+        feed = LiveFeed(sessions)
+        stream = feed.stream(None)
+        await _next(stream)
+
+        _set_state(sessions, Execution, Execution.execution_id == "old", "cancelled")
+        [row] = (await _next(stream))[1]
+        assert (row["execution_id"], row["state"]) == ("old", "cancelled")
+        assert row["jobs_completed"] == 0
+
+        _set_state(sessions, Job, Job.job_id == "j", "completed")
+        [row] = (await _next(stream))[1]
+        assert (row["execution_id"], row["jobs_completed"]) == ("old", 1)
+
+        for _ in range(500):  # nothing more can happen to it: no longer read
+            if set(feed._rows) == {"new"}:
+                break
+            await asyncio.sleep(0.01)
+        assert set(feed._rows) == {"new"}
+        await stream.aclose()
+        await _stopped(feed)
+
     async def test_every_open_run_is_followed_however_many(self, sessions):
         many = live_feed.EXECUTIONS_FOLLOWED + 5
         _add(sessions, *(_execution(f"open-{n}", "paused", n) for n in range(many)))
@@ -219,7 +250,7 @@ class TestFeed:
         again, _ = feed._read(frozenset())
         assert counted == [["cut", "done", "open"], ["cut", "open"]]
         assert again == first
-        assert again["done"]["jobs_completed"] == 1
+        assert json.loads(again["done"])["jobs_completed"] == 1
 
         # Reopened by /retry-failed: its row changed, so its jobs are counted again.
         _set_state(sessions, Execution, Execution.execution_id == "done", "running")
@@ -263,6 +294,17 @@ class TestFeed:
         assert (await _next(stream))[0] == "executions"
         await stream.aclose()
         await _stopped(feed)
+
+    async def test_a_row_the_contract_refuses_ends_the_streams_and_is_logged(
+        self, sessions, caplog
+    ):
+        _add(sessions, _execution("a", "no-such-state"), _execution("b"))
+        feed = LiveFeed(sessions)
+        with caplog.at_level(logging.WARNING, logger="reflowfy"):
+            assert [chunk async for chunk in feed.stream(None)] == [b": open\n\n"]
+        (line,) = [r for r in caplog.records if getattr(r, "event", "") == "live_feed_failed"]
+        assert getattr(line, "error_type") == "ValidationError"
+        assert "no-such-state" not in line.getMessage()
 
     async def test_a_slow_read_is_followed_by_a_longer_rest(self, sessions, monkeypatch):
         monkeypatch.setattr(live_feed, "REST_PER_READ", 5.0)

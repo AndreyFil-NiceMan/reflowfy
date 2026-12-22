@@ -19,11 +19,11 @@ def events(answer: httpx.Response) -> Iterator[Event]:
             yield name, json.loads(line[len("data: ") :])
 
 
-def follow(answer: httpx.Response, until: Callable[[Event], bool], within: float = 60) -> Event:
-    """The first event ``until`` says yes to. The stream is never silent for long (a comment
+def follow(told: Iterator[Event], until: Callable[[Event], bool], within: float = 60) -> Event:
+    """The next of ``told`` (:func:`events`) that ``until`` says yes to. The stream is never silent for long (a comment
     every 10 s), so the deadline is looked at in time."""
     deadline = time.monotonic() + within
-    for event in events(answer):
+    for event in told:
         if until(event):
             return event
         assert time.monotonic() < deadline, f"not told within {within} s; last: {event}"

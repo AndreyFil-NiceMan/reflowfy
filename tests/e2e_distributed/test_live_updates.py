@@ -6,7 +6,7 @@ from typing import Any, Callable, Dict
 
 import httpx
 
-from tests.e2e.live_events import follow
+from tests.e2e.live_events import events, follow
 from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
 
 API_URL = os.getenv("E2E_DIST_API_URL", "")
@@ -41,7 +41,7 @@ def test_the_jobs_the_workers_finish_are_told_as_they_do(
                     ended[name] = row
             return set(ended) == {"execution", "executions"}
 
-        follow(answer, both, within=120)
+        follow(events(answer), both, within=120)
     assert ended["execution"]["jobs_completed"] == ended["executions"]["jobs_completed"] == 12
     # Two rounds of six workers, 2 s each: told in between, not only at the end.
     assert any(0 < jobs < 12 for jobs in seen), seen
