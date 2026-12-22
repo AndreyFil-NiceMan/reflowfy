@@ -10,7 +10,7 @@ import asyncio
 import random
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum, auto
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple, TypeVar, cast
 
@@ -22,9 +22,11 @@ from reflowfy.core.exceptions import failure_type
 from reflowfy.core.job_retry import ERROR_HISTORY_MAX, JobRetryConfig, describe_error
 from reflowfy.core.pipeline_starts import child_execution_id
 from reflowfy.execution.content_dedup import (
+    RecordsInFlight,
     claim_record_hashes,
     compute_record_hash,
     destination_identity,
+    mark_record_hashes_sent,
     record_identity,
     release_record_hashes,
 )
@@ -44,6 +46,9 @@ logger = get_logger("worker.executor")
 
 # What _claim_job returns for a job of a paused execution (it is no job state).
 PAUSED_EXECUTION = "execution_paused"
+
+# The longest wait between two looks at another job's records (_wait_for_other_job).
+DEDUP_WAIT_MAX_SECONDS = 30.0
 
 
 # Job states that end a parked job's plan (failed and pending ones send on from it).
@@ -450,8 +455,6 @@ class JobStore:
         """Write with the delivery claim. A lost commit response is safe to retry."""
         async with self._async_session() as db:
             try:
-                from datetime import timedelta
-
                 from sqlalchemy import delete, null, select, update
 
                 state = stats.stored_state
@@ -554,6 +557,10 @@ class JobStore:
 
                 if "parked_records" in update_data and not stats.parked:
                     await db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id == job_id))
+
+                if stats.parked and stats.sent_hashes:
+                    # Sent for good, whatever becomes of the rest of the job.
+                    await mark_record_hashes_sent(db, stats.sent_hashes)
 
                 if stats.pipeline_starts and retry_in is None and stats.success:
                     # The child runs the job asked for, in the transaction that marks it
@@ -797,6 +804,123 @@ class JobStore:
                 destination.keep_only(record, new_targets)
             kept.append(record)
         return kept, list(won)
+
+    async def _claim_or_wait(
+        self,
+        stats: JobStats,
+        pipeline: Any,
+        pipeline_name: str,
+        job_id: str,
+        *claim: Any,
+    ) -> Optional[Tuple[List[Any], List[bytes]]]:
+        """What :meth:`_claim_records` claimed, or None once the job went back to the queue
+        because another running job holds some of its records."""
+        stats.dedup_waits = await self._read_dedup_waits(job_id)
+        try:
+            return await self._claim_records(pipeline, pipeline_name, job_id, *claim)
+        except RecordsInFlight as busy:
+            await self._wait_for_other_job(job_id, stats, busy)
+            return None
+
+    async def _read_dedup_waits(self, job_id: str) -> int:
+        """How often this job already waited for another job's records (from its row).
+
+        Only a count: unreadable, it starts over and the job goes on.
+        """
+        from sqlalchemy import select
+
+        try:
+            async with self._async_session() as db:
+                saved: Any = (
+                    await db.execute(select(Job.stats).where(Job.job_id == job_id))
+                ).scalar_one_or_none()
+        except Exception:
+            logger.warning(
+                "Could not read how often the job waited",
+                exc_info=True,
+                extra={"event": "dedup_waits_read_error"},
+            )
+            return 0
+        if not isinstance(saved, dict):
+            return 0
+        return int(cast(Dict[str, Any], saved).get("dedup_waits") or 0)
+
+    async def _wait_for_other_job(
+        self, job_id: str, stats: JobStats, busy: RecordsInFlight
+    ) -> None:
+        """Put the job back in the queue: a job still running holds some of its records.
+
+        It sent and claimed nothing. When it runs again the other job has ended (its records
+        are dropped here as sent, or are this job's to send) or it waits again, a little
+        longer each time. In an execution that ended meanwhile it ends ``cancelled``.
+        """
+        from sqlalchemy import delete, null, select, update
+
+        delay = min(2.0**stats.dedup_waits, DEDUP_WAIT_MAX_SECONDS) * random.uniform(0.5, 1.0)
+        stats.dedup_waits += 1
+        stats.dedup_waiting = True
+        stats.success = True
+        stats.records_output = 0
+        stats.end_time = time.time()
+
+        async def write() -> bool:
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            async with self._async_session() as db:
+                row = (
+                    await db.execute(
+                        select(Job.stats, Execution.state)
+                        .outerjoin(Execution, Execution.execution_id == Job.execution_id)
+                        .where(*self._owned(job_id, stats.claim_token))
+                    )
+                ).first()
+                if row is None:
+                    return False
+                ended = row[1] in ExecutionState.TERMINAL
+                # What earlier deliveries stored stays: this one sent nothing.
+                saved: Dict[str, Any] = dict(row[0] or {})
+                if stats.parked_sent is not None:
+                    # Its plan is saved, so later deliveries do not fetch (or, transformed
+                    # whole, transform) again: keep this one's figures, as a slice not sent.
+                    unsent = {**stats.to_dict(), "success": False}
+                    saved = {**merge_parked_stats(row[0], unsent), "success": True}
+                values: Dict[str, Any] = {
+                    "state": JobState.PENDING,
+                    "attempts": 0,
+                    "updated_at": now,
+                    "next_attempt_at": now + timedelta(seconds=delay),
+                    "stats": {**saved, "dedup_waits": stats.dedup_waits},
+                }
+                if ended:
+                    values.update(
+                        state=JobState.CANCELLED,
+                        completed_at=now,
+                        next_attempt_at=None,
+                        parked_records=null(),
+                        parked_sent=None,
+                    )
+                    await db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id == job_id))
+                result = await db.execute(
+                    update(Job).where(*self._owned(job_id, stats.claim_token)).values(**values)
+                )
+                await db.commit()
+                return bool(getattr(result, "rowcount", 0))
+
+        if not await self._retry_db_operation(write, "wait_for_other_job"):
+            self._claim_lost(stats, None)
+            return
+        logger.info(
+            "At least %d of the job's records are being sent by another job: waiting %.1fs for "
+            "its outcome",
+            busy.records,
+            delay,
+            extra={
+                "event": "dedup_waiting",
+                "records_in_flight": busy.records,
+                "held_by": busy.job_ids[:5],
+                "dedup_waits": stats.dedup_waits,
+                "resume_in_seconds": round(delay, 3),
+            },
+        )
 
     async def _release_failed_optional(
         self,

@@ -949,7 +949,8 @@ class WorkerExecutor(JobParking):
             # Nothing to send (transformations filtered everything) is not a duplicate.
             if job_payload.get("dedup_check", False) and transformed_records:
                 job_params: Optional[Dict[str, Any]] = job_payload.get("job_params") or None
-                kept, claimed_record_hashes = await self._claim_records(
+                claimed = await self._claim_or_wait(
+                    stats,
                     pipeline,
                     pipeline_name,
                     job_id,
@@ -959,6 +960,9 @@ class WorkerExecutor(JobParking):
                     runtime_params,
                     claimed_for,
                 )
+                if claimed is None:
+                    return True  # back in the queue: a running job holds some of its records
+                kept, claimed_record_hashes = claimed
                 stats.records_deduplicated = len(transformed_records) - len(kept)
                 if not kept and more:
                     # This slice was sent by other jobs; the rest of the job still waits.
@@ -1088,6 +1092,7 @@ class WorkerExecutor(JobParking):
                     )
 
             if more:
+                stats.sent_hashes = claimed_record_hashes
                 return await self._park(execution_id, job_id, stats, more, pipeline_name)
 
             stats.success = True
