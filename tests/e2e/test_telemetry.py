@@ -16,7 +16,7 @@ import os
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, Iterator, List
+from typing import Any, Callable, Dict, Iterator, List, Tuple
 
 import httpx
 import pytest
@@ -33,6 +33,8 @@ DATABASE_URL = os.getenv(
 )
 COLLECTOR_URL = "http://localhost:4319/v1/traces"
 FAILING, RETRIED = 2, 3
+#: In a series of scraped values, a scrape that failed.
+FAILED_SCRAPE = -1
 
 Job = Dict[str, Any]
 
@@ -169,31 +171,42 @@ def test_system_shows_each_service_as_scraped(api: httpx.Client) -> None:
         assert process["logs_dropped"] == 0, process
 
 
-def test_a_failed_scrape_is_not_a_restart(api: httpx.Client) -> None:
-    """The collector stores a scrape that failed as a 0 flagged "no value": read as one, the
-    process would have used all its CPU time, and dropped all its log lines, again."""
-    service = f"flagged-{uuid.uuid4().hex[:8]}"
+@pytest.mark.parametrize(
+    ("cpu", "dropped", "grown"),
+    [
+        # A scrape that failed is stored as a 0 flagged "no value": read as one, the process
+        # would have used all its CPU time, and dropped all its log lines, again.
+        pytest.param([5000, FAILED_SCRAPE, 5003], [40, FAILED_SCRAPE, 41], (3, 1), id="failed"),
+        # A process that restarted counts from 0 again: what it counted since is growth.
+        pytest.param([5000, 3, 6], [40, 2, 5], (6, 5), id="restarted"),
+    ],
+)
+def test_a_counters_growth(
+    api: httpx.Client, cpu: List[float], dropped: List[float], grown: Tuple[int, int]
+) -> None:
+    """Three scrapes, 30 s apart, the last two in one minute."""
+    service = f"scraped-{uuid.uuid4().hex[:8]}"
     end = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(minutes=2)
 
     def store(table: str, metric: str, values: List[float]) -> None:
         rows = ", ".join(
             f"(map('service.instance.id', 'p1'), '{service}', '{metric}', "
             f"'{end - timedelta(seconds=90 - 30 * i):%Y-%m-%d %H:%M:%S}', "
-            f"{value}, {int(value == 0)})"
+            f"{max(value, 0)}, {int(value == FAILED_SCRAPE)})"
             for i, value in enumerate(values)
         )
         columns = "ResourceAttributes, ServiceName, MetricName, TimeUnix, Value, Flags"
         query(f"INSERT INTO otel.{table} ({columns}) VALUES {rows}")
 
-    store("otel_metrics_sum", "process_cpu_seconds_total", [5000, 0, 5003])
-    store("otel_metrics_sum", "reflowfy_logs_dropped_total", [40, 0, 41])
-    store("otel_metrics_gauge", "process_resident_memory_bytes", [7, 8, 0])
+    store("otel_metrics_sum", "process_cpu_seconds_total", cpu)
+    store("otel_metrics_sum", "reflowfy_logs_dropped_total", dropped)
+    store("otel_metrics_gauge", "process_resident_memory_bytes", [7, 8, FAILED_SCRAPE])
     since = (end - timedelta(minutes=10)).isoformat()
     answer = api.get("/analytics/system", params={"from": since}).json()
     [process] = [p for p in answer["processes"] if p["service"] == service]
-    assert [p["value"] for p in process["cpu_cores"]] == [3 / 60], process
-    assert process["logs_dropped"] == 1
-    assert {p["value"] for p in process["memory_bytes"]} <= {7, 8}
+    assert [p["value"] for p in process["cpu_cores"]] == [grown[0] / 60], process
+    assert process["logs_dropped"] == grown[1]
+    assert [p["value"] for p in process["memory_bytes"]] == [7, 8]
 
 
 def test_a_job_run_again_by_hand_keeps_the_first_runs_trace(

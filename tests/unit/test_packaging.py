@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pytest
 import yaml
@@ -122,6 +122,97 @@ TRACE_SETTINGS = [
 ]
 
 
+def _render(chart: Path, *values: str) -> "subprocess.CompletedProcess[str]":
+    assert _helm is not None
+    command = [_helm, "template", "smoke", str(chart), "--set", ",".join(values)]
+    return subprocess.run(command, capture_output=True, text=True, timeout=120)
+
+
+def _scraped(rules: List[Dict[str, Any]], pod: Dict[str, str]) -> Optional[Dict[str, str]]:
+    """The target Prometheus's relabelling makes of a pod's discovered labels, or None."""
+    labels = dict(pod)
+    for rule in rules:
+        value = ";".join(labels.get(name, "") for name in rule["source_labels"])
+        match = re.fullmatch(str(rule.get("regex", "(.*)")), value)
+        action = rule.get("action", "replace")
+        if action == "replace" and match:
+            # "$$" is the collector's escape for Prometheus's own "$"
+            made = str(rule.get("replacement", "$$1")).replace("$$1", match[1])
+            labels[rule["target_label"]] = made
+        elif action != "replace" and bool(match) != (action == "keep"):
+            return None
+    return labels
+
+
+def _check_telemetry(chart: Path) -> None:
+    """The umbrella chart with its collector on: one of its own, closed, finding each
+    service's metrics port, and refused without what it needs."""
+    on = ("kafka.sasl.password=smoke", "telemetry.enabled=true")
+    ready = (*on, "analytics.enabled=true", "clickhouse.endpoint=http://ch:8123")
+    for values, said in (
+        (on, "telemetry.enabled needs analytics.enabled"),
+        ((*ready, "observability.otel.endpoint=http://apm:4318"), "a collector of its own"),
+    ):
+        refused = _render(chart, *values)
+        assert refused.returncode != 0 and said in refused.stderr, refused.stderr
+
+    collector_user = ("clickhouse.users.collector=otel", "clickhouse.collectorPassword=pw")
+    rendered = _render(chart, *ready, *collector_user)
+    assert rendered.returncode == 0, rendered.stderr
+    documents = [d for d in yaml.safe_load_all(rendered.stdout) if d]
+    named = {(d["kind"], d["metadata"]["name"]): d for d in documents}
+    name = "smoke-otel-collector"
+    assert named[("Secret", name)]["data"]["token"]
+    assert set(named[("Secret", "smoke-clickhouse")]["data"]) == {"collector-password"}
+
+    def env_of(deployment: Dict[str, Any]) -> Dict[str, Any]:
+        [container] = deployment["spec"]["template"]["spec"]["containers"]
+        return {e["name"]: e.get("value", e.get("valueFrom")) for e in container["env"]}
+
+    token = {"secretKeyRef": {"name": name, "key": "token"}}
+    collector = env_of(named[("Deployment", name)])
+    assert collector["OTLP_TOKEN"] == token and collector["CLICKHOUSE_USER"] == "otel"
+    password = collector["CLICKHOUSE_PASSWORD"]["secretKeyRef"]
+    assert (password["name"], password["key"]) == ("smoke-clickhouse", "collector-password")
+
+    config = yaml.safe_load(named[("ConfigMap", name)]["data"]["config.yaml"])
+    http = config["receivers"]["otlp"]["protocols"]["http"]
+    assert http["auth"] == {"authenticator": "bearertokenauth"}
+    assert config["exporters"]["clickhouse"]["create_schema"] is False
+    assert named[("Service", name)]["spec"]["ports"][0]["port"] == 4318
+
+    [scrape] = config["receivers"]["prometheus"]["config"]["scrape_configs"]
+    found: Dict[str, str] = {}
+    for deployment in (d for d in documents if d["kind"] == "Deployment"):
+        template = deployment["spec"]["template"]
+        pod = {
+            "__meta_kubernetes_pod_label_" + re.sub(r"[^a-zA-Z0-9_]", "_", key): value
+            for key, value in template["metadata"]["labels"].items()
+        }
+        pod.update(
+            __meta_kubernetes_pod_phase="Running",
+            __meta_kubernetes_pod_container_init="false",
+            __meta_kubernetes_pod_ip="10.0.0.1",
+            __meta_kubernetes_pod_name="pod-1",
+        )
+        target = _scraped(scrape["relabel_configs"], pod)
+        if target is None:
+            continue
+        found[target["job"]] = target["__address__"]
+        assert target["instance"] == "pod-1"
+        # The port it scrapes is one the service's container listens on.
+        [container] = template["spec"]["containers"]
+        ports = [f"10.0.0.1:{p['containerPort']}" for p in container["ports"]]
+        assert target["__address__"] in ports, (target, ports)
+        sent = env_of(deployment)
+        assert sent["OTEL_EXPORTER_OTLP_ENDPOINT"] == f"http://{name}:4318"
+        assert sent["OTLP_TOKEN"] == token
+        assert sent["OTEL_EXPORTER_OTLP_HEADERS"] == "authorization=Bearer%20$(OTLP_TOKEN)"
+        finished = {**pod, "__meta_kubernetes_pod_phase": "Succeeded"}
+        assert _scraped(scrape["relabel_configs"], finished) is None
+    assert set(found) == {"api", "reflow-manager", "worker"}
+
+
 @pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
 @pytest.mark.parametrize("chart", CHART_DIRS, ids=lambda p: p.name)
 @pytest.mark.parametrize("jobs, env", TRACE_SETTINGS, ids=["zeros", "blank-ratio"])
@@ -132,17 +223,13 @@ def test_helm_lint_and_template(chart: Path, jobs: Dict[str, str], env: Dict[str
     # The umbrella chart refuses to render with SASL on (its default) and no password,
     # by design; give it one. Subcharts ignore the value.
     values = [*HELM_VALUES, *(f"observability.otel.jobs.{k}={v}" for k, v in jobs.items())]
-    rendered = subprocess.run(
-        [_helm, "template", "smoke", str(chart), "--set", ",".join(values)],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    rendered = _render(chart, *values)
     assert rendered.returncode == 0, rendered.stdout + rendered.stderr
     assert re.search(r"^kind: ", rendered.stdout, re.MULTILINE)
     found = re.findall(r"- name: REFLOWFY_TRACE_(\w+)\n\s+value: \"(.*)\"", rendered.stdout)
     if chart.name == "reflowfy":
         assert dict(found) == env and len(set(found)) == len(env)
+        _check_telemetry(chart)
 
 
 # --- CLI -------------------------------------------------------------------------

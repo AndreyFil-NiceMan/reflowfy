@@ -167,7 +167,7 @@ checks them; the history's job_outcomes gets the job's trace ids (version 2), wh
 deployment applies with `init`: until then the sync says "version 2 not applied" and copies
 nothing. The collector is the published image with a configuration of ours, in the Helm chart
 and the scaffolded compose file: it asks for a token, scrapes the services' /metrics, creates no
-table and writes as a user that may only insert. Off by default."""
+table and can write as a user that may insert and no more than find a trace's times. Off by default."""
 source = [
     "reflowfy/analytics/schema.py",
     "reflowfy/analytics/telemetry.py",
@@ -183,6 +183,7 @@ source = [
     "reflowfy/helm/reflowfy/templates/_helpers.tpl",
     "reflowfy/helm/reflowfy/templates/secret.yaml",
     "reflowfy/helm/reflowfy/templates/otel-collector.yaml",
+    "reflowfy/helm/reflowfy/templates/worker.yaml",
 ]
 unit = [
     "tests/unit/test_analytics_schema.py::TestTelemetryTables::test_off_there_are_none",
@@ -201,6 +202,7 @@ unit = [
     "tests/unit/test_analytics_deploy.py::test_telemetry_is_off_by_default_and_wired_when_on",
     "tests/unit/test_analytics_deploy.py::test_every_collector_configuration_is_closed_and_makes_no_tables",
     "tests/unit/test_analytics_deploy.py::test_one_collector_version_everywhere",
+    "tests/unit/test_packaging.py::test_helm_lint_and_template",
     "tests/unit/test_analytics_sync.py::TestCopy::test_one_tick_copies_every_stream_redacted",
     "tests/unit/test_analytics_sync.py::TestCopy::test_an_open_execution_waits_for_its_end",
     "tests/unit/test_analytics_sync.py::TestCopy::test_a_second_tick_sends_nothing_new",
@@ -372,7 +374,7 @@ e2e = [
     "tests/e2e/test_telemetry.py::test_a_purged_jobs_trace_is_found_through_the_history",
     "tests/e2e/test_telemetry.py::test_system_shows_each_service_as_scraped",
     "tests/e2e/test_telemetry.py::test_a_range_past_the_history_kept_is_refused",
-    "tests/e2e/test_telemetry.py::test_a_failed_scrape_is_not_a_restart",
+    "tests/e2e/test_telemetry.py::test_a_counters_growth",
     "tests/e2e/test_telemetry.py::test_a_job_run_again_by_hand_keeps_the_first_runs_trace",
     "tests/e2e/test_telemetry.py::test_the_collector_refuses_spans_without_its_token",
     "tests/e2e/test_telemetry.py::test_a_batch_stored_twice_is_read_once",
