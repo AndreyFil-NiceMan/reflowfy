@@ -2,8 +2,11 @@
 
 import asyncio
 import concurrent.futures
+import json
 import sys
+from types import SimpleNamespace
 from typing import Any, List
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -23,7 +26,11 @@ from reflowfy.destinations.decorators import destination
 from reflowfy.execution.job_runner import run_job_records_async
 from reflowfy.sources.base import AsyncSource
 from reflowfy.sources.static import StaticSource
+from reflowfy.worker import job_store
+from reflowfy.worker.consumer import KafkaJobConsumer
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_stats import JobStats
+from test_worker_executor_paths import _make_db, _rows
 
 
 def first_missing(*_: Any) -> Any:
@@ -89,7 +96,7 @@ class TestStopIteration:
 
     async def test_a_fetch_fails_the_job(self):
         source = StaticSource([{"id": 1}])
-        source.fetch = first_missing  # type: ignore[method-assign]
+        source.fetch = first_missing
         with pytest.raises(PipelineError, match="source fetch.*StopIteration"):
             await run_core(Pipe(), source)
 
@@ -118,10 +125,10 @@ def payload(name: str, records: Any = None, **extra: Any) -> Any:
 def worker(monkeypatch) -> Any:
     """A worker whose job row is a list of the stats it would write."""
     ex = WorkerExecutor(database_url="postgresql://x/y")
-    ex.saved = []  # type: ignore[attr-defined]
+    ex.saved = []
 
     async def save(execution_id: str, job_id: str, stats: Any, retry_in: Any = None) -> bool:
-        ex.saved.append(stats)  # type: ignore[attr-defined]
+        ex.saved.append(stats)
         return True
 
     monkeypatch.setattr(ex, "_update_job_in_db", save)
@@ -159,7 +166,7 @@ def interrupt(*_: Any) -> Any:
 
 
 async def leaked_cancel_of_this_task(*_: Any) -> Any:
-    asyncio.current_task().cancel()  # type: ignore[union-attr]
+    asyncio.current_task().cancel()
     await asyncio.sleep(1)
 
 
@@ -308,3 +315,116 @@ class TestARealStop:
         with pytest.raises(ForcedExit):
             asyncio.run(worker.execute_job(payload("never_stuck")))
         assert worker.saved == []
+
+
+@pytest.fixture
+async def rows(tmp_path) -> Any:
+    """A SQLite database with one dispatched job ``j``: ``(url, read_row)``."""
+    url = await _make_db(tmp_path, {"j": "dispatched"})
+
+    async def read() -> Any:
+        return (await _rows(url))["j"]
+
+    return url, read
+
+
+@pytest.fixture
+async def on_db(rows) -> Any:
+    ex = WorkerExecutor(database_url=rows[0])
+    yield ex
+    await ex.close()
+
+
+def outage(worker: Any, monkeypatch: Any) -> Any:
+    """``down[0] = n``: the next n sessions the worker opens cannot reach the database."""
+    down = [0]
+    real = worker._async_session
+
+    def session() -> Any:
+        if down[0]:
+            down[0] -= 1
+            raise ConnectionRefusedError("postgres is restarting")
+        return real()
+
+    monkeypatch.setattr(worker, "_async_session", session)
+    monkeypatch.setattr(job_store.random, "uniform", lambda low, high: 0.01)
+    return down
+
+
+@pytest.mark.real_claim
+class TestPostgresAway:
+    async def test_the_claim_waits_so_the_job_is_sent_once(self, on_db, rows, monkeypatch):
+        """It used to run unclaimed: sent, not recorded, sent again an hour later."""
+        down = outage(on_db, monkeypatch)
+        dest = Dest()
+        register(monkeypatch, Pipe(destination=dest))
+        down[0] = 3
+
+        assert await on_db.execute_job(payload("never_stuck")) is True
+        row = await rows[1]()
+        assert (row.state, row.attempts, dest.sent) == ("completed", 1, [{"id": 1}])
+
+        assert await on_db.execute_job(payload("never_stuck")) is True  # delivered again
+        assert dest.sent == [{"id": 1}]
+
+    async def test_the_outcome_waits(self, on_db, rows, monkeypatch):
+        down = outage(on_db, monkeypatch)
+        dest = Dest()
+
+        async def send(records: Any, metadata: Any = None) -> None:
+            dest.sent.extend(records)
+            down[0] = 9  # longer than the old three retries
+
+        monkeypatch.setattr(dest, "send", send)
+        register(monkeypatch, Pipe(destination=dest))
+
+        assert await on_db.execute_job(payload("never_stuck")) is True
+        assert (await rows[1]()).state == "completed"
+
+    async def test_a_write_whose_answer_was_lost_counts_as_saved(self, on_db, rows, monkeypatch):
+        outage(on_db, monkeypatch)
+        real, writes = on_db._write_job_row, []
+
+        async def write(*args: Any, **kwargs: Any) -> Any:
+            writes.append(await real(*args, **kwargs))
+            if len(writes) == 1:
+                raise ConnectionResetError("after the commit")
+            return writes[-1]
+
+        monkeypatch.setattr(on_db, "_write_job_row", write)
+        register(monkeypatch, Pipe())
+
+        assert await on_db.execute_job(payload("never_stuck")) is True
+        assert writes == [job_store.JobWrite.SAVED] * 2
+
+    async def test_a_stopping_worker_leaves_the_message(self, on_db, rows, monkeypatch):
+        """SIGTERM while PostgreSQL is away: the job is not run, its message not committed."""
+        down = outage(on_db, monkeypatch)
+        monkeypatch.setattr(on_db, "_stop_db_wait_seconds", 0.0)
+        dest = Dest()
+        register(monkeypatch, Pipe(destination=dest))
+        consumer = KafkaJobConsumer("k:1", "t", database_url=rows[0])
+        consumer.executor, consumer.consumer = on_db, AsyncMock()
+        count = Mock()
+        monkeypatch.setattr(on_db, "record_job_metrics", count)
+        down[0] = 1000
+
+        message = SimpleNamespace(value=json.dumps(payload("never_stuck")).encode())
+        delivery = asyncio.ensure_future(consumer._process_message(message))
+        await asyncio.sleep(0.1)
+        assert not delivery.done()  # waits, for as long as it takes
+        consumer.request_stop()
+        await asyncio.wait_for(delivery, 5)
+
+        consumer.consumer.commit.assert_not_awaited()
+        count.assert_not_called()
+        down[0] = 0
+        assert dest.sent == [] and (await rows[1]()).state == "dispatched"
+
+    async def test_a_stopping_worker_gives_up_on_an_outcome(self, on_db, monkeypatch):
+        down = outage(on_db, monkeypatch)
+        monkeypatch.setattr(on_db, "_stop_db_wait_seconds", 0.05)
+        on_db.stopping = True
+        down[0] = 1000
+        stats = JobStats()
+        assert await on_db._persist_job("e", "j", stats) is job_store.JobWrite.UNSAVED

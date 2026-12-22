@@ -65,7 +65,7 @@ from reflowfy.store.states import JobState
 from reflowfy.store.token_bucket import record_bucket_key
 
 from reflowfy.worker.job_stats import JobStats, report_steps
-from reflowfy.worker.job_store import PAUSED_EXECUTION, JobWrite
+from reflowfy.worker.job_store import PAUSED_EXECUTION, ClaimAbandoned, JobWrite
 from reflowfy.worker.parking import (
     JobParking,
     ParkPlan,
@@ -256,8 +256,12 @@ class WorkerExecutor(JobParking):
                         return await self._execute_job_inner(
                             job_payload, stats, execution_id, job_id, pipeline_name
                         )
+        except ClaimAbandoned:
+            stats.not_run = True
+            raise
         finally:
-            self.record_job_metrics(pipeline_name, stats)
+            if not stats.not_run:
+                self.record_job_metrics(pipeline_name, stats)
 
     @cached_property
     def _record_rates(self) -> RateOf:
@@ -795,6 +799,8 @@ class WorkerExecutor(JobParking):
             return await self._run_job(
                 self._run_claimed_job(job_payload, stats, execution_id, job_id, pipeline_name)
             )
+        except ClaimAbandoned:
+            raise
         except Exception as e:
             # The claim failed, or the job's code cancelled it: _run_claimed_job records
             # every other failure itself.

@@ -693,9 +693,13 @@ class TestEndToEndOnSqlite:
         assert len(seen) == 2 and seen[1] > seen[0]
         assert (await _rows(url))["j"].state == "completed"
 
-    async def test_heartbeat_has_stopped_when_the_job_returns(self, register, stub_worker):
+    async def test_heartbeat_has_stopped_when_the_job_returns(
+        self, register, stub_worker, monkeypatch
+    ):
         """Cancelled but not awaited, the heartbeat could still be writing while the
         worker closed its engine."""
+        # No database here: the claim would wait for one.
+        monkeypatch.setattr(stub_worker, "_claim_job", AsyncMock(return_value=None))
         register(FakePipeline("p2-hb-stop", FakeDest()))
         tasks_before = asyncio.all_tasks()
 

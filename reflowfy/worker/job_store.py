@@ -74,12 +74,21 @@ def _connection_error(error: Exception) -> bool:
     )
 
 
+class ClaimAbandoned(Exception):
+    """The worker is stopping and could not claim the job: it did not run, and its message
+    must not be committed, so another worker takes it."""
+
+
 class JobStore:
     """A worker's database session factory and every write it makes about a job."""
 
     #: Waits between attempts at saving a job's outcome. A brief Postgres outage
     #: (restart, failover) should not make a finished job run again.
     _save_retry_delays: Tuple[float, ...] = (1.0, 2.0, 4.0)
+    #: How long a worker asked to stop still waits for PostgreSQL to come back.
+    _stop_db_wait_seconds = 10.0
+    #: Set by the consumer when the worker is asked to stop (a drain).
+    stopping = False
 
     def __init__(self, database_url: Optional[str] = None):
         """
@@ -112,10 +121,17 @@ class JobStore:
         )
 
     async def _retry_db_operation(self, operation: Callable[[], Awaitable[T]], name: str) -> T:
-        """Repeat only a fenced or read-only DB operation, with a fresh session per attempt."""
+        """Repeat only a fenced or read-only DB operation, with a fresh session per attempt.
+
+        For as long as PostgreSQL is away: without it no job can be claimed or recorded, so
+        there is nothing better to do. Past ``KAFKA_MAX_POLL_INTERVAL_MS`` the broker hands
+        the message to another worker, which the claim makes harmless. A worker asked to
+        stop gives up after ``_stop_db_wait_seconds`` and raises the error.
+        """
         attempt = 0
         backoff = 1.0
         started = time.monotonic()
+        stop_seen: Optional[float] = None
         while True:
             try:
                 value = await operation()
@@ -130,7 +146,13 @@ class JobStore:
                     delay,
                     extra={"event": "worker_db_wait", "operation": name, "attempt": attempt},
                 )
-                await asyncio.sleep(delay)
+                retry_at = time.monotonic() + delay
+                while (now := time.monotonic()) < retry_at:
+                    if self.stopping:
+                        stop_seen = stop_seen or now
+                        if now - stop_seen >= self._stop_db_wait_seconds:
+                            raise
+                    await asyncio.sleep(min(retry_at - now, 0.5))
                 backoff = min(backoff * 2, 30.0)
             else:
                 if attempt:
@@ -160,15 +182,23 @@ class JobStore:
         blocks it (running elsewhere, or already finished), or ``PAUSED_EXECUTION``
         when its execution is paused: the job was put back to ``pending`` unstarted.
 
-        Rate-limited deliveries reconnect before sending. Legacy untracked jobs
-        retain the fail-open behavior when their claim cannot be established.
+        Waits while PostgreSQL is unreachable. It used to run the job unclaimed: sent, its
+        outcome was then refused (the row was not ``running``) and it was sent again when
+        the dispatch lease expired. Raises :class:`ClaimAbandoned` when the worker is asked
+        to stop meanwhile. Any other database error still runs the job unclaimed, unless
+        its run has a record rate limit.
         """
         token = uuid.uuid4().hex
-        if stats is not None and (stats.scheduler_url or stats.record_rate_limit):
+        try:
             return await self._retry_db_operation(
-                lambda: self._claim_job_once(job_id, stats, token), "claim_limited_job"
+                lambda: self._claim_job_once(job_id, stats, token), "claim_job"
             )
-        return await self._claim_job_once(job_id, stats, token)
+        except Exception as error:
+            if _connection_error(error):
+                raise ClaimAbandoned("PostgreSQL is unreachable and the worker is stopping") from (
+                    error
+                )
+            raise
 
     async def _claim_job_once(
         self, job_id: str, stats: Optional["JobStats"], token: str
@@ -264,7 +294,9 @@ class JobStore:
                         state = None
                 await db.commit()
                 return state
-        except Exception:
+        except Exception as error:
+            if _connection_error(error):
+                raise
             if stats is not None and (stats.scheduler_url or stats.record_rate_limit):
                 raise
             logger.warning(
@@ -413,11 +445,9 @@ class JobStore:
 
         for attempt, delay in enumerate((*self._save_retry_delays, None), start=1):
             try:
-                if stats.parked_sent is not None:
-                    return await self._retry_db_operation(write, "persist_checkpoint")
-                return await write()
+                return await self._retry_db_operation(write, "save_job_outcome")
             except Exception as e:
-                if delay is None:
+                if delay is None or _connection_error(e):  # given up on: the worker stops
                     # Left `running`: once its heartbeat stops, the lease sweep puts it
                     # back to pending after JOB_RUNNING_LEASE_SECONDS and it runs again.
                     logger.error(
@@ -543,6 +573,13 @@ class JobStore:
                         # COMMIT succeeded before the connection failed. Its cursor
                         # and claim identify this exact checkpoint.
                         return JobWrite.SAVED
+                    if (
+                        stats.claim_token is not None
+                        and current[1] == stats.claim_token
+                        and current[0] == state
+                        and state not in JobState.UNSTARTED
+                    ):
+                        return JobWrite.SAVED  # by the attempt whose answer was lost
                     if current[0] != JobState.RUNNING or (
                         stats.claim_token is not None and current[1] != stats.claim_token
                     ):
@@ -609,11 +646,14 @@ class JobStore:
         """
         from sqlalchemy import select
 
-        try:
+        async def read() -> Any:
             async with self._async_session() as db:
-                previous: Any = (
+                return (
                     await db.execute(select(Job.stats).where(Job.job_id == job_id))
                 ).scalar_one_or_none()
+
+        try:
+            previous: Any = await self._retry_db_operation(read, "read_job_retries")
         except Exception:
             logger.warning(
                 "Could not read the job's earlier retries",

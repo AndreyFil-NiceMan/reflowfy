@@ -15,6 +15,7 @@ from reflowfy.core.kafka_settings import connection_kwargs
 from reflowfy.destinations.pool import close_loop_pool, open_loop_pool
 from reflowfy.observability import metrics
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_store import ClaimAbandoned
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +184,7 @@ class KafkaJobConsumer:
     async def _process_message(self, msg: Any) -> None:
         """Decode, execute, and commit a single Kafka message."""
         assert self.consumer is not None  # only called from start() after connect
+        log_ctx: dict[str, Any] = {}
         try:
             if msg.value is None:
                 # Null-value record (e.g. tombstone) carries no job; skip it.
@@ -272,6 +274,14 @@ class KafkaJobConsumer:
             # Commit anyway to skip bad message
             await self.consumer.commit()
 
+        except ClaimAbandoned as e:
+            # Not committed: the worker leaves the group next, and another one gets it.
+            logger.warning(
+                "Job not started (%s); its message is left for another worker",
+                e,
+                extra={**log_ctx, "event": "job_claim_abandoned"},
+            )
+
         except CommitFailedError:
             # Group rebalanced mid-job. The outcome is already in Postgres; the message
             # will be redelivered, so a duplicate run is possible (enable_duplicate_records=False
@@ -291,6 +301,7 @@ class KafkaJobConsumer:
         """Ask the loop to exit after the current job (safe from a signal handler)."""
         self._stop_requested = True
         self._running = False
+        self.executor.stopping = True
 
     @property
     def stop_requested(self) -> bool:
