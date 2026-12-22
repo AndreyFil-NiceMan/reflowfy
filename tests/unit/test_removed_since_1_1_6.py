@@ -71,6 +71,11 @@ class TestAliasesAndReexportsAreGone:
         assert "DestinationError" not in destinations_base.__all__
         assert "PermanentDestinationError" not in destinations_base.__all__
 
+    def test_the_errors_still_import_from_destinations_base(self) -> None:
+        """Older pipelines (and our own e2e ones) import them from there."""
+        assert destinations_base.DestinationError is exceptions.DestinationError
+        assert destinations_base.PermanentDestinationError is exceptions.PermanentDestinationError
+
     @pytest.mark.parametrize(
         "name, home",
         [

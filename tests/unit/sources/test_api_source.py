@@ -150,7 +150,7 @@ class TestIDBasedAPISource:
             body={"ids": [1, 2]},
             response_key="users",
         )
-        records = source._fetch_batch()
+        records = source.fetch({}, limit=1)  # no ids, and a limit: neither changes the one request
 
         assert records == [{"data": {"id": 1}}, {"data": {"id": 2}}]
         _, kwargs = mock_client.request.call_args
