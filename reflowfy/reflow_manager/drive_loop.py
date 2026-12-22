@@ -34,7 +34,6 @@ from reflowfy.store.token_bucket import (
     accrue,
     database_now,
     record_bucket_key,
-    utc_now,
 )
 from reflowfy.store.states import JobState, ExecutionState
 
@@ -574,7 +573,7 @@ class DriveLoop:
         )
         if row is None or row.refill_rate <= 0:
             return True
-        balance = accrue(row, database_now(self.job_manager.db) or utc_now()).tokens
+        balance = accrue(row, database_now(self.job_manager.db)).tokens
         delay = (1 - balance) / row.refill_rate
         # A scheduler can attach the first token at dispatch. Dispatching early
         # leaves a worker waiting for a refill and costs another database trip.

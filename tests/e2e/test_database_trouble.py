@@ -14,6 +14,7 @@ while a job fetches, so each test can act in the middle:
 """
 
 import os
+import subprocess
 import time
 import uuid
 from collections import Counter
@@ -199,3 +200,34 @@ def test_a_limited_run_outlives_a_clock_set_back(manager: httpx.Client) -> None:
     stats = _wait(manager, execution_id, timeout=60)
     assert (stats["state"], stats["jobs_completed"]) == ("completed", 10), stats
     assert _written(run) == {n: 1 for n in range(1, 11)}
+
+
+def test_a_manager_stopped_during_a_job_leaves_it_to_the_next_one(
+    manager: httpx.Client,
+) -> None:
+    run = _run_key()
+    execution_id = _start(manager, run=run, slices=2, job_seconds=4)
+    deadline = time.time() + 30
+    while not _job_states(manager, execution_id)["running"]:
+        assert time.time() < deadline, "no job started"
+        time.sleep(POLL_INTERVAL)
+
+    # Stopped by SIGTERM, as a rollout does: the job in hand used to end `failed`
+    # ("cannot schedule new futures after shutdown") on the way out.
+    subprocess.run(
+        ["docker", "restart", "-t", "15", "reflofy-e2e-reflow-manager"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    while True:
+        try:
+            if manager.get("/health", timeout=2).status_code == 200:
+                break
+        except httpx.TransportError:
+            pass
+        assert time.time() < deadline + 60, "the manager did not come back"
+        time.sleep(POLL_INTERVAL)
+
+    stats = _wait(manager, execution_id, timeout=90)
+    assert (stats["state"], stats["jobs_completed"]) == ("completed", 2), stats
+    assert _written(run) == {1: 1, 2: 1}

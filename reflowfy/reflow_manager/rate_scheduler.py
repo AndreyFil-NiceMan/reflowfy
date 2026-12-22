@@ -20,10 +20,10 @@ from reflowfy.store.rate_budget import reserve, version
 from reflowfy.store.states import ExecutionState, JobState
 from reflowfy.store.token_bucket import (
     RECORDS_SUFFIX,
+    Accrued,
     accrue,
     database_now,
     record_bucket_key,
-    utc_now,
 )
 
 
@@ -74,10 +74,10 @@ class Budget(BaseModel):
         return max(0.0, due - time.monotonic())
 
 
-def _available(db: Session, row: RateLimitState) -> float:
-    accrued = accrue(row, database_now(db) or utc_now())
+def _refill(db: Session, row: RateLimitState) -> Accrued:
+    accrued = accrue(row, database_now(db))
     row.tokens, row.last_update = accrued.tokens, accrued.at
-    return row.tokens
+    return accrued
 
 
 class RateScheduler:
@@ -110,7 +110,7 @@ class RateScheduler:
             .with_for_update()
             .one()
         )
-        balance = math.floor(_available(db, row))
+        balance = math.floor(_refill(db, row).tokens)
         revision = version(run.rate_limit_changed_at)
         # Lock in the same transaction as the debit. A redelivery may have already
         # claimed an apparently pending job. Never overwrite a running claim.
@@ -170,9 +170,12 @@ class RateScheduler:
             if rate <= 0:
                 return Budget(count=request.want, rate=0, revision=revision, remaining=0)
             # Bound a turn to a fraction of a second even for a large atomic batch.
-            count = min(request.want, max(1, math.ceil(rate / 4)), math.floor(_available(db, row)))
+            accrued = _refill(db, row)
+            count = min(request.want, max(1, math.ceil(rate / 4)), math.floor(accrued.tokens))
             result = Budget(count=count, rate=rate, revision=revision, remaining=row.tokens - count)
-            if count:
+            # A clock set back is saved with nothing taken too, or the bucket gives nothing
+            # until the time has caught up.
+            if count or accrued.stepped_back:
                 row.tokens -= count
                 db.commit()
             return result

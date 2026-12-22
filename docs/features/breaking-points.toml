@@ -5,12 +5,14 @@ what = "Every run started, resumed, retried or recovered has a thread of its own
 source = [
     "reflowfy/reflow_manager/local_dispatcher.py","reflowfy/reflow_manager/app.py"]
 unit = [
+    "tests/unit/test_reflow_manager_lifecycle_gaps.py::test_main_serves_the_app_on_the_configured_address",
     "tests/unit/test_local_dispatcher.py::test_runs_over_the_limit_wait_their_turn_and_can_be_stopped",
     "tests/unit/test_manager_never_locks_up.py::test_more_open_runs_than_route_threads_leave_the_routes_answering",
     "tests/unit/test_manager_never_locks_up.py::test_resume_and_retry_run_on_threads_of_their_own",
     "tests/unit/test_manager_never_locks_up.py::test_a_restart_resumes_every_run_and_leaves_the_loops_executor_free",
 ]
 e2e = [
+    "tests/e2e/test_database_trouble.py::test_a_manager_stopped_during_a_job_leaves_it_to_the_next_one",
     "tests/e2e/test_manager_never_locks_up.py::test_open_runs_leave_every_route_answering",
     "tests/e2e/test_reflow_manager.py::TestCrashRecovery::test_pipeline_recovers_after_manager_restart",
 ]
@@ -184,6 +186,7 @@ unit = [
     "tests/unit/test_database_trouble.py::test_postgresql_tells_the_time_and_other_databases_do_not",
     "tests/unit/test_database_trouble.py::test_a_worker_takes_by_the_clock_that_came_with_the_row",
     "tests/unit/test_database_trouble.py::test_the_job_bucket_recovers_from_a_clock_set_back",
+    "tests/unit/test_rate_scheduler.py::test_an_empty_bucket_recovers_from_a_clock_set_back",
 ]
 e2e = [
     "tests/e2e/test_database_trouble.py::test_a_limited_run_outlives_a_clock_set_back",

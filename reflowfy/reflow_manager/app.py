@@ -1004,6 +1004,11 @@ def main() -> None:
 
     # The access log hides credentials passed as query parameters (pipeline params).
     uvicorn.run(app, host=host, port=port, log_config=uvicorn_log_config())
+    # Leave now, without Python's own shutdown: it refuses new threads while the runs still
+    # go on in theirs, so in local mode the job in hand ended `failed` ("cannot schedule new
+    # futures after shutdown"). Cut off instead, it is requeued by the next manager.
+    logging.shutdown()
+    os._exit(0)
 
 
 if __name__ == "__main__":

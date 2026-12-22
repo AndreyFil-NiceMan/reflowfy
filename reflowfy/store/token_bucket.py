@@ -52,15 +52,15 @@ def _has_clock(session: Any) -> bool:
     return bool(session.get_bind().dialect.name == "postgresql")
 
 
-def database_now(session: Session) -> Optional[datetime]:
-    """PostgreSQL's clock; None on another database (one host: use :func:`utc_now`).
+def database_now(session: Session) -> datetime:
+    """PostgreSQL's clock; this host's on another database (one host uses it).
 
     Every process that takes from a bucket has to read the same clock. With each host's
     own, two hosts 1 s apart each saw the other's last take as a second old and refilled the
     bucket for it: four workers up to 3 s apart sent 558% of the rate.
     """
     if not _has_clock(session):
-        return None
+        return utc_now()
     now: datetime = session.execute(select(_DATABASE_CLOCK)).scalar_one()
     return now
 

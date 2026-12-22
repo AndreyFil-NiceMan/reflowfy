@@ -155,17 +155,12 @@ async def for_each_concurrently(
 ) -> None:
     """Await ``fn(index, item)`` for every item, at most ``concurrency`` at once.
 
-    ``concurrency=1`` is a plain loop, in order. Above that, a fixed pool of workers
+    ``concurrency=1`` goes in order. A fixed pool of workers
     pulls from one iterator (``next()`` never awaits, so no item is taken twice):
     memory stays flat for a job of any size, unlike a task per item. Items start in
     order but may finish out of order. The first failure cancels the rest and is
     raised.
     """
-    if concurrency <= 1:
-        for index, item in enumerate(items):
-            await fn(index, item)
-        return
-
     pending = iter(enumerate(items))
 
     # Before Python 3.12 ``wait_for`` drops a cancellation that lands together with its
@@ -178,7 +173,7 @@ async def for_each_concurrently(
             if stopped:
                 return
 
-    workers = [asyncio.ensure_future(worker()) for _ in range(min(concurrency, len(items)))]
+    workers = [asyncio.ensure_future(worker()) for _ in range(min(max(1, concurrency), len(items)))]
     try:
         running = set(workers)
         while running:

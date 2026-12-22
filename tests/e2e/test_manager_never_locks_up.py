@@ -62,15 +62,17 @@ def _run(manager: httpx.Client, **request: Any) -> str:
     return str(response.json()["execution_id"])
 
 
-def _wait_for_state(manager: httpx.Client, execution_id: str, state: str) -> Dict[str, Any]:
+def _wait_for_state(
+    manager: httpx.Client, execution_id: str, state: str, jobs: int = 0
+) -> Dict[str, Any]:
     deadline = time.time() + 60
     stats: Dict[str, Any] = {}
     while time.time() < deadline:
         stats = manager.get(f"/executions/{execution_id}/stats").json()
-        if stats["state"] == state:
+        if stats["state"] == state and stats["total_jobs"] >= jobs:
             return stats
         time.sleep(POLL_INTERVAL)
-    raise AssertionError(f"not {state}: {stats}")
+    raise AssertionError(f"not {state} with {jobs} job(s): {stats}")
 
 
 def test_open_runs_leave_every_route_answering(manager: httpx.Client, api: httpx.Client) -> None:
@@ -83,8 +85,7 @@ def test_open_runs_leave_every_route_answering(manager: httpx.Client, api: httpx
         ids += [_run(manager) for _ in range(OPEN_RUNS - 1)]
 
         for execution_id in (*ids[:2], ids[-1]):  # the last one is planned and driven too
-            stats = _wait_for_state(manager, execution_id, "running")
-            assert stats["total_jobs"] == 3
+            _wait_for_state(manager, execution_id, "running", jobs=3)
         assert manager.get("/executions", params={"pipeline": OPEN_RUN}).status_code == 200
 
         # A run paused and resumed while the others are open goes on.

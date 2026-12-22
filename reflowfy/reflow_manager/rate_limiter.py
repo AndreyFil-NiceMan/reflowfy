@@ -53,7 +53,7 @@ class RateLimiter:
 
     def _now(self) -> datetime:
         """The clock every bucket is kept by: the database's, shared by all hosts."""
-        return database_now(self.db) or utc_now()
+        return database_now(self.db)
 
     def delete_bucket(self, key: str) -> int:
         """Remove a bucket (its execution ended). Returns the rows deleted (0 or 1)."""
