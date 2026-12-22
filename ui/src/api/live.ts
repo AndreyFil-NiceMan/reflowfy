@@ -363,6 +363,7 @@ export function toJob(r: A.JobRow): Job {
           })),
       step_retries: s.step_retries ?? {},
       retry_count: s.retry_count ?? 0,
+      trace_id: s.trace_id ?? null,
       error_history: (s.error_history ?? []).map((h) => ({ type: h.type, message: h.message, at: iso(h.at) ?? '' })),
       retry_scheduled: s.retry_scheduled === true,
       retry_in_seconds: s.retry_in_seconds ?? null,

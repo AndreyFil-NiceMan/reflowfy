@@ -248,3 +248,46 @@ test('a finished run’s steps are read back from the history', async ({ page, r
     await expect(page.getByRole('region', { name: 'Slowest steps' })).toContainText('ui_gateway_skip_three', { timeout: 3_000 })
   }).toPass({ timeout: 45_000 })
 })
+
+test('a failed job shows its trace, and a retried one the run that failed', async ({ page, request }) => {
+  const status = await request.get(`${API}/analytics/status`, { failOnStatusCode: false })
+  test.skip(!status.ok() || !(await status.json()).telemetry, 'this deployment has no telemetry (TELEMETRY_ENABLED is off)')
+  await startRun(page, 'e2e_traces', async (form) => {
+    for (const [name, value] of Object.entries({ run: `console-${Date.now()}`, jobs: '3', fail_job: '1', retry_job: '2' }))
+      await form.getByRole('textbox', { name: new RegExp(`^${name}\\b`) }).or(form.getByRole('spinbutton', { name: new RegExp(`^${name}\\b`) })).fill(value)
+  })
+  await expect(header(page)).toContainText('Failed', { timeout: 30_000 })
+  const id = page.url().match(/executions\/([0-9a-f-]+)/)![1]
+  const jobs = await (await request.get(`${API}/executions/${id}/jobs?limit=10`)).json()
+  const failed = jobs.find((j: { state: string }) => j.state === 'failed')
+  const retried = jobs.find((j: { stats: { retry_count?: number } }) => j.stats.retry_count)
+
+  // Its spans reach ClickHouse seconds after it ends: the drawer asks again until they have.
+  await open(page, `/executions/${id}?tab=jobs&job=${failed.job_id}`)
+  const trace = page.getByRole('dialog').getByRole('region', { name: 'Trace' })
+  const spans = trace.getByRole('table', { name: 'Spans of this job' })
+  await expect(spans.getByRole('row').filter({ hasText: 'transform e2e_traces_batch' })).toContainText('ValueError', { timeout: 30_000 })
+  await expect(spans.getByRole('row').filter({ hasText: 'source.fetch' })).toContainText('records_out=5')
+  // Its log is a link to the stack's KIBANA_URL, not lines the console made up.
+  await expect(trace.getByRole('link', { name: /Kibana/ })).toHaveAttribute('href', new RegExp(`^https://kibana\\.e2e\\.invalid/app/discover#.*${failed.job_id}`))
+  await expect(page.getByText('Worker log')).toHaveCount(0)
+
+  await open(page, `/executions/${id}?tab=jobs&job=${retried.job_id}`)
+  // The stack keeps half of the runs that did not fail: with both kept there is a choice, else
+  // the drawer says the failed run is not how the job ended.
+  const kept = Boolean(retried.stats.trace_kept)
+  if (kept) await trace.getByRole('button', { name: /ConnectionError$/ }).click({ timeout: 30_000 })
+  else await expect(trace).toContainText('The last run’s trace was not kept', { timeout: 30_000 })
+  await expect(spans.getByRole('row').filter({ hasText: 'process_job' })).toContainText('ConnectionError', { timeout: 30_000 })
+})
+
+test('the system page shows what each process uses', async ({ page, request }) => {
+  const status = await request.get(`${API}/analytics/status`, { failOnStatusCode: false })
+  test.skip(!status.ok() || !(await status.json()).telemetry, 'this deployment has no telemetry (TELEMETRY_ENABLED is off)')
+  await open(page, '/system')
+  const processes = page.getByRole('region', { name: 'Processes' })
+  for (const service of ['api', 'reflow-manager']) {
+    // The collector scrapes every 15 s; CPU needs two scrapes.
+    await expect(processes.getByRole('row').filter({ hasText: new RegExp(`^${service}:`) })).toContainText(/\d\.\d\d cores\s*\d+ MiB/, { timeout: 60_000 })
+  }
+})

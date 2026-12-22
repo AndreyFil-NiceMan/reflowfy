@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
-import { fakeApi, history, jobRow, noApi, purgedRun } from './fakeApi'
+import { fakeApi, history, historyStatus, jobRow, noApi, purgedRun, span } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
 const at = (i: number) => `/executions/${EXECUTIONS[i].execution_id}`
@@ -285,6 +285,78 @@ describe('An execution on the API', () => {
     await renderAt('/executions/missing-9999')
     await onSource('live')
     await titled('Execution not found')
+  })
+})
+
+describe('A job on a deployment with telemetry', () => {
+  /** The drawer of job `j-1` of a finished run, its trace answers as given. */
+  async function openJob(traces: NonNullable<Parameters<typeof history>[0]>['traces'], over = {}) {
+    const api = fakeApi()
+    api.db.config = { ...api.db.config!, kibana_url: 'https://kibana.example' }
+    api.db.history = history({ status: historyStatus({ telemetry: true }), traces })
+    api.db.jobs.set('e-done-0002', [jobRow({ job_id: 'j-1', execution_id: 'e-done-0002', batch_number: 1, stats: { records_input: 5 }, ...over })])
+    const view = await renderAt('/executions/e-done-0002?tab=jobs&job=j-1')
+    await onSource('live')
+    await screen.findByRole('dialog')
+    return { ...view, api }
+  }
+  const trace = () => within(dialog()).getByRole('region', { name: 'Trace' })
+
+  it('draws its spans, and an earlier failed run\'s when asked', async () => {
+    const traces = [
+      { trace_id: 'a'.repeat(32), error_type: null },
+      { trace_id: 'b'.repeat(32), error_type: 'ConnectionError' },
+    ]
+    const { user, api } = await openJob({
+      'j-1': {
+        available: true,
+        trace_id: traces[0].trace_id,
+        traces,
+        truncated: true,
+        spans: [span('r', null, 'process_job', 0, 2000), span('f', 'r', 'source.fetch', 100, 0.4), span('s', 'r', 'destination.send', 500, 1000)],
+      },
+      [traces[1].trace_id]: {
+        available: true,
+        trace_id: traces[1].trace_id,
+        traces,
+        truncated: false,
+        spans: [span('r2', null, 'process_job', 0, 10, { failed: true, attributes: { 'exception.type': 'ConnectionError' } })],
+      },
+    }, { stats: { records_input: 5, trace_id: traces[0].trace_id } })
+    const rows = async () => within(await within(trace()).findByRole('table', { name: 'Spans of this job' })).getAllByRole('row')
+    expect((await rows()).map((r) => r.textContent)).toEqual(['Span0 → 2s', 'process_job2s', 'source.fetch<1 ms', 'destination.send1s'])
+    expect((await rows())[3].querySelector('.wf-bar')).toHaveStyle({ left: '25%', width: '50%' })
+    expect(trace()).toHaveTextContent('Only the first 3 spans are shown.')
+
+    await user.click(within(trace()).getByRole('button', { name: 'Earlier run bbbbbbbb · ConnectionError' }))
+    await waitFor(async () => expect((await rows())[1]).toHaveTextContent('process_jobConnectionError10 ms'))
+    expect((await rows())[1]).toHaveClass('wf-error')
+    expect(trace()).not.toHaveTextContent('was not kept')
+    expect(api.sent('GET', /trace$/).at(-1)!.query.trace_id).toBe(traces[1].trace_id)
+    expect(within(trace()).getByRole('button', { name: 'Last run' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('says so when only an earlier, failed run was kept', async () => {
+    const trace_id = 'b'.repeat(32)
+    await openJob(
+      { 'j-1': { available: true, trace_id, traces: [{ trace_id, error_type: 'ConnectionError' }], truncated: false, spans: [span('r', null, 'process_job', 0, 10)] } },
+      { stats: { records_input: 5, retry_count: 1, trace_id: 'a'.repeat(32) } },
+    )
+    await waitFor(() => expect(trace()).toHaveTextContent('The last run’s trace was not kept (sampling). This is an earlier run, which failed.'))
+  })
+
+  it('says why there is none, and links its logs; no made-up log is shown', async () => {
+    await openJob({ 'j-1': { available: false, reason: "this job's trace was not kept (sampling)", traces: [] } })
+    await waitFor(() => expect(trace()).toHaveTextContent("No trace to show: this job's trace was not kept (sampling)."))
+    const link = within(trace()).getByRole('link', { name: /View logs in Kibana/ })
+    expect(link.getAttribute('href')).toMatch(/^https:\/\/kibana\.example\/app\/discover#/)
+    expect(decodeURIComponent(link.getAttribute('href')!)).toContain('job_id:"j-1"')
+    expect(within(dialog()).queryByText('Worker log')).toBeNull()
+  })
+
+  it('says when the trace could not be read', async () => {
+    await openJob({})
+    await waitFor(() => expect(trace()).toHaveTextContent('The trace could not be read: Job not found'))
   })
 })
 

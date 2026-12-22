@@ -298,6 +298,31 @@ export interface History {
   points: Record<string, A.Point[]>
   /** Runs only the history holds (purged from Postgres), with their job attempts. */
   runs: Record<string, { detail: A.HistoryExecutionDetail; jobs: A.HistoryJob[] }>
+  /** What `/analytics/jobs/{id}/trace` answers, by job and by trace id. */
+  traces: Record<string, A.JobTrace>
+  /** What `/analytics/system` answers. */
+  system: A.SystemUsage
+}
+
+const NO_TELEMETRY = { available: false, reason: 'telemetry is off' }
+
+/** A span of a trace, `parent` the id of the one it is under. */
+export function span(id: string, parent: string | null, name: string, offset_ms: number, duration_ms: number, over: Partial<A.TraceSpan> = {}): A.TraceSpan {
+  return { span_id: id, parent_span_id: parent, name, service: 'worker', started_at: `${ago(3)}Z`, offset_ms, duration_ms, failed: false, attributes: {}, events: [], ...over }
+}
+
+/** One process of `/analytics/system`. */
+export function processUsage(instance: string, over: Partial<A.ProcessUsage> = {}): A.ProcessUsage {
+  const points = (...values: (number | null)[]) => values.map((value, i) => ({ at: `${ago(values.length - i)}Z`, value }))
+  return {
+    service: 'worker',
+    instance,
+    last_seen_at: `${ago(0)}Z`,
+    logs_dropped: 0,
+    cpu_cores: points(0.5, 0.25),
+    memory_bytes: points(100 * 1024 * 1024, 256 * 1024 * 1024),
+    ...over,
+  }
 }
 
 export function historyJob(over: Partial<A.HistoryJob> = {}): A.HistoryJob {
@@ -439,6 +464,8 @@ export function history(over: Partial<History> = {}): History {
     },
     points: {},
     runs: {},
+    traces: {},
+    system: NO_TELEMETRY,
     ...over,
   }
 }
@@ -619,6 +646,11 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
           points: h.points[c.query.metric] ?? [],
         })
       }
+      if ((hit = m(/^\/analytics\/jobs\/([^/]+)\/trace$/))) {
+        const trace = h.traces[c.query.trace_id ?? decodeURIComponent(hit[1])]
+        return trace ? ok('GET /analytics/jobs/{job_id}/trace', trace) : json(404, { detail: 'Job not found' })
+      }
+      if (c.path === '/analytics/system') return ok('GET /analytics/system', h.system)
       if ((hit = m(/^\/analytics\/executions\/([^/]+)(\/jobs)?$/))) {
         const id = decodeURIComponent(hit[1])
         const run = h.runs[id]

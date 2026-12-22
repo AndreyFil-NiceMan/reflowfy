@@ -167,49 +167,34 @@ export function dailyRuns(p: Pipeline, range: RangeKey): DailyRow[] {
 
 // ---- GET /analytics/system and /analytics/status -------------------------------------------------
 
-export interface PodRow {
-  name: string
-  service: 'api' | 'reflow-manager' | 'worker' | 'otel-collector'
-  status: 'ok' | 'degraded'
-  cpu: number
-  cpu_limit: number
-  mem_mb: number
-  mem_limit_mb: number
-  restarts: number
-  detail: string
+/** Points of the last hour, one a minute, wandering around `level`. */
+function series(r: () => number, level: number, now: number): A.SystemPoint[] {
+  return Array.from({ length: 60 }, (_, i) => ({ at: new Date(now - (59 - i) * 60_000).toISOString(), value: level * (0.85 + r() * 0.3) }))
 }
 
-export function systemPods(busyWorkers: number): PodRow[] {
+export function systemUsage(busyWorkers: number, now: number): A.SystemUsage {
   const r = rng(hash('pods'))
-  const pod = (name: string, service: PodRow['service'], cpu: number, mem: number, memLimit: number, detail: string, restarts = 0): PodRow => ({
-    name,
+  const process = (instance: string, service: string, cpu: number, mib: number): A.ProcessUsage => ({
     service,
-    status: cpu / 1 > 0.9 ? 'degraded' : 'ok',
-    cpu,
-    cpu_limit: 1,
-    mem_mb: Math.round(mem),
-    mem_limit_mb: memLimit,
-    restarts,
-    detail,
+    instance,
+    last_seen_at: new Date(now - 5_000).toISOString(),
+    logs_dropped: 0,
+    cpu_cores: series(r, cpu, now),
+    memory_bytes: series(r, mib * 1024 * 1024, now),
   })
-  return [
-    pod('reflowfy-api-7c9f4-2xk8p', 'api', 0.08 + r() * 0.05, 180 + r() * 40, 512, 'p95 41 ms'),
-    pod('reflowfy-api-7c9f4-9mq4d', 'api', 0.07 + r() * 0.05, 176 + r() * 40, 512, 'p95 39 ms'),
-    pod('reflowfy-manager-0', 'reflow-manager', 0.41 + r() * 0.1, 610 + r() * 80, 1024, 'leader · 6 drive loops'),
-    pod('reflowfy-manager-1', 'reflow-manager', 0.05 + r() * 0.03, 290 + r() * 30, 1024, 'standby'),
-    ...Array.from({ length: 6 }, (_, i) =>
-      pod(
-        `reflowfy-worker-${i + 1}`,
-        'worker',
-        i < busyWorkers ? 0.55 + r() * (i === 2 ? 0.42 : 0.3) : 0.03 + r() * 0.03,
-        420 + r() * (i === 2 ? 560 : 260),
-        1024,
-        i < busyWorkers ? `busy · partition p${i}` : 'idle',
-        i === 2 ? 1 : 0,
-      ),
-    ),
-    pod('reflowfy-otel-collector-5d8b6-tq2wz', 'otel-collector', 0.12 + r() * 0.05, 140 + r() * 30, 256, 'traces + metrics → ClickHouse'),
-  ]
+  return {
+    available: true,
+    window: { start: new Date(now - 3_600_000).toISOString(), end: new Date(now).toISOString() },
+    step_seconds: 60,
+    processes: [
+      process('reflowfy-api-7c9f4-2xk8p', 'api', 0.1, 200),
+      process('reflowfy-api-7c9f4-9mq4d', 'api', 0.09, 190),
+      process('reflowfy-manager-0', 'reflow-manager', 0.45, 640),
+      process('reflowfy-manager-1', 'reflow-manager', 0.06, 300),
+      ...Array.from({ length: 6 }, (_, i) => process(`reflowfy-worker-${i + 1}`, 'worker', i < busyWorkers ? 0.7 : 0.04, 480 + i * 30)),
+    ],
+    dlq_depth: series(r, 2, now),
+  }
 }
 
 /** A stream of `GET /analytics/status`. */
@@ -239,103 +224,90 @@ export function syncStreams(syncedAt: number, now: number): SyncStream[] {
 
 // ---- GET /analytics/jobs/{job_id}/trace ----------------------------------------------------------
 
-export interface Span {
-  id: string
-  name: string
-  depth: number
-  start_ms: number
-  duration_ms: number
-  status: 'ok' | 'error' | 'skipped'
-  attrs: string
-  events: string[]
-}
-
-export interface JobTrace {
-  trace_id: string
-  kept: boolean
-  /** Why it was kept: the sampling decision the worker made. */
-  reason: 'failed' | 'slow' | 'sampled' | null
-  spans: Span[]
-}
-
 export function traceIdOf(jobId: string): string {
   const r = rng(hash(jobId + 'trace'))
   return Array.from({ length: 32 }, () => '0123456789abcdef'[Math.floor(r() * 16)]).join('')
 }
 
-export function jobTrace(job: Job, p: Pipeline | undefined): JobTrace {
+export function jobTrace(job: Job, p: Pipeline | undefined): A.JobTrace {
   const trace_id = traceIdOf(job.job_id)
-  const slow = (job.duration_ms ?? 0) > 9_000
-  const sampled = hash(job.job_id) % 10 === 0
   const failed = job.state === 'failed'
-  const kept = failed || slow || sampled
-  if (!kept) return { trace_id, kept, reason: null, spans: [] }
+  if (!failed && job.state !== 'completed' && job.state !== 'deduplicated') return { available: false, reason: 'the job has not finished', traces: [] }
+  // Every failed or slow job, and one in ten of the others.
+  if (!failed && (job.duration_ms ?? 0) <= 9_000 && hash(job.job_id) % 10 !== 0)
+    return { available: false, reason: "this job's trace was not kept (sampling)", traces: [] }
   const s = job.stats
-  const spans: Span[] = []
+  const began = Date.parse(job.created_at)
+  const spans: A.TraceSpan[] = []
   const total = job.duration_ms ?? 1_000
-  let t = 0
-  const add = (name: string, depth: number, dur: number, status: Span['status'], attrs: string, events: string[] = []) => {
-    spans.push({ id: `${spans.length}`, name, depth, start_ms: t, duration_ms: dur, status, attrs, events })
-    t += dur
-  }
-  const fetchMs = Math.round(total * 0.18)
-  add(`source.fetch`, 1, fetchMs, 'ok', `${p?.source.type ?? job.source.type} · records_out=${s.records_fetched}`)
+  const add = (name: string, parent: string | null, offset_ms: number, duration_ms: number, attributes: Record<string, unknown>, isFailed = false, events: A.SpanEvent[] = []) =>
+    spans.push({
+      span_id: `s${spans.length}`,
+      parent_span_id: parent,
+      name,
+      service: 'worker',
+      started_at: new Date(began + offset_ms).toISOString(),
+      offset_ms,
+      duration_ms,
+      failed: isFailed,
+      attributes: Object.fromEntries(Object.entries({ ...(isFailed ? { 'exception.type': job.error_type } : {}), ...attributes }).map(([k, v]) => [k, String(v)])),
+      events,
+    })
+  add('process_job', null, 0, total, { outcome: s.skip_reason ? 'skipped' : job.state, batch: job.batch_number }, failed)
+  let t = Math.round(total * 0.18)
+  add('source.fetch', 's0', 0, t, { source: p?.source.type ?? job.source.type, records_out: s.records_fetched })
   for (const st of s.steps) {
+    const retries = s.step_retries[st.name] ?? 0
+    const events = Array.from({ length: retries }, (_, i) => ({
+      name: 'retry',
+      offset_ms: t,
+      attributes: { attempt: String(i + 1), max_attempts: String(retries + 1), error_type: 'TimeoutError', step: st.name },
+    }))
     const skipped = Object.values(st.skip_reasons).reduce((a, b) => a + b, 0)
     add(
       `transform ${st.name}`,
-      1,
-      Math.round(st.duration_ms),
-      st.mode === 'skipped' ? 'skipped' : 'ok',
-      `mode=${st.mode}${st.concurrency ? ` concurrency=${st.concurrency}` : ''} in=${st.records_in} out=${st.records_out}${skipped ? ` skipped=${skipped}` : ''}`,
-      Object.entries(s.step_retries)
-        .filter(([k]) => k === st.name)
-        .map(([, n]) => `retry ×${n} TimeoutError`),
+      's0',
+      t,
+      st.duration_ms,
+      { mode: st.mode, ...(st.concurrency ? { concurrency: st.concurrency } : {}), records_in: st.records_in, records_out: st.records_out, ...(skipped ? { records_skipped: skipped } : {}) },
+      false,
+      events,
     )
+    t += st.duration_ms
   }
   if (s.records_deduplicated > 0 || p?.enable_duplicate_records === false) {
-    add('dedup', 1, Math.max(4, Math.round(total * 0.03)), 'ok', `claimed=${s.records_sent || s.records_fetched - s.records_deduplicated} dropped=${s.records_deduplicated}`)
+    const ms = Math.max(4, Math.round(total * 0.03))
+    add('dedup', 's0', t, ms, { records_deduplicated: s.records_deduplicated })
+    t += ms
   }
-  const sendStart = t
   const sendMs = Math.max(20, total - t)
-  spans.push({
-    id: 'send',
-    name: 'destination.send',
-    depth: 1,
-    start_ms: sendStart,
-    duration_ms: sendMs,
-    status: failed ? 'error' : 'ok',
-    attrs: failed ? `exception.type=${job.error_type}` : `records=${s.records_sent}`,
-    events: failed && job.error_type === 'PermanentDestinationError' ? ['record 14: HTTP 404 (not retried)'] : [],
-  })
-  spans.push({
-    id: 'send-1',
-    name: `send ${p?.destination.type === 'kafka' ? 'KafkaDestination' : p?.destination.type === 'api' ? 'ApiDestination' : 'ConsoleDestination'}`,
-    depth: 2,
-    start_ms: sendStart + 2,
-    duration_ms: sendMs - 4,
-    status: failed ? 'error' : 'ok',
-    attrs: p?.destination.summary.split(' · ').slice(1, 2).join('') ?? '',
-    events: [],
-  })
-  spans.unshift({
-    id: 'root',
-    name: 'process_job',
-    depth: 0,
-    start_ms: 0,
-    duration_ms: Math.max(total, t),
-    status: failed ? 'error' : 'ok',
-    attrs: `outcome=${failed ? 'failed' : s.skip_reason ? 'skipped' : job.state} batch=${job.batch_number}`,
-    events: [],
-  })
-  return { trace_id, kept, reason: failed ? 'failed' : slow ? 'slow' : 'sampled', spans }
+  const send = `s${spans.length}`
+  const target = p?.destination.type === 'kafka' ? 'KafkaDestination' : p?.destination.type === 'api' ? 'ApiDestination' : 'ConsoleDestination'
+  add('destination.send', 's0', t, sendMs, { destination: target, records: s.records_sent }, failed)
+  add(`send ${target}`, send, t + 2, sendMs - 4, { records: s.records_sent }, failed)
+  spans[0].duration_ms = Math.max(total, t + sendMs)
+  return { available: true, trace_id, traces: [{ trace_id, error_type: job.error_type }], spans, truncated: false }
 }
 
-// ---- Kibana (D14): a Discover link filtered by job, execution or trace ---------------------------
+// ---- Kibana (D14): a Discover link filtered by job or execution, over its time ------------------
 
-export const KIBANA_URL = 'https://kibana.prod-eu.internal'
+/** The mock's `KIBANA_URL`; a deployment's is in `GET /config`. */
+export const MOCK_KIBANA_URL = 'https://kibana.prod-eu.internal'
+/** The data view deploy/observability/kibana creates over `reflowfy-logs-*`. */
+const DATA_VIEW = 'reflowfy-logs'
 
-export function kibanaLogsUrl(filter: { job_id?: string; execution_id?: string }): string {
-  const q = filter.job_id ? `job_id:"${filter.job_id}"` : `execution_id:"${filter.execution_id}"`
-  return `${KIBANA_URL}/app/discover#/?_a=(dataSource:(dataViewId:'reflowfy-logs-*'),query:(language:kuery,query:'${encodeURIComponent(q)}'))`
+export interface LogFilter {
+  job_id?: string
+  execution_id?: string
+}
+
+/** `from`/`to`: when it ran (Discover would show the last 15 minutes otherwise), with room for
+ * the lines around it; no `to`: until now. */
+export function kibanaLogsUrl(base: string, filter: LogFilter, from: string, to: string | null): string {
+  const query = filter.job_id ? `job_id:"${filter.job_id}"` : `execution_id:"${filter.execution_id}"`
+  const start = new Date(Date.parse(from) - 60_000).toISOString()
+  const end = to ? `'${new Date(Date.parse(to) + 5 * 60_000).toISOString()}'` : 'now'
+  const range = `(time:(from:'${start}',to:${end}))`
+  const app = `(index:'${DATA_VIEW}',query:(language:kuery,query:'${query}'))`
+  return `${base.replace(/\/+$/, '')}/app/discover#/?_g=${encodeURIComponent(range)}&_a=${encodeURIComponent(app)}`
 }

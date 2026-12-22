@@ -171,6 +171,8 @@ export interface Job {
     steps: StepStat[]
     step_retries: Record<string, number>
     retry_count: number
+    /** The last run's trace, kept or not; null without tracing. */
+    trace_id: string | null
     error_history: ErrorHistoryEntry[]
     retry_scheduled: boolean
     retry_in_seconds: number | null

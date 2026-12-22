@@ -168,7 +168,9 @@ deployment applies with `init`: until then the sync says "version 2 not applied"
 nothing. The collector is the published image with a configuration of ours, in the Helm chart
 and the scaffolded compose file: it asks for a token, scrapes the services' /metrics, creates no
 table and can write as a user that may insert and no more than find a trace's times. Off by default. The log is `analytics_schema_initialized`, which says
-whether it made these tables too (`telemetry`)."""
+whether it made these tables too (`telemetry`). The console draws a job's trace and each process's
+CPU and memory from these routes, and links the logs in the Kibana that KIBANA_URL names (Helm
+`observability.kibanaUrl`, compose `.env`)."""
 source = [
     "reflowfy/analytics/schema.py",
     "reflowfy/analytics/telemetry.py",
@@ -185,6 +187,7 @@ source = [
     "reflowfy/helm/reflowfy/templates/secret.yaml",
     "reflowfy/helm/reflowfy/templates/otel-collector.yaml",
     "reflowfy/helm/reflowfy/templates/worker.yaml",
+    "reflowfy/helm/reflowfy/templates/api.yaml",
 ]
 unit = [
     "tests/unit/test_analytics_schema.py::TestTelemetryTables::test_off_there_are_none",
@@ -263,6 +266,7 @@ unit = [
     "tests/unit/test_tracing.py::TestInstrumentFastapi::test_instrumentation_error_is_swallowed",
 ]
 e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list",
     "tests/e2e/cli/test_analytics_cli.py::test_a_database_of_an_older_version_is_brought_up_to_date",
     "tests/e2e/cli/test_analytics_cli.py::test_telemetry_has_a_database_of_its_own",
     "tests/e2e/cli/test_analytics_cli.py::test_a_changed_retention_is_marked_then_moved",
@@ -301,6 +305,7 @@ source = [
     "reflowfy/analytics/telemetry_queries.py",
     "reflowfy/analytics/queries.py",
     "reflowfy/contracts/analytics.py",
+    "reflowfy/contracts/jobs.py",
     "reflowfy/reflow_manager/analytics_routes.py",
     "reflowfy/api/manager_proxy.py",
 ]

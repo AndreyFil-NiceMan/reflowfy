@@ -3,14 +3,14 @@ import { CircleCheck, Eye, EyeOff } from 'lucide-react'
 import { Crumbs } from '../components/Crumbs'
 import { useToast } from '../components/overlays'
 import { setLevel, useStore } from '../api/store'
-import { KIBANA_URL } from '../api/analytics'
-import { LEVEL_LABEL } from '../components/levels'
+import { LEVEL_LABEL, useKibanaUrl } from '../components/levels'
 
 export function Settings() {
   const toast = useToast()
   const level = useStore((s) => s.level)
   const source = useStore((s) => s.source)
   const config = useStore((s) => s.config)
+  const kibana = useKibanaUrl()
   const [token, setToken] = useState('')
   const [show, setShow] = useState(false)
   const [tested, setTested] = useState<null | 'ok' | 'fail' | 'busy'>(null)
@@ -131,15 +131,21 @@ export function Settings() {
                   </tr>
                   <tr>
                     <td>Telemetry</td>
-                    <td className="mono">telemetry.collector.enabled</td>
-                    <td>Job trace waterfalls, pods, workers, log lines dropped</td>
+                    <td className="mono">telemetry.enabled</td>
+                    <td>Job traces, CPU and memory of each process, log lines dropped</td>
                   </tr>
                 </tbody>
               </table>
               <dl className="kv">
                 <dt>Logs</dt>
                 <dd>
-                  Kibana at <span className="mono">{KIBANA_URL}</span> (KIBANA_URL). Without it the “View logs” links are hidden.
+                  {kibana ? (
+                    <>
+                      Kibana at <span className="mono">{kibana}</span> (KIBANA_URL on the API)
+                    </>
+                  ) : (
+                    'KIBANA_URL is not set on the API, so the “View logs” links are hidden.'
+                  )}
                 </dd>
                 <dt>Retention</dt>
                 <dd>History 30 days · failed runs stay retryable in Postgres for 7 days</dd>

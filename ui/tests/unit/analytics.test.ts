@@ -8,7 +8,7 @@ import {
   RANGE_HOURS,
   slowestSteps,
   syncStreams,
-  systemPods,
+  systemUsage,
   traceIdOf,
 } from '../../src/api/analytics'
 import { EXECUTIONS, hash, jobAt, PIPELINES } from '../../src/api/mockData'
@@ -87,13 +87,14 @@ describe('pipeline history', () => {
 })
 
 describe('system', () => {
-  it('lists every pod and marks the busy workers', () => {
-    const pods = systemPods(3)
-    expect(pods).toHaveLength(11)
-    const workers = pods.filter((p) => p.service === 'worker')
-    expect(workers.filter((w) => w.detail.startsWith('busy'))).toHaveLength(3)
-    expect(workers[2].restarts).toBe(1)
-    expect(systemPods(0).filter((p) => p.detail === 'idle')).toHaveLength(6)
+  it('has each process, the busy workers busier, seen just now', () => {
+    const now = Date.parse('2026-12-22T10:00:00Z')
+    const { processes = [], dlq_depth } = systemUsage(3, now)
+    expect(processes).toHaveLength(10)
+    const cpu = processes!.filter((p) => p.service === 'worker').map((p) => p.cpu_cores.at(-1)!.value!)
+    expect(cpu.map((v) => v > 0.3)).toEqual([true, true, true, false, false, false])
+    expect(processes!.every((p) => p.last_seen_at === '2026-12-22T09:59:55.000Z')).toBe(true)
+    expect(dlq_depth).toHaveLength(60)
   })
 
   it('reports sync lag from the last sync', () => {
@@ -109,25 +110,26 @@ describe('job traces', () => {
     expect(traceIdOf('abc')).toBe(traceIdOf('abc'))
   })
 
-  it('drops a fast, successful, unsampled job', () => {
+  it('has none for a job not finished, nor a fast, successful, unsampled one', () => {
+    expect(jobTrace(job({ state: 'running' }), PIPELINES[0])).toMatchObject({ available: false, reason: 'the job has not finished' })
     const t = jobTrace(job({ job_id: idSampled(false), state: 'completed', duration_ms: 100 }), PIPELINES[0])
-    expect(t).toMatchObject({ kept: false, reason: null, spans: [] })
+    expect(t).toMatchObject({ available: false, reason: "this job's trace was not kept (sampling)" })
   })
 
-  it('keeps a failed job with its error on the send', () => {
+  it('has a failed job, its send marked with the error type', () => {
     const t = jobTrace(
-      job({ job_id: idSampled(false), state: 'failed', error_type: 'PermanentDestinationError', duration_ms: 2_000 }),
+      job({ job_id: idSampled(false), state: 'failed', error_type: 'PermanentDestinationError', duration_ms: 100 }),
       PIPELINES.find((p) => p.destination.type === 'api'),
     )
-    expect(t.reason).toBe('failed')
-    expect(t.spans[0]).toMatchObject({ name: 'process_job', status: 'error', depth: 0 })
-    const send = t.spans.find((s) => s.id === 'send')
-    expect(send?.attrs).toBe('exception.type=PermanentDestinationError')
-    expect(send?.events).toEqual(['record 14: HTTP 404 (not retried)'])
-    expect(t.spans.find((s) => s.id === 'send-1')?.name).toBe('send ApiDestination')
+    const spans = t.spans!
+    expect(t.traces).toEqual([{ trace_id: t.trace_id, error_type: 'PermanentDestinationError' }])
+    expect(spans[0]).toMatchObject({ name: 'process_job', failed: true, parent_span_id: null })
+    const send = spans.find((s) => s.name === 'destination.send')!
+    expect(send.attributes['exception.type']).toBe('PermanentDestinationError')
+    expect(spans.find((s) => s.name === 'send ApiDestination')?.parent_span_id).toBe(send.span_id)
   })
 
-  it('keeps a slow job and shows its steps, retries, skips and dedup', () => {
+  it('has a slow job with its steps, retries, skips and dedup', () => {
     const t = jobTrace(
       job(
         { job_id: idSampled(false), state: 'completed', duration_ms: 12_000 },
@@ -143,27 +145,39 @@ describe('job traces', () => {
       ),
       PIPELINES.find((p) => p.destination.type === 'kafka'),
     )
-    expect(t.reason).toBe('slow')
-    const enrich = t.spans.find((s) => s.name === 'transform enrich')
-    expect(enrich?.attrs).toBe('mode=per_record concurrency=8 in=10 out=9 skipped=1')
-    expect(enrich?.events).toEqual(['retry ×2 TimeoutError'])
-    expect(t.spans.find((s) => s.name === 'transform maybe')?.status).toBe('skipped')
-    expect(t.spans.some((s) => s.name === 'dedup')).toBe(true)
-    expect(t.spans.find((s) => s.id === 'send-1')?.name).toBe('send KafkaDestination')
-    expect(t.spans[0].attrs).toContain('outcome=skipped')
+    const named = (name: string) => t.spans!.find((s) => s.name === name)
+    expect(named('transform enrich')?.attributes).toEqual({ mode: 'per_record', concurrency: '8', records_in: '10', records_out: '9', records_skipped: '1' })
+    expect(named('transform enrich')?.events).toHaveLength(2)
+    expect(named('dedup')?.attributes).toEqual({ records_deduplicated: '3' })
+    expect(named('send KafkaDestination')).toBeDefined()
+    expect(named('process_job')?.attributes.outcome).toBe('skipped')
   })
 
-  it('keeps one job in ten, even without a pipeline', () => {
+  it('has one job in ten, even without a pipeline', () => {
     const t = jobTrace(job({ job_id: idSampled(true), state: 'completed', duration_ms: null }, { steps: [], records_deduplicated: 0 }), undefined)
-    expect(t.reason).toBe('sampled')
-    expect(t.spans.find((s) => s.id === 'send-1')).toMatchObject({ name: 'send ConsoleDestination', attrs: '' })
-    expect(t.spans[0].duration_ms).toBeGreaterThanOrEqual(1_000)
+    expect(t.available).toBe(true)
+    expect(t.spans!.some((s) => s.name === 'send ConsoleDestination')).toBe(true)
+    expect(t.spans![0].duration_ms).toBeGreaterThanOrEqual(1_000)
   })
 })
 
 describe('Kibana links', () => {
-  it('filters by job, else by execution', () => {
-    expect(kibanaLogsUrl({ job_id: 'j1' })).toContain(encodeURIComponent('job_id:"j1"'))
-    expect(kibanaLogsUrl({ execution_id: 'e1' })).toContain(encodeURIComponent('execution_id:"e1"'))
+  const read = (url: string) => {
+    const [page, state] = url.split('?')
+    const q = new URLSearchParams(state)
+    return { page, g: q.get('_g'), a: q.get('_a') }
+  }
+
+  it('filters by job over the time it ran, in the data view the dashboard ships', () => {
+    const { page, g, a } = read(kibanaLogsUrl('https://k/s/ops/', { job_id: 'j1' }, '2026-12-22T10:00:00Z', '2026-12-22T10:10:00Z'))
+    expect(page).toBe('https://k/s/ops/app/discover#/')
+    expect(g).toBe("(time:(from:'2026-12-22T09:59:00.000Z',to:'2026-12-22T10:15:00.000Z'))")
+    expect(a).toBe(`(index:'reflowfy-logs',query:(language:kuery,query:'job_id:"j1"'))`)
+  })
+
+  it('follows an execution still running up to now', () => {
+    const { g, a } = read(kibanaLogsUrl('https://k', { execution_id: 'e1' }, '2026-12-22T10:00:00Z', null))
+    expect(g).toContain('to:now')
+    expect(a).toContain('execution_id:"e1"')
   })
 })

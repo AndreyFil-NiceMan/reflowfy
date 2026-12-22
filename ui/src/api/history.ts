@@ -113,3 +113,11 @@ export async function daily(pipeline: string, range: RangeKey, maxDays: number, 
   for (let t = first; t <= now; t += step) rows.push({ at: new Date(t).toISOString(), jobs: jobsAt.get(t) ?? 0, failed: failedAt.get(t) ?? 0 })
   return rows
 }
+
+/** What a job did, span by span; `traceId`: one of its earlier runs, else the newest. */
+export const jobTrace = (jobId: string, traceId: string | null): Promise<A.JobTrace> =>
+  call('GET /analytics/jobs/{job_id}/trace', { job_id: jobId }, { query: { trace_id: traceId } })
+
+/** CPU, memory and dropped log lines of every process, over the last `hours`. */
+export const system = (hours: number, now = Date.now()): Promise<A.SystemUsage> =>
+  call('GET /analytics/system', none, { query: { from: new Date(now - hours * HOUR).toISOString() } })
