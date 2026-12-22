@@ -6,10 +6,11 @@ import json
 import logging
 import os
 import socket
+import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple, cast
-from fastapi import FastAPI, HTTPException, Depends, Query, status, BackgroundTasks
+from fastapi import FastAPI, HTTPException, Depends, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
@@ -25,7 +26,13 @@ from reflowfy.core.api_auth import install_api_auth  # noqa: E402
 from reflowfy.reflow_manager.redaction import public_row, redact_row  # noqa: E402
 from reflowfy.observability.context import bind_log_context  # noqa: E402
 from reflowfy.observability.logging import setup_logging  # noqa: E402
-from reflowfy.reflow_manager.database import get_db, init_db, engine, SessionLocal  # noqa: E402
+from reflowfy.reflow_manager.database import (  # noqa: E402
+    DBRoute,
+    SessionLocal,
+    engine,
+    get_db,
+    init_db,
+)
 from reflowfy.reflow_manager.rate_scheduler import router as budget_router  # noqa: E402
 from reflowfy.reflow_manager.manager import ReflowManager  # noqa: E402
 from reflowfy.reflow_manager.execution import ExecutionManager  # noqa: E402
@@ -83,6 +90,9 @@ app = FastAPI(
     version=__version__,
     lifespan=lifespan,
 )
+
+# Set before the first route: see DBRoute (plain `def`, connection back before the answer).
+app.router.route_class = DBRoute
 
 # Optional bearer token (REFLOWFY_API_TOKEN). Added before CORS so CORS stays outermost
 # and a 401 still carries its headers.
@@ -172,7 +182,7 @@ async def health_check() -> Any:
 
 
 @app.get("/pipelines/{pipeline_name}")
-async def get_pipeline(pipeline_name: str) -> Dict[str, Any]:
+def get_pipeline(pipeline_name: str) -> Dict[str, Any]:
     """Get metadata for a registered pipeline by name."""
     from reflowfy.core.registry import pipeline_registry
 
@@ -189,7 +199,7 @@ async def get_pipeline(pipeline_name: str) -> Dict[str, Any]:
 
 
 @app.get("/pipelines")
-async def list_pipelines() -> List[Dict[str, Any]]:
+def list_pipelines() -> List[Dict[str, Any]]:
     """List all registered pipelines."""
     from reflowfy.core.registry import pipeline_registry
 
@@ -200,7 +210,7 @@ async def list_pipelines() -> List[Dict[str, Any]]:
 
 
 @app.patch("/executions/{execution_id}/state")
-async def update_execution_state(
+def update_execution_state(
     execution_id: str,
     request: UpdateExecutionStateRequest,
     manager: ReflowManager = Depends(get_reflow_manager),
@@ -261,7 +271,7 @@ def _already_finished(execution_id: str) -> HTTPException:
 
 
 @app.post("/executions/{execution_id}/cancel")
-async def cancel_execution(
+def cancel_execution(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
@@ -292,7 +302,7 @@ async def cancel_execution(
 
 
 @app.patch("/executions/{execution_id}/rate-limit")
-async def change_rate_limits(
+def change_rate_limits(
     execution_id: str,
     request: ChangeRateLimitsRequest,
     manager: ReflowManager = Depends(get_reflow_manager),
@@ -322,7 +332,7 @@ async def change_rate_limits(
 
 
 @app.post("/executions/{execution_id}/pause")
-async def pause_execution(
+def pause_execution(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
@@ -344,9 +354,8 @@ async def pause_execution(
 
 
 @app.post("/executions/{execution_id}/resume")
-async def resume_execution(
+def resume_execution(
     execution_id: str,
-    background_tasks: BackgroundTasks,
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
     """Resume a paused execution: mark it running and restart its dispatch loop.
@@ -369,14 +378,13 @@ async def resume_execution(
             detail=f"Execution '{execution_id}' is not paused",
         )
 
-    background_tasks.add_task(_resume_execution_sync, execution_id)
+    _in_own_thread(_resume_execution_sync, execution_id)
     return {"message": "Execution resumed", "execution": _live_row(manager, execution)}
 
 
 @app.post("/executions/{execution_id}/retry-failed")
-async def retry_failed_jobs(
+def retry_failed_jobs(
     execution_id: str,
-    background_tasks: BackgroundTasks,
     error_contains: Optional[str] = None,
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
@@ -406,12 +414,12 @@ async def retry_failed_jobs(
     # new loop. Deciding from the state read above left it `running` with no loop when
     # the loop ended in between.
     if requeued and manager.execution_manager.reopen_execution(execution_id) is not None:
-        background_tasks.add_task(_resume_execution_sync, execution_id)
+        _in_own_thread(_resume_execution_sync, execution_id)
     return {"execution_id": execution_id, "requeued": requeued}
 
 
 @app.get("/executions")
-async def list_executions(
+def list_executions(
     pipeline: Optional[str] = None,
     state: Optional[str] = None,
     limit: int = Query(50, ge=1, le=500),
@@ -486,6 +494,10 @@ def _require_execution(manager: ReflowManager, execution_id: str) -> None:
         )
 
 
+#: Most failed jobs one ``/errors`` answer holds: 200k of them took the manager 2 GB.
+MAX_ERRORS = 1000
+
+
 def _job_error_row(job: Any) -> Dict[str, Any]:
     from reflowfy.core.secrets import mask_error_text
 
@@ -523,7 +535,7 @@ def _job_page(
 
 
 @app.get("/executions/{execution_id}/jobs")
-async def get_jobs(
+def get_jobs(
     execution_id: str,
     state: Optional[str] = None,
     limit: Optional[int] = Query(None, ge=1),
@@ -543,7 +555,7 @@ async def get_jobs(
 
 
 @app.get("/executions/{execution_id}/jobs/page")
-async def get_jobs_page(
+def get_jobs_page(
     execution_id: str,
     state: Optional[str] = None,
     limit: int = Query(100, ge=1, le=1000),
@@ -556,19 +568,30 @@ async def get_jobs_page(
 
 
 @app.get("/executions/{execution_id}/errors")
-async def get_execution_errors(
+def get_execution_errors(
     execution_id: str,
+    limit: int = Query(MAX_ERRORS, ge=1, le=MAX_ERRORS),
+    offset: int = Query(0, ge=0),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> List[Dict[str, Any]]:
-    """Get all failed jobs with their error messages and tracebacks."""
-    failed_jobs = manager.job_manager.get_job_errors(execution_id)
+    """Failed jobs with their error messages and tracebacks, oldest first, at most 1000.
+
+    ``limit``/``offset`` page through the rest; ``/errors/page`` says whether there is more.
+    """
+    failed_jobs = manager.job_manager.get_job_errors(execution_id, limit=limit, offset=offset)
+    if len(failed_jobs) == MAX_ERRORS:
+        logger.info(
+            "Answered the first %d failed jobs of the page asked for; the rest take `offset`",
+            MAX_ERRORS,
+            extra={"event": "execution_errors_capped", "execution_id": execution_id},
+        )
     if not failed_jobs:
         _require_execution(manager, execution_id)
     return [_job_error_row(job) for job in failed_jobs]
 
 
 @app.get("/executions/{execution_id}/errors/page")
-async def get_execution_errors_page(
+def get_execution_errors_page(
     execution_id: str,
     limit: int = Query(100, ge=1, le=1000),
     cursor: Optional[str] = Query(None, max_length=4096),
@@ -582,13 +605,12 @@ async def get_execution_errors_page(
 
 
 @app.post("/run", status_code=status.HTTP_202_ACCEPTED)
-async def run_pipeline(
+def run_pipeline(
     request: RunPipelineRequest,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """
-    Run a pipeline (async endpoint).
+    Run a pipeline.
 
     Returns immediately with 202 Accepted and execution details.
     Job splitting and dispatching happens in the background.
@@ -678,8 +700,8 @@ async def run_pipeline(
             },
         )
 
-        # Schedule job dispatching in background
-        background_tasks.add_task(
+        # Plan and dispatch in the background
+        _in_own_thread(
             _dispatch_pipeline_jobs,
             execution_id=execution_id,
             pipeline_name=request.pipeline_name,
@@ -726,6 +748,16 @@ async def run_pipeline(
         )
 
 
+def _in_own_thread(work: Callable[..., None], *args: Any, **kwargs: Any) -> None:
+    """Run ``work`` on a daemon thread of its own, for as long as its execution lives.
+
+    Never a request's background task or the event loop's executor: a run holds its thread
+    until it ends, so 40 open runs took every thread the routes have (``/cancel`` included),
+    recovery stopped at the executor's few (8 on 4 cores), and SIGTERM waited for them all.
+    """
+    threading.Thread(target=work, args=args, kwargs=kwargs, name="run", daemon=True).start()
+
+
 def _reset_pipeline_schedule_if_needed(db: Session, pipeline_name: str) -> None:
     """Recalculate next_run_at after a manual trigger for a scheduled pipeline."""
     from reflowfy.core.registry import pipeline_registry
@@ -750,7 +782,7 @@ def _dispatch_pipeline_jobs(
     mode: Optional[str] = None,
     enable_duplicate_records: Optional[bool] = None,
 ) -> None:
-    """Background task: plan and drive the execution ``/run`` just created."""
+    """On its own thread: plan and drive the execution ``/run`` just created."""
     drive_execution(
         SessionLocal(),
         lambda db: make_manager(db, mode=mode),
@@ -767,7 +799,7 @@ def _dispatch_pipeline_jobs(
 
 
 @app.get("/executions/{execution_id}/stats")
-async def get_execution_stats(
+def get_execution_stats(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
@@ -863,8 +895,6 @@ def _start_pipeline_scheduler() -> None:
 
 async def _recover_interrupted_executions() -> None:
     """Find and resume any executions that were interrupted by a crash."""
-    import asyncio
-
     db = SessionLocal()
     try:
         manager = make_manager(db)
@@ -903,12 +933,7 @@ async def _recover_interrupted_executions() -> None:
                     "state": execution.state,
                 },
             )
-            # Use run_in_executor to avoid blocking the event loop
-            asyncio.get_event_loop().run_in_executor(
-                None,  # Default executor
-                _resume_execution_sync,
-                execution.execution_id,
-            )
+            _in_own_thread(_resume_execution_sync, execution.execution_id)
 
         logger.info(
             "Scheduled %d execution(s) for recovery",
@@ -922,7 +947,7 @@ async def _recover_interrupted_executions() -> None:
 
 @bind_log_context("execution_id")
 def _resume_execution_sync(execution_id: str) -> None:
-    """Synchronously resume an execution (runs in thread pool)."""
+    """Resume an execution and drive it to its end (on its own thread)."""
     db = SessionLocal()
     try:
         manager = make_manager(db)

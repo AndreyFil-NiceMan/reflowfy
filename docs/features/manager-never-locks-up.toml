@@ -1,0 +1,80 @@
+feature = "The manager and the API keep answering whatever is open, asked for or stored"
+
+[[cover]]
+what = "Every run started, resumed, retried or recovered has a thread of its own, not one of the 40 the routes share or of the event loop's executor"
+source = ["reflowfy/reflow_manager/app.py"]
+unit = [
+    "tests/unit/test_manager_never_locks_up.py::test_more_open_runs_than_route_threads_leave_the_routes_answering",
+    "tests/unit/test_manager_never_locks_up.py::test_resume_and_retry_run_on_threads_of_their_own",
+    "tests/unit/test_manager_never_locks_up.py::test_a_restart_resumes_every_run_and_leaves_the_loops_executor_free",
+]
+e2e = [
+    "tests/e2e/test_manager_never_locks_up.py::test_open_runs_leave_every_route_answering",
+    "tests/e2e/test_reflow_manager.py::TestCrashRecovery::test_pipeline_recovers_after_manager_restart",
+]
+e2e_dist = ["tests/e2e_distributed/test_manager_never_locks_up.py::test_a_run_goes_through_while_more_runs_are_open_than_the_routes_have_threads"]
+[cover.observability]
+none = "Same outcomes on another thread: run_accepted, recovery_resume_scheduled and dispatch_failed already log each step."
+
+[[cover]]
+what = "Routes that use the database are plain `def` (an async one cannot be declared) and give the connection back in the handler's own thread"
+source = [
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/dlq_routes.py",
+    "reflowfy/reflow_manager/rate_scheduler.py",
+    "reflowfy/reflow_manager/schedule_routes.py",
+    "reflowfy/reflow_manager/stats_routes.py",
+]
+unit = [
+    "tests/unit/test_manager_never_locks_up.py::test_every_manager_route_is_a_plain_def_of_the_db_route_class",
+    "tests/unit/test_manager_never_locks_up.py::test_an_async_route_that_takes_a_session_cannot_be_declared",
+    "tests/unit/test_manager_never_locks_up.py::test_the_connection_is_back_before_the_handlers_thread_is",
+]
+e2e = ["tests/e2e/test_manager_never_locks_up.py::test_many_reads_at_once_leave_health_answering"]
+e2e_dist = ["tests/e2e_distributed/test_manager_never_locks_up.py::test_a_run_goes_through_while_more_runs_are_open_than_the_routes_have_threads"]
+e2e_exempt = { "reflowfy/reflow_manager/database.py:224-227" = "a route declared wrongly stops the service at import, so no running service reaches it; unit-tested (test_an_async_route_that_takes_a_session_cannot_be_declared)" }
+[cover.observability]
+none = "No new outcome: the same answers, without stopping the event loop."
+
+[[cover]]
+what = "GET /executions/{id}/errors answers at most 1000 failed jobs (limit/offset), and the public API forwards limit, offset and /errors/page"
+source = [
+    "reflowfy/api/execution_routes.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/job_manager.py",
+]
+unit = [
+    "tests/unit/test_manager_never_locks_up.py::test_errors_answers_at_most_a_page",
+    "tests/unit/test_api_execution_routes.py::test_errors_are_forwarded",
+    "tests/unit/test_api_execution_routes.py::test_pages_of_errors_are_forwarded",
+]
+e2e = [
+    "tests/e2e/test_manager_never_locks_up.py::test_failed_jobs_are_read_page_by_page",
+    "tests/e2e/test_manager_never_locks_up.py::test_errors_of_a_large_failed_run_are_capped",
+]
+e2e_dist = ["tests/e2e_distributed/test_manager_never_locks_up.py::test_the_errors_the_workers_wrote_are_read_page_by_page"]
+[cover.observability]
+logs = ["execution_errors_capped"]
+
+[[cover]]
+what = "The API waits for the manager's /run in a thread, not on its event loop"
+source = [
+    "reflowfy/api/app.py",
+    "reflowfy/api/routes.py",
+    "reflowfy/execution/distributed_executor.py",
+]
+unit = ["tests/unit/test_manager_never_locks_up.py::test_a_manager_that_does_not_answer_leaves_the_api_answering"]
+e2e = ["tests/e2e/test_manager_never_locks_up.py::test_open_runs_leave_every_route_answering"]
+e2e_dist = ["tests/e2e_distributed/test_manager_never_locks_up.py::test_the_errors_the_workers_wrote_are_read_page_by_page"]
+[cover.observability]
+none = "No new outcome: run_requested, run_finished and execution_submit_error already log each forwarded run."
+
+[[cover]]
+what = "A manual /run leaves a schedule that is already due to the scheduler's poll, instead of losing its cron run"
+source = ["reflowfy/reflow_manager/pipeline_scheduler.py"]
+unit = ["tests/unit/test_manager_app_routes.py::test_run_resets_the_schedule_of_a_scheduled_pipeline"]
+e2e = ["tests/e2e/test_manager_never_locks_up.py::test_a_manual_run_leaves_a_due_cron_run_alone"]
+e2e_dist = ["tests/e2e_distributed/test_manager_never_locks_up.py::test_a_manual_run_leaves_a_due_cron_run_alone"]
+[cover.observability]
+none = "The cron run now starts, and schedule_due and the scheduler's own logs show it as any other."
