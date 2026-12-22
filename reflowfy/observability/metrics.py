@@ -84,6 +84,14 @@ step_retries_total = Counter(
     ["pipeline", "step"],
 )
 
+# Sources read by the pipeline's own code in a job (source.fetch in a transformation or
+# hook), not the job's main source. source: the class name.
+source_fetches_total = Counter(
+    "reflowfy_source_fetches_total",
+    "Sources read by a pipeline's own code (source.fetch in a transformation or hook)",
+    ["pipeline", "source"],
+)
+
 # Seconds a job's sends waited for its pipeline's record rate limit (record_rate_limit):
 # tells a throttled run from a slow destination. Worker side, added once per job.
 record_rate_wait_seconds_total = Counter(

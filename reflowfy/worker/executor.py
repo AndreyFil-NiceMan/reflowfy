@@ -29,6 +29,7 @@ from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
 from reflowfy.core.record_rate import RecordRateStopped, delivery_scope
 from reflowfy.core.registry import pipeline_registry
+from reflowfy.core.literal import literal, literal_params, unmark_records
 from reflowfy.core.retry import count_retries
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.start_buffer import (
@@ -68,6 +69,7 @@ from reflowfy.observability import metrics
 from reflowfy.observability.context import log_context
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import extract_and_attach
+from reflowfy.sources.step_fetch import count_fetches, job_fetches
 from reflowfy.store.states import JobState
 from reflowfy.store.token_bucket import Grant, record_bucket_key
 
@@ -176,6 +178,10 @@ class WorkerExecutor(JobParking):
             metrics.record_rate_wait_seconds_total.labels(pipeline=pipeline).inc(
                 stats.record_rate_wait_seconds
             )
+        for source, fetched in stats.source_fetches.items():
+            metrics.source_fetches_total.labels(pipeline=pipeline, source=source).inc(
+                fetched["calls"]
+            )
         for step, retries in stats.step_retries.items():
             metrics.step_retries_total.labels(pipeline=pipeline, step=step).inc(retries)
         if (
@@ -268,7 +274,11 @@ class WorkerExecutor(JobParking):
                     # Step retries made during the job land on its stats as they happen;
                     # pipelines the job asks to start are collected, saved with its outcome.
                     stats.start_depth = _depth_of(metadata)
-                    with count_retries(stats.step_retries), collect_starts(stats.start_depth):
+                    with (
+                        count_retries(stats.step_retries),
+                        count_fetches(stats.source_fetches),
+                        collect_starts(stats.start_depth),
+                    ):
                         return await self._execute_job_inner(
                             job_payload, stats, execution_id, job_id, pipeline_name
                         )
@@ -508,9 +518,14 @@ class WorkerExecutor(JobParking):
                 "record_rate_parks": stats.record_rate_parks,
             },
         )
-        routed, destination, route = await resolve_destination_async(
-            pipeline, upcoming, plan.runtime_params
-        )
+        # Data, not templates: the saved plan is JSON, which does not keep the marks.
+        upcoming = await asyncio.to_thread(literal, upcoming)
+        plan.runtime_params.update(literal_params(pipeline, plan.runtime_params))
+        with job_fetches():
+            routed, destination, route = await resolve_destination_async(
+                pipeline, upcoming, plan.runtime_params
+            )
+        unmark_records(routed)
         drop_current(ORIGIN_DEFINE_DESTINATION)
         starts = current_buffer()
         if starts is not None:
@@ -591,12 +606,12 @@ class WorkerExecutor(JobParking):
         async def read(start: int, stop: int) -> List[Any]:
             first, last = start - plan.offset, stop - plan.offset
             if last <= len(plan.records):
-                return plan.records[first:last]
+                return await asyncio.to_thread(literal, plan.records[first:last])
             # A chunked plan loads one slice at a time.
             more = await self._load_park_plan(job_id, start, stop - start)
             if more is None:
                 raise ValueError("The parked job's saved records are gone")
-            return more.records
+            return await asyncio.to_thread(literal, more.records)
 
         slices.active, slices.read, slices.size = True, read, resume.window
         slices.total, slices.taken, slices.params = plan.total, sent, plan.runtime_params
@@ -1128,10 +1143,13 @@ class WorkerExecutor(JobParking):
                         with (
                             pipeline_step("define_destination", pipeline_name),
                             origin_scope(ORIGIN_DEFINE_DESTINATION),
+                            job_fetches(),
                         ):
                             # User code: off the loop, like the first call (job_runner).
                             destination = as_destination(
-                                await call_hook(pipeline.define_destination, kept, runtime_params)
+                                await call_hook(
+                                    pipeline.define_destination, literal(kept), runtime_params
+                                )
                             )
                 transformed_records = kept
                 stats.records_output = len(kept)

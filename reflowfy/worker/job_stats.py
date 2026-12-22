@@ -15,6 +15,7 @@ from reflowfy.observability.metrics import JobOutcome
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.record_steps import count_skip_reason
 from reflowfy.core.start_buffer import StartRequest
+from reflowfy.sources.step_fetch import add_fetches
 from reflowfy.store.states import JobState
 
 logger = get_logger("worker.executor")
@@ -56,6 +57,10 @@ class JobStats:
         # Step retries made inside this job (RetryConfig on a source, a transformation
         # or a destination): step name -> retries. Filled live by core.retry.count_retries.
         self.step_retries: Dict[str, int] = {}
+        # Sources the pipeline's own code read (a lookup in a transformation or in
+        # define_transformations): class -> calls, records, seconds. Filled live by
+        # sources.step_fetch.count_fetches.
+        self.source_fetches: Dict[str, Dict[str, Any]] = {}
         # job_retry (only for a pipeline that sets it): retries scheduled so far, and the
         # failures that led to them (type + short message, the last ERROR_HISTORY_MAX).
         self.retry_count: Optional[int] = None
@@ -192,6 +197,8 @@ class JobStats:
             # Only when a step retried, so other jobs' stats keep their shape: a job that
             # succeeded after retries must not look like a first-time success.
             **({"step_retries": dict(self.step_retries)} if self.step_retries else {}),
+            # Only when the pipeline's own code read a source.
+            **({"source_fetches": dict(self.source_fetches)} if self.source_fetches else {}),
             # Only with job_retry, so other jobs' stats keep their shape.
             **({"retry_count": self.retry_count} if self.retry_count is not None else {}),
             **({"error_history": self.error_history} if self.error_history is not None else {}),
@@ -327,6 +334,9 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
             summed[name] = round(total, 3) if isinstance(total, float) else total
         if summed:
             merged[key] = summed
+    fetches = add_fetches(previous.get("source_fetches") or {}, now.get("source_fetches") or {})
+    if fetches:
+        merged["source_fetches"] = fetches
     end = merged.get("end_time") or merged.get("start_time") or 0
     duration = max(0.0, end - (merged.get("start_time") or end))
     merged["duration_seconds"] = round(duration, 3)

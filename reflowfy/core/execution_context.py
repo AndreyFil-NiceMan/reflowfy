@@ -7,12 +7,15 @@ from typing import Any, Dict, List, Optional, Set, cast
 
 from jinja2 import (
     BaseLoader,
-    Environment,
     TemplateSyntaxError,
     Undefined,
     UndefinedError,
     select_autoescape,
 )
+from jinja2.exceptions import SecurityError
+from jinja2.sandbox import SandboxedEnvironment
+
+from reflowfy.core.literal import LiteralStr, literal
 
 
 def _empty_params() -> Dict[str, Any]:
@@ -166,7 +169,9 @@ class ParameterResolver:
     def __init__(self) -> None:
         # No HTML escaping, said explicitly: these templates fill source queries and
         # URLs, where escaping would change the value (``a&b`` → ``a&amp;b``).
-        self.env = Environment(
+        # Sandboxed: a value from outside can end up in a config string (an f-string
+        # around a record's field), and an open environment ran it as Python.
+        self.env = SandboxedEnvironment(
             loader=BaseLoader(),
             undefined=_FailsWhenRendered,
             autoescape=select_autoescape(enabled_extensions=(), default_for_string=False),
@@ -195,12 +200,19 @@ class ParameterResolver:
             items = cast(List[Any], obj)
             return [self.resolve(item, params) for item in items]
 
+        elif isinstance(obj, LiteralStr):
+            return obj
+
         elif isinstance(obj, str):
             # Check if string contains Jinja2 template syntax
             if "{{" in obj or "{%" in obj:
                 try:
                     template = self.env.from_string(obj)
-                    return template.render(**params)
+                    # Marked, so a slice that carries the rendered config to a worker is
+                    # not rendered a second time there.
+                    return literal(template.render(**params))
+                except SecurityError as e:
+                    raise ValueError(f"Not allowed in a template: {e}") from None
                 except TemplateSyntaxError as e:
                     raise ValueError(f"Invalid template syntax: {e}")
                 except UndefinedError as e:

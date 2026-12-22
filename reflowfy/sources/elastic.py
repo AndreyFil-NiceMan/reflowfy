@@ -9,9 +9,11 @@ from elasticsearch import Elasticsearch
 from elasticsearch.exceptions import ApiError
 from elastic_transport import TransportError
 
+from reflowfy.core.literal import literal
 from reflowfy.core.types import Record, Records, wrap_as_record
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.base import BaseSource
+from reflowfy.sources.step_fetch import MAX_THREADS, is_lookup, shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
@@ -399,10 +401,18 @@ class ElasticSource(BaseSource):
             # an https cluster (ssl_show_warn is only valid on https URLs).
             if url.lower().startswith("https://") and not verify_certs:
                 kwargs["ssl_show_warn"] = False
+
+            def create_shared() -> Elasticsearch:
+                # The client's default is 10: a step's other concurrent fetches would wait.
+                return Elasticsearch(**kwargs, connections_per_node=MAX_THREADS)
+
+            shared = shared_client(self, kwargs, create_shared, lambda client: client.close())
+            if shared is not None:
+                return shared
             self._client = Elasticsearch(**kwargs)
         return self._client
 
-    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> Records:
+    def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """
         Fetch data from Elasticsearch (local mode).
 
@@ -494,6 +504,21 @@ class ElasticSource(BaseSource):
             # document. ``limit`` (test/preview only) caps the sample early.
             page_size = min(limit, resolved_config["size"]) if limit else resolved_config["size"]
             scroll = resolved_config["scroll"]
+
+            if is_lookup(self):
+                # A lookup from the pipeline's own code: usually one page, so ask without
+                # a scroll (two requests more, and a cluster allows 500 open ones).
+                page = _body(
+                    client.search(
+                        index=resolved_config["index"],
+                        body=dict(resolved_config["base_query"]),
+                        size=page_size,
+                    )
+                )
+                hits = page["hits"]["hits"]
+                last = len(hits) < page_size or limit == page_size
+                if last and not page.get("timed_out"):  # timed out: the scroll reads it all
+                    return [_hit_record(hit) for hit in hits]
 
             raw = client.search(
                 index=resolved_config["index"],
@@ -686,7 +711,7 @@ class ElasticSource(BaseSource):
             if not buckets:
                 break
             sub = self._sub_source(resolved)
-            sub.config["composite_page"] = {"after": cursor, "size": page_size}
+            sub.config["composite_page"] = {"after": literal(cursor), "size": page_size}
             pages += 1
             yield sub
             if len(buckets) < page_size or not after_key:
@@ -849,8 +874,8 @@ class ElasticSource(BaseSource):
                 "mode": WINDOW_RANGE,
                 "field": field,
                 "order": order,
-                "after": after,
-                "upto": upto,
+                "after": literal(after),
+                "upto": literal(upto),
             }
             yield sub
         if missing:
@@ -1076,7 +1101,7 @@ class ElasticSource(BaseSource):
             ):
                 sub = self._sub_source(resolved)
                 sub.config["pit_id"] = pit_id
-                sub.config["window"] = {"search_after": start, "size": window_size}
+                sub.config["window"] = {"search_after": literal(start), "size": window_size}
                 yield sub
             return
 

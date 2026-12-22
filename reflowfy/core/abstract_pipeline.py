@@ -65,6 +65,7 @@ from reflowfy.core.exceptions import pipeline_step
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.planning import PlannedJob, ResolvedPlan
+from reflowfy.core.literal import literal_params
 from reflowfy.core.query_loader import QueryLoaderMixin
 from reflowfy.core.runtime_params import P, Param, RuntimeParams
 from reflowfy.core.registry import pipeline_registry
@@ -1171,7 +1172,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         Raises:
             ValueError: the params are invalid.
         """
-        params = self.apply_defaults(runtime_params)
+        # The caller's values are data: one a hook puts into a query is not a template.
+        params = cast(P, literal_params(self, cast(Any, self.apply_defaults(runtime_params))))
         errors = self.validate_parameters(params)
         if errors:
             raise ValueError(f"Invalid parameters: {'; '.join(errors)}")

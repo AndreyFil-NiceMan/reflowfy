@@ -12,15 +12,20 @@ import inspect
 import re
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple, Union, cast
 
-from jinja2 import BaseLoader, Environment, TemplateSyntaxError, Undefined, UndefinedError
+from jinja2 import BaseLoader, TemplateSyntaxError, Undefined, UndefinedError
+from jinja2.exceptions import SecurityError
+from jinja2.sandbox import SandboxedEnvironment
 from sqlalchemy import bindparam, create_engine, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.pool import QueuePool
 from sqlalchemy.sql.elements import BindParameter, TextClause
 
 from reflowfy.core.execution_context import parameter_resolver
+from reflowfy.core.literal import unmarked
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.sources.base import BaseSource
+from reflowfy.sources.step_fetch import MAX_THREADS, shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
@@ -381,12 +386,14 @@ def render_sql_template(
 
     # Autoescape on: every value is a bind placeholder or a validated identifier, neither
     # of which contains a character HTML-escaping would touch, so it changes nothing here.
-    env = Environment(loader=BaseLoader(), finalize=finalize, autoescape=True)
+    env = SandboxedEnvironment(loader=BaseLoader(), finalize=finalize, autoescape=True)
     env.filters["ident"] = _ident_filter
     try:
         rendered = env.from_string(template).render(**runtime_params)
     except TemplateSyntaxError as e:
         raise SqlTemplateError(f"Invalid template syntax in query: {e}") from e
+    except SecurityError as e:
+        raise SqlTemplateError(f"Not allowed in a query template: {e}") from None
     except UndefinedError as e:
         raise SqlTemplateError(f"Missing required parameter in query: {e}") from e
     return _BindPlacer(rendered, values).place()
@@ -554,7 +561,29 @@ class SqlSource(BaseSource):
             # round-trips through SourceFactory); hand only those to SQLAlchemy.
             engine_kwargs = self._engine_kwargs()
             engine_kwargs.setdefault("pool_pre_ping", True)
-            self._engine = create_engine(self.config["connection_url"], **engine_kwargs)
+            url = make_url(self.config["connection_url"])
+
+            def create_shared() -> Engine:
+                extra: Dict[str, Any] = {}
+                own_pool = {"pool", "poolclass", "max_overflow"} & set(engine_kwargs)
+                if not own_pool and issubclass(
+                    cast(Any, url.get_dialect()).get_pool_class(url), QueuePool
+                ):
+                    # A step's concurrent fetches each get a connection: at the default 15
+                    # the others would wait, and fail after 30 s behind slow queries.
+                    extra["max_overflow"] = MAX_THREADS
+                return create_engine(url, **engine_kwargs, **extra)
+
+            in_memory = url.database in (None, "", ":memory:")
+            # A database in memory belongs to its engine: another one would be empty.
+            if not (in_memory and url.get_backend_name() in ("sqlite", "duckdb")):
+                settings = [url.render_as_string(hide_password=False), engine_kwargs]
+                shared = shared_client(
+                    self, settings, create_shared, lambda engine: engine.dispose()
+                )
+                if shared is not None:
+                    return shared
+            self._engine = create_engine(url, **engine_kwargs)
         return self._engine
 
     def resolve_parameters(self, runtime_params: Dict[str, Any]) -> Dict[str, Any]:
@@ -578,7 +607,7 @@ class SqlSource(BaseSource):
                 )
             binds.update(rendered_binds)
         resolved["query"] = strip_trailing_semicolon(query)
-        resolved["params"] = binds
+        resolved["params"] = {k: unmarked(v) for k, v in binds.items()}
         if resolved.get("id_column"):
             id_column = validate_identifier(resolved["id_column"], "id_column")
             if "." in id_column:
@@ -592,7 +621,7 @@ class SqlSource(BaseSource):
         self._resolved_config = resolved
         return resolved
 
-    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> Records:
+    def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """
         Fetch data from SQL database (local mode).
 

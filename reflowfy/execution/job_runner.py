@@ -44,6 +44,7 @@ from reflowfy.core.exceptions import (
     TransformationError,
     pipeline_step,
 )
+from reflowfy.core.literal import literal, literal_params, own_records, unmark_records
 from reflowfy.core.planning import PlannedJob
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
@@ -65,6 +66,7 @@ from reflowfy.execution.transformation_runner import (
     per_record_steps,
 )
 from reflowfy.observability.logging import get_logger
+from reflowfy.sources.step_fetch import job_fetches, main_source
 from reflowfy.core.record_steps import count_skip_reason, skip_log_extra, top_skip_reasons
 
 logger = get_logger("execution.job_runner")
@@ -277,6 +279,12 @@ def _set_pushed_records(pipeline: Any, records: List[Any], runtime_params: Dict[
         runtime_params[PUSHED_RECORDS] = copy.deepcopy(records)
 
 
+def _as_records(raw: List[Any]) -> List[Any]:
+    """JSON-safe, and marked as data: a record's value put into the query of a source a
+    transformation builds must not run as a template."""
+    return literal(to_json_safe(raw))
+
+
 async def fetch_records(source: Any, runtime_params: Dict[str, Any]) -> List[Any]:
     """One job's records from its source, as a JSON-safe list.
 
@@ -299,13 +307,13 @@ async def fetch_records(source: Any, runtime_params: Dict[str, Any]) -> List[Any
             return materialize_fetch(fetched, source)
 
         raw = await retry_async(fetch_async, retry, step=step)
-        return await asyncio.to_thread(to_json_safe, raw)
+        return await asyncio.to_thread(_as_records, raw)
 
     def fetch() -> List[Any]:
         return materialize_fetch(source.fetch(runtime_params), source)
 
     raw = await retry_async(lambda: run_in_thread(fetch), retry, step=step)
-    return await asyncio.to_thread(to_json_safe, raw)
+    return await asyncio.to_thread(_as_records, raw)
 
 
 def run_job_records(
@@ -464,7 +472,7 @@ async def _run_slice(
         applied.extend(steps)
         slices.taken += len(window)
         taken.extend(window)
-        return window, transformed
+        return window, await asyncio.to_thread(own_records, transformed)
 
     while True:
         runtime_params.clear()
@@ -536,11 +544,14 @@ async def resume_job_slice_async(
 ) -> Tuple[List[Any], List[Any], List[AppliedStep], Any]:
     """:func:`run_job_records_async` for the next slice of a job already fetched."""
     applied: List[AppliedStep] = []
+    # The marks did not survive the job row (the slice's records: ``slices.read``).
+    slices.params = await asyncio.to_thread(literal_params, pipeline, slices.params)
     try:
-        with attempt_scope():
+        with job_fetches(), attempt_scope():
             taken, routed, destination = await _run_slice(pipeline, slices, runtime_params, applied)
     except SkipJob as exc:
         return _dropped(pipeline, exc, applied, runtime_params)
+    await asyncio.to_thread(unmark_records, routed)
     return taken, routed, applied, destination
 
 
@@ -585,10 +596,25 @@ async def run_job_records_async(
     With ``slices`` (the worker, under a record rate limit) only the job's first slice
     is transformed when the job can be sliced: ``slices.active`` says so afterwards.
     """
+    # The marks did not survive the job message.
+    runtime_params.update(await asyncio.to_thread(literal_params, pipeline, runtime_params))
+    with job_fetches():
+        return await _run_job(source, pipeline, runtime_params, limit, routing_window, slices)
+
+
+async def _run_job(
+    source: Any,
+    pipeline: Any,
+    runtime_params: Dict[str, Any],
+    limit: Optional[int],
+    routing_window: Optional[Tuple[int, List[Any]]],
+    slices: Optional[JobSlices],
+) -> Tuple[List[Any], List[Any], List[AppliedStep], Any]:
+    """:func:`run_job_records_async`, inside the job's :func:`job_fetches`."""
     name = getattr(pipeline, "name", "<unknown>")
     steps: List[AppliedStep] = []  # what ran so far, reported even if the job is dropped
     try:
-        with pipeline_step("source fetch", name):
+        with pipeline_step("source fetch", name), main_source(source):
             records = await fetch_records(source, runtime_params)
         if limit is not None:
             records = records[:limit]
@@ -611,6 +637,7 @@ async def run_job_records_async(
                     _, routed, destination = await _run_slice(
                         pipeline, slices, runtime_params, steps
                     )
+                await asyncio.to_thread(unmark_records, routed)
                 return records, routed, steps, destination
             except _StepsChanged:
                 steps.clear()
@@ -623,6 +650,7 @@ async def run_job_records_async(
         )
         applied = checks + applied
         steps = applied
+        transformed_records = await asyncio.to_thread(own_records, transformed_records)
         if routing_window is not None:
             size, remainder = routing_window
             remainder.extend(transformed_records[size:])
@@ -634,4 +662,5 @@ async def run_job_records_async(
             applied.append(route)
     except SkipJob as exc:
         return _dropped(pipeline, exc, steps, runtime_params)
+    await asyncio.to_thread(unmark_records, transformed_records)
     return records, transformed_records, applied, destination

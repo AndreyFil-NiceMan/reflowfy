@@ -36,7 +36,7 @@ class StaticSource(BaseSource):
         # pushed list printed whole (and its values) on that line.
         return f"StaticSource({len(self.config['records'])} records)"
 
-    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> List[Any]:
+    def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> List[Any]:
         """Return the in-memory records (honoring ``limit`` if given)."""
         records: List[Any] = self.config["records"]
         if limit is not None:
