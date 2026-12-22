@@ -782,3 +782,17 @@ def test_a_copy_of_what_has_no_deep_copy_is_shallow() -> None:
     value = {"lock": threading.Lock(), "a": 1}
     copied = _copy(value)
     assert copied == value and copied is not value
+
+
+async def test_records_changed_by_define_transformations_keep_the_job_whole(
+    db, db_file, monkeypatch
+):
+    def steps(records: Any, params: Any) -> Any:
+        for record in records:
+            record["total"] = len(records)
+        return [enlarge]
+
+    out = _Sent()
+    _use(monkeypatch, out, steps)
+    assert (await _finish(db, db_file, _payload())).state == "completed"
+    assert [r["total"] for r in out.sent] == [12] * 12

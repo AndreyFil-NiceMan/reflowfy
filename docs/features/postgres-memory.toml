@@ -70,6 +70,7 @@ unit = [
     "tests/unit/test_transform_per_slice.py::test_a_step_that_remembers_records_keeps_the_job_whole",
     "tests/unit/test_transform_per_slice.py::test_an_answer_kept_in_the_pushed_records_keeps_the_job_whole",
     "tests/unit/test_transform_per_slice.py::test_what_json_changes_is_not_saved_untransformed",
+    "tests/unit/test_transform_per_slice.py::test_records_changed_by_define_transformations_keep_the_job_whole",
     "tests/unit/test_transform_per_slice.py::test_params_counted_from_the_batch_keep_the_job_whole",
     "tests/unit/test_transform_per_slice.py::test_a_router_that_changes_its_records_routes_clean_ones_again",
     "tests/unit/test_transform_per_slice.py::test_a_copy_of_what_has_no_deep_copy_is_shallow",

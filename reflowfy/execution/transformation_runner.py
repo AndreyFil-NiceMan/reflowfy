@@ -227,9 +227,10 @@ async def per_record_steps(
             key: pushed[key] if key in pushed else copy.deepcopy(value)
             for key, value in runtime_params.items()
         }
-        steps = as_transformations(
-            await call_hook(pipeline.define_transformations, copy.deepcopy(part), params)
-        )
+        given = await asyncio.to_thread(copy.deepcopy, part)
+        steps = as_transformations(await call_hook(pipeline.define_transformations, given, params))
+        if given != part:
+            raise ValueError("define_transformations changed the records")  # answers: None
         # What the answer wrote for its steps to read (a total of the batch) counts too.
         written = {k: v for k, v in params.items() if k not in pushed or v is not pushed[k]}
         return steps, written

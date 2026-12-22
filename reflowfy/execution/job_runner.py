@@ -17,7 +17,19 @@ import copy
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, cast
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+    TypeVar,
+    cast,
+)
 
 from reflowfy.core.async_utils import call_hook, run_coroutine_sync
 from reflowfy.core.execution_context import ExecutionContext, build_flat_runtime_params
@@ -51,6 +63,8 @@ from reflowfy.observability.logging import get_logger
 from reflowfy.core.record_steps import count_skip_reason, skip_log_extra, top_skip_reasons
 
 logger = get_logger("execution.job_runner")
+
+_T = TypeVar("_T")
 
 RECORD_TYPE_STEP = "record_type"
 """Name of the :class:`AppliedStep` that reports the ``record_type`` check."""
@@ -409,7 +423,7 @@ class JobSlices:
         )
 
 
-def _copy(value: Any) -> Any:
+def _copy(value: _T) -> _T:
     """A deep copy; a shallow one when a step put something in it that has none (a client)."""
     try:
         return copy.deepcopy(value)
@@ -438,7 +452,7 @@ async def _run_slice(
         assert slices.read is not None
         window = await slices.read(slices.taken, stop)
         transformed, steps = await apply_transformations_iteratively_async(
-            pipeline, copy.deepcopy(window), runtime_params
+            pipeline, await asyncio.to_thread(copy.deepcopy, window), runtime_params
         )
         slices.check_steps(steps)
         applied.extend(steps)
@@ -459,7 +473,12 @@ async def _run_slice(
         job_starts = current_buffer()
         starts = StartBuffer(job_starts.depth if job_starts else 0, job_starts)
         # The hook and a router may change both, and may be called again for the whole job.
-        clean, params = (_copy(transformed), _copy(runtime_params)) if more else ([], {})
+        clean: List[Any] = []
+        params: Dict[str, Any] = {}
+        if more:
+            clean, params = await asyncio.to_thread(
+                lambda: (_copy(transformed), _copy(runtime_params))
+            )
         with collect_starts(buffer=starts):
             routed, destination, route = await resolve_destination_async(
                 pipeline, transformed, runtime_params

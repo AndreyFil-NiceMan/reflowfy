@@ -91,6 +91,8 @@ class SlicePipeline(AbstractPipeline[Any]):
             raise KeyError("mode")
         if runtime_params["mode"] == "late_batch" and runtime_params.get("ran"):
             return [step, batch]
+        if runtime_params["mode"] == "marks":
+            records[0]["marked"] = True
         if runtime_params["mode"] == "pushed":
             runtime_params["pushed_records"][0]["seen"] = True
         if runtime_params["mode"] == "later" and runtime_params.get("more"):
@@ -350,6 +352,7 @@ async def test_a_failed_slice_is_counted_when_it_is_sent(case, monkeypatch):
 @pytest.mark.parametrize(
     "mode, params",
     [
+        ("marks", {}),  # define_transformations changes the records
         ("pushed", {"pushed_records": [{"id": 0}]}),  # an answer changes them
         ("plain", {"rates": {1: "one"}}),  # JSON makes the key a string
     ],
