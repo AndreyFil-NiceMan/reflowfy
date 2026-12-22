@@ -29,6 +29,57 @@ def test_a_forgotten_return_names_the_hook_and_its_line(project, hook, body, say
     assert "job_runner.py" not in result.text and "abstract_pipeline.py" not in result.text
 
 
+def test_a_push_pipeline_and_a_decorated_hook_point_at_the_def(project):
+    forgot = {"base": "PushPipeline", "define_source": "mock_source(data=[{'id': 1}])"}
+    path = project.write_pipeline("orders", pipeline("orders", **forgot))
+    text = path.read_text().replace("    def define_source", "    @override\n    def define_source")
+    path.write_text("from typing_extensions import override\n" + text)
+    lines = path.read_text().splitlines()
+    line = next(n for n, text in enumerate(lines, 1) if "def define_source" in text)
+
+    args = ("--no-input", "--dry-run", "-p", 'records=[{"id": 1}]')
+    result = project.cli("test", "orders", *args)
+
+    assert result.code == 1, str(result)
+    assert "Orders.define_source returned None" in flat(result), str(result)
+    assert f"orders.py:{line} in define_source" in flat(result), str(result)
+
+
+def test_an_ordinary_error_in_a_step_still_points_at_its_line(project):
+    text = pipeline("orders", define_transformations="return [Tax()]").replace(
+        "class Orders(",
+        "class Tax(BaseTransformation):\n"
+        '    name = "tax"\n\n'
+        "    def apply(self, records: Any, runtime_params: Any) -> Any:\n"
+        '        raise KeyError("rate")\n\n\nclass Orders(',
+    )
+    text = "from reflowfy import BaseTransformation\n" + text
+    path = project.write_pipeline("orders", text)
+    line = 1 + path.read_text().splitlines().index('        raise KeyError("rate")')
+
+    result = project.cli("test", "orders", "--no-input", "--dry-run")
+
+    assert result.code == 1, str(result)
+    assert f"orders.py:{line} in apply" in flat(result), str(result)
+
+
+def test_the_projects_own_tests_say_a_forgotten_return_too(project):
+    project.write_pipeline("orders", pipeline("orders", define_source="mock_source(data=[])"))
+    project.write(
+        "tests/test_orders.py",
+        """
+        from reflowfy.testing import run_pipeline
+
+
+        def test_orders():
+            error = str(run_pipeline("orders").error)
+            assert "Orders.define_source returned None (did it forget `return`?)" in error
+        """,
+    )
+    result = project.pytest("tests/test_orders.py")
+    assert result.code == 0, str(result)
+
+
 def test_a_plain_function_as_a_step_says_to_decorate_it(project):
     body = "return [lambda records, params: records]"
     project.write_pipeline("orders", pipeline("orders", define_transformations=body))
@@ -98,6 +149,11 @@ def test_a_failed_import_is_one_line_with_the_authors_line(project):
         assert "No module named 'pandaz' (line 3)" in flat(result), str(result)
         assert "Traceback" not in result.text and "importlib" not in result.text
 
+    project.write_pipeline("orders", "def (:\n")
+    result = project.cli("validate")
+    assert "SyntaxError: invalid syntax (orders.py, line 1)" in flat(result), str(result)
+    project.write_pipeline("orders", "import pandaz\n")
+
     loud = project.cli("test", "my_pipeline", "--no-input", "-v")
     assert "Traceback" in loud.text, str(loud)
 
@@ -132,3 +188,10 @@ def test_a_setting_the_author_reads_is_not_a_misspelling(project):
 
     assert project.cli("test", "orders", "--no-input", "--dry-run").code == 0
     assert project.cli("validate").code == 0
+
+    # Read by a helper the hook imports only when it runs.
+    lazy = "from limits import pick; return pick(self)"
+    project.write("src/limits.py", "def pick(p): return p.rate_limits['eu']\n")
+    project.write_pipeline("orders", text.replace(reads, lazy))
+    assert project.cli("validate").code == 0
+    assert project.cli("test", "orders", "--no-input", "--dry-run").code == 0

@@ -17,7 +17,10 @@ from tests.e2e.cli.conftest import WEBHOOK, live_env
 def test_a_hook_that_returned_nothing_usable_is_shown_at_its_line(project):
     for hook, body, says in cases.FORGOTTEN:
         cases.test_a_forgotten_return_names_the_hook_and_its_line(project, hook, body, says)
+    cases.test_a_push_pipeline_and_a_decorated_hook_point_at_the_def(project)
     cases.test_a_plain_function_as_a_step_says_to_decorate_it(project)
+    cases.test_an_ordinary_error_in_a_step_still_points_at_its_line(project)
+    cases.test_the_projects_own_tests_say_a_forgotten_return_too(project)
 
 
 def test_a_misspelled_name_is_refused_and_the_authors_own_is_not(project):

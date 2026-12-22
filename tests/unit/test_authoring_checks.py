@@ -1,6 +1,7 @@
 """Mistakes Python accepts in a pipeline's code (core/authoring_checks.py)."""
 
 import functools
+import importlib
 import logging
 import sys
 import types
@@ -216,6 +217,32 @@ class TestReadByTheAuthor:
         self._file(project_dir, "import ac_helper\n")
         pipeline_discovery.discover_and_load_pipelines()
         assert self._problems() == []
+
+    def test_read_by_a_helper_a_hook_imports_when_it_runs(self, project_dir: Path) -> None:
+        (project_dir.parent / "ac_helper.py").write_text("def eu(p): return p.rate_limits['eu']\n")
+        lazy = "    def define_rate_limit(self, params):\n        import ac_helper\n"
+        self._file(project_dir, lazy + "        return ac_helper.eu(self)\n")
+        pipeline_discovery.discover_and_load_pipelines()
+        assert "ac_helper" not in sys.modules
+        assert self._problems() == []
+
+    def test_read_by_the_installed_package_of_its_base(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        site = tmp_path / "site-packages"
+        (site / "ac_lib" / "deep").mkdir(parents=True)
+        (site / "ac_lib" / "base.py").write_text("class Base: pass\n")
+        (site / "ac_lib" / "deep" / "steps.py").write_text("def f(p): return p.rate_limits\n")
+        (site / "ac_other.py").write_text("def f(p): return p.ratelimit\n")
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.chdir(site.parent)
+        base = importlib.import_module("ac_lib.base").Base
+        try:
+            assert checks._reads(base, "rate_limits")
+            assert not checks._reads(base, "ratelimit")
+        finally:
+            for name in ("ac_lib", "ac_lib.base"):
+                del sys.modules[name]
 
     def test_only_setting_it_is_not_reading_it(self, project_dir: Path) -> None:
         self._file(project_dir, "    def __init__(self):\n        self.rate_limits = {}\n")

@@ -13,6 +13,7 @@ import os
 import sys
 import types
 from difflib import SequenceMatcher
+from pathlib import Path
 from traceback import FrameSummary, extract_tb
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Set
 
@@ -105,24 +106,48 @@ def _reads(cls: type, name: str) -> bool:
     Read from the source, not the objects: a step that reads ``Orders.rate_limits``, a
     class body or a cached property leave no plain function to look into.
     """
-    own = {vars(sys.modules[b.__module__]).get("__file__") for b in _authors_classes(cls)}
-    return any(name in _names_read(f) for f in loaded_files() if f in own or _in_project(f))
+    files = {f for f in loaded_files() if _in_project(f)}
+    for base in _authors_classes(cls):
+        files |= _source_files(base)
+    return any(name in _names_read(path) for path in files)
 
 
 def loaded_files() -> Set[str]:
     """The files of the modules imported so far."""
     modules: List[object] = list(sys.modules.values())  # a program may put anything there
-    return {str(vars(m).get("__file__")) for m in modules if isinstance(m, types.ModuleType)}
+    return {str(m.__dict__.get("__file__")) for m in modules if type(m) is types.ModuleType}
 
 
 def _authors_classes(cls: type) -> List[type]:
     return [
         base
         for base in cls.__mro__
-        if base.__module__ in sys.modules
+        if type(sys.modules.get(base.__module__)) is types.ModuleType
         and base is not object
         and not base.__module__.startswith("reflowfy.")
     ]
+
+
+def _source_files(cls: type) -> Set[str]:
+    """The class's file and those it may import beside it, loaded yet or not: a hook can
+    import its helper when it runs. For a package from
+    elsewhere (installed, shared), that package alone."""
+    file = str(vars(sys.modules[cls.__module__]).get("__file__"))
+    package = cls.__module__.split(".")
+    if len(package) == 1:  # a file loaded by its path: nothing beside it is importable
+        return {file}
+    root = Path(file).parents[len(package) - 2 + (Path(file).name == "__init__.py")]
+    if _in_project(str(root)):
+        root = root.parent  # src/, which holds pipelines/
+    found = {file}
+    for folder, inner, names in os.walk(root):
+        inner[:] = [d for d in inner if not d.startswith(".") and d not in _NOT_SOURCE]
+        found |= {os.path.join(folder, name) for name in names if name.endswith(".py")}
+    return found
+
+
+#: Folders of a project that hold other people's code.
+_NOT_SOURCE = frozenset({"venv", "node_modules", "site-packages", "__pycache__"})
 
 
 def _names_read(path: str) -> Set[str]:

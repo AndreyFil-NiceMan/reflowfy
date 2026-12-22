@@ -114,9 +114,7 @@ class TestOptions:
         assert [r["v"] for r in out] == [11, 12]
 
     def test_a_per_record_step_gets_its_options(self):
-        out, _ = apply_transformations_iteratively(
-            _Pipeline([label(prefix="u-")]), _records(2), {}
-        )
+        out, _ = apply_transformations_iteratively(_Pipeline([label(prefix="u-")]), _records(2), {})
         assert [r["label"] for r in out] == ["u-0", "u-1"]
 
     def test_options_are_kept_on_the_instance(self):
@@ -369,7 +367,14 @@ class TestPerRecordStepContract:
         out, _ = await apply_transformations_iteratively_async(
             _Pipeline([explode()]), _records(4), {}
         )
-        assert [(r["id"], r["copy"]) for r in out] == [(1, 0), (2, 0), (2, 1), (3, 0), (3, 1), (3, 2)]
+        assert [(r["id"], r["copy"]) for r in out] == [
+            (1, 0),
+            (2, 0),
+            (2, 1),
+            (3, 0),
+            (3, 1),
+            (3, 2),
+        ]
 
     async def test_the_decorated_form_is_checked_too(self):
         @transformation("ut_contract_decorated_bad", per_record=True)
