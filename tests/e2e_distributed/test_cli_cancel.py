@@ -245,3 +245,22 @@ def test_run_reuses_the_build_cache_and_says_where_the_stack_is(project: Any) ->
     from tests.e2e.cli.test_run_stack import check_run_build_and_addresses
 
     check_run_build_and_addresses(project)
+
+
+def test_finding_the_way_in_the_distributed_project(project: Any) -> None:
+    """In the project holding the distributed pipelines: a mistyped name gets the closest one,
+    no name lists them, and outside its root nothing is written and the way back is said."""
+    _dist_project(project)
+    listed = project.cli("test")
+    assert listed.code == 2, str(listed)
+    names = [line.strip() for line in listed.out.splitlines() if line.startswith("  ")]
+    assert "dist_start_parent" in names and names == sorted(names), str(listed)
+
+    typo = project.cli("test", "dist_start_parnt", "--no-input")
+    assert typo.code == 1, str(typo)
+    assert "did you mean 'dist_start_parent'?" in " ".join(typo.out.split())
+
+    before = sorted(project.path.rglob("*.py"))
+    lost = project.cli("new", "pipeline", "lost", cwd=project.path / "src")
+    assert lost.code == 1 and "not the root of a Reflowfy project" in lost.out, str(lost)
+    assert sorted(project.path.rglob("*.py")) == before

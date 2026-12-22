@@ -51,11 +51,20 @@ def test_starter_pipeline_runs_by_name_as_next_steps_say(project):
 
 
 def test_the_preview_adds_the_jobs_up_and_repeats_no_execution_id(project):
+    starter = project.path / "src/pipelines/my_pipeline.py"
+    text = starter.read_text().replace("return record if", "log.info('seen'); return record if")
+    starter.write_text(
+        text.replace(
+            "SAMPLE_DATA =",
+            "from reflowfy import get_logger\n\nlog = get_logger(__name__)\nSAMPLE_DATA =",
+            1,
+        )
+    )
     short = project.cli("test", "my_pipeline", "--no-input", "--dry-run")
     assert short.code == 0, str(short)
     assert "Fetched 100 records in 10 jobs" in short.out
     assert short.out.count("✓ filter_active_users  100 → ") == 1, str(short)
-    assert short.out.count("✓ add_processing_info") == 1
+    assert short.out.count("✓ uppercase_names") == 1
     logged = [line for line in short.out.splitlines() if " - INFO - " in line]
     assert logged and not any(
         "execution" in line or "pipeline_name=" in line for line in logged

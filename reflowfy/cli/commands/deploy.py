@@ -329,7 +329,7 @@ def register(app: typer.Typer) -> None:
         ),
     ) -> None:
         """
-        Deploy Reflowfy to Kubernetes/OpenShift using Helm.
+        Deploy to OpenShift or Kubernetes with Helm.
 
         --platform openshift (the default) also creates Routes with oc. --platform kubernetes is for
         Rancher or any other cluster: it uses the cluster kubectl is logged in to and needs no oc.

@@ -15,6 +15,7 @@ import pytest
 from tests.cli.conftest import (  # noqa: F401
     _scaffold,
     base_env,
+    cli_anywhere,
     cli_command,
     import_root,
     latest_typer_python,

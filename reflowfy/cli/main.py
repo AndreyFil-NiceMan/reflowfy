@@ -7,7 +7,9 @@ Shared utilities live in `utils.py`.
 import typer
 from pathlib import Path
 from dotenv import load_dotenv
-from typing import Optional
+from typing import Any, List, Optional
+
+from typer.core import TyperGroup
 
 from reflowfy.cli.commands import (
     build,
@@ -22,8 +24,22 @@ from reflowfy.cli.commands import (
 )
 from reflowfy import __version__
 
+#: `reflowfy --help` lists the commands in the order a project needs them.
+_BY_USE = ["init", "new", "test", "validate", "run", "build", "deploy", "check", "skill", "version"]
+
+
+class _ByUse(TyperGroup):
+    # Any: typer 0.29+ has a click of its own, so there is no one Context type to name.
+    def list_commands(self, ctx: Any) -> List[str]:
+        return sorted(super().list_commands(ctx), key=_BY_USE.index)
+
+
 # Create the main typer app
-app = typer.Typer(help="Reflowfy CLI Tool for easy deployment and management.")
+app = typer.Typer(
+    cls=_ByUse,
+    no_args_is_help=True,
+    help="Reflowfy: make a data pipeline, try it on this machine, then run and deploy it.",
+)
 
 
 def version_callback(value: bool) -> None:

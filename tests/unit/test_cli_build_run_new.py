@@ -334,6 +334,10 @@ def _import(path: Path, module_name: str) -> List[warnings.WarningMessage]:
 
 
 class TestNew:
+    @pytest.fixture(autouse=True)
+    def _project(self, tmp_path) -> None:
+        (tmp_path / "src" / "pipelines").mkdir(parents=True)
+
     def test_new_pipeline_writes_a_typed_registering_pipeline(self, tmp_path, isolated_registry):
         result = cli("new", "pipeline", "order_sync")
         assert result.exit_code == 0, result.output
@@ -441,7 +445,7 @@ class TestNew:
         result = cli("new", kind, name)
         assert result.exit_code == 2
         assert f"not a valid {kind} name" in result.output
-        assert not (tmp_path / "src").exists()
+        assert not list(tmp_path.rglob("*.py"))
 
     @pytest.mark.parametrize(
         "kind, folder, expected",
@@ -491,12 +495,15 @@ class TestInit:
             line for line in env.read_text().splitlines() if line.startswith("POSTGRES_PASSWORD=")
         )
         assert len(password_line.split("=", 1)[1]) >= 20
-        assert "reflowfy test first --dry-run" in result.output
+        # The sample is run first; .env's cluster settings wait for a deploy.
+        steps = result.output.partition("Next steps:")[2]
+        assert "1. cd proj" in steps and "2. reflowfy test first --dry-run" in steps
+        assert steps.index("uv run pytest") < steps.index("Later:") < steps.index(".env")
         # Tests for the sample pipeline, and the place recorded fixtures go.
         assert (root / "tests" / "fixtures").is_dir()
         assert "sys.path.insert" in (root / "tests" / "conftest.py").read_text()
         test_text = (root / "tests" / "test_first.py").read_text()
-        assert "from pipelines.first import FilterActiveUsers" in test_text
+        assert "from pipelines.first import filter_active_users" in test_text
         # The test tools are in the project already: nothing to add before `uv run pytest`.
         assert 'dev = [\n    "reflowfy[test]",\n]' in (root / "pyproject.toml").read_text()
         assert "uv add --dev" not in result.output + test_text

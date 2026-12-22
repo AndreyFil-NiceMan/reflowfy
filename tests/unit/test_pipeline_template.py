@@ -91,18 +91,15 @@ def test_rendered_template_runs_its_transformations(rendered, isolated_registry)
 
     assert report.ok, report.error
     assert report.fetched == 50
-    # mock_source(batch_size=10): 5 jobs, each running the same three steps.
+    # mock_source(batch_size=10): 5 jobs, each running the same two steps.
     assert [s.name for s in report.applied] == [
         "filter_active_users",
         "uppercase_names",
-        "add_processing_info",
     ] * 5
     assert report.transformed, "sample data should contain active users"
     for record in report.transformed:
         assert record["data"]["active"] is True
         assert record["data"]["first_name"] == record["data"]["first_name"].upper()
-        assert record["_processed_by"] == "reflowfy"
-        assert record["_execution_id"] != "unknown"
     assert len(module.SAMPLE_DATA) == 500
 
 
