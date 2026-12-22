@@ -53,7 +53,9 @@ function Connecting({ error }: { error: string | null }) {
   if (!error) return <Skeleton rows={8} />
   return (
     <Empty title="The console cannot reach Reflowfy yet">
-      <span role="alert">{error}</span> Trying again every few seconds.
+      <strong role="alert">{error}</strong>
+      <br />
+      Trying again every few seconds.
     </Empty>
   )
 }

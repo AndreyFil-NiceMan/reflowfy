@@ -218,7 +218,9 @@ export function Settings() {
                 <dd>
                   {demo
                     ? 'Demo: there is no API behind this page, so the data is synthetic and nothing leaves the browser'
-                    : 'Live: every screen reads this deployment through its API'}
+                    : config
+                      ? 'Live: every screen reads this deployment through its API'
+                      : 'Connecting to the API'}
                 </dd>
                 <dt>API</dt>
                 <dd>{demo ? 'none' : config ? `reflowfy-api ${config.version}${config.auth ? ' · token required' : ' · no token set'}` : 'not answering yet'}</dd>

@@ -4,7 +4,7 @@ An operations console for Reflowfy: what is running now, what runs next, what fa
 and (with ClickHouse) the history behind it. The plan for the real thing, combining the
 UI ground work with the ClickHouse analytics design, is in [`PLAN.md`](PLAN.md). It talks to
 the Reflowfy API, which serves it at `/ui` (see Shipping) and is its only backend
-(`src/api/live.ts`). When no API answers, it runs on demo data instead: every pipeline, number
+(`src/api/live.ts`). When the server has no `/config` (`REFLOWFY_API_URL=none npm run dev`), it runs on demo data instead: every pipeline, number
 and error then comes from `src/api/mockData.ts`, and a 2-second ticker in `src/api/store.ts`
 advances running executions. The rail says which one you are looking at.
 
@@ -39,7 +39,7 @@ run it before `python -m build`. A wheel built without it has no `/ui`, and the 
 | `#/errors` | Error types across pipelines: failed jobs vs failures, trend, first/last seen, a failing job to open (`/analytics/…/errors`) |
 | `#/system` | Service health, history sync lag per stream, each process's CPU, memory and dropped log lines (`/analytics/status`, `/analytics/system`) |
 | `#/sign-in` | The one API token, kept in session storage |
-| `#/settings` | Session, the deployment's **data level** (mock switch: live only / history / telemetry), display, about |
+| `#/settings` | Session, the deployment's **data level** (on demo data, a switch: live only / history / telemetry), about |
 
 <kbd>Ctrl</kbd>/<kbd>⌘</kbd> <kbd>K</kbd> or <kbd>/</kbd> opens the command palette.
 
