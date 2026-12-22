@@ -293,8 +293,8 @@ existing Secret is configured: unset, both services run without authentication).
 Behind an Ingress or an edge Route, TLS ends at the proxy and the pod sees plain http.
 uvicorn believes X-Forwarded-Proto only from the addresses listed here (default: localhost),
 so without this its redirects (a path with a trailing slash) send an https client to http://.
-The proxy's pod IP is not known in advance; only the scheme and the client IP in the access
-log depend on it, never access.
+The proxy's pod IP is not known in advance, hence "*". A caller can then forge the client IP
+in the access log; nothing decides access by it or by the scheme.
 */}}
 {{- define "reflowfy.proxy.env" -}}
 - name: FORWARDED_ALLOW_IPS

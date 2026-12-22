@@ -169,6 +169,8 @@ def _check_the_notes_give_the_addresses_and_warn_about_a_missing_secret(tmp_path
     assert "kubectl port-forward svc/smoke-reflow-manager 8001:8001" in api_only
     assert "WARNING" not in api_only
 
+    assert "WARNING" not in text("ingress.tlsSecret=lab-tls")  # no host: no Ingress
+
     tls = text("ingress.managerHost=manager.lab", "ingress.tlsSecret=lab-tls")
     assert "https://manager.lab" in tls
     assert 'WARNING: there is no Secret "lab-tls"' in tls

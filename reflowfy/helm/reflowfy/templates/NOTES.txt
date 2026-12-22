@@ -38,10 +38,12 @@ Manager: kubectl port-forward svc/{{ .Release.Name }}-reflow-manager {{ .Values.
 {{- end }}
 
 {{- with .Values.ingress.tlsSecret }}
-{{- if not (lookup "v1" "Secret" $.Release.Namespace .) }}
+{{- $served := or $.Values.ingress.apiHost $.Values.ingress.managerHost }}
+{{- if and $served (not (lookup "v1" "Secret" $.Release.Namespace .)) }}
 
 WARNING: there is no Secret "{{ . }}" in namespace {{ $.Release.Namespace }}. Until there is, the
-Ingress controller answers https with its own certificate, which clients refuse. Create it:
+Ingress controller answers https with its own certificate, which clients refuse. Unless
+cert-manager makes it, create it:
   kubectl create secret tls {{ . }} -n {{ $.Release.Namespace }} --cert=tls.crt --key=tls.key
 {{- end }}
 {{- end }}
