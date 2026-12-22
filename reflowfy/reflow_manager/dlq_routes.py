@@ -25,7 +25,7 @@ router = APIRouter(prefix="/dlq", tags=["DLQ"])
 
 
 @router.post("/schedule", status_code=status.HTTP_201_CREATED, response_model=DLQJobResponse)
-async def schedule_dlq_job(
+def schedule_dlq_job(
     request: ScheduleDLQJobRequest,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:

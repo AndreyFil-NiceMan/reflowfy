@@ -6,11 +6,13 @@ import re
 import subprocess
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Iterator
 
 import httpx
+from sqlalchemy import create_engine, text
 
 from tests.e2e.conftest import API_URL, REFLOW_MANAGER_URL
 from tests.e2e.live_events import events, follow
@@ -45,6 +47,37 @@ def _run(size: int = 4) -> str:
     )
     assert response.status_code == 202, response.text
     return execution_id
+
+
+def test_a_read_that_waits_for_postgres_holds_nothing_else() -> None:
+    """The stream, /health and every other answer share the manager's event loop: a read that
+    waits there (the polled ones did) stops them all. Here one waits for a locked table, and
+    /health answers before it does."""
+    engine = create_engine(DATABASE_URL)
+    waiting = text(  # the scheduler polls the table too: only a list's count(*) is the read
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+        "AND query LIKE 'SELECT count(*)%dlq_jobs%'"
+    )
+    watching = engine.execution_options(isolation_level="AUTOCOMMIT")
+    with ThreadPoolExecutor(1) as pool, engine.connect() as lock, watching.connect() as look:
+        lock.execute(text("LOCK TABLE dlq_jobs IN ACCESS EXCLUSIVE MODE"))
+        try:
+            read = pool.submit(
+                httpx.get,
+                f"{REFLOW_MANAGER_URL}/dlq/jobs",
+                params={"pipeline_name": "no_such_pipeline"},
+                timeout=60,
+            )
+            deadline = time.monotonic() + 30
+            while not look.execute(waiting).scalar_one():
+                assert time.monotonic() < deadline, "the read never waited for the table"
+                time.sleep(0.05)
+            assert httpx.get(f"{REFLOW_MANAGER_URL}/health", timeout=20).status_code == 200
+            assert not read.done()
+        finally:
+            lock.rollback()
+        assert read.result().json() == {"jobs": [], "total": 0}
+    engine.dispose()
 
 
 def test_a_run_started_is_told_as_the_list_has_it_once_it_ended() -> None:
@@ -130,7 +163,6 @@ def test_a_stream_makes_no_request_span() -> None:
 def test_the_end_of_a_run_older_than_the_list_is_told() -> None:
     """The feed follows the newest 200 runs and every open one. An open run from before
     those leaves both when it is cancelled, and the console has to hear of it."""
-    from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
 
     from reflowfy.reflow_manager.live_feed import EXECUTIONS_FOLLOWED

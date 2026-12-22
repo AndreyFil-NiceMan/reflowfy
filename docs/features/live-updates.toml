@@ -124,7 +124,7 @@ unit = [
 ]
 e2e = [
     "tests/e2e/test_analytics_history.py::test_a_row_clickhouse_lost_is_sent_again",
-    "tests/e2e/test_ui_gateway.py",
+    "tests/e2e/test_live_updates.py::test_a_read_that_waits_for_postgres_holds_nothing_else",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_manager_routes.py::TestSystemHealth::test_the_workers_hold_every_partition_and_report_the_jobs_they_ran",
