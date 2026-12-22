@@ -4,6 +4,7 @@ import asyncio
 import concurrent.futures
 import json
 import sys
+import threading
 from types import SimpleNamespace
 from typing import Any, List
 from unittest.mock import AsyncMock, Mock
@@ -26,7 +27,7 @@ from reflowfy.destinations.decorators import destination
 from reflowfy.execution.job_runner import run_job_records_async
 from reflowfy.sources.base import AsyncSource
 from reflowfy.sources.static import StaticSource
-from reflowfy.worker import job_store
+from reflowfy.worker import job_store, parking
 from reflowfy.worker.consumer import KafkaJobConsumer
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats
@@ -446,3 +447,50 @@ class TestCharactersPostgresRefuses:
         assert row.state == "failed" and "bad byte  in" in row.error_message
         assert "\x00" not in row.error_message + row.error_traceback + json.dumps(row.stats)
         assert "\\u0000" not in json.dumps(row.stats)
+
+
+def seen_threads(monkeypatch: Any, module: Any, name: str) -> Any:
+    """The threads ``module.name`` is called on from here."""
+    threads, real = set(), getattr(module, name)
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        threads.add(threading.current_thread())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, spy)
+    return threads
+
+
+@pytest.mark.real_claim
+class TestLargeRecordsLeaveTheLoopFree:
+    async def test_hashing_runs_in_a_thread(self, on_db, monkeypatch):
+        """200 records of 5 MB held up the Kafka heartbeat for 15 s."""
+        threads = seen_threads(monkeypatch, job_store, "compute_record_hash")
+        monkeypatch.setattr(
+            job_store, "claim_record_hashes", AsyncMock(side_effect=lambda _, hashes, __: hashes)
+        )
+        register(monkeypatch, Pipe())
+        assert await on_db.execute_job(payload("never_stuck", dedup_check=True)) is True
+        assert threads and threading.main_thread() not in threads
+
+    async def test_a_parked_plan_is_encoded_and_read_in_threads(self, on_db, rows, monkeypatch):
+        token = JobStats()
+        assert await on_db._claim_job("j", token) is None
+        plan = parking.ParkPlan([{"i": (1, 2)}, {"i": 2}], {"p": 1}, [])
+        encoded = seen_threads(monkeypatch, parking, "encode_json")
+        assert await on_db._save_park_plan("j", token.claim_token, plan) is True
+        assert threading.main_thread() not in encoded
+        assert (await rows[1]()).parked_records == plan.saved  # once, not as a JSON string
+        assert plan.saved["records"] == [{"i": [1, 2]}, {"i": 2}]
+
+        decoded = seen_threads(monkeypatch, parking.json, "loads")
+        back = await on_db._load_park_plan("j")
+        assert back.records == plan.saved["records"] and back.runtime_params == {"p": 1}
+        assert decoded and threading.main_thread() not in decoded
+
+    def test_encoding_is_what_json_dumps_writes(self):
+        value = {"records": [{"a": 1}, "x"], "none": [], "params": {"é": None}, "n": None}
+        text, back = job_store.encode_json(value)
+        assert text == json.dumps(value) and back == value
+        with pytest.raises(ValueError):
+            job_store.encode_json({"records": [float("nan")]})

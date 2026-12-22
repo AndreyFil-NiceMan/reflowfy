@@ -36,6 +36,7 @@ that cannot be saved (not JSON, or a database error), each logged as
 ``record_rate_park_unavailable``.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -49,7 +50,7 @@ from reflowfy.execution.record_rate import SINGLE_SLOT_RPM, tokens_for
 from reflowfy.observability.logging import get_logger
 from reflowfy.store.models import Job, JobRecordChunk
 from reflowfy.worker import record_chunks
-from reflowfy.worker.job_store import JobStore
+from reflowfy.worker.job_store import EncodedJson, JobStore, encode_json
 
 logger = get_logger("worker.parking")
 
@@ -140,6 +141,12 @@ class ParkPlan:
 
     def to_json(self, *, chunked: bool = False) -> Dict[str, Any]:
         """The column's value; raises TypeError/ValueError for what JSON cannot hold."""
+        self.encode(chunked=chunked)
+        assert self.saved is not None
+        return self.saved
+
+    def encode(self, *, chunked: bool = False) -> EncodedJson:
+        """:meth:`to_json` as the text to write (large: call it in a thread)."""
         value: Dict[str, Any] = {
             ("source_records" if self.untransformed else "records"): (
                 [] if chunked else self.records
@@ -157,12 +164,12 @@ class ParkPlan:
             )
         # Exactly what the column will hold (a tuple comes back a list): the delivery
         # that resumes must see what this one would have sent.
-        serialized = json.dumps(value, allow_nan=False)
+        serialized, saved = encode_json(value)
         if chunked and len(serialized) > record_chunks.MAX_BYTES:
             raise record_chunks.ParkChunkTooLarge("Parked metadata exceeds the 1 MiB limit")
         self.saved_bytes = len(serialized)
-        self.saved = cast(Dict[str, Any], json.loads(serialized))
-        return self.saved
+        self.saved = saved
+        return serialized
 
     def with_starts(self, starts: List[StartRequest]) -> Optional[Dict[str, Any]]:
         """The column's value with the start requests made so far (None: as it is)."""
@@ -208,9 +215,10 @@ def can_save_untransformed(records: List[Any], runtime_params: Dict[str, Any]) -
     try:
         # The later slices start from what JSON gives back: it must be the same (an int
         # key comes back a string, a tuple a list).
-        original = [records, runtime_params]
-        if json.loads(json.dumps(original, allow_nan=False)) != original:
-            return False
+        # An item at a time, so the event loop gets its turns (see encode_json).
+        for original in (runtime_params, *records):
+            if json.loads(json.dumps(original, allow_nan=False)) != original:
+                return False
         plan = ParkPlan(records, runtime_params, [], untransformed=True)
         plan.to_json(chunked=park_chunks())
         if park_chunks():
@@ -226,8 +234,10 @@ def shrinks(window: List[Any], transformed: List[Any]) -> bool:
     is better saved transformed. (Not when they dropped it all: nothing to compare.)"""
     if not transformed:
         return False
-    before = len(json.dumps(window))
-    return before > SHRINK_BYTES and before > 2 * len(json.dumps(transformed, default=str))
+    before = sum(len(json.dumps(record)) for record in window)
+    return before > SHRINK_BYTES and before > 2 * sum(
+        len(json.dumps(record, default=str)) for record in transformed
+    )
 
 
 class JobParking(JobStore):
@@ -242,7 +252,7 @@ class JobParking(JobStore):
 
         chunked = park_chunks()
         try:
-            value = plan.to_json(chunked=chunked)
+            value = await asyncio.to_thread(lambda: plan.encode(chunked=chunked))
         except (TypeError, ValueError) as exc:
             if chunked:
                 raise
@@ -321,18 +331,19 @@ class JobParking(JobStore):
     async def _read_park_plan(
         self, job_id: str, offset: int, limit: Optional[int]
     ) -> Optional[ParkPlan]:
-        from sqlalchemy import select
+        from sqlalchemy import Text, select, type_coerce
 
+        # As text: the driver's result would be decoded on the event loop.
+        column = type_coerce(Job.parked_records, Text)
         async with self._async_session() as db:
             # The whole column, sliced here. Projecting the window in SQL took PostgreSQL
             # about 24 times the plan's size per resume (json_array_elements copies every
             # record, and each -> de-TOASTs the column again); reading it takes 3 times.
-            row = (
-                await db.execute(select(Job.parked_records, Job.stats).where(Job.job_id == job_id))
-            ).first()
-            if row is None:
+            row = (await db.execute(select(column, Job.stats).where(Job.job_id == job_id))).first()
+            if row is None or row[0] is None:
                 return None
-            value, stats = row
+            text, stats = row
+            value: Any = await asyncio.to_thread(json.loads, text)
             total = None
             header = cast(Dict[str, Any], value) if isinstance(value, dict) else {}
             if header.get("format") in record_chunks.FORMATS:

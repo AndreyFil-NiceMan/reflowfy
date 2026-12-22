@@ -489,7 +489,7 @@ async def _run_slice(
             routed, destination, route = await resolve_destination_async(
                 pipeline, transformed, runtime_params
             )
-        if slices.whole_job(destination, routed, window):
+        if await asyncio.to_thread(slices.whole_job, destination, routed, window):
             slices.active = False
         if more and not slices.active:
             await destination.close()

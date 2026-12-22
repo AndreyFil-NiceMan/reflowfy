@@ -7,6 +7,7 @@ worker's writes"). ``WorkerExecutor`` (``executor``) runs the job on top of this
 """
 
 import asyncio
+import json
 import random
 import time
 import uuid
@@ -18,6 +19,7 @@ from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
+from reflowfy.core.async_utils import run_in_thread
 from reflowfy.core.exceptions import failure_type
 from reflowfy.core.job_retry import ERROR_HISTORY_MAX, JobRetryConfig, describe_error
 from reflowfy.core.pipeline_starts import child_execution_id
@@ -86,6 +88,34 @@ def storable(value: Any) -> Any:
     return value
 
 
+class EncodedJson(str):
+    """JSON text a JSON column stores as it is, so the event loop does not encode it."""
+
+
+def _json_column(value: Any) -> str:
+    return value if isinstance(value, EncodedJson) else json.dumps(value)
+
+
+def encode_json(value: Dict[str, Any]) -> Tuple[EncodedJson, Dict[str, Any]]:
+    """``value`` as JSON text and as that text reads back (a tuple comes back a list).
+
+    For a thread. Lists are encoded an item at a time: one ``json`` call holds the GIL until
+    it returns, so for hundreds of MB of records the event loop would stand still anyway.
+    """
+    fields: List[str] = []
+    back: Dict[str, Any] = {}
+    for key, item in value.items():
+        if isinstance(item, list):
+            texts = [json.dumps(i, allow_nan=False) for i in cast(List[Any], item)]
+            back[key] = [json.loads(text) for text in texts]
+            fields.append(f"{json.dumps(key)}: [{', '.join(texts)}]")
+        else:
+            text = json.dumps(item, allow_nan=False)
+            back[key] = json.loads(text)
+            fields.append(f"{json.dumps(key)}: {text}")
+    return EncodedJson(f"{{{', '.join(fields)}}}"), back
+
+
 class ClaimAbandoned(Exception):
     """The worker is stopping and could not claim the job: it did not run, and its message
     must not be committed, so another worker takes it."""
@@ -124,6 +154,7 @@ class JobStore:
             **pool_settings(2, 1),
             pool_pre_ping=True,
             echo=False,
+            json_serializer=_json_column,
             connect_args=async_connect_args(self.database_url),
         )
         self._async_session = async_sessionmaker(
@@ -521,7 +552,9 @@ class JobStore:
                         next_attempt_at=now + timedelta(seconds=stats.resume_in_seconds),
                     )
                     if stats.parked_plan is not None:
-                        update_data["parked_records"] = stats.parked_plan
+                        update_data["parked_records"], _ = await asyncio.to_thread(
+                            encode_json, stats.parked_plan
+                        )
                 elif stats.parked_sent is not None and state in _PLAN_DONE:
                     # Done with its saved records. A failed one keeps them, and so does one
                     # job_retry sends again (pending): run again, it sends on from its position.
@@ -813,23 +846,18 @@ class JobStore:
                 return list(destination.destinations_for(record))
             return [destination]
 
-        hashed: List[Tuple[Any, List[Tuple[Any, bytes]]]] = []
-        for record in transformed_records:
+        def hash_of(record: Any) -> List[Tuple[Any, bytes]]:
             identity = record_identity(record, dedup_key, runtime_params)
-            hashed.append(
+            return [
                 (
-                    record,
-                    [
-                        (
-                            target,
-                            compute_record_hash(
-                                pipeline_name, identity, identity_of(target), job_params
-                            ),
-                        )
-                        for target in targets_of(record)
-                    ],
+                    target,
+                    compute_record_hash(pipeline_name, identity, identity_of(target), job_params),
                 )
-            )
+                for target in targets_of(record)
+            ]
+
+        # Off the loop: large records take seconds, and the Kafka heartbeat runs on it.
+        hashed = await run_in_thread(lambda: [(r, hash_of(r)) for r in transformed_records])
         won = await claim_record_hashes(
             self._async_session, [h for _, pairs in hashed for _, h in pairs], job_id
         )
