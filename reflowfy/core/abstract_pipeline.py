@@ -1124,7 +1124,9 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
 
         for param in self.get_all_parameters():
             if param.name not in result and param.default is not None:
-                result[param.name] = param.default
+                # A copy: a hook that changed its list in place changed the declared
+                # default, and with it every later run of the process.
+                result[param.name] = copy.deepcopy(param.default)
 
         return cast(P, result)
 
