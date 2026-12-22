@@ -11,7 +11,12 @@ import typer
 
 from reflowfy.agent import AGENT_CHOICES
 from reflowfy.cli.commands.new_cmd import check_name
-from reflowfy.cli.commands.skill_cmd import DOCS_URL_HELP, report_install, shown_mcp_url
+from reflowfy.cli.commands.skill_cmd import (
+    DOCS_URL_HELP,
+    check_docs_url,
+    report_install,
+    shown_mcp_url,
+)
 from reflowfy.cli.project import template_path as project_template
 from reflowfy.cli.utils import console, get_dockerfiles_path, get_package_path
 
@@ -124,6 +129,8 @@ def register(app: typer.Typer) -> None:
                 soft_wrap=True,
             )
             raise typer.Exit(code=2)
+        if agent != "none":
+            check_docs_url(docs_url)
         target_dir = Path(path)
         target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -314,7 +321,8 @@ Project structure:
 
 Next steps:
   1. cd {target_dir.absolute()}
-  2. Edit .env to configure Kafka, Registry, and Database
+  2. Edit .env to configure Kafka, Registry, and Database; what your pipelines
+     read (secret("ORDERS_DB_URL")) goes in .env.pipelines
   3. Edit src/pipelines/{name}.py to customize your pipeline
   4. reflowfy new pipeline|source|destination|transformation <name>
   5. uv add <package>       (project dependencies; commit pyproject.toml + uv.lock)

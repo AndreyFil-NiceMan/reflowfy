@@ -5,7 +5,14 @@ from typing import Optional
 
 import typer
 
-from reflowfy.agent import AGENT_CHOICES, ENV_URL, InstallResult, install, mcp_url
+from reflowfy.agent import (
+    AGENT_CHOICES,
+    ENV_URL,
+    InstallResult,
+    install,
+    mcp_url,
+    resolve_docs_url,
+)
 from reflowfy.core.secrets import mask_url_password
 from reflowfy.cli.utils import console
 
@@ -13,6 +20,15 @@ DOCS_URL_HELP = (
     "Address of your reflowfy-docs server; agents read the docs from its /mcp "
     f"(default: ${ENV_URL})."
 )
+
+
+def check_docs_url(docs_url: Optional[str]) -> None:
+    """Exit 2, with nothing written, for a docs address no agent could open."""
+    try:
+        resolve_docs_url(docs_url)
+    except ValueError as exc:
+        console.print(f"❌ {exc}", style="red", markup=False, soft_wrap=True)
+        raise typer.Exit(code=2) from None
 
 
 def register(app: typer.Typer) -> None:
@@ -59,6 +75,7 @@ def register(app: typer.Typer) -> None:
                 f"❌ {target} is not a directory", style="red", markup=False, soft_wrap=True
             )
             raise typer.Exit(code=2)
+        check_docs_url(docs_url)
         report_install(target, agent, force, docs_url)
 
 

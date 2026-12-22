@@ -64,7 +64,7 @@ Pages link to each other by relative `.md` paths: the target's id is that path w
 - `define_source` and `define_jobs` run on the manager before the execution context exists: reserved keys like `execution_id` are absent there. Read reserved keys with `.get()`.
 - Prefer `@transformation` (batch) or `@transformation(per_record=True)` over subclassing `BaseTransformation`.
 - A per-record step returns one dict, a list of dicts, or `None`. Raise `SkipRecord("short fixed reason")` to drop one record, `SkipJob("why")` to drop the whole job. Reasons are counted as metrics: never put record values in them.
-- Sources must be rebuildable from config on a worker. Credentials go through `secret("ENV_NAME")`, never literals.
+- Sources must be rebuildable from config on a worker. Credentials go through `secret("ENV_NAME")`, never literals. The variable goes in `.env.pipelines` (`reflowfy test` and docker compose read it; `.env` is Reflowfy's own settings and does not reach the containers); on the cluster, in a Secret passed with `reflowfy deploy --env-from-secret`.
 - SQL: values in `{{ }}` are bound parameters; identifiers need `{{ name | ident }}`. Never build SQL by string concatenation.
 - **Pushed records are raw**: in a `PushPipeline` (without `define_source`) a step and `result.sent` see the caller's dicts as they were pushed, not `{"data": ...}`. Pulled records from built-in sources are wrapped.
 - `on_error="skip"` turns a bug in your step (a `KeyError` from the wrong record shape) into a silent skip and the job still succeeds. In tests, assert `result.skip_reasons` is what you expect, not just `assert_ok`. It also hides an outage from `job_retry`: every record is skipped, the job completes, nothing is retried. Skip per-record errors (a 404 for one id); let a dependency outage fail the job.
@@ -77,7 +77,7 @@ Pages link to each other by relative `.md` paths: the target's id is that path w
 - A Kafka `topic` is not templatable: choosing the topic per record is what `@destination(per_record=True)` is for. A value that only varies inside one topic (key, header, URL id) is a `{field}` template on one destination.
 - `kafka_destination` does not read `KAFKA_SASL_*` for you: pass `security_protocol`, `sasl_mechanism`, `sasl_username`, `sasl_password` (from env) when the cluster needs them.
 - The scaffold sets a placeholder `rate_limit`; keep it only if you mean to throttle (unset means unlimited).
-- Scaffolded tests are `xfail(strict=True)`: delete the marker when you implement the pipeline, or the passing test fails the suite. The scaffold's `.gitignore` keeps `.env` (it holds the Kafka password) out of git; commit `uv.lock`, which `reflowfy build` needs.
+- A scaffolded test reports xfail while the pipeline is not implemented, then checks what was sent: adapt its records. The scaffold's `.gitignore` keeps `.env` (it holds the Kafka password) out of git; commit `uv.lock`, which `reflowfy build` needs.
 - Transformation, destination and pipeline names are global and must be unique (they are metric labels): prefix them with the project or feature.
 - Records from `define_jobs`/`job(...)` are not wrapped either; wrap them if your steps read `record["data"]`.
 - Never log record contents or credentials. `get_logger(__name__)` is the logger `reflowfy.<module>`: in a `caplog` test filter on `logger.name`, and see `extra=` fields with `LOG_JSON=true` (`reflowfy test` prints plain text).
