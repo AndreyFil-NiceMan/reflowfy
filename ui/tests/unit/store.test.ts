@@ -206,13 +206,13 @@ describe('the mock stand-in', () => {
     await expect(store.resumeExecution(done.execution_id)).rejects.toThrow('Cannot resume a completed execution')
   })
 
-  it('retries failed jobs, all or those whose error matches', async () => {
+  it('retries failed jobs, all or those of one error type', async () => {
     const { store, mock, state } = await mockStore()
     const failed = byState(mock, 'failed', 'customer_sync')
     const groups = mock.errorsFor(failed)
 
     await act(async () => {
-      const r = await store.retryFailed(failed.execution_id, groups[0].message.slice(0, 6))
+      const r = await store.retryFailed(failed.execution_id, groups[0].retry_type)
       expect(r.requeued).toBe(groups[0].count)
     })
     const after = state().executions.find((x) => x.execution_id === failed.execution_id)!
@@ -358,9 +358,8 @@ describe('the mock stand-in', () => {
     const { store, mock } = await mockStore()
     const e = byState(mock, 'running', 'order_enrichment')
     const j = mock.jobAt(e, 3)
-    expect(store.findJob(e, j.job_id, [])?.job_id).toBe(j.job_id)
-    expect(store.findJob(e, 'nope', [])).toBeNull()
-    expect(store.findJob(e, j.job_id, [j])).toBe(j)
+    expect(store.mockFindJob(e, j.job_id)?.job_id).toBe(j.job_id)
+    expect(store.mockFindJob(e, 'nope')).toBeNull()
   })
 
   it('says why an action failed', async () => {
@@ -379,7 +378,7 @@ describe('the live store', () => {
     await act(async () => store.resumeExecution('e-run-0001'))
     await act(async () => expect(await store.cancelExecution('e-run-0001')).toEqual({ jobs_cancelled: 3 }))
     expect(state().executions[0].state).toBe('cancelled')
-    await act(async () => expect(await store.retryFailed('e-done-0002', 'HTTP 503')).toEqual({ execution_id: 'e-done-0002', requeued: 2 }))
+    await act(async () => expect(await store.retryFailed('e-done-0002', 'DestinationError')).toEqual({ execution_id: 'e-done-0002', requeued: 2 }))
     await act(async () => store.forceFail('e-old-0003', 'stuck'))
 
     expect(api.calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.path}`)).toEqual([
@@ -546,7 +545,6 @@ describe('the live store', () => {
     api.fail('GET', /\/jobs$/, 502)
     hook.rerender({ filter: 'all' })
     await waitFor(() => expect(hook.result.current).toMatchObject({ jobs: [], loading: false }))
-    expect(store.findJob(e, 'j1', [])).toBeNull()
   })
 
   it('derives the jobs on the mock', async () => {

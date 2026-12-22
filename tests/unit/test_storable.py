@@ -1,5 +1,7 @@
 """Text from user code that Postgres refuses is made storable where it is written."""
 
+import json
+import logging
 from typing import Any
 
 import pytest
@@ -7,6 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from reflowfy.core.exceptions import SkipJob
+from reflowfy.observability.logging import ECSJSONFormatter, TextFormatter
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Base, Execution, Job
@@ -41,8 +44,13 @@ class Raises(FakePipeline):
 
 @pytest.mark.parametrize("error", [SkipJob(ODD), ValueError(ODD)], ids=["dropped", "failed"])
 async def test_the_worker_writes_a_storable_row(
-    tmp_path: Any, request: pytest.FixtureRequest, error: Exception
+    tmp_path: Any,
+    request: pytest.FixtureRequest,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
 ) -> None:
+    # pytest keeps the lines in its report, which has no way to carry half a character.
+    caplog.set_level("CRITICAL", logger="reflowfy")
     add = request.getfixturevalue(register.__name__)
     add(Raises("odd_text", error))
     engine = create_engine(f"sqlite:///{tmp_path}/jobs.db")
@@ -85,3 +93,16 @@ def test_the_managers_writes_are_storable(tmp_path: Any) -> None:
         assert job is not None and execution is not None
         assert (job.error_message, job.stats) == (CLEAN, {CLEAN: CLEAN})
         assert execution.error_message == CLEAN
+
+
+@pytest.mark.parametrize("formatter", [ECSJSONFormatter("api", "local"), TextFormatter()])
+def test_a_line_with_half_a_character_can_be_written(formatter: logging.Formatter) -> None:
+    def line(message: str) -> str:
+        return formatter.format(logging.makeLogRecord({"msg": message, "levelname": "INFO"}))
+
+    def shown(text: str) -> str:
+        parsed = isinstance(formatter, ECSJSONFormatter)
+        return str(json.loads(text)["message"]) if parsed else text
+
+    assert "cut ? and \U0001f600" in shown(line("cut \ud83d and \U0001f600"))
+    shown(line("cut \ud83d")).encode()  # what stdout and the Elasticsearch client do

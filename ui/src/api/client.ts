@@ -32,7 +32,7 @@ export function path(template: string, values: Record<string, string>): string {
 /** `route?query`, without the values that are not set. */
 export function url(route: string, query?: Query): string {
   const qs = new URLSearchParams()
-  for (const [k, v] of Object.entries(query ?? {})) if (v !== null && v !== undefined && v !== '') qs.set(k, String(v))
+  for (const [k, v] of Object.entries(query ?? {})) if (v !== null && v !== undefined) qs.set(k, String(v))
   const s = qs.toString()
   return s ? `${route}?${s}` : route
 }

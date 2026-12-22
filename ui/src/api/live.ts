@@ -435,6 +435,7 @@ export function toErrorGroups(rows: A.ErrorGroup[]): ErrorGroup[] {
     const { type, message } = splitError(r.sample_error_message)
     return {
       error_type: r.error_type ?? type,
+      retry_type: r.error_type ?? '',
       message,
       count: r.count,
       first_seen: iso(r.first_failed_at) ?? '',
@@ -545,6 +546,9 @@ export const read = {
   stats: (id: string) => call('GET /executions/{execution_id}/stats', { execution_id: id }),
   jobs: (id: string, state: JobState | 'all', offset: number, limit: number) =>
     call('GET /executions/{execution_id}/jobs', { execution_id: id }, { query: { state: state === 'all' ? null : state, offset, limit, compact: 'true' } }),
+  /** One job, wherever it is in the list. */
+  job: (id: string, jobId: string) =>
+    call('GET /executions/{execution_id}/jobs/{job_id}', { execution_id: id, job_id: jobId }).then(toJob),
   /** Grouped by type (`group=error_type`), so the answer is the ErrorGroup half of the route's. */
   errors: (id: string) =>
     call('GET /executions/{execution_id}/errors', { execution_id: id }, { query: { group: 'error_type' } }) as Promise<A.ErrorGroup[]>,
@@ -604,8 +608,9 @@ export const write = {
   cancel: (id: string) => call('POST /executions/{execution_id}/cancel', { execution_id: id }),
   pause: (id: string) => call('POST /executions/{execution_id}/pause', { execution_id: id }),
   resume: (id: string) => call('POST /executions/{execution_id}/resume', { execution_id: id }),
-  retryFailed: (id: string, errorContains?: string) =>
-    call('POST /executions/{execution_id}/retry-failed', { execution_id: id }, { query: { error_contains: errorContains } }),
+  /** `errorType` null: every failed job; empty: those stored without a type. */
+  retryFailed: (id: string, errorType: string | null) =>
+    call('POST /executions/{execution_id}/retry-failed', { execution_id: id }, { query: { error_type: errorType } }),
   forceFail: (id: string, message: string) =>
     call('PATCH /executions/{execution_id}/state', { execution_id: id }, { body: { state: 'failed', error_message: message || null } }),
   run: (p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode | null, rateLimit: number | null) => {

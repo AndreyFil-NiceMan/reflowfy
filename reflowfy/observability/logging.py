@@ -115,7 +115,17 @@ class ECSJSONFormatter(logging.Formatter):
                 self.formatException(record.exc_info)
             )
         # default=str: a stray non-serializable extra must not lose the whole line.
-        return json.dumps(data, default=str)
+        line = json.dumps(data, default=str)
+        if "\\ud" not in line:  # no character past the basic plane, whole or cut
+            return line
+        # Whole pairs become characters again here, so only a cut one is replaced.
+        return json.dumps(json.loads(_encodable(json.dumps(json.loads(line), ensure_ascii=False))))
+
+
+def _encodable(text: str) -> str:
+    """``text`` with ``?`` for half a surrogate pair (a message cut inside an emoji): it has
+    no UTF-8 form, so stdout and Elasticsearch refuse the whole line."""
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 class TextFormatter(logging.Formatter):
@@ -145,7 +155,7 @@ class TextFormatter(logging.Formatter):
         if isinstance(shown, tuple):
             for key in cast(Tuple[object, ...], shown):
                 tags.append(f"{key}={getattr(record, str(key), None)}")
-        return f"{line} [{' '.join(tags)}]" if tags else line
+        return _encodable(f"{line} [{' '.join(tags)}]" if tags else line)
 
 
 def setup_logging(service_name: str = "reflowfy") -> logging.Logger:

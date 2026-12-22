@@ -353,15 +353,16 @@ describe('toErrorGroups', () => {
     ])
     expect(groups[0]).toEqual({
       error_type: 'DestinationError',
+      retry_type: 'DestinationError',
       message: '503',
       count: 4,
       first_seen: '2026-12-01T10:01:00Z',
       last_seen: '2026-12-01T10:09:00Z',
       sample_job_id: 'b',
     })
-    expect(groups.slice(1).map((g) => [g.error_type, g.message, g.first_seen])).toEqual([
-      ['KeyError', 'x', ''],
-      ['Error', 'No message', ''],
+    expect(groups.slice(1).map((g) => [g.error_type, g.retry_type, g.message, g.first_seen])).toEqual([
+      ['KeyError', '', 'x', ''],
+      ['Error', '', 'No message', ''],
     ])
   })
 })
@@ -459,7 +460,9 @@ describe('write', () => {
     const api = fakeApi()
     await live.write.pause('e-run-0001')
     await live.write.resume('e-run-0001')
-    await live.write.retryFailed('e-done-0002', 'HTTP 503')
+    await live.write.retryFailed('e-done-0002', 'DestinationError')
+    await live.write.retryFailed('e-done-0002', '')
+    await live.write.retryFailed('e-done-0002', null)
     await live.write.forceFail('e-run-0001', '')
     await live.write.cancel('e-done-0002').catch(() => undefined)
 
@@ -467,10 +470,13 @@ describe('write', () => {
       'POST /executions/e-run-0001/pause',
       'POST /executions/e-run-0001/resume',
       'POST /executions/e-done-0002/retry-failed',
+      'POST /executions/e-done-0002/retry-failed',
+      'POST /executions/e-done-0002/retry-failed',
       'PATCH /executions/e-run-0001/state',
       'POST /executions/e-done-0002/cancel',
     ])
-    expect(api.sent('POST', /retry-failed/)[0].query).toEqual({ error_contains: 'HTTP 503' })
+    // Empty is a group of its own (jobs stored without a type), not "every job".
+    expect(api.sent('POST', /retry-failed/).map((c) => c.query)).toEqual([{ error_type: 'DestinationError' }, { error_type: '' }, {}])
     expect(api.sent('PATCH', /state$/)[0].body).toEqual({ state: 'failed', error_message: null })
   })
 

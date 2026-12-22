@@ -156,13 +156,11 @@ function mock_resumeExecution(id: string) {
   patchExecution(id, (x) => ({ ...x, state: 'running' }))
 }
 
-function mock_retryFailed(id: string, errorContains?: string): { requeued: number } {
+function mock_retryFailed(id: string, errorType: string | null): { requeued: number } {
   const e = find(id)
   if (e.state === 'paused') throw new ActionError('Execution is paused: resume it first (409)')
   const groups = mockErrorsFor(e)
-  const matched = errorContains
-    ? groups.filter((g) => `${g.error_type}: ${g.message}`.toLowerCase().includes(errorContains.toLowerCase()))
-    : groups
+  const matched = groups.filter((g) => errorType === null || g.retry_type === errorType)
   const n = Math.min(e.jobs.failed, matched.reduce((a, g) => a + g.count, 0))
   if (n === 0) throw new ActionError('No failed jobs match')
   patchExecution(id, (x) => ({
@@ -345,7 +343,7 @@ function mockJobs(e: Execution, filter: JobState | 'all', offset: number, limit:
   return { jobs: out, total }
 }
 
-function mockFindJob(e: Execution, jobId: string): Job | null {
+export function mockFindJob(e: Execution, jobId: string): Job | null {
   for (let i = 0; i < Math.min(e.total_jobs, 20000); i++) {
     const j = jobAt(e, i)
     if (j.job_id === jobId) return j
@@ -823,9 +821,9 @@ export async function resumeExecution(id: string) {
   await refresh()
 }
 
-export async function retryFailed(id: string, errorContains?: string): Promise<{ requeued: number }> {
-  if (!isLive()) return mock_retryFailed(id, errorContains)
-  const r = await call(() => live.write.retryFailed(id, errorContains))
+export async function retryFailed(id: string, errorType: string | null = null): Promise<{ requeued: number }> {
+  if (!isLive()) return mock_retryFailed(id, errorType)
+  const r = await call(() => live.write.retryFailed(id, errorType))
   if (r.requeued === 0) throw new ActionError('No failed jobs match')
   await refresh()
   return r
@@ -898,7 +896,7 @@ export function errorsFor(e: Execution): ErrorGroup[] {
   if (e.jobs.failed === 0 && !e.error_message) return []
   const { type, message: msg } = live.splitError(e.error_message)
   const at = e.completed_at ?? e.created_at
-  return [{ error_type: type, message: msg, count: e.jobs.failed, first_seen: at, last_seen: at, sample_job_id: '' }]
+  return [{ error_type: type, retry_type: null, message: msg, count: e.jobs.failed, first_seen: at, last_seen: at, sample_job_id: '' }]
 }
 
 export function useErrors(e: Execution | undefined): ErrorGroup[] {
@@ -1082,10 +1080,6 @@ export function useJobs(e: Execution | undefined, filter: JobState | 'all', offs
   if (mock) return { jobs: mock.jobs, total: mock.total, loading: false, error: null, again }
   const read = fetched?.key === key ? fetched : null
   return { jobs: read?.jobs ?? [], total, loading: !read, error: read?.error ?? null, again }
-}
-
-export function findJob(e: Execution, jobId: string, page: Job[]): Job | null {
-  return page.find((j) => j.job_id === jobId) ?? (isLive() ? null : mockFindJob(e, jobId))
 }
 
 /** Keep an open execution current: its stats pushed, or `/stats` every 2 s while they are not.

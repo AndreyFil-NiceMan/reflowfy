@@ -23,7 +23,7 @@ describe('path', () => {
 })
 
 describe('api', () => {
-  it('sends the stored token, the query without empty values, and a JSON body', async () => {
+  it('sends the stored token, the query without the values that are not set, and a JSON body', async () => {
     sessionStorage.setItem(TOKEN_KEY, 'tok')
     const f = answer(200, { ok: true })
 
@@ -35,7 +35,7 @@ describe('api', () => {
 
     expect(body).toEqual({ ok: true })
     const [url, init] = f.mock.calls[0]
-    expect(url).toBe('/executions?limit=5&state=failed')
+    expect(url).toBe('/executions?limit=5&state=failed&empty=')
     expect(init?.method).toBe('POST')
     expect(init?.credentials).toBe('omit')
     expect(init?.headers).toMatchObject({ Authorization: 'Bearer tok', 'Content-Type': 'application/json' })

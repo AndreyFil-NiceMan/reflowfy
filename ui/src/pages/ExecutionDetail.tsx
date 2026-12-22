@@ -1,12 +1,12 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowRight, Ban, ChevronLeft, ChevronRight, CircleAlert, OctagonX, Pause, Play, RotateCcw } from 'lucide-react'
 import {
   ActionError,
   cancelExecution,
   errorsFor,
-  findJob,
   forceFail,
+  mockFindJob,
   pauseExecution,
   resumeExecution,
   retryFailed,
@@ -15,6 +15,8 @@ import {
   useStore,
   useWatchExecution,
 } from '../api/store'
+import * as live from '../api/live'
+import { useHistory } from '../api/useHistory'
 import { JOB_STATES } from '../api/types'
 import type { Execution, Job, JobState } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
@@ -37,7 +39,8 @@ export function ExecutionDetail() {
   const toast = useToast()
   const loaded = useLoaded(id, 300)
   const [dialog, setDialog] = useState<null | 'cancel' | 'fail' | 'retry'>(null)
-  const [retryFilter, setRetryFilter] = useState('')
+  // The error type to retry (ErrorGroup.retry_type), or null for every failed job.
+  const [retryType, setRetryType] = useState<string | null>(null)
   const [failMsg, setFailMsg] = useState('')
 
   const tab = (params.get('tab') ?? 'jobs') as Tab
@@ -59,10 +62,16 @@ export function ExecutionDetail() {
   const rec = (n: number) => (execution?.records_known ? num(n) : '—')
   const errors = useErrors(execution)
   const jobs = useJobs(execution, jobFilter, (jobPage - 1) * JOB_PAGE, JOB_PAGE)
-  const openJob = useMemo(
-    () => (execution && openJobId ? findJob(execution, openJobId, jobs.jobs) : null),
-    [execution, openJobId, jobs.jobs],
+  const onPage = jobs.jobs.find((j) => j.job_id === openJobId)
+  // A job of another page or filter (a sample, a link): read on its own, again while it runs.
+  const elsewhere = useHistory(
+    `job ${id} ${openJobId}`,
+    () => live.read.job(id, openJobId ?? ''),
+    () => (execution && openJobId ? mockFindJob(execution, openJobId) : null),
+    openJobId !== null && !jobs.loading && !onPage,
+    (j) => (j && ['pending', 'dispatched', 'running'].includes(j.state) ? 3000 : null),
   )
+  const openJob = onPage ?? elsewhere.data
 
   if (!execution && watch === 'loading') {
     return (
@@ -301,8 +310,8 @@ export function ExecutionDetail() {
           ) : tab === 'jobs' ? (
             <JobsTab e={e} jobs={jobs.jobs} total={jobs.total} error={jobs.error} again={jobs.again} filter={jobFilter} page={jobPage} set={set} />
           ) : tab === 'errors' ? (
-            <ErrorsTab e={e} errors={errors} onRetry={(text) => {
-              setRetryFilter(text)
+            <ErrorsTab e={e} errors={errors} onRetry={(type) => {
+              setRetryType(type)
               setDialog('retry')
             }} set={set} />
           ) : tab === 'lineage' ? (
@@ -316,12 +325,18 @@ export function ExecutionDetail() {
       </div>
 
       <Drawer
-        open={Boolean(openJob)}
+        open={openJobId !== null}
         onClose={() => set({ job: null })}
-        title={openJob ? <span>Job <span className="mono">{shortId(openJob.job_id)}</span></span> : ''}
+        title={openJobId ? <span>Job <span className="mono">{shortId(openJobId)}</span></span> : ''}
         sub={openJob ? `${e.pipeline_name} · batch ${openJob.batch_number}` : undefined}
       >
-        {openJob && <JobDetail job={openJob} pipelineName={e.pipeline_name} />}
+        {openJob ? (
+          <JobDetail job={openJob} pipelineName={e.pipeline_name} />
+        ) : elsewhere.loading || jobs.loading ? (
+          <Skeleton rows={6} />
+        ) : (
+          <Empty title="The job could not be read">{elsewhere.error ?? `This execution has no job ${openJobId}.`}</Empty>
+        )}
       </Drawer>
 
       <Dialog
@@ -386,7 +401,7 @@ export function ExecutionDetail() {
         open={dialog === 'retry'}
         onClose={() => {
           setDialog(null)
-          setRetryFilter('')
+          setRetryType(null)
         }}
         title="Retry failed jobs"
         footer={
@@ -398,11 +413,11 @@ export function ExecutionDetail() {
               className="btn btn-primary"
               onClick={() => {
                 setDialog(null)
-                void act(async () => `${num((await retryFailed(e.execution_id, retryFilter || undefined)).requeued)} jobs requeued. The execution is running again.`)
-                setRetryFilter('')
+                void act(async () => `${num((await retryFailed(e.execution_id, retryType)).requeued)} jobs requeued. The execution is running again.`)
+                setRetryType(null)
               }}
             >
-              <RotateCcw size={14} /> Requeue {retryFilter ? 'matching' : 'all failed'} jobs
+              <RotateCcw size={14} /> Requeue {retryType === null ? 'all failed' : 'matching'} jobs
             </button>
           </>
         }
@@ -412,16 +427,16 @@ export function ExecutionDetail() {
           {pipeline && !pipeline.enable_duplicate_records ? ', unless content dedup drops them (it is on for this pipeline).' : '.'}
         </p>
         <div className="field">
-          <label htmlFor="retry-filter">Only jobs whose error contains</label>
-          <select id="retry-filter" className="select" value={retryFilter} onChange={(ev) => setRetryFilter(ev.target.value)}>
-            <option value="">Any error ({num(e.jobs.failed)} jobs)</option>
-            {errors.map((g) => (
-              <option key={`${g.error_type}:${g.message}`} value={g.message}>
-                {g.error_type}: {g.message.length > 60 ? `${g.message.slice(0, 60)}…` : g.message} ({num(g.count)} jobs)
+          <label htmlFor="retry-filter">Which jobs</label>
+          <select id="retry-filter" className="select" value={retryType === null ? 'any' : `type:${retryType}`} onChange={(ev) => setRetryType(ev.target.value === 'any' ? null : ev.target.value.slice('type:'.length))}>
+            <option value="any">Any error ({num(e.jobs.failed)} jobs)</option>
+            {errors.filter((g) => g.retry_type !== null).map((g) => (
+              <option key={g.retry_type} value={`type:${g.retry_type}`}>
+                {g.retry_type || 'Stored without an error type'} ({num(g.count)} jobs)
               </option>
             ))}
           </select>
-          <span className="hint">Sent as POST /executions/{shortId(e.execution_id)}…/retry-failed?error_contains=…</span>
+          <span className="hint">Sent as POST /executions/{shortId(e.execution_id)}…/retry-failed{retryType === null ? '' : `?error_type=${retryType}`}</span>
         </div>
       </Dialog>
     </>
@@ -546,7 +561,7 @@ function ErrorsTab({
 }: {
   e: Execution
   errors: ReturnType<typeof errorsFor>
-  onRetry: (text: string) => void
+  onRetry: (type: string | null) => void
   set: (p: Record<string, string | null>) => void
 }) {
   if (errors.length === 0) {
@@ -569,13 +584,15 @@ function ErrorsTab({
             </span>
             <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
               {e.state !== 'paused' && (
-                <button className="btn btn-sm" onClick={() => onRetry(g.message)}>
+                <button className="btn btn-sm" onClick={() => onRetry(g.retry_type)}>
                   <RotateCcw size={13} /> Retry these {num(g.count)}
                 </button>
               )}
-              <button className="btn btn-sm btn-ghost" onClick={() => set({ job: g.sample_job_id })}>
-                Open a sample job <ArrowRight size={13} />
-              </button>
+              {g.sample_job_id && (
+                <button className="btn btn-sm btn-ghost" onClick={() => set({ job: g.sample_job_id })}>
+                  Open a sample job <ArrowRight size={13} />
+                </button>
+              )}
               <button className="btn btn-sm btn-ghost" onClick={() => set({ tab: 'jobs', jobs: 'failed', jp: null })}>
                 List failed jobs
               </button>

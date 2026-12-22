@@ -59,7 +59,7 @@ Each store action mirrors the manager route a real client would call, so swappin
 | `runPipeline` | `POST /pipelines/{folder}/{name}/run` |
 | `pauseExecution` / `resumeExecution` | `POST /executions/{id}/pause` / `resume` |
 | `cancelExecution` | `POST /executions/{id}/cancel` |
-| `retryFailed` | `POST /executions/{id}/retry-failed?error_contains=…` |
+| `retryFailed` | `POST /executions/{id}/retry-failed?error_type=…` |
 | `forceFail` | `PATCH /executions/{id}/state` (`failed`) |
 | `pauseSchedules` / `resumeSchedules` | `POST /schedules/{pipeline}[/{schedule}]/pause` / `resume` |
 | `scheduleDlq` / `cancelDlq` / `dispatchDlq` | `POST /dlq/schedule`, `DELETE /dlq/jobs/{id}`, `POST /dlq/pipelines/{name}/dispatch` |
