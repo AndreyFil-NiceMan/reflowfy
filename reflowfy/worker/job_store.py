@@ -74,6 +74,18 @@ def _connection_error(error: Exception) -> bool:
     )
 
 
+def storable(value: Any) -> Any:
+    """``value`` with the characters PostgreSQL text refuses (NUL, lone surrogates) taken out
+    of every string in it. One in an error message made the write of the failure itself fail."""
+    if isinstance(value, str):
+        return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {storable(k): storable(v) for k, v in cast(Dict[Any, Any], value).items()}
+    if isinstance(value, (list, tuple)):
+        return [storable(v) for v in cast(List[Any], value)]
+    return value
+
+
 class ClaimAbandoned(Exception):
     """The worker is stopping and could not claim the job: it did not run, and its message
     must not be committed, so another worker takes it."""
@@ -497,7 +509,7 @@ class JobStore:
                     "updated_at": now,
                     "completed_at": now,
                     "processed_records": stats_dict.get("records_output", stats.records_output),
-                    "stats": stats_dict,
+                    "stats": storable(stats_dict),
                 }
                 if stats.parked:
                     # Back in the queue with the position it reached; the next delivery
@@ -522,9 +534,9 @@ class JobStore:
                     )
 
                 if stats.error:
-                    update_data["error_message"] = stats.error
+                    update_data["error_message"] = storable(stats.error)
                 if stats.error_traceback:
-                    update_data["error_traceback"] = stats.error_traceback
+                    update_data["error_traceback"] = storable(stats.error_traceback)
 
                 # Only while this delivery owns the job (see _claim_job): it used to be
                 # by job_id alone, so a worker whose lease expired overwrote a job that

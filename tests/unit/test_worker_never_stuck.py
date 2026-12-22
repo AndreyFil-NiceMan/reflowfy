@@ -428,3 +428,21 @@ class TestPostgresAway:
         down[0] = 1000
         stats = JobStats()
         assert await on_db._persist_job("e", "j", stats) is job_store.JobWrite.UNSAVED
+
+
+@pytest.mark.real_claim
+class TestCharactersPostgresRefuses:
+    def test_they_are_taken_out_of_every_string(self):
+        value = {"a\x00": ["b\x00c", ("\ud800", 1)], "n": None}
+        assert job_store.storable(value) == {"a": ["bc", ["?", 1]], "n": None}
+
+    async def test_a_nul_in_the_error_does_not_lose_the_failure(self, on_db, rows, monkeypatch):
+        def bad(records: Any, params: Any) -> Any:
+            raise ValueError("bad byte \x00 in 'na\x00me'")
+
+        register(monkeypatch, Pipe(transformation("bad_byte")(bad)))
+        assert await on_db.execute_job(payload("never_stuck")) is False
+        row = await rows[1]()
+        assert row.state == "failed" and "bad byte  in" in row.error_message
+        assert "\x00" not in row.error_message + row.error_traceback + json.dumps(row.stats)
+        assert "\\u0000" not in json.dumps(row.stats)
