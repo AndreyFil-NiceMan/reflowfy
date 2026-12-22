@@ -66,16 +66,17 @@ def _pipelines_in_file(path: Path) -> List["AbstractPipeline[Any]"]:
     return found
 
 
-def check_project() -> None:
+def check_project(target: Optional[str] = None) -> None:
     """Fail on a project that would not load the same on the services.
 
     A component file that did not import (a syntax error, a missing import) or one
     pipeline name claimed by two classes exits 1, whichever pipeline is being
     tested: the run would be green while the deployed project is broken, or the
     name would run another file's pipeline. A pipeline whose construction raised is
-    only warned about here: it may need settings this machine lacks.
+    only warned about here: it may need settings this machine lacks. Not the ``target``
+    pipeline's own: the caller's "No pipeline named" gives that reason.
     """
-    from reflowfy.core.pipeline_discovery import load_failures
+    from reflowfy.core.pipeline_discovery import load_failures, unnamed_problems
     from reflowfy.core.registry import pipeline_registry
 
     broken = load_failures()
@@ -87,7 +88,11 @@ def check_project() -> None:
             f"[red]❌ Pipeline name '{escape(name)}' is used by {len(places)} classes: "
             f"{escape(', '.join(places))} — rename one[/red]"
         )
+    for problem in unnamed_problems():
+        console.print(f"[yellow]⚠️  {escape(problem)}[/yellow]")
     for name, reason in sorted(pipeline_registry.failures().items()):
+        if name == target:
+            continue
         console.print(
             f"[yellow]⚠️  Pipeline '{escape(name)}' failed to register: {escape(reason)}[/yellow]"
         )
@@ -96,6 +101,21 @@ def check_project() -> None:
             "[red]Fix the project first: the services would load it the same way "
             "(`reflowfy validate` lists every problem).[/red]"
         )
+        raise typer.Exit(1)
+
+
+def refuse_misspelled(pipeline: "AbstractPipeline[Any]") -> None:
+    """Exit 1 when ``pipeline`` has a setting or hook that is a typo of reflowfy's.
+
+    Python accepts any name on a class, so ``ratelimit = 5`` ran with no limit and the
+    test was green. Only the tested pipeline's: ``reflowfy validate`` checks them all.
+    """
+    from reflowfy.core.authoring_checks import misspellings
+
+    found = misspellings(pipeline)
+    for line in found:
+        console.print(f"[red]❌ {escape(line)}[/red]")
+    if found:
         raise typer.Exit(1)
 
 
@@ -127,13 +147,13 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
             pipelines = [p for p in pipeline_registry.list_all() if p.name not in before]
     else:
         discover_and_load_pipelines()
-        check_project()
+        check_project(target)
         pipeline = pipeline_registry.get(target)
         if pipeline is not None:
             return pipeline
         console.print(
-            f"[red]❌ No pipeline named '{target}'"
-            f"{pipeline_registry.describe_missing(target)}[/red]"
+            f"[red]❌ No pipeline named '{escape(target)}'"
+            f"{escape(pipeline_registry.describe_missing(target))}[/red]"
         )
         known = pipeline_registry.list_names()
         if known:

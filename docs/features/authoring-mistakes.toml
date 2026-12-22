@@ -1,0 +1,73 @@
+feature = "A mistake in a pipeline's code is said plainly, in the author's terms"
+
+[[cover]]
+what = """A hook that forgot its return (define_source, define_jobs, define_transformations,
+define_destination with records to send) and a plain function listed as a step fail with a
+HookResultError naming the hook and what to do, never retried and counted under its own
+error type; the CLI's "Where" is the hook's own line."""
+source = [
+    "reflowfy/core/authoring_checks.py",
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/push_pipeline.py",
+    "reflowfy/transformations/base.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/execution/transformation_runner.py",
+    "reflowfy/testing/runner.py",
+    "reflowfy/cli/commands/preview_report.py",
+    "reflowfy/cli/commands/test.py",
+]
+unit = [
+    "tests/unit/test_authoring_checks.py",
+    "tests/unit/test_literal_values.py",
+    "tests/unit/test_transformation_authoring.py",
+    "tests/unit/test_async_transformations.py",
+    "tests/unit/test_skip_extra_logging.py",
+    "tests/unit/test_step_retry.py",
+    "tests/unit/test_cli_gaps.py",
+]
+e2e = [
+    "tests/e2e/test_authoring_mistakes.py",
+    "tests/e2e/cli/test_authoring_mistakes.py",
+]
+e2e_dist = ["tests/e2e_distributed/test_authoring_mistakes.py"]
+
+[cover.observability]
+none = "an ordinary failed job: error_type HookResultError in its stats and reflowfy_jobs_failed_total, through the existing failure path (both asserted by the e2e tests)"
+
+[[cover]]
+what = """A misspelled setting or hook and a pipeline class with no name are reported by
+`reflowfy validate`, GET /pipelines and a startup log line; `reflowfy test` refuses the tested
+pipeline's misspelling. A missing hook and a file that fails to import are one line each,
+naming the author's file and line; the logged tracebacks show with -v only."""
+source = [
+    "reflowfy/core/authoring_checks.py",
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/pipeline_discovery.py",
+    "reflowfy/cli/commands/preview_inputs.py",
+    "reflowfy/cli/commands/test.py",
+    "reflowfy/cli/commands/validate.py",
+    "reflowfy/cli/utils.py",
+]
+unit = [
+    "tests/unit/test_authoring_checks.py",
+    "tests/unit/test_pipeline_discovery.py",
+    "tests/unit/test_cli_validate.py",
+    "tests/unit/test_cli_test_command.py",
+]
+e2e = ["tests/e2e/cli/test_authoring_mistakes.py"]
+e2e_dist = ["tests/e2e_distributed/test_authoring_mistakes.py"]
+
+[cover.observability]
+logs = ["pipeline_code_problem"]
+
+[[cover]]
+what = """New projects have type checking on ([tool.pyright] in the scaffolded pyproject.toml)
+and the generated pipelines mark their hooks @override, so an editor reports a forgotten
+return and a misspelled hook."""
+source = ["reflowfy/cli/commands/new_cmd.py", "reflowfy/templates/pipeline_template.py"]
+unit = ["tests/unit/test_pipeline_template.py", "tests/unit/test_authoring_checks.py"]
+e2e = ["tests/e2e/cli/test_authoring_mistakes.py"]
+e2e_dist = ["tests/e2e_distributed/test_authoring_mistakes.py"]
+
+[cover.observability]
+none = "scaffolded files only: nothing runs in a service"

@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterator, List, cast
 
 from reflowfy.core.async_utils import call_hook_sync
 from reflowfy.core.abstract_pipeline import AbstractPipeline, PipelineParameter
+from reflowfy.core.authoring_checks import refuse_none
 from reflowfy.core.runtime_params import P
 
 if TYPE_CHECKING:
@@ -219,7 +220,7 @@ class PushPipeline(AbstractPipeline[P]):
         """
         # Any, not the declared return type: the checks below are for the
         # unannotated pipelines the type system can't speak for.
-        returned: Any = self.define_source(cast(P, batch_params))
+        returned: Any = refuse_none(self.define_source, self.define_source(cast(P, batch_params)))
         if isinstance(returned, list) or callable(getattr(returned, "fetch", None)):
             return cast(Any, returned)
         raise TypeError(

@@ -193,7 +193,7 @@ def _instrument(
     original = fork.define_transformations
 
     def swap(resolved: Any) -> List[Any]:
-        steps: List[Any] = as_transformations(resolved)
+        steps: List[Any] = as_transformations(resolved, original)
         position = progress.resolutions
         progress.resolutions += 1
         if position < len(steps):

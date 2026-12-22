@@ -25,3 +25,13 @@ package = false
 # reflowfy[test] brings pytest-asyncio: an `async def` test runs with no marker.
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.pyright]
+# Your editor (VS Code: the Python extension) checks your pipelines as you type, and
+# `uvx pyright` does it in a terminal: a hook with no `return`, a setting of the wrong
+# type, a misspelled hook under `@override`.
+include = ["src", "tests"]
+extraPaths = ["src"]
+venvPath = "."
+venv = ".venv"
+typeCheckingMode = "standard"

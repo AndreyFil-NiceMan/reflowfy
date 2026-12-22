@@ -133,7 +133,7 @@ def test_a_file_that_fails_to_import_is_recorded_with_its_error(project_on_path,
 
     failures = load_failures()
     assert list(failures) == [str(pkg / "broken.py")]
-    assert failures[str(pkg / "broken.py")] == "ImportError: no module named nowhere"
+    assert failures[str(pkg / "broken.py")] == "ImportError: no module named nowhere (line 1)"
     # A copy: changing it does not change what discovery recorded.
     failures.clear()
     assert len(load_failures()) == 1

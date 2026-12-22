@@ -397,7 +397,8 @@ async def _apply_steps(
     async def resolve() -> List[Any]:
         with remembering():  # called before every step: it fetches a source once
             return as_transformations(
-                await call_hook(pipeline.define_transformations, original_records, runtime_params)
+                await call_hook(pipeline.define_transformations, original_records, runtime_params),
+                pipeline.define_transformations,
             )
 
     while True:

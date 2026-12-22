@@ -30,6 +30,7 @@ from reflowfy import (
     TypedRecord,
     transformation,
 )
+from reflowfy.destinations.console import console_destination
 from reflowfy.transformations.output_type import step_output_type
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.execution.job_runner import run_job_records
@@ -530,7 +531,7 @@ class TestShouldApplyTransformation:
                 return [tag(value="a"), multiply(factor=10)]
 
             def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
-                return None
+                return console_destination()
 
             def should_apply_transformation(
                 self,
@@ -560,7 +561,7 @@ class TestShouldApplyTransformation:
                 return [tag()]
 
             def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
-                return None  # pragma: no cover
+                return console_destination()  # pragma: no cover
 
         def never(*args: Any) -> bool:  # pragma: no cover
             raise AssertionError("the default hook says yes; it is not worth a thread hop")

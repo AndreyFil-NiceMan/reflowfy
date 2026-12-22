@@ -16,6 +16,8 @@ and call `POST /pipelines/simple_test_pipeline/run` on the API (http://localhost
 
 from typing import Any, Dict
 
+from typing_extensions import override
+
 from reflowfy import (
     AbstractPipeline,
     BaseDestination,
@@ -129,6 +131,7 @@ class SimpleTestPipeline(AbstractPipeline[SimpleTestParams]):
     # define_parameters() is derived from SimpleTestParams — no need to write it
     # by hand. Override it if you would rather build the list yourself.
 
+    @override
     def define_source(self, runtime_params: SimpleTestParams) -> BaseSource:
         """Return mock data source."""
         # Tip: load query templates from the queries/ folder with no boilerplate.
@@ -145,11 +148,13 @@ class SimpleTestPipeline(AbstractPipeline[SimpleTestParams]):
     # To split the work into jobs yourself, implement define_jobs INSTEAD of
     # define_source — each element of the returned list is one job:
     #
+    #   @override
     #   def define_jobs(self, runtime_params: SimpleTestParams) -> Iterable[Any]:
     #       from reflowfy import chunk
     #       rows = httpx.get(runtime_params["url"]).json()["items"]
     #       return chunk(rows, size=10)   # 10 records per job
 
+    @override
     def define_destination(
         self, records: Records, runtime_params: SimpleTestParams
     ) -> BaseDestination:
@@ -163,6 +168,7 @@ class SimpleTestPipeline(AbstractPipeline[SimpleTestParams]):
             max_records_display=10,
         )
 
+    @override
     def define_transformations(
         self, records: Records, runtime_params: SimpleTestParams
     ) -> Transformations:

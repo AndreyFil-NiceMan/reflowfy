@@ -28,7 +28,8 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
     from reflowfy.core.push_pipeline import PushPipeline
-from reflowfy.cli.utils import console, masked
+from reflowfy.cli.utils import console, masked, quiet_loading
+from reflowfy.core.authoring_checks import refuse_none
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.async_utils import run_coroutine_sync
@@ -52,6 +53,7 @@ from reflowfy.cli.commands.preview_inputs import (
     build_flat_params,
     collect_params,
     parse_param_flags,
+    refuse_misspelled,
     resolve_pipeline,
     split_fields,
 )
@@ -633,12 +635,7 @@ def register(app: typer.Typer) -> None:
             os.environ["LOG_LEVEL"] = "DEBUG"
         setup_logging(service_name="cli")
         if opts.verbose == 0:
-            # Discovery's progress lines are for the services' startup logs; a file that
-            # fails to load is a warning, still shown (and fails the command).
-            discovery_log = logging.getLogger("reflowfy.core.pipeline_discovery")
-            previous_level = discovery_log.level
-            discovery_log.setLevel(logging.WARNING)
-            ctx.call_on_close(lambda: discovery_log.setLevel(previous_level))
+            quiet_loading(ctx)  # -v shows the log, tracebacks included
 
         # --json is a data channel; rich output would corrupt it, and so would log
         # lines on stdout (skips are logged), so those move to stderr.
@@ -662,6 +659,7 @@ def register(app: typer.Typer) -> None:
             sys.path.insert(0, cwd)
 
         resolved = resolve_pipeline(pipeline, no_input=no_input)
+        refuse_misspelled(resolved)
         console.print(Panel(f"🧪 Testing [bold]{resolved.name}[/bold]", style="cyan"))
 
         if update_fixture and fixture is None:
@@ -936,7 +934,7 @@ def run_single(
     flat = build_flat_params(pipeline, dict(params))
 
     try:
-        source = pipeline.define_jobs(flat)
+        source = refuse_none(pipeline.define_jobs, pipeline.define_jobs(flat))
     except Exception as exc:  # noqa: BLE001 — reported, not swallowed
         report = BatchReport(error=exc)
         render_failure(exc, opts, indent)
