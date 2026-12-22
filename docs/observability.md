@@ -83,8 +83,8 @@ with.
 
 The run's planning is a `plan` span on the manager, in a trace of its own. Every job's
 `process_job` **links** to it (the `traceparent` travels in the job's message), and the plan of
-a run started with `start_pipeline` links to the job that asked for it. Health checks and
-`/metrics` make no spans.
+a run started with `start_pipeline` links to the job that asked for it. Health checks,
+`/metrics` and the live stream (`/events`) make no spans.
 
 **Which jobs keep their trace** is decided when the job ends, so a failed job's trace is always
 there. Set these where jobs run (the workers; the manager in local mode):

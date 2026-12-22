@@ -96,6 +96,17 @@ def test_the_managers_metrics_count_the_streams() -> None:
         assert metric("reflowfy_live_feed_read_seconds_count") >= 1
 
 
+def test_a_quiet_stream_is_kept_open() -> None:
+    """Nothing runs beside this test, so nothing is told, and the comments show."""
+    deadline = time.monotonic() + 90
+    with stream() as answer:
+        for line in answer.iter_lines():
+            if line == ": keep-alive":
+                return
+            assert time.monotonic() < deadline, "never quiet for 10 s"
+    raise AssertionError("the stream ended")
+
+
 def _docker(*args: str) -> None:
     subprocess.run(["docker", *args], check=True, capture_output=True, timeout=120)
 

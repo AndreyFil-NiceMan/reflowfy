@@ -68,6 +68,7 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://reflofy-e2e-otel-collector:4318
       OTEL_EXPORTER_OTLP_HEADERS: authorization=Bearer%20e2e-token
       REFLOWFY_TRACE_SAMPLE_RATIO: "0.5"  # so the tests see kept and dropped traces
+      REFLOWFY_TRACE_SLOW_JOB_SECONDS: "5"  # as e2e_lib.sh: a slow job's is always kept
       JOB_HEARTBEAT_SECONDS: "3"  # see reflow-manager
       JOB_RUNNING_LEASE_SECONDS: "15"
       # A killed worker's partitions move to the others after 6 s instead of 10.

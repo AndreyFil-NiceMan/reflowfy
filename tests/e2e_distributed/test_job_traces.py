@@ -48,7 +48,10 @@ def test_the_rows_say_which_traces_the_workers_exported(manager: Manager, params
 def test_a_child_runs_plan_links_to_the_workers_job_that_asked(
     manager: Manager, params: Params
 ) -> None:
-    parent = manager.run("dist_start_parent", params(total=40, per_job=20, via="destination"))
+    # Jobs of more than 5 s: their traces are kept whatever the sample.
+    parent = manager.run(
+        "dist_start_parent", params(total=40, per_job=20, via="destination", slow_s=5.5)
+    )
     assert manager.wait(parent)["state"] == "completed"
     links = set()
     for child in wait_children(manager, parent, runs=2):

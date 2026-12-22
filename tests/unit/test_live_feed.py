@@ -133,7 +133,8 @@ class TestFeed:
         await stream.aclose()
         await _stopped(feed)
 
-    async def test_viewers_share_one_read_and_a_late_one_gets_everything(self, sessions):
+    async def test_viewers_share_one_read_and_a_late_one_gets_everything(self, sessions, caplog):
+        caplog.set_level(logging.INFO, logger="reflowfy")
         _add(sessions, _execution("a"))
         feed = LiveFeed(sessions)
         first = feed.stream(None)
@@ -148,6 +149,11 @@ class TestFeed:
         assert feed._watching is watching  # one viewer is left
         await second.aclose()
         await _stopped(feed)
+        said = [getattr(r, "event", "") for r in caplog.records]
+        assert [e for e in said if e.startswith("live_feed")] == [
+            "live_feed_started",
+            "live_feed_stopped",
+        ]
 
     async def test_a_slow_viewer_is_sent_the_latest_state_not_a_backlog(self, sessions):
         _add(sessions, _execution("a", "pending"))
