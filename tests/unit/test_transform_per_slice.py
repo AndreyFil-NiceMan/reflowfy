@@ -837,3 +837,22 @@ async def test_a_slice_looks_its_records_up_like_a_whole_job(db, db_file, monkey
     # Each record's own, and define_transformations' once per delivery (it reads the
     # params, which a slice's steps do not change here).
     assert (fetched["calls"], fetched["records"]) == (12 + 2, 24 + 2)
+
+
+@pytest.mark.parametrize("rows", [[], [{"text": "x" * 1_100_000}]], ids=["none", "over_1_mb"])
+async def test_asking_for_the_steps_of_every_slice_fetches_a_source_once(
+    db, db_file, monkeypatch, rows
+):
+    """Rows a job does not keep (none, or too many) are still not read once per slice."""
+
+    def steps(records: Any, params: Any) -> Any:
+        mock_source(rows).fetch(params)
+        return [enlarge]
+
+    _use(monkeypatch, _Sent(), steps)
+    assert await _run(db_file, _payload(records=100)) is True
+    job = _job(db)
+    assert job.stats["transformed_per_slice"] is True
+    # 21 questions (the job, then its 20 slices) are one fetch; then one before the step
+    # and one after it, as in any job.
+    assert job.stats["source_fetches"]["MockSource"]["calls"] == 3

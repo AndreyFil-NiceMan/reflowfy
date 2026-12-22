@@ -24,7 +24,7 @@ from reflowfy.core.record_validation import describe_invalid, find_invalid_recor
 from reflowfy.core.retry import RetryConfig, retry_async
 from reflowfy.core.start_buffer import collect_starts
 from reflowfy.observability.logging import get_logger
-from reflowfy.sources.step_fetch import remembering
+from reflowfy.sources.step_fetch import asking, remembering
 from reflowfy.transformations.output_type import step_output_type
 from reflowfy.transformations.base import (
     AsyncTransformation,
@@ -229,7 +229,7 @@ async def per_record_steps(
             for key, value in runtime_params.items()
         }
         given = await asyncio.to_thread(copy.deepcopy, part)
-        with remembering():  # asked per slice: it fetches a source once
+        with remembering():
             steps = as_transformations(
                 await call_hook(pipeline.define_transformations, given, params)
             )
@@ -244,7 +244,7 @@ async def per_record_steps(
             if key in runtime_params:
                 pushed[key] = copy.deepcopy(runtime_params[key])
         # Questions, not runs: starts they ask for are dropped with this buffer.
-        with collect_starts():
+        with collect_starts(), asking():  # a source is fetched once for them all
             steps, written = await resolve(records)
             if not steps or not all(map(_keeps_nothing, steps)):
                 return None

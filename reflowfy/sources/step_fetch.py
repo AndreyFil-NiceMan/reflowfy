@@ -120,6 +120,7 @@ _counts: ContextVar[Optional[Dict[str, Dict[str, Any]]]] = ContextVar(
     "reflowfy_fetch_counts", default=None
 )
 _remembering: ContextVar[bool] = ContextVar("reflowfy_remember_fetches", default=False)
+_asked: ContextVar[Optional[Dict[bytes, bytes]]] = ContextVar("reflowfy_asked", default=None)
 # The source the runner is fetching (the job's own), and the one a wrapped call is in:
 # both hold the instance, so another source's fetch made inside one is still wrapped.
 _main: ContextVar[Any] = ContextVar("reflowfy_main_source", default=None)
@@ -187,6 +188,14 @@ def add_fetches(
 def remembering() -> Generator[None, None, None]:
     """``define_transformations`` runs inside: the same fetch again returns the same rows."""
     with _set(_remembering, True):
+        yield
+
+
+@contextmanager
+def asking() -> Generator[None, None, None]:
+    """``define_transformations`` is asked once per slice inside: each fetch it makes is
+    made once, whatever it returned (also nothing, or more than a job keeps)."""
+    with _set(_asked, {}):
         yield
 
 
@@ -300,7 +309,10 @@ class _Call:
         self.started = time.monotonic()
 
     def recalled(self) -> Any:
-        return self.job.recall(self.key) if self.job and self.key else _MISSING
+        if not self.job or not self.key:
+            return _MISSING
+        found = (_asked.get() or {}).get(self.key)
+        return pickle.loads(found) if found else self.job.recall(self.key)
 
     def rows(self, result: Any) -> Any:
         """``result``, read in full when it is retried or kept: a generator fails while read.
@@ -321,6 +333,9 @@ class _Call:
             empty = result is None or (isinstance(result, (list, tuple, dict)) and not result)
             if self.key is not None and not empty:
                 self.job.remember(self.key, self.name, marked)
+            asked = _asked.get()
+            if self.key is not None and asked is not None:
+                asked[self.key] = _pickled(marked) or b""  # b"": it cannot be copied
         return marked
 
     def _read(self, rows: Iterator[Any]) -> Iterator[Any]:

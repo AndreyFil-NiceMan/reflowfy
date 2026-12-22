@@ -102,6 +102,9 @@ class SlicePipeline(AbstractPipeline[Any]):
             raise KeyError("mode")
         if runtime_params["mode"] == "late_batch" and runtime_params.get("ran"):
             return [step, batch]
+        if runtime_params["mode"] == "lookup":
+            nothing = sql_source(SQL_CONNECTION_URL, "SELECT 1 WHERE false")
+            assert nothing.fetch(runtime_params) == []
         if runtime_params["mode"] == "marks":
             records[0]["marked"] = True
         if runtime_params["mode"] == "pushed":
@@ -393,4 +396,6 @@ async def test_every_slice_looks_its_records_up(case, monkeypatch, chunks):
     assert sent.pop(made.run) == list(range(12))
     assert found.pop(made.run) == [(odd, odd)] * 12
     fetched = job.stats["source_fetches"]["SqlSource"]
-    assert (fetched["calls"], fetched["records"]) == (12, 12)
+    # One per record. define_transformations' is empty, so asked for again before and after
+    # the step of each of the 3 slices; choosing to slice asked for it once.
+    assert (fetched["calls"], fetched["records"]) == (12 + 6 + 1, 12)
