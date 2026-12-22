@@ -38,6 +38,8 @@ def history_values() -> Dict[str, str]:
         "analytics.tracebackMaxChars": str(settings.traceback_max_chars),
         "analytics.syncIntervalSeconds": str(settings.sync_interval_seconds),
         "analytics.syncBatch": str(settings.sync_batch),
+        "analytics.syncOverlapSeconds": str(settings.sync_overlap_seconds),
+        "analytics.syncLeaseSeconds": str(settings.lease_seconds),
         "analytics.maxHoldHours": str(settings.max_hold_hours),
         "analytics.maxRangeDays": str(settings.max_range_days),
         "analytics.queryTimeoutSeconds": str(settings.query_timeout_seconds),

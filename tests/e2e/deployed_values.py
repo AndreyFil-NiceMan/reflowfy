@@ -40,7 +40,8 @@ def deployed_values(project: Project, seen: Path, env: Dict[str, str]) -> Dict[s
     values = dict(v.split("=", 1) for flag, v in zip(argv, argv[1:]) if flag == "--set")
     secrets: Dict[str, str] = {}
     _flatten(json.loads((seen / "secrets").read_text()), "", secrets)
-    assert not [k for k, v in secrets.items() if v in result.text], "a secret was printed"
+    # The command shown names the file: no secret value's key is on it.
+    assert not [k for k in secrets if k in result.text], result.text
     return {**values, **secrets}
 
 

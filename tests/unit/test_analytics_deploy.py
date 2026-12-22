@@ -26,6 +26,8 @@ def test_the_chart_gives_the_manager_its_clickhouse_settings() -> None:
         "ANALYTICS_RETENTION_DAYS",
         "ANALYTICS_SYNC_INTERVAL_SECONDS",
         "ANALYTICS_SYNC_BATCH",
+        "ANALYTICS_SYNC_OVERLAP_SECONDS",
+        "ANALYTICS_SYNC_LEASE_SECONDS",
         "ANALYTICS_MAX_HOLD_HOURS",
         "ANALYTICS_TRACEBACK_MAX_CHARS",
         "CLICKHOUSE_QUERY_USER",
