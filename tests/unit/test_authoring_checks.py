@@ -44,7 +44,7 @@ class TestReturnedNone:
 
         _make(name="ac_source_none", define_source=define_source)
         with pytest.raises(PipelineError, match="define_source returned None") as caught:
-            pipeline_registry.get("ac_source_none").resolve({})  # type: ignore[union-attr]
+            pipeline_registry.get("ac_source_none").resolve({})
 
         [frame] = user_frames(caught.value)
         assert (frame.filename, frame.name) == (__file__, "define_source")
@@ -70,7 +70,7 @@ class TestReturnedNone:
     def test_define_jobs(self) -> None:
         _make(name="ac_jobs_none", define_jobs=lambda self, runtime_params: None)
         with pytest.raises(PipelineError, match="returned None") as caught:
-            pipeline_registry.get("ac_jobs_none").resolve({})  # type: ignore[union-attr]
+            pipeline_registry.get("ac_jobs_none").resolve({})
         assert failure_type(caught.value) == "HookResultError"
 
     def test_the_source_of_a_push_pipeline(self) -> None:
@@ -89,8 +89,8 @@ class TestReturnedNone:
     async def test_a_destination_is_needed_only_for_records(self) -> None:
         cls = _make(name="ac_dest_none", define_destination=lambda self, records, params: None)
         with pytest.raises(Exception, match="returned None"):
-            await resolve_destination_async(cls(), [{"id": 1}], {})  # type: ignore[arg-type]
-        assert (await resolve_destination_async(cls(), [], {})) is not None  # type: ignore[arg-type]
+            await resolve_destination_async(cls(), [{"id": 1}], {})
+        assert (await resolve_destination_async(cls(), [], {})) is not None
 
     def test_steps(self) -> None:
         with pytest.raises(checks.HookResultError, match=r"return \[\] for no steps") as caught:
@@ -149,13 +149,13 @@ class TestMisspelled:
             return self.rate_limits["eu"]
 
         def by_string(self: Any, params: Any) -> Any:
-            return (lambda: getattr(self, "rate_limits"))()  # noqa: B009
+            return (lambda: getattr(self, "rate_limits", {}))()
 
         for reader in (
             by_attribute,
             by_string,
             property(lambda self: self.rate_limits),
-            staticmethod(lambda: Shared.rate_limits),  # type: ignore[attr-defined]
+            staticmethod(lambda: Shared.rate_limits),
         ):
             assert checks.misspelled_names(_make(rate_limits={"eu": 5}, reads=reader)) == {}
 

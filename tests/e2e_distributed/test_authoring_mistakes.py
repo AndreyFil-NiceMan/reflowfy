@@ -12,15 +12,16 @@ from typing import Any
 
 import pytest
 
+from tests.cli import conftest as cli_harness
 from tests.cli.authoring_mistakes import pipeline
 from tests.e2e_distributed.helpers import Manager
-from tests.e2e_distributed.test_cli_cancel import (  # noqa: F401  (the CLI harness's fixtures)
-    _scaffold,
-    base_env,
-    cli_command,
-    import_root,
-    project,
-)
+
+# The CLI harness's fixtures, shared rather than copied.
+_scaffold = cli_harness._scaffold
+base_env = cli_harness.base_env
+cli_command = cli_harness.cli_command
+import_root = cli_harness.import_root
+project = cli_harness.project
 
 PIPELINE = "dist_hook_mistakes"
 SOURCE = Path(__file__).parent / "pipelines" / "dist_authoring_mistakes_pipelines.py"
@@ -56,9 +57,7 @@ def test_a_source_hook_that_returned_nothing_fails_the_plan(manager: Manager) ->
     assert manager.jobs(execution_id) == []
 
 
-def test_validate_passes_a_deployed_pipeline_and_lists_each_mistake_beside_it(
-    project: Any,  # noqa: F811
-) -> None:
+def test_validate_passes_a_deployed_pipeline_and_lists_each_mistake_beside_it(project: Any) -> None:
     project.write_pipeline("dist_hook_mistakes", SOURCE.read_text())
     clean = project.cli("validate")
     assert clean.code == 0, str(clean)

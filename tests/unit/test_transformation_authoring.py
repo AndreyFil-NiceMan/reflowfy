@@ -561,7 +561,7 @@ class TestShouldApplyTransformation:
                 return [tag()]
 
             def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
-                return console_destination()  # pragma: no cover
+                return None  # pragma: no cover
 
         def never(*args: Any) -> bool:  # pragma: no cover
             raise AssertionError("the default hook says yes; it is not worth a thread hop")

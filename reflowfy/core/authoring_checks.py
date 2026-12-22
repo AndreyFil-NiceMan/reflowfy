@@ -124,10 +124,11 @@ def _loads(code: types.CodeType, name: str) -> bool:
 
 def misspellings(pipeline: Any) -> List[str]:
     """Each setting or hook of ``pipeline`` that is a typo of reflowfy's, as a line to show."""
+    cls: type = type(pipeline)
     return [
-        f"{type(pipeline).__name__}.{written} has no effect; did you mean {meant}? "
+        f"{cls.__name__}.{written} has no effect; did you mean {meant}? "
         "(if it is a name of your own, start it with _)"
-        for written, meant in sorted(misspelled_names(type(pipeline), vars(pipeline)).items())
+        for written, meant in sorted(misspelled_names(cls, vars(pipeline)).items())
     ]
 
 
