@@ -5,7 +5,6 @@ import { failure, pauseSchedules, resumeSchedules, useMaxRangeDays, useStore } f
 import { Crumbs } from '../components/Crumbs'
 import { Empty, JobBars, JobFlow, Magnitude, Plate, Skeleton, StateBadge } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
-import { pipelineFile, pipelineSource } from '../lib/pipelineSource'
 import { dailyRuns, errorsExplorer, rangeAllowed, slowestSteps, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
 import { useHistory } from '../api/useHistory'
@@ -57,6 +56,9 @@ export function PipelineDetail() {
         <div className="panel-head">
           <h2 id="h-chain">What a job does</h2>
           <span className="meta">source → transformations → destination, in order</span>
+          <span className="right meta">
+            Preview locally: <code className="mono">reflowfy test {p.name}</code>
+          </span>
         </div>
         <div className="panel-body">
           <div className="chain">
@@ -83,19 +85,6 @@ export function PipelineDetail() {
       </section>
 
       <PipelineHistory name={p.name} />
-
-      <section className="panel" aria-labelledby="h-source">
-        <div className="panel-head">
-          <h2 id="h-source">Pipeline class</h2>
-          <span className="meta mono">{pipelineFile(p)}</span>
-          <div className="right">
-            <span className="meta">
-              Preview locally: <code className="mono">reflowfy test {p.name}</code>
-            </span>
-          </div>
-        </div>
-        <pre className="code code-src" aria-label={`Source of ${p.name}`}>{pipelineSource(p)}</pre>
-      </section>
 
       <div className="grid-2">
         <section className="panel" aria-labelledby="h-params">

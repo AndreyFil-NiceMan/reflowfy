@@ -3094,12 +3094,6 @@ p {
   max-height: 280px;
 }
 
-.code-src {
-  border: 0;
-  border-top: 1px solid var(--line);
-  max-height: 420px;
-}
-
 .code-wrap {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

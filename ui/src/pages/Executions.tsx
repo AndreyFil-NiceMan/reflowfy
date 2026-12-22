@@ -264,9 +264,7 @@ export function Executions() {
                 ? `${num(first)}–${num(first + page.rows.length - 1)}${page.more ? '' : ` of ${num(first + page.rows.length - 1)}`}`
                 : `${num(page.rows.length)} older runs`}
           </span>
-          <span className="hide-sm">
-            {sort.key === 'started' ? 'Record volume dots grow by order of magnitude.' : 'Sorted within this page; pages go newest first.'}
-          </span>
+          {sort.key !== 'started' && <span className="hide-sm">Sorted within this page; pages go newest first.</span>}
           <div className="right">
             <button className="btn btn-sm btn-icon" aria-label="Previous page" disabled={!before} onClick={newer}>
               <ChevronLeft size={15} />

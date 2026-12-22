@@ -185,8 +185,7 @@ export function Settings() {
                 <dd>{source === 'live' ? `reflowfy-api ${config?.version ?? '…'}${config?.auth ? ' · token required' : ' · no token set'}` : 'none'}</dd>
                 <dt>Not reported yet</dt>
                 <dd>
-                  Per-step records, how a run was started and the DLQ reason: planned, see{' '}
-                  <span className="mono">ui/BACKEND_GAPS.md</span>.
+                  Why a run was queued in the DLQ: the API keeps no note on it.
                 </dd>
                 <dt>Shortcuts</dt>
                 <dd>
