@@ -10,8 +10,7 @@ topic ``cov_c_kafka``. ``scenario`` picks the destination:
 - ``functions``: a key function (str, bytes or None) and a headers function (a mapping
   or None);
 - ``lag_ok`` / ``lag_high``: the consumer-lag health check under / over its threshold;
-- the failures, each failing every job before anything is written (or, ``too_large``,
-  at hand-over): ``key_type``, ``key_raises``, ``key_missing``, ``headers_not_mapping``,
+- the failures, each failing every job before anything is written: ``key_type``, ``key_raises``, ``key_missing``, ``headers_not_mapping``,
   ``header_name``, ``header_value``, ``headers_raises``, ``not_json``, ``too_large``.
 """
 

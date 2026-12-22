@@ -243,7 +243,10 @@ class DestinationError(Exception):
 
     ``retry_after``: seconds the server asked to wait before the next attempt
     (HTTP ``Retry-After``), or None.
+    ``retried_by``: the destination whose send already used up its retries on this error.
     """
+
+    retried_by: Optional[object] = None
 
     def __init__(
         self,

@@ -621,8 +621,9 @@ record. `api_destination` by default sends **one request per job** with `body=` 
 (build it from `records`). `api_destination(url=".../users/{user_id}", per_record=True)`
 works like Kafka instead: one request per record, the record as the body (`body_field="x"`
 sends only `record["x"]`), and `{field}` placeholders in the URL filled
-from each record, URL-encoded (a missing field fails the job, not retried). A retry
-re-sends the whole job, so the endpoint should be idempotent. Errors name the record's
+from each record, URL-encoded (a missing field, a None in the path, or a segment that becomes
+`.` or `..` fails the job, not retried). An endpoint should still be idempotent: a job run
+again sends its records again. Errors name the record's
 position (`record 2 of 3: HTTP 404 …`), never its contents. Query params are per record
 too: `{field}` placeholders in `params=` values are filled from each record (`"{field}"`
 alone keeps the value's type, so a list repeats the param; httpx does the encoding), and
@@ -636,8 +637,8 @@ in the config.
 `PermanentDestinationError` (`destinations/base.py`, a `DestinationError` subclass) and is
 **not retried** — it used to be retried `max_attempts` times. 5xx, 408/425/429 and connection
 errors are retried; a 429/503 `Retry-After` (seconds or HTTP date, `core/http_errors.py`) replaces
-the backoff, capped at `retry_config.max_wait_seconds` (`DestinationError.retry_after`, read by
-`BaseDestination.send_with_retry`). Messages carry no response body: `HTTP 404 Not Found
+the backoff, kept between `min_wait_seconds` and `max_wait_seconds` (`DestinationError.retry_after`,
+read by `RetryConfig.wait_for`). Messages carry no response body: `HTTP 404 Not Found
 (application/json, 812 bytes)` (`describe_response`); the body is a debug log, 200 characters
 (`log_response_body`). The `id_based_api` source formats its errors the same way. The health
 check probes once more after `health_retry_delay` (1 s) before failing, and in a pool a healthy
@@ -646,6 +647,28 @@ result is cached 30 s per `health_key()`. Tests: `tests/unit/test_api_destinatio
 function `record -> {str: str} | None` (per-record mode only; kept off `config`). A request
 passes `headers=` to httpx only when it has its own. Tests:
 `tests/unit/test_api_destination.py::TestPerRecord`, `test_destination_pool.py::TestPerRecordHeaders`.
+
+**A send that goes wrong (behaviour change, 2026-12-22).** `docs/features/api-kafka-send-safety.toml`:
+- *Retries are per request* in per-record mode (three attempts used to be shared by the job, so
+  three records' one-off errors failed 1000). Only inside the destination's own
+  `send_with_retry` (`delivered.in_one_send`); a bare `send()` is one attempt. The error of a
+  request out of attempts carries `retried_by`, so the outer retry leaves it; a subclass's own
+  error is still retried there. Log `api_requests_retried` (`requests`, `requests_retried`) once
+  per job; the `step_retry` lines are `debug`.
+- *The status decides.* A 2xx whose body stalls, is cut off or cannot be decoded is written
+  (`_answered`; warning `api_response_body_error`, once per job). It used to be sent again.
+- *Deadline.* `timeout` is per socket step, so a whole request also ends after
+  `TOTAL_TIMEOUT_FACTOR` (5) × `timeout`: all the steps before the answer's first byte fit in
+  that, so only an answer that trickles in is cut. A health probe has 5 s per step, 10 s in all.
+- *Built before sent.* URL, params, headers and the JSON body of every record are made in one
+  thread before the first request; a record JSON cannot encode is a `ValueError` naming its
+  position. The job's bodies are all in memory at once. A `headers=` or `key=` function
+  therefore runs in a thread.
+- *The client* keeps no cookies, shares one TLS context per process (`_ssl_context`, keyed by
+  `SSL_CERT_FILE`/`SSL_CERT_DIR`) and has no connection limit of its own: it is shared by jobs
+  of any concurrency.
+- A URL whose *host* holds a placeholder is not probed (debug `health_check_skipped`).
+Tests: `tests/unit/test_send_safety.py`; E2E and distributed `test_send_safety.py`.
 
 **No `concurrency=` on the destinations (removed in 1.1.4).** `kafka_destination` sends a
 job's messages as **one batch**: every message is handed to `producer.send()`, then all the
@@ -689,6 +712,10 @@ contents. They replace a metadata header of the same name (`reflowfy test` passe
 as `metadata`). A static mapping is `config["headers"]` only when set; a function is kept off
 `config` (its repr is an address, like `ssl_context`). Neither is in `identity_config()`:
 headers describe the message, not where it goes, so adding them does not change the dedup hash.
+A `key="{customer_id}"` template of a None is **no key** (it was the text `None`, all on one
+partition). A message over `max_request_size` (aiokafka's rule: key + value + overhead, before
+compression, headers not counted) raises `PermanentDestinationError` naming the record before
+any message is sent; the broker's own limits (`message.max.bytes`) only show at the ack.
 Tests: `tests/unit/test_kafka_destination_send.py::TestHeaders`; E2E
 `tests/e2e/destinations/test_kafka_destination_headers.py` (real broker: static, function and
 missing-field modes of `e2e_kafka_headers_test`, topic `e2e-kafka-headers`).
@@ -831,7 +858,8 @@ its connection as before.
   connection. A job still completes only after every ack (Kafka `send` awaits them all).
 - Idle eviction: unheld connections unused for `DESTINATION_POOL_IDLE_SECONDS` (default 300) are
   closed on the next `get` and by a sweeper task. A destination that saw a connection fail
-  (Kafka send/ack error, httpx `TransportError`) calls `evict`, so the retry builds a new one;
+  (Kafka send/ack error, httpx `TransportError`) calls `evict` (an API destination once per
+  job), so the retry builds a new one, and `forget_health`, so the next check probes again;
   an evicted connection still held is closed on its last release.
 - Health: `pool.cached_health(health_key, probe)` reuses a healthy result 30 s; an unhealthy one
   is not cached; concurrent checks of a key share one probe.
@@ -1041,7 +1069,7 @@ On SIGTERM the worker **drains**: it stops taking messages, lets the job in prog
 
 **`job_retry` vs `JOB_MAX_ATTEMPTS`.** Two different things, side by side: `JOB_MAX_ATTEMPTS` caps how often a job whose **worker disappeared** (no heartbeat, never reported) is re-run by the lease sweep; `job_retry.max_retries` caps how often a job that **failed with an error** is re-run. Each scheduled retry resets `attempts`, so it gets the full lease budget again.
 
-**Step retries (`RetryConfig`, `core/retry.py`).** The third retry, inside the job and right away: one `RetryConfig(max_attempts=3, min_wait_seconds=1, max_wait_seconds=60, multiplier=2, retry_on=None, never_retry=None)` for all three steps — `elastic_source(..., retry=)` (also `sql_source`/`s3_source`/`id_based_api_source`, `source.with_retry(cfg)` on any source, or a `retry` class attribute on a custom one), `@transformation(..., retry=)` (or a `retry` class attribute on a `BaseTransformation` subclass, checked by `TransformationMeta`), and the destinations' existing `retry_config=` (default stays 3 attempts; it moved off tenacity onto the shared engine, `destinations.base.RetryConfig` re-exports it). Off by default for sources and transformations. Wait before retry n is `multiplier * 2**(n-1)` clamped to the bounds (tenacity's `wait_exponential`); an error's `retry_after` replaces it, capped. `retry_on`/`never_retry` left `None` mean the step's defaults: `step_defaults()` = `job_retry`'s (`SourceError`, `DestinationError`, timeouts, connection errors; never `KeyError`/`TypeError`/`ValueError`/validation), `destination_defaults()` = `DestinationError` minus `PermanentDestinationError`; matched along the cause chain, `never_retry` wins, `SkipJob`/`SkipRecord` never. Where: `job_runner.fetch_records` retries fetch *and* materialize (a generator fails while read); `transformation_runner` retries a batch step (sync or async) on the batch it got; a per-record step retries only the failing record in `RecordTransformation._apply_one` / `SyncRecordTransformation._apply_all_sync` (each attempt gets the full `timeout`; `on_error` applies after the last); `BaseDestination.send_with_retry`. A source's retry rides beside `config` in the job descriptor (`"retry": cfg.to_dict()`, exception classes by import path; `SourceFactory.from_descriptor` rebuilds it — the worker uses it), and `plan_slices` copies it onto slices that `split()` built without one. Exhausted, the error goes on as before — to `job_retry` if the pipeline has one. Observability: `step_retry` log per retry (step, attempt, max_attempts, error_type, retry_in_seconds — type, never the message; `debug` for per-record steps, else `info`), `step_retries: {step: n}` in the job's `stats` (only when non-zero, filled live by `count_retries(stats.step_retries)` around the job in `execute_job`: a `ContextVar` shared by the job's tasks and threads), `reflowfy_step_retries_total{pipeline, step}` with step = `source:<Class>`, the transformation's name, or `destination:<Class>`. Tests: `tests/unit/test_step_retry.py`.
+**Step retries (`RetryConfig`, `core/retry.py`).** The third retry, inside the job and right away: one `RetryConfig(max_attempts=3, min_wait_seconds=1, max_wait_seconds=60, multiplier=2, retry_on=None, never_retry=None)` for all three steps — `elastic_source(..., retry=)` (also `sql_source`/`s3_source`/`id_based_api_source`, `source.with_retry(cfg)` on any source, or a `retry` class attribute on a custom one), `@transformation(..., retry=)` (or a `retry` class attribute on a `BaseTransformation` subclass, checked by `TransformationMeta`), and the destinations' existing `retry_config=` (default stays 3 attempts; it moved off tenacity onto the shared engine, `destinations.base.RetryConfig` re-exports it). Off by default for sources and transformations. Wait before retry n is `multiplier * 2**(n-1)` clamped to the bounds (tenacity's `wait_exponential`); an error's `retry_after` replaces it, clamped to the same bounds. `retry_on`/`never_retry` left `None` mean the step's defaults: `step_defaults()` = `job_retry`'s (`SourceError`, `DestinationError`, timeouts, connection errors; never `KeyError`/`TypeError`/`ValueError`/validation), `destination_defaults()` = `DestinationError` minus `PermanentDestinationError`; matched along the cause chain, `never_retry` wins, `SkipJob`/`SkipRecord` never. Where: `job_runner.fetch_records` retries fetch *and* materialize (a generator fails while read); `transformation_runner` retries a batch step (sync or async) on the batch it got; a per-record step retries only the failing record in `RecordTransformation._apply_one` / `SyncRecordTransformation._apply_all_sync` (each attempt gets the full `timeout`; `on_error` applies after the last); `BaseDestination.send_with_retry`; a per-record `api_destination` retries each request on its own. A source's retry rides beside `config` in the job descriptor (`"retry": cfg.to_dict()`, exception classes by import path; `SourceFactory.from_descriptor` rebuilds it — the worker uses it), and `plan_slices` copies it onto slices that `split()` built without one. Exhausted, the error goes on as before — to `job_retry` if the pipeline has one. Observability: `step_retry` log per retry (step, attempt, max_attempts, error_type, retry_in_seconds — type, never the message; `debug` for per-record steps, else `info`), `step_retries: {step: n}` in the job's `stats` (only when non-zero, filled live by `count_retries(stats.step_retries)` around the job in `execute_job`: a `ContextVar` shared by the job's tasks and threads), `reflowfy_step_retries_total{pipeline, step}` with step = `source:<Class>`, the transformation's name, or `destination:<Class>`. Tests: `tests/unit/test_step_retry.py`.
 
 **Listing executions.** `GET /executions?pipeline=&state=&limit=50&offset=0` (manager `app.py`, forwarded by the API's `execution_routes.py`): newest first, rows are `Execution.summary_dict()` (`to_dict` minus the deferred `runtime_params`) through `redact_row`. An execution that ends `failed` because jobs failed carries `error_message` `"N of M jobs failed; see /executions/<id>/errors"` (or `"Only X of M jobs finished…"`), set by `DriveLoop._finalize_execution_state`. Request bodies of the manager and API (`/run`, DLQ, state, rate-limit, schedule pause) are `extra="forbid"`: a misspelt field is a 422. The API's run route's `mode` defaults to None (the manager's `EXECUTION_MODE`), and the 202 reports the manager's mode. Both services run uvicorn with `observability/access_log.uvicorn_log_config()`, whose filter masks credential-named query values and URL passwords in the access log; the OpenAPI document declares `bearerAuth` (`core/api_auth._declare_bearer_scheme`).
 
