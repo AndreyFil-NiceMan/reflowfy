@@ -2,7 +2,7 @@
 
 They take ~20-40 s even with the stack to themselves. Collected first, under xdist
 (`--dist load`) they start at once and overlap with the short ones, instead of a late one
-setting the end of the run. `scripts/e2e_dev.sh test dist` and the nightly workflow load it.
+setting the end of the run. `scripts/e2e_dev.sh test dist` loads it.
 """
 
 from typing import Any
