@@ -103,10 +103,10 @@ def test_helm_charts_are_in_package_data_and_manifest():
 _helm = shutil.which("helm")
 
 
-def _render(*values: str) -> list[dict[str, Any]]:
+def _render(*values: str, chart: Path = HELM_DIR / "reflowfy") -> list[dict[str, Any]]:
     """The objects the umbrella chart renders with these ``--set`` values."""
     assert _helm is not None
-    args = [_helm, "template", "smoke", str(HELM_DIR / "reflowfy")]
+    args = [_helm, "template", "smoke", str(chart)]
     for value in ("kafka.sasl.password=smoke", *values):
         args += ["--set", value]
     rendered = subprocess.run(args, capture_output=True, text=True, timeout=120)
@@ -141,6 +141,38 @@ def _check_the_ingress_renders_only_for_the_hosts_given() -> None:
     (api_only,) = _ingress("ingress.apiHost=api.lab")
     assert [r["host"] for r in api_only["spec"]["rules"]] == ["api.lab"]
     assert "ingressClassName" not in api_only["spec"] and "tls" not in api_only["spec"]
+
+
+def _check_the_notes_give_the_addresses_and_warn_about_a_missing_secret(tmp_path: Path) -> None:
+    """helm prints NOTES.txt only when it installs, so a copy of the chart renders it into a
+    ConfigMap. Without a cluster every Secret is missing."""
+    chart = tmp_path / "chart"
+    shutil.copytree(HELM_DIR / "reflowfy", chart)
+    notes = (chart / "templates" / "NOTES.txt").read_text()
+    (chart / "templates" / "notes.yaml").write_text(
+        '{{- define "notes" }}' + notes + "{{ end -}}\n"
+        "kind: ConfigMap\nmetadata: {name: notes}\n"
+        'data: {text: {{ include "notes" . | quote }}}\n'
+    )
+
+    def text(*values: str) -> str:
+        docs = _render(*values, chart=chart)
+        return next(d["data"]["text"] for d in docs if d["metadata"]["name"] == "notes")
+
+    plain = text()
+    assert "kubectl port-forward svc/smoke-api 8000:8000" in plain
+    assert "kubectl port-forward svc/smoke-reflow-manager 8001:8001" in plain
+    assert "WARNING" not in plain
+
+    api_only = text("ingress.apiHost=api.lab")
+    assert "http://api.lab" in api_only and "port-forward svc/smoke-api " not in api_only
+    assert "kubectl port-forward svc/smoke-reflow-manager 8001:8001" in api_only
+    assert "WARNING" not in api_only
+
+    tls = text("ingress.managerHost=manager.lab", "ingress.tlsSecret=lab-tls")
+    assert "https://manager.lab" in tls
+    assert 'WARNING: there is no Secret "lab-tls"' in tls
+    assert "kubectl create secret tls lab-tls -n " in tls
 
 
 def _service_pods() -> dict[str, dict[str, Any]]:
@@ -197,7 +229,7 @@ def _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go() -> None:
 
 @pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
 @pytest.mark.parametrize("chart", CHART_DIRS, ids=lambda p: p.name)
-def test_helm_lint_and_template(chart: Path, monkeypatch: pytest.MonkeyPatch):
+def test_helm_lint_and_template(chart: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     assert _helm is not None
     lint = subprocess.run([_helm, "lint", str(chart)], capture_output=True, text=True, timeout=120)
     assert lint.returncode == 0, lint.stdout + lint.stderr
@@ -215,6 +247,7 @@ def test_helm_lint_and_template(chart: Path, monkeypatch: pytest.MonkeyPatch):
         _check_the_ingress_renders_only_for_the_hosts_given()
         _check_redirects_keep_https_behind_a_tls_proxy(monkeypatch)
         _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go()
+        _check_the_notes_give_the_addresses_and_warn_about_a_missing_secret(tmp_path)
 
 
 # --- CLI -------------------------------------------------------------------------

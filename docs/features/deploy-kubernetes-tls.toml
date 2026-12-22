@@ -3,7 +3,8 @@ feature = "Deploy to Kubernetes behind a TLS ingress"
 [[cover]]
 what = """The next steps give the addresses to open (https with a TLS secret), the printed helm
 command names the secrets it uses, and the chart keeps https in redirects and stops a redeploy
-from answering 502 (both checked on k3s with nginx and Traefik)."""
+from answering 502 (both also tried on k3s, with nginx and Traefik). The chart's notes give the
+same addresses and warn when the TLS secret does not exist."""
 source = ["reflowfy/cli/commands/deploy.py"]
 unit = [
     "tests/unit/test_cli_deploy_unit.py::TestKubernetesPlatform::test_next_steps_give_the_addresses_to_open",
