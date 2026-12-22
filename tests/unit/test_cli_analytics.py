@@ -143,6 +143,12 @@ def test_without_a_url_it_says_what_to_set(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.delenv("ANALYTICS_ENABLED", raising=False)
     result = run("status")
     assert result.exit_code == 2 and "Set CLICKHOUSE_URL" in result.output
+    # The stack's own ClickHouse has an address only inside it.
+    inside = "docker compose exec reflow-manager reflowfy analytics init"
+    assert inside in " ".join(result.output.split())
+    monkeypatch.setenv("ANALYTICS_ENABLED", "true")
+    enabled = run("init")
+    assert enabled.exit_code == 2 and inside in " ".join(enabled.output.split())
 
 
 def test_bad_settings_exit_2(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -154,7 +160,7 @@ def test_bad_settings_exit_2(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_an_unreachable_server_exits_1_naming_the_error_type(
     monkeypatch: pytest.MonkeyPatch, logged: Any
 ) -> None:
-    monkeypatch.setenv("CLICKHOUSE_URL", "http://ch:8123")
+    monkeypatch.setenv("CLICKHOUSE_URL", "http://u:hunter2@ch:8123")
 
     def refuse(settings: AnalyticsSettings) -> Any:
         raise ConnectionRefusedError("password=hunter2")
@@ -162,7 +168,7 @@ def test_an_unreachable_server_exits_1_naming_the_error_type(
     monkeypatch.setattr(client_mod, "connect", refuse)
     result = run("init")
     assert result.exit_code == 1
-    assert "Cannot reach ClickHouse: ConnectionRefusedError" in result.output
+    assert "Cannot reach ClickHouse: ConnectionRefusedError (ch:8123)" in result.output
     assert "hunter2" not in result.output
     assert any(getattr(r, "event", "") == "analytics_unreachable" for r in logged)
 
