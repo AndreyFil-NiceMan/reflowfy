@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, List
 
 import pytest
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from reflowfy.core.exceptions import PermanentDestinationError
@@ -195,14 +196,15 @@ async def test_claims_left_by_a_worker_that_died_are_taken_over(
     assert _claims(db) == ["j"] * 3
 
 
+@pytest.mark.parametrize("state", ["failed", "paused"])
 @pytest.mark.parametrize("silent_for, sent", [(0, []), (3600, [0, 1])])
-async def test_a_running_job_of_an_ended_execution_counts_while_it_has_a_heartbeat(
-    db, db_file, no_limit, monkeypatch, silent_for, sent
+async def test_a_running_job_nothing_sweeps_counts_while_it_has_a_heartbeat(
+    db, db_file, no_limit, monkeypatch, silent_for, sent, state
 ) -> None:
-    """Nothing sweeps the leases of an ended execution, so its dead job stays running."""
+    """Only a running execution's loop sweeps leases: elsewhere a dead job stays running."""
     _add_job(db, "first", state="running", execution_id="e1")
     await _hold(db_file, "first", 2)
-    _set(db, (Execution, Execution.execution_id == "e1"), state="failed")
+    _set(db, (Execution, Execution.execution_id == "e1"), state=state)
     _set(db, (Job, Job.job_id == "first"), updated_at=_now() - timedelta(seconds=silent_for))
     destination = _Sent()
     _register(monkeypatch, destination)
@@ -260,7 +262,8 @@ async def test_a_parked_job_waits_with_its_plan_and_figures(db, db_file, monkeyp
     assert (job.stats["records_deduplicated"], job.stats["dedup_waits"]) == (2, 1)
 
 
-async def test_a_job_whose_execution_ended_does_not_wait(db, db_file, monkeypatch) -> None:
+async def test_a_job_whose_execution_ended_does_not_wait(db, db_file, monkeypatch, caplog) -> None:
+    caplog.set_level(logging.INFO)
     _register(monkeypatch, _Sent())
     _add_job(db, "first", state="running", execution_id="e1")
     await _hold(db_file, "first", 2)
@@ -270,6 +273,44 @@ async def test_a_job_whose_execution_ended_does_not_wait(db, db_file, monkeypatc
     assert (job.state, job.parked_sent, job.parked_records) == ("cancelled", None, None)
     assert job.next_attempt_at is None
     assert db.query(JobRecordChunk).count() == 0
+    assert _events(caplog, "job_cancelled") and not _events(caplog, "dedup_waiting")
+
+
+async def test_a_slice_sent_as_its_run_was_cancelled_stays_sent(db, db_file, monkeypatch) -> None:
+    destination = _RunsAnotherFirst(None)
+
+    async def cancel() -> None:
+        _set(db, (Execution, Execution.execution_id == "e"), state="cancelled")
+
+    destination.other = cancel
+    _register(monkeypatch, destination)
+    assert await _run(db_file, _payload(dedup_check=True)) is True
+    assert _job(db).state == "cancelled" and _ids(destination.sent) == list(range(5))
+
+    from reflowfy.store.models import RateLimitState
+
+    db.query(RateLimitState).delete()
+    _add_job(db, "next", execution_id="e1")
+    payload = {**_small(12), "execution_id": "e1"}
+    assert await _run(db_file, payload, job_id="next") is True
+    assert _ids(destination.sent) == list(range(12))
+
+
+@pytest.mark.parametrize("code, state", [("40P01", "pending"), ("42P01", "failed")])
+async def test_a_deadlock_over_claims_waits_and_other_errors_fail(
+    db, db_file, no_limit, monkeypatch, code, state
+) -> None:
+    class _Refused(Exception):
+        sqlstate = code
+
+    async def refuse(*_: Any) -> None:
+        raise DBAPIError("INSERT", {}, _Refused())
+
+    monkeypatch.setattr(job_store, "claim_record_hashes", refuse)
+    destination = _Sent()
+    _register(monkeypatch, destination)
+    await _run(db_file, _small(2))
+    assert (_job(db).state, destination.sent) == (state, [])
 
 
 async def test_a_job_taken_over_meanwhile_is_left_alone(

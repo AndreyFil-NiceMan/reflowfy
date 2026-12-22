@@ -176,11 +176,12 @@ def _still_sending(state: str, updated_at: datetime, execution_state: Optional[s
     """Whether the job holding a claim may still send its records.
 
     Only a running job does. One whose worker died is put back in the queue by its
-    execution's lease sweep, except in an execution that has ended: nothing sweeps that one.
+    execution's lease sweep. Only a running execution has one: in any other (paused, ended)
+    the job stays running for good, and its heartbeat tells.
     """
     if state != JobState.RUNNING:
         return False
-    if execution_state not in ExecutionState.TERMINAL:
+    if execution_state == ExecutionState.RUNNING:
         return True
     lease = timedelta(seconds=JobLeases.from_env().running_lease_seconds)
     return updated_at > datetime.now(timezone.utc).replace(tzinfo=None) - lease

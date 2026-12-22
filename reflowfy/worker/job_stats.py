@@ -43,7 +43,8 @@ class JobStats:
         # records (enable_duplicate_records=False), and whether this delivery did.
         self.dedup_waits = 0
         self.dedup_waiting = False
-        # The dedup claims of what this delivery sent (settled when the job parks).
+        # The dedup claims of a slice this delivery sent of a job it cannot complete: settled
+        # when it parks, or is cancelled because its execution ended.
         self.sent_hashes: List[bytes] = []
         self.skip_reason: Optional[str] = None
         # Records dropped with SkipRecord, and why (reason -> count, bounded).

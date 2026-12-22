@@ -1,0 +1,45 @@
+feature = "With enable_duplicate_records=False, records claimed by a run that then fails are sent by the run that overlapped it"
+
+[[cover]]
+what = """A claim is taken before the send, so it proves nothing until its job ends. A job that
+meets records claimed by a running job claims nothing, goes back to pending and runs again
+after a backoff (1 s doubling to 30 s): by then the other job has sent them (dropped here) or
+failed (sent here). Claims whose job is no longer running (its worker died) are taken over.
+The slices a parked job sent are settled as it parks, so they stay sent if it later fails."""
+source = [
+    "reflowfy/execution/content_dedup.py",
+    "reflowfy/worker/job_store.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/observability/metrics.py",
+]
+unit = [
+    "tests/unit/test_dedup_in_flight.py::test_records_of_a_run_that_then_fails_are_sent_by_the_overlapping_one",
+    "tests/unit/test_dedup_in_flight.py::test_records_of_a_run_that_then_completes_are_dropped",
+    "tests/unit/test_dedup_in_flight.py::test_each_wait_is_longer_up_to_the_cap",
+    "tests/unit/test_dedup_in_flight.py::test_claims_left_by_a_worker_that_died_are_taken_over",
+    "tests/unit/test_dedup_in_flight.py::test_a_running_job_nothing_sweeps_counts_while_it_has_a_heartbeat",
+    "tests/unit/test_dedup_in_flight.py::test_a_slice_sent_as_its_run_was_cancelled_stays_sent",
+    "tests/unit/test_dedup_in_flight.py::test_a_deadlock_over_claims_waits_and_other_errors_fail",
+    "tests/unit/test_dedup_in_flight.py::test_a_job_that_waits_claims_nothing",
+    "tests/unit/test_dedup_in_flight.py::test_the_slices_a_parked_job_sent_stay_sent_when_it_fails",
+    "tests/unit/test_dedup_in_flight.py::test_a_parked_job_waits_with_its_plan_and_figures",
+    "tests/unit/test_dedup_in_flight.py::test_a_job_whose_execution_ended_does_not_wait",
+    "tests/unit/test_dedup_in_flight.py::test_a_job_taken_over_meanwhile_is_left_alone",
+    "tests/unit/test_dedup_in_flight.py::test_a_wait_count_that_cannot_be_read_starts_over",
+]
+e2e = [
+    "tests/e2e/test_dedup_overlap.py::test_a_run_waits_for_the_one_that_holds_its_records",
+    "tests/e2e/test_dedup_overlap.py::test_claims_of_a_job_whose_worker_died_do_not_block_the_next_run",
+    "tests/e2e/test_dedup_overlap.py::test_what_a_parked_job_sent_stays_sent_when_its_run_fails",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_dedup_overlap.py::test_the_overlapping_run_sends_what_the_failed_one_did_not",
+    "tests/e2e_distributed/test_dedup_overlap.py::test_many_runs_at_once_send_each_record_once_though_some_fail",
+]
+e2e_exempt = { "reflowfy/worker/job_store.py:825-830" = "a PostgreSQL deadlock between two takeovers of abandoned claims cannot be forced from outside; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:845-851" = "needs PostgreSQL to fail between two of the job's statements; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:886" = "the job is taken from its worker between its claim and its wait: a stalled worker; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:889-893" = "a rate-limited job that waits for another one; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:903-910" = "the execution ends in the milliseconds between the job's claim and its wait; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:919-928" = "the same two races, after the write; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/execution/content_dedup.py:186-187" = "needs a worker that dies while its run is paused or failed; unit-tested in tests/unit/test_dedup_in_flight.py" }
+
+[cover.observability]
+logs = ["dedup_waiting", "dedup_waits_read_error"]
+metrics = ['reflowfy_jobs_processed_total{status="dedup_waiting"}']
+stats = ["dedup_waits"]

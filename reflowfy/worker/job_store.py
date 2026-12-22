@@ -50,6 +50,8 @@ PAUSED_EXECUTION = "execution_paused"
 # The longest wait between two looks at another job's records (_wait_for_other_job).
 DEDUP_WAIT_MAX_SECONDS = 30.0
 
+DEADLOCK = "40P01"  # PostgreSQL's deadlock_detected
+
 
 # Job states that end a parked job's plan (failed and pending ones send on from it).
 _PLAN_DONE = (JobState.COMPLETED, JobState.DEDUPLICATED, JobState.CANCELLED)
@@ -558,7 +560,7 @@ class JobStore:
                 if "parked_records" in update_data and not stats.parked:
                     await db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id == job_id))
 
-                if stats.parked and stats.sent_hashes:
+                if stats.sent_hashes:
                     # Sent for good, whatever becomes of the rest of the job.
                     await mark_record_hashes_sent(db, stats.sent_hashes)
 
@@ -820,7 +822,13 @@ class JobStore:
             return await self._claim_records(pipeline, pipeline_name, job_id, *claim)
         except RecordsInFlight as busy:
             await self._wait_for_other_job(job_id, stats, busy)
-            return None
+        except DBAPIError as error:
+            # Two jobs taking over abandoned claims can still meet in opposite orders, and
+            # PostgreSQL ends one of them. Nothing was claimed: look again later.
+            if getattr(error.orig, "sqlstate", None) != DEADLOCK:
+                raise
+            await self._wait_for_other_job(job_id, stats, RecordsInFlight(0, []))
+        return None
 
     async def _read_dedup_waits(self, job_id: str) -> int:
         """How often this job already waited for another job's records (from its row).
@@ -858,23 +866,24 @@ class JobStore:
 
         delay = min(2.0**stats.dedup_waits, DEDUP_WAIT_MAX_SECONDS) * random.uniform(0.5, 1.0)
         stats.dedup_waits += 1
-        stats.dedup_waiting = True
         stats.success = True
         stats.records_output = 0
         stats.end_time = time.time()
 
-        async def write() -> bool:
+        async def write() -> Optional[str]:
             now = datetime.now(timezone.utc).replace(tzinfo=None)
             async with self._async_session() as db:
                 row = (
                     await db.execute(
                         select(Job.stats, Execution.state)
-                        .outerjoin(Execution, Execution.execution_id == Job.execution_id)
+                        .join(Execution, Execution.execution_id == Job.execution_id)
                         .where(*self._owned(job_id, stats.claim_token))
+                        # A /cancel waits for this commit, then finds the job pending.
+                        .with_for_update(read=True, of=Execution)
                     )
                 ).first()
                 if row is None:
-                    return False
+                    return None
                 ended = row[1] in ExecutionState.TERMINAL
                 # What earlier deliveries stored stays: this one sent nothing.
                 saved: Dict[str, Any] = dict(row[0] or {})
@@ -903,11 +912,21 @@ class JobStore:
                     update(Job).where(*self._owned(job_id, stats.claim_token)).values(**values)
                 )
                 await db.commit()
-                return bool(getattr(result, "rowcount", 0))
+                return values["state"] if getattr(result, "rowcount", 0) else None
 
-        if not await self._retry_db_operation(write, "wait_for_other_job"):
+        state = await self._retry_db_operation(write, "wait_for_other_job")
+        if state is None:
             self._claim_lost(stats, None)
             return
+        if state == JobState.CANCELLED:
+            stats.cancelled = True
+            logger.info(
+                "Execution ended while another job was sending some of the job's records; "
+                "nothing was sent",
+                extra={"event": "job_cancelled"},
+            )
+            return
+        stats.dedup_waiting = True
         logger.info(
             "At least %d of the job's records are being sent by another job: waiting %.1fs for "
             "its outcome",

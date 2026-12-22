@@ -216,6 +216,11 @@ a row already held by the same `job_id` counts as won) → released on any failu
 shutdown (`release_record_hashes`, `WHERE job_id = J`) or kept after a successful send →
 purged after `CONTENT_DEDUP_RETENTION_HOURS`. Ownership is the `job_id`, not the delivery.
 
+A claim held by another job means what that job's state says: completed, deduplicated or no row
+= sent; running = undecided, so the job that met it goes `running → pending` and waits
+(`JobStore._wait_for_other_job`); anything else = abandoned, taken over. The claims of a slice a
+parked job sent are rewritten to the holder `sent` when it parks.
+
 ## 5. DLQ job (`dlq_jobs.status`)
 
 ```mermaid
