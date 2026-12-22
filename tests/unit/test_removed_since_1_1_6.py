@@ -67,7 +67,7 @@ class TestAliasesAndReexportsAreGone:
         assert "Checkpoint" not in reflow_manager.__all__
         assert reflow_manager.Job is models.Job
 
-    def test_destinations_base_no_longer_reexports_the_errors(self) -> None:
+    def test_the_errors_are_not_in_destinations_base_all(self) -> None:
         assert "DestinationError" not in destinations_base.__all__
         assert "PermanentDestinationError" not in destinations_base.__all__
 
