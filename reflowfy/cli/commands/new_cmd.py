@@ -40,7 +40,8 @@ def _pipeline_test(name: str, push: bool = False) -> str:
         expected = '[{"data": {"id": 1, "name": "example"}}]'
     return f'''"""
 Tests for the {name} pipeline. Run them with:  uv run pytest
-(needs: uv add --dev "reflowfy[test]")
+(needs reflowfy[test] in the dev dependencies; if it is not there yet:
+uv add --dev "reflowfy[test]")
 
 reflowfy.testing runs the pipeline through the same code the worker runs, on the
 records you give it, and keeps what it would have sent in memory: no Docker,

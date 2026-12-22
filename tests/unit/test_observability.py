@@ -513,6 +513,18 @@ def test_text_formatter_shows_context():
     assert "[" not in TextFormatter().format(_record("plain"))
 
 
+def test_text_format_leaves_out_what_is_the_same_for_the_whole_run():
+    from reflowfy.observability.logging import TextFormatter
+
+    text = TextFormatter()
+    text.leave_out = {"execution_id": None, "pipeline_name": "orders"}
+    rec = _record("hello")
+    rec.execution_id, rec.pipeline_name, rec.event = "e1", "orders", "x"
+    assert text.format(rec).endswith("hello [event=x]")
+    rec.pipeline_name = "started_by_orders"
+    assert text.format(rec).endswith("[pipeline_name=started_by_orders event=x]")
+
+
 def test_bind_log_context_sync_async_and_kwargs():
     import asyncio
 

@@ -46,7 +46,7 @@ class ExampleTransform(BaseTransformation):
         if runtime_params.get("strict") and not records:
             raise PipelineError("strict mode: expected at least one record")
 
-        logger.info("Tagging %d records for execution %s", len(records), execution_id)
+        logger.info("Tagging %d records", len(records))
         for record in records:
             record["_processed_by"] = "reflowfy"
             record["_execution_id"] = execution_id

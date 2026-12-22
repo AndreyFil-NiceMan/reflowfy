@@ -39,7 +39,7 @@ from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import JobPacer, LocalBucket, tokens_for
 from reflowfy.sources.static import StaticSource
-from reflowfy.observability.logging import get_logger, setup_logging
+from reflowfy.observability.logging import TextFormatter, get_logger, setup_logging
 from reflowfy.core.exceptions import TransformationError
 from reflowfy.core.record_steps import top_skip_reasons
 from reflowfy.core.start_buffer import (
@@ -327,6 +327,7 @@ def run_batch(
         report.jobs = len(result.jobs)
         report.transformed = result.records
         report.applied = result.steps
+        report.job_steps = [job.steps for job in result.jobs]
         report.jobs_dropped = result.jobs_dropped
         report.started_pipelines = result.started_pipelines
         report.error = result.error
@@ -660,6 +661,10 @@ def register(app: typer.Typer) -> None:
 
         resolved = resolve_pipeline(pipeline, no_input=no_input)
         refuse_misspelled(resolved)
+        # The same on every line of the run; a pipeline it starts still shows its name.
+        for handler in logging.getLogger("reflowfy").handlers:
+            if isinstance(handler.formatter, TextFormatter):
+                handler.formatter.leave_out = {"execution_id": None, "pipeline_name": resolved.name}
         console.print(Panel(f"🧪 Testing [bold]{resolved.name}[/bold]", style="cyan"))
 
         if update_fixture and fixture is None:

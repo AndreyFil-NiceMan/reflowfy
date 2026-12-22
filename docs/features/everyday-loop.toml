@@ -1,0 +1,62 @@
+feature = "The everyday loop: shorter previews, cached builds, addresses, tests that run from the start"
+
+[[cover]]
+what = """`reflowfy test` prints one line per step with the jobs added up (each job's lines under
+-v), says when a step ran in or emptied only some of the jobs, and its text log lines leave out
+the execution id and the tested pipeline's name. The --json report is unchanged."""
+source = [
+    "reflowfy/cli/commands/preview_report.py",
+    "reflowfy/cli/commands/test.py",
+    "reflowfy/observability/logging.py",
+    "reflowfy/templates/pipeline_template.py",
+    "reflowfy/templates/transformation_template.py",
+]
+unit = [
+    "tests/unit/test_cli_gaps.py::TestRenderStepsOfSeveralJobs::test_one_line_per_step_with_the_jobs_added_up",
+    "tests/unit/test_cli_gaps.py::TestRenderStepsOfSeveralJobs::test_verbose_shows_each_job",
+    "tests/unit/test_cli_gaps.py::TestRenderStepsOfSeveralJobs::test_what_happened_in_some_jobs_only_is_said",
+    "tests/unit/test_cli_gaps.py::TestRenderStepsOfSeveralJobs::test_a_step_that_emptied_every_job_emptied_the_batch",
+    "tests/unit/test_observability.py::test_text_format_leaves_out_what_is_the_same_for_the_whole_run",
+]
+e2e = [
+    "tests/e2e/cli/test_run_stack.py::test_the_preview_adds_the_jobs_up_and_repeats_no_execution_id",
+    "tests/e2e/cli/test_run_stack.py::test_a_step_that_ran_in_some_jobs_only_says_so",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_cancel.py::test_the_preview_of_a_distributed_pipeline_adds_its_jobs_up",
+]
+
+[cover.observability]
+none = "what the CLI prints on the author's terminal: no new outcome; JSON and Elasticsearch log lines keep every field"
+
+[[cover]]
+what = """`reflowfy run --build` uses Docker's cache, and `run -d` ends with the addresses of the
+API, its Swagger page and the manager, on the ports Compose published."""
+source = ["reflowfy/cli/commands/run.py"]
+unit = [
+    "tests/unit/test_cli_build_run_new.py::TestRun::test_build_first_then_up",
+    "tests/unit/test_cli_build_run_new.py::TestRun::test_detached_says_where_the_stack_is",
+    "tests/unit/test_cli_build_run_new.py::TestRun::test_a_service_that_is_not_there_has_no_address",
+]
+e2e = ["tests/e2e/cli/test_run_stack.py::test_run_reuses_the_build_cache_and_says_where_the_stack_is"]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_cancel.py::test_run_reuses_the_build_cache_and_says_where_the_stack_is",
+]
+
+[cover.observability]
+none = "a CLI command run by hand: it prints what it did and docker's output and exit code are the result"
+
+[[cover]]
+what = """A new project's dev group has the test tools, so `uv run pytest` works right after
+`reflowfy init`; the images, which sync --no-dev, do not get them."""
+source = ["reflowfy/cli/commands/init_cmd.py", "reflowfy/cli/commands/new_cmd.py"]
+unit = ["tests/unit/test_cli_build_run_new.py::TestInit::test_scaffolds_a_project"]
+e2e = [
+    "tests/e2e/cli/test_run_stack.py::test_the_locked_project_has_the_test_tools_and_the_images_do_not",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_cancel.py::test_scaffolding_in_the_distributed_project",
+]
+
+[cover.observability]
+none = "scaffolded files and printed next steps only: nothing runs in a service"

@@ -164,6 +164,61 @@ def _render(fn: Any, *args: Any) -> str:
         console.quiet, console._width = console_quiet, width
 
 
+def _step(name: str, records_in: int, records_out: int, **kw: Any) -> AppliedStep:
+    return AppliedStep(name, 0.001, records_in, records_out, **kw)
+
+
+class TestRenderStepsOfSeveralJobs:
+    def test_one_line_per_step_with_the_jobs_added_up(self) -> None:
+        jobs = [
+            [_step("clean", 10, 6, skip_reasons={"old": 4}), _step("clean", 6, 6)],
+            [_step("clean", 10, 7, skip_reasons={"old": 1, "bad": 2}), _step("clean", 7, 7)],
+        ]
+        report = BatchReport(applied=[s for j in jobs for s in j], job_steps=jobs)
+
+        text = _render(report_mod.render_steps, report, Opts())
+
+        # The step listed twice in the chain is two lines.
+        assert text.count("✓ clean") == 2
+        assert "clean  20 → 13 records  (-7)\n" in text
+        assert "clean  13 → 13 records  (±0)\n" in text
+        assert "skipped 5: old" in text and "skipped 2: bad" in text
+
+    def test_verbose_shows_each_job(self) -> None:
+        jobs = [[_step("clean", 10, 6)], [_step("clean", 10, 7)]]
+        report = BatchReport(applied=[s for j in jobs for s in j], job_steps=jobs)
+
+        text = _render(report_mod.render_steps, report, Opts(verbose=1))
+
+        assert text.index("Job 1/2") < text.index("10 → 6 records") < text.index("Job 2/2")
+        assert text.index("Job 2/2") < text.index("10 → 7 records")
+        assert "total transform time: 2.0ms" in text
+
+    def test_what_happened_in_some_jobs_only_is_said(self) -> None:
+        jobs = [
+            [_step("clean", 5, 0)],
+            [_step("clean", 5, 5), _step("tag", 5, 5, mode="skipped")],
+            [_step("clean", 5, 5), _step("tag", 5, 5)],
+        ]
+        report = BatchReport(applied=[s for j in jobs for s in j], job_steps=jobs)
+
+        text = _render(report_mod.render_steps, report, Opts())
+
+        assert "clean  15 → 10 records  (-5)\n" in text
+        assert "this step emptied 1 of 3 jobs" in text
+        assert "emptied the batch" not in text
+        assert "tag  not applied in 1 of 3 jobs (should_apply_transformation" in text
+        assert "tag  5 → 5 records  (±0) in 1 of 3 jobs\n" in text
+
+    def test_a_step_that_emptied_every_job_emptied_the_batch(self) -> None:
+        jobs = [[_step("clean", 5, 0)], [_step("clean", 5, 0)]]
+        report = BatchReport(applied=[s for j in jobs for s in j], job_steps=jobs)
+
+        text = _render(report_mod.render_steps, report, Opts())
+
+        assert text.count("this step emptied the batch") == 1
+
+
 class TestRenderSteps:
     def test_a_step_that_adds_records_shows_the_growth_and_timing(self) -> None:
         report = BatchReport(applied=[AppliedStep("explode_rows", 0.0012, 2, 5)])
