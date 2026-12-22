@@ -108,6 +108,43 @@ async def test_claim_consumes_reservation_even_if_the_message_is_replayed(sessio
         await executor.close()
 
 
+async def test_expired_dispatch_reservation_falls_back_to_a_claim_fenced_refill(
+    sessions, monkeypatch
+):
+    # Simulate a Kafka delivery arriving after its reservation TTL without sleeping.
+    monkeypatch.setattr(
+        service, "reserve", lambda count, revision, ttl: reserve(count, revision, ttl=-1)
+    )
+    with sessions() as db:
+        db_url = str(db.bind.url).replace("sqlite:", "sqlite+aiosqlite:")
+        marker = RateScheduler.allocate(db, "e", ["a"], 3)["a"]
+        assert db.query(RateLimitState).one().tokens == 7
+    monkeypatch.setattr(service, "scheduler", RateScheduler(sessions))
+    app = FastAPI()
+    app.include_router(service.router)
+    executor = WorkerExecutor(database_url=db_url)
+    try:
+        stats = JobStats()
+        stats.run_id, stats.budget_job_id, stats.reservation = "e", "a", marker
+        assert await executor._claim_job("a", stats) is None
+        assert redeem(marker, stats.saved_reservation, stats.revision) == 0
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://manager"
+        ) as client:
+            take = BudgetClient(client, stats)
+            grant = await take("k", 3)
+            assert grant is not None and grant.count == 3
+            assert stats.preallocated == 0 and stats.refills == 1
+            assert stats.reservation is None
+            # Once ownership changes, the worker cannot request any more budget.
+            with sessions() as db:
+                db.get(Job, "a").claimed_by = "replacement"
+                db.commit()
+            assert await take("k", 1) is None
+    finally:
+        await executor.close()
+
+
 async def test_http_refill_validates_claim_and_follows_lifts_and_cancellation(
     sessions, monkeypatch
 ):
