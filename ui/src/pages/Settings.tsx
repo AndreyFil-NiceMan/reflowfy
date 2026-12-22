@@ -1,22 +1,118 @@
 import { useState } from 'react'
-import { CircleCheck, Eye, EyeOff } from 'lucide-react'
+import { CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react'
 import { Crumbs } from '../components/Crumbs'
 import { useToast } from '../components/overlays'
-import { setLevel, useStore } from '../api/store'
+import { checkApi, refusal, setLevel, signIn, useStore } from '../api/store'
 import { LEVEL_LABEL, useKibanaUrl } from '../components/levels'
 
-export function Settings() {
+type Check = { state: 'idle' | 'busy' } | { state: 'ok' | 'fail'; text: string }
+
+const SECTIONS = [
+  ['connection', 'Session'],
+  ['data', 'Data'],
+  ['about', 'About'],
+] as const
+
+/** The API behind this page, asked for real: with the token typed here, else the tab's own. */
+function Session() {
   const toast = useToast()
+  const config = useStore((s) => s.config)
+  const demo = useStore((s) => s.source === 'mock')
+  const [token, setToken] = useState('')
+  const [show, setShow] = useState(false)
+  const [check, setCheck] = useState<Check>({ state: 'idle' })
+  const typed = token.trim()
+
+  const run = async (fn: () => Promise<{ version: string }>, done?: () => void) => {
+    setCheck({ state: 'busy' })
+    try {
+      setCheck({ state: 'ok', text: `reflowfy-api ${(await fn()).version} answered` })
+      done?.()
+    } catch (err) {
+      setCheck({ state: 'fail', text: refusal(err) })
+    }
+  }
+
+  return (
+    <section className="panel" id="connection" aria-labelledby="h-conn">
+      <div className="panel-head">
+        <h2 id="h-conn">Session</h2>
+      </div>
+      <div className="form-section">
+        <dl className="kv">
+          <dt>API</dt>
+          <dd>{demo ? 'None behind this page: it shows demo data.' : 'This page is served by the API, so it talks to it on the same address. No URL to set.'}</dd>
+          <dt>Token</dt>
+          <dd>{config?.auth === false ? 'Not needed: REFLOWFY_API_TOKEN is not set on the API.' : config?.auth ? 'Needed. This tab holds one the API takes.' : '—'}</dd>
+        </dl>
+        {config?.auth && (
+          <div className="field">
+            <label htmlFor="api-token">Use another token</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id="api-token"
+                className="input mono"
+                type={show ? 'text' : 'password'}
+                autoComplete="off"
+                value={token}
+                onChange={(e) => {
+                  setToken(e.target.value)
+                  setCheck({ state: 'idle' })
+                }}
+                placeholder="Sent as Authorization: Bearer …"
+              />
+              <button type="button" className="btn btn-icon" aria-label={show ? 'Hide token' : 'Show token'} onClick={() => setShow((s) => !s)}>
+                {show ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+            <span className="hint">Kept in this tab only, and only once the API takes it.</span>
+          </div>
+        )}
+        {!demo && (
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+            <button className="btn" disabled={check.state === 'busy'} onClick={() => void run(() => checkApi(typed || null))}>
+              {check.state === 'busy' ? 'Asking…' : 'Test connection'}
+            </button>
+            {'text' in check && (
+              <span
+                aria-live="polite"
+                style={{ color: check.state === 'ok' ? 'var(--ok)' : 'var(--fail)', display: 'inline-flex', gap: 6, alignItems: 'center', fontWeight: 600, fontSize: 13 }}
+              >
+                {check.state === 'ok' ? <CircleCheck size={15} /> : <CircleAlert size={15} />} {check.text}
+              </span>
+            )}
+            {config?.auth && (
+              <button
+                className="btn btn-primary"
+                style={{ marginLeft: 'auto' }}
+                disabled={!typed || check.state === 'busy'}
+                onClick={() =>
+                  void run(
+                    () => signIn(typed),
+                    () => {
+                      setToken('')
+                      toast('ok', 'This tab now uses the new token.')
+                    },
+                  )
+                }
+              >
+                Use this token
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}
+
+export function Settings() {
   const level = useStore((s) => s.level)
   const source = useStore((s) => s.source)
   const config = useStore((s) => s.config)
+  const kept = useStore((s) => s.history?.retention_days)
   const kibana = useKibanaUrl()
-  const [token, setToken] = useState('')
-  const [show, setShow] = useState(false)
-  const [tested, setTested] = useState<null | 'ok' | 'fail' | 'busy'>(null)
-  const [tz, setTz] = useState('local')
-
-  const urlErr = ''
+  const demo = source === 'mock'
 
   return (
     <>
@@ -24,71 +120,21 @@ export function Settings() {
       <div className="page-head">
         <div>
           <h1>Settings</h1>
-          <p>Your session, what this deployment has turned on, and display preferences.</p>
+          <p>Your session, and what this deployment has turned on.</p>
         </div>
       </div>
 
       <div className="settings">
+        {/* Buttons: under the hash router a #section link is another page. */}
         <nav className="settings-nav" aria-label="Settings sections">
-          <a href="#connection">Session</a>
-          <a href="#data">Data</a>
-          <a href="#display">Display</a>
-          <a href="#about">About</a>
+          {SECTIONS.map(([id, label]) => (
+            <button key={id} type="button" onClick={() => document.getElementById(id)?.scrollIntoView({ block: 'start' })}>
+              {label}
+            </button>
+          ))}
         </nav>
         <div style={{ display: 'grid', gap: 24 }}>
-          <section className="panel" id="connection" aria-labelledby="h-conn">
-            <div className="panel-head">
-              <h2 id="h-conn">Session</h2>
-            </div>
-            <div className="form-section">
-              <dl className="kv">
-                <dt>API</dt>
-                <dd>
-                  This page is served by the api, so it talks to it on the same address. No URL to set.
-                </dd>
-              </dl>
-              <div className="field">
-                <label htmlFor="api-token">
-                  API token <span className="req">REFLOWFY_API_TOKEN · leave empty if auth is off</span>
-                </label>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <input
-                    id="api-token"
-                    className="input mono"
-                    type={show ? 'text' : 'password'}
-                    autoComplete="off"
-                    value={token}
-                    onChange={(e) => setToken(e.target.value)}
-                    placeholder="Sent as Authorization: Bearer …"
-                  />
-                  <button type="button" className="btn btn-icon" aria-label={show ? 'Hide token' : 'Show token'} onClick={() => setShow((s) => !s)}>
-                    {show ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
-                </div>
-                <span className="hint">Every route but /health and /metrics needs it when set on the server. Rejections never echo the token.</span>
-              </div>
-              <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-                <button
-                  className="btn"
-                  disabled={Boolean(urlErr) || tested === 'busy'}
-                  onClick={() => {
-                    setTested('busy')
-                    window.setTimeout(() => setTested('ok'), 700)
-                  }}
-                >
-                  {tested === 'busy' ? 'Testing…' : 'Test connection'}
-                </button>
-                {tested === 'ok' && (
-                  <span style={{ color: 'var(--ok)', display: 'inline-flex', gap: 6, alignItems: 'center', fontWeight: 600, fontSize: 13 }}>
-                    <CircleCheck size={15} /> Mock API answered: reflowfy-api 1.1.14, healthy
-                  </span>
-                )}
-                <button className="btn btn-primary" style={{ marginLeft: 'auto' }} disabled={Boolean(urlErr)} onClick={() => toast('ok', 'Connection saved for this browser.')}>
-                  Save
-                </button>
-              </div>
-            </div>
-          </section>
+          <Session />
 
           <section className="panel" id="data" aria-labelledby="h-data">
             <div className="panel-head">
@@ -98,16 +144,22 @@ export function Settings() {
             <div className="form-section">
               <div className="field">
                 <span className="label">What this deployment has on</span>
-                <div className="segmented" role="group" aria-label="Data level">
-                  {(['live', 'history', 'telemetry'] as const).map((l) => (
-                    <button key={l} type="button" aria-pressed={level === l} onClick={() => setLevel(l)}>
-                      {LEVEL_LABEL[l]}
-                    </button>
-                  ))}
-                </div>
-                <span className="hint">
-                  Mock only: switch to see each screen as a deployment without ClickHouse, with history, or with telemetry too.
-                </span>
+                {demo ? (
+                  <>
+                    <div className="segmented" role="group" aria-label="Data level">
+                      {(['live', 'history', 'telemetry'] as const).map((l) => (
+                        <button key={l} type="button" aria-pressed={level === l} onClick={() => setLevel(l)}>
+                          {LEVEL_LABEL[l]}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="hint">
+                      Demo only: switch to see each screen as a deployment without ClickHouse, with history, or with telemetry too.
+                    </span>
+                  </>
+                ) : (
+                  <strong>{LEVEL_LABEL[level]}</strong>
+                )}
               </div>
               <table className="table">
                 <thead>
@@ -121,12 +173,12 @@ export function Settings() {
                   <tr>
                     <td>Live only</td>
                     <td className="mono">nothing extra</td>
-                    <td>What runs now and the last ~24 h, every action</td>
+                    <td>What runs now, the runs Postgres still holds, every action</td>
                   </tr>
                   <tr>
                     <td>History</td>
                     <td className="mono">analytics.enabled + clickhouse.url</td>
-                    <td>30 days of runs, the errors explorer, slowest steps, trends</td>
+                    <td>Weeks of runs, the errors explorer, slowest steps, trends</td>
                   </tr>
                   <tr>
                     <td>Telemetry</td>
@@ -146,26 +198,13 @@ export function Settings() {
                     'KIBANA_URL is not set on the API, so the “View logs” links are hidden.'
                   )}
                 </dd>
-                <dt>Retention</dt>
-                <dd>History 30 days · failed runs stay retryable in Postgres for 7 days</dd>
+                {kept !== undefined && (
+                  <>
+                    <dt>Retention</dt>
+                    <dd className="num">History {kept} days (ANALYTICS_RETENTION_DAYS)</dd>
+                  </>
+                )}
               </dl>
-            </div>
-          </section>
-
-          <section className="panel" id="display" aria-labelledby="h-display">
-            <div className="panel-head">
-              <h2 id="h-display">Display</h2>
-            </div>
-            <div className="form-section">
-              <div className="form-row">
-                <div className="field">
-                  <label htmlFor="tz">Times</label>
-                  <select id="tz" className="select" value={tz} onChange={(e) => setTz(e.target.value)}>
-                    <option value="local">Local time ({Intl.DateTimeFormat().resolvedOptions().timeZone})</option>
-                    <option value="utc">UTC</option>
-                  </select>
-                </div>
-              </div>
             </div>
           </section>
 
@@ -177,12 +216,12 @@ export function Settings() {
               <dl className="kv">
                 <dt>Console</dt>
                 <dd>
-                  {source === 'live'
-                    ? 'Live: every screen reads this deployment through its API'
-                    : 'Demo: no API answered GET /config, so the data is synthetic and nothing leaves the browser'}
+                  {demo
+                    ? 'Demo: there is no API behind this page, so the data is synthetic and nothing leaves the browser'
+                    : 'Live: every screen reads this deployment through its API'}
                 </dd>
                 <dt>API</dt>
-                <dd>{source === 'live' ? `reflowfy-api ${config?.version ?? '…'}${config?.auth ? ' · token required' : ' · no token set'}` : 'none'}</dd>
+                <dd>{demo ? 'none' : config ? `reflowfy-api ${config.version}${config.auth ? ' · token required' : ' · no token set'}` : 'not answering yet'}</dd>
                 <dt>Not reported yet</dt>
                 <dd>
                   Why a run was queued in the DLQ: the API keeps no note on it.

@@ -2,6 +2,8 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { CalendarClock, CircleAlert, Play } from 'lucide-react'
 import { ActionError, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
+import { url } from '../api/client'
+import { runRequest, scheduleBody } from '../api/live'
 import type { ExecutionMode, Pipeline, PipelineParameter } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Plate } from '../components/bits'
@@ -10,13 +12,22 @@ import { num } from '../lib/format'
 
 type Values = Record<string, string | boolean>
 
+/** A value as its field shows it: lists and objects as the JSON the field reads back. */
+const asText = (v: unknown) => (typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v))
+/** What the manager puts in place of a credential: the run's own value is not to be had. */
+const MASKED = '***'
+
+/** Whether an earlier run's value can stand in this field (the parameter may have changed since). */
+const fits = (x: PipelineParameter, v: unknown) => v !== undefined && v !== null && (typeof v !== 'object' || x.type === 'list' || x.type === 'dict')
+
 function initialValues(p: Pipeline, from: Record<string, unknown> | undefined): Values {
   const v: Values = {}
   for (const x of p.parameters) {
     const prior = from?.[x.name]
-    if (prior !== undefined && typeof prior !== 'object') v[x.name] = x.type === 'bool' ? Boolean(prior) : String(prior)
+    if (prior === MASKED) v[x.name] = ''
+    else if (fits(x, prior)) v[x.name] = x.type === 'bool' ? Boolean(prior) : asText(prior)
     else if (x.type === 'bool') v[x.name] = Boolean(x.default)
-    else v[x.name] = x.default === undefined ? '' : String(x.default)
+    else v[x.name] = x.default === undefined ? '' : asText(x.default)
   }
   return v
 }
@@ -87,6 +98,28 @@ function coerce(x: PipelineParameter, v: string | boolean): unknown {
   return v
 }
 
+/** What `Queue run` sends. */
+function dlqRequest(pipeline: string, params: Record<string, unknown>, when: string) {
+  const at = Date.parse(when)
+  return { route: '/dlq/schedule', query: undefined, body: scheduleBody(pipeline, params, Number.isNaN(at) ? new Date() : new Date(at)) }
+}
+
+const INLINE_BODY = 2000
+/** The request as a shell line that can be pasted. A long body goes in a file of its own. */
+function curlOf(r: { route: string; query?: Record<string, string | number | null>; body?: unknown }, token: boolean): { command: string; file: number | null } {
+  const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
+  const lines = [`curl -X POST "$REFLOWFY_URL"${quote(url(r.route, r.query))}`]
+  if (token) lines.push('-H "Authorization: Bearer $REFLOWFY_API_TOKEN"')
+  let file: number | null = null
+  if (r.body !== undefined) {
+    const text = JSON.stringify(r.body, null, 2)
+    lines.push('-H "Content-Type: application/json"')
+    if (text.length > INLINE_BODY) file = text.length
+    lines.push(`-d ${file ? '@body.json' : quote(text)}`)
+  }
+  return { command: lines.join(' \\\n  '), file }
+}
+
 export function RunPipeline() {
   const { name = '' } = useParams()
   const [search] = useSearchParams()
@@ -106,7 +139,7 @@ export function RunPipeline() {
     setValues(initialValues(p, from?.runtime_params))
   }
   const [records, setRecords] = useState('')
-  const [mode, setMode] = useState<ExecutionMode>('distributed')
+  const [mode, setMode] = useState<ExecutionMode | null>(null)
   const [rate, setRate] = useState('')
   const [later, setLater] = useState(false)
   const [when, setWhen] = useState(() => {
@@ -117,6 +150,8 @@ export function RunPipeline() {
   const [reason, setReason] = useState('')
   // The API keeps no note on a DLQ run yet (BACKEND_GAPS: the DLQ `reason`), so live asks for none.
   const notes = useStore((st) => st.source) !== 'live'
+  const deployed = useStore((st) => st.health?.mode)
+  const token = useStore((st) => st.config?.auth !== false)
   const [touched, setTouched] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -132,8 +167,8 @@ export function RunPipeline() {
   }
 
   const rateErr = rate.trim() && (Number.isNaN(Number(rate)) || Number(rate) <= 0) ? 'A rate limit is a positive number of jobs per minute.' : ''
-  const whenErr = later && Number.isNaN(Date.parse(when)) ? 'Choose when it should run.' : ''
-  const allErrors: Record<string, string> = { ...errors, ...(rateErr ? { rate_limit: rateErr } : {}), ...(whenErr ? { when: whenErr } : {}) }
+  const whenErr = !later ? '' : Number.isNaN(Date.parse(when)) ? 'Choose when it should run.' : Date.parse(when) <= Date.now() ? 'This time has passed. Choose a later one.' : ''
+  const allErrors: Record<string, string> = { ...errors, ...(rateErr && !later ? { rate_limit: rateErr } : {}), ...(whenErr ? { when: whenErr } : {}) }
   const hasErrors = Object.keys(allErrors).length > 0
   const body: Record<string, unknown> = {}
   for (const x of p.parameters) {
@@ -141,8 +176,13 @@ export function RunPipeline() {
     if (x.type !== 'bool' && String(v).trim() === '') continue
     body[x.name] = coerce(x, v)
   }
-  if (p.kind === 'push') body.records = parsed ? `[… ${parsed.length} records]` : '[…]'
+  if (p.kind === 'push') body.records = parsed ?? []
   const jobsEstimate = p.kind === 'push' && parsed ? Math.ceil(parsed.length / (p.records_per_job ?? 100)) : null
+
+  const curl = curlOf(
+    later ? dlqRequest(p.name, body, when) : { route: p.run_path, ...runRequest(p, body, mode, rate && !rateErr ? Number(rate) : null) },
+    token,
+  )
 
   const submit = (ev: FormEvent) => {
     ev.preventDefault()
@@ -153,17 +193,15 @@ export function RunPipeline() {
       document.getElementById(k === 'records' || k === 'when' ? k : k === 'rate_limit' ? 'rate' : `p-${k}`)?.focus()
       return
     }
-    const real: Record<string, unknown> = { ...body }
-    if (p.kind === 'push') real.records = parsed
     setBusy(true)
     void (async () => {
       try {
         if (later) {
-          await scheduleDlq(p.name, real, new Date(when).toISOString(), reason || 'Scheduled from the console')
+          await scheduleDlq(p.name, body, new Date(when).toISOString(), reason || 'Scheduled from the console')
           toast('ok', <>Queued in the DLQ for {new Date(when).toLocaleString('en-GB')}. <Link to="/dlq">Open DLQ</Link></>)
           navigate('/dlq')
         } else {
-          const id = await runPipeline(p.name, real, { mode, rate_limit: rate ? Number(rate) : null })
+          const id = await runPipeline(p.name, body, { mode, rate_limit: rate ? Number(rate) : null })
           toast('ok', `${p.name} accepted (202). Planning has started.`)
           navigate(`/executions/${id}`)
         }
@@ -233,10 +271,17 @@ export function RunPipeline() {
 
           <div className="form-section" data-guide="run-options">
             <h2>Execution</h2>
-            <div className="form-row">
+            <label className="check">
+              <input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} />
+              Run later instead: queue it in the DLQ
+            </label>
+            {!later && <div className="form-row">
               <div className="field">
                 <span className="label" id="mode-label">Mode</span>
                 <div className="segmented" role="group" aria-labelledby="mode-label">
+                  <button type="button" aria-pressed={mode === null} onClick={() => setMode(null)}>
+                    Default
+                  </button>
                   <button type="button" aria-pressed={mode === 'distributed'} onClick={() => setMode('distributed')}>
                     Distributed
                   </button>
@@ -244,7 +289,7 @@ export function RunPipeline() {
                     Local
                   </button>
                 </div>
-                <span className="hint">{mode === 'distributed' ? 'Jobs go to Kafka and the worker pool.' : 'Jobs run in the manager’s process. For small runs and debugging.'}</span>
+                <span className="hint">{mode === null ? `What this deployment is set to${deployed ? `: ${deployed}` : ' (EXECUTION_MODE)'}.` : mode === 'distributed' ? 'Jobs go to Kafka and the worker pool.' : 'Jobs run in the manager’s process. For small runs and debugging.'}</span>
               </div>
               <div className="field">
                 <label htmlFor="rate">
@@ -261,11 +306,7 @@ export function RunPipeline() {
                 />
                 {show('rate_limit') ? <span className="err">{show('rate_limit')}</span> : <span className="hint">Leave empty to use the pipeline’s own limit.</span>}
               </div>
-            </div>
-            <label className="check">
-              <input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} />
-              Run later instead: queue it in the DLQ
-            </label>
+            </div>}
             {later && (
               <div className="form-row">
                 <div className="field">
@@ -278,7 +319,11 @@ export function RunPipeline() {
                     aria-invalid={Boolean(show('when'))}
                     onChange={(e) => setWhen(e.target.value)}
                   />
-                  {show('when') && <span className="err">{show('when')}</span>}
+                  {show('when') ? (
+                    <span className="err">{show('when')}</span>
+                  ) : (
+                    <span className="hint">Your local time. A queued run uses the pipeline’s own rate limit and the deployment’s mode.</span>
+                  )}
                 </div>
                 {notes && (
                   <div className="field">
@@ -304,9 +349,9 @@ export function RunPipeline() {
                 {later ? 'POST /dlq/schedule' : `POST ${p.run_path}`}
               </dd>
               <dt>Mode</dt>
-              <dd>{mode}</dd>
+              <dd>{(later ? null : mode) ?? `deployment default${deployed ? ` (${deployed})` : ''}`}</dd>
               <dt>Rate limit</dt>
-              <dd className="num">{rate ? `${rate}/min (override)` : p.rate_limit ? `${p.rate_limit}/min (pipeline)` : 'Unlimited'}</dd>
+              <dd className="num">{rate && !later ? `${rate}/min (override)` : p.rate_limit ? `${p.rate_limit}/min (pipeline)` : 'Unlimited'}</dd>
               {jobsEstimate !== null && (
                 <>
                   <dt>Jobs</dt>
@@ -323,8 +368,13 @@ export function RunPipeline() {
               )}
             </dl>
             <pre className="code code-wrap" aria-label="The same request with curl">
-              {`curl -X POST "$REFLOWFY_URL${p.run_path}" \\\n  -H "Authorization: Bearer $REFLOWFY_API_TOKEN" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(body, null, 2).replace(/"(\[…[^"]*\])"/, '$1').replace(/\n/g, '\n     ')}'`}
+              {curl.command}
             </pre>
+            {curl.file && (
+              <p className="dim" style={{ fontSize: 12 }}>
+                <span className="mono">body.json</span> is the {num(curl.file)}-character body: <span className="mono">{'{"records": […], …}'}</span>
+              </p>
+            )}
             {touched && hasErrors && (
               <div className="callout callout-fail" role="alert">
                 <CircleAlert size={16} />
@@ -389,7 +439,7 @@ function ParamField({ x, value, error, onChange }: { x: PipelineParameter; value
           type={x.type === 'date' ? 'date' : 'text'}
           inputMode={x.type === 'int' ? 'numeric' : x.type === 'float' ? 'decimal' : undefined}
           value={String(value)}
-          placeholder={x.default !== undefined ? `Default: ${String(x.default)}` : undefined}
+          placeholder={x.default !== undefined ? `Default: ${asText(x.default)}` : undefined}
           onChange={(e) => onChange(e.target.value)}
         />
       )}

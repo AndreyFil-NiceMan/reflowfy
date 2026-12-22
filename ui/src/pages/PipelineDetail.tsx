@@ -9,7 +9,7 @@ import { dailyRuns, errorsExplorer, rangeAllowed, slowestSteps, type RangeKey } 
 import * as historyRead from '../api/history'
 import { useHistory } from '../api/useHistory'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
-import { ago, clock, countdown, cronText, dayClock, duration, num, stepModeLabel, triggerLabel } from '../lib/format'
+import { ago, countdown, cronText, dayClock, duration, num, stepModeLabel, triggerLabel } from '../lib/format'
 
 export function PipelineDetail() {
   const { name = '' } = useParams()
@@ -121,7 +121,7 @@ export function PipelineDetail() {
                       {x.name} {x.required && <span className="tag">required</span>}
                     </td>
                     <td>{x.choices ? x.choices.join(' | ') : x.type}</td>
-                    <td className="mono">{x.default === undefined ? <span className="dim">—</span> : String(x.default)}</td>
+                    <td className="mono">{x.default === undefined ? <span className="dim">—</span> : typeof x.default === 'object' ? JSON.stringify(x.default) : String(x.default)}</td>
                     <td>{x.description}</td>
                   </tr>
                 ))}
@@ -165,6 +165,7 @@ export function PipelineDetail() {
         {p.schedules.length === 0 ? (
           <p className="empty">Runs only on demand. Declare a schedule on the pipeline class to run it on cron.</p>
         ) : (
+          <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
@@ -196,7 +197,7 @@ export function PipelineDetail() {
                       </>
                     ) : (
                       <>
-                        <span className="time-cell">{clock(s.next_run_at)}</span> <span className="dim">in {countdown(s.next_run_at)}</span>
+                        <span className="time-cell">{dayClock(s.next_run_at)}</span> <span className="dim">in {countdown(s.next_run_at)}</span>
                       </>
                     )}
                   </td>
@@ -215,7 +216,10 @@ export function PipelineDetail() {
                         <Play size={12} /> Resume
                       </button>
                     ) : (
-                      <button className="btn btn-sm" onClick={() => setPausing(s.schedule_name)}>
+                      <button className="btn btn-sm" onClick={() => {
+                        setReason('')
+                        setPausing(s.schedule_name)
+                      }}>
                         <Pause size={12} /> Pause
                       </button>
                     )}
@@ -224,6 +228,7 @@ export function PipelineDetail() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </section>
 
@@ -297,7 +302,6 @@ export function PipelineDetail() {
                   (err: unknown) => toast('fail', failure(err)),
                 )
                 setPausing(null)
-                setReason('')
               }}
             >
               <Pause size={14} /> Pause schedule

@@ -299,7 +299,7 @@ export function ExecutionDetail() {
           {!loaded || (tab === 'jobs' && jobs.loading) ? (
             <Skeleton rows={6} />
           ) : tab === 'jobs' ? (
-            <JobsTab e={e} jobs={jobs.jobs} total={jobs.total} filter={jobFilter} page={jobPage} set={set} />
+            <JobsTab e={e} jobs={jobs.jobs} total={jobs.total} error={jobs.error} again={jobs.again} filter={jobFilter} page={jobPage} set={set} />
           ) : tab === 'errors' ? (
             <ErrorsTab e={e} errors={errors} onRetry={(text) => {
               setRetryFilter(text)
@@ -310,7 +310,7 @@ export function ExecutionDetail() {
           ) : tab === 'params' ? (
             <ParamsTab e={e} />
           ) : (
-            <HooksTab e={e} />
+            <HooksTab e={e} hasHook={pipeline?.has_end_hook ?? null} />
           )}
         </div>
       </div>
@@ -321,7 +321,7 @@ export function ExecutionDetail() {
         title={openJob ? <span>Job <span className="mono">{shortId(openJob.job_id)}</span></span> : ''}
         sub={openJob ? `${e.pipeline_name} · batch ${openJob.batch_number}` : undefined}
       >
-        {openJob && <JobDetail job={openJob} pipelineName={e.pipeline_name} params={e.runtime_params} />}
+        {openJob && <JobDetail job={openJob} pipelineName={e.pipeline_name} />}
       </Drawer>
 
       <Dialog
@@ -432,6 +432,8 @@ function JobsTab({
   e,
   jobs,
   total,
+  error,
+  again,
   filter,
   page,
   set,
@@ -439,6 +441,8 @@ function JobsTab({
   e: Execution
   jobs: Job[]
   total: number
+  error: string | null
+  again: () => void
   filter: JobState | 'all'
   page: number
   set: (p: Record<string, string | null>) => void
@@ -463,6 +467,10 @@ function JobsTab({
           {e.total_jobs === 0
             ? 'The manager is running the source to plan this execution. Jobs appear as each checkpoint of 500 is saved.'
             : 'Pick another state above.'}
+        </Empty>
+      ) : error ? (
+        <Empty title="The jobs could not be read">
+          {error} <button className="btn btn-sm" onClick={again}>Try again</button>
         </Empty>
       ) : (
         <div className="table-wrap">
@@ -677,34 +685,37 @@ function ParamsTab({ e }: { e: Execution }) {
   )
 }
 
-function HooksTab({ e }: { e: Execution }) {
+/** `hasHook` null: the pipeline is no longer registered, so nothing says. The manager marks every
+ * ended run's hooks as fired, whether or not there was one to call. */
+function HooksTab({ e, hasHook }: { e: Execution; hasHook: boolean | null }) {
+  const hooks = hasHook === false ? null : e.hooks
   const events: { at: string | null; text: string; tone?: 'fail' | 'warn' }[] = [
     { at: e.created_at, text: `Execution created (${e.triggered_by === 'api' ? 'POST /run' : e.triggered_by})` },
     { at: e.started_at, text: 'Planning started: source split into jobs' },
     ...(e.plan_complete ? [{ at: e.started_at, text: `Plan complete: ${num(e.total_jobs)} jobs in ${e.checkpoints_total} checkpoints` }] : []),
     ...(e.state === 'paused' ? [{ at: null, text: 'Paused by operator', tone: 'warn' as const }] : []),
     ...(e.completed_at ? [{ at: e.completed_at, text: `Execution ${e.state}`, tone: e.state === 'failed' ? ('fail' as const) : undefined }] : []),
-    ...(e.hooks?.fired_at ? [{ at: e.hooks.fired_at, text: `on_execution_${e.state === 'completed' ? 'complete' : e.state} fired` }] : []),
-    ...(e.hooks?.finished_at
-      ? [{ at: e.hooks.finished_at, text: e.hooks.error ? `Hook failed: ${e.hooks.error}` : 'Hook finished', tone: e.hooks.error ? ('fail' as const) : undefined }]
+    ...(hooks?.fired_at ? [{ at: hooks.fired_at, text: `on_execution_${e.state === 'completed' ? 'complete' : e.state} fired` }] : []),
+    ...(hooks?.finished_at
+      ? [{ at: hooks.finished_at, text: hooks.error ? `Hook failed: ${hooks.error}` : 'Hook finished', tone: hooks.error ? ('fail' as const) : undefined }]
       : []),
   ].filter((x) => x.at !== undefined)
   return (
     <div className="panel-body grid-2-even" style={{ alignItems: 'start' }}>
       <div className="section">
         <h3 style={{ fontSize: 14 }}>Lifecycle hook</h3>
-        {e.hooks ? (
+        {hooks ? (
           <dl className="kv">
             <dt>Fired</dt>
-            <dd className="num">{fullTime(e.hooks.fired_at)}</dd>
+            <dd className="num">{fullTime(hooks.fired_at)}</dd>
             <dt>Finished</dt>
-            <dd className="num">{fullTime(e.hooks.finished_at)}</dd>
+            <dd className="num">{fullTime(hooks.finished_at)}</dd>
             <dt>Result</dt>
-            <dd>{e.hooks.error ? <span style={{ color: 'var(--fail)' }}>{e.hooks.error}</span> : 'Returned normally'}</dd>
+            <dd>{hooks.error ? <span style={{ color: 'var(--fail)' }}>{hooks.error}</span> : 'Returned normally'}</dd>
           </dl>
         ) : (
           <p className="dim">
-            {['completed', 'failed', 'cancelled'].includes(e.state)
+            {hasHook === false
               ? 'This pipeline defines no on_execution_* hook.'
               : 'Hooks run once, when the execution ends. A hook error never changes the execution’s state.'}
           </p>

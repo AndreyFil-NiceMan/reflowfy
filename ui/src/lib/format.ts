@@ -78,6 +78,7 @@ export function countdown(iso: string, now = Date.now()): string {
   const m = Math.floor(s / 60)
   if (m < 60) return `${m} min`
   const h = Math.floor(m / 60)
+  if (h >= 48) return `${Math.floor(h / 24)} d ${h % 24} h`
   return `${h} h ${String(m % 60).padStart(2, '0')}`
 }
 
@@ -92,12 +93,26 @@ export function rate(value: number | null): string {
   return value === null ? '—' : `${Math.floor(Math.round(value * 10_000) / 10) / 10}%`
 }
 
-/** "every 15 minutes" style reading of the cron shapes the mock uses. */
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+
+/** The common cron shapes in words; any other as written. The scheduler reads cron in UTC. */
 export function cronText(cron: string): string {
-  const [m, h] = cron.split(' ')
-  if (m.startsWith('*/') && h === '*') return `every ${m.slice(2)} min`
-  if (h === '*') return `hourly at :${m.padStart(2, '0')}`
-  if (/^\d+$/.test(h)) return `daily at ${h.padStart(2, '0')}:${m.padStart(2, '0')}`
+  const [m, h, day, month, weekday, ...rest] = cron.trim().split(/\s+/)
+  const number = (x: string) => /^\d+$/.test(x)
+  if (weekday === undefined || rest.length || month !== '*') return cron
+  const everyDay = day === '*' && weekday === '*'
+  if (h === '*') {
+    if (!everyDay) return cron
+    if (m === '*' || m === '*/1') return 'every minute'
+    if (/^\*\/\d+$/.test(m)) return `every ${m.slice(2)} min`
+    return number(m) ? `hourly at :${m.padStart(2, '0')}` : cron
+  }
+  if (!number(m) || !number(h)) return cron
+  const at = `at ${h.padStart(2, '0')}:${m.padStart(2, '0')} UTC`
+  if (everyDay) return `daily ${at}`
+  if (day === '*' && weekday === '1-5') return `weekdays ${at}`
+  if (day === '*' && number(weekday) && Number(weekday) <= 7) return `${DAYS[Number(weekday) % 7]}s ${at}`
+  if (weekday === '*' && number(day)) return `monthly on day ${day} ${at}`
   return cron
 }
 

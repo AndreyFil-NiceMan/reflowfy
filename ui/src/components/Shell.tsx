@@ -20,7 +20,8 @@ import { useStore } from '../api/store'
 import { CommandPalette } from './overlays'
 import { GuideLesson, GuideMenu } from './Guide'
 import { guideMarks, markGuide, type Lesson } from '../lib/guide'
-import { useNow } from './bits'
+import { TOKEN_KEY } from '../api/client'
+import { Empty, Skeleton, useNow } from './bits'
 
 function Clock() {
   const now = useNow(1000)
@@ -44,6 +45,19 @@ function Clock() {
   )
 }
 
+/** Pages that say for themselves what is loading or failed: the runs are shown while the catalog is slow. */
+const READS_ITS_OWN = /^\/(executions|settings)(\/|$)/
+
+/** In place of a page until its lists have been read: an empty one would say there is nothing here. */
+function Connecting({ error }: { error: string | null }) {
+  if (!error) return <Skeleton rows={8} />
+  return (
+    <Empty title="The console cannot reach Reflowfy yet">
+      <span role="alert">{error}</span> Trying again every few seconds.
+    </Empty>
+  )
+}
+
 export function Shell() {
   const navigate = useNavigate()
   const [palette, setPalette] = useState(false)
@@ -63,6 +77,9 @@ export function Shell() {
   const source = useStore((s) => s.source)
   const version = useStore((s) => s.config?.version)
   const pollError = useStore((s) => s.poll_error)
+  const read = useStore((s) => s.loaded)
+  // Unknown (the demo, or a token still to be given): offered, as the way to the sign-in page.
+  const auth = useStore((s) => s.config?.auth)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -103,6 +120,10 @@ export function Shell() {
               </span>
               <span>reflowfy 1.1.14 (mock)</span>
             </>
+          ) : source === 'probing' ? (
+            <span>
+              <strong>Connecting</strong>
+            </span>
           ) : (
             <>
               <span>
@@ -139,9 +160,11 @@ export function Shell() {
           <button type="button" className="nav-link" onClick={openGuide}>
             <CircleHelp size={17} /> Guide
           </button>
-          <Link to="/sign-in" className="nav-link" onClick={() => sessionStorage.removeItem('reflowfy.token')}>
-            <LogOut size={17} /> Sign out
-          </Link>
+          {auth !== false && (
+            <Link to="/sign-in" className="nav-link" onClick={() => sessionStorage.removeItem(TOKEN_KEY)}>
+              <LogOut size={17} /> Sign out
+            </Link>
+          )}
         </nav>
         <div className="rail-foot">
           <Clock />
@@ -152,10 +175,10 @@ export function Shell() {
           )}
           {source === 'mock' && (
             <p className="mock-flag">
-              <b>Mock data.</b> No API answered, so every pipeline, number and error here is synthetic.
+              <b>Mock data.</b> There is no API behind this page, so every pipeline, number and error here is synthetic.
             </p>
           )}
-          {source === 'live' && pollError && (
+          {read && pollError && (
             <p className="mock-flag" role="status">
               <b>Not updating.</b> {pollError}. Showing the last answer.
             </p>
@@ -196,7 +219,7 @@ export function Shell() {
               </div>
             </div>
           )}
-          <Outlet />
+          {read || READS_ITS_OWN.test(location.pathname) ? <Outlet /> : <Connecting error={pollError} />}
         </main>
       </div>
       <CommandPalette open={palette} onClose={() => setPalette(false)} />

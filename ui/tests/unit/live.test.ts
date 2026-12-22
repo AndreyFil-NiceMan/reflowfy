@@ -123,7 +123,7 @@ describe('toExecution', () => {
     })
     expect(e.jobs).toEqual({ pending: 6, dispatched: 0, running: 0, completed: 4, failed: 0, deduplicated: 0, cancelled: 0 })
     expect(e.created_at.endsWith('Z')).toBe(true)
-    expect(e.rate_history).toHaveLength(30)
+    expect(e).toMatchObject({ rate_history: [], stats_read: false })
   })
 
   it('reads when the run started, and none for a row that has not', () => {
@@ -160,18 +160,24 @@ describe('toExecution', () => {
     expect(planning.plan_complete).toBe(false)
   })
 
-  it('keeps the split /stats gave while the totals agree, and counts the jobs that finished since', () => {
+  it('counts a deduplicated job once: the row has it among the completed ones too', () => {
+    const row = execution({ total_jobs: 10, jobs_completed: 7, deduplicated_jobs: 3, jobs_failed: 1 })
+    expect(live.toExecution(row, undefined, none, none).jobs).toMatchObject({ completed: 4, deduplicated: 3, failed: 1, pending: 2 })
+  })
+
+  it('keeps the split /stats gave, as far as jobs are left', () => {
     const first = live.withStats(live.toExecution(execution(), undefined, none, none), stats(execution()))
     const same = live.toExecution(execution(), first, none, none)
-    expect(same.jobs).toBe(first.jobs)
+    expect(first.jobs).toMatchObject({ running: 2, dispatched: 0 })
+    expect(same.jobs).toEqual({ ...first.jobs, pending: 4 })
     const moved = live.toExecution(execution({ jobs_completed: 7 }), first, none, none)
     expect(moved.jobs.completed).toBe(7)
     expect(moved.checkpoints_total).toBe(2)
-
-    // Before /stats gave the per-minute counts, the sparkline is the jobs finished per poll.
-    const listed = live.toExecution(execution(), undefined, none, none)
-    expect(live.toExecution(execution(), listed, none, none).rate_history.at(-1)).toBe(0)
-    expect(live.toExecution(execution({ jobs_completed: 7 }), listed, none, none).rate_history.at(-1)).toBe(3)
+    expect(moved.in_flight).toBe(2)
+    const last = live.toExecution(execution({ jobs_completed: 9 }), first, none, none)
+    expect(last.jobs).toMatchObject({ running: 1, pending: 0 })
+    const ended = live.toExecution(execution({ state: 'completed', jobs_completed: 10 }), first, none, none)
+    expect(ended).toMatchObject({ in_flight: 0, jobs: { running: 0, completed: 10 } })
   })
 
   it('reads the hooks once they fired or failed', () => {
@@ -373,7 +379,7 @@ describe('the manager\'s numbers on an execution', () => {
     const e = live.toExecution(execution(), undefined, none, none)
     expect(e.max_in_flight).toBe(1000)
     const watched = live.withStats(e, stats(execution(), { max_in_flight: 50, jobs_per_minute: [1, 2, 3] }))
-    expect(watched).toMatchObject({ max_in_flight: 50, rate_history: [1, 2, 3], rate_from_manager: true })
+    expect(watched).toMatchObject({ max_in_flight: 50, rate_history: [1, 2, 3], stats_read: true })
     const polled = live.toExecution(execution(), watched, none, none)
     expect(polled).toMatchObject({ max_in_flight: 50, rate_history: [1, 2, 3] })
   })
