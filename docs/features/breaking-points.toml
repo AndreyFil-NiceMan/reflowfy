@@ -1,0 +1,634 @@
+feature = "The framework no longer locks up, collapses, loses records or sends them twice under load and failures (docs/perf/breaking-points.md)"
+
+[[cover]]
+what = "Every run started, resumed, retried or recovered has a thread of its own, not one of the 40 the routes share or of the event loop's executor"
+source = [
+    "reflowfy/reflow_manager/local_dispatcher.py","reflowfy/reflow_manager/app.py"]
+unit = [
+    "tests/unit/test_local_dispatcher.py::test_runs_over_the_limit_wait_their_turn_and_can_be_stopped",
+    "tests/unit/test_manager_never_locks_up.py::test_more_open_runs_than_route_threads_leave_the_routes_answering",
+    "tests/unit/test_manager_never_locks_up.py::test_resume_and_retry_run_on_threads_of_their_own",
+    "tests/unit/test_manager_never_locks_up.py::test_a_restart_resumes_every_run_and_leaves_the_loops_executor_free",
+]
+e2e = [
+    "tests/e2e/test_manager_never_locks_up.py::test_open_runs_leave_every_route_answering",
+    "tests/e2e/test_reflow_manager.py::TestCrashRecovery::test_pipeline_recovers_after_manager_restart",
+]
+e2e_dist = ["tests/e2e_distributed/test_manager_never_locks_up.py::test_a_run_goes_through_while_more_runs_are_open_than_the_routes_have_threads"]
+[cover.observability]
+none = "Same outcomes on another thread: run_accepted, recovery_resume_scheduled and dispatch_failed already log each step."
+
+[[cover]]
+what = "Routes that use the database are plain `def` (an async one cannot be declared) and give the connection back in the handler's own thread"
+source = [
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/dlq_routes.py",
+    "reflowfy/reflow_manager/rate_scheduler.py",
+    "reflowfy/reflow_manager/schedule_routes.py",
+    "reflowfy/reflow_manager/stats_routes.py",
+]
+unit = [
+    "tests/unit/test_manager_never_locks_up.py::test_every_manager_route_is_a_plain_def_of_the_db_route_class",
+    "tests/unit/test_manager_never_locks_up.py::test_an_async_route_that_takes_a_session_cannot_be_declared",
+    "tests/unit/test_manager_never_locks_up.py::test_the_connection_is_back_before_the_handlers_thread_is",
+]
+e2e = ["tests/e2e/test_manager_never_locks_up.py::test_many_reads_at_once_leave_health_answering"]
+e2e_dist = ["tests/e2e_distributed/test_manager_never_locks_up.py::test_a_run_goes_through_while_more_runs_are_open_than_the_routes_have_threads"]
+e2e_exempt = { "reflowfy/reflow_manager/database.py:224-227" = "a route declared wrongly stops the service at import, so no running service reaches it; unit-tested (test_an_async_route_that_takes_a_session_cannot_be_declared)" }
+[cover.observability]
+none = "No new outcome: the same answers, without stopping the event loop."
+
+[[cover]]
+what = "GET /executions/{id}/errors answers at most 1000 failed jobs (limit/offset), and the public API forwards limit, offset and /errors/page"
+source = [
+    "reflowfy/api/execution_routes.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/job_manager.py",
+]
+unit = [
+    "tests/unit/test_manager_never_locks_up.py::test_errors_answers_at_most_a_page",
+    "tests/unit/test_api_execution_routes.py::test_errors_are_forwarded",
+    "tests/unit/test_api_execution_routes.py::test_pages_of_errors_are_forwarded",
+]
+e2e = [
+    "tests/e2e/test_manager_never_locks_up.py::test_failed_jobs_are_read_page_by_page",
+    "tests/e2e/test_manager_never_locks_up.py::test_errors_of_a_large_failed_run_are_capped",
+]
+e2e_dist = ["tests/e2e_distributed/test_manager_never_locks_up.py::test_the_errors_the_workers_wrote_are_read_page_by_page"]
+[cover.observability]
+logs = ["execution_errors_capped"]
+
+[[cover]]
+what = "The API waits for the manager's /run in a thread, not on its event loop"
+source = [
+    "reflowfy/api/app.py",
+    "reflowfy/api/routes.py",
+    "reflowfy/execution/distributed_executor.py",
+]
+unit = ["tests/unit/test_manager_never_locks_up.py::test_a_manager_that_does_not_answer_leaves_the_api_answering"]
+e2e = ["tests/e2e/test_manager_never_locks_up.py::test_open_runs_leave_every_route_answering"]
+e2e_dist = ["tests/e2e_distributed/test_manager_never_locks_up.py::test_the_errors_the_workers_wrote_are_read_page_by_page"]
+[cover.observability]
+none = "No new outcome: run_requested, run_finished and execution_submit_error already log each forwarded run."
+
+[[cover]]
+what = "A manual /run leaves a schedule that is already due to the scheduler's poll, instead of losing its cron run"
+source = ["reflowfy/reflow_manager/pipeline_scheduler.py"]
+unit = ["tests/unit/test_manager_app_routes.py::test_run_resets_the_schedule_of_a_scheduled_pipeline"]
+e2e = ["tests/e2e/test_manager_never_locks_up.py::test_a_manual_run_leaves_a_due_cron_run_alone"]
+e2e_dist = ["tests/e2e_distributed/test_manager_never_locks_up.py::test_a_manual_run_leaves_a_due_cron_run_alone"]
+[cover.observability]
+none = "The cron run now starts, and schedule_due and the scheduler's own logs show it as any other."
+
+[[cover]]
+what = "Planning holds no pooled connection while the source is enumerated, and a planner whose first lease write failed claims it on the next beat"
+source = ["reflowfy/reflow_manager/pipeline_runner.py", "reflowfy/reflow_manager/lease_keeper.py"]
+unit = [
+    "tests/unit/test_database_trouble.py::test_a_run_being_planned_here_is_never_failed_as_abandoned",
+    "tests/unit/test_database_trouble.py::test_no_transaction_is_open_while_the_plan_or_a_rate_hook_runs",
+    "tests/unit/test_database_trouble.py::test_a_plan_lease_the_database_refused_is_claimed_by_the_next_beat",
+    "tests/unit/test_database_trouble.py::test_a_lease_keeper_that_never_started_stops",
+]
+e2e = ["tests/e2e/test_database_trouble.py::test_more_slow_plans_than_pooled_connections_leave_the_manager_answering"]
+e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_more_slow_plans_than_pooled_connections_leave_the_manager_answering"]
+[cover.observability]
+logs = ["plan_heartbeat_error", "plan_lease_error"]
+
+[[cover]]
+what = "One definition of a transient database error; the drive loop, its lease, its marking of sent jobs and a resume all outlive one"
+source = ["reflowfy/store/db_errors.py", "reflowfy/reflow_manager/drive_loop.py", "reflowfy/reflow_manager/recovery.py"]
+unit = [
+    "tests/unit/test_database_trouble.py::test_backoff_doubles_from_five_seconds_up_to_the_longest",
+    "tests/unit/test_database_trouble.py::test_a_healthy_run_outlives_a_database_error",
+    "tests/unit/test_database_trouble.py::test_an_empty_plan_is_left_to_the_loop_when_the_database_fails",
+    "tests/unit/test_database_trouble.py::test_a_rollback_that_fails_is_not_an_error",
+    "tests/unit/test_database_trouble.py::test_a_send_that_ends_in_a_database_error_leaves_its_jobs_pending",
+    "tests/unit/test_database_trouble.py::test_any_other_error_still_marks_what_was_sent",
+    "tests/unit/test_database_trouble.py::test_a_resume_waits_the_database_out",
+    "tests/unit/test_database_trouble.py::test_a_resume_with_nothing_left_settles_on_the_counts_it_read",
+]
+e2e = ["tests/e2e/test_database_trouble.py::test_pause_and_resume_during_a_job_finishes_the_run_and_writes_once"]
+e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_connection_ended_while_sent_jobs_are_marked_does_not_fail_the_run"]
+[cover.observability]
+logs = ["mark_sent_error", "resume_db_error", "rollback_error", "sent_jobs_unmarked"]
+
+[[cover]]
+what = "A run whose planner is gone is failed without a manager restart, in local mode too"
+source = ["reflowfy/reflow_manager/supervisor.py", "reflowfy/reflow_manager/recovery.py"]
+unit = [
+    "tests/unit/test_database_trouble.py::test_recovery_looks_twice_before_it_fails_a_plan_whose_lease_is_old",
+    "tests/unit/test_database_trouble.py::test_only_plans_seen_abandoned_twice_are_failed",
+    "tests/unit/test_database_trouble.py::test_a_plan_that_cannot_be_failed_is_tried_again",
+    "tests/unit/test_database_trouble.py::test_the_supervisor_counts_only_the_plans_it_failed",
+    "tests/unit/test_database_trouble.py::test_local_mode_sweeps_plans_but_takes_no_loop_over",
+    "tests/unit/test_database_trouble.py::test_a_plan_that_moved_on_as_it_was_claimed_is_left_alone",
+    "tests/unit/test_dispatch_supervisor.py::test_supervisor_lifetime",
+]
+e2e = ["tests/e2e/test_database_trouble.py::test_a_run_whose_planner_is_gone_is_failed_without_a_restart"]
+e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_run_whose_planner_is_gone_is_failed_without_a_restart"]
+[cover.observability]
+logs = ["plan_abandoned", "plan_recovery_error"]
+metrics = ['reflowfy_dispatch_recoveries_total{result="plan_failed"}']
+
+[[cover]]
+what = "A run that raises is recorded as failed once the database answers, with its unstarted jobs failed (retryable) or, for a partial plan, cancelled"
+source = ["reflowfy/reflow_manager/start.py", "reflowfy/reflow_manager/job_manager.py"]
+unit = [
+    "tests/unit/test_database_trouble.py::test_a_failed_run_is_recorded_once_the_database_answers",
+    "tests/unit/test_database_trouble.py::test_the_jobs_of_a_failed_run_can_be_retried",
+    "tests/unit/test_database_trouble.py::test_a_run_that_failed_with_nothing_unstarted_is_just_failed",
+    "tests/unit/test_database_trouble.py::test_the_jobs_of_a_run_that_already_ended_are_left_alone",
+]
+e2e = ["tests/e2e/test_database_trouble.py::test_a_plan_that_fails_part_way_leaves_no_pending_jobs"]
+e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_connection_ended_while_sent_jobs_are_marked_does_not_fail_the_run"]
+[cover.observability]
+logs = ["execution_mark_failed_retry", "jobs_failed_with_run"]
+
+[[cover]]
+what = "Local mode: /pause then /resume during a job neither stalls the run nor sends the job twice"
+source = ["reflowfy/reflow_manager/drive_loop.py", "reflowfy/reflow_manager/lease_keeper.py", "reflowfy/reflow_manager/job_manager.py"]
+unit = [
+    "tests/unit/test_database_trouble.py::test_a_resume_leaves_the_job_of_a_live_local_loop_alone",
+    "tests/unit/test_database_trouble.py::test_the_lease_is_renewed_at_least_three_times_in_its_length",
+    "tests/unit/test_database_trouble.py::test_a_lease_keeper_renews_from_its_own_thread_and_starts_once",
+]
+e2e = ["tests/e2e/test_database_trouble.py::test_pause_and_resume_during_a_job_finishes_the_run_and_writes_once"]
+e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_connection_ended_while_sent_jobs_are_marked_does_not_fail_the_run"]
+[cover.observability]
+logs = ["orphaned_jobs_requeued", "driver_heartbeat_error"]
+
+[[cover]]
+what = "What started a run (pipeline_starts, finished DLQ jobs) is dropped when it is no longer needed"
+source = [
+    "reflowfy/reflow_manager/content_dedup_scheduler.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/start_poller.py",
+    "reflowfy/store/models.py",
+]
+unit = [
+    "tests/unit/test_database_trouble.py::test_a_started_child_drops_its_records_once_its_plan_is_saved",
+    "tests/unit/test_database_trouble.py::test_the_sweep_purges_what_started_expired_runs",
+]
+e2e = ["tests/e2e/test_database_trouble.py::test_a_started_pipelines_records_are_kept_only_until_its_jobs_hold_them"]
+e2e_dist = ["tests/e2e_distributed/test_database_trouble.py::test_a_started_pipelines_records_are_kept_only_until_its_jobs_hold_them"]
+[cover.observability]
+logs = ["run_requests_purged"]
+
+[[cover]]
+what = "Rate buckets refill by the database's clock, so pods whose clocks differ share one rate"
+source = ["reflowfy/store/token_bucket.py", "reflowfy/reflow_manager/rate_limiter.py", "reflowfy/reflow_manager/rate_scheduler.py", "reflowfy/reflow_manager/drive_loop.py"]
+unit = [
+    "tests/unit/test_database_trouble.py::test_accrue",
+    "tests/unit/test_database_trouble.py::test_postgresql_tells_the_time_and_other_databases_do_not",
+    "tests/unit/test_database_trouble.py::test_a_worker_takes_by_the_clock_that_came_with_the_row",
+    "tests/unit/test_database_trouble.py::test_the_job_bucket_recovers_from_a_clock_set_back",
+]
+e2e = [
+    "tests/e2e/test_database_trouble.py::test_a_limited_run_outlives_a_clock_set_back",
+    "tests/e2e/test_record_rate_limit.py::TestPerRequestPacing::test_records_arrive_at_the_rate_and_the_jobs_say_they_waited",
+    "tests/e2e/test_rate_limiting.py::TestRateLimiting::test_slow_rate_throttles_jobs",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_database_trouble.py::test_a_limited_run_outlives_a_clock_set_back",
+    "tests/e2e_distributed/test_record_rate_limit.py::TestOneRateForThePool::test_the_workers_share_the_rate_and_deliver_every_record_once",
+]
+[cover.observability]
+none = "The same rate, measured with another clock: record_rate_paced and rate_limit_wait already log what a limit did."
+
+[[cover]]
+what = """Pipeline code that lets StopIteration, CancelledError or SystemExit out fails its own job.
+StopIteration from a thread was never delivered on Python 3.11/3.12 (the job hung for ever); the
+other two ended the worker, and each worker that took the job after it. A real stop is unchanged."""
+source = [
+    "reflowfy/sources/step_fetch.py",
+    "reflowfy/core/async_utils.py",
+    "reflowfy/core/exceptions.py",
+    "reflowfy/core/record_rate.py",
+    "reflowfy/destinations/base.py",
+    "reflowfy/destinations/record.py",
+    "reflowfy/transformations/base.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/execution/transformation_runner.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/main.py",
+]
+unit = [
+    "tests/unit/test_step_fetch.py::test_a_fetch_that_raises_stop_iteration_fails_instead_of_hanging",
+    "tests/unit/test_worker_never_stuck.py::TestStopIteration::test_it_leaves_the_thread_as_an_ordinary_error",
+    "tests/unit/test_worker_never_stuck.py::TestStopIteration::test_a_batch_step_fails_naming_the_step",
+    "tests/unit/test_worker_never_stuck.py::TestStopIteration::test_a_hook_fails_the_job",
+    "tests/unit/test_worker_never_stuck.py::TestStopIteration::test_a_fetch_fails_the_job",
+    "tests/unit/test_worker_never_stuck.py::TestStopIteration::test_a_per_record_destination_names_the_record",
+    "tests/unit/test_worker_never_stuck.py::TestTheWorkerOutlivesTheCode::test_a_batch_step_fails_its_job_only",
+    "tests/unit/test_worker_never_stuck.py::TestTheWorkerOutlivesTheCode::test_a_per_record_step",
+    "tests/unit/test_worker_never_stuck.py::TestTheWorkerOutlivesTheCode::test_a_destination",
+    "tests/unit/test_worker_never_stuck.py::TestTheWorkerOutlivesTheCode::test_a_per_record_destination_and_an_async_fetch",
+    "tests/unit/test_worker_never_stuck.py::TestTheWorkerOutlivesTheCode::test_a_hook_that_returns_a_coroutine",
+    "tests/unit/test_worker_never_stuck.py::TestTheWorkerOutlivesTheCode::test_python_3_10_cannot_tell_so_the_worker_does",
+    "tests/unit/test_worker_never_stuck.py::TestARealStop::test_the_worker_cancelled_leaves_the_row",
+    "tests/unit/test_worker_never_stuck.py::TestARealStop::test_a_stop_ends_a_sent_callback_that_waits",
+    "tests/unit/test_worker_never_stuck.py::TestARealStop::test_the_second_sigterm_ends_the_process",
+]
+e2e = [
+    "tests/e2e/test_step_fetch.py::TestStepFetch::test_each_kind_of_step_reads_its_source","tests/e2e/test_worker_never_stuck.py::test_the_job_fails_with_its_own_error_and_the_next_one_runs"]
+e2e_dist = ["tests/e2e_distributed/test_worker_never_stuck.py::test_the_workers_outlive_the_jobs_code"]
+e2e_exempt = { "reflowfy/worker/main.py:11-98" = "the worker's entry point: tests/e2e runs in local mode, with no worker service; the distributed stack runs it, and test_worker_main.py covers it" }
+[cover.observability]
+none = "The outcome is the ordinary failed job (job_failed, error_type in stats and jobs_failed_total), under the original exception's type."
+
+[[cover]]
+what = """A database outage at the claim or at the outcome's write is waited out, so a job is sent once.
+It ran unclaimed, its outcome was refused, and the dispatch lease sent it again. A worker asked to
+stop gives up after 10 s and leaves the message. NUL characters no longer lose a job's failure."""
+source = [
+    "reflowfy/worker/job_store.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/consumer.py",
+]
+unit = [
+    "tests/unit/test_worker_never_stuck.py::TestPostgresAway::test_the_claim_waits_so_the_job_is_sent_once",
+    "tests/unit/test_worker_never_stuck.py::TestPostgresAway::test_the_outcome_waits",
+    "tests/unit/test_worker_never_stuck.py::TestPostgresAway::test_a_write_whose_answer_was_lost_counts_as_saved",
+    "tests/unit/test_worker_never_stuck.py::TestPostgresAway::test_a_stopping_worker_leaves_the_message",
+    "tests/unit/test_worker_never_stuck.py::TestPostgresAway::test_a_stopping_worker_gives_up_on_an_outcome",
+    "tests/unit/test_worker_never_stuck.py::test_a_connect_timeout_is_an_outage_on_every_python",
+    "tests/unit/test_worker_never_stuck.py::test_a_limited_job_whose_claim_fails_is_left_to_its_lease",
+    "tests/unit/test_worker_never_stuck.py::TestCharactersPostgresRefuses::test_they_are_taken_out_of_every_string",
+    "tests/unit/test_worker_never_stuck.py::TestCharactersPostgresRefuses::test_a_nul_in_the_error_does_not_lose_the_failure",
+]
+e2e = [
+    "tests/e2e/test_worker_never_stuck.py::test_a_database_away_at_the_claim_and_the_outcome_sends_once",
+    "tests/e2e/test_worker_never_stuck.py::test_a_stopping_worker_leaves_a_job_it_cannot_claim",
+    "tests/e2e/test_worker_never_stuck.py::test_the_job_fails_with_its_own_error_and_the_next_one_runs",
+]
+e2e_dist = ["tests/e2e_distributed/test_worker_never_stuck.py::test_the_workers_outlive_the_jobs_code"]
+[cover.observability]
+logs = ["job_claim_abandoned"]
+
+[[cover]]
+what = """Dedup hashing and the JSON of a parked job's saved records run in threads, a record at a
+time: on the event loop, large records held up the Kafka heartbeat."""
+source = [
+    "reflowfy/worker/job_store.py",
+    "reflowfy/worker/parking.py",
+    "reflowfy/execution/job_runner.py",
+]
+unit = [
+    "tests/unit/test_worker_never_stuck.py::TestLargeRecordsLeaveTheLoopFree::test_hashing_runs_in_a_thread",
+    "tests/unit/test_worker_never_stuck.py::TestLargeRecordsLeaveTheLoopFree::test_a_parked_plan_is_encoded_and_read_in_threads",
+    "tests/unit/test_worker_never_stuck.py::TestLargeRecordsLeaveTheLoopFree::test_encoding_is_what_json_dumps_writes",
+]
+e2e = ["tests/e2e/test_worker_never_stuck.py::test_large_records_are_hashed_and_parked_as_before"]
+e2e_dist = ["tests/e2e_distributed/test_worker_never_stuck.py::test_a_large_parked_job_resumes_and_is_deduplicated"]
+[cover.observability]
+none = "The same work with the same result, off the event loop."
+
+[[cover]]
+what = """JOB_TIMEOUT_SECONDS (off by default) fails a job whose code never returns, through job_retry's
+usual decision. Waiting for rate tokens or PostgreSQL does not count. The message is committed, and
+the process exits only when a thread is still held by the job's code."""
+source = [
+    "reflowfy/worker/job_timeout.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/consumer.py",
+    "reflowfy/worker/job_store.py",
+    "reflowfy/worker/main.py",
+    "reflowfy/core/exceptions.py",
+    "reflowfy/helm/reflowfy/values.yaml",
+    "reflowfy/helm/reflowfy/templates/worker.yaml",
+    "reflowfy/helm/reflowfy-worker/values.yaml",
+    "reflowfy/helm/reflowfy-worker/templates/deployment.yaml",
+]
+unit = [
+    "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_the_setting",
+    "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_a_bad_setting_is_refused",
+    "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_the_clock_leaves_overlapping_waits_out",
+    "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_no_limit_by_default",
+    "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_exit_process_flushes_the_logs_first",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_a_hung_thread_fails_the_job_and_ends_the_worker",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_a_lookup_that_hangs_in_the_fetch_threads_ends_the_worker",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_an_async_step_is_cancelled_and_the_worker_goes_on",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_job_retry_decides_as_for_any_error",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_a_step_that_ignores_being_cancelled",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_a_hung_cleanup_does_not_undo_a_saved_outcome",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_waiting_for_tokens_does_not_count",
+]
+e2e = ["tests/e2e/test_worker_never_stuck.py::test_a_job_that_never_returns_fails_and_its_worker_exits"]
+e2e_dist = [
+    "tests/e2e_distributed/test_worker_never_stuck.py::test_the_workers_outlive_the_jobs_code",
+    "tests/e2e_distributed/test_worker_never_stuck.py::test_a_worker_whose_job_never_returns_fails_it_and_restarts",
+]
+[cover.observability]
+logs = ["job_timed_out", "worker_stuck_exit"]
+
+[[cover]]
+what = """The answer. A 2xx is written even when its body stalls, is cut off or cannot be
+decoded (it was sent again, up to max_attempts times, and the job failed). A request, its answer
+read, ends after five times its timeout, a health probe after 10 s: timeout is per socket read,
+so a server trickling its answer held the job for ever. A slow upload the timeout allows is not
+cut short."""
+source = [
+    "reflowfy/destinations/api.py",
+]
+unit = [
+    "tests/unit/test_send_safety.py::test_a_2xx_with_a_broken_body_is_written_once",
+    "tests/unit/test_send_safety.py::test_an_error_status_with_a_broken_body_is_judged_by_its_status",
+    "tests/unit/test_send_safety.py::test_an_answer_that_trickles_in_ends_at_the_deadline",
+    "tests/unit/test_send_safety.py::test_a_trickling_host_is_unhealthy",
+    "tests/unit/test_send_safety.py::test_without_a_timeout_there_is_no_deadline",
+    "tests/unit/test_send_safety.py::test_a_slow_upload_the_timeout_allows_still_arrives",
+]
+e2e = [
+    "tests/e2e/test_send_safety.py::test_a_200_whose_body_cannot_be_read_is_written_once",
+    "tests/e2e/test_send_safety.py::test_an_answer_whose_headers_trickle_ends_at_the_deadline",
+    "tests/e2e/test_round7_fixes.py::TestUnreachableDestination::test_the_health_check_names_scheme_host_and_port_only",
+    "tests/e2e/test_round7_fixes.py::TestGbApiDestination::test_a_body_json_cannot_encode_fails_once_naming_only_the_type",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_send_safety.py::test_a_200_whose_body_cannot_be_read_is_written_once_on_a_worker",
+]
+
+[cover.observability]
+logs = ["api_response_body_error"]
+
+[[cover]]
+what = """The client. It keeps no cookie (one record's session was sent with the next record's
+credentials, and its rows written to the first account), shares one TLS context per process
+(each client loaded the CA bundle on the event loop) and has no connection limit (the first
+job's size limited every later one). A user's SSL_CERT_FILE / SSL_CERT_DIR still count."""
+source = [
+    "reflowfy/destinations/api.py",
+]
+unit = [
+    "tests/unit/test_send_safety.py::test_a_session_cookie_never_reaches_another_records_request",
+    "tests/unit/test_send_safety.py::test_a_subclass_may_use_the_client_itself",
+    "tests/unit/test_send_safety.py::test_a_cookie_header_the_pipeline_sets_is_still_sent",
+    "tests/unit/test_send_safety.py::test_clients_share_one_tls_context",
+    "tests/unit/test_send_safety.py::test_the_first_job_does_not_size_the_client_for_later_ones",
+]
+e2e = [
+    "tests/e2e/test_send_safety.py::test_a_cookie_is_not_sent_with_the_next_record",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_send_safety.py::test_a_cookie_is_not_sent_with_another_record_on_a_worker",
+]
+
+[cover.observability]
+none = "Nothing new can happen to a job: how the shared client is built. pool_connection_created already logs each one."
+
+[[cover]]
+what = """Retries. Each request of a per-record job has its own attempts; the whole job shared
+three, so three records' one-off errors failed it. Records written are not sent again, a rate
+token is paid once, the first request out of attempts stops the rest. Retry-After is clamped to
+min_wait_seconds as well as max_wait_seconds ("Retry-After: 0" used up the attempts at once), and
+a late attempt no longer overflows."""
+source = [
+    "reflowfy/destinations/api.py",
+    "reflowfy/destinations/base.py",
+    "reflowfy/destinations/delivered.py",
+    "reflowfy/core/exceptions.py",
+    "reflowfy/core/retry.py",
+]
+unit = [
+    "tests/unit/test_send_safety.py::test_each_request_has_its_own_attempts",
+    "tests/unit/test_send_safety.py::test_a_request_that_fails_every_attempt_fails_the_job_once",
+    "tests/unit/test_send_safety.py::test_a_failure_stops_the_requests_waiting_for_a_retry",
+    "tests/unit/test_send_safety.py::test_cancelling_the_send_cancels_its_requests",
+    "tests/unit/test_send_safety.py::test_a_retried_request_pays_its_token_once",
+    "tests/unit/test_send_safety.py::test_a_subclass_that_fails_itself_is_still_retried",
+    "tests/unit/test_send_safety.py::test_retry_after_waits_at_least_the_minimum",
+    "tests/unit/test_send_safety.py::test_the_backoff_of_a_very_late_attempt_is_its_cap",
+]
+e2e = [
+    "tests/e2e/test_send_safety.py::test_one_off_errors_of_many_records_do_not_fail_the_job",
+    "tests/e2e/test_send_safety.py::test_a_send_cancelled_from_outside_stops",
+    "tests/e2e/test_round7_fixes.py::TestDestinationRetryResumes::test_a_per_record_api_retry_sends_each_record_once",
+    "tests/e2e/test_review32_b.py::test_a_per_record_failure_lets_requests_in_flight_finish_and_starts_no_more",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_send_safety.py::test_one_off_errors_of_many_records_do_not_fail_a_workers_job",
+    "tests/e2e_distributed/test_review32_b.py::test_a_per_record_failure_on_a_worker_lets_requests_in_flight_finish",
+]
+
+[cover.observability]
+logs = ["api_requests_retried"]
+
+[[cover]]
+what = """Built before sent. Every request body and Kafka message of a job is encoded, in a thread,
+before the first send: a record JSON cannot encode, a None or dot segment in a URL path, and a
+Kafka message over max_request_size fail the job with nothing written and no retry, naming the
+record's position. The encoding no longer blocks the event loop."""
+source = [
+    "reflowfy/destinations/api.py",
+    "reflowfy/destinations/kafka.py",
+    "reflowfy/core/record_templates.py",
+]
+unit = [
+    "tests/unit/test_send_safety.py::test_a_record_that_is_not_json_fails_before_any_request",
+    "tests/unit/test_send_safety.py::test_a_text_body_that_cannot_be_encoded_fails_before_any_request",
+    "tests/unit/test_send_safety.py::test_a_url_value_that_cannot_be_encoded_is_not_quoted_in_the_error",
+    "tests/unit/test_send_safety.py::test_the_body_is_what_httpx_would_send",
+    "tests/unit/test_send_safety.py::test_messages_are_built_off_the_event_loop",
+    "tests/unit/test_send_safety.py::test_a_message_too_large_fails_before_the_first_send",
+    "tests/unit/test_send_safety.py::test_the_size_rule_is_aiokafkas",
+    "tests/unit/test_send_safety.py::test_a_value_that_would_change_the_path_is_refused",
+    "tests/unit/test_send_safety.py::test_dots_that_do_not_change_the_path_are_sent",
+]
+e2e = [
+    "tests/e2e/test_send_safety.py::test_a_record_that_cannot_be_sent_fails_the_job_before_any_is",
+    "tests/e2e/test_review32_b.py::test_a_kafka_message_too_large_fails_the_job_with_nothing_written",
+    "tests/e2e/destinations/test_cov_c_kafka.py::test_a_record_that_cannot_become_a_message_fails_the_job",
+    "tests/e2e/test_round7_fixes.py::TestGbKafkaDestination::test_a_record_json_cannot_encode_fails_the_job_naming_its_position",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_send_safety.py::test_a_record_that_cannot_be_sent_stops_a_workers_job_before_any_is",
+    "tests/e2e_distributed/test_send_safety.py::test_a_kafka_message_too_large_is_not_retried_on_a_worker",
+    "tests/e2e_distributed/test_review32_b.py::test_a_kafka_message_too_large_fails_the_workers_job_at_once",
+]
+
+[cover.observability]
+none = "An ordinary failed job: job_failed, error_type and reflowfy_jobs_failed_total already tell it, with the record's position in the error."
+
+[[cover]]
+what = """Smaller ones. A URL whose host is a placeholder is not probed by the health check (it
+failed the job); a connection error drops the cached healthy result; a None Kafka key is no key
+(it was the text None, every such record on one partition)."""
+source = [
+    "reflowfy/destinations/api.py",
+    "reflowfy/destinations/kafka.py",
+    "reflowfy/destinations/pool.py",
+]
+unit = [
+    "tests/unit/test_send_safety.py::test_a_host_known_only_per_record_is_not_probed",
+    "tests/unit/test_send_safety.py::test_a_placeholder_in_the_host_is_filled_and_sent",
+    "tests/unit/test_send_safety.py::test_a_failed_send_drops_the_cached_healthy_result",
+    "tests/unit/test_send_safety.py::test_a_kafka_lag_result_is_dropped_too",
+    "tests/unit/test_send_safety.py::test_a_none_kafka_key_is_no_key",
+]
+e2e = [
+    "tests/e2e/test_send_safety.py::test_a_host_filled_from_the_record_passes_the_health_check",
+    "tests/e2e/test_send_safety.py::test_a_none_kafka_key_is_no_key",
+    "tests/e2e/test_send_safety.py::test_a_broken_connection_drops_the_cached_healthy_result",
+    "tests/e2e/test_round7_fixes.py::TestUnreachableDestination::test_the_send_error_names_scheme_host_and_port_only",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_send_safety.py::test_a_host_filled_from_the_record_is_sent_by_a_worker",
+]
+e2e_exempt = { "reflowfy/destinations/kafka.py:435" = "dropping the health result of a Kafka producer that failed needs a broker error mid-send (a message too large no longer reaches the producer); unit-tested (test_a_kafka_lag_result_is_dropped_too)" }
+
+[cover.observability]
+logs = ["health_check_skipped"]
+
+[[cover]]
+what = """Elasticsearch: a search, scroll page or count that a shard did not answer is an error, not a
+short result; snapshot windows are counted on, and composite pages read from, the point in time they
+are cut on; one no job reads is closed. Client settings reach every job, unknown ones are refused"""
+source = ["reflowfy/sources/elastic.py"]
+unit = [
+    "tests/unit/test_sources_lose_nothing.py::test_an_answer_missing_documents_is_an_error",
+    "tests/unit/test_sources_lose_nothing.py::test_skipped_shards_are_not_missing_documents",
+    "tests/unit/test_sources_lose_nothing.py::test_a_count_a_search_and_a_scroll_page_are_checked",
+    "tests/unit/test_sources_lose_nothing.py::test_documents_indexed_before_the_pit_opens_move_nothing_out",
+    "tests/unit/test_sources_lose_nothing.py::test_a_pit_that_turns_out_too_small_to_share_is_closed",
+    "tests/unit/test_sources_lose_nothing.py::test_one_job_opens_no_pit",
+    "tests/unit/test_sources_lose_nothing.py::test_slices_share_a_pit",
+    "tests/unit/test_sources_lose_nothing.py::test_a_plan_that_fails_closes_its_pit",
+    "tests/unit/test_sources_lose_nothing.py::test_a_bucket_that_appears_mid_run_pushes_none_out",
+    "tests/unit/test_sources_lose_nothing.py::test_a_composite_of_one_page_needs_no_pit",
+    "tests/unit/test_sources_lose_nothing.py::test_elasticsearch_client_settings_reach_every_job",
+    "tests/unit/test_sources_lose_nothing.py::test_a_setting_of_the_users_wins_over_the_default",
+    "tests/unit/test_sources_lose_nothing.py::test_an_unknown_elasticsearch_setting_is_refused",
+    "tests/unit/test_sources_lose_nothing.py::test_credentials_among_the_settings_are_hidden",
+    "tests/unit/test_elastic_edge_cases.py::test_scroll_fetch_reads_every_page_and_clears_the_scroll",
+    "tests/unit/test_elastic_edge_cases.py::test_sliced_plan_shares_one_pit_and_covers_every_doc_once",
+    "tests/unit/test_elastic_range_windows.py::test_every_document_read_exactly_once_with_ties_on_boundaries",
+    "tests/unit/test_elastic_range_windows.py::test_the_scan_plans_no_empty_last_window",
+    "tests/unit/test_elastic_source_gaps.py::test_a_pit_that_cannot_be_closed_does_not_fail_the_job",
+    "tests/unit/test_elastic_source_gaps.py::test_a_planning_pit_that_cannot_be_closed_does_not_fail_planning",
+    "tests/unit/test_elastic_source_gaps.py::test_a_pre_scan_that_runs_out_of_documents_plans_fewer_windows",
+    "tests/unit/test_source_split.py::test_elastic_split_docs_per_job_windows_partition_all_docs",
+    "tests/unit/test_step_fetch.py::TestInAStep::test_a_large_result_is_read_in_full",
+]
+e2e = [
+    "tests/e2e/test_sources_lossless.py::TestElasticsearch::test_documents_indexed_as_the_snapshot_opens_push_none_out",
+    "tests/e2e/test_sources_lossless.py::TestElasticsearch::test_a_snapshot_left_with_little_or_nothing",
+    "tests/e2e/test_sources_lossless.py::TestElasticsearch::test_a_bucket_that_appears_mid_run_pushes_none_out",
+    "tests/e2e/test_sources_lossless.py::TestElasticsearch::test_every_document_is_read_once",
+    "tests/e2e/test_sources_lossless.py::TestElasticsearch::test_buckets_that_fit_one_page_are_one_job",
+    "tests/e2e/test_sources_lossless.py::TestElasticsearch::test_a_failed_shard_fails_the_run",
+    "tests/e2e/test_sources_lossless.py::test_a_misspelt_setting_fails_the_run",
+    "tests/e2e/test_step_fetch.py::TestStepFetch::test_each_kind_of_step_reads_its_source",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_sources_lossless.py::test_documents_indexed_as_the_snapshot_opens_push_none_out",
+    "tests/e2e_distributed/test_sources_lossless.py::test_a_bucket_that_appears_mid_run_pushes_none_out",
+]
+e2e_exempt = { "reflowfy/sources/elastic.py:122-123" = "Elasticsearch refusing to close a PIT; unit-tested (test_elastic_source_gaps.py)", "reflowfy/sources/elastic.py:479" = "an https cluster with verify_certs=False: the stack's Elasticsearch is http; unit-tested (test_a_setting_of_the_users_wins_over_the_default)" }
+[cover.observability]
+none = "What was a silent short read is now a failed job whose error_type is SourceError, and says how many shards failed; range_windows_planned, source_planned and pit_close_error are unchanged."
+
+[[cover]]
+what = """SQL: connections time out and are kept alive by default, planning leaves none open,
+fractional ids below zero are read, text ids are refused"""
+source = ["reflowfy/sources/sql.py"]
+unit = [
+    "tests/unit/test_sources_lose_nothing.py::test_connection_defaults_fill_in_what_the_user_left_out",
+    "tests/unit/test_sources_lose_nothing.py::test_libpqs_own_connect_timeout_variable_is_left_alone",
+    "tests/unit/test_sources_lose_nothing.py::test_the_engine_is_built_with_them",
+    "tests/unit/test_sources_lose_nothing.py::test_planning_leaves_no_connection_open",
+    "tests/unit/test_sources_lose_nothing.py::test_a_database_in_memory_survives_planning",
+    "tests/unit/test_sources_lose_nothing.py::test_fractional_ids_are_all_read",
+    "tests/unit/test_sources_lose_nothing.py::test_ids_that_cannot_be_ranged_are_refused",
+    "tests/unit/test_step_fetch.py::TestInAStep::test_a_large_result_is_read_in_full",
+]
+e2e = [
+    "tests/e2e/test_sources_lossless.py::TestSql::test_fractional_ids_below_zero_are_all_read",
+    "tests/e2e/test_sources_lossless.py::TestSql::test_no_connection_is_left_open",
+    "tests/e2e/test_sources_lossless.py::TestSql::test_text_ids_are_refused",
+    "tests/e2e/test_step_fetch.py::TestStepFetch::test_each_kind_of_step_reads_its_source",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_sources_lossless.py::test_fractional_ids_below_zero_are_all_read",
+]
+e2e_exempt = { "reflowfy/sources/sql.py:479" = "PGCONNECT_TIMEOUT is not set in the stack's containers; unit-tested (test_libpqs_own_connect_timeout_variable_is_left_alone)" }
+[cover.observability]
+none = "A database that never answers is now an ordinary SourceError on the job; refused ids fail planning with a message naming the column."
+
+[[cover]]
+what = "S3: a download cut short is a retryable SourceError; client settings are used, unknown ones refused"
+source = ["reflowfy/sources/s3.py"]
+unit = [
+    "tests/unit/test_sources_lose_nothing.py::test_an_s3_body_cut_short_is_a_source_error",
+    "tests/unit/test_sources_lose_nothing.py::test_an_s3_listing_that_cannot_connect_is_a_source_error",
+    "tests/unit/test_sources_lose_nothing.py::test_s3_client_settings_reach_the_client",
+    "tests/unit/test_sources_lose_nothing.py::test_an_unknown_s3_setting_is_refused",
+    "tests/unit/test_sources_lose_nothing.py::test_credentials_among_the_settings_are_hidden",
+]
+e2e = [
+    "tests/e2e/test_sources_lossless.py::test_an_s3_object_cut_short_is_read_again",
+    "tests/e2e/test_sources_lossless.py::test_a_misspelt_setting_fails_the_run",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_sources_lossless.py::test_an_s3_object_cut_short_is_read_again",
+]
+[cover.observability]
+none = "The retry is logged and counted by the existing step_retry log, step_retries stat and reflowfy_step_retries_total."
+
+[[cover]]
+what = "API: an id is percent-encoded into the URL, so it asks for its own record"
+source = ["reflowfy/sources/api.py"]
+unit = [
+    "tests/unit/test_sources_lose_nothing.py::test_an_id_is_encoded_for_the_url_and_only_there",
+]
+e2e = [
+    "tests/e2e/test_sources_lossless.py::test_an_id_with_url_characters_asks_for_itself",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_sources_lossless.py::test_an_id_with_url_characters_asks_for_itself",
+    "tests/e2e_distributed/test_step_fetch.py::test_every_job_looks_its_records_up_on_its_worker",
+]
+[cover.observability]
+none = "The same request with a correct URL: no new outcome."
+
+[[cover]]
+what = "A job whose message Kafka refuses for its size is sent as a reference to its row (schema_version 3), and the worker reads the data from PostgreSQL"
+source = [
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/dispatcher.py",
+    "reflowfy/store/job_reference.py",
+    "reflowfy/worker/consumer.py",
+    "reflowfy/worker/job_store.py",
+]
+unit = [
+    "tests/unit/test_large_run_db_load.py::test_postgres_is_asked_for_the_stored_size_not_the_payload",
+    "tests/unit/test_large_run_db_load.py::test_large_payloads_are_loaded_a_few_jobs_at_a_time",
+    "tests/unit/test_large_job_messages.py::test_a_reference_leaves_the_data_out_and_resolves_to_the_message_as_sent",
+    "tests/unit/test_large_job_messages.py::test_messages_without_metadata_still_resolve",
+    "tests/unit/test_large_job_messages.py::test_a_job_over_the_producers_limit_is_sent_by_reference",
+    "tests/unit/test_large_job_messages.py::test_a_job_over_the_topics_limit_is_sent_by_reference",
+    "tests/unit/test_large_job_messages.py::test_a_topic_that_takes_not_even_a_reference_fails_the_job",
+    "tests/unit/test_large_job_messages.py::test_the_worker_runs_a_reference_like_the_message_itself",
+    "tests/unit/test_large_job_messages.py::test_a_message_with_its_data_reads_no_row_first",
+    "tests/unit/test_large_job_messages.py::test_job_retry_works_on_a_reference",
+    "tests/unit/test_large_job_messages.py::test_a_reference_to_a_job_with_no_row_is_skipped_and_counted",
+    "tests/unit/test_large_job_messages.py::test_a_row_of_another_execution_is_not_the_jobs",
+    "tests/unit/test_large_job_messages.py::test_a_reference_that_names_no_job_is_invalid",
+    "tests/unit/test_large_job_messages.py::test_a_database_outage_while_loading_is_waited_out",
+    "tests/unit/test_large_job_messages.py::test_a_worker_stopping_during_the_outage_leaves_the_job_to_another",
+    "tests/unit/test_large_job_messages.py::test_another_database_error_does_not_settle_the_job",
+]
+e2e = [
+    "tests/e2e/test_large_job_messages.py::test_jobs_of_several_mb_arrive_whole_and_once",
+    "tests/e2e/test_large_job_messages.py::test_a_failed_job_of_several_mb_can_be_retried",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_large_job_messages.py::test_large_and_small_jobs_of_a_run_arrive_exactly_once",
+    "tests/e2e_distributed/test_large_job_messages.py::test_job_retry_sends_a_large_job_again",
+    "tests/e2e_distributed/test_large_job_messages.py::test_retry_failed_sends_a_large_job_again",
+]
+e2e_exempt = { "reflowfy/reflow_manager/dispatcher.py:190-205" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/reflow_manager/dispatcher.py:225-254" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/reflow_manager/dispatcher.py:108-108" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/consumer.py:9-9" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/consumer.py:18-18" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/consumer.py:238-338" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/worker/job_store.py:252-280" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests", "reflowfy/store/job_reference.py:10-36" = "Kafka only: the e2e stack runs local mode, with no dispatcher to Kafka and no worker; covered by the mapped e2e_dist tests" }
+[cover.observability]
+logs = ["job_payload_by_reference", "job_payload_missing", "payload_load_ms"]

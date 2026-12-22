@@ -134,7 +134,7 @@ async def dispatch(real: Any, jobs: List[Dict[str, Any]]) -> Any:
     limiter = MagicMock()
     limiter.acquire_token.return_value = True
     kafka = KafkaDispatcher("localhost:1", "reflow.jobs", limiter)
-    kafka._get_producer = AsyncMock(return_value=real)  # type: ignore[method-assign]
+    kafka._get_producer = AsyncMock(return_value=real)
     marked: List[str] = []
     refused: List[str] = []
     sent = await kafka.dispatch_jobs_batch(
@@ -228,7 +228,7 @@ async def worker(tmp_path: Any) -> Any:
         await conn.run_sync(Base.metadata.create_all)
     await engine.dispose()
     consumer = KafkaJobConsumer("k:9092", "reflow.jobs", database_url=url)
-    consumer.consumer = SimpleNamespace(commit=AsyncMock())  # type: ignore[assignment]
+    consumer.consumer = SimpleNamespace(commit=AsyncMock())
     yield consumer
     await consumer.executor.close()
 

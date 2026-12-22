@@ -33,14 +33,9 @@ MAX_WAIT = 60
 
 
 @pytest.fixture
-def manager():
-    client = httpx.Client(base_url=REFLOW_MANAGER_URL, timeout=30)
-    try:
-        client.get("/health").raise_for_status()
-    except httpx.HTTPError as exc:
-        pytest.skip(f"ReflowManager not reachable at {REFLOW_MANAGER_URL}: {exc}")
-    yield client
-    client.close()
+def manager(check_reflow_manager):
+    with httpx.Client(base_url=REFLOW_MANAGER_URL, timeout=30) as client:
+        yield client
 
 
 @pytest.mark.parametrize(

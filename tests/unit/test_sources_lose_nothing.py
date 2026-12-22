@@ -356,12 +356,12 @@ def test_planning_leaves_no_connection_open(tmp_path: Any, stop_early: bool) -> 
     planned = sql_source(url, "SELECT id FROM t", id_column="id", batch_size=1)
     plan = planned.split({})
     next(plan)
-    assert planned._engine is not None and planned._engine.pool.checkedin() == 1  # type: ignore[attr-defined]
+    assert planned._engine is not None and planned._engine.pool.checkedin() == 1
     if stop_early:  # a run cancelled while it is planned
-        plan.close()  # type: ignore[attr-defined]
+        plan.close()
     else:
         assert len(list(plan)) == 2
-    assert planned._engine.pool.checkedin() == 0  # type: ignore[attr-defined]
+    assert planned._engine.pool.checkedin() == 0
 
 
 def test_a_database_in_memory_survives_planning() -> None:

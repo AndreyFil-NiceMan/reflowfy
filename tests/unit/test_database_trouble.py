@@ -162,7 +162,7 @@ class _LocalWorker(LocalDispatcher, _Worker):
     def __init__(self, db: Session) -> None:
         _Worker.__init__(self, db)
 
-    dispatch_jobs_batch = _Worker.dispatch_jobs_batch  # type: ignore[assignment]
+    dispatch_jobs_batch = _Worker.dispatch_jobs_batch
     close = _Worker.close
 
 
@@ -622,7 +622,7 @@ async def test_a_worker_takes_by_the_clock_that_came_with_the_row(monkeypatch) -
 
     row.last_update = T0 + timedelta(seconds=30)  # set back 30 s: saved with nothing taken
     session.commit.reset_mock()
-    assert (await token_bucket.take(session, "k", 100)).count == 0  # type: ignore[union-attr]
+    assert (await token_bucket.take(session, "k", 100)).count == 0
     session.commit.assert_awaited_once()
     assert row.last_update == T0
 

@@ -28,7 +28,7 @@ def _sql(query: str, *args: Any) -> List[Any]:
     connection.autocommit = True
     try:
         cursor = connection.cursor()
-        cursor.execute(query, args)
+        cursor.execute(query, args or None)
         return list(cursor.fetchall()) if cursor.description else []
     finally:
         connection.close()
@@ -72,16 +72,16 @@ def test_a_connection_ended_while_sent_jobs_are_marked_does_not_fail_the_run(
             "SELECT job_id FROM jobs WHERE execution_id = %s FOR UPDATE", (execution_id,)
         )
         assert manager.post(f"/executions/{execution_id}/resume").status_code == 200
-        # The manager's "these were sent" UPDATE now waits for the row locks. A worker's
-        # claim of the same jobs waits too, but does not set dispatched_at.
+        # The manager's "these were sent" UPDATE now waits for the row locks (or behind a
+        # worker's claim that waits for them; a claim does not set dispatched_at).
         marking = """SELECT pid, pg_terminate_backend(pid) FROM pg_stat_activity
-                     WHERE %s = ANY (pg_blocking_pids(pid))
-                       AND split_part(query, 'WHERE', 1) LIKE 'UPDATE jobs SET%%dispatched_at=%%'"""
+                     WHERE cardinality(pg_blocking_pids(pid)) > 0
+                       AND split_part(query, 'WHERE', 1) LIKE 'UPDATE jobs SET%dispatched_at=%'"""
         ended: List[Any] = []
         deadline = time.time() + 60
         while not ended:
             assert time.time() < deadline, "the manager never marked the jobs it sent"
-            ended = _sql(marking, blocker.get_backend_pid())
+            ended = _sql(marking)
             time.sleep(0.2)
     finally:
         blocker.close()
@@ -128,3 +128,23 @@ def test_a_started_pipelines_records_are_kept_only_until_its_jobs_hold_them(
     assert_exactly_once(sink, channel, list(range(1, 41)))
     children = manager.stats(parent)["child_pipelines"]["runs"]
     assert sorted(r["records"] for r in children) == [20, 20]
+
+
+def test_a_limited_run_outlives_a_clock_set_back(
+    manager: Manager, sink: Sink, channel: str, params: Params
+) -> None:
+    # 120 jobs a minute: about 5 s of sending.
+    execution_id = manager.run(PIPELINE, params(slices=10), rate_limit=120)
+
+    # What a clock that ran an hour ahead leaves behind: the bucket used to give nothing
+    # until the time caught up.
+    ahead = """UPDATE rate_limit_state SET last_update = last_update + interval '1 hour'
+               WHERE pipeline_name = %s RETURNING pipeline_name"""
+    deadline = time.time() + 60
+    while not _sql(ahead, f"{PIPELINE}:{execution_id}"):
+        assert time.time() < deadline, "the run has no rate bucket"
+        time.sleep(0.2)
+
+    stats = manager.wait(execution_id, states=TERMINAL, timeout=60)
+    assert (stats["state"], stats["jobs_completed"]) == ("completed", 10), stats
+    assert_exactly_once(sink, channel, [f"r-{n}" for n in range(1, 11)])

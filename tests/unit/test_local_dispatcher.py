@@ -76,7 +76,7 @@ class FakeExecutor:
 def _dispatcher(
     monkeypatch, tokens: int = 10**9, fail: Optional[Dict[str, BaseException]] = None
 ) -> "tuple[LocalDispatcher, List[FakeExecutor]]":
-    d = LocalDispatcher(rate_limiter=FakeRateLimiter(tokens))  # type: ignore[arg-type]
+    d = LocalDispatcher(rate_limiter=FakeRateLimiter(tokens))
     created: List[FakeExecutor] = []
 
     def create() -> FakeExecutor:
@@ -164,7 +164,7 @@ class TestDispatchJobsBatch:
 
 def test_create_executor_builds_a_worker_executor(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path}/x.db")
-    executor = LocalDispatcher(rate_limiter=FakeRateLimiter())._create_executor()  # type: ignore[arg-type]
+    executor = LocalDispatcher(rate_limiter=FakeRateLimiter())._create_executor()
     assert isinstance(executor, WorkerExecutor)
     assert executor.database_url.endswith("/x.db")
 
@@ -238,7 +238,7 @@ async def test_failed_job_is_marked_failed_and_the_batch_continues(monkeypatch, 
             "metadata": {"runtime_params": {}},
         }
 
-    d = LocalDispatcher(rate_limiter=FakeRateLimiter())  # type: ignore[arg-type]
+    d = LocalDispatcher(rate_limiter=FakeRateLimiter())
     n = await d.dispatch_jobs_batch(
         [job("j0", {"id": 0}), job("j1", {"id": 1, "poison": True}), job("j2", {"id": 2})], "p"
     )
@@ -261,7 +261,7 @@ async def test_runs_over_the_limit_wait_their_turn_and_can_be_stopped(monkeypatc
     import threading
 
     monkeypatch.setattr(local_mod, "_executing", threading.BoundedSemaphore(1))
-    dispatcher = LocalDispatcher(rate_limiter=FakeRateLimiter())  # type: ignore[arg-type]
+    dispatcher = LocalDispatcher(rate_limiter=FakeRateLimiter())
     executor = FakeExecutor()
     monkeypatch.setattr(dispatcher, "_create_executor", lambda: executor)
     local_mod._executing.acquire()

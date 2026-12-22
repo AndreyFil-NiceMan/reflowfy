@@ -26,19 +26,12 @@ from reflowfy.core.api_auth import install_api_auth  # noqa: E402
 from reflowfy.reflow_manager.redaction import public_row, redact_row  # noqa: E402
 from reflowfy.observability.context import bind_log_context  # noqa: E402
 from reflowfy.observability.logging import setup_logging  # noqa: E402
-from reflowfy.reflow_manager.database import (  # noqa: E402
-    DBRoute,
-    SessionLocal,
-    engine,
-    get_db,
-    init_db,
-)
+from reflowfy.reflow_manager.database import get_db, init_db, engine, SessionLocal  # noqa: E402
 from reflowfy.reflow_manager.rate_scheduler import router as budget_router  # noqa: E402
 from reflowfy.reflow_manager.manager import ReflowManager  # noqa: E402
 from reflowfy.reflow_manager.execution import ExecutionManager  # noqa: E402
 from reflowfy.reflow_manager import lifecycle  # noqa: E402
 from reflowfy.core.kafka_settings import KafkaSettings  # noqa: E402
-from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS  # noqa: E402
 from reflowfy.reflow_manager.factory import make_manager  # noqa: E402
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner  # noqa: E402
 from reflowfy.reflow_manager.schemas import (  # noqa: E402
@@ -92,8 +85,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Set before the first route: see DBRoute (plain `def`, connection back before the answer).
-app.router.route_class = DBRoute
+# Set before the first route: `database.DBRoute`, as on every router of this service (a plain
+# `def`, its connection back before the answer).
+app.router.route_class = stats_router.route_class
 
 # Optional bearer token (REFLOWFY_API_TOKEN). Added before CORS so CORS stays outermost
 # and a 401 still carries its headers.
@@ -950,6 +944,8 @@ async def _recover_interrupted_executions() -> None:
 @bind_log_context("execution_id")
 def _resume_execution_sync(execution_id: str) -> None:
     """Resume an execution and drive it to its end (on its own thread)."""
+    from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS
+
     db = SessionLocal()
     try:
         manager = make_manager(db)

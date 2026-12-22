@@ -174,3 +174,28 @@ def test_a_started_pipelines_records_are_kept_only_until_its_jobs_hold_them(
     assert (child["state"], child["total_jobs"]) == ("completed", 3), child
     runs = _stats(manager, parent)["child_pipelines"]["runs"]
     assert [r["records"] for r in runs if r["pipeline_name"] == "e2e_start_child"] == [5]
+
+
+def test_a_limited_run_outlives_a_clock_set_back(manager: httpx.Client) -> None:
+    run = _run_key()
+    body = {
+        "pipeline_name": PIPELINE,
+        "runtime_params": {"run": run, "slices": 10},
+        "rate_limit": 120,  # jobs a minute: about 5 s of sending
+    }
+    response = manager.post("/run", json=body)
+    assert response.status_code == 202, response.text
+    execution_id = str(response.json()["execution_id"])
+
+    # What a clock that ran an hour ahead leaves behind: the bucket used to give nothing
+    # until the time caught up.
+    ahead = """UPDATE rate_limit_state SET last_update = last_update + interval '1 hour'
+               WHERE pipeline_name = %s RETURNING pipeline_name"""
+    deadline = time.time() + 60
+    while not _sql(ahead, f"{PIPELINE}:{execution_id}"):
+        assert time.time() < deadline, "the run has no rate bucket"
+        time.sleep(POLL_INTERVAL)
+
+    stats = _wait(manager, execution_id, timeout=60)
+    assert (stats["state"], stats["jobs_completed"]) == ("completed", 10), stats
+    assert _written(run) == {n: 1 for n in range(1, 11)}
