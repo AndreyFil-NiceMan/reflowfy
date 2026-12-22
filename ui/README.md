@@ -37,7 +37,7 @@ run it before `python -m build`. A wheel built without it has no `/ui`, and the 
 | `#/schedules` | Next scheduled runs with countdowns; pause and resume per schedule or per pipeline, with a reason |
 | `#/dlq` | Runs queued for later, and the archive; run now, cancel, queue a run |
 | `#/errors` | Error types across pipelines: failed jobs vs failures, trend, first/last seen, a failing job to open (`/analytics/…/errors`) |
-| `#/system` | Service health, history sync lag per stream, pods' CPU/memory/restarts (`/analytics/status`, `/analytics/system`) |
+| `#/system` | Service health, history sync lag per stream, each process's CPU, memory and dropped log lines (`/analytics/status`, `/analytics/system`) |
 | `#/sign-in` | The one API token, kept in session storage |
 | `#/settings` | Session, the deployment's **data level** (mock switch: live only / history / telemetry), display, about |
 
@@ -66,7 +66,7 @@ detail with step stats.
 
 Every screen works with ClickHouse off (D10 of the ClickHouse design). Settings → Data
 switches the mock between **live only** (Postgres: ~24 h, no traces), **history**
-(30 days, errors explorer, slowest steps) and **telemetry** (trace waterfalls, pods).
+(30 days, errors explorer, slowest steps) and **telemetry** (trace waterfalls, processes).
 Panels a level does not have are replaced by one line saying what turns them on.
 Mock answers for `/analytics/*` live in `src/api/analytics.ts`.
 

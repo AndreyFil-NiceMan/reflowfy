@@ -587,6 +587,7 @@ export interface JobStats {
   started_pipelines?: Record<string, StartedPipeline> | null
   destinations?: number | null
   destination_type?: string | null
+  trace_id?: string | null
   [key: string]: unknown
 }
 

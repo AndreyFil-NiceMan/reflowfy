@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from './store'
 
+const never = () => null
+
 export interface HistoryRead<T> {
   data: T | null
   loading: boolean
@@ -10,24 +12,42 @@ export interface HistoryRead<T> {
 }
 
 /** `load()` when live (again whenever `key` changes), `mock()` otherwise. `enabled` false reads
- * nothing: the screen is showing something else (history off, a range it cannot ask for). */
-export function useHistory<T>(key: string, load: () => Promise<T>, mock: () => T, enabled = true): HistoryRead<T> {
+ * nothing: the screen is showing something else (history off, a range it cannot ask for).
+ * `again` says how many ms after an answer (null: a read that failed) to read once more; what
+ * is on the screen stays until the next answer. */
+export function useHistory<T>(
+  key: string,
+  load: () => Promise<T>,
+  mock: () => T,
+  enabled = true,
+  again: (data: T | null) => number | null = never,
+): HistoryRead<T> {
   const liveMode = useStore((s) => s.source === 'live')
   const [read, setRead] = useState<{ key: string; data: T | null; error: string | null } | null>(null)
   // `load` is a new function each render; `key` names what it reads, so `key` is what re-reads.
-  const latest = useRef(load)
+  const latest = useRef({ load, again })
   useEffect(() => {
-    latest.current = load
+    latest.current = { load, again }
   })
   useEffect(() => {
     if (!liveMode || !enabled) return
     let alive = true
-    latest.current().then(
-      (data) => alive && setRead({ key, data, error: null }),
-      (err: unknown) => alive && setRead({ key, data: null, error: err instanceof Error ? err.message : 'The history did not answer.' }),
-    )
+    let timer: number | undefined
+    const answered = (data: T | null, error: string | null) => {
+      if (!alive) return
+      setRead({ key, data, error })
+      const wait = latest.current.again(data)
+      if (wait !== null) timer = window.setTimeout(ask, wait)
+    }
+    const ask = () =>
+      void latest.current.load().then(
+        (data) => answered(data, null),
+        (err: unknown) => answered(null, err instanceof Error ? err.message : 'The history did not answer.'),
+      )
+    ask()
     return () => {
       alive = false
+      window.clearTimeout(timer)
     }
   }, [liveMode, enabled, key])
   if (!enabled) return { data: null, loading: false, error: null }

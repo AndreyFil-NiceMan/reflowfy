@@ -88,10 +88,8 @@ describe('RangePicker', () => {
 })
 
 describe('KibanaLink', () => {
-  it('opens in a new tab, with a default or custom label', () => {
-    const { rerender } = render(<KibanaLink href="https://k/x" />)
-    expect(screen.getByRole('link', { name: 'View logs in Kibana' })).toHaveAttribute('target', '_blank')
-    rerender(<KibanaLink href="https://k/x">Logs</KibanaLink>)
-    expect(screen.getByRole('link', { name: 'Logs' })).toHaveAttribute('href', 'https://k/x')
+  it('is not there until the deployment has said where its logs are', () => {
+    render(<KibanaLink filter={{ job_id: 'j1' }} from="2026-12-22T10:00:00Z" to={null} />)
+    expect(screen.queryByRole('link')).toBeNull()
   })
 })

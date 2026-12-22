@@ -1,0 +1,48 @@
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { fakeApi } from './fakeApi'
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => vi.useRealTimers())
+
+/** A read on a live console, its fresh module's store started. */
+async function live() {
+  vi.resetModules()
+  fakeApi()
+  const store = await import('../../src/api/store')
+  const { useHistory } = await import('../../src/api/useHistory')
+  const stop = store.start()
+  await vi.waitFor(() => expect(renderHook(() => store.useStore((s) => s.source)).result.current).toBe('live'))
+  return { useHistory, stop }
+}
+
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+
+it('reads again as long as it is told to, keeping what is shown meanwhile', async () => {
+  const { useHistory, stop } = await live()
+  let n = 0
+  const load = vi.fn(async () => ++n)
+  const { result, unmount } = renderHook(() => useHistory('k', load, () => 0, true, (data) => (data === 3 ? null : 1_000)))
+  await pass(0)
+  expect(result.current.data).toBe(1)
+  await pass(999)
+  expect(result.current).toEqual({ data: 1, loading: false, error: null })
+  await pass(1)
+  expect(result.current.data).toBe(2)
+  await pass(10_000)
+  expect(result.current.data).toBe(3)
+  expect(load).toHaveBeenCalledTimes(3)
+  unmount()
+  stop()
+})
+
+it('stops with the screen', async () => {
+  const { useHistory, stop } = await live()
+  const load = vi.fn(async () => 1)
+  const { unmount } = renderHook(() => useHistory('k', load, () => 0, true, () => 1_000))
+  await pass(0)
+  unmount()
+  await pass(5_000)
+  expect(load).toHaveBeenCalledTimes(1)
+  stop()
+})

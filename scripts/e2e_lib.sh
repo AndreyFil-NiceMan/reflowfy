@@ -374,6 +374,8 @@ configure_workspace() {
     # server's OTLP receiver (/v1/traces); log lines carry trace.id.
     printf 'OTEL_EXPORTER_OTLP_ENDPOINT=http://reflofy-e2e-otel-collector:4318\n' >> .env
     printf 'OTLP_TOKEN=e2e-token\nTELEMETRY_ENABLED=true\n' >> .env
+    # No Kibana runs: the console only builds links to it.
+    printf 'KIBANA_URL=https://kibana.e2e.invalid\n' >> .env
     # Half of the ordinary jobs' traces, so the tests see kept and dropped ones; a
     # job of 5 s or more is always kept, and one with more than 20 sends drops spans.
     printf 'REFLOWFY_TRACE_SAMPLE_RATIO=0.5\nREFLOWFY_TRACE_SLOW_JOB_SECONDS=5\n' >> .env

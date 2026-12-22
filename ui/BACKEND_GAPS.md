@@ -154,8 +154,8 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 | Job drawer: `error_history[].at` | ✅ | Each entry carries `at` (the worker's clock, naive UTC). |
 | Job drawer: `destination_type` | ✅ | In `JobStats`: the class, or a fan-out's chosen classes. |
 | Job drawer: the reflow.jobs message | ✅ `job_payload`, redacted by `public_row`; the console asks for `compact=true` | — |
-| Worker log, Kibana link | ❌ | Only a link. `KIBANA_URL` (api env) goes in `GET /config` (see Settings), and the UI builds the query from `job_id`. |
-| Trace waterfall | ❌ | ClickHouse T2. It needs `trace_id`/`trace_kept` in stats (JobSpanBuffer). |
+| Kibana link | ✅ `GET /config` `kibana_url` (`KIBANA_URL` on the API) | — |
+| Trace waterfall | ✅ `GET /analytics/jobs/{id}/trace` (telemetry) | — |
 | Lineage (parent and children) | ✅ `parent_execution_id`, `child_pipelines.runs` | — |
 
 ### Errors explorer
@@ -190,7 +190,7 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 
 | Needs | Today | Work |
 |---|---|---|
-| Pods: role, host, version, uptime, current job, CPU and memory | ❌ | The workers table (see Overview) gives role, host, uptime, current job and version. CPU and memory come from `/metrics` scraping, so leave them out of v1 or read `process_*` from each service's Prometheus endpoint. |
+| Processes: CPU, memory, dropped log lines | ✅ `GET /analytics/system` (telemetry) | — |
 | Kafka lag per partition | ❌ | The manager reads consumer-group offsets with the aiokafka admin client, in distributed mode only. |
 | ClickHouse sync streams | ❌ | ClickHouse phase 2: `/analytics/status`. |
 | Degraded components | ✅ `failed_components` | — |

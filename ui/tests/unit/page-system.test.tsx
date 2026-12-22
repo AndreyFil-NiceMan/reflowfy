@@ -1,14 +1,14 @@
 import { screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { DLQ } from '../../src/api/mockData'
-import { fakeApi, history, historyStatus, noApi, systemHealth } from './fakeApi'
+import { fakeApi, history, historyStatus, noApi, processUsage, systemHealth } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
 
 const stat = (k: string) => screen.getByText(k).closest('.stat') as HTMLElement
 const region = (name: string) => screen.getByRole('region', { name })
 
 describe('System on the mock', () => {
-  it('shows services, workers, the sync and the pods with telemetry on', async () => {
+  it('shows services, workers, the sync and the processes with telemetry on', async () => {
     noApi()
     await renderAt('/system')
     await onSource('mock')
@@ -18,10 +18,10 @@ describe('System on the mock', () => {
     expect(stat('Workers online')).toHaveTextContent('6')
     expect(stat('DLQ depth')).toHaveTextContent(String(DLQ.length))
     expect(stat('DLQ depth')).toHaveTextContent('1 due now')
-    expect(stat('Log lines dropped · 24 h')).toHaveTextContent('ElasticLogHandler queue never full')
+    expect(stat('Log lines dropped · 24 h')).toHaveTextContent('0none was lost')
     expect(stat('History sync lag')).toHaveTextContent('every 10 s')
     expect(within(region('History sync')).getAllByRole('row').length).toBeGreaterThan(1)
-    expect(within(region('Pods')).getAllByRole('row').length).toBeGreaterThan(1)
+    expect(within(region('Processes')).getAllByRole('row').length).toBeGreaterThan(1)
   })
 
   it('shows what history alone turns on', async () => {
@@ -30,21 +30,23 @@ describe('System on the mock', () => {
     await onSource('mock')
     store.setLevel('history')
     expect(await screen.findByText('History (ClickHouse)')).toBeInTheDocument()
-    expect(stat('Workers online')).toHaveTextContent('needs telemetry')
-    expect(region('Pods')).toHaveTextContent('Needs telemetry (the collector)')
+    // GET /system/health is there at every level.
+    expect(stat('Workers online')).toHaveTextContent('6')
+    expect(stat('Log lines dropped · 24 h')).toHaveTextContent('needs telemetry')
+    expect(region('Processes')).toHaveTextContent('Needs telemetry (the collector)')
     expect(within(region('History sync')).getAllByRole('row').length).toBeGreaterThan(1)
   })
 })
 
 describe('System on the API', () => {
-  it('needs history and telemetry for the sync and the pods', async () => {
+  it('needs history and telemetry for the sync and the processes', async () => {
     fakeApi()
     await renderAt('/system')
     await onSource('live')
     expect(screen.getByText('Live only (Postgres)')).toBeInTheDocument()
     expect(stat('History sync lag')).toHaveTextContent('analytics off')
     expect(region('History sync')).toHaveTextContent('Needs analytics (ClickHouse history)')
-    expect(region('Pods')).toHaveTextContent('Needs telemetry (the collector)')
+    expect(region('Processes')).toHaveTextContent('Needs telemetry (the collector)')
     expect(stat('DLQ depth')).toHaveTextContent('0 due now')
   })
 })
@@ -130,7 +132,7 @@ describe('System reads GET /analytics/status', () => {
       expect.stringMatching(/^jobsjob_outcomes \+ job_steps4 s12 rows/),
       expect.stringMatching(/^pipeline_startspipeline_starts0 s—/),
     ])
-    expect(region('Pods')).toHaveTextContent('Needs telemetry (the collector)')
+    expect(region('Processes')).toHaveTextContent('Needs telemetry (the collector)')
   })
 
   it('names the sync\'s last failure', async () => {
@@ -140,5 +142,49 @@ describe('System reads GET /analytics/status', () => {
     await onSource('live')
     await screen.findByText('History (ClickHouse)')
     expect(stat('History sync lag')).toHaveTextContent('last pass failed: SchemaNotReady (jobs)')
+  })
+})
+
+describe('System reads GET /analytics/system', () => {
+  const telemetry = { status: historyStatus({ telemetry: true }) }
+
+  it('shows what each process uses now, and one that has gone', async () => {
+    const fake = fakeApi()
+    fake.db.history = history({
+      ...telemetry,
+      system: {
+        available: true,
+        processes: [
+          processUsage('worker-1:9100'),
+          processUsage('worker-2:9100', { logs_dropped: 1200, cpu_cores: [], last_seen_at: new Date(Date.now() - 600_000).toISOString() }),
+        ],
+        dlq_depth: [{ at: '2026-12-22T10:00:00Z', value: 3 }],
+      },
+    })
+    await renderAt('/system')
+    await onSource('live')
+    await screen.findByText('worker-1:9100')
+    const rows = within(region('Processes')).getAllByRole('row').slice(1)
+    expect(rows[0]).toHaveTextContent(/^worker-1:9100worker0\.25 cores256 MiB0/)
+    expect(rows[1]).toHaveTextContent(/^worker-2:9100worker——1,200/)
+    expect(stat('Log lines dropped · 24 h')).toHaveTextContent('1,200')
+    // The table's hour, and the day the dropped lines are counted over.
+    const hours = fake.sent('GET', /^\/analytics\/system$/).map((c) => Math.round((Date.now() - Date.parse(c.query.from)) / 3_600_000))
+    expect(hours.sort((a, b) => a - b)).toEqual([1, 24])
+  })
+
+  it('says when nothing was scraped, and when it could not be read', async () => {
+    const fake = fakeApi()
+    fake.db.history = history({ ...telemetry, system: { available: true, processes: [], dlq_depth: [] } })
+    const first = await renderAt('/system')
+    await onSource('live')
+    await screen.findByText(/Nothing was scraped in the last hour/)
+    first.unmount()
+
+    fake.fail('GET', /^\/analytics\/system$/, 503, { detail: 'ClickHouse did not answer' })
+    await renderAt('/system')
+    await onSource('live')
+    await screen.findByText('The metrics could not be read: ClickHouse did not answer')
+    expect(stat('Log lines dropped · 24 h')).toHaveTextContent('could not be read')
   })
 })

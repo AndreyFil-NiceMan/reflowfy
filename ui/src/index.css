@@ -3684,14 +3684,14 @@ kbd {
   color: var(--ink-3);
 }
 
-.meter {
-  display: grid;
-  gap: 4px;
-  min-width: 140px;
+.usage {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-3);
 }
 
-.capacity-fill.hot {
-  background: var(--warn);
+.usage .num {
+  min-width: 78px;
 }
 
 .fail-text {
@@ -3931,10 +3931,6 @@ kbd {
 .panel .capacity-fill,
 .capacity-fill {
   background: var(--blue);
-}
-
-.capacity-fill.hot {
-  background: var(--warn);
 }
 
 .capacity-track {

@@ -83,6 +83,10 @@ spec:
               value: "8000"
             - name: REFLOW_MANAGER_URL
               value: "http://{{ .Release.Name }}-reflow-manager:{{ .Values.reflowManager.service.port }}"
+            {{- with .Values.observability.kibanaUrl }}
+            - name: KIBANA_URL
+              value: {{ . | quote }}
+            {{- end }}
             - name: KAFKA_BOOTSTRAP_SERVERS
               value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
             - name: KAFKA_TOPIC

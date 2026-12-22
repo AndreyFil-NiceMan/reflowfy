@@ -34,6 +34,7 @@ passing.
 | 23 | History read back (ClickHouse phase 3): `/analytics/*` on the manager, forwarded by the API. Overview, per-pipeline runs, jobs over time, errors, steps, skip reasons, the run list (live rows from Postgres merged with history), one run's breakdown, jobs and child runs, one job's attempts, and `/analytics/status` (how far the sync is, its last failure). Fixed statements with server-side parameters, bounded ranges and pages, a SELECT-only query user; off is a 404, ClickHouse down a 503 | `analytics/queries.py`, `reflow_manager/analytics_routes.py`, `contracts/analytics.py`, `api/manager_proxy.py` | unit, e2e, distributed |
 | 24 | History in the console (U4): with `/analytics/status` answering, the rail says how far the sync is, the range pickers go as far back as the deployment keeps, Errors and a pipeline's days, steps and errors read `/analytics/pipelines/*`, the Executions list reads `/analytics/executions` (live and history rows, one cursor), System lists the sync's streams and its last failure, and a run Postgres no longer holds opens from history (its jobs by outcome, no actions). For that, a run's row from `/analytics/executions` now carries its job and record counts | `ui/src/api/history.ts`, `useHistory.ts`, `ui/src/pages/ExecutionHistory.tsx`, `analytics/queries.py` | unit, e2e, distributed, UI unit |
 | 25 | Telemetry (ClickHouse phase 4b): an OpenTelemetry collector (compose profile `telemetry`, Helm `telemetry.enabled`) writes spans and scraped metrics to ClickHouse; `GET /analytics/jobs/{id}/trace` answers a job's span tree (and its failed runs'), `GET /analytics/system` CPU, memory and dropped log lines per process | `analytics/telemetry.py`, `analytics/telemetry_queries.py`, `reflow_manager/analytics_routes.py`, `templates/otel-collector.yaml` |
+| 26 | Telemetry in the console (U5): a job's drawer draws its trace (each step's bar, retries and failed records, and the failed run of a retried job), System lists each process's CPU, memory and dropped log lines, and "View logs in Kibana" opens Discover on the run's or job's lines over the time it ran, when `KIBANA_URL` is set (Helm `observability.kibanaUrl`, compose `.env`). The drawer's made-up "Worker log" is only in the demo now | `ui/src/components/JobTrace.tsx`, `ui/src/lib/spans.ts`, `ui/src/pages/System.tsx`, `helm/`, `templates/` | UI unit, Playwright live, unit, e2e |
 
 ## Waiting on you
 
@@ -46,7 +47,7 @@ The UI CI job was skipped at your request: the UI tests are run by hand (`cd ui 
 
 ## Next: phase 1 is done
 
-Every phase-1 item is in the table above, ClickHouse phase 2 (row 22), phase 3 (row 23) and the console's history panels (U4, row 24). Still on the live routes: the Pipelines list's success rate and the Overview. Next is the console on telemetry (U5).
+Every phase-1 item is in the table above, ClickHouse phase 2 (row 22), phase 3 (row 23) the console's history panels (U4, row 24) and its telemetry (U5, row 26). Next: the Overview and the Pipelines list on history, and a job's drawer for a run Postgres no longer holds.
 
 ## Later: ClickHouse phases
 
@@ -54,7 +55,7 @@ Every phase-1 item is in the table above, ClickHouse phase 2 (row 22), phase 3 (
 |---|---|---|
 | 2 | History sync from Postgres to ClickHouse (T1): **done**, row 22 | — |
 | 3 | `/analytics/*` on the API: slowest steps, jobs per day, top errors over 7/30 days | U4: **done**, row 24 |
-| 4 | Collector and traces (T2): `trace_id` in stats, spans | U5: the trace waterfall, system health, Kibana links |
+| 4 | Collector and traces (T2): **done**, row 25 | U5: **done**, row 26 |
 | — | SSE for running executions, only if polling shows up in the manager's metrics | U6 |
 
 ## Known gaps (from reviews)

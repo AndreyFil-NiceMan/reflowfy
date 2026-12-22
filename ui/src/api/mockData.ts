@@ -677,6 +677,7 @@ export function jobAt(e: Execution, index: number): Job {
       steps,
       step_retries: state === 'failed' && !neverRetried ? { [`destination:${pipeline.destination.type === 'api' ? 'ApiDestination' : 'KafkaDestination'}`]: 2 } : {},
       retry_count: retries,
+      trace_id: null,
       error_history: err
         ? Array.from({ length: retries + 1 }, (_, k) => ({
             type: err.type,

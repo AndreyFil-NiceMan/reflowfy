@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { Database, ExternalLink, History } from 'lucide-react'
 import type { DataLevel } from '../api/store'
 import { useMaxRangeDays, useStore } from '../api/store'
-import { RANGE_HOURS, rangeAllowed, type RangeKey } from '../api/analytics'
+import { MOCK_KIBANA_URL, RANGE_HOURS, kibanaLogsUrl, rangeAllowed, type LogFilter, type RangeKey } from '../api/analytics'
 import { useNow } from './bits'
 
 export const LEVEL_LABEL: Record<DataLevel, string> = {
@@ -71,10 +71,18 @@ export function RangePicker({ value, onChange, label = 'Time range' }: { value: 
   )
 }
 
-export function KibanaLink({ href, children = 'View logs in Kibana' }: { href: string; children?: ReactNode }) {
+/** Where this deployment's logs are read (`KIBANA_URL`); null: not set, or not known yet. */
+export function useKibanaUrl(): string | null {
+  return useStore((s) => (s.source === 'mock' ? MOCK_KIBANA_URL : (s.config?.kibana_url ?? null)))
+}
+
+/** The log lines of a job or an execution; nothing without a Kibana to show them. */
+export function KibanaLink({ filter, from, to }: { filter: LogFilter; from: string; to: string | null }) {
+  const base = useKibanaUrl()
+  if (!base || !Number.isFinite(Date.parse(from))) return null
   return (
-    <a className="btn btn-sm btn-ghost" href={href} target="_blank" rel="noreferrer">
-      {children} <ExternalLink size={13} aria-hidden="true" />
+    <a className="btn btn-sm btn-ghost" href={kibanaLogsUrl(base, filter, from, to)} target="_blank" rel="noreferrer">
+      View logs in Kibana <ExternalLink size={13} aria-hidden="true" />
     </a>
   )
 }

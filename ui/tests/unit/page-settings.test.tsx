@@ -63,6 +63,17 @@ describe('Settings on the API', () => {
     expect(about()).toHaveTextContent('Live: every screen reads this deployment through its API')
   })
 
+  it('says where the logs are read, or that nothing says so', async () => {
+    const api = fakeApi()
+    const first = await renderAt('/settings')
+    await onSource('live')
+    expect(screen.getByText(/KIBANA_URL is not set on the API/)).toBeInTheDocument()
+    first.unmount()
+    api.db.config = { ...api.db.config!, kibana_url: 'https://kibana.example' }
+    await renderAt('/settings')
+    await screen.findByText('https://kibana.example')
+  })
+
   it('says a token is required', async () => {
     fakeApi({ token: 't0k' })
     sessionStorage.setItem('reflowfy.token', 't0k')

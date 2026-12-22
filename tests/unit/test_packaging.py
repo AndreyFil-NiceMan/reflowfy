@@ -229,6 +229,11 @@ def test_helm_lint_and_template(chart: Path, jobs: Dict[str, str], env: Dict[str
     found = re.findall(r"- name: REFLOWFY_TRACE_(\w+)\n\s+value: \"(.*)\"", rendered.stdout)
     if chart.name == "reflowfy":
         assert dict(found) == env and len(set(found)) == len(env)
+        # The console's log links: only the API, and only when set.
+        assert "KIBANA_URL" not in rendered.stdout
+        linked = _render(chart, *values, "observability.kibanaUrl=https://kibana.example")
+        assert linked.stdout.count("- name: KIBANA_URL") == 1
+        assert re.search(r"KIBANA_URL\n\s+value: \"https://kibana.example\"", linked.stdout)
         _check_telemetry(chart)
 
 

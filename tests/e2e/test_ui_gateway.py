@@ -161,8 +161,8 @@ class TestUiGateway:
     def test_config_and_the_pipeline_list(self, api):
         config = api.get("/config").json()
         assert config["version"] == __version__
-        # The e2e stack sets no REFLOWFY_API_TOKEN and no KIBANA_URL.
-        assert (config["auth"], config["kibana_url"]) == (False, None)
+        # The e2e stack sets no REFLOWFY_API_TOKEN; its .env names a Kibana.
+        assert (config["auth"], config["kibana_url"]) == (False, "https://kibana.e2e.invalid")
 
         listed = {p["name"]: p for p in api.get("/pipelines").json()["pipelines"]}
         pipeline = listed[PIPELINE]

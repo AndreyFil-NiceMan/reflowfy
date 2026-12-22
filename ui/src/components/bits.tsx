@@ -178,7 +178,7 @@ export function CopyText({ text, children }: { text: string; children?: ReactNod
 }
 
 export function Spark({ values, width = 96, height = 24, color }: { values: number[]; width?: number; height?: number; color?: string }) {
-  const max = Math.max(1, ...values)
+  const max = Math.max(0, ...values) || 1
   const step = width / Math.max(1, values.length - 1)
   const d = values.map((v, i) => `${i === 0 ? 'M' : 'L'}${(i * step).toFixed(1)},${(height - 2 - (v / max) * (height - 4)).toFixed(1)}`).join(' ')
   return (

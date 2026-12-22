@@ -59,6 +59,8 @@ class JobStats(Answer):
     started_pipelines: Optional[Dict[str, StartedPipeline]] = None
     destinations: Optional[int] = None
     destination_type: Optional[str] = None
+    #: The last run's trace (with tracing on), whether or not it was kept.
+    trace_id: Optional[str] = None
 
 
 class JobRow(Answer):

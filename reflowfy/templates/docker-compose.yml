@@ -191,6 +191,8 @@ services:
       API_PORT: 8000
       REFLOW_MANAGER_URL: http://reflow-manager:8001
       PIPELINE_MODULE: pipelines
+      # The console's "View logs in Kibana" links; empty = no links
+      KIBANA_URL: ${KIBANA_URL:-}
       # Same token as reflow-manager (sent to it on every run); empty = no auth
       REFLOWFY_API_TOKEN: ${REFLOWFY_API_TOKEN:-}
       # Observability — see .env (LOG_DESTINATION=stdout|elastic|both)
