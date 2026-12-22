@@ -68,6 +68,8 @@ unit = [
     "tests/unit/test_authoring_checks.py::TestReadByTheAuthor::test_it_has_an_effect",
     "tests/unit/test_authoring_checks.py::TestReadByTheAuthor::test_read_by_another_file_of_the_project",
     "tests/unit/test_authoring_checks.py::TestReadByTheAuthor::test_only_setting_it_is_not_reading_it",
+    "tests/unit/test_authoring_checks.py::TestReadByTheAuthor::test_a_module_that_is_not_where_its_name_says_is_one_file",
+    "tests/unit/test_authoring_checks.py::TestReadByTheAuthor::test_a_package_is_read_whole",
     "tests/unit/test_authoring_checks.py::TestReadByTheAuthor::test_read_by_a_helper_a_hook_imports_when_it_runs",
     "tests/unit/test_authoring_checks.py::TestReadByTheAuthor::test_read_by_the_installed_package_of_its_base",
     "tests/unit/test_authoring_checks.py::TestReadByTheAuthor::test_a_file_loaded_by_its_path",
@@ -92,6 +94,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_authoring_mistakes.py::test_validate_passes_a_deployed_pipeline_and_lists_each_mistake_beside_it",
 ]
+e2e_exempt = { "reflowfy/core/authoring_checks.py:163-164" = "a project source file that cannot be read or parsed while another one loads: unit-tested", "reflowfy/core/authoring_checks.py:219" = "a class whose module has no file: only made in memory, unit-tested" }
 
 [cover.observability]
 logs = ["pipeline_code_problem"]
@@ -114,6 +117,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_authoring_mistakes.py::test_validate_passes_a_deployed_pipeline_and_lists_each_mistake_beside_it",
 ]
+e2e_exempt = { "reflowfy/templates/pipeline_template.py:19" = "init copies the template into the project under the pipeline's name, and that copy is what runs end to end", "reflowfy/templates/pipeline_template.py:134" = "init copies the template into the project under the pipeline's name, and that copy is what runs end to end", "reflowfy/templates/pipeline_template.py:157" = "init copies the template into the project under the pipeline's name, and that copy is what runs end to end", "reflowfy/templates/pipeline_template.py:171" = "init copies the template into the project under the pipeline's name, and that copy is what runs end to end" }
 
 [cover.observability]
 none = "scaffolded files only: nothing runs in a service"

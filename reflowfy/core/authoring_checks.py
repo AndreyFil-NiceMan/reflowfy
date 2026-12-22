@@ -13,6 +13,7 @@ import os
 import sys
 import types
 from difflib import SequenceMatcher
+from functools import lru_cache
 from pathlib import Path
 from traceback import FrameSummary, extract_tb
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Set
@@ -134,9 +135,11 @@ def _source_files(cls: type) -> Set[str]:
     elsewhere (installed, shared), that package alone."""
     file = str(vars(sys.modules[cls.__module__]).get("__file__"))
     package = cls.__module__.split(".")
-    if len(package) == 1:  # a file loaded by its path: nothing beside it is importable
+    parts = Path(file).parent.parts if file.endswith("__init__.py") else Path(file[:-3]).parts
+    # A file loaded by its path, or a module that is not where its name says (collections.abc).
+    if len(package) == 1 or list(parts[-len(package) :]) != package:
         return {file}
-    root = Path(file).parents[len(package) - 2 + (Path(file).name == "__init__.py")]
+    root = Path(*parts[: len(parts) - len(package) + 1])  # the top-level package
     if _in_project(str(root)):
         root = root.parent  # src/, which holds pipelines/
     found = {file}
@@ -150,6 +153,7 @@ def _source_files(cls: type) -> Set[str]:
 _NOT_SOURCE = frozenset({"venv", "node_modules", "site-packages", "__pycache__"})
 
 
+@lru_cache(maxsize=None)  # several pipelines, or names, ask about the same files
 def _names_read(path: str) -> Set[str]:
     """Every name, attribute and string a file loads (``getattr(self, "x")``); not the ones
     it only sets (``self.ratelimit = 5``)."""

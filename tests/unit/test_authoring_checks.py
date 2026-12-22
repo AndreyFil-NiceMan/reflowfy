@@ -257,6 +257,19 @@ class TestReadByTheAuthor:
         assert pipeline_registry.get("ac_reads") is not None
         assert self._problems() == []
 
+    def test_a_module_that_is_not_where_its_name_says_is_one_file(self) -> None:
+        import collections.abc
+
+        files = checks._source_files(collections.abc.Sized)
+        assert files == {collections.abc.__file__}
+
+    def test_a_package_is_read_whole(self, project_dir: Path) -> None:
+        self._file(project_dir, "")
+        (project_dir / "sub").mkdir()
+        (project_dir / "sub" / "__init__.py").write_text("class Inside: pass\n")
+        inside = importlib.import_module("ac_pipelines.sub").Inside
+        assert str(project_dir / "p.py") in checks._source_files(inside)
+
     def test_a_file_that_cannot_be_read_reads_nothing(self, tmp_path: Path) -> None:
         assert checks._names_read(str(tmp_path / "gone.py")) == set()
 
