@@ -23,7 +23,7 @@ from reflowfy.execution.job_runner import JobSlices, run_job_records_async
 from reflowfy.sources.static import StaticSource
 from reflowfy.store.models import Job, JobRecordChunk, PipelineStart
 from reflowfy.worker import parking
-from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.executor import WorkerExecutor, _Resume
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 from reflowfy.worker.parking import ParkPlan
 
@@ -634,3 +634,17 @@ async def test_a_later_slice_that_runs_no_steps_says_so(db, db_file, monkeypatch
     deliveries.append(1)
     assert await _run(db_file, _payload()) is False
     assert "transform_per_slice = False" in _job(db).error_message
+
+
+async def test_resuming_a_slice_outside_a_job_has_no_start_buffer(db, db_file, monkeypatch):
+    _use(monkeypatch, _Sent(), [enlarge])
+    worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_file}")
+    stats = JobStats()
+    stats.parked_sent = 0
+    plan = ParkPlan([{"id": 1}, {"id": 2}], {}, [], untransformed=True, steps=["slice_enlarge"])
+    resume = _Resume(window=1, rate=RATE, seconds=1.0)
+    _, sent, _, _, slices = await worker._resume_untransformed(
+        "j", plan, stats, pipeline_registry.get(PIPE), {}, resume
+    )
+    assert (_ids(sent), slices.taken) == ([1], 1)
+    await worker.close()
