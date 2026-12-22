@@ -569,10 +569,11 @@ class TestTheTimeLimit:
 
     def test_exit_process_flushes_the_logs_first(self, monkeypatch):
         calls: List[Any] = []
+        monkeypatch.setattr(job_timeout, "flush_tracing", lambda: calls.append("spans"))
         monkeypatch.setattr(job_timeout.logging, "shutdown", lambda: calls.append("logs"))
         monkeypatch.setattr(job_timeout.os, "_exit", calls.append)
         job_timeout.exit_process()
-        assert calls == ["logs", 1]
+        assert calls == ["spans", "logs", 1]
 
 
 @pytest.fixture

@@ -3,8 +3,10 @@ feature = "The framework no longer locks up, collapses, loses records or sends t
 [[cover]]
 what = "Every run started, resumed, retried or recovered has a thread of its own, not one of the 40 the routes share or of the event loop's executor"
 source = [
+    "reflowfy/observability/tracing.py",
     "reflowfy/reflow_manager/local_dispatcher.py","reflowfy/reflow_manager/app.py"]
 unit = [
+    "tests/unit/test_tracing.py::test_flush_sends_the_buffered_spans_and_does_nothing_when_tracing_is_off",
     "tests/unit/test_reflow_manager_lifecycle_gaps.py::test_main_serves_the_app_on_the_configured_address",
     "tests/unit/test_local_dispatcher.py::test_runs_over_the_limit_wait_their_turn_and_can_be_stopped",
     "tests/unit/test_manager_never_locks_up.py::test_more_open_runs_than_route_threads_leave_the_routes_answering",

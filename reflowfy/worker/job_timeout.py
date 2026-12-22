@@ -26,6 +26,8 @@ from typing import Callable, Dict, Generator, List, Optional, Set, TypeVar, cast
 
 from typing_extensions import ParamSpec
 
+from reflowfy.observability.tracing import flush_tracing
+
 P = ParamSpec("P")
 T = TypeVar("T")
 
@@ -145,5 +147,6 @@ class JobThreads(ThreadPoolExecutor):
 
 def exit_process() -> None:
     """End the process although a thread is still busy: a normal exit waits for it."""
+    flush_tracing()
     logging.shutdown()
     os._exit(1)
