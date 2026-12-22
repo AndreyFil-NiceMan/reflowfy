@@ -7,6 +7,10 @@ from sqlalchemy import ColumnElement, case, exists, func, insert, literal, null,
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Execution, Job
 from reflowfy.store.states import ExecutionState, JobState
+from reflowfy.store.storable import storable
+
+#: Jobs one commit of ``cancel_unstarted_jobs`` cancels.
+CANCEL_BATCH_SIZE = 5000
 
 _JOB_ERROR_COLUMNS = (
     Job.job_id,
@@ -465,7 +469,7 @@ class JobManager:
         if error_message:
             update_data["error_message"] = error_message
         if stats:
-            update_data["stats"] = stats
+            update_data["stats"] = storable(stats)
 
         updated = (
             self.db.query(Job)

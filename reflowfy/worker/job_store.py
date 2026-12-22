@@ -51,6 +51,7 @@ from reflowfy.store.rate_budget import version
 from reflowfy.store.models import Execution, Job, JobRecordChunk, PipelineStart
 from reflowfy.store.leases import JobLeases
 from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
+from reflowfy.store.storable import storable
 
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 
@@ -493,7 +494,7 @@ class JobStore:
                     "updated_at": now,
                     "completed_at": utc_now(),  # the database's clock, not this worker's
                     "processed_records": stats_dict.get("records_output", stats.records_output),
-                    "stats": stats_dict,
+                    "stats": storable(stats_dict),
                 }
                 if stats.parked:
                     # Back in the queue with the position it reached; the next delivery
