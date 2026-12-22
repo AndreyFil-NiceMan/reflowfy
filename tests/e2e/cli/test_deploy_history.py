@@ -92,7 +92,10 @@ def test_settings_that_cannot_work_stop_the_deploy(project: Project) -> None:
     assert alone.code == 1 and "needs ANALYTICS_ENABLED" in alone.text, str(alone)
     nowhere = project.cli(*DEPLOY, env=_history(CLICKHOUSE_URL=""))
     assert nowhere.code == 1 and "CLICKHOUSE_URL is not" in nowhere.text, str(nowhere)
-    assert "Helm Command" not in alone.text + nowhere.text
+    inside = project.cli(*DEPLOY, env=_history(CLICKHOUSE_URL="https://u:s3cret@ch:8443"))
+    assert inside.code == 1 and "holds a user or password" in inside.text, str(inside)
+    assert "s3cret" not in inside.text
+    assert "Helm Command" not in alone.text + nowhere.text + inside.text
 
     off = " ".join(project.cli(*DEPLOY, env={**live_env(), "PATH": "/usr/bin:/bin"}).text.split())
     assert "Run history: off" in off and "analytics.enabled" not in off, off

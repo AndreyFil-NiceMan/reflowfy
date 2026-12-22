@@ -15,6 +15,7 @@ from tests.unit.test_cli_deploy_unit import BASE, calls, deploy, secrets, set_ma
 __all__ = ["calls"]  # the fixture, shared rather than copied
 
 VALUES = Path(__file__).parents[2] / "reflowfy/helm/reflowfy/values.yaml"
+TEMPLATE = Path(__file__).parents[2] / "reflowfy/templates/.env.template"
 
 FULL = {
     "ANALYTICS_ENABLED": "true",
@@ -131,6 +132,7 @@ def test_off_sends_nothing_and_says_what_it_resets(calls: List[Dict[str, Any]]) 
     [
         ({"ANALYTICS_ENABLED": "true"}, "CLICKHOUSE_URL is not"),
         ({"TELEMETRY_ENABLED": "true"}, "TELEMETRY_ENABLED needs ANALYTICS_ENABLED"),
+        ({**FULL, "CLICKHOUSE_URL": "https://u:s3cret@ch:8443"}, "holds a user or password"),
         ({**FULL, "ANALYTICS_RETENTION_DAYS": "a month"}, "ANALYTICS_RETENTION_DAYS='a month'"),
     ],
 )
@@ -140,7 +142,26 @@ def test_settings_that_cannot_work_stop_before_helm(
     _set_env(monkeypatch, **env)
     result = deploy(*BASE)
     assert result.exit_code == 1 and said in result.output, result.output
+    assert "s3cret" not in result.output
     assert calls == []
+
+
+def test_the_env_template_names_the_variables_that_are_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A name misspelt in the scaffolded ``.env`` would be a setting nothing reads."""
+    named = {
+        line.split("=", 1)[0]
+        for line in TEMPLATE.read_text().splitlines()
+        if "=" in line and not line.startswith("#")
+    }
+    read = {*FULL, *_TRACES.values(), "CLICKHOUSE_EXISTING_SECRET", "OTLP_TOKEN_SECRET"}
+    fine_tuning = {"ANALYTICS_MAX_RESULT_ROWS", "CLICKHOUSE_CLUSTER", "OTEL_COLLECTOR_IMAGE"}
+    assert read - fine_tuning - named == set()
+    assert {"KIBANA_URL", "CLICKHOUSE_DATABASE", "ANALYTICS_RETENTION_DAYS"} <= named
+    prefixes = ("ANALYTICS_", "CLICKHOUSE_", "TELEMETRY_", "OTLP_")
+    known = read | {"CLICKHOUSE_DATABASE"}
+    assert {n for n in named if n.startswith(prefixes)} <= known  # no misspelt one
 
 
 def test_a_ca_file_of_this_machine_is_pointed_out(

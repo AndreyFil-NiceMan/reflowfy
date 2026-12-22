@@ -4,6 +4,7 @@ settings class, so what ``analytics init`` made is what the deployed services us
 
 import os
 from typing import Dict, List
+from urllib.parse import urlsplit
 
 from reflowfy.analytics.settings import AnalyticsSettings
 
@@ -32,6 +33,12 @@ def history_values() -> Dict[str, str]:
                 "TELEMETRY_ENABLED needs ANALYTICS_ENABLED: the spans go to the same ClickHouse"
             )
         return {}
+    if "@" in urlsplit(settings.url).netloc:
+        # The address is a plain chart value: printed, and on helm's command line.
+        raise ValueError(
+            "CLICKHOUSE_URL holds a user or password: put them in CLICKHOUSE_USER and "
+            "CLICKHOUSE_PASSWORD"
+        )
     values = {
         "analytics.enabled": "true",
         "analytics.retentionDays": str(settings.retention_days),

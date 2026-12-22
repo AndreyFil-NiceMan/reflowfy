@@ -178,6 +178,7 @@ source = [
     "reflowfy/cli/history_values.py",
     "reflowfy/helm/reflowfy/values.yaml",
     "reflowfy/helm/reflowfy/templates/_helpers.tpl",
+    "reflowfy/templates/.env.template",
 ]
 unit = [
     "tests/unit/test_cli_deploy_history.py::test_what_the_env_says_reaches_the_chart",
@@ -187,6 +188,7 @@ unit = [
     "tests/unit/test_cli_deploy_history.py::test_the_user_is_the_one_analytics_init_connects_as",
     "tests/unit/test_cli_deploy_history.py::test_off_sends_nothing_and_says_what_it_resets",
     "tests/unit/test_cli_deploy_history.py::test_settings_that_cannot_work_stop_before_helm",
+    "tests/unit/test_cli_deploy_history.py::test_the_env_template_names_the_variables_that_are_read",
     "tests/unit/test_cli_deploy_history.py::test_a_ca_file_of_this_machine_is_pointed_out",
     "tests/unit/test_cli_deploy_history.py::test_what_helm_would_read_as_syntax_is_escaped",
 ]
