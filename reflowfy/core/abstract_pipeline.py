@@ -241,18 +241,15 @@ def reserved_parameter(name: str) -> str:
     )
 
 
-def check_rate(pipeline: Any, attribute: str, value: object) -> None:
-    """Raise unless ``value`` is a rate per minute or None (0: no limit), as planning does.
-
-    ``rate_limit = "100"`` passed every check and failed each run while it was planned.
-    """
-    owner = f"{type(pipeline).__name__}.{attribute}"
+def rate_value(value: object, owner: str, unit: str = "jobs") -> Optional[float]:
+    """A rate per minute as a float, None (or 0) for no limit; raises for anything else."""
     if value is None:
-        return
+        return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"{owner} must be a number per minute or None, got {value!r}")
+        raise TypeError(f"{owner} must be a number of {unit} per minute or None, got {value!r}")
     if value < 0:
-        raise ValueError(f"{owner} must be 0 or more per minute, got {value}")
+        raise ValueError(f"{owner} must be positive or 0 ({unit} per minute), got {value}")
+    return float(value) if value else None
 
 
 def parse_object_list(value: str) -> Optional[List[Any]]:
@@ -831,8 +828,10 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             )
 
         check_signatures(self, AbstractPipeline)
-        check_rate(self, "rate_limit", self.rate_limit)
-        check_rate(self, "record_rate_limit", self.record_rate_limit)
+        # As planning does: `rate_limit = "100"` failed each run while it was planned.
+        owner = type(self).__name__
+        rate_value(self.rate_limit, f"{owner}.rate_limit")
+        rate_value(self.record_rate_limit, f"{owner}.record_rate_limit", "records")
 
         # A parameter no value can satisfy, or a default its own type refuses, is a
         # declaration error: raised here, the pipeline is reported as failing to

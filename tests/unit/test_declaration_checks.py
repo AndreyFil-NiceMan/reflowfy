@@ -211,7 +211,7 @@ def test_should_apply_returning_none_fails_the_job_and_false_skips() -> None:
 
 @pytest.mark.parametrize("attribute", ["rate_limit", "record_rate_limit"])
 @pytest.mark.parametrize(
-    "value, expected", [("100", "a number per minute"), (True, "a number"), (-1, "0 or more")]
+    "value, expected", [("100", "a number of"), (True, "a number"), (-1, "positive or 0")]
 )
 def test_a_rate_of_the_wrong_type_does_not_register(
     attribute: str, value: Any, expected: str

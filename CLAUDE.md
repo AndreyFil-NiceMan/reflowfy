@@ -238,6 +238,8 @@ Pipelines register themselves with **no explicit registry calls**. `AbstractPipe
 
 **An author's mistakes are refused, never accepted** (`core/authoring_checks.py`; map: `docs/features/authoring-mistakes.toml`). Types come first: the scaffolded `pyproject.toml` has `[tool.pyright]` and the pipeline templates put `@override` on every hook, so a forgotten `return` and a misspelled hook are errors in the editor. The rest is checked at run time: `refuse_none(hook, value)` raises `HookResultError` (a `TypeError`, so never retried; `error_type` `HookResultError`) for a hook that returned None, carrying the hook's own line for the CLI's "Where", and `as_transformation` raises it for a plain function as a step. A None `define_destination` is accepted only with no records. `misspelled_names` finds a class or `__init__` attribute at least 0.9 alike (difflib) to a public name reflowfy defines, unless that name is set too, the project's source reads it (`self.rate_limits["eu"]`), or it starts with `_`; `unnamed_pipelines` finds leaf classes with every hook and no `name` (a base for others can be named `_Base`). Both are in `project_problems()` (`validate`, `GET /pipelines`) and logged by discovery as `pipeline_code_problem`; `reflowfy test` exits 1 on the tested pipeline's misspelling. A new pipeline setting or hook needs nothing added there: the names are read from the framework's classes. `cli/utils.quiet_loading` keeps the loaders' logged tracebacks out of `validate` and of `test` without `-v` (`LOG_LEVEL=DEBUG` keeps them). The files in `tests/e2e/test_pipelines` must stay free of problems; mistakes for tests are in `tests/cli/authoring_mistakes.py`.
 
+Declarations are checked when the pipeline is built, so a mistake is a registration failure, not a failed run: a hook the framework cannot call (`HOOK_ARGUMENTS`; a new hook needs an entry), a `dedup_key` without `staticmethod`, a rate that is no number or negative (`rate_value`, which planning uses too), a framework key (`FRAMEWORK_KEYS`) declared with another type. `refuse_unusable` / `refuse_unplannable` raise `HookResultError` for a hook result the framework cannot use, not only None.
+
 **The registered instance is shared, so planning is a value.** The registry holds one instance per pipeline. `resolve(params)` validates, applies defaults, calls `define_jobs` and returns a `ResolvedPlan(params, jobs, execution_only)` (`core/planning.py`), storing nothing on the pipeline. It used to store the plan on the instance (`_source`, `_resolved_params`), and executions of the same pipeline running at once (a burst of `/run` calls, two schedules firing together) overwrote each other's plan: 16 simultaneous runs all got the wrong job count, most of them none. `tests/unit/test_concurrent_executions.py` forces that interleaving. Each job of a plan is a `PlannedJob(source, params)`: `plan_slices` yields them, `reflowfy.job(records, **params)` builds one, `PushPipeline.plan_batch` builds one per batch of pushed records (the manager and `reflowfy test` both use it), and `ResolvedPlan.job_params(job)` is the one merge (execution params minus `execution_only_params` — `records` for a PushPipeline — plus the job's own). Anything new that stores per-execution state on a pipeline instance reintroduces the bug.
 
 `PipelineMeta` also records the pipeline's params TypedDict (see below) from the subscripted base, reading `namespace["__orig_bases__"]` before it instantiates the class.
@@ -259,6 +261,7 @@ Notes:
 - TypedDicts are closed, so a pipeline that declares `MyParams` must also declare the enrichment keys its own code *writes* into `runtime_params` (see `tests/e2e/test_pipelines/runtime_params_enrichment_pipeline.py`). Untyped pipelines are unaffected.
 - `reflowfy test` / `reflowfy.testing` give hooks every reserved key a worker job has (`preview_runtime_params`: batch 1 of 1, a first attempt), so a hook reading one behaves the same in both. `total_batches` counts only checkpoint batches that hold jobs.
 - Reserved keys are all optional because the execution context is built per job: `define_source`/`define_jobs` run before `execution_id` et al. exist. Read them with `.get()`.
+- `FRAMEWORK_KEYS` cannot be `define_parameters()` names or `job(...)` params (the framework writes them over any value). A key with a default is never required, and defaults are copied per run.
 - `PushPipeline` injects **`records`** (the caller's whole pushed list) and declares that parameter for you — do not put it in `define_parameters()`. It lives on `RuntimeParams` beside `pushed_records`, and `define_jobs` is the only hook that reads it. No job receives `records` (`PushPipeline.execution_only_params`, applied by `ResolvedPlan.job_params`); see "PushPipeline" below.
 - `BaseTransformation.apply` deliberately keeps `Dict[str, Any]` — a transformation is shared across pipelines, so it cannot name one pipeline's params type.
 - Worked examples: `typed_params_pipeline.py` (+ `tests/e2e/test_typed_params.py`), `push_api_advanced_pipeline_test.py`, `define_jobs_test_pipeline.py`. Derivation is unit-tested in `tests/unit/test_typed_runtime_params.py`.
@@ -300,6 +303,7 @@ exported from `reflowfy`) called from a transformation or `define_destination` a
 run of another pipeline **once this job succeeds**. `records=` for a `PushPipeline` (its pushed
 input), params only for any other pipeline. The parent's params are not passed on.
 
+- **Refused in `define_transformations`**, which runs before every step (`ORIGIN_DEFINE_TRANSFORMATIONS`).
 - **Checked at the call** (`check_target` + `request_start`): registered (a target not in the registry triggers one project discovery per process first — `reflowfy test` on one file, or a pytest that imported only the parent, had not loaded it; `reflowfy test path/to/file.py` itself discovers the project and offers only that file's pipelines, importing a file outside the project on its own), push vs not, `records`
   not inside `params`, params JSON and valid for the target (`validate_parameters` as `/run`),
   records non-empty and JSON (the error names the position, never the value), at most
@@ -552,7 +556,7 @@ as they are at that point. A declined step keeps its position — it counts as a
 re-resolution never offers it again (append-only rule, enforced: a re-resolution that drops or renames a step that already ran fails the job with a `TransformationError`) — and is reported as an `AppliedStep`
 with `mode="skipped"` (`SKIPPED_MODE`), `records_in == records_out`, `duration` = the hook's
 time; it is not run and not validated. The hook is not called at all when the pipeline does
-not override it (no thread hop). If it raises, the job fails with a `TransformationError`
+not override it (no thread hop). None fails the job, it is not a no. If it raises, the job fails with a `TransformationError`
 naming the step ("should_apply_transformation raised KeyError: …"); `SkipJob` drops the job.
 Observability: info log `transform_declined` from the runner (so the worker and
 `reflowfy test` both have it), the worker's existing `transform_applied` debug line with
@@ -659,7 +663,7 @@ alone keeps the value's type, so a list repeats the param; httpx does the encodi
 `params_field="query"` merges the dict in `record["query"]` over `params` (`None` value
 removes a key) and leaves that field out of the body. Same failure rule as the URL: a
 missing placeholder field or a non-dict `params_field` fails the job before its request.
-Its `identity_config()` is the whole config. No `dedup_identity` needed: the records are not
+Without `per_record=True` a placeholder raises when the destination is built, and a POST/PUT/PATCH with no body logs `api_request_without_body` once per method and host. Its `identity_config()` is the whole config. No `dedup_identity` needed: the records are not
 in the config.
 
 **Errors (behaviour change, 2026-11).** A 4xx other than 408/425/429 raises
@@ -686,7 +690,7 @@ already handed over is still awaited; the error names `record N of M`. Measured 
 broker (1000 messages, 3 topics): 27–38 ms batched vs 259–725 ms at the old default of one
 ack at a time, and faster than the old `concurrency=16` (42–46 ms). There is no dedicated
 guard for the old `concurrency=` argument any more: like any setting AIOKafkaProducer does
-not take, it is dropped with a one-time `ignoring producer setting` warning. A
+not take, it is dropped with a one-time `ignoring producer setting` warning, logged when the destination is built, with the closest name. A
 per-record `api_destination` keeps `send_concurrency` requests in flight — set by a
 `@destination(per_record=True)`, else `default_record_concurrency()` (`TRANSFORM_CONCURRENCY`, 16) —
 through `core/async_utils.for_each_concurrently`, so requests may land out of order. Tests:
@@ -942,7 +946,7 @@ source that still defines it keeps working, but it is never called. The worker r
 that contract at planning, once per `(type, config keys)` shape per process
 (`check_round_trip`): JSON-encodable config, type registered to this very class, rebuild
 succeeds and gives the same config — otherwise `SourceRoundTripError` naming the fix, instead
-of every job failing on the worker. Two classes with one name log `source_type_replaced`.
+of every job failing on the worker. Two classes with one name log `source_type_replaced`; a constructor argument missing from `config`, which every worker would leave at its default, logs `source_config_incomplete`.
 Tests: `tests/unit/test_custom_sources.py`; E2E `tests/e2e/test_custom_source.py`
 (`e2e_custom_source`).
 

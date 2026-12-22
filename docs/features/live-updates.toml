@@ -527,3 +527,81 @@ e2e_dist = [
 
 [cover.observability]
 none = "commands, chart values and scaffolded files: each prints what it does not pass on; no service gains an outcome"
+
+[[cover]]
+what = """A pipeline author's mistake is refused where it is made, with its fix, instead of failing each
+job or sending the wrong thing: a hook with the wrong parameters or an unusable result, a rate that is no
+number, a framework key taken as a parameter or a job param, a {field} placeholder nothing fills,
+start_pipeline in define_transformations. A source argument the workers would lose, a request that
+carries none of the job's records and an unknown Kafka setting are warned about, and a KeyError on a
+wrapped record says where the key is. Defaults are copied per run."""
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/authoring_checks.py",
+    "reflowfy/core/pipeline_discovery.py",
+    "reflowfy/core/pipeline_starts.py",
+    "reflowfy/core/record_steps.py",
+    "reflowfy/core/runtime_params.py",
+    "reflowfy/core/start_buffer.py",
+    "reflowfy/destinations/api.py",
+    "reflowfy/destinations/base.py",
+    "reflowfy/destinations/fan_out.py",
+    "reflowfy/destinations/kafka.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/execution/transformation_runner.py",
+    "reflowfy/factories/source_factory.py",
+    "reflowfy/reflow_manager/rate_limiter.py",
+    "reflowfy/sources/mock.py",
+    "reflowfy/testing/fixtures.py",
+    "reflowfy/testing/runner.py",
+    "reflowfy/transformations/base.py",
+]
+unit = [
+    "tests/unit/test_api_destination.py::TestPerRecord::test_placeholders_refused_without_per_record",
+    "tests/unit/test_api_destination.py::TestPerRecord::test_param_placeholders_refused_without_per_record",
+    "tests/unit/test_api_destination.py::TestPerRecord::test_a_request_without_the_records_warns_once",
+    "tests/unit/test_api_destination.py::TestPerRecord::test_a_body_or_no_records_does_not_warn",
+    "tests/unit/test_custom_sources.py::test_an_argument_left_out_of_the_config_is_a_warning_at_planning",
+    "tests/unit/test_declaration_checks.py::test_a_plan_hook_that_returned_no_plan_is_named",
+    "tests/unit/test_declaration_checks.py::test_a_plan_the_cli_hands_on_is_checked_too",
+    "tests/unit/test_declaration_checks.py::test_a_destination_hook_that_returned_no_destination_fails_run_pipeline",
+    "tests/unit/test_declaration_checks.py::test_no_destination_for_no_records_is_a_fair_hook",
+    "tests/unit/test_declaration_checks.py::test_a_steps_hook_is_named",
+    "tests/unit/test_declaration_checks.py::test_a_wrong_return_is_never_retried",
+    "tests/unit/test_declaration_checks.py::test_a_duck_typed_source_without_split_is_one_job",
+    "tests/unit/test_declaration_checks.py::test_a_start_in_define_transformations_is_refused",
+    "tests/unit/test_declaration_checks.py::test_a_framework_key_declared_with_another_type_does_not_register",
+    "tests/unit/test_declaration_checks.py::test_a_framework_key_restated_with_its_own_type_registers",
+    "tests/unit/test_declaration_checks.py::test_a_framework_key_in_define_parameters_is_refused",
+    "tests/unit/test_declaration_checks.py::test_a_framework_key_as_a_job_param_is_refused_unless_it_is_handed_on",
+    "tests/unit/test_declaration_checks.py::test_should_apply_returning_none_fails_the_job_and_false_skips",
+    "tests/unit/test_declaration_checks.py::test_a_rate_of_the_wrong_type_does_not_register",
+    "tests/unit/test_declaration_checks.py::test_a_rate_registers",
+    "tests/unit/test_declaration_checks.py::test_a_hook_that_cannot_be_called_does_not_register",
+    "tests/unit/test_declaration_checks.py::test_other_parameter_names_defaults_varargs_and_static_hooks_register",
+    "tests/unit/test_declaration_checks.py::test_a_bare_dedup_key_function_names_staticmethod",
+    "tests/unit/test_declaration_checks.py::test_a_builtin_without_a_signature_is_taken_as_callable",
+    "tests/unit/test_declaration_checks.py::test_a_changed_default_does_not_reach_the_next_run",
+    "tests/unit/test_declaration_checks.py::test_jobs_of_run_pipeline_do_not_share_nested_params",
+    "tests/unit/test_declaration_checks.py::test_a_parameter_with_a_default_is_not_required",
+    "tests/unit/test_declaration_checks.py::test_a_key_under_data_is_pointed_at_without_its_value",
+    "tests/unit/test_declaration_checks.py::test_no_hint_when_the_key_is_not_there",
+    "tests/unit/test_destination_pool.py::TestPerRecordHeaders::test_without_per_record_a_template_header_is_refused",
+    "tests/unit/test_kafka_destination_send.py::TestProducer::test_an_unknown_setting_is_told_when_built_with_a_suggestion",
+]
+e2e = [
+    "tests/e2e/test_declaration_checks.py::test_the_pipeline_without_a_mistake_completes",
+    "tests/e2e/test_declaration_checks.py::test_a_mistake_fails_the_job_naming_it",
+    "tests/e2e/test_declaration_checks.py::test_a_framework_key_as_a_job_param_fails_the_run_naming_it",
+    "tests/e2e/test_declaration_checks.py::test_a_changed_default_does_not_reach_the_next_run",
+    "tests/e2e/test_declaration_checks.py::test_a_parameter_with_a_default_is_optional_on_the_api_route",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_declaration_checks.py::test_a_mistake_fails_the_workers_job_naming_it",
+    "tests/e2e_distributed/test_declaration_checks.py::test_the_pipeline_without_a_mistake_arrives_once",
+    "tests/e2e_distributed/test_declaration_checks.py::test_a_changed_default_does_not_reach_the_next_run",
+    "tests/e2e_distributed/test_declaration_checks.py::test_a_parameter_with_a_default_is_optional_on_the_api_route",
+]
+
+[cover.observability]
+logs = ["api_request_without_body", "source_config_incomplete"]

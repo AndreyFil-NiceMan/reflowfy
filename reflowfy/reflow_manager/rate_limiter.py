@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any, Dict, Optional, Sequence
 from sqlalchemy import delete, exists
 from sqlalchemy.orm import Session
+from reflowfy.core.abstract_pipeline import rate_value
 from reflowfy.core.exceptions import pipeline_step
 from reflowfy.store.insert_missing import insert_missing
 from reflowfy.store.models import Execution, Job, RateLimitState
@@ -282,17 +283,6 @@ class RateLimiter:
 # ----- which rate an execution runs at ----------------------------------------------
 
 
-def _rate_value(value: Any, where: str, unit: str = "jobs") -> Optional[float]:
-    """A rate limit (per minute) as a float; None (or 0, as before) means unlimited."""
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"{where} must be a number of {unit} per minute or None, got {value!r}")
-    if value < 0:
-        raise ValueError(f"{where} must be positive ({unit} per minute), got {value}")
-    return float(value) if value else None
-
-
 def _resolve(
     pipeline: Any,
     runtime_params: Dict[str, Any],
@@ -307,9 +297,9 @@ def _resolve(
     The hook is ``define_<attribute>``.
     """
     if override is not None:
-        return _rate_value(override, f"The /run {attribute}", unit)
+        return rate_value(override, f"The /run {attribute}", unit)
     if persisted is not None:
-        return _rate_value(persisted, f"The execution's {attribute}", unit)
+        return rate_value(persisted, f"The execution's {attribute}", unit)
     name = getattr(pipeline, "name", "?")
     value: Any = None
     hook = f"define_{attribute}"
@@ -320,7 +310,7 @@ def _resolve(
     if value is None:
         value = getattr(pipeline, attribute, None)
     label = "rate limit" if attribute == "rate_limit" else "record rate limit"
-    return _rate_value(value, f"The {label} of pipeline '{name}'", unit)
+    return rate_value(value, f"The {label} of pipeline '{name}'", unit)
 
 
 def resolve_rate_limit(
