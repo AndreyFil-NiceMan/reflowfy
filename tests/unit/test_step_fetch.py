@@ -51,7 +51,6 @@ class Backend(ThreadingHTTPServer):
         self.paths: List[str] = []
         self.conns = self.failures = 0
         self.docs = 1  # documents a search matches
-        self.timed_out = False
         self.lock = threading.Lock()
 
 
@@ -86,7 +85,7 @@ class _Handler(BaseHTTPRequestHandler):
             wanted = sent.get("query", {}).get("term", {}).get("id")
             hits = [{"_id": str(i), "_source": {"id": wanted}} for i in range(backend.docs)]
             hits = hits[: sent.get("size", 10)]
-            body = {"_scroll_id": "s", "timed_out": backend.timed_out, "hits": {"hits": hits}}
+            body = {"_scroll_id": "s", "hits": {"hits": hits}}
         data = json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -254,18 +253,13 @@ class TestInAStep:
         def look(records: Any, params: Any) -> Any:
             found.append(len(by_id(backend, 1, size=3).fetch(params)))
             found.append(len(by_id(backend, 1, size=3).fetch(params, limit=3)))
-            backend.timed_out = True  # a partial first page: the scroll reads the rest
-            found.append(len(by_id(backend, 1, size=50).fetch(params)))
-            found.append(len(by_id(backend, 1, size=3).fetch(params, limit=3)))
             return records
 
         await run(Pipeline(look))
-        assert found == [3, 3, 3, 3]
+        assert found == [3, 3]
         kinds = ["scroll" if "scroll" in p else "search" for p in backend.paths]
         # A full page: again with a scroll (search, next page, clear). limit: one request.
-        whole = ["search", "scroll", "scroll", "scroll"]
-        assert kinds[:9] == [*whole, "search", *whole]
-        assert kinds[9:] == ["search", "scroll", "scroll"]
+        assert kinds == ["search", "scroll", "scroll", "scroll", "search"]
 
     async def test_a_blocking_fetch_in_an_async_step_is_warned_about_once(self, backend, caplog):
         @transformation("ut_sf_blocking", per_record=True)

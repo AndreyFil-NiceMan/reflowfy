@@ -200,7 +200,8 @@ def test_composite_split_under_a_parent_aggregation_strips_nested_sub_aggs() -> 
     }
     src = _src(query, docs_per_job=2)
     src._client.search.side_effect = [
-        {"aggregations": {"recent": {"by_v": {"buckets": [{"key": 1}], "after_key": {"v": 1}}}}}
+        {"aggregations": {"recent": {"by_v": {"buckets": buckets, "after_key": {"v": 2}}}}}
+        for buckets in ([{"key": 1}, {"key": 2}], [])
     ]
 
     jobs = list(src.split({}))
@@ -291,7 +292,11 @@ def test_a_pre_scan_that_runs_out_of_documents_plans_fewer_windows() -> None:
     client = src._client
     client.count.return_value = {"count": 4}
     client.open_point_in_time.return_value = {"id": "pit"}
-    client.search.side_effect = [{"hits": {"hits": [_hit(1), _hit(2)]}}, {"hits": {"hits": []}}]
+    client.search.side_effect = [
+        {"hits": {"total": {"value": 4}, "hits": []}},  # the count on the PIT
+        {"hits": {"hits": [_hit(1), _hit(2)]}},
+        {"hits": {"hits": []}},
+    ]
 
     windows = [j.config["window"] for j in src.split({})]
 
