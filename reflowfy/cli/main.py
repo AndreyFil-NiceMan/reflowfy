@@ -23,6 +23,7 @@ from reflowfy.cli.commands import (
     test,
     validate,
 )
+from reflowfy.cli.deploy_values import PIPELINES_ENV
 from reflowfy import __version__
 
 #: `reflowfy --help` lists the commands in the order a project needs them.
@@ -87,6 +88,7 @@ if env_path.exists():
     load_dotenv(dotenv_path=env_path)
 else:
     load_dotenv()
+load_dotenv(dotenv_path=Path(".") / PIPELINES_ENV)  # may be absent
 
 # Register all commands
 build.register(app)

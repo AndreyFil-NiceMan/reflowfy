@@ -12,7 +12,12 @@ from rich.markup import escape
 
 from reflowfy.agent import AGENT_CHOICES
 from reflowfy.cli.commands.new_cmd import check_name
-from reflowfy.cli.commands.skill_cmd import DOCS_URL_HELP, report_install, shown_mcp_url
+from reflowfy.cli.commands.skill_cmd import (
+    DOCS_URL_HELP,
+    check_docs_url,
+    report_install,
+    shown_mcp_url,
+)
 from reflowfy.cli.project import cd
 from reflowfy.cli.project import template_path as project_template
 from reflowfy.cli.utils import console, get_dockerfiles_path, get_package_path
@@ -125,6 +130,8 @@ def register(app: typer.Typer) -> None:
                 soft_wrap=True,
             )
             raise typer.Exit(code=2)
+        if agent != "none":
+            check_docs_url(docs_url)
         target_dir = Path(path)
         target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -333,6 +340,7 @@ Next steps:
 Later:
   reflowfy new pipeline <name>   — add a pipeline (or source, destination, transformation)
   uv add <package>               — add a dependency; commit pyproject.toml and uv.lock
+  What your pipelines read (secret("ORDERS_DB_URL")) goes in .env.pipelines.
   Before a deploy, fill in .env (Kafka, registry, database). Then run
   reflowfy build and reflowfy deploy (--platform kubernetes for Rancher).
 

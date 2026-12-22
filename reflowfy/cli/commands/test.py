@@ -616,7 +616,9 @@ def register(app: typer.Typer) -> None:
         through the same execution core the worker uses, applies the
         transformations, and reports what each step did.
 
-        Exits non-zero if any batch fails, so it can gate CI.
+        Exits non-zero when the run fails, so it can gate CI. One exception: when only
+        some of a PushPipeline's jobs fail, they are reported (`"ok": false` in --json)
+        and the exit code is 0. In CI pass --fail-fast, which fails on any.
         """
         from rich.panel import Panel
 

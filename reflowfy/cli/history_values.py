@@ -8,16 +8,6 @@ from urllib.parse import urlsplit
 
 from reflowfy.analytics.settings import AnalyticsSettings
 
-#: Which jobs' traces the services keep; sent as set, the chart has the defaults.
-_TRACES = {
-    "observability.otel.tracesSamplerArg": "OTEL_TRACES_SAMPLER_ARG",
-    "observability.otel.jobs.sampleRatio": "REFLOWFY_TRACE_SAMPLE_RATIO",
-    "observability.otel.jobs.keepErrors": "REFLOWFY_TRACE_KEEP_ERRORS",
-    "observability.otel.jobs.slowJobSeconds": "REFLOWFY_TRACE_SLOW_JOB_SECONDS",
-    "observability.otel.jobs.steps": "REFLOWFY_TRACE_STEPS",
-    "observability.otel.jobs.maxBufferedSpans": "REFLOWFY_TRACE_MAX_BUFFERED_SPANS",
-}
-
 
 def _env(name: str) -> str:
     return os.getenv(name, "").strip()
@@ -72,7 +62,6 @@ def history_values() -> Dict[str, str]:
         values["telemetry.existingSecret"] = _env("OTLP_TOKEN_SECRET")
         if not values["telemetry.existingSecret"]:
             values["telemetry.token"] = _env("OTLP_TOKEN")
-        values.update({key: _env(name) for key, name in _TRACES.items()})
     return {key: value for key, value in values.items() if value}
 
 

@@ -167,8 +167,10 @@ def setup_logging(service_name: str = "reflowfy") -> logging.Logger:
     # log_context fields and the current span's trace.id / span.id on every record,
     # not only once something has called log_context.
     install_context_filter()
-    level = getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO)
-    logger.setLevel(level)
+    log_level = os.getenv("LOG_LEVEL") or "INFO"
+    level = getattr(logging, log_level.strip().upper(), None)
+    unknown_level = not isinstance(level, int)
+    logger.setLevel(level if isinstance(level, int) else logging.INFO)
 
     # Idempotent: drop our previously-installed handlers before re-adding.
     for h in list(logger.handlers):
@@ -177,7 +179,7 @@ def setup_logging(service_name: str = "reflowfy") -> logging.Logger:
 
     destination = os.getenv("LOG_DESTINATION", "stdout").lower()
     json_logs = os.getenv("LOG_JSON", "true").lower() == "true"
-    environment = os.getenv("ENVIRONMENT", "local")
+    environment = os.getenv("ENVIRONMENT") or "local"
 
     want_stdout = destination in ("stdout", "both")
     want_elastic = destination in ("elastic", "both")
@@ -224,6 +226,11 @@ def setup_logging(service_name: str = "reflowfy") -> logging.Logger:
             "Unrecognized LOG_DESTINATION=%r (expected stdout|elastic|both); "
             "defaulting to stdout.",
             destination,
+        )
+    if unknown_level:
+        logger.warning(
+            "Unrecognized LOG_LEVEL=%r (expected DEBUG|INFO|WARNING|ERROR); defaulting to INFO.",
+            log_level,
         )
     return logger
 

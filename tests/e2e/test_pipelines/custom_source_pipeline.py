@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence
 
 from typing_extensions import Annotated, NotRequired
 
-from reflowfy import AbstractPipeline, Param, RuntimeParams
+from reflowfy import AbstractPipeline, Param, RuntimeParams, secret
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.sources.base import BaseSource
 from reflowfy.transformations.base import BaseTransformation
@@ -71,3 +71,12 @@ class E2ECustomSourcePipeline(AbstractPipeline[CustomSourceParams]):
         self, records: List[Any], runtime_params: CustomSourceParams
     ) -> BaseDestination:
         return e2e_console()
+
+
+class E2EOwnEnvPipeline(E2ECustomSourcePipeline):
+    """Its credential is a variable of the project's ``.env.pipelines``, not of ``.env``."""
+
+    name = "e2e_own_env"
+
+    def define_source(self, runtime_params: CustomSourceParams) -> BaseSource:
+        return E2ERangeSource(0, 5, 10, api_key=secret("E2E_PIPELINE_TOKEN"))

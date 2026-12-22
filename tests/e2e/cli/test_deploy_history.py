@@ -99,3 +99,21 @@ def test_settings_that_cannot_work_stop_the_deploy(project: Project) -> None:
 
     off = " ".join(project.cli(*DEPLOY, env={**live_env(), "PATH": "/usr/bin:/bin"}).text.split())
     assert "Run history: off" in off and "analytics.enabled" not in off, off
+
+
+def test_the_settings_and_the_pipelines_secret_of_env_reach_the_chart(
+    project: Project, tmp_path: Path
+) -> None:
+    """From the scaffolded files, as a user edits them."""
+    env_file = project.path / ".env"
+    edited = env_file.read_text().replace("LOG_LEVEL=INFO", "LOG_LEVEL=DEBUG")
+    env_file.write_text(edited.replace("LOG_JSON=true", "LOG_JSON=false"))
+    (project.path / ".env.pipelines").write_text("ORDERS_TOKEN=s3cret\n")
+    values = deployed_values(project, tmp_path / "seen", {"PIPELINE_ENV_SECRET": "pipes"})
+    assert values["observability.logLevel"] == "DEBUG"
+    assert values["observability.logJson"] == "false"
+    assert values["extraEnvFrom[0].secretRef.name"] == "pipes"
+    assert "observability.environment" not in values  # the chart's production
+
+    shown = " ".join(project.cli(*DEPLOY, env={"PATH": "/usr/bin:/bin"}).text.split())
+    assert "Not sent to the cluster: ORDERS_TOKEN" in shown and "s3cret" not in shown, shown

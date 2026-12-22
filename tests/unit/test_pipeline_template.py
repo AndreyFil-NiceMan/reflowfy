@@ -93,8 +93,8 @@ def test_rendered_template_runs_its_transformations(rendered, isolated_registry)
     assert report.fetched == 50
     # mock_source(batch_size=10): 5 jobs, each running the same two steps.
     assert [s.name for s in report.applied] == [
-        "filter_active_users",
-        "uppercase_names",
+        "simple_test_pipeline_filter_active_users",
+        "simple_test_pipeline_uppercase_names",
     ] * 5
     assert report.transformed, "sample data should contain active users"
     for record in report.transformed:
@@ -135,3 +135,16 @@ def test_every_scaffolded_hook_is_marked_override(rendered):
         lines = [line.strip() for line in text.splitlines()]
         hooks = [n for n, line in enumerate(lines) if line.startswith("def define_")]
         assert hooks and all(lines[n - 1] == "@override" for n in hooks)
+
+
+def test_the_example_queries_are_files_load_query_reads_as_they_are(rendered, tmp_path):
+    """The JSON one held `_comment` and `_usage`, which Elasticsearch refuses, and both
+    named files that `init` does not write."""
+    import json
+
+    queries = tmp_path / "proj" / "src" / "queries"
+    assert set(json.loads((queries / "example_query.json").read_text())) == {"query", "sort"}
+    sql = (queries / "example_query.sql").read_text()
+    for name in ("example_query.sql", "example_query.json"):
+        assert f'self.load_query("{name}")' in sql
+    assert "events_by_date" not in sql and "read_text" not in sql

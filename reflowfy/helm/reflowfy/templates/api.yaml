@@ -93,6 +93,12 @@ spec:
               value: {{ include "reflowfy.kafka.topic" . | quote }}
             - name: PIPELINE_MODULE
               value: {{ .Values.reflowManager.pipelineModule | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.observability.logLevel | default "INFO" | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- include "reflowfy.extraEnvFrom" . | nindent 10 }}
           livenessProbe:
             httpGet:
               path: /health
