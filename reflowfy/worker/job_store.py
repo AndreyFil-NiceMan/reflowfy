@@ -65,7 +65,8 @@ class JobWrite(Enum):
 
 def _connection_error(error: Exception) -> bool:
     """Disconnect, pool timeout or PostgreSQL refusing connections during restart."""
-    if isinstance(error, (OSError, PoolTimeout)):
+    # asyncio.TimeoutError: the driver's connect timeout (an OSError only since Python 3.11).
+    if isinstance(error, (OSError, asyncio.TimeoutError, PoolTimeout)):
         return True
     driver = getattr(error, "orig", error)
     code = getattr(driver, "sqlstate", None) or getattr(driver, "pgcode", "") or ""

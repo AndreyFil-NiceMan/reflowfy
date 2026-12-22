@@ -1,0 +1,125 @@
+feature = "No pipeline code, database outage or large record takes a worker out of service"
+
+[[cover]]
+what = """Pipeline code that lets StopIteration, CancelledError or SystemExit out fails its own job.
+StopIteration from a thread was never delivered on Python 3.11/3.12 (the job hung for ever); the
+other two ended the worker, and each worker that took the job after it. A real stop is unchanged."""
+source = [
+    "reflowfy/core/async_utils.py",
+    "reflowfy/core/exceptions.py",
+    "reflowfy/core/record_rate.py",
+    "reflowfy/destinations/base.py",
+    "reflowfy/destinations/record.py",
+    "reflowfy/transformations/base.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/execution/transformation_runner.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/main.py",
+]
+unit = [
+    "tests/unit/test_worker_never_stuck.py::TestStopIteration::test_it_leaves_the_thread_as_an_ordinary_error",
+    "tests/unit/test_worker_never_stuck.py::TestStopIteration::test_a_batch_step_fails_naming_the_step",
+    "tests/unit/test_worker_never_stuck.py::TestStopIteration::test_a_hook_fails_the_job",
+    "tests/unit/test_worker_never_stuck.py::TestStopIteration::test_a_fetch_fails_the_job",
+    "tests/unit/test_worker_never_stuck.py::TestStopIteration::test_a_per_record_destination_names_the_record",
+    "tests/unit/test_worker_never_stuck.py::TestTheWorkerOutlivesTheCode::test_a_batch_step_fails_its_job_only",
+    "tests/unit/test_worker_never_stuck.py::TestTheWorkerOutlivesTheCode::test_a_per_record_step",
+    "tests/unit/test_worker_never_stuck.py::TestTheWorkerOutlivesTheCode::test_a_destination",
+    "tests/unit/test_worker_never_stuck.py::TestTheWorkerOutlivesTheCode::test_a_per_record_destination_and_an_async_fetch",
+    "tests/unit/test_worker_never_stuck.py::TestTheWorkerOutlivesTheCode::test_a_hook_that_returns_a_coroutine",
+    "tests/unit/test_worker_never_stuck.py::TestTheWorkerOutlivesTheCode::test_python_3_10_cannot_tell_so_the_worker_does",
+    "tests/unit/test_worker_never_stuck.py::TestARealStop::test_the_worker_cancelled_leaves_the_row",
+    "tests/unit/test_worker_never_stuck.py::TestARealStop::test_a_stop_ends_a_sent_callback_that_waits",
+    "tests/unit/test_worker_never_stuck.py::TestARealStop::test_the_second_sigterm_ends_the_process",
+]
+e2e = ["tests/e2e/test_worker_never_stuck.py::test_the_job_fails_with_its_own_error_and_the_next_one_runs"]
+e2e_dist = ["tests/e2e_distributed/test_worker_never_stuck.py::test_the_workers_outlive_the_jobs_code"]
+e2e_exempt = { "reflowfy/worker/main.py:11-98" = "the worker's entry point: tests/e2e runs in local mode, with no worker service; the distributed stack runs it, and test_worker_main.py covers it" }
+[cover.observability]
+none = "The outcome is the ordinary failed job (job_failed, error_type in stats and jobs_failed_total), under the original exception's type."
+
+[[cover]]
+what = """A database outage at the claim or at the outcome's write is waited out, so a job is sent once.
+It ran unclaimed, its outcome was refused, and the dispatch lease sent it again. A worker asked to
+stop gives up after 10 s and leaves the message. NUL characters no longer lose a job's failure."""
+source = [
+    "reflowfy/worker/job_store.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/consumer.py",
+]
+unit = [
+    "tests/unit/test_worker_never_stuck.py::TestPostgresAway::test_the_claim_waits_so_the_job_is_sent_once",
+    "tests/unit/test_worker_never_stuck.py::TestPostgresAway::test_the_outcome_waits",
+    "tests/unit/test_worker_never_stuck.py::TestPostgresAway::test_a_write_whose_answer_was_lost_counts_as_saved",
+    "tests/unit/test_worker_never_stuck.py::TestPostgresAway::test_a_stopping_worker_leaves_the_message",
+    "tests/unit/test_worker_never_stuck.py::TestPostgresAway::test_a_stopping_worker_gives_up_on_an_outcome",
+    "tests/unit/test_worker_never_stuck.py::test_a_connect_timeout_is_an_outage_on_every_python",
+    "tests/unit/test_worker_never_stuck.py::test_a_limited_job_whose_claim_fails_is_left_to_its_lease",
+    "tests/unit/test_worker_never_stuck.py::TestCharactersPostgresRefuses::test_they_are_taken_out_of_every_string",
+    "tests/unit/test_worker_never_stuck.py::TestCharactersPostgresRefuses::test_a_nul_in_the_error_does_not_lose_the_failure",
+]
+e2e = [
+    "tests/e2e/test_worker_never_stuck.py::test_a_database_away_at_the_claim_and_the_outcome_sends_once",
+    "tests/e2e/test_worker_never_stuck.py::test_a_stopping_worker_leaves_a_job_it_cannot_claim",
+    "tests/e2e/test_worker_never_stuck.py::test_the_job_fails_with_its_own_error_and_the_next_one_runs",
+]
+e2e_dist = ["tests/e2e_distributed/test_worker_never_stuck.py::test_the_workers_outlive_the_jobs_code"]
+[cover.observability]
+logs = ["job_claim_abandoned"]
+
+[[cover]]
+what = """Dedup hashing and the JSON of a parked job's saved records run in threads, a record at a
+time: on the event loop, large records held up the Kafka heartbeat."""
+source = [
+    "reflowfy/worker/job_store.py",
+    "reflowfy/worker/parking.py",
+    "reflowfy/execution/job_runner.py",
+]
+unit = [
+    "tests/unit/test_worker_never_stuck.py::TestLargeRecordsLeaveTheLoopFree::test_hashing_runs_in_a_thread",
+    "tests/unit/test_worker_never_stuck.py::TestLargeRecordsLeaveTheLoopFree::test_a_parked_plan_is_encoded_and_read_in_threads",
+    "tests/unit/test_worker_never_stuck.py::TestLargeRecordsLeaveTheLoopFree::test_encoding_is_what_json_dumps_writes",
+]
+e2e = ["tests/e2e/test_worker_never_stuck.py::test_large_records_are_hashed_and_parked_as_before"]
+e2e_dist = ["tests/e2e_distributed/test_worker_never_stuck.py::test_a_large_parked_job_resumes_and_is_deduplicated"]
+[cover.observability]
+none = "The same work with the same result, off the event loop."
+
+[[cover]]
+what = """JOB_TIMEOUT_SECONDS (off by default) fails a job whose code never returns, through job_retry's
+usual decision. Waiting for rate tokens or PostgreSQL does not count. The message is committed, and
+the process exits only when a thread is still held by the job's code."""
+source = [
+    "reflowfy/worker/job_timeout.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/consumer.py",
+    "reflowfy/worker/job_store.py",
+    "reflowfy/worker/main.py",
+    "reflowfy/core/exceptions.py",
+    "reflowfy/helm/reflowfy/values.yaml",
+    "reflowfy/helm/reflowfy/templates/worker.yaml",
+    "reflowfy/helm/reflowfy-worker/values.yaml",
+    "reflowfy/helm/reflowfy-worker/templates/deployment.yaml",
+]
+unit = [
+    "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_the_setting",
+    "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_a_bad_setting_is_refused",
+    "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_the_clock_leaves_overlapping_waits_out",
+    "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_no_limit_by_default",
+    "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_exit_process_flushes_the_logs_first",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_a_hung_thread_fails_the_job_and_ends_the_worker",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_a_lookup_that_hangs_in_the_fetch_threads_ends_the_worker",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_an_async_step_is_cancelled_and_the_worker_goes_on",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_job_retry_decides_as_for_any_error",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_a_step_that_ignores_being_cancelled",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_a_hung_cleanup_does_not_undo_a_saved_outcome",
+    "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_waiting_for_tokens_does_not_count",
+]
+e2e = ["tests/e2e/test_worker_never_stuck.py::test_a_job_that_never_returns_fails_and_its_worker_exits"]
+e2e_dist = [
+    "tests/e2e_distributed/test_worker_never_stuck.py::test_the_workers_outlive_the_jobs_code",
+    "tests/e2e_distributed/test_worker_never_stuck.py::test_a_worker_whose_job_never_returns_fails_it_and_restarts",
+]
+[cover.observability]
+logs = ["job_timed_out", "worker_stuck_exit"]
