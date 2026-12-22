@@ -26,7 +26,7 @@ route it will read.
 | Executions list | New paged `GET /executions` on Postgres | `GET /analytics/executions` merges live (Postgres) and finished (ClickHouse) | **Both.** `GET /executions` (Postgres, live + last 24 h) is needed anyway, because ClickHouse is opt-in (D10). With analytics on, the UI calls `/analytics/executions`, which merges them. |
 | Job detail | Step stats in `jobs.stats` | `steps` in stats (phase 1), `job_steps`, trace waterfall (T2) | **Step stats from Postgres while the job is there, from `job_steps` after.** Waterfall only when `trace_kept`. |
 | Logs | Not planned | Kibana links (D14), `trace.id` on logs | **"View logs in Kibana"** on execution and job, hidden without `KIBANA_URL`. |
-| Live updates | SSE | Not covered (live stays on Postgres routes) | **Polling first** (2 s on screens with running work, 30 s elsewhere), SSE later (§5, phase U5). |
+| Live updates | SSE | Not covered (live stays on Postgres routes) | **SSE** (`GET /events`, U6): one shared read a second on the manager, only while a console watches; polling (2–3 s) whenever the stream is not there. |
 | Redaction | Flagged: manager `GET /pipelines` returns `pipeline.config` unredacted | Redaction rules for history (§5.8) | **Fix in phase 1.** Same `redact_row` rules everywhere the UI reads. |
 
 ## 2. The UI works at three levels
@@ -129,7 +129,7 @@ Feature gates (CLAUDE.md) apply to every change under `reflowfy/`:
 | U3 | Live screens on Postgres routes (L0), polling | phase 1 |
 | U4 | History panels on `/analytics/*` (L1); "synced Ns ago"; range picker bounded by retention | phase 3 |
 | U5 | Trace waterfall and system health (L2); Kibana links | phase 4, `KIBANA_URL` |
-| U6 | SSE for running executions if polling cost shows up in manager metrics | after U3 is measured |
+| U6 | **Done:** live updates over SSE (`GET /events`), polling as the fallback | U3 |
 | U7 | Build into the wheel / api image; e2e that loads `/ui` and checks the CSP | phase 1 (#5) |
 
 ## 6. Open questions

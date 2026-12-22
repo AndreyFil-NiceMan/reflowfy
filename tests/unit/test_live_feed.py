@@ -1,0 +1,330 @@
+"""Live updates: the manager's feed (reflow_manager/live_feed.py), its `GET /events`, and the
+server that ends open streams when it is told to stop (core/serving.py)."""
+
+import asyncio
+import json
+import logging
+import signal
+import socket
+import threading
+from datetime import datetime, timedelta
+from typing import Any, AsyncGenerator, Dict, List, Tuple
+
+import httpx
+import pytest
+import uvicorn
+from fastapi import FastAPI
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from reflowfy.core import serving
+from reflowfy.reflow_manager import event_routes, live_feed
+from reflowfy.reflow_manager.live_feed import LiveFeed
+from reflowfy.store.models import Base, Execution, Job
+
+T0 = datetime(2026, 12, 1, 12, 0, 0)
+
+
+@pytest.fixture
+def sessions(tmp_path, monkeypatch):
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)  # for caplog
+    monkeypatch.setattr(live_feed, "INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(live_feed, "REST_PER_READ", 0.0)
+    engine = create_engine(
+        f"sqlite:///{tmp_path}/live.db", connect_args={"check_same_thread": False}
+    )
+    Base.metadata.create_all(engine)
+    yield sessionmaker(bind=engine)
+    engine.dispose()
+
+
+def _execution(execution_id: str, state: str = "running", minutes: int = 0, **more: Any) -> Any:
+    at = T0 + timedelta(minutes=minutes)
+    return Execution(
+        execution_id=execution_id, pipeline_name="p", state=state, created_at=at, **more
+    )
+
+
+def _job(job_id: str, execution_id: str, state: str) -> Any:
+    return Job(job_id=job_id, execution_id=execution_id, state=state, job_payload={})
+
+
+def _add(sessions: Any, *rows: Any) -> None:
+    with sessions() as db:
+        db.add_all(rows)
+        db.commit()
+
+
+def _set_state(sessions: Any, model: Any, key: Any, state: str) -> None:
+    with sessions() as db:
+        db.query(model).filter(key).update({"state": state})
+        db.commit()
+
+
+Event = Tuple[str, Any]
+
+
+def _parsed(chunk: bytes) -> Event:
+    name, data = chunk.decode().strip().split("\n")
+    return name.removeprefix("event: "), json.loads(data.removeprefix("data: "))
+
+
+async def _next(stream: AsyncGenerator[bytes, None]) -> Event:
+    """The stream's next event; comments are passed over."""
+    while True:
+        chunk = await asyncio.wait_for(stream.__anext__(), 5)
+        if not chunk.startswith(b":"):
+            return _parsed(chunk)
+
+
+async def _stopped(feed: LiveFeed) -> None:
+    for _ in range(500):
+        if feed._watching is None:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the feed still reads with no viewer")
+
+
+class TestFeed:
+    async def test_first_every_execution_then_only_what_changed(self, sessions):
+        _add(sessions, _execution("a"), _execution("b", "completed", 1), _job("a1", "a", "running"))
+        feed = LiveFeed(sessions)
+        stream = feed.stream(None)
+
+        name, rows = await _next(stream)
+        assert name == "executions"
+        by_id = {row["execution_id"]: row for row in rows}
+        assert set(by_id) == {"a", "b"}
+        assert by_id["a"]["jobs_completed"] == 0
+
+        _set_state(sessions, Job, Job.job_id == "a1", "completed")
+        name, rows = await _next(stream)
+        assert [(row["execution_id"], row["jobs_completed"]) for row in rows] == [("a", 1)]
+        await stream.aclose()
+        await _stopped(feed)
+
+    async def test_the_run_asked_for_comes_with_its_stats(self, sessions):
+        _add(sessions, _execution("a"), _execution("b"), _job("a1", "a", "running"))
+        feed = LiveFeed(sessions)
+        stream = feed.stream("a")
+
+        events = dict([await _next(stream), await _next(stream)])
+        assert events["execution"]["execution_id"] == "a"
+        assert events["execution"]["jobs_running"] == 1
+        await stream.aclose()
+        await _stopped(feed)
+
+    async def test_an_unknown_execution_only_has_no_stats(self, sessions):
+        _add(sessions, _execution("a"))
+        feed = LiveFeed(sessions)
+        stream = feed.stream("nope")
+        assert (await _next(stream))[0] == "executions"
+        _set_state(sessions, Execution, Execution.execution_id == "a", "paused")
+        assert (await _next(stream))[0] == "executions"
+        await stream.aclose()
+        await _stopped(feed)
+
+    async def test_an_open_run_older_than_the_list_is_followed(self, sessions, monkeypatch):
+        monkeypatch.setattr(live_feed, "EXECUTIONS_FOLLOWED", 1)
+        _add(sessions, _execution("old"), _execution("new", "completed", 5))
+        feed = LiveFeed(sessions)
+        stream = feed.stream(None)
+        assert {row["execution_id"] for row in (await _next(stream))[1]} == {"old", "new"}
+        await stream.aclose()
+        await _stopped(feed)
+
+    async def test_viewers_share_one_read_and_a_late_one_gets_everything(self, sessions):
+        _add(sessions, _execution("a"))
+        feed = LiveFeed(sessions)
+        first = feed.stream(None)
+        await _next(first)
+        watching = feed._watching
+
+        second = feed.stream(None)
+        assert [row["execution_id"] for row in (await _next(second))[1]] == ["a"]
+        assert feed._watching is watching
+
+        await first.aclose()
+        assert feed._watching is watching  # one viewer is left
+        await second.aclose()
+        await _stopped(feed)
+
+    async def test_a_slow_viewer_is_sent_the_latest_state_not_a_backlog(self, sessions):
+        _add(sessions, _execution("a", "pending"))
+        feed, viewer = LiveFeed(sessions), live_feed._Viewer(None)
+        for state in ("pending", "running", "completed"):
+            _set_state(sessions, Execution, Execution.execution_id == "a", state)
+            viewer.tell(feed._read(frozenset())[0], None)
+        (event,) = viewer.events()
+        assert [row["state"] for row in _parsed(event)[1]] == ["completed"]
+        assert not viewer.news.is_set()
+
+    async def test_the_jobs_of_an_ended_run_are_not_counted_again(self, sessions, monkeypatch):
+        _add(
+            sessions,
+            _execution("open"),
+            _execution("done", "completed"),
+            _execution("cut", "cancelled"),
+            _job("d1", "done", "completed"),
+            _job("c1", "cut", "running"),  # in hand when it was cancelled: still finishes
+        )
+        feed = LiveFeed(sessions)
+        counted: List[List[str]] = []
+        real = live_feed.make_manager
+
+        def recording(db: Session) -> Any:
+            manager = real(db)
+            count = manager.job_manager.counts_by_execution
+
+            def counts(ids: List[str]) -> Dict[str, Dict[str, int]]:
+                counted.append(sorted(ids))
+                return count(ids)
+
+            monkeypatch.setattr(manager.job_manager, "counts_by_execution", counts)
+            return manager
+
+        monkeypatch.setattr(live_feed, "make_manager", recording)
+        first, _ = feed._read(frozenset())
+        again, _ = feed._read(frozenset())
+        assert counted == [["cut", "done", "open"], ["cut", "open"]]
+        assert again == first
+        assert again["done"]["jobs_completed"] == 1
+
+        # Reopened by /retry-failed: its row changed, so its jobs are counted again.
+        _set_state(sessions, Execution, Execution.execution_id == "done", "running")
+        feed._read(frozenset())
+        assert counted[-1] == ["cut", "done", "open"]
+
+    async def test_credentials_are_hidden(self, sessions):
+        _add(sessions, _execution("a", "failed", error_message="no answer from db://u:s3cr3t@h/x"))
+        rows, stats = LiveFeed(sessions)._read(frozenset({"a"}))
+        assert "s3cr3t" not in json.dumps([rows, stats], default=str)
+
+    async def test_a_quiet_stream_is_kept_open(self, sessions, monkeypatch):
+        monkeypatch.setattr(live_feed, "KEEP_ALIVE_SECONDS", 0.05)
+        feed = LiveFeed(sessions)
+        stream = feed.stream(None)
+        assert await stream.__anext__() == b": open\n\n"
+        for _ in range(2):
+            assert await asyncio.wait_for(stream.__anext__(), 5) == b": keep-alive\n\n"
+        await stream.aclose()
+        await _stopped(feed)
+
+    async def test_a_failed_read_ends_the_streams_and_a_new_one_starts_over(
+        self, sessions, monkeypatch, caplog
+    ):
+        _add(sessions, _execution("a"))
+        feed = LiveFeed(sessions)
+        real = feed._read
+
+        def broken(open_runs: Any) -> Any:
+            raise RuntimeError("password=s3cr3t")
+
+        monkeypatch.setattr(feed, "_read", broken)
+        with caplog.at_level(logging.WARNING, logger="reflowfy"):
+            assert [chunk async for chunk in feed.stream(None)] == [b": open\n\n"]
+        (line,) = [r for r in caplog.records if getattr(r, "event", "") == "live_feed_failed"]
+        assert getattr(line, "error_type") == "RuntimeError"
+        assert "s3cr3t" not in line.getMessage()
+
+        monkeypatch.setattr(feed, "_read", real)
+        stream = feed.stream(None)
+        assert (await _next(stream))[0] == "executions"
+        await stream.aclose()
+        await _stopped(feed)
+
+    async def test_open_streams_are_counted(self, sessions):
+        before = live_feed.live_streams._value.get()
+        feed = LiveFeed(sessions)
+        stream = feed.stream(None)
+        await stream.__anext__()
+        assert live_feed.live_streams._value.get() == before + 1
+        await stream.aclose()
+        assert live_feed.live_streams._value.get() == before
+        await _stopped(feed)
+
+
+class TestUntilExit:
+    async def test_ends_when_the_source_ends(self):
+        async def two() -> AsyncGenerator[bytes, None]:
+            yield b"1"
+            yield b"2"
+
+        assert [chunk async for chunk in serving.until_exit(two())] == [b"1", b"2"]
+        assert serving._open_streams == set()
+
+    async def test_a_source_that_raises_raises(self):
+        async def broken() -> AsyncGenerator[bytes, None]:
+            yield b"1"
+            raise RuntimeError("gone")
+
+        stream = serving.until_exit(broken())
+        assert await stream.__anext__() == b"1"
+        with pytest.raises(RuntimeError, match="gone"):
+            await stream.__anext__()
+        assert serving._open_streams == set()
+
+    async def test_told_to_exit_it_ends_and_closes_its_source(self):
+        closed: List[bool] = []
+
+        async def endless() -> AsyncGenerator[bytes, None]:
+            try:
+                yield b"1"
+                await asyncio.sleep(60)
+            finally:
+                closed.append(True)
+
+        stream = serving.until_exit(endless())
+        assert await stream.__anext__() == b"1"
+        serving.end_streams()
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(stream.__anext__(), 5)
+        assert closed == [True]
+
+
+class TestServer:
+    def test_an_open_stream_does_not_hold_the_shutdown(self, sessions, monkeypatch):
+        """Over a socket: uvicorn waits for open answers before the app's shutdown runs."""
+        _add(sessions, _execution("a"))
+        monkeypatch.setattr(event_routes, "feed", LiveFeed(sessions))
+        app = FastAPI()
+        app.include_router(event_routes.router)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        server = serving.StreamingServer(
+            uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None)
+        )
+        thread = threading.Thread(target=server.run)
+        thread.start()
+        try:
+            while not server.started:
+                assert thread.is_alive()
+            with httpx.stream("GET", f"http://127.0.0.1:{port}/events", timeout=10) as answer:
+                assert answer.headers["content-type"].startswith("text/event-stream")
+                assert answer.headers["cache-control"] == "no-store"
+                chunks = answer.iter_text()
+                assert "open" in next(chunks)
+                assert '"execution_id":"a"' in next(chunks)
+
+                server.handle_exit(signal.SIGTERM, None)
+                assert list(chunks) == []
+            thread.join(10)
+            assert not thread.is_alive()
+        finally:
+            server.force_exit = server.should_exit = True
+            thread.join(10)
+
+    def test_a_server_that_cannot_start_exits_as_uvicorn_does(self, monkeypatch):
+        monkeypatch.setattr(serving.StreamingServer, "run", lambda self: None)
+        with pytest.raises(SystemExit) as stopped:
+            serving.serve(FastAPI(), "127.0.0.1", 1)
+        assert stopped.value.code == serving.STARTUP_FAILURE
+
+    def test_ctrl_c_is_an_ordinary_stop(self, monkeypatch):
+        def interrupted(self: Any) -> None:
+            self.started = True
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(serving.StreamingServer, "run", interrupted)
+        assert serving.serve(FastAPI(), "127.0.0.1", 1) is None

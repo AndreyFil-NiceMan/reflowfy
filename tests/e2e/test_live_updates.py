@@ -1,0 +1,161 @@
+"""Live updates: ``GET /events`` on the API, the manager's stream of the executions as they
+change (reflow_manager/live_feed.py), which the console follows instead of polling."""
+
+import os
+import re
+import subprocess
+import time
+import uuid
+from contextlib import contextmanager
+from typing import Any, Iterator
+
+import httpx
+
+from tests.e2e.conftest import API_URL, REFLOW_MANAGER_URL
+from tests.e2e.live_events import events, follow
+
+PIPELINE = "e2e_ui_gateway"
+MANAGER = "reflofy-e2e-reflow-manager"
+POSTGRES = os.getenv("E2E_POSTGRES_CONTAINER", "reflofy-e2e-postgres")
+
+
+@contextmanager
+def stream(**query: str) -> Iterator[httpx.Response]:
+    with httpx.stream("GET", f"{API_URL}/events", params=query, timeout=30) as answer:
+        assert answer.status_code == 200
+        yield answer
+
+
+def _run(size: int = 4) -> str:
+    execution_id = f"live-{uuid.uuid4().hex[:10]}"
+    response = httpx.post(
+        f"{REFLOW_MANAGER_URL}/run",
+        json={
+            "pipeline_name": PIPELINE,
+            "runtime_params": {"size": size},
+            "execution_id": execution_id,
+        },
+        timeout=60,
+    )
+    assert response.status_code == 202, response.text
+    return execution_id
+
+
+def test_a_run_is_told_from_start_to_end() -> None:
+    with stream() as answer:
+        assert answer.headers["content-type"].startswith("text/event-stream")
+        assert answer.headers["cache-control"] == "no-store"
+        assert answer.headers["x-accel-buffering"] == "no"
+        name, first = next(events(answer))  # what is there before anything changes
+        assert name == "executions"
+        listed = httpx.get(f"{API_URL}/executions", params={"limit": 500}, timeout=60).json()
+        assert {row["execution_id"] for row in first} <= {row["execution_id"] for row in listed}
+
+    with stream() as answer:
+        execution = _run()
+
+        def ended(event: Any) -> bool:
+            return event[0] == "executions" and any(
+                row["execution_id"] == execution and row["state"] == "completed" for row in event[1]
+            )
+
+        _, rows = follow(answer, ended)
+    told = next(row for row in rows if row["execution_id"] == execution)
+    listed = httpx.get(
+        f"{API_URL}/executions", params={"pipeline": PIPELINE, "limit": 500}, timeout=60
+    ).json()
+    row = next(row for row in listed if row["execution_id"] == execution)
+    # The very row the list answers with, whatever is stamped after the end apart.
+    assert set(told) == set(row)
+    for key in ("state", "total_jobs", "jobs_completed", "records_in", "records_out", "mode"):
+        assert told[key] == row[key], key
+
+
+def test_the_run_on_the_screen_comes_with_its_stats() -> None:
+    execution = _run()
+    with stream(execution=execution) as answer:
+        _, stats = follow(
+            answer, lambda event: event[0] == "execution" and event[1]["state"] == "completed"
+        )
+    assert (stats["execution_id"], stats["jobs_completed"]) == (execution, 2)
+    asked = httpx.get(f"{API_URL}/executions/{execution}/stats", timeout=60).json()
+    assert set(stats) == set(asked)
+
+
+def test_the_managers_metrics_count_the_streams() -> None:
+    def metric(name: str) -> float:
+        text = httpx.get(f"{REFLOW_MANAGER_URL}/metrics", timeout=30).text
+        found = re.search(rf"^{name} (\S+)$", text, re.M)
+        assert found, name
+        return float(found.group(1))
+
+    with stream() as answer:
+        told = events(answer)  # kept: an iterator let go closes its answer
+        next(told)
+        assert metric("reflowfy_live_streams") >= 1
+        assert metric("reflowfy_live_feed_read_seconds_count") >= 1
+
+
+def _docker(*args: str) -> None:
+    subprocess.run(["docker", *args], check=True, capture_output=True, timeout=120)
+
+
+def _wait_until_served(url: str) -> None:
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        try:
+            if httpx.get(url, timeout=5).status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.5)
+    raise AssertionError(f"{url} did not answer within 120 s")
+
+
+class TestServicesStop:
+    def test_an_open_stream_does_not_hold_a_managers_stop(self) -> None:
+        with stream() as answer:
+            told = events(answer)
+            next(told)
+            began = time.monotonic()
+            # Killed after 60 s: left open, the stream would hold the stop until then.
+            _docker("stop", "-t", "60", MANAGER)
+            took = time.monotonic() - began
+            try:
+                for _ in told:  # ends with the manager
+                    pass
+                refused = httpx.get(f"{API_URL}/events", timeout=30)
+                assert refused.status_code == 502
+                assert refused.json() == {"error": "Live updates are unavailable"}
+            finally:
+                _docker("start", MANAGER)
+                _wait_until_served(f"{REFLOW_MANAGER_URL}/health")
+        assert took < 20
+
+    def test_a_manager_that_dies_ends_the_stream(self) -> None:
+        with stream() as answer:
+            told = events(answer)
+            next(told)
+            _docker("kill", MANAGER)
+            try:
+                for _ in told:
+                    pass
+            finally:
+                _docker("start", MANAGER)
+                _wait_until_served(f"{REFLOW_MANAGER_URL}/health")
+        with stream() as answer:
+            assert next(events(answer))[0] == "executions"
+
+    def test_without_the_database_the_stream_ends_and_opens_again_with_it(self) -> None:
+        with stream() as answer:
+            told = events(answer)
+            next(told)
+            _docker("stop", POSTGRES)
+            try:
+                for _ in told:
+                    pass
+            finally:
+                _docker("start", POSTGRES)
+                _wait_until_served(f"{API_URL}/executions?limit=1")
+        with stream() as answer:
+            assert next(events(answer))[0] == "executions"

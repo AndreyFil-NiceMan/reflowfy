@@ -1,8 +1,10 @@
-// The console's one store. Against a deployment (`GET /config` answers) it polls the API and
+// The console's one store. Against a deployment (`GET /config` answers) it follows the API's
+// live updates (GET /events), polls it for the rest and whenever they are not to be had, and
 // every action calls the real route; without one it is an in-memory stand-in for the manager:
 // the mock data, the actions the real routes take, and a ticker that moves runs forward.
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { ApiError, api, isConfig, type ApiConfig } from './client'
+import { followEvents, type LiveEvent } from './events'
 import * as live from './live'
 import type * as A from './schema'
 import {
@@ -49,6 +51,8 @@ export interface State {
   config: ApiConfig | null
   /** The last poll that failed, shown until one succeeds. */
   poll_error: string | null
+  /** The executions are being pushed (GET /events); false: they are polled. */
+  pushed: boolean
   /** The manager's last 24 hours (/stats/overview?since=, /stats/errors?since=); null in the
    * mock, before the first poll, or from a manager without those routes. */
   day: live.Day | null
@@ -74,6 +78,7 @@ let state: State = {
   source: 'probing',
   config: null,
   poll_error: null,
+  pushed: false,
   day: null,
   health: null,
   history: null,
@@ -492,12 +497,95 @@ let startedBy = { schedule: new Set<string>(), dlq: new Set<string>() }
 let watched: Execution[] = []
 
 async function pollExecutions() {
+  const asked = pushes
   const rows = await live.read.executions()
   const prev = new Map(state.executions.map((e) => [e.execution_id, e]))
-  const listed = rows.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq))
+  const listed = rows.map((r) => {
+    const known = prev.get(r.execution_id)
+    return known && pushedSince(r.execution_id, asked) ? known : live.toExecution(r, known, startedBy.schedule, startedBy.dlq)
+  })
   const ids = new Set(listed.map((e) => e.execution_id))
   // An execution opened by id that is older than the page keeps its place.
   commit({ executions: [...listed, ...watched.filter((e) => !ids.has(e.execution_id))], poll_error: null })
+}
+
+// ---- Live updates: GET /events -----------------------------------------------------------------
+
+/** How many events have come, and for each execution the one that last changed it: an answer
+ * asked for before an event is older than it, and must not undo it. */
+let pushes = 0
+const pushedAt = new Map<string, number>()
+const pushedSince = (id: string, asked: number) => (pushedAt.get(id) ?? 0) > asked
+
+const newestFirst = (a: Execution, b: Execution) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.execution_id.localeCompare(a.execution_id)
+
+function onEvent(event: LiveEvent) {
+  pushes += 1
+  if (event.name === 'execution') {
+    pushedAt.set(event.data.execution_id, pushes)
+    return applyStats(event.data)
+  }
+  const all = new Map(state.executions.map((e) => [e.execution_id, e]))
+  for (const row of event.data) {
+    pushedAt.set(row.execution_id, pushes)
+    all.set(row.execution_id, live.toExecution(row, all.get(row.execution_id), startedBy.schedule, startedBy.dlq))
+  }
+  commit({ executions: [...all.values()].sort(newestFirst), poll_error: null })
+}
+
+/** An execution's `/stats`, onto its row (or as a row of its own: a run older than the list). */
+function applyStats(s: A.ExecutionStats) {
+  const id = s.execution_id
+  const current = state.executions.find((e) => e.execution_id === id)
+  const next = live.withStats(current ?? live.toExecution(s, undefined, startedBy.schedule, startedBy.dlq), s)
+  if (!current) watched = [...watched.filter((e) => e.execution_id !== id), next]
+  commit({ executions: current ? state.executions.map((e) => (e.execution_id === id ? next : e)) : [...state.executions, next] })
+}
+
+/** The execution on the screen, whose stats the stream sends too. */
+let onScreen: string | null = null
+let stream: AbortController | null = null
+let reopen: number | undefined
+let failures = 0
+/** The API has no `/events` (a 404: an older one) or wants a sign-in: asked again only after one. */
+let refused = false
+
+/** Open the stream, in place of the one there is. One per tab, and none for a hidden tab: a
+ * browser opens six connections to a server at most, and every request needs one. */
+function openStream() {
+  window.clearTimeout(reopen)
+  stream?.abort()
+  stream = null
+  if (!isLive() || document.hidden || refused) return commit({ pushed: false })
+  const mine = new AbortController()
+  stream = mine
+  // From the first event on, not from the opening: a manager that cannot read its database opens
+  // the stream and then ends it.
+  const told = (event: LiveEvent) => {
+    if (stream !== mine) return
+    failures = 0
+    if (!state.pushed) commit({ pushed: true })
+    onEvent(event)
+  }
+  const ended = (err?: unknown) => {
+    if (stream !== mine) return
+    stream = null
+    commit({ pushed: false })
+    refused = err instanceof ApiError && (err.status === 404 || err.status === 401)
+    if (refused) return
+    // Polling goes on meanwhile. Longer each time, so a manager that is down is not hammered.
+    reopen = window.setTimeout(openStream, Math.min(30_000, 1000 * 2 ** failures))
+    failures += 1
+  }
+  followEvents(onScreen, told, mine.signal).then(() => ended(), ended)
+}
+
+/** Have the stream send `id`'s stats. Leaving one run's page for another's is one reopening. */
+function putOnScreen(id: string | null) {
+  onScreen = id
+  if (!isLive()) return
+  window.clearTimeout(reopen)
+  reopen = window.setTimeout(openStream, 0)
 }
 
 async function pollCatalog() {
@@ -592,6 +680,11 @@ export function start(): () => void {
   started = true
   let fast: number | undefined
   let slow: number | undefined
+  const seen = () => {
+    if (!isLive()) return
+    openStream()
+    if (!document.hidden) void refresh()
+  }
   void api<unknown>('/config')
     .then((cfg) => {
       if (!isConfig(cfg)) throw new Error('not the API')
@@ -605,12 +698,18 @@ export function start(): () => void {
     .then(() => {
       if (!isLive()) return startTicker()
       void refresh('all')
-      fast = window.setInterval(() => !document.hidden && void refresh(), 3000)
+      openStream()
+      document.addEventListener('visibilitychange', seen)
+      fast = window.setInterval(() => !document.hidden && !state.pushed && void refresh(), 3000)
       slow = window.setInterval(() => !document.hidden && void refresh('all'), 15000)
     })
   return () => {
     window.clearInterval(fast)
     window.clearInterval(slow)
+    document.removeEventListener('visibilitychange', seen)
+    window.clearTimeout(reopen)
+    stream?.abort()
+    stream = null
   }
 }
 
@@ -619,6 +718,8 @@ export function reloadLive() {
   if (isLive()) {
     void api<unknown>('/config').then((cfg) => isConfig(cfg) && commit({ config: cfg }), () => undefined)
     void refresh('all')
+    refused = false
+    openStream()
   }
 }
 
@@ -842,7 +943,13 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
             setFetched({ key, rows: page, next: answer.next_cursor, error: null })
           }, failed)
     void tick()
-    const t = window.setInterval(() => !document.hidden && void tick(), 3000)
+    let read = { pushes, at: Date.now() }
+    const t = window.setInterval(() => {
+      // Nothing changed since: only what no event tells (a purge, a page of older rows) is left.
+      if (document.hidden || (state.pushed && read.pushes === pushes && Date.now() - read.at < 15_000)) return
+      read = { pushes, at: Date.now() }
+      void tick()
+    }, 3000)
     return () => {
       alive = false
       window.clearInterval(t)
@@ -853,7 +960,9 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
     [liveMode, all, key, size],
   )
   const answered = fetched?.key === key ? fetched : null
-  const rows = mock ? mock.slice(0, size) : (answered?.rows ?? [])
+  // A row on the page is shown as it is now; the page itself is read again within 3 s.
+  const now = useMemo(() => new Map(all.map((e) => [e.execution_id, e])), [all])
+  const rows = mock ? mock.slice(0, size) : (answered?.rows ?? []).map((e) => now.get(e.execution_id) ?? e)
   const next = mock ? (mock.length > size ? mock[size - 1].execution_id : null) : (answered?.next ?? null)
   return {
     rows,
@@ -894,7 +1003,8 @@ export function findJob(e: Execution, jobId: string, page: Job[]): Job | null {
   return page.find((j) => j.job_id === jobId) ?? (isLive() ? null : mockFindJob(e, jobId))
 }
 
-/** Keep an open execution current: `/stats` every 2 s when live. 'missing' once it answers 404. */
+/** Keep an open execution current: its stats pushed, or `/stats` every 2 s while they are not.
+ * 'missing' once it answers 404. */
 export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' {
   const liveMode = useStore((s) => s.source === 'live')
   const probing = useStore((s) => s.source === 'probing')
@@ -903,23 +1013,23 @@ export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' {
   useEffect(() => {
     if (!liveMode || !id) return
     let alive = true
-    const tick = () =>
-      live.read.stats(id).then(
+    putOnScreen(id)
+    const tick = () => {
+      const asked = pushes
+      return live.read.stats(id).then(
         (s) => {
-          if (!alive) return
-          const current = state.executions.find((e) => e.execution_id === id)
-          const next = live.withStats(current ?? live.toExecution(s, undefined, startedBy.schedule, startedBy.dlq), s)
-          if (!current) watched = [...watched.filter((e) => e.execution_id !== id), next]
-          commit({ executions: current ? state.executions.map((e) => (e.execution_id === id ? next : e)) : [...state.executions, next] })
+          if (alive && !pushedSince(id, asked)) applyStats(s)
         },
         (err: unknown) => {
           if (alive && err instanceof ApiError && err.status === 404) setMissing(id)
         },
       )
+    }
     void tick()
-    const t = window.setInterval(() => !document.hidden && void tick(), 2000)
+    const t = window.setInterval(() => !document.hidden && !state.pushed && void tick(), 2000)
     return () => {
       alive = false
+      putOnScreen(null)
       window.clearInterval(t)
     }
   }, [liveMode, id])

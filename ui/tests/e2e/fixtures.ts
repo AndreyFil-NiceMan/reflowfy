@@ -2,7 +2,7 @@
 // so a crash the user would see as a blank panel is a failure here too.
 import { test as base, expect, type Page } from '@playwright/test'
 
-const API_ROUTE = /^\/(config|pipelines|executions|schedules|dlq|archive|stats)\b/
+const API_ROUTE = /^\/(config|pipelines|executions|events|schedules|dlq|archive|stats)\b/
 
 export const test = base.extend<{ errors: string[] }>({
   errors: [

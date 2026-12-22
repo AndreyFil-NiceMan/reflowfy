@@ -107,10 +107,25 @@ class TestUvicornLogConfig:
 
 
 def _serve(monkeypatch) -> List[Dict[str, Any]]:
-    import uvicorn
+    from reflowfy.core import serving
 
     served: List[Dict[str, Any]] = []
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: served.append({"app": app, **kw}))
+
+    def run(self: Any) -> None:
+        config = self.config
+        self.started = True
+        served.append(
+            {
+                "app": config.app,
+                "host": config.host,
+                "port": config.port,
+                "log_config": config.log_config,
+            }
+        )
+
+    monkeypatch.setattr(serving.StreamingServer, "run", run)
+    # Building a uvicorn Config applies its log config to the whole process.
+    monkeypatch.setattr(serving.uvicorn.Config, "configure_logging", lambda self: None)
     return served
 
 

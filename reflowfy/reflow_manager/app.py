@@ -116,6 +116,16 @@ def _include_analytics_routes() -> None:
 
 _include_analytics_routes()
 
+
+def _include_event_routes() -> None:
+    """``GET /events``: the executions as they change (the console's live updates)."""
+    from reflowfy.reflow_manager.event_routes import router as event_router
+
+    app.include_router(event_router)
+
+
+_include_event_routes()
+
 # Observability: expose Prometheus /metrics and instrument tracing.
 from fastapi import Response  # noqa: E402
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest  # noqa: E402
@@ -1110,8 +1120,6 @@ async def _shutdown() -> None:
 # Main entry point
 def main() -> None:
     """Run the FastAPI application."""
-    import uvicorn
-
     host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", "8001"))
 
@@ -1121,10 +1129,9 @@ def main() -> None:
         port,
         extra={"event": "service_listen"},
     )
-    from reflowfy.observability.access_log import uvicorn_log_config
+    from reflowfy.core.serving import serve
 
-    # The access log hides credentials passed as query parameters (pipeline params).
-    uvicorn.run(app, host=host, port=port, log_config=uvicorn_log_config())
+    serve(app, host, port)
 
 
 if __name__ == "__main__":

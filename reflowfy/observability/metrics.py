@@ -179,3 +179,11 @@ analytics_query_errors_total = Counter(
     "History queries ClickHouse did not answer",
     ["query"],
 )
+# The consoles following the executions live (GET /events on the manager), and what the one
+# read they share costs Postgres each round (reflow_manager/live_feed.py).
+live_streams = Gauge("reflowfy_live_streams", "Open live event streams")
+live_feed_read_seconds = Histogram(
+    "reflowfy_live_feed_read_seconds",
+    "Time one round of the live feed took to read the executions",
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5),
+)

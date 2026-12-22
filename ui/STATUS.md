@@ -1,4 +1,4 @@
-# Reflowfy UI: status (2026-12-19)
+# Reflowfy UI: status (2026-12-22)
 
 The plan is in [PLAN.md](PLAN.md) (UI plus ClickHouse, four backend phases and UI steps
 U0–U7). [BACKEND_GAPS.md](BACKEND_GAPS.md) has each screen's needs field by field. This page
@@ -36,6 +36,7 @@ passing.
 | 25 | Telemetry (ClickHouse phase 4b): an OpenTelemetry collector (compose profile `telemetry`, Helm `telemetry.enabled`) writes spans and scraped metrics to ClickHouse; `GET /analytics/jobs/{id}/trace` answers a job's span tree (and its failed runs'), `GET /analytics/system` CPU, memory and dropped log lines per process | `analytics/telemetry.py`, `analytics/telemetry_queries.py`, `reflow_manager/analytics_routes.py`, `templates/otel-collector.yaml` |
 | 26 | Telemetry in the console (U5): a job's drawer draws its trace (each step's bar, retries and failed records, and the failed run of a retried job), System lists each process's CPU, memory and dropped log lines, and "View logs in Kibana" opens Discover on the run's or job's lines over the time it ran, when `KIBANA_URL` is set (Helm `observability.kibanaUrl`, compose `.env`). The drawer's made-up "Worker log" is only in the demo now | `ui/src/components/JobTrace.tsx`, `ui/src/lib/spans.ts`, `ui/src/pages/System.tsx`, `helm/`, `templates/` | UI unit, Playwright live, unit, e2e |
 | 27 | The rest of the history panels: the Overview adds up every pipeline's jobs over 24 h, 7 or 30 days (success rate, failed attempts, records, the pipelines that failed most), the Pipelines list shows each one's success rate and p95 job time over 7 days (one read), and a job of a run Postgres no longer holds opens in the same drawer as a live one: each finished attempt, its errors, steps and trace | `ui/src/api/history.ts`, `ui/src/components/JobDetail.tsx`, `ui/src/pages/` (`Overview`, `Pipelines`, `ExecutionHistory`) | UI unit, Playwright live |
+| 28 | Live updates (U6): the manager's `GET /events` streams the executions as they change (one read a second for all consoles, only while one watches), the API passes it on, the console follows it over one stream per tab and polls when it is gone. The Settings page's "Live refresh" choice, which did nothing, is removed | `reflow_manager/live_feed.py`, `api/event_routes.py`, `core/serving.py`, `ui/src/api/events.ts`, `store.ts` | unit, e2e, distributed, UI unit, Playwright live |
 
 ## Waiting on you
 
@@ -48,7 +49,7 @@ The UI CI job was skipped at your request: the UI tests are run by hand (`cd ui 
 
 ## Next: phase 1 is done
 
-Every phase-1 item is in the table above, ClickHouse phase 2 (row 22), phase 3 (row 23) the console's history panels (U4, row 24) and its telemetry (U5, row 26). The history panels are complete with row 27. Next: live updates (U6).
+Every phase-1 item is in the table above, ClickHouse phase 2 (row 22), phase 3 (row 23) the console's history panels (U4, row 24) and its telemetry (U5, row 26). The history panels are complete with row 27. Live updates (U6) are row 28. Next: bring `main` in and merge `ui-feature`.
 
 ## Later: ClickHouse phases
 
@@ -57,7 +58,7 @@ Every phase-1 item is in the table above, ClickHouse phase 2 (row 22), phase 3 (
 | 2 | History sync from Postgres to ClickHouse (T1): **done**, row 22 | — |
 | 3 | `/analytics/*` on the API: slowest steps, jobs per day, top errors over 7/30 days | U4: **done**, row 24 |
 | 4 | Collector and traces (T2): **done**, row 25 | U5: **done**, row 26 |
-| — | Live updates (SSE) for running executions | U6: next |
+| — | Live updates (SSE): **done**, row 28 | U6: **done** |
 
 ## Known gaps (from reviews)
 

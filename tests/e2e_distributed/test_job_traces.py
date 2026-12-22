@@ -55,5 +55,10 @@ def test_a_child_runs_plan_links_to_the_workers_job_that_asked(
         carrier = manager.jobs(child["execution_id"])[0]["job_payload"]["metadata"]
         trace_id = carrier["traceparent"].split("-")[1]
         [plan] = [s for s in wait_for_span(trace_id, "plan") if s["name"] == "plan"]
-        links.update(link.split("-")[0] for link in plan["links"])
-    assert links == {j["stats"]["trace_id"] for j in manager.jobs(parent)}  # one job each
+        links.update(plan["links"])
+    asked = set()
+    for job in manager.jobs(parent):  # one child each
+        trace_id = job["stats"]["trace_id"]
+        [top] = [s for s in wait_for_span(trace_id, "process_job") if s["name"] == "process_job"]
+        asked.add(f"{trace_id}-{top['span_id']}")
+    assert links == asked

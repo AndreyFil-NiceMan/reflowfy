@@ -179,14 +179,21 @@ class TestInstrumentFastapi:
         monkeypatch.delenv("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS")
         monkeypatch.setenv("OTEL_PYTHON_EXCLUDED_URLS", "ready")
         tracing.instrument_fastapi(app)
-        assert instrumented == [(app, tracing.PROBE_URLS), (app, None), (app, None)]
+        assert instrumented == [(app, tracing.UNTRACED_URLS), (app, None), (app, None)]
 
     @pytest.mark.parametrize(
         "path, probe",
-        [("/health", True), ("/metrics", True), ("/system/health", False), ("/health/x", False)],
+        [
+            ("/health", True),
+            ("/metrics", True),
+            ("/events", True),
+            ("/events?execution=e", True),
+            ("/system/health", False),
+            ("/health/x", False),
+        ],
     )
-    def test_only_the_probes_are_left_out(self, path, probe):
-        assert bool(re.search(tracing.PROBE_URLS, f"http://api:8001{path}")) is probe
+    def test_only_the_probes_and_the_event_stream_are_left_out(self, path, probe):
+        assert bool(re.search(tracing.UNTRACED_URLS, f"http://api:8001{path}")) is probe
 
     def test_instrumentation_error_is_swallowed(self, monkeypatch):
         def boom(app: Any, **_: Any) -> None:

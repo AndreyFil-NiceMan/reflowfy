@@ -128,7 +128,8 @@ stats = ["trace_id", "trace_kept"]
 [[cover]]
 what = """A run's planning is a span of its own on the manager that every job of the run links
 to, across Kafka; the plan of a run started by start_pipeline links to the job that asked
-(pipeline_starts.traceparent)."""
+(pipeline_starts.traceparent, a column the manager adds: upgrade it before the workers, or a
+traced one cannot save its starts)."""
 source = [
     "reflowfy/reflow_manager/pipeline_runner.py",
     "reflowfy/reflow_manager/database.py",
@@ -302,10 +303,12 @@ arrived, or that has not finished or never ran, says which. With telemetry off b
 restart counted from 0), memory and dropped log lines per process, and the DLQ's depth. A span
 the collector stored twice (an insert retried) is answered once.
 
-The console reads both (outside the feature gates, same change): the job drawer
+The console reads both (outside the feature gates, same change), beside the history panels of
+the Overview (jobs, success rate and failures over 24 h to 30 days) and the pipelines list's
+success rate and p95: the job drawer
 (`ui/src/components/JobTrace.tsx`, also of a job only the history holds, `ExecutionHistory.tsx`) and
 the System page's processes. Their tests: `ui/tests/unit/spans.test.ts`, `page-execution-detail`,
-`page-system`, `page-overview`, `page-pipelines` (vitest), and `ui/tests/e2e/live/live.spec.ts` in a
+`page-system`, `page-overview`, `page-pipelines`, `page-settings`, `useHistory` (vitest), and `ui/tests/e2e/live/live.spec.ts` in a
 browser against the e2e stack."""
 source = [
     "reflowfy/analytics/telemetry_queries.py",
@@ -405,3 +408,62 @@ e2e_dist = [
 
 [cover.observability]
 none = "Two more reads through Queries.rows, which already times, counts and logs each query by name."
+
+[[cover]]
+what = """GET /events streams the executions as they change, as server-sent events: the manager
+reads them once a second for every open console together, only while one watches, and sends the
+rows that changed, with the stats of the run on the screen; the API passes the stream on with
+the token. A failed read ends the streams, so consoles poll until one opens again; a service
+told to stop ends its open streams first, so none holds the stop. Request spans leave it out."""
+source = [
+    "reflowfy/reflow_manager/live_feed.py",
+    "reflowfy/reflow_manager/event_routes.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/api/event_routes.py",
+    "reflowfy/api/app.py",
+    "reflowfy/core/serving.py",
+    "reflowfy/observability/metrics.py",
+    "reflowfy/observability/tracing.py",
+]
+unit = [
+    "tests/unit/test_live_feed.py::TestFeed::test_first_every_execution_then_only_what_changed",
+    "tests/unit/test_live_feed.py::TestFeed::test_the_run_asked_for_comes_with_its_stats",
+    "tests/unit/test_live_feed.py::TestFeed::test_an_unknown_execution_only_has_no_stats",
+    "tests/unit/test_live_feed.py::TestFeed::test_an_open_run_older_than_the_list_is_followed",
+    "tests/unit/test_live_feed.py::TestFeed::test_viewers_share_one_read_and_a_late_one_gets_everything",
+    "tests/unit/test_live_feed.py::TestFeed::test_a_slow_viewer_is_sent_the_latest_state_not_a_backlog",
+    "tests/unit/test_live_feed.py::TestFeed::test_the_jobs_of_an_ended_run_are_not_counted_again",
+    "tests/unit/test_live_feed.py::TestFeed::test_credentials_are_hidden",
+    "tests/unit/test_live_feed.py::TestFeed::test_a_quiet_stream_is_kept_open",
+    "tests/unit/test_live_feed.py::TestFeed::test_a_failed_read_ends_the_streams_and_a_new_one_starts_over",
+    "tests/unit/test_live_feed.py::TestFeed::test_open_streams_are_counted",
+    "tests/unit/test_live_feed.py::TestUntilExit::test_ends_when_the_source_ends",
+    "tests/unit/test_live_feed.py::TestUntilExit::test_a_source_that_raises_raises",
+    "tests/unit/test_live_feed.py::TestUntilExit::test_told_to_exit_it_ends_and_closes_its_source",
+    "tests/unit/test_live_feed.py::TestServer::test_an_open_stream_does_not_hold_the_shutdown",
+    "tests/unit/test_live_feed.py::TestServer::test_a_server_that_cannot_start_exits_as_uvicorn_does",
+    "tests/unit/test_live_feed.py::TestServer::test_ctrl_c_is_an_ordinary_stop",
+    "tests/unit/test_api_event_routes.py::test_the_stream_is_passed_on_with_the_token",
+    "tests/unit/test_api_event_routes.py::test_without_an_execution_none_is_asked_for",
+    "tests/unit/test_api_event_routes.py::test_a_stream_that_breaks_off_just_ends",
+    "tests/unit/test_api_event_routes.py::test_no_stream_from_the_manager_is_a_502",
+    "tests/unit/test_access_log.py::test_the_manager_serves_with_the_redacting_log_config",
+    "tests/unit/test_access_log.py::test_the_api_serves_with_the_redacting_log_config",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_only_the_probes_and_the_event_stream_are_left_out",
+]
+e2e = [
+    "tests/e2e/test_live_updates.py::test_a_run_is_told_from_start_to_end",
+    "tests/e2e/test_live_updates.py::test_the_run_on_the_screen_comes_with_its_stats",
+    "tests/e2e/test_live_updates.py::test_the_managers_metrics_count_the_streams",
+    "tests/e2e/test_live_updates.py::TestServicesStop::test_an_open_stream_does_not_hold_a_managers_stop",
+    "tests/e2e/test_live_updates.py::TestServicesStop::test_a_manager_that_dies_ends_the_stream",
+    "tests/e2e/test_live_updates.py::TestServicesStop::test_without_the_database_the_stream_ends_and_opens_again_with_it",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_live_updates.py::test_the_jobs_the_workers_finish_are_told_as_they_do",
+]
+e2e_exempt = { "reflowfy/core/serving.py:80-81" = "Ctrl-C in a terminal; the e2e services stop on SIGTERM; unit-tested (test_ctrl_c_is_an_ordinary_stop)", "reflowfy/core/serving.py:83" = "a server that cannot start (its port taken): the container would not come up; unit-tested (test_a_server_that_cannot_start_exits_as_uvicorn_does)", "reflowfy/api/event_routes.py:72-74" = "a manager from before the route, or with another token, during an upgrade; the e2e stack runs one version; unit-tested (test_no_stream_from_the_manager_is_a_502)" }
+
+[cover.observability]
+logs = ["live_feed_started", "live_feed_stopped", "live_feed_failed", "live_stream_unavailable", "live_stream_lost"]
+metrics = ["reflowfy_live_streams", "reflowfy_live_feed_read_seconds"]

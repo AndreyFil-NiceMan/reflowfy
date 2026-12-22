@@ -1024,6 +1024,7 @@ export interface Answers {
   'POST /dlq/jobs/{job_id}/dispatch': DispatchDLQResponse
   'POST /dlq/pipelines/{pipeline_name}/dispatch': DispatchDLQResponse
   'POST /dlq/schedule': DLQJobResponse
+  'GET /events': unknown
   'GET /executions': ExecutionSummary[]
   'POST /executions/{execution_id}/cancel': ExecutionAction
   'GET /executions/{execution_id}/errors': ErrorGroup[] | FailedJob[]
