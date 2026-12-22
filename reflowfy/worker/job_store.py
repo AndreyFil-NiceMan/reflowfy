@@ -199,6 +199,7 @@ class JobStore:
             Execution.execution_id == Job.execution_id,
             Execution.state == ExecutionState.PAUSED,
         )
+        due = or_(Job.next_attempt_at.is_(None), Job.next_attempt_at <= now)
         try:
             async with self._async_session() as db:
                 if stats is not None and stats.scheduler_url:
@@ -231,7 +232,7 @@ class JobStore:
                     .where(
                         Job.job_id == job_id,
                         Job.state.in_(JobState.UNSTARTED),
-                        or_(Job.next_attempt_at.is_(None), Job.next_attempt_at <= now),
+                        due,
                         ~paused,
                     )
                     .values(
@@ -258,9 +259,14 @@ class JobStore:
                 # its sends dispatched in groups, after the send, and leaves a pending job
                 # whose next_attempt_at is after the sends began (as for a job_retry
                 # retry); marked dispatched, it waited out the hour-long dispatch lease.
+                # A due job still unstarted was refused for the pause, whatever the
+                # execution's state is by now: asking only "is it paused?" again missed a
+                # /resume that landed in between, and nothing sent the job again.
                 handed_back = await db.execute(
                     update(Job)
-                    .where(Job.job_id == job_id, Job.state.in_(JobState.UNSTARTED), paused)
+                    .where(
+                        Job.job_id == job_id, Job.state.in_(JobState.UNSTARTED), or_(due, paused)
+                    )
                     .values(state=JobState.PENDING, updated_at=now, next_attempt_at=now)
                 )
                 if (getattr(handed_back, "rowcount", 0) or 0) == 1:

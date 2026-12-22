@@ -318,7 +318,11 @@ class TestMain:
         (call,) = served
         assert (call["host"], call["port"]) == ("127.0.0.1", 8123)
         assert isinstance(call["app"], FastAPI)
-        assert "/pipelines/app_main_pipeline/run" in call["app"].openapi()["paths"]
+        run_path = "/pipelines/app_main_pipeline/run"
+        with TestClient(call["app"]) as client:  # what uvicorn does: the app's own startup
+            assert run_path in client.get("/openapi.json").json()["paths"]
+        # Once: main() built every route too, and the startup built them all again.
+        assert [getattr(r, "path", "") for r in call["app"].routes].count(run_path) == 1
         # The access log hides credentials passed as query parameters.
         assert call["log_config"]["handlers"]["access"]["filters"] == ["redact_query"]
 

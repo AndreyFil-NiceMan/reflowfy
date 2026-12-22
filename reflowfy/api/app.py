@@ -243,16 +243,9 @@ def main() -> None:
     """Application entry point."""
     setup_logging(service_name="api")
 
+    # Its lifespan loads the pipelines and makes their routes. Done here as well, every
+    # route was built and registered twice, about a second of each start.
     app = create_app()
-
-    # Note: User must import their pipeline definitions before starting the server
-    # This triggers registration via metaclass
-    logger.info("Starting Reflowfy API (version %s)", __version__, extra={"event": "service_start"})
-
-    discover_and_load_pipelines()
-
-    # Setup routes after pipelines are registered
-    setup_pipeline_routes(app)
 
     host = os.getenv("API_HOST", "0.0.0.0")
     port = int(os.getenv("API_PORT", "8000"))

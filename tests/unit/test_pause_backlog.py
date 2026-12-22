@@ -112,6 +112,45 @@ async def test_a_handed_back_job_is_not_marked_dispatched_by_the_sends_that_prec
 
 
 @pytest.mark.real_claim
+@pytest.mark.parametrize("job_state", ["dispatched", "pending"])
+async def test_a_resume_landing_during_the_claim_never_strands_the_job(tmp_path, job_state):
+    # The claim was refused (paused) and /resume committed before the hand-back looked at
+    # the state again: neither matched, the job was skipped as a redelivery, and the loop's
+    # mark left it dispatched for the hour-long dispatch lease; the run hung one job short.
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+
+    from reflowfy.reflow_manager.job_manager import JobManager
+
+    url = await _db(tmp_path, "paused", job_state)
+    sent_after = datetime.now(timezone.utc).replace(tzinfo=None)
+    worker = WorkerExecutor(database_url=url)
+    resumed: List[str] = []
+    async with worker._async_session() as db:
+        engine = db.get_bind()
+
+    @event.listens_for(engine, "after_cursor_execute")
+    def resume_after_the_first_write(conn: Any, _cursor: Any, sql: str, *_: Any) -> None:
+        if sql.startswith("UPDATE jobs") and not resumed:
+            resumed.append(sql)
+            conn.exec_driver_sql("UPDATE executions SET state = 'running'")
+
+    try:
+        blocked_by = await worker._claim_job("j")
+    finally:
+        await worker.close()
+    assert resumed
+    assert blocked_by == PAUSED_EXECUTION  # decided once, by what the claim itself saw
+
+    sync_engine = create_engine(url.replace("+aiosqlite", ""))
+    with sessionmaker(bind=sync_engine)() as session:
+        jobs = JobManager(session)
+        jobs.mark_jobs_dispatched(["j"], sent_after=sent_after)
+        assert [job.job_id for job in jobs.get_pending_jobs("e", 10)] == ["j"]  # sent again
+    sync_engine.dispose()
+
+
+@pytest.mark.real_claim
 async def test_a_running_execution_still_claims(tmp_path):
     url = await _db(tmp_path, "running", "dispatched")
     worker = WorkerExecutor(database_url=url)

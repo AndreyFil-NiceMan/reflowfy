@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Tuple
 
 from tests.cli import conftest as cli_harness
 from tests.cli.conftest import Project, Result
+from tests.e2e.held_claim import refused_claims_held
 from tests.e2e_distributed.conftest import SINK_URL
 from tests.e2e_distributed.helpers import (
     Manager,
@@ -52,6 +53,7 @@ WORKER_LOGS_CMD = os.getenv(
     "for c in $(docker ps --format '{{.Names}}' | grep reflofy-e2e-worker); "
     'do docker logs --since 10m "$c" 2>&1; done',
 )
+DATABASE_URL = os.getenv("E2E_DIST_DATABASE_URL", "")
 PIPELINES = Path(__file__).parent / "pipelines" / "dist_review32_f_pipelines.py"
 TERMINAL = ("completed", "failed", "cancelled")
 # The harness points every proxy at a dead port; the live sink is reached directly.
@@ -154,6 +156,33 @@ def test_a_pause_hands_the_backlog_back_on_the_workers_and_logs_job_paused(
 
         assert manager.post(f"/executions/{execution}/resume").status_code == 200
         done = manager.wait(execution, states=TERMINAL, timeout=600)
+    finally:
+        manager.post(f"/executions/{execution}/cancel")  # 409 once finished
+
+    assert done["state"] == "completed", done
+    assert job_states(manager, execution) == {"completed": total}
+    assert_exactly_once(sink, channel, range(1, total + 1))
+
+
+def test_a_resume_that_lands_while_a_worker_hands_a_job_back_does_not_strand_it(
+    manager: Manager, sink: Sink, channel: str, params: Params
+) -> None:
+    """The worker's claim was refused for the pause, /resume committed, and the hand-back
+    found no paused execution: the job stayed dispatched with its message used up, and the
+    run waited out the hour-long dispatch lease."""
+    assert (
+        DATABASE_URL
+    ), "set E2E_DIST_DATABASE_URL (the deployment's Postgres as the tests reach it)"
+    total = 30
+    execution = ""
+    try:
+        with refused_claims_held(DATABASE_URL, channel) as wait_for_refused_claim:
+            execution = manager.run("dist_r8_backlog", params(total=total, slow_s=1.0))
+            manager.wait_jobs(execution, at_least=3)
+            assert manager.post(f"/executions/{execution}/pause").status_code == 200
+            wait_for_refused_claim(60)
+            assert manager.post(f"/executions/{execution}/resume").status_code == 200
+        done = manager.wait(execution, states=TERMINAL, timeout=180)
     finally:
         manager.post(f"/executions/{execution}/cancel")  # 409 once finished
 
