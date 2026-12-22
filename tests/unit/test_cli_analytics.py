@@ -153,8 +153,10 @@ def test_without_a_url_it_says_what_to_set(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_bad_settings_exit_2(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANALYTICS_RETENTION_DAYS", "soon")
+    monkeypatch.setenv("CLICKHOUSE_URL", "http://ch:8123")
     result = run("init")
     assert result.exit_code == 2 and "ANALYTICS_RETENTION_DAYS" in result.output
+    assert "docker compose exec" not in result.output  # an address is set: not the cause
 
 
 def test_an_unreachable_server_exits_1_naming_the_error_type(
