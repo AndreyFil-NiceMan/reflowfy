@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 
+from reflowfy import Destinations, Records
 from reflowfy.api.routes import create_pipeline_routes
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.runtime_params import RuntimeParams
@@ -15,7 +16,7 @@ class _Described(AbstractPipeline[RuntimeParams]):
     def define_transformations(self, records, runtime_params):  # type: ignore[no-untyped-def]
         return []
 
-    def define_destination(self, records, runtime_params):  # type: ignore[no-untyped-def]
+    def define_destination(self, records: Records, runtime_params: RuntimeParams) -> Destinations:
         raise NotImplementedError
 
 
