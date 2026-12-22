@@ -291,6 +291,42 @@ class TestARunThatEndedBeforeItsJobs:
 
 
 class TestLateRows:
+    def test_many_late_rows_go_in_batches_in_one_tick(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        """A cancel stamps every waiting job at once and commits them behind the
+        watermark: 150 000 rows went in one insert."""
+        add_execution(db)
+        add_job(db, "last", seconds=20)
+        sync = make_sync(factory, clickhouse, sync_batch=2)
+        sync.tick()
+        sent = len(clickhouse.tokens)
+        for i in range(4):
+            add_job(db, f"late{i}", seconds=5)
+        add_job(db, "new", seconds=21)
+        sync.tick()
+        jobs = [t for t in clickhouse.tokens[sent:] if t.endswith(":job_outcomes")]
+        assert len(jobs) == 3
+        assert clickhouse.ids("job_outcomes", "job_id") == sorted(
+            ["last", "new", *(f"late{i}" for i in range(4))]
+        )
+        assert mark(db, JOBS) == (NOW + timedelta(seconds=21), "new")
+
+    def test_late_rows_clickhouse_does_not_show_do_not_keep_the_tick(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        add_execution(db)
+        add_job(db, "last", seconds=20)
+        sync = make_sync(factory, clickhouse, sync_batch=1)
+        sync.tick()
+        sent = len(clickhouse.tokens)
+        for i in range(3):
+            add_job(db, f"late{i}", seconds=5)
+        monkeypatch.setattr(sync, "_present", lambda *_: set())
+        sync.tick()
+        jobs = [t for t in clickhouse.tokens[sent:] if t.endswith(":job_outcomes")]
+        assert len(jobs) == 4  # each of the overlap once ("last" too), then the tick ends
+
     def test_a_row_committed_behind_the_watermark_is_sent_once(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse
     ) -> None:
@@ -453,6 +489,66 @@ class TestLease:
         assert clickhouse.ids("job_outcomes", "job_id") == ["j0", "j1"]  # one batch, no more
         # The new holder reports the lag; this manager's gauge says nothing.
         assert metrics.analytics_sync_lag_seconds.collect()[0].samples == []
+
+    def _take_over(self, factory: Any) -> None:
+        with factory() as session:
+            session.execute(
+                update(AnalyticsSyncState)
+                .where(AnalyticsSyncState.stream == LEASE)
+                .values(owner="m2", heartbeat_at=analytics_sync.utc_now())
+            )
+            session.commit()
+
+    def test_a_manager_that_lost_the_lease_sends_nothing_of_the_next_stream(
+        self,
+        factory: Any,
+        db: Session,
+        clickhouse: FakeClickHouse,
+        monkeypatch: Any,
+        caplog: Any,
+    ) -> None:
+        add_execution(db)
+        add_job(db, "j1")
+        insert = clickhouse.insert
+
+        def slow(table: str, *args: Any) -> None:
+            insert(table, *args)
+            self._take_over(factory)  # the insert outlasted the lease
+
+        monkeypatch.setattr(clickhouse, "insert", slow)
+        caplog.set_level(logging.INFO, logger=analytics_sync.__name__)
+        make_sync(factory, clickhouse).tick()
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
+        assert "job_outcomes" not in clickhouse.rows  # m2's to copy
+        leases = [
+            r.holding for r in caplog.records if getattr(r, "event", "") == "analytics_sync_lease"
+        ]
+        assert leases == [True, False]
+        assert not [r for r in caplog.records if getattr(r, "event", "") == "analytics_sync_failed"]
+
+    def test_a_batch_the_next_holder_confirmed_does_not_clear_its_own(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        add_execution(db)
+        insert = clickhouse.insert
+
+        def slow(table: str, *args: Any) -> None:
+            insert(table, *args)
+            self._take_over(factory)
+            with factory() as session:  # m2 resent this batch and is sending the next
+                session.execute(
+                    update(AnalyticsSyncState)
+                    .where(AnalyticsSyncState.stream == EXECUTIONS)
+                    .values(pending_ids=["e2"], pending_to_ts=NOW, pending_token="m2s")
+                )
+                session.commit()
+
+        monkeypatch.setattr(clickhouse, "insert", slow)
+        make_sync(factory, clickhouse).tick()
+        state = db.execute(
+            select(AnalyticsSyncState).where(AnalyticsSyncState.stream == EXECUTIONS)
+        ).scalar_one()
+        assert (state.pending_token, state.pending_ids, state.watermark_ts) == ("m2s", ["e2"], None)
 
     def test_a_lease_left_on_this_host_is_freed_at_the_first_tick(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, caplog: Any

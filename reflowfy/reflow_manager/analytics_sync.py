@@ -307,6 +307,10 @@ class SchemaNotReady(RuntimeError):
     the manager never creates them, ``reflowfy analytics init`` (or a DBA) does."""
 
 
+class _LeaseLost(Exception):
+    """Another manager took the lease while this one was copying."""
+
+
 SCHEMA = "schema"  # the label of a sync stopped by a schema not ready
 
 
@@ -339,6 +343,8 @@ class AnalyticsSync(PeriodicTask):
         self._holding: Optional[bool] = None  # unknown until the first tick says
         self._schema_ready = False
         self._host_leases_freed = False
+        # The last late row this tick sent of the stream in hand: the next batch starts there
+        self._late_sent: Optional[Key] = None
         # Ticks started / finished, for catch_up: a caller waits for a tick that began
         # after it asked (one already running may have read before its jobs ended).
         self._ticks = threading.Condition()
@@ -405,13 +411,15 @@ class AnalyticsSync(PeriodicTask):
                     self._report_lag(db)
                     return
             for name in STREAMS:
+                self._late_sent = None
                 try:
                     while self._sync_once(db, self._streams[name]):
-                        # A long drain keeps the lease fresh; one lost meanwhile (this
-                        # manager stalled past it) is the new holder's to drain
-                        if not self._take_lease(db):
-                            self._stand_by()
-                            return
+                        pass
+                except _LeaseLost:
+                    db.rollback()
+                    self._note_lease(False)
+                    self._stand_by()
+                    return
                 except Exception as exc:
                     db.rollback()
                     # Checked again next tick: a table dropped since is then named, with
@@ -545,6 +553,23 @@ class AnalyticsSync(PeriodicTask):
         )
         db.commit()
         holding = bool(getattr(won, "rowcount", 0))
+        self._note_lease(holding)
+        return holding
+
+    def _renew_lease(self, db: Session) -> None:
+        """Before each batch goes, in the transaction that saves it as pending: a long copy
+        keeps the lease fresh, and a manager that stalled past it sends nothing more. The
+        next holder waits for this commit, so it finds the batch and resends it with its
+        token instead of making another of the same rows."""
+        kept = db.execute(
+            update(AnalyticsSyncState)
+            .where(AnalyticsSyncState.stream == LEASE, AnalyticsSyncState.owner == self.owner)
+            .values(heartbeat_at=utc_now())
+        )
+        if not getattr(kept, "rowcount", 0):
+            raise _LeaseLost
+
+    def _note_lease(self, holding: bool) -> None:
         if holding != self._holding:
             self._holding = holding
             logger.info(
@@ -552,7 +577,6 @@ class AnalyticsSync(PeriodicTask):
                 "copies on this manager" if holding else "is another manager's: standing by",
                 extra={"event": "analytics_sync_lease", "holding": holding, "owner": self.owner},
             )
-        return holding
 
     def _free_host_lease(self, db: Session) -> None:
         """Free a lease an earlier process on this host left (a container restart keeps
@@ -601,8 +625,9 @@ class AnalyticsSync(PeriodicTask):
             else None
         )
         batch = self.settings.sync_batch
-        new = stream.read(db, after_key(stream.ts, stream.id, watermark), batch)
-        late = self._late(db, stream, watermark) if watermark is not None else []
+        late = self._late(db, stream, watermark, batch) if watermark is not None else []
+        room = batch - len(late)
+        new = stream.read(db, after_key(stream.ts, stream.id, watermark), room) if room else []
         if new:
             end = new[-1].key
         elif late and watermark is not None:
@@ -624,14 +649,15 @@ class AnalyticsSync(PeriodicTask):
                 :48
             ]
         )
+        self._renew_lease(db)
         # Saved before the insert: a crash from here on resends these ids with this token.
         state.pending_ids = ids
         state.pending_to_ts, state.pending_to_id = end
         state.pending_token = token
         db.commit()
         self._insert(stream, reads, token)
-        self._advance(db, state, end, now)
-        if len(new) >= batch:
+        self._advance(db, stream, token, end, now, len(ids))
+        if len(reads) >= batch:
             metrics.analytics_sync_lag_seconds.labels(stream=stream.name).set(
                 max((now - end[0]).total_seconds(), 0.0)
             )
@@ -639,20 +665,27 @@ class AnalyticsSync(PeriodicTask):
         metrics.analytics_sync_lag_seconds.labels(stream=stream.name).set(0)
         return False
 
-    def _late(self, db: Session, stream: _Stream, watermark: Key) -> List[_Read]:
+    def _late(self, db: Session, stream: _Stream, watermark: Key, limit: int) -> List[_Read]:
         """Rows behind the watermark (within the overlap) that ClickHouse does not have:
         transactions that committed after a later one was copied. Told by their keys: this
-        looks at every row of the overlap each round, and nearly all are there already."""
+        looks at every row of the overlap each round, and nearly all are there already.
+        The first ``limit`` of them, or of those after the last ones this tick sent."""
         if self.settings.sync_overlap_seconds <= 0:
             return []
         low = watermark[0] - timedelta(seconds=self.settings.sync_overlap_seconds)
         overlap = and_(stream.ts >= low, _at_or_before(stream.ts, stream.id, watermark))
+        if self._late_sent is not None:
+            low = max(low, self._late_sent[0])
+            overlap = and_(overlap, after_key(stream.ts, stream.id, self._late_sent))
         keys = stream.keys(db, and_(stream.finished(), overlap))
         if not keys:
             return []
         present = self._present(stream, low, watermark[0])
-        missing = [id_ for ts, id_ in keys if (id_, _ms(ts)) not in present]
-        return stream.read(db, and_(stream.id.in_(missing), overlap), None) if missing else []
+        missing = sorted((ts, id_) for ts, id_ in keys if (id_, _ms(ts)) not in present)[:limit]
+        if not missing:
+            return []
+        self._late_sent = missing[-1]
+        return stream.read(db, and_(stream.id.in_([id_ for _, id_ in missing]), overlap), None)
 
     def _present(self, stream: _Stream, low: datetime, high: datetime) -> Set[Tuple[str, int]]:
         id_column, ts_column = stream.key_columns
@@ -666,19 +699,21 @@ class AnalyticsSync(PeriodicTask):
 
     def _resend(self, db: Session, stream: _Stream, state: AnalyticsSyncState) -> bool:
         """The batch a crash or timeout left unconfirmed: the same ids, the same token."""
-        ids = list(state.pending_ids or [])
+        ids, token = list(state.pending_ids or []), state.pending_token
         end: Key = (_required(state.pending_to_ts), state.pending_to_id or "")
         reads = stream.read(
             db, and_(stream.id.in_(ids), _at_or_before(stream.ts, stream.id, end)), None
         )
-        self._insert(stream, reads, state.pending_token or "")
+        self._renew_lease(db)
+        db.commit()
+        self._insert(stream, reads, token or "")
         logger.info(
             "Analytics sync resent an unconfirmed batch of %s (%d rows, same token)",
             stream.name,
             len(reads),
             extra={"event": "analytics_batch_resent", "stream": stream.name, "rows": len(reads)},
         )
-        self._advance(db, state, end, database_now(db))
+        self._advance(db, stream, token, end, database_now(db), len(ids))
         return True
 
     def _insert(self, stream: _Stream, reads: List[_Read], token: str) -> None:
@@ -718,22 +753,42 @@ class AnalyticsSync(PeriodicTask):
             },
         )
 
-    def _advance(self, db: Session, state: AnalyticsSyncState, end: Key, now: datetime) -> None:
-        previous = state.watermark_ts
-        if previous is None or (end[0], end[1]) > (previous, state.watermark_id or ""):
-            state.watermark_ts, state.watermark_id = end
-        rows = len(state.pending_ids or [])
-        state.pending_ids = None
-        state.pending_to_ts = state.pending_to_id = state.pending_token = None
-        state.synced_at = utc_now()
+    def _advance(
+        self, db: Session, stream: _Stream, token: Optional[str], end: Key, now: datetime, rows: int
+    ) -> None:
+        """The batch of ``token`` is in ClickHouse: move the watermark past it. Only while
+        it is still the pending one: a manager that took over meanwhile has sent it again
+        and gone on, and its own batch must stay pending."""
+        state = self._state(db, stream.name)
+        if state.watermark_ts is not None:
+            # A late batch, or one resent: the watermark never goes back
+            end = max(end, (state.watermark_ts, state.watermark_id or ""))
+        advanced = db.execute(
+            update(AnalyticsSyncState)
+            .where(
+                AnalyticsSyncState.stream == stream.name,
+                AnalyticsSyncState.pending_token == token,
+            )
+            .values(
+                watermark_ts=end[0],
+                watermark_id=end[1],
+                pending_ids=None,
+                pending_to_ts=None,
+                pending_to_id=None,
+                pending_token=None,
+                synced_at=utc_now(),
+            )
+        )
         db.commit()
+        if not getattr(advanced, "rowcount", 0):
+            raise _LeaseLost
         logger.info(
             "Analytics sync copied %d %s (by id, with every table's rows) to ClickHouse",
             rows,
-            state.stream,
+            stream.name,
             extra={
                 "event": "analytics_synced",
-                "stream": state.stream,
+                "stream": stream.name,
                 "rows": rows,
                 "lag_s": round(max((now - end[0]).total_seconds(), 0.0), 3),
             },
