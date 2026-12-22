@@ -281,7 +281,7 @@ def test_elastic_fetch_slice_paginates(monkeypatch):
     calls = {"n": 0}
 
     class _Client:
-        def search(self, body=None, size=None):
+        def search(self, body=None, size=None, **_):
             calls["n"] += 1
             if calls["n"] == 1:
                 return {
@@ -314,7 +314,7 @@ def test_elastic_fetch_single_job_scrolls_all_pages(monkeypatch):
     ]
 
     class _Client:
-        def search(self, index=None, body=None, scroll=None, size=None):
+        def search(self, index=None, body=None, scroll=None, size=None, **_):
             return pages[0]
 
         def scroll(self, scroll_id=None, scroll=None):
@@ -345,14 +345,14 @@ class _ScanES:
     def open_point_in_time(self, **k):
         return {"id": "PIT"}
 
-    def search(self, body=None, size=None):
+    def search(self, body=None, size=None, **_):
         self.searches += 1
         after = body.get("search_after") if body else None
         start = 0 if after is None else after[0] + 1
         hits = [
             {"sort": [i], "_source": {"i": i}} for i in range(start, min(start + size, self._n))
         ]
-        return {"hits": {"hits": hits}}
+        return {"hits": {"total": {"value": self._n}, "hits": hits}}
 
 
 def test_elastic_split_docs_per_job_one_doc_per_window(monkeypatch):
@@ -508,7 +508,7 @@ class _PitSpyES:
         self.opened.append(k.get("keep_alive"))
         return {"id": "PIT"}
 
-    def search(self, body=None, size=None):
+    def search(self, body=None, size=None, **_):
         if body and "pit" in body:
             self.searched.append(body["pit"]["keep_alive"])
         after = body.get("search_after") if body else None
@@ -517,7 +517,7 @@ class _PitSpyES:
             {"sort": [i], "_source": {"i": i}}
             for i in range(start, min(start + (size or 0), self._n))
         ]
-        return {"hits": {"hits": hits}}
+        return {"hits": {"total": {"value": self._n}, "hits": hits}}
 
 
 def test_elastic_split_pit_uses_pit_keep_alive_not_scroll(monkeypatch):

@@ -6,7 +6,6 @@ reads user 0 of it, and the API counts the calls.
 """
 
 from typing import Any, List
-from urllib.parse import quote
 
 from typing_extensions import Annotated, NotRequired, Required
 
@@ -33,14 +32,14 @@ class StepFetchParams(RuntimeParams, total=False):
     sql_url: Annotated[NotRequired[str], Param("A Postgres the workers reach", default=SQL)]
 
 
-def user(params: StepFetchParams, key: str) -> Any:
+def user(params: StepFetchParams, key: Any) -> Any:
     base = f"{params.get('sink_url', SINK)}/api/{params.get('run', '')}"
     return id_based_api_source(base, "/users/{id}", ids=[key])
 
 
 @transformation(per_record=True)
 async def dist_sf_user(record: Any, runtime_params: StepFetchParams) -> Any:
-    source = user(runtime_params, quote(str(record["id"]), safe=""))
+    source = user(runtime_params, record["id"])
     retry = RetryConfig(max_attempts=4, min_wait_seconds=0.1, multiplier=0.1)
     rows: Any = await source.with_retry(retry).fetch_async(runtime_params)
     return {**record, "name": rows[0]["data"]["name"]}

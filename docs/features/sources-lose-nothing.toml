@@ -1,0 +1,112 @@
+feature = "Sources lose no record: whole answers, one point in time, bounded waits, settings honoured"
+
+[[cover]]
+what = """Elasticsearch: a search, scroll page or count that a shard did not answer is an error, not a
+short result; snapshot windows are counted on, and composite pages read from, the point in time they
+are cut on; one no job reads is closed. Client settings reach every job, unknown ones are refused"""
+source = ["reflowfy/sources/elastic.py"]
+unit = [
+    "tests/unit/test_sources_lose_nothing.py::test_an_answer_missing_documents_is_an_error",
+    "tests/unit/test_sources_lose_nothing.py::test_skipped_shards_are_not_missing_documents",
+    "tests/unit/test_sources_lose_nothing.py::test_a_count_a_search_and_a_scroll_page_are_checked",
+    "tests/unit/test_sources_lose_nothing.py::test_documents_indexed_before_the_pit_opens_move_nothing_out",
+    "tests/unit/test_sources_lose_nothing.py::test_a_pit_that_turns_out_too_small_to_share_is_closed",
+    "tests/unit/test_sources_lose_nothing.py::test_one_job_opens_no_pit",
+    "tests/unit/test_sources_lose_nothing.py::test_slices_share_a_pit",
+    "tests/unit/test_sources_lose_nothing.py::test_a_plan_that_fails_closes_its_pit",
+    "tests/unit/test_sources_lose_nothing.py::test_a_bucket_that_appears_mid_run_pushes_none_out",
+    "tests/unit/test_sources_lose_nothing.py::test_a_composite_of_one_page_needs_no_pit",
+    "tests/unit/test_sources_lose_nothing.py::test_elasticsearch_client_settings_reach_every_job",
+    "tests/unit/test_sources_lose_nothing.py::test_a_setting_of_the_users_wins_over_the_default",
+    "tests/unit/test_sources_lose_nothing.py::test_an_unknown_elasticsearch_setting_is_refused",
+    "tests/unit/test_sources_lose_nothing.py::test_credentials_among_the_settings_are_hidden",
+    "tests/unit/test_elastic_edge_cases.py::test_scroll_fetch_reads_every_page_and_clears_the_scroll",
+    "tests/unit/test_elastic_edge_cases.py::test_sliced_plan_shares_one_pit_and_covers_every_doc_once",
+    "tests/unit/test_elastic_range_windows.py::test_every_document_read_exactly_once_with_ties_on_boundaries",
+    "tests/unit/test_elastic_range_windows.py::test_the_scan_plans_no_empty_last_window",
+    "tests/unit/test_elastic_source_gaps.py::test_a_pit_that_cannot_be_closed_does_not_fail_the_job",
+    "tests/unit/test_elastic_source_gaps.py::test_a_planning_pit_that_cannot_be_closed_does_not_fail_planning",
+    "tests/unit/test_elastic_source_gaps.py::test_a_pre_scan_that_runs_out_of_documents_plans_fewer_windows",
+    "tests/unit/test_source_split.py::test_elastic_split_docs_per_job_windows_partition_all_docs",
+    "tests/unit/test_step_fetch.py::TestInAStep::test_a_large_result_is_read_in_full",
+]
+e2e = [
+    "tests/e2e/test_sources_lossless.py::TestElasticsearch::test_documents_indexed_as_the_snapshot_opens_push_none_out",
+    "tests/e2e/test_sources_lossless.py::TestElasticsearch::test_a_snapshot_left_with_little_or_nothing",
+    "tests/e2e/test_sources_lossless.py::TestElasticsearch::test_a_bucket_that_appears_mid_run_pushes_none_out",
+    "tests/e2e/test_sources_lossless.py::TestElasticsearch::test_every_document_is_read_once",
+    "tests/e2e/test_sources_lossless.py::TestElasticsearch::test_buckets_that_fit_one_page_are_one_job",
+    "tests/e2e/test_sources_lossless.py::TestElasticsearch::test_a_failed_shard_fails_the_run",
+    "tests/e2e/test_sources_lossless.py::test_a_misspelt_setting_fails_the_run",
+    "tests/e2e/test_step_fetch.py::TestStepFetch::test_each_kind_of_step_reads_its_source",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_sources_lossless.py::test_documents_indexed_as_the_snapshot_opens_push_none_out",
+    "tests/e2e_distributed/test_sources_lossless.py::test_a_bucket_that_appears_mid_run_pushes_none_out",
+]
+e2e_exempt = { "reflowfy/sources/elastic.py:122-123" = "Elasticsearch refusing to close a PIT; unit-tested (test_elastic_source_gaps.py)", "reflowfy/sources/elastic.py:479" = "an https cluster with verify_certs=False: the stack's Elasticsearch is http; unit-tested (test_a_setting_of_the_users_wins_over_the_default)" }
+[cover.observability]
+none = "What was a silent short read is now a failed job whose error_type is SourceError, and says how many shards failed; range_windows_planned, source_planned and pit_close_error are unchanged."
+
+[[cover]]
+what = """SQL: connections time out and are kept alive by default, planning leaves none open,
+fractional ids below zero are read, text ids are refused"""
+source = ["reflowfy/sources/sql.py"]
+unit = [
+    "tests/unit/test_sources_lose_nothing.py::test_connection_defaults_fill_in_what_the_user_left_out",
+    "tests/unit/test_sources_lose_nothing.py::test_libpqs_own_connect_timeout_variable_is_left_alone",
+    "tests/unit/test_sources_lose_nothing.py::test_the_engine_is_built_with_them",
+    "tests/unit/test_sources_lose_nothing.py::test_planning_leaves_no_connection_open",
+    "tests/unit/test_sources_lose_nothing.py::test_a_database_in_memory_survives_planning",
+    "tests/unit/test_sources_lose_nothing.py::test_fractional_ids_are_all_read",
+    "tests/unit/test_sources_lose_nothing.py::test_ids_that_cannot_be_ranged_are_refused",
+    "tests/unit/test_step_fetch.py::TestInAStep::test_a_large_result_is_read_in_full",
+]
+e2e = [
+    "tests/e2e/test_sources_lossless.py::TestSql::test_fractional_ids_below_zero_are_all_read",
+    "tests/e2e/test_sources_lossless.py::TestSql::test_no_connection_is_left_open",
+    "tests/e2e/test_sources_lossless.py::TestSql::test_text_ids_are_refused",
+    "tests/e2e/test_step_fetch.py::TestStepFetch::test_each_kind_of_step_reads_its_source",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_sources_lossless.py::test_fractional_ids_below_zero_are_all_read",
+]
+e2e_exempt = { "reflowfy/sources/sql.py:479" = "PGCONNECT_TIMEOUT is not set in the stack's containers; unit-tested (test_libpqs_own_connect_timeout_variable_is_left_alone)" }
+[cover.observability]
+none = "A database that never answers is now an ordinary SourceError on the job; refused ids fail planning with a message naming the column."
+
+[[cover]]
+what = "S3: a download cut short is a retryable SourceError; client settings are used, unknown ones refused"
+source = ["reflowfy/sources/s3.py"]
+unit = [
+    "tests/unit/test_sources_lose_nothing.py::test_an_s3_body_cut_short_is_a_source_error",
+    "tests/unit/test_sources_lose_nothing.py::test_an_s3_listing_that_cannot_connect_is_a_source_error",
+    "tests/unit/test_sources_lose_nothing.py::test_s3_client_settings_reach_the_client",
+    "tests/unit/test_sources_lose_nothing.py::test_an_unknown_s3_setting_is_refused",
+    "tests/unit/test_sources_lose_nothing.py::test_credentials_among_the_settings_are_hidden",
+]
+e2e = [
+    "tests/e2e/test_sources_lossless.py::test_an_s3_object_cut_short_is_read_again",
+    "tests/e2e/test_sources_lossless.py::test_a_misspelt_setting_fails_the_run",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_sources_lossless.py::test_an_s3_object_cut_short_is_read_again",
+]
+[cover.observability]
+none = "The retry is logged and counted by the existing step_retry log, step_retries stat and reflowfy_step_retries_total."
+
+[[cover]]
+what = "API: an id is percent-encoded into the URL, so it asks for its own record"
+source = ["reflowfy/sources/api.py"]
+unit = [
+    "tests/unit/test_sources_lose_nothing.py::test_an_id_is_encoded_for_the_url_and_only_there",
+]
+e2e = [
+    "tests/e2e/test_sources_lossless.py::test_an_id_with_url_characters_asks_for_itself",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_sources_lossless.py::test_an_id_with_url_characters_asks_for_itself",
+    "tests/e2e_distributed/test_step_fetch.py::test_every_job_looks_its_records_up_on_its_worker",
+]
+[cover.observability]
+none = "The same request with a correct URL: no new outcome."
