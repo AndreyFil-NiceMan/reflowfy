@@ -376,11 +376,11 @@ def test_resume_in_local_mode_requeues_jobs_that_died_with_the_process(db, regis
     runner = _runner(db, _LocalDispatcher(db))
     seen: Dict[str, str] = {}
 
-    def fake_drive(*_args):
+    async def first_pass(*_args):
         seen.update(_states(db))
         return 0, 0, 0
 
-    monkeypatch.setattr(runner, "_drive_execution", fake_drive)
+    monkeypatch.setattr(runner, "_drive_step", first_pass)
     runner.resume_execution("e")
 
     assert seen[dispatched[0]] == "pending"

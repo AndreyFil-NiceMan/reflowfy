@@ -326,6 +326,45 @@ class JobManager:
         self.db.commit()
         return cancelled
 
+    def requeue_in_flight(self, execution_id: str) -> int:
+        """Put every dispatched or running job back in the queue. For a loop that holds the
+        lease in local mode only: there no job outlives the loop that started it."""
+        requeued = (
+            self.db.query(Job)
+            .filter(Job.execution_id == execution_id, Job.state.in_(JobState.IN_FLIGHT))
+            .update({"state": JobState.PENDING}, synchronize_session=False)
+        )
+        self.db.commit()
+        return requeued
+
+    def fail_unstarted_jobs(self, execution_id: str, error_message: str) -> int:
+        """Mark every job no worker has started ``failed`` with the error that ended their
+        run, unless the run has already ended. ``/retry-failed`` requeues them; left
+        ``pending`` under a failed run, nothing could."""
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        failed = (
+            self.db.query(Job)
+            .filter(
+                Job.execution_id == execution_id,
+                Job.state.in_(JobState.UNSTARTED),
+                exists().where(
+                    Execution.execution_id == execution_id,
+                    Execution.state.in_(ExecutionState.ACTIVE),
+                ),
+            )
+            .update(
+                {
+                    "state": JobState.FAILED,
+                    "error_message": error_message,
+                    "completed_at": now,
+                    "updated_at": now,
+                },
+                synchronize_session=False,
+            )
+        )
+        self.db.commit()
+        return failed
+
     def requeue_failed(self, execution_id: str, error_contains: Optional[str] = None) -> int:
         """Put an execution's failed jobs back in the queue for another go.
 
