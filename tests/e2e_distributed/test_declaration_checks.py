@@ -1,6 +1,6 @@
 """A mistake in a pipeline's code fails its job on a worker, with an error naming the hook.
 
-Pipelines: ``pipelines/dist_authoring_checks_pipelines.py``.
+Pipelines: ``pipelines/dist_declaration_checks_pipelines.py``.
 """
 
 import os

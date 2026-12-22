@@ -1,6 +1,6 @@
 """E2E: a mistake in a pipeline's code fails its run with an error naming the hook.
 
-Pipelines: ``tests/e2e/test_pipelines/authoring_checks_pipelines.py``. They send to the mock
+Pipelines: ``tests/e2e/test_pipelines/declaration_checks_pipelines.py``. They send to the mock
 HTTP server's ``/gaps/{run}/out``, one key per test.
 """
 

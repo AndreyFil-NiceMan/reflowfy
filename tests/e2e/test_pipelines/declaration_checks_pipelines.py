@@ -1,4 +1,4 @@
-"""E2E: pipelines whose code makes one authoring mistake (``test_authoring_checks.py``).
+"""E2E: pipelines whose code makes one authoring mistake (``test_declaration_checks.py``).
 
 - ``e2e_ac_mistakes``: ``scenario`` picks the mistake: a hook that returned None
   (``no_jobs``, ``no_destination``), ``should_apply_transformation`` returning None, a
@@ -8,7 +8,7 @@
 - ``e2e_ac_typed_list``: a parameter with a default that is not ``NotRequired``.
 
 A mistake that keeps a pipeline from registering is not here: it would be a problem of the
-whole project. ``tests/unit/test_authoring_checks.py`` has those.
+whole project. ``tests/unit/test_declaration_checks.py`` has those.
 """
 
 from typing import Any, Dict, List
