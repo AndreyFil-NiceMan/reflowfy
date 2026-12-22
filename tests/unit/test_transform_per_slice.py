@@ -6,8 +6,6 @@ row, read back for every slice. Now the row holds the ids. Same worker, database
 helpers as ``test_record_rate_parking.py``: slices of 5 records.
 """
 
-# ruff: noqa: F811 (fixtures of another module, taken as arguments)
-
 import json
 from types import SimpleNamespace
 from typing import Any, Dict, List
@@ -29,7 +27,7 @@ from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 from reflowfy.worker.parking import ParkPlan
 
 # As pytest names it (no package here): a second name would register its steps twice.
-from test_record_rate_parking import (  # noqa: F401 (fixtures)
+import test_record_rate_parking as parking_tests
     PIPE,
     RATE,
     _events,
@@ -46,6 +44,7 @@ from test_record_rate_parking import (  # noqa: F401 (fixtures)
 )
 
 pytestmark = pytest.mark.real_claim
+
 
 BIG = "x" * 10_000
 calls: List[Any] = []
