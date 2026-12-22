@@ -501,6 +501,13 @@ class TestInit:
         assert 'dev = [\n    "reflowfy[test]",\n]' in (root / "pyproject.toml").read_text()
         assert "uv add --dev" not in result.output + test_text
 
+    def test_an_older_project_is_told_how_to_get_the_test_tools(self, tmp_path):
+        (tmp_path / "old").mkdir()
+        (tmp_path / "old" / "pyproject.toml").write_text('[project]\nname = "old"\n')
+        result = cli("init", "old")
+        assert result.exit_code == 0, result.output
+        assert 'needs: uv add --dev "reflowfy[test]"' in " ".join(result.output.split())
+
     def test_rerun_keeps_existing_env_and_files(self, tmp_path):
         assert cli("init", "proj").exit_code == 0
         env = tmp_path / "proj" / ".env"

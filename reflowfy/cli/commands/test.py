@@ -537,7 +537,8 @@ def register(app: typer.Typer) -> None:
             "--verbose",
             "-v",
             count=True,
-            help="Show more: -v adds each job's steps, timings, params and full tracebacks; -vv adds all records",
+            help="Show more: -v adds each job's steps, timings, params and full tracebacks; "
+            "-vv adds all records",
         ),
         param: List[str] = typer.Option(
             [], "--param", "-p", help="Set a parameter: -p key=value (repeatable)"

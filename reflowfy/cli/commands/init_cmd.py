@@ -298,6 +298,11 @@ class {class_name}(AbstractPipeline):
                     "server is configured: reflowfy skill install --docs-url <address>."
                 )
 
+        # A project from before the dev group was scaffolded keeps its own pyproject.toml.
+        pyproject = target_dir / "pyproject.toml"
+        has_tools = pyproject.exists() and "reflowfy[test]" in pyproject.read_text()
+        add_tools = "" if has_tools else '; needs: uv add --dev "reflowfy\\[test]"'
+
         console.print(
             Panel(
                 f"""
@@ -318,7 +323,7 @@ Next steps:
   4. reflowfy new pipeline|source|destination|transformation <name>
   5. uv add <package>       (project dependencies; commit pyproject.toml + uv.lock)
   6. reflowfy test {name} --dry-run   (no Docker, fastest loop)
-  7. uv run pytest           (your pipeline tests)
+  7. uv run pytest           (your pipeline tests{add_tools})
   8. reflowfy run --build    (run the full stack locally)
   9. reflowfy deploy        (deploy to OpenShift, or Rancher/Kubernetes with --platform kubernetes)
 

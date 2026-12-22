@@ -57,7 +57,9 @@ def test_the_preview_adds_the_jobs_up_and_repeats_no_execution_id(project):
     assert short.out.count("✓ filter_active_users  100 → ") == 1, str(short)
     assert short.out.count("✓ add_processing_info") == 1
     logged = [line for line in short.out.splitlines() if " - INFO - " in line]
-    assert logged and not any("execution" in line for line in logged), logged
+    assert logged and not any(
+        "execution" in line or "pipeline_name=" in line for line in logged
+    ), logged
 
     each = project.cli("test", "my_pipeline", "--no-input", "--dry-run", "-v")
     assert each.out.count("✓ filter_active_users  10 → ") == 10, str(each)

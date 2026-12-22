@@ -289,8 +289,9 @@ def _emptied(step: AppliedStep) -> bool:
 def total_steps(job_steps: List[List[AppliedStep]]) -> List[StepTotal]:
     """The jobs' steps added up, in chain order: one line for ten jobs, not ten.
 
-    A step only some jobs have goes after the step it followed there. A step listed twice in the chain stays two lines, and so do the jobs that ran a step
-    and those whose ``should_apply_transformation`` declined it.
+    A step only some jobs have goes after the step it followed there. A step listed
+    twice in the chain stays two lines, and so do the jobs that ran a step and those
+    whose ``should_apply_transformation`` declined it.
     """
     totals: Dict[Tuple[str, int, bool], StepTotal] = {}
     order: List[Tuple[str, int, bool]] = []
@@ -352,7 +353,7 @@ def render_steps(report: BatchReport, opts: TestOptions, indent: str = "") -> No
 def _render_step_lines(totals: List[StepTotal], jobs: int, opts: TestOptions, indent: str) -> None:
     for total in totals:
         step = total.step
-        # A job that was dropped or failed earlier never reached the step.
+        # The others fetched nothing, ended before the step, or declined or never listed it.
         some = f" in {total.jobs} of {jobs} jobs" if total.jobs < jobs else ""
         if step.mode == SKIPPED_MODE:
             # Shown whatever the verbosity: "why didn't my step run?" is the question.

@@ -54,7 +54,10 @@ none = "a CLI command run by hand: it prints what it did and docker's output and
 what = """A new project's dev group has the test tools, so `uv run pytest` works right after
 `reflowfy init`; the images, which sync --no-dev, do not get them."""
 source = ["reflowfy/cli/commands/init_cmd.py", "reflowfy/cli/commands/new_cmd.py"]
-unit = ["tests/unit/test_cli_build_run_new.py::TestInit::test_scaffolds_a_project"]
+unit = [
+    "tests/unit/test_cli_build_run_new.py::TestInit::test_scaffolds_a_project",
+    "tests/unit/test_cli_build_run_new.py::TestInit::test_an_older_project_is_told_how_to_get_the_test_tools",
+]
 e2e = [
     "tests/e2e/cli/test_run_stack.py::test_the_locked_project_has_the_test_tools_and_the_images_do_not",
 ]
