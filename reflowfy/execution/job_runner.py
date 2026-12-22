@@ -37,6 +37,7 @@ from reflowfy.core.async_utils import (
     run_coroutine_sync,
     run_in_thread,
 )
+from reflowfy.core.authoring_checks import refuse_none
 from reflowfy.core.execution_context import ExecutionContext, build_flat_runtime_params
 from reflowfy.core.exceptions import (
     RecordValidationError,
@@ -344,9 +345,10 @@ async def resolve_destination_async(
     # Starts it asks for are tagged, so the worker can drop them if it calls it again.
     with pipeline_step("define_destination", name), origin_scope(ORIGIN_DEFINE_DESTINATION):
         # A list is several destinations: fan_out(...) sends every record to each.
-        destination = as_destination(
-            await call_hook(pipeline.define_destination, records, runtime_params)
-        )
+        produced = await call_hook(pipeline.define_destination, records, runtime_params)
+        if records:  # with nothing to send, `if records: return …` is a fair hook
+            refuse_none(pipeline.define_destination, produced)
+        destination = as_destination(produced)
     if not isinstance(destination, RecordDestination) or not records:
         return records, destination, None
     start = time.time()

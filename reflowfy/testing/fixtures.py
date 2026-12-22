@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import reflowfy
+from reflowfy.core.authoring_checks import refuse_none
 from reflowfy.core.literal import literal_params
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.secrets import is_sensitive_key, redact_config
@@ -385,7 +386,7 @@ def record_fixture(
         result = execute(
             fork,
             flat,
-            lambda: fork.define_jobs(flat),
+            lambda: refuse_none(fork.define_jobs, fork.define_jobs(flat)),
             session,
             send=False,
             limit=limit,

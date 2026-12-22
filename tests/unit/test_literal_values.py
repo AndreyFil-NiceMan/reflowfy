@@ -27,6 +27,7 @@ from reflowfy.core.literal import LiteralStr, own_records, unmark_records, unmar
 from reflowfy.core.planning import ResolvedPlan
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.secrets import decode_secret_refs, encode_secret_refs, redact_config
+from reflowfy.destinations.console import console_destination
 from reflowfy.execution.job_runner import run_job_records_async
 from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.sources.elastic import ElasticSource, elastic_source
@@ -165,7 +166,7 @@ class _Collect:
         return []
 
     def define_destination(self, records: List[Any], params: Dict[str, Any]) -> Any:
-        return None
+        return console_destination()
 
 
 def test_a_fetched_value_put_into_a_second_lookup_is_data():
@@ -188,6 +189,7 @@ async def test_a_resumed_jobs_records_are_data_in_define_destination():
 
         def define_destination(self, records: List[Any], params: Dict[str, Any]) -> Any:
             sent.extend(sent_id(term(v), params) for v in (records[0]["id"], params["who"]))
+            return console_destination()
 
     sent: List[Any] = []
     plan = ParkPlan(records=[{"id": EVIL}], runtime_params={"who": EVIL}, starts=[])
@@ -215,7 +217,7 @@ def push_pipelines():
             return []
 
         def define_destination(self, records: Any, runtime_params: Any) -> Any:
-            return None
+            return console_destination()
 
     class Planned(PushPipeline[RuntimeParams]):
         name = "ut_literal_planned"
@@ -228,7 +230,7 @@ def push_pipelines():
             return []
 
         def define_destination(self, records: Any, runtime_params: Any) -> Any:
-            return None
+            return console_destination()
 
     yield [Keys(), Planned()]
     for name in (Keys.name, Planned.name):
@@ -257,7 +259,7 @@ def test_a_default_is_the_authors_own_text_and_may_be_a_template():
             return []
 
         def define_destination(self, records: Any, runtime_params: Any) -> Any:
-            return None
+            return console_destination()
 
     try:
         plan = Defaulted().resolve({"env": "{{ 6*7 }}"})
