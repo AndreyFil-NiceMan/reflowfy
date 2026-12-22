@@ -28,9 +28,10 @@ If a required window cannot be saved, the job fails to protect unsent records.
 At 12 records per minute or below the manager allows one job in flight for that run
 and checks when the next token is due. The worker checks its budget
 before sending. A parked job frees the worker between windows. Raising or lifting
-the limit wakes parked jobs while preserving retry delays. PostgreSQL returns only
-the requested records on a limited resume and still processes the saved JSON on
-the server. Set `RECORD_RATE_PARK_SECONDS=0` to disable parking.
+the limit wakes parked jobs while preserving retry delays. A limited resume reads the
+job's whole saved plan and slices it in the worker: selecting the records in SQL cost
+PostgreSQL about 24 times the plan's size. With [chunk storage](parked-record-chunks.md)
+it reads only the chunks it needs. Set `RECORD_RATE_PARK_SECONDS=0` to disable parking.
 
 At higher rates workers use refill estimates to reduce empty requests and stagger
 repeated attempts under contention. Individual workers can receive unequal shares.

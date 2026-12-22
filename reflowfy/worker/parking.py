@@ -227,43 +227,19 @@ class JobParking(JobStore):
     async def _read_park_plan(
         self, job_id: str, offset: int, limit: Optional[int]
     ) -> Optional[ParkPlan]:
-        from sqlalchemy import JSON, Integer, select, text
+        from sqlalchemy import select
 
         async with self._async_session() as db:
-            if limit is not None and self._engine.dialect.name == "postgresql":
-                # Project only the requested window over the wire. Keep the original
-                # JSON and total intact for retries, a changed rate or another worker.
-                stmt = text("""
-                    SELECT json_build_object(
-                        'format', parked_records->'format',
-                        'record_count', parked_records->'record_count',
-                        'records', (SELECT json_agg(piece.value ORDER BY piece.ord)
-                            FROM (SELECT value, ord
-                                  FROM json_array_elements(parked_records->'records')
-                                       WITH ORDINALITY AS parts(value, ord)
-                                  ORDER BY ord OFFSET :start LIMIT :count) AS piece),
-                        'records_input', parked_records->'records_input',
-                        'runtime_params', parked_records->'runtime_params',
-                        'starts', parked_records->'starts'
-                    ) AS plan, stats, json_array_length(parked_records->'records') AS total
-                    FROM jobs WHERE job_id = :job_id
-                """).columns(plan=JSON, stats=JSON, total=Integer)
-                page = (
-                    await db.execute(stmt, {"job_id": job_id, "start": offset, "count": limit})
-                ).first()
-                if page is None:
-                    return None
-                value, stats, total = page
-            else:
-                row = (
-                    await db.execute(
-                        select(Job.parked_records, Job.stats).where(Job.job_id == job_id)
-                    )
-                ).first()
-                if row is None:
-                    return None
-                value, stats = row
-                total = None
+            # The whole column, sliced here. Projecting the window in SQL took PostgreSQL
+            # about 24 times the plan's size per resume (json_array_elements copies every
+            # record, and each -> de-TOASTs the column again); reading it takes 3 times.
+            row = (
+                await db.execute(select(Job.parked_records, Job.stats).where(Job.job_id == job_id))
+            ).first()
+            if row is None:
+                return None
+            value, stats = row
+            total = None
             if (
                 isinstance(value, dict)
                 and cast(Dict[str, Any], value).get("format") == record_chunks.FORMAT

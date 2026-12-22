@@ -230,6 +230,53 @@ async def test_managers_share_one_budget_across_restarts_and_reject_an_old_claim
         engine.dispose()
 
 
+@pytest.mark.parametrize("chunked", [False, True])
+async def test_a_large_parked_job_resumes_without_unpacking_it_in_postgres(
+    check_postgres, monkeypatch, chunked
+):
+    """200 records of 5 KB. Each resume used to run json_array_elements over all of them in
+    PostgreSQL, about 24 times the job's size in memory, to return one record."""
+    from sqlalchemy import event
+
+    from reflowfy.worker.parking import ParkPlan
+
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", "1" if chunked else "0")
+    run = uuid4().hex
+    records = [{"id": i, "pad": "x" * 5000} for i in range(200)]
+    engine = create_engine(SQL_CONNECTION_URL)
+    worker = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    try:
+        with Session(engine) as db:
+            db.add(Execution(execution_id=run, pipeline_name=run, state="running"))
+            db.flush()
+            db.add(
+                Job(job_id=run, execution_id=run, state="running", claimed_by=run, job_payload={})
+            )
+            db.commit()
+        assert await worker._save_park_plan(run, run, ParkPlan(records, {"p": 1}, []))
+        statements = []
+        event.listen(
+            worker._engine.sync_engine,
+            "before_cursor_execute",
+            lambda conn, cursor, statement, *_: statements.append(statement),
+        )
+        for sent in (0, 99, 199):
+            plan = await worker._load_park_plan(run, sent, 1)
+            assert plan is not None and plan.total == 200
+            assert plan.records[sent - plan.offset] == records[sent]
+            assert plan.runtime_params == {"p": 1}
+        reads = [s for s in statements if "parked_records" in s]
+        assert len(reads) == 3
+        assert not any("json_" in s for s in statements), statements
+    finally:
+        await worker.close()
+        with Session(engine) as db:
+            db.query(Job).filter_by(job_id=run).delete()
+            db.query(Execution).filter_by(execution_id=run).delete()
+            db.commit()
+        engine.dispose()
+
+
 async def test_checkpoint_reconnects_after_postgres_terminates_worker_backend(check_postgres):
     from sqlalchemy import event, text
     from reflowfy.worker.executor import _Park

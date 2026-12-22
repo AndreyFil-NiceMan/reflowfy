@@ -35,6 +35,7 @@ class DistRecordRateParams(RuntimeParams, total=False):
     ]
     total: Annotated[NotRequired[int], Param("Records to generate", default=240)]
     per_job: Annotated[NotRequired[int], Param("Records per job", default=20)]
+    pad: Annotated[NotRequired[int], Param("Extra characters in every record", default=0)]
 
 
 class DistRecordRate(AbstractPipeline[DistRecordRateParams]):
@@ -46,7 +47,7 @@ class DistRecordRate(AbstractPipeline[DistRecordRateParams]):
 
     def define_jobs(self, runtime_params: DistRecordRateParams) -> Iterator[Any]:
         records = [
-            {"id": i, "run": runtime_params["run"]}
+            {"id": i, "run": runtime_params["run"], "pad": "x" * runtime_params.get("pad", 0)}
             for i in range(1, runtime_params.get("total", 240) + 1)
         ]
         for part in chunk(records, runtime_params.get("per_job", 20)):

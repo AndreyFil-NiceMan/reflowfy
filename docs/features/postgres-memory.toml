@@ -1,0 +1,19 @@
+feature = "Bounded PostgreSQL memory for large plans and parked jobs"
+
+[[cover]]
+what = "Planning writes jobs in INSERTs bounded by bytes, not only by job count"
+source = ["reflowfy/reflow_manager/pipeline_runner.py"]
+unit = ["tests/unit/test_pipeline_runner_drive.py::test_planning_splits_a_batch_of_large_jobs_into_bounded_inserts"]
+e2e = ["tests/e2e/test_large_push.py::TestLargePush::test_a_plan_of_large_jobs_is_saved_in_bounded_inserts"]
+e2e_dist = ["tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_large_jobs_are_saved_in_bounded_inserts_and_arrive_once"]
+[cover.observability]
+logs = ["plan_bytes"]
+
+[[cover]]
+what = "Resuming a parked job reads its saved plan without unpacking it in PostgreSQL"
+source = ["reflowfy/worker/parking.py"]
+unit = ["tests/unit/test_park_chunks.py::test_resuming_never_unpacks_the_records_in_the_database"]
+e2e = ["tests/e2e/test_record_delivery.py::test_a_large_parked_job_resumes_without_unpacking_it_in_postgres"]
+e2e_dist = ["tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_job_of_large_records_resumes_at_its_position"]
+[cover.observability]
+none = "Same outcome read with a cheaper query; job_resumed already logs each resume and its position."
