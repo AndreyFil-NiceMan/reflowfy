@@ -87,7 +87,7 @@ class AddProcessingInfo(BaseTransformation):
     def apply(self, records: Records, runtime_params: Dict[str, Any]) -> Records:
         """Add processing information from context."""
         execution_id = runtime_params.get("execution_id", "unknown")
-        logger.info("Tagging %d records for execution %s", len(records), execution_id)
+        logger.info("Tagging %d records", len(records))
 
         for record in records:
             record["_processed_by"] = "reflowfy"

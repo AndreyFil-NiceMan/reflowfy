@@ -17,6 +17,12 @@ dependencies = [
     "reflowfy>={reflowfy_version}",
 ]
 
+[dependency-groups]
+# For `uv run pytest`; the images leave this group out.
+dev = [
+    "reflowfy[test]",
+]
+
 [tool.uv]
 # Your code lives under src/ and is loaded via PYTHONPATH; it is not a package.
 package = false

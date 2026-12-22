@@ -192,7 +192,46 @@ def commands(monkeypatch) -> List[Dict[str, Any]]:
     return recorded
 
 
+PORTS = [
+    ["docker", "compose", "port", "api", "8000"],
+    ["docker", "compose", "port", "reflow-manager", "8001"],
+]
+
+
 class TestRun:
+    def test_detached_says_where_the_stack_is(self, monkeypatch):
+        """The published ports are Compose's: the project may have changed them."""
+
+        def fake(cmd: List[str], **kwargs: Any) -> Any:
+            published = {"api": "0.0.0.0:9000\n[::]:9000\n", "reflow-manager": "[::]:9001\n"}
+            return subprocess.CompletedProcess(cmd, 0, stdout=published.get(cmd[3]))
+
+        monkeypatch.setattr(run_mod.subprocess, "run", fake)
+        result = cli("run", "-d")
+        assert result.exit_code == 0, result.output
+        assert "API:      http://localhost:9000\n" in result.output
+        assert "Swagger:  http://localhost:9000/docs" in result.output
+        assert "Manager:  http://localhost:9001" in result.output
+
+    def test_a_port_published_on_one_address_is_shown_with_it(self, monkeypatch):
+        monkeypatch.setattr(
+            run_mod.subprocess,
+            "run",
+            lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="10.0.0.5:8000\n"),
+        )
+        assert "API:      http://10.0.0.5:8000\n" in cli("run", "-d").output
+
+    @pytest.mark.parametrize("code, out", [(1, ""), (0, ":0\n")])
+    def test_a_service_that_is_not_there_has_no_address(self, monkeypatch, code, out):
+        monkeypatch.setattr(
+            run_mod.subprocess,
+            "run",
+            lambda cmd, **kw: subprocess.CompletedProcess(cmd, code * ("port" in cmd), stdout=out),
+        )
+        result = cli("run", "-d")
+        assert result.exit_code == 0, result.output
+        assert "localhost" not in result.output
+
     def test_up_in_foreground(self, commands):
         result = cli("run")
         assert result.exit_code == 0, result.output
@@ -201,14 +240,15 @@ class TestRun:
     def test_detach(self, commands):
         result = cli("run", "-d")
         assert result.exit_code == 0, result.output
-        assert [c["cmd"] for c in commands] == [["docker", "compose", "up", "-d"]]
+        assert [c["cmd"] for c in commands] == [["docker", "compose", "up", "-d"], *PORTS]
 
     def test_build_first_then_up(self, commands):
         result = cli("run", "--build", "--detach")
         assert result.exit_code == 0, result.output
         assert [c["cmd"] for c in commands] == [
-            ["docker", "compose", "build", "--no-cache"],
+            ["docker", "compose", "build"],  # with Docker's cache
             ["docker", "compose", "up", "-d"],
+            *PORTS,
         ]
         assert commands[0]["check"] is True
         assert "Build complete" in result.output
@@ -224,7 +264,7 @@ class TestRun:
         result = cli("run", "-b")
         assert result.exit_code == 1
         assert "Build failed" in result.output
-        assert seen == [["docker", "compose", "build", "--no-cache"]]
+        assert seen == [["docker", "compose", "build"]]
 
     def test_a_failed_up_exits_non_zero(self, monkeypatch):
         """It used to exit 0 whatever docker compose up returned."""
@@ -457,7 +497,16 @@ class TestInit:
         assert "sys.path.insert" in (root / "tests" / "conftest.py").read_text()
         test_text = (root / "tests" / "test_first.py").read_text()
         assert "from pipelines.first import FilterActiveUsers" in test_text
-        assert 'uv add --dev "reflowfy[test]"' in result.output
+        # The test tools are in the project already: nothing to add before `uv run pytest`.
+        assert 'dev = [\n    "reflowfy[test]",\n]' in (root / "pyproject.toml").read_text()
+        assert "uv add --dev" not in result.output + test_text
+
+    def test_an_older_project_is_told_how_to_get_the_test_tools(self, tmp_path):
+        (tmp_path / "old").mkdir()
+        (tmp_path / "old" / "pyproject.toml").write_text('[project]\nname = "old"\n')
+        result = cli("init", "old")
+        assert result.exit_code == 0, result.output
+        assert 'needs: uv add --dev "reflowfy[test]"' in " ".join(result.output.split())
 
     def test_rerun_keeps_existing_env_and_files(self, tmp_path):
         assert cli("init", "proj").exit_code == 0
