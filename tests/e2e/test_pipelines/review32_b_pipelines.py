@@ -15,8 +15,7 @@ params, never in this file (a traceback quotes source lines).
   ``hidden`` (``scenario="header"``), or whose ``auth_type`` is unknown
   (``scenario="auth"``, refused when the manager plans).
 - ``e2e_r32b_kafka_resume``: three records to a ``kafka_destination`` built with
-  ``max_request_size=4096``; the third is 20 kB, so the producer refuses it on hand-over
-  after the first two were acknowledged; three attempts.
+  ``max_request_size=4096``; the third is 20 kB, too large to send; three attempts.
 - ``e2e_r32b_in_flight``: twelve records through a ``@destination(per_record=True,
   concurrency=4)`` to a per-record ``api_destination`` on ``/items/{run}/{id}``: item 0
   answers 503 at once, the others after ``delay_ms``; two attempts.

@@ -246,6 +246,8 @@ class BaseDestination(ABC):
                 self.retry_config,
                 step=f"destination:{type(self).__name__}",
                 defaults=destination_defaults,
+                # A per-record API send retries each request itself.
+                final=lambda e: isinstance(e, DestinationError) and e.retried_by is self,
             )
 
     def __repr__(self) -> str:

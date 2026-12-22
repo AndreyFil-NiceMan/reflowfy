@@ -284,6 +284,68 @@ async def gap_log(run: str, name: str):
 
 
 # ============================================================================
+# Answers that go wrong, for the send-safety E2E tests
+# ============================================================================
+
+# (run, name) -> every request received: item, cookie header, answer, arrival time.
+safety_requests: Dict[str, List[Dict[str, Any]]] = {}
+TRICKLE_SECONDS = 60.0
+
+
+@app.api_route("/safety/{run}/{name}/{item_id}", methods=["PUT", "POST"])
+async def safety_endpoint(
+    run: str,
+    name: str,
+    item_id: str,
+    request: Request,
+    answer: str = "ok",
+    fail_once: str = "",
+):
+    """Store the item, then answer 200 as ``answer`` says: ``ok``; ``cut``, a body shorter
+    than its Content-Length; ``trickle``, a byte every 0.2 s for a minute. Every answer sets
+    a session cookie naming the item. ``fail_once`` (comma-separated ids) answers 503 with
+    ``Retry-After: 0`` to the first request for each of those."""
+    from fastapi.responses import JSONResponse, StreamingResponse
+
+    log = safety_requests.setdefault(f"{run}/{name}", [])
+    raw = await request.body()
+    failed = item_id in fail_once.split(",") and all(r["item_id"] != item_id for r in log)
+    log.append(
+        {
+            "at": time.time(),
+            "item_id": item_id,
+            "status": 503 if failed else 200,
+            "cookie": request.headers.get("cookie"),
+            "content_type": request.headers.get("content-type"),
+            "body": json.loads(raw) if raw else None,
+        }
+    )
+    if failed:
+        return JSONResponse({}, status_code=503, headers={"Retry-After": "0"})
+    headers = {"Set-Cookie": f"session=item-{item_id}; Path=/"}
+    if answer == "ok":
+        return JSONResponse({"stored": item_id}, headers=headers)
+
+    async def body():
+        yield b"{"
+        if answer == "cut":
+            raise ConnectionResetError("cut on purpose")  # the server drops the connection
+        end = time.time() + TRICKLE_SECONDS
+        while time.time() < end:
+            yield b" "
+            await asyncio.sleep(0.2)
+
+    if answer == "cut":
+        headers["Content-Length"] = "1000"
+    return StreamingResponse(body(), media_type="application/json", headers=headers)
+
+
+@app.get("/safety/{run}/{name}")
+async def safety_log(run: str, name: str):
+    return {"requests": safety_requests.get(f"{run}/{name}", [])}
+
+
+# ============================================================================
 # Main
 # ============================================================================
 

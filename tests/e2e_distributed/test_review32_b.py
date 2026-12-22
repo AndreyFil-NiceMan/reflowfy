@@ -13,9 +13,9 @@ false``) and print there; their output is read with ``E2E_DIST_WORKER_LOGS_CMD``
    the type only; a server answering HEAD with 501 is healthy and the records arrive;
 3. an unknown ``auth_type`` on an ``id_based_api_source`` fails the run at planning;
 4. a ``kafka_destination`` record that is not JSON fails the worker's job naming its type;
-5. ``kafka_destination`` retries send only the message the producer refused (the worker logs
-   ``2 already written``); a per-record ``api_destination`` whose record 0 fails lets the
-   requests in flight finish, so no record arrives twice, and the retry sends only the rest;
+5. a ``kafka_destination`` message over ``max_request_size`` fails the job at once, with no
+   retry; a per-record ``api_destination`` whose record 0 fails every attempt lets the
+   requests in flight finish, so no record arrives twice, and starts no new one;
 6. a ``RecordDestination`` whose instance sets ``concurrency = 0`` fails the worker's job;
 7. the worker's ``Job failed`` line and the exception it logs mask a database URL's
    password.
@@ -209,20 +209,17 @@ def test_a_kafka_record_that_is_not_json_names_its_type_on_a_worker(
 # --------------------------------------------------------------------------------
 
 
-def test_a_kafka_retry_on_a_worker_sends_only_the_message_not_acknowledged(
+def test_a_kafka_message_too_large_fails_the_workers_job_at_once(
     manager: Manager, params: Params
 ) -> None:
-    execution, job = _one_job(manager, "dist_r32b_kafka_resume", params(), "failed")
+    _, job = _one_job(manager, "dist_r32b_kafka_resume", params(), "failed")
 
     message = job["error_message"] or ""
-    assert "record 3 of 3" in message and "MessageSizeTooLarge" in message, job
+    assert "record 3 of 3 is" in message and "over max_request_size (4096)" in message, job
     stats: Dict[str, Any] = job["stats"] or {}
-    assert stats["step_retries"] == {"destination:KafkaDestination": 2}, stats
-    lines = _worker_lines("destination_retry_resumed", execution)
-    # Each retry sent the whole job again: the two acknowledged messages three times.
-    assert len(lines) == 2, lines
-    for line in lines:
-        assert "kafka_destination retry sends 1 of 3 records (2 already written)" in line, line
+    # Two retries of a message no retry can shrink, after the other two were written.
+    assert "step_retries" not in stats, stats
+    assert stats["error_type"] == "PermanentDestinationError", stats
 
 
 def test_a_per_record_failure_on_a_worker_lets_requests_in_flight_finish(
@@ -235,17 +232,15 @@ def test_a_per_record_failure_on_a_worker_lets_requests_in_flight_finish(
 
     assert "record 1 of 12" in (job["error_message"] or ""), job
     report = sink.report(channel)
-    # A request cancelled after the sink got it was left unmarked, and the retry sent
-    # that record again.
+    # A request cancelled after the sink got it was left unmarked, and sent again.
     assert report["duplicate_ids"] == 0, report
     received = sorted(int(i) for i in sink.ids(channel))
     assert 0 not in received, received
-    (line,) = _worker_lines("destination_retry_resumed", execution)
-    found = re.search(r"api_destination retry sends (\d+) of 12 records \((\d+) already", line)
-    assert found, line
-    resent, written = int(found.group(1)), int(found.group(2))
-    # Records 1-3 were in flight with 0 when it failed: all three finished and count.
-    assert written >= 3 and resent + written == 12, line
+    # Four at a time, a second each: 0 fails at about 1 s and again at 2 s. What was on the
+    # wire by then finished; the last records were never started.
+    assert {1, 2, 3} <= set(received) and len(received) < 11, received
+    (line,) = _worker_lines("api_requests_retried", execution)
+    assert "api_destination: 1 of 12 requests were retried" in line, line
 
 
 # --------------------------------------------------------------------------------

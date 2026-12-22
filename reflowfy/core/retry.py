@@ -109,7 +109,7 @@ class RetryConfig:
 
     Args:
         max_attempts: Calls in all, the first included (3 = up to 2 retries). 1 = no retry.
-        min_wait_seconds: Shortest wait between attempts.
+        min_wait_seconds: Shortest wait between attempts, after a ``Retry-After`` too.
         max_wait_seconds: Longest wait; also caps a server's ``Retry-After``.
         multiplier: Wait before retry ``n`` is ``multiplier * 2 ** (n - 1)``, kept
             between the two bounds.
@@ -119,7 +119,7 @@ class RetryConfig:
             ``None``: the step's defaults, minus any class ``retry_on`` names exactly.
 
     An error with a ``retry_after`` (seconds; an HTTP ``Retry-After``) waits that long
-    instead, up to ``max_wait_seconds``.
+    instead, within the same two bounds.
     """
 
     max_attempts: int = 3
@@ -158,9 +158,14 @@ class RetryConfig:
         for e in error_chain(error) if error is not None else []:
             retry_after = getattr(e, "retry_after", None)
             if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool):
-                return min(max(float(retry_after), 0.0), self.max_wait_seconds)
-        backoff = self.multiplier * (2 ** max(attempt - 1, 0))
-        return float(max(self.min_wait_seconds, min(backoff, self.max_wait_seconds)))
+                # "Retry-After: 0", or a date already past by our clock, is no reason to
+                # use up the attempts at once.
+                return self._bounded(float(retry_after))
+        # 2 ** 1023 is the largest power a float holds; past it the wait is long at its cap.
+        return self._bounded(self.multiplier * 2.0 ** min(max(attempt - 1, 0), 1023))
+
+    def _bounded(self, seconds: float) -> float:
+        return float(max(self.min_wait_seconds, min(seconds, self.max_wait_seconds)))
 
     def to_dict(self) -> Dict[str, Any]:
         """JSON form, carried in a job message for a source (exception classes by path)."""
@@ -270,8 +275,11 @@ async def retry_async(
     step: str,
     defaults: Callable[[], RetryDefaults] = step_defaults,
     log_level: int = logging.INFO,
+    final: Optional[Callable[[Exception], bool]] = None,
 ) -> T:
     """Await ``call()``, calling it again per ``config`` when it raises. ``None``: once.
+
+    An error ``final`` accepts is raised as it is (``call`` used up its own retries on it).
 
     Each attempt is an :func:`~reflowfy.core.start_buffer.attempt_scope`: a pipeline start
     it asked for is kept only if it succeeds.
@@ -286,6 +294,8 @@ async def retry_async(
             with attempt_scope():
                 return await call()
         except Exception as exc:
+            if final is not None and final(exc):
+                raise
             wait = _next_wait(config, resolved, step, attempt, exc, log_level)
             if wait is None:
                 raise
