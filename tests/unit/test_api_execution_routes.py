@@ -220,8 +220,22 @@ def test_errors_are_forwarded(client, monkeypatch, sent):
 
     assert (response.status_code, response.json()) == (200, rows)
     (request,) = sent
-    assert (request.method, request.url.raw_path) == ("GET", b"/executions/e%201/errors")
+    assert request.method == "GET"
+    assert request.url.raw_path == b"/executions/e%201/errors?limit=1000&offset=0"
     assert request.headers["authorization"] == "Bearer tok"
+    assert client.get("/executions/e/errors?limit=1001").status_code == 422
+
+
+def test_pages_of_errors_are_forwarded(client, monkeypatch, sent):
+    page: Any = {"items": [], "next_cursor": None}
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=page))
+
+    assert client.get("/executions/e%201/errors/page").json() == page
+    assert client.get("/executions/e/errors/page?limit=5&cursor=abc").json() == page
+
+    first, second = sent
+    assert first.url.raw_path == b"/executions/e%201/errors/page?limit=100"
+    assert dict(second.url.params) == {"limit": "5", "cursor": "abc"}
 
 
 def test_retry_failed_is_forwarded_with_its_filter(client, monkeypatch, sent):

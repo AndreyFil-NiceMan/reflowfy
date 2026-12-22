@@ -166,12 +166,14 @@ class JobManager:
         )
         return rows[:limit], len(rows) > limit
 
-    def get_job_errors(self, execution_id: str) -> List[Any]:
-        """Get legacy error rows without loading job payloads or other job data."""
+    def get_job_errors(self, execution_id: str, *, limit: int, offset: int = 0) -> List[Any]:
+        """Get legacy error rows, one page of them, without loading job payloads or other job data."""
         return (
             self.db.query(*_JOB_ERROR_COLUMNS)
             .filter(Job.execution_id == execution_id, Job.state == JobState.FAILED)
             .order_by(Job.created_at, Job.job_id)
+            .offset(offset)
+            .limit(limit)
             .all()
         )
 

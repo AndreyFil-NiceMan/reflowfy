@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, load_only
 
 from reflowfy.core.api_auth import BUDGET_PATH
 from reflowfy.execution.record_rate import LEASE_MAX
+from reflowfy.reflow_manager.database import DBRoute
 from reflowfy.store.models import Execution, Job, RateLimitState
 from reflowfy.store.rate_budget import reserve, version
 from reflowfy.store.states import ExecutionState, JobState
@@ -195,7 +196,7 @@ class RateScheduler:
             return result
 
 
-router = APIRouter()
+router = APIRouter(route_class=DBRoute)
 
 
 def _session() -> Session:
