@@ -56,23 +56,17 @@ async def test_startup_survives_the_dedup_sweeper_failing_to_start(
     assert app_module._db_ready is True
 
 
-def test_main_serves_the_app_on_the_configured_address(monkeypatch: pytest.MonkeyPatch) -> None:
-    import uvicorn
-
-    served: List[Any] = []
-    monkeypatch.setattr(
-        uvicorn,
-        "run",
-        lambda app, host, port, log_config: served.append((app, host, port, log_config)),
-    )
+def test_main_serves_the_app_on_the_configured_address(
+    monkeypatch: pytest.MonkeyPatch, served: List[Any]
+) -> None:
     monkeypatch.setenv("HOST", "127.0.0.1")
     monkeypatch.setenv("PORT", "9101")
 
     app_module.main()
 
-    ((app, host, port, log_config),) = served
-    assert (app, host, port) == (app_module.app, "127.0.0.1", 9101)
-    assert log_config["handlers"]["access"]["filters"] == ["redact_query"]
+    (call,) = served
+    assert (call["app"], call["host"], call["port"]) == (app_module.app, "127.0.0.1", 9101)
+    assert call["log_config"]["handlers"]["access"]["filters"] == ["redact_query"]
 
 
 def test_a_mode_override_selects_the_dispatcher(

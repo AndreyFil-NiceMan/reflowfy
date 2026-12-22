@@ -3,7 +3,7 @@
 
 import io
 import logging
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -106,29 +106,6 @@ class TestUvicornLogConfig:
         assert '"POST /run?api_token=*** HTTP/1.1" 200' in stream.getvalue()
 
 
-def _serve(monkeypatch) -> List[Dict[str, Any]]:
-    from reflowfy.core import serving
-
-    served: List[Dict[str, Any]] = []
-
-    def run(self: Any) -> None:
-        config = self.config
-        self.started = True
-        served.append(
-            {
-                "app": config.app,
-                "host": config.host,
-                "port": config.port,
-                "log_config": config.log_config,
-            }
-        )
-
-    monkeypatch.setattr(serving.StreamingServer, "run", run)
-    # Building a uvicorn Config applies its log config to the whole process.
-    monkeypatch.setattr(serving.uvicorn.Config, "configure_logging", lambda self: None)
-    return served
-
-
 def _has_the_filter(log_config: Any) -> bool:
     return (
         isinstance(log_config, dict)
@@ -137,10 +114,9 @@ def _has_the_filter(log_config: Any) -> bool:
     )
 
 
-def test_the_manager_serves_with_the_redacting_log_config(monkeypatch) -> None:
+def test_the_manager_serves_with_the_redacting_log_config(monkeypatch, served) -> None:
     import reflowfy.reflow_manager.app as manager_app
 
-    served = _serve(monkeypatch)
     monkeypatch.setenv("HOST", "127.0.0.1")
     monkeypatch.setenv("PORT", "9102")
 
@@ -151,10 +127,9 @@ def test_the_manager_serves_with_the_redacting_log_config(monkeypatch) -> None:
     assert _has_the_filter(call["log_config"])
 
 
-def test_the_api_serves_with_the_redacting_log_config(monkeypatch) -> None:
+def test_the_api_serves_with_the_redacting_log_config(monkeypatch, served) -> None:
     import reflowfy.api.app as api_app
 
-    served = _serve(monkeypatch)
     monkeypatch.setattr(api_app, "setup_logging", lambda service_name="api": None)
     monkeypatch.setattr(api_app, "discover_and_load_pipelines", lambda: None)
     monkeypatch.setattr(api_app, "setup_pipeline_routes", lambda app: None)

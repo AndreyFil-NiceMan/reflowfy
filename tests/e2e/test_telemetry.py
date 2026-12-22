@@ -47,8 +47,8 @@ def api(check_reflow_manager: Any) -> Iterator[httpx.Client]:
 
 @pytest.fixture(scope="module")
 def jobs(api: httpx.Client) -> List[Job]:
-    """One run of 12 jobs: the 2nd fails, the 3rd fails once and is retried."""
-    params = {"run": f"telemetry-{uuid.uuid4().hex[:8]}", "jobs": 12}
+    """One run of 32 jobs: the 2nd fails, the 3rd fails once and is retried."""
+    params = {"run": f"telemetry-{uuid.uuid4().hex[:8]}", "jobs": 32}
     params.update(fail_job=FAILING, retry_job=RETRIED)
     body = {"pipeline_name": "e2e_traces", "runtime_params": params}
     with httpx.Client(base_url=MANAGER_URL, timeout=60.0) as manager:
@@ -125,7 +125,7 @@ def test_a_retried_jobs_failed_run_is_asked_for_by_its_trace(
 
 
 def test_a_job_without_a_trace_says_why(api: httpx.Client, jobs: List[Job]) -> None:
-    # 10 ordinary jobs, each kept with a chance of a half (the retried one has its
+    # 30 ordinary jobs, each kept with a chance of a half: one is left out (the retried one has its
     # failed run's trace either way)
     job = next(
         j for j in jobs if not j["stats"]["trace_kept"] and not j["stats"].get("error_history")
