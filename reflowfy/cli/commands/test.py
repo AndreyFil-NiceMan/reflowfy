@@ -54,6 +54,7 @@ from reflowfy.cli.commands.preview_inputs import (
     collect_params,
     parse_param_flags,
     refuse_misspelled,
+    refuse_no_name,
     resolve_pipeline,
     split_fields,
 )
@@ -518,9 +519,11 @@ def register(app: typer.Typer) -> None:
     @app.command()
     def test(
         ctx: typer.Context,
-        pipeline: str = typer.Argument(
-            ...,
-            help="Pipeline name (e.g. my_pipeline) or file path (src/pipelines/my_pipeline.py)",
+        pipeline: Optional[str] = typer.Argument(
+            None,
+            show_default=False,
+            help="Pipeline name (e.g. my_pipeline) or file path "
+            "(src/pipelines/my_pipeline.py). Left out: lists the project's pipelines.",
         ),
         limit: int = typer.Option(
             100,
@@ -607,7 +610,7 @@ def register(app: typer.Typer) -> None:
         ),
     ) -> None:
         """
-        Test a pipeline locally without Docker.
+        Run one pipeline here, without Docker, and show what each step did.
 
         Resolves the pipeline by name (or file path), fetches a capped sample
         through the same execution core the worker uses, applies the
@@ -660,6 +663,8 @@ def register(app: typer.Typer) -> None:
         if cwd not in sys.path:
             sys.path.insert(0, cwd)
 
+        if pipeline is None:
+            refuse_no_name()
         resolved = resolve_pipeline(pipeline, no_input=no_input)
         refuse_misspelled(resolved)
         # The ids mean nothing after a preview, and the tested pipeline's name is on the

@@ -21,7 +21,7 @@ def register(app: typer.Typer) -> None:
         ),
     ) -> None:
         """
-        Verify deployment health.
+        Show whether a deployment's pods are running.
         """
         require_tool("kubectl", "check the deployment's pods")
         console.print("🔍 Checking Pod Status...")

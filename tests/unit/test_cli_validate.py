@@ -128,7 +128,7 @@ def test_no_pipelines_exits_1(validated):
     result = validate()
 
     assert result.exit_code == 1, result.output
-    assert "No pipelines found (is this a reflowfy project?)" in result.output
+    assert "No pipelines found" in result.output
     event = _event(validated)
     assert (event.__dict__["pipelines"], event.__dict__["problems"]) == (0, 0)
 

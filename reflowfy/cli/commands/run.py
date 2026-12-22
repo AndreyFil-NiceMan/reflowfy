@@ -46,7 +46,7 @@ def register(app: typer.Typer) -> None:
         detach: bool = typer.Option(False, "--detach", "-d", help="Run in background"),
     ) -> None:
         """
-        Run locally using Docker Compose (Dev Mode).
+        Run the whole stack on this machine with Docker Compose.
         """
         from rich.panel import Panel
 

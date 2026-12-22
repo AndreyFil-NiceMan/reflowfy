@@ -4,7 +4,7 @@ import sys
 import importlib.util
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, NoReturn, Optional, Sequence
 
 import typer
 from rich.markup import escape
@@ -13,6 +13,7 @@ if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotation
     from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.literal import literal_params
 from reflowfy.cli.select import UNSET, interactive, label, select
+from reflowfy.cli.project import components_dir, not_in_project
 from reflowfy.cli.utils import console, masked_value
 from reflowfy.execution.job_runner import preview_runtime_params
 
@@ -25,6 +26,14 @@ def _is_json_object(text: object) -> bool:
         return isinstance(json.loads(str(text)), dict)
     except ValueError:
         return False
+
+
+def did_you_mean(name: str, known: Iterable[str]) -> str:
+    """ " — did you mean 'x'?" for the known name closest to ``name``, or nothing."""
+    import difflib
+
+    close = difflib.get_close_matches(name, list(known), n=1)
+    return f" — did you mean '{close[0]}'?" if close else ""
 
 
 def _article(word: str) -> str:
@@ -143,6 +152,32 @@ def refuse_misspelled(pipeline: "AbstractPipeline[Any]") -> None:
         raise typer.Exit(1)
 
 
+def _say_where_the_project_is() -> None:
+    """After "no pipelines": a run in the wrong folder finds none, whatever the name."""
+    if components_dir() is None:
+        console.print(not_in_project(), style="yellow", markup=False, soft_wrap=True)
+
+
+def refuse_no_name() -> NoReturn:
+    """`reflowfy test` with no name: say which names there are. Exits 2, a usage
+    error, or 1 when a file of the project is broken."""
+    from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
+    from reflowfy.core.registry import pipeline_registry
+
+    discover_and_load_pipelines()
+    names = sorted(pipeline_registry.list_names())
+    console.print("[red]❌ Which pipeline? Run: reflowfy test <name>[/red]")
+    if names:
+        console.print("Pipelines in this project:")
+        for name in names:
+            console.print(f"  {name}", markup=False, highlight=False, soft_wrap=True)
+    check_project()
+    if not names:
+        console.print("[yellow]No pipelines found.[/yellow]")
+        _say_where_the_project_is()
+    raise typer.Exit(2)
+
+
 def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     """Find the pipeline named (or filed at) ``target``.
 
@@ -179,13 +214,13 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
         pipeline = pipeline_registry.get(target)
         if pipeline is not None:
             return pipeline
-        console.print(
-            f"[red]❌ No pipeline named '{escape(target)}'"
-            f"{escape(pipeline_registry.describe_missing(target))}[/red]"
-        )
         known = pipeline_registry.list_names()
+        why = pipeline_registry.describe_missing(target) or did_you_mean(target, known)
+        console.print(f"[red]❌ No pipeline named '{escape(target)}'{escape(why)}[/red]")
         if known:
             console.print(f"[dim]Registered pipelines: {', '.join(sorted(known))}[/dim]")
+        else:
+            _say_where_the_project_is()
         raise typer.Exit(1)
 
     if not pipelines:
@@ -271,14 +306,10 @@ def collect_params(
     declared = {param.name for param in parameters}
     undeclared = [k for k in supplied if k not in declared]
     if undeclared:
-        import difflib
-
         for key in undeclared:
-            close = difflib.get_close_matches(key, declared, n=1)
-            hint = f" — did you mean '{close[0]}'?" if close else ""
             console.print(
                 f"[red]❌ --param {escape(key)}: not a parameter of "
-                f"{escape(pipeline.name)}{escape(hint)}[/red]"
+                f"{escape(pipeline.name)}{escape(did_you_mean(key, declared))}[/red]"
             )
         console.print(f"[dim]Parameters: {escape(', '.join(sorted(declared)))}[/dim]")
         raise typer.Exit(2)

@@ -197,6 +197,14 @@ HTTP POST /run → API (FastAPI) ──┐
   and Elasticsearch lines keep them). `reflowfy run --build` uses Docker's cache; `run -d` prints
   the addresses `docker compose port` reports. The scaffolded `pyproject.toml` has `reflowfy[test]`
   in its `dev` group (the images sync `--no-dev`). Map: `docs/features/everyday-loop.toml`.
+  A project's root holds `src/pipelines/` (or `pipelines/` itself, for a project without `src/`; the
+  folder is `PIPELINE_MODULE`'s), or at least a `src/`: `cli/project.components_dir()`. Elsewhere `new` writes nothing and exits
+  1, and `new`, `test` and `validate` print `not_in_project()`: `Run: cd <the project>`, looking one
+  folder down, then up. `reflowfy test` with no name lists the pipelines (exit 2, or 1 when a file
+  of the project is broken);
+  `did_you_mean` is the one "closest name" hint. A new command needs a place in `main._BY_USE` (the
+  order of `--help`) and a first docstring line that fits one row. Map:
+  `docs/features/finding-your-way.toml`.
   `reflowfy deploy --platform openshift|kubernetes` (`DEPLOY_PLATFORM`, default `openshift`): both run the same `helm upgrade --install`; `openshift` then runs `oc expose` for the two Routes, `kubernetes` (Rancher, any cluster) never calls `oc`, passes `--api-host`/`--manager-host`/`--ingress-class`/`--ingress-tls-secret` to the chart's `ingress.*` (`templates/ingress.yaml`, rendered only for the hosts given) and turns on `postgresql.primary.podSecurityContext` (fsGroup): without it the Bitnami image cannot create its data directory on a root-owned volume (seen on k3s; OpenShift's SCC supplies the group). Only the pod context: the container one makes the root filesystem read-only, untested with the official `postgres` image `.env` names. Helm stays the installer rather than `helm template | kubectl apply`: the chart's `lookup` keeps the rate-scheduler token across upgrades. Map: `docs/features/deploy-kubernetes.toml`.
 - **`reflowfy/sources/`, `destinations/`, `transformations/`** — built-in connectors plus the `@transformation` and `@destination(per_record=True)` decorators (see "Decorators" below). `factories/` builds connector instances from serialized config.
 - **`reflowfy/execution/`** — the per-job core shared by the worker and `reflowfy test` (`job_runner.py`, `transformation_runner.py`), content dedup, and `DistributedExecutor` (the API's one client for the manager's `/run`: every route shares it and each call names its `mode`; `local` makes the manager use `LocalDispatcher`; its result is an `ExecutionStatus` with `store.states` string states).

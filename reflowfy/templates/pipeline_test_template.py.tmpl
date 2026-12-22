@@ -6,7 +6,7 @@ the same code the worker runs, on records you supply, and keeps what it would
 have sent in memory.
 """
 
-from pipelines.__PIPELINE_MODULE__ import FilterActiveUsers
+from pipelines.__PIPELINE_MODULE__ import filter_active_users
 
 from reflowfy.testing import apply_transformation, assert_ok, make_records, run_pipeline
 
@@ -18,7 +18,7 @@ from reflowfy.testing import apply_transformation, assert_ok, make_records, run_
 def test_filter_active_users_keeps_only_active_records():
     records = make_records([{"id": 1, "active": True}, {"id": 2, "active": False}])
 
-    out, _ = apply_transformation(FilterActiveUsers(), records)
+    out, _ = apply_transformation(filter_active_users, records)
 
     assert out == [{"data": {"id": 1, "active": True}}]
 
@@ -40,7 +40,6 @@ def test_pipeline_end_to_end():
     assert_ok(result)
     assert len(result.sent) == 1  # the inactive user was filtered out
     assert result.sent[0]["data"]["first_name"] == "ADA"
-    assert result.sent[0]["_processed_by"] == "reflowfy"
 
 
 # A step that calls an HTTP API? Answer for it with the `mock_http` fixture; any
