@@ -24,6 +24,7 @@ from reflowfy.observability.logging import setup_logging
 from reflowfy.observability.tracing import init_tracing, instrument_fastapi, shutdown_tracing
 from reflowfy.api.routes import create_pipeline_routes, pipeline_folder, pipeline_route_base
 from reflowfy.api.manager_proxy import router as manager_router
+from reflowfy.api.event_routes import router as event_router
 from reflowfy.api.execution_routes import router as execution_router
 from reflowfy.api.schedule_routes import router as schedule_router
 from reflowfy.api.ui import mount_ui
@@ -98,6 +99,8 @@ def create_app() -> FastAPI:
     # The rest of executions, stats and the DLQ, forwarded to the manager: the UI talks to
     # the API only
     app.include_router(manager_router)
+    # The executions as they change, streamed from the manager
+    app.include_router(event_router)
     # The web UI's built files at /ui, when REFLOWFY_UI_DIR names them
     mount_ui(app)
 
@@ -238,8 +241,6 @@ def setup_pipeline_routes(app: FastAPI) -> None:
 
 def main() -> None:
     """Application entry point."""
-    import uvicorn
-
     setup_logging(service_name="api")
 
     app = create_app()
@@ -264,10 +265,9 @@ def main() -> None:
     )
 
     # Start server
-    from reflowfy.observability.access_log import uvicorn_log_config
+    from reflowfy.core.serving import serve
 
-    # The access log hides credentials passed as query parameters (pipeline params).
-    uvicorn.run(app, host=host, port=port, log_config=uvicorn_log_config())
+    serve(app, host, port)
 
 
 if __name__ == "__main__":

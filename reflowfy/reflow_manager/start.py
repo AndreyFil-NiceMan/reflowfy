@@ -123,7 +123,7 @@ def start_in_background(
     on_thread_of_its_own(execution_id, drive)
 
 
-def on_thread_of_its_own(execution_id: str, target: Callable[[], None]) -> None:
+def on_thread_of_its_own(execution_id: str, target: Callable[[], None]) -> threading.Thread:
     """Run ``target`` (an execution's planning and dispatch loop) on a daemon thread.
 
     Never a request's ``BackgroundTask`` or the loop's default executor: uvicorn's
@@ -144,6 +144,7 @@ def on_thread_of_its_own(execution_id: str, target: Callable[[], None]) -> None:
     with _runs_lock:
         _runs.add(thread)
     thread.start()
+    return thread
 
 
 def stop_runs(timeout: float) -> int:

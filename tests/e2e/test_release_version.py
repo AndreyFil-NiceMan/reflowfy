@@ -9,10 +9,10 @@ from tests.e2e.conftest import API_URL, REFLOW_MANAGER_URL
 def test_the_api_reports_the_released_version() -> None:
     response = httpx.get(f"{API_URL}/health", timeout=10)
     assert response.status_code == 200
-    assert response.json()["version"] == reflowfy.__version__ == "1.1.17"
+    assert response.json()["version"] == reflowfy.__version__ == "1.1.18"
 
 
 def test_the_manager_reports_the_released_version(check_reflow_manager: None) -> None:
     response = httpx.get(f"{REFLOW_MANAGER_URL}/health", timeout=10)
     assert response.status_code == 200
-    assert response.json()["version"] == reflowfy.__version__ == "1.1.17"
+    assert response.json()["version"] == reflowfy.__version__ == "1.1.18"

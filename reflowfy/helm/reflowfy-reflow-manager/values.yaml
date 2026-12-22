@@ -1,3 +1,7 @@
+dbPool:
+  size: 5
+  maxOverflow: 5
+
 replicaCount: 1
 # On SIGTERM the manager hands its runs over (RUN_STOP_TIMEOUT_SECONDS, 20) and lets
 # lifecycle hooks in flight finish (HOOK_TIMEOUT_SECONDS + 5): keep this above both.

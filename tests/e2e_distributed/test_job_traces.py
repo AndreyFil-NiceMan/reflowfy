@@ -48,12 +48,20 @@ def test_the_rows_say_which_traces_the_workers_exported(manager: Manager, params
 def test_a_child_runs_plan_links_to_the_workers_job_that_asked(
     manager: Manager, params: Params
 ) -> None:
-    parent = manager.run("dist_start_parent", params(total=40, per_job=20, via="destination"))
+    # Jobs of more than 5 s: their traces are kept whatever the sample.
+    parent = manager.run(
+        "dist_start_parent", params(total=40, per_job=20, via="destination", slow_s=5.5)
+    )
     assert manager.wait(parent)["state"] == "completed"
     links = set()
     for child in wait_children(manager, parent, runs=2):
         carrier = manager.jobs(child["execution_id"])[0]["job_payload"]["metadata"]
         trace_id = carrier["traceparent"].split("-")[1]
         [plan] = [s for s in wait_for_span(trace_id, "plan") if s["name"] == "plan"]
-        links.update(link.split("-")[0] for link in plan["links"])
-    assert links == {j["stats"]["trace_id"] for j in manager.jobs(parent)}  # one job each
+        links.update(plan["links"])
+    asked = set()
+    for job in manager.jobs(parent):  # one child each
+        trace_id = job["stats"]["trace_id"]
+        [top] = [s for s in wait_for_span(trace_id, "process_job") if s["name"] == "process_job"]
+        asked.add(f"{trace_id}-{top['span_id']}")
+    assert links == asked

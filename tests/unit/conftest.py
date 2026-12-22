@@ -216,3 +216,29 @@ def _cli_leaves_no_trace(request):
         pipeline_registry._pipelines.update(saved_pipelines)
         pipeline_registry._failures.clear()
         pipeline_registry._failures.update(saved_failures)
+
+
+@pytest.fixture
+def served(monkeypatch):
+    """What each service's ``main()`` would serve (app, host, port, log_config): the server
+    is built as in production and not run."""
+    from reflowfy.core import serving
+
+    calls = []
+
+    def run(self):
+        config = self.config
+        self.started = True
+        calls.append(
+            {
+                "app": config.app,
+                "host": config.host,
+                "port": config.port,
+                "log_config": config.log_config,
+            }
+        )
+
+    monkeypatch.setattr(serving.StreamingServer, "run", run)
+    # Building a uvicorn Config applies its log config to the whole process.
+    monkeypatch.setattr(serving.uvicorn.Config, "configure_logging", lambda self: None)
+    return calls

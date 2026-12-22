@@ -1,11 +1,14 @@
 """FastAPI application for ReflowManager service."""
 
+import base64
+import binascii
+import json
 import logging
 import os
 import socket
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, AsyncGenerator, Callable, Dict, List, Literal, Optional, Tuple
+from typing import Any, AsyncGenerator, Callable, Dict, List, Literal, Optional, Tuple, cast
 from fastapi import FastAPI, HTTPException, Depends, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -75,8 +78,14 @@ logger = logging.getLogger("reflowfy.reflow_manager.app")
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Run startup initialization and graceful shutdown around the app's lifetime."""
     await _startup()
-    yield
-    await _shutdown()
+    from reflowfy.reflow_manager.supervisor import supervise
+
+    try:
+        # Stopped first: a run it took over during _shutdown would miss the hand-over.
+        async with supervise(SessionLocal):
+            yield
+    finally:
+        await _shutdown()
 
 
 app = FastAPI(
@@ -115,6 +124,16 @@ def _include_analytics_routes() -> None:
 
 
 _include_analytics_routes()
+
+
+def _include_event_routes() -> None:
+    """``GET /events``: the executions as they change (the console's live updates)."""
+    from reflowfy.reflow_manager.event_routes import router as event_router
+
+    app.include_router(event_router)
+
+
+_include_event_routes()
 
 # Observability: expose Prometheus /metrics and instrument tracing.
 from fastapi import Response  # noqa: E402
@@ -555,7 +574,7 @@ def _listed(name: str, value: Optional[str], allowed: Tuple[str, ...]) -> List[s
 
 
 @app.get("/executions", response_model=List[ExecutionSummary], response_model_exclude_unset=True)
-async def list_executions(
+def list_executions(
     pipeline: Optional[str] = None,
     state: Optional[str] = Query(None, description="One state, or several comma-separated"),
     triggered_by: Optional[str] = Query(
@@ -613,12 +632,84 @@ def _live_row(manager: ReflowManager, execution: Any) -> Dict[str, Any]:
 # ===== Jobs =====
 
 
+def _validate_job_state(state: Optional[str]) -> None:
+    if state is not None and state not in JobState.ALL:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unknown job state '{state}': one of {', '.join(sorted(JobState.ALL))}",
+        )
+
+
+def _decode_job_cursor(cursor: Optional[str]) -> Optional[Tuple[datetime, str]]:
+    if cursor is None:
+        return None
+    try:
+        values = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
+        if not isinstance(values, list) or len(cast(List[Any], values)) != 2:
+            raise ValueError("expected a timestamp and job ID")
+        created_at, job_id = cast(List[Any], values)
+        if not isinstance(created_at, str) or not isinstance(job_id, str) or len(job_id) > 255:
+            raise ValueError("invalid timestamp or job ID")
+        position = datetime.fromisoformat(created_at)
+        if position.tzinfo is not None or position.isoformat() != created_at:
+            raise ValueError("invalid timestamp")
+        return position, job_id
+    except (ValueError, binascii.Error, RecursionError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid job cursor"
+        ) from exc
+
+
+def _require_execution(manager: ReflowManager, execution_id: str) -> None:
+    if not manager.get_execution(execution_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Execution '{execution_id}' not found",
+        )
+
+
+def _job_error_row(job: Any) -> Dict[str, Any]:
+    from reflowfy.core.secrets import mask_error_text
+
+    return {
+        "job_id": job.job_id,
+        "batch_number": job.batch_number,
+        "error_message": mask_error_text(job.error_message),
+        "error_traceback": mask_error_text(job.error_traceback),
+        "failed_at": job.completed_at.isoformat() if job.completed_at else None,
+    }
+
+
+def _job_page(
+    manager: ReflowManager,
+    execution_id: str,
+    state: Optional[str],
+    limit: int,
+    cursor: Optional[str],
+    *,
+    errors_only: bool = False,
+) -> Dict[str, Any]:
+    after = _decode_job_cursor(cursor)
+    jobs, has_more = manager.job_manager.get_job_page(
+        execution_id, state, limit, after, errors_only=errors_only
+    )
+    if not jobs:
+        _require_execution(manager, execution_id)
+    next_cursor = None
+    if has_more:
+        last = jobs[-1]
+        position = json.dumps([last.created_at.isoformat(), last.job_id]).encode("utf-8")
+        next_cursor = base64.urlsafe_b64encode(position).decode("ascii")
+    serialize = _job_error_row if errors_only else public_row
+    return {"items": [serialize(job) for job in jobs], "next_cursor": next_cursor}
+
+
 @app.get(
     "/executions/{execution_id}/jobs",
     response_model=List[JobRow],
     response_model_exclude_unset=True,
 )
-async def get_jobs(
+def get_jobs(
     execution_id: str,
     state: Optional[str] = None,
     limit: Optional[int] = Query(None, ge=1),
@@ -635,18 +726,10 @@ async def get_jobs(
     Without ``limit`` every job is returned, as before: for a run of millions of jobs,
     page instead. ``/executions/{id}/stats`` has the count of each state, for the pages.
     """
-    if state is not None and state not in JobState.ALL:
-        # It answered 200 with [] for a typo, as if the execution had no such jobs.
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Unknown job state '{state}': one of {', '.join(sorted(JobState.ALL))}",
-        )
+    _validate_job_state(state)
     jobs = manager.job_manager.get_jobs(execution_id, state, limit=limit, offset=offset)
-    if not jobs and not manager.get_execution(execution_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution '{execution_id}' not found",
-        )
+    if not jobs:
+        _require_execution(manager, execution_id)
     rows = [public_row(job) for job in jobs]
     if compact:
         from reflowfy.reflow_manager.job_history import payload_preview
@@ -656,12 +739,25 @@ async def get_jobs(
     return rows
 
 
+@app.get("/executions/{execution_id}/jobs/page")
+def get_jobs_page(
+    execution_id: str,
+    state: Optional[str] = None,
+    limit: int = Query(100, ge=1, le=1000),
+    cursor: Optional[str] = Query(None, max_length=4096),
+    manager: ReflowManager = Depends(get_reflow_manager),
+) -> Dict[str, Any]:
+    """Get one page of jobs, oldest first."""
+    _validate_job_state(state)
+    return _job_page(manager, execution_id, state, limit, cursor)
+
+
 @app.get(
     "/executions/{execution_id}/errors",
     response_model=List[ErrorGroup] | List[FailedJob],
     response_model_exclude_unset=True,
 )
-async def get_execution_errors(
+def get_execution_errors(
     execution_id: str,
     group: Optional[Literal["error_type"]] = Query(
         None,
@@ -672,36 +768,27 @@ async def get_execution_errors(
 ) -> List[Dict[str, Any]]:
     """Get all failed jobs with their error messages and tracebacks, or with
     ``group=error_type`` the failures grouped by type."""
-    from reflowfy.core.secrets import mask_error_text
-
     if group is not None:
         from reflowfy.reflow_manager.job_history import error_groups
 
-        if not manager.get_execution(execution_id):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Execution '{execution_id}' not found",
-            )
+        _require_execution(manager, execution_id)
         return error_groups(manager.db, execution_id=execution_id)
 
-    failed_jobs = manager.job_manager.get_jobs(execution_id, state=JobState.FAILED)
+    failed_jobs = manager.job_manager.get_job_errors(execution_id)
     if not failed_jobs:
-        execution = manager.get_execution(execution_id)
-        if not execution:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Execution '{execution_id}' not found",
-            )
-    return [
-        {
-            "job_id": job.job_id,
-            "batch_number": job.batch_number,
-            "error_message": mask_error_text(job.error_message),
-            "error_traceback": mask_error_text(job.error_traceback),
-            "failed_at": job.completed_at.isoformat() if job.completed_at else None,
-        }
-        for job in failed_jobs
-    ]
+        _require_execution(manager, execution_id)
+    return [_job_error_row(job) for job in failed_jobs]
+
+
+@app.get("/executions/{execution_id}/errors/page")
+def get_execution_errors_page(
+    execution_id: str,
+    limit: int = Query(100, ge=1, le=1000),
+    cursor: Optional[str] = Query(None, max_length=4096),
+    manager: ReflowManager = Depends(get_reflow_manager),
+) -> Dict[str, Any]:
+    """Get one page of failed jobs with their error messages and tracebacks."""
+    return _job_page(manager, execution_id, JobState.FAILED, limit, cursor, errors_only=True)
 
 
 # ===== Pipeline Execution (New Simplified API) =====
@@ -904,7 +991,7 @@ def _dispatch_pipeline_jobs(
     response_model=ExecutionStats,
     response_model_exclude_unset=True,
 )
-async def get_execution_stats(
+def get_execution_stats(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
@@ -1110,8 +1197,6 @@ async def _shutdown() -> None:
 # Main entry point
 def main() -> None:
     """Run the FastAPI application."""
-    import uvicorn
-
     host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", "8001"))
 
@@ -1121,10 +1206,9 @@ def main() -> None:
         port,
         extra={"event": "service_listen"},
     )
-    from reflowfy.observability.access_log import uvicorn_log_config
+    from reflowfy.core.serving import serve
 
-    # The access log hides credentials passed as query parameters (pipeline params).
-    uvicorn.run(app, host=host, port=port, log_config=uvicorn_log_config())
+    serve(app, host, port)
 
 
 if __name__ == "__main__":

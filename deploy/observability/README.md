@@ -40,3 +40,36 @@ The import file is generated: edit `kibana/build_dashboard.py` and run
 listed in `docs/logging.md`.
 
 See `../../docs/observability.md` for the full configuration reference.
+
+## PostgreSQL monitoring
+
+The provisioned **Reflowfy PostgreSQL** dashboard uses postgres_exporter metrics
+and Kubernetes container metrics. Set the namespace and pod regular expressions
+in Grafana to select the database pod. The default matches all pods. Container
+panels require cAdvisor and kube-state-metrics scraping. The exporter target
+must carry `namespace` and `pod` labels for the filters to work.
+
+For the umbrella Helm chart, enable the bundled exporter with
+`--set postgresql.metrics.enabled=true`. If using Prometheus Operator, also set
+`--set postgresql.metrics.serviceMonitor.enabled=true` and supply any labels
+required by your Prometheus selector through `postgresql.metrics.serviceMonitor.labels`.
+Otherwise configure Prometheus to scrape the exporter service on port 9187.
+The local Compose Prometheus configuration does not enable a PostgreSQL exporter
+by default. External PostgreSQL deployments can supply their own exporter.
+
+### Optional statement statistics
+
+To collect statement statistics on the bundled PostgreSQL server, set
+`postgresql.postgresqlSharedPreloadLibraries` to
+`pgaudit,pg_stat_statements` in Helm values, preserving any other libraries
+already configured. This requires a PostgreSQL restart. Verify the server image
+contains the extension, then run `CREATE EXTENSION IF NOT EXISTS pg_stat_statements;`
+in each database where statistics are needed using an appropriately privileged
+account. Verify with `SHOW shared_preload_libraries;` and query
+`pg_stat_statements` in that database.
+
+Statement collection adds overhead and may expose query text to privileged
+users. Restrict access to statistics. Exporting statement-level metrics requires
+an exporter configuration that supports the extension; the dashboard above uses
+standard database metrics and does not require it. Review exporter cardinality
+before enabling statement-level series in production.

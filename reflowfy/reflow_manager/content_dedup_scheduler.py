@@ -14,7 +14,7 @@ from sqlalchemy import ColumnElement, delete, exists, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from reflowfy.store.db_clock import database_now
-from reflowfy.store.models import Execution, Job, PipelineStart, ProcessedRecord
+from reflowfy.store.models import Base, Execution, Job, PipelineStart, ProcessedRecord
 from reflowfy.store.states import JobState, PipelineStartStatus
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager import analytics_sync
@@ -35,6 +35,8 @@ CONTENT_DEDUP_SWEEP_INTERVAL = int(os.getenv("CONTENT_DEDUP_SWEEP_INTERVAL_SECON
 # Rows per DELETE. A 4M-record run leaves 4M processed_records rows; one statement
 # for all of them is one huge transaction and a burst of WAL and dead tuples.
 PURGE_CHUNK_SIZE = int(os.getenv("CONTENT_DEDUP_PURGE_CHUNK_SIZE", "10000"))
+EXECUTION_PURGE_BATCH_SIZE = 100
+JOB_PURGE_BATCH_SIZE = 10000
 
 
 def _purge_in_chunks(db: Session, key: Any, created_at: Any, cutoff: datetime, chunk: int) -> int:
@@ -89,10 +91,6 @@ class AnalyticsHold(NamedTuple):
     max_hours: int
 
 
-# Executions per DELETE round (their ids are read first, then their rows deleted).
-EXECUTION_PURGE_CHUNK = 1000
-
-
 def failed_window_hours(failed_retention_hours: int, retention_hours: int) -> int:
     """How long a finished run with a failed job is kept: ``failed_retention_hours``, never
     less than the others' window; 0 keeps it forever."""
@@ -110,11 +108,12 @@ def purge_expired_executions(
     retention_hours: int,
     now: Optional[datetime] = None,
     failed_retention_hours: int = FAILED_EXECUTION_RETENTION_HOURS,
-    chunk: int = EXECUTION_PURGE_CHUNK,
     hold: Optional[AnalyticsHold] = None,
 ) -> Purged:
     """Delete finished executions older than their window, with their jobs and the
-    ``pipeline_starts`` rows they asked for, committing every ``chunk`` executions.
+    ``pipeline_starts`` rows they asked for, in bounded transactions: at most
+    ``EXECUTION_PURGE_BATCH_SIZE`` runs and ``JOB_PURGE_BATCH_SIZE`` jobs each, on
+    execution rows locked meanwhile.
 
     ``retention_hours`` 0 keeps every execution. One with a failed job is kept
     ``failed_retention_hours`` instead, so its retry stays possible, and never less
@@ -150,33 +149,41 @@ def purge_expired_executions(
         PipelineStart.parent_execution_id == Execution.execution_id,
         PipelineStart.status == PipelineStartStatus.PENDING,
     )
-    expired_query = select(Execution.execution_id, has_failed_job, unsynced).where(
-        expired, ~child_pending
+    batch = (
+        select(Execution.execution_id, has_failed_job, unsynced)
+        .where(expired, ~child_pending)
+        .order_by(Execution.completed_at)
+        .limit(EXECUTION_PURGE_BATCH_SIZE)
+        .with_for_update(skip_locked=True)
     )
     waiting = _count(db, expired, child_pending)
     waiting_for_analytics = _count(db, or_(*held_clauses), ~child_pending) if held_clauses else 0
     executions = with_failed = starts = dropped = 0
-
-    def done() -> Purged:
-        return Purged(executions, with_failed, starts, waiting, waiting_for_analytics, dropped)
-
+    # What each run was when first read: its jobs may take several transactions, and
+    # without its failed jobs it no longer looks like a failed run.
+    seen: dict[str, tuple[bool, bool]] = {}
     while True:
-        rows = db.execute(expired_query.limit(chunk)).all()
+        rows = db.execute(batch).all()
         if not rows:
-            return done()
+            db.commit()
+            return Purged(executions, with_failed, starts, waiting, waiting_for_analytics, dropped)
+        for execution_id, failed, lost in rows:
+            seen.setdefault(execution_id, (bool(failed), bool(lost)))
         ids = [row[0] for row in rows]
-        deleted_starts = db.execute(
-            delete(PipelineStart).where(PipelineStart.parent_execution_id.in_(ids))
-        )
-        db.execute(delete(Job).where(Job.execution_id.in_(ids)))
-        deleted = db.execute(delete(Execution).where(Execution.execution_id.in_(ids)))
+        jobs = select(Job.job_id).where(Job.execution_id.in_(ids)).limit(JOB_PURGE_BATCH_SIZE)
+        if _delete(db, Job, Job.job_id.in_(jobs)) < JOB_PURGE_BATCH_SIZE:
+            # No job is left: the runs go under the locks this transaction holds.
+            starts += _delete(db, PipelineStart, PipelineStart.parent_execution_id.in_(ids))
+            executions += _delete(db, Execution, Execution.execution_id.in_(ids))
+            gone = [seen.pop(execution_id) for execution_id in ids]
+            with_failed += sum(failed for failed, _ in gone)
+            dropped += sum(lost for _, lost in gone)
         db.commit()
-        executions += getattr(deleted, "rowcount", 0) or 0
-        with_failed += sum(1 for row in rows if row[1])
-        dropped += sum(1 for row in rows if row[2])
-        starts += getattr(deleted_starts, "rowcount", 0) or 0
-        if len(rows) < chunk:
-            return done()
+
+
+def _delete(db: Session, table: type[Base], where: ColumnElement[bool]) -> int:
+    statement = delete(table).where(where).execution_options(synchronize_session=False)
+    return getattr(db.execute(statement), "rowcount", 0) or 0
 
 
 def _count(db: Session, *where: ColumnElement[bool]) -> int:
@@ -237,7 +244,6 @@ class ContentDedupScheduler(PeriodicTask):
                 failed_retention_hours=self.failed_execution_retention_hours,
                 hold=_analytics_hold(db),
             )
-            db.commit()
             if deleted:
                 logger.info(
                     "Content Dedup Sweeper purged %d expired hash(es)",

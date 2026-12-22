@@ -11,7 +11,7 @@ import httpx
 Span = Dict[str, Any]
 
 
-def _received(trace_id: str) -> List[Span]:
+def received(trace_id: str) -> List[Span]:
     base = os.getenv("E2E_DIST_MOCK_HTTP_URL") or os.getenv(
         "E2E_MOCK_HTTP_URL", "http://localhost:8091"
     )
@@ -26,7 +26,7 @@ def wait_for_span(trace_id: str, name: str, timeout: float = 45) -> List[Span]:
     deadline = time.time() + timeout
     spans: List[Span] = []
     while time.time() < deadline:
-        spans = _received(trace_id)
+        spans = received(trace_id)
         if any(s["name"] == name for s in spans):
             return sorted(spans, key=lambda s: s["start"])
         time.sleep(0.5)
@@ -45,7 +45,7 @@ def job_traces(jobs: List[Dict[str, Any]]) -> Dict[str, List[Span]]:
     }
     for j in jobs:
         if not j["stats"]["trace_kept"]:
-            assert _received(j["stats"]["trace_id"]) == [], j["stats"]
+            assert received(j["stats"]["trace_id"]) == [], j["stats"]
     return kept
 
 

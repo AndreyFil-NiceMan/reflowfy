@@ -446,3 +446,28 @@ async def test_shutdown_really_stops_running_schedulers(monkeypatch):
     assert pipe_mod.get_pipeline_scheduler() is None
     assert dedup_mod._sweeper is None
     assert poller_mod._poller is None
+
+
+def test_no_read_with_a_database_session_runs_on_the_event_loop() -> None:
+    """A plain ``def`` runs in a thread. An ``async def`` that waits for Postgres holds the
+    whole manager meanwhile: the stats that every reader polls did, and on a busy manager
+    the Kafka check of ``/system/health`` timed out between them (Kafka shown as down)."""
+    import inspect
+
+    from fastapi.dependencies.models import Dependant
+    from fastapi.routing import APIRoute
+
+    from reflowfy.reflow_manager.database import get_db
+
+    def needs_a_session(dependant: Dependant) -> bool:
+        return any(d.call is get_db or needs_a_session(d) for d in dependant.dependencies)
+
+    reads = [
+        route
+        for route in app_module.app.routes
+        if isinstance(route, APIRoute)
+        and "GET" in (route.methods or set())
+        and needs_a_session(route.dependant)
+    ]
+    assert "/executions/{execution_id}/stats" in {route.path for route in reads}
+    assert [r.path for r in reads if inspect.iscoroutinefunction(r.endpoint)] == []

@@ -25,6 +25,7 @@ export function NowRunningBoard({
   /** Pipelines to bring forward; the other rows dim. */
   highlight?: string[] | null
 }) {
+  const pushed = useStore((s) => s.pushed)
   const navigate = useNavigate()
   const pipelines = useStore((s) => s.pipelines)
   return (
@@ -131,7 +132,7 @@ export function NowRunningBoard({
         </div>
       )}
       <div className="board-foot">
-        <span>Updates every 2 s</span>
+        <span>{pushed ? 'Updates as it happens' : 'Updates every 3 s'}</span>
         <span>Distributed: Kafka and workers · Local: in-process</span>
         <span>In flight: dispatched + running, capped at MAX_IN_FLIGHT_JOBS</span>
       </div>

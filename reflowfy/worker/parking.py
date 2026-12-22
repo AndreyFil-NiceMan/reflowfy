@@ -37,7 +37,8 @@ from reflowfy.destinations.pipeline import PipelineDestination
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import SINGLE_SLOT_RPM, tokens_for
 from reflowfy.observability.logging import get_logger
-from reflowfy.store.models import Job
+from reflowfy.store.models import Job, JobRecordChunk
+from reflowfy.worker import record_chunks
 from reflowfy.worker.job_store import JobStore
 
 logger = get_logger("worker.parking")
@@ -116,17 +117,22 @@ class ParkPlan:
     def total(self) -> int:
         return self.plan_size if self.plan_size is not None else len(self.records)
 
-    def to_json(self) -> Dict[str, Any]:
+    def to_json(self, *, chunked: bool = False) -> Dict[str, Any]:
         """The column's value; raises TypeError/ValueError for what JSON cannot hold."""
-        value = {
-            "records": self.records,
+        value: Dict[str, Any] = {
+            "records": [] if chunked else self.records,
             "records_input": self.records_input,
             "runtime_params": self.runtime_params,
             "starts": [asdict(s) for s in self.starts],
         }
+        if chunked:
+            value.update(format=record_chunks.FORMAT, record_count=len(self.records))
         # Exactly what the column will hold (a tuple comes back a list): the delivery
         # that resumes must see what this one would have sent.
-        return cast(Dict[str, Any], json.loads(json.dumps(value, allow_nan=False)))
+        serialized = json.dumps(value, allow_nan=False)
+        if chunked and len(serialized) > record_chunks.MAX_BYTES:
+            raise record_chunks.ParkChunkTooLarge("Parked metadata exceeds the 1 MiB limit")
+        return cast(Dict[str, Any], json.loads(serialized))
 
     @classmethod
     def from_json(cls, value: Any, previous_stats: Any) -> Optional["ParkPlan"]:
@@ -158,39 +164,69 @@ class JobParking(JobStore):
     ) -> bool:
         """Save ``plan`` on the job (position 0) while this delivery owns it. False, and
         logged, when it cannot be saved: the job is then sent in one delivery."""
-        from sqlalchemy import update
+        from sqlalchemy import delete, insert, update
 
+        chunked = os.getenv("REFLOWFY_PARK_CHUNKS", "").lower() in {"1", "true"}
         try:
-            value = plan.to_json()
+            value = plan.to_json(chunked=chunked)
         except (TypeError, ValueError) as exc:
+            if chunked:
+                raise
             logger.warning(
                 "Not parking the job: its records or runtime params are not JSON (%s)",
                 type(exc).__name__,
                 extra={"event": "record_rate_park_unavailable", "reason": "not_json"},
             )
             return False
-        try:
+
+        async def write() -> bool:
             async with self._async_session() as db:
                 result = await db.execute(
                     update(Job)
                     .where(*self._owned(job_id, claim_token))
                     .values(parked_records=value, parked_sent=0)
                 )
+                if getattr(result, "rowcount", 0) != 1:
+                    return False
+                if chunked:
+                    # The fenced parent update locks the job until the chunks and
+                    # marker commit together. Repeating an ambiguous commit is safe.
+                    await db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id == job_id))
+                    for first, records in record_chunks.record_chunks(plan.records):
+                        await db.execute(
+                            insert(JobRecordChunk).values(
+                                job_id=job_id, first_record=first, records=records
+                            )
+                        )
                 await db.commit()
+                return True
+
+        try:
+            saved = await self._retry_db_operation(write, "save_park_plan")
         except Exception:
+            if chunked:
+                raise
             logger.warning(
                 "Not parking the job: its records could not be saved",
                 exc_info=True,
                 extra={"event": "record_rate_park_unavailable", "reason": "database_error"},
             )
             return False
-        # No row (an untracked job) or no longer ours: nothing to resume from.
-        return (getattr(result, "rowcount", 0) or 0) == 1
+        if not saved and claim_token:
+            raise RuntimeError("Job ownership changed before the parking plan was saved")
+        return saved
 
     async def _load_park_plan(
         self, job_id: str, offset: int = 0, limit: Optional[int] = None
     ) -> Optional[ParkPlan]:
         """The plan a parked job resumes from, with the stats its deliveries saved."""
+        return await self._retry_db_operation(
+            lambda: self._read_park_plan(job_id, offset, limit), "load_park_plan"
+        )
+
+    async def _read_park_plan(
+        self, job_id: str, offset: int, limit: Optional[int]
+    ) -> Optional[ParkPlan]:
         from sqlalchemy import JSON, Integer, select, text
 
         async with self._async_session() as db:
@@ -199,6 +235,8 @@ class JobParking(JobStore):
                 # JSON and total intact for retries, a changed rate or another worker.
                 stmt = text("""
                     SELECT json_build_object(
+                        'format', parked_records->'format',
+                        'record_count', parked_records->'record_count',
                         'records', (SELECT json_agg(piece.value ORDER BY piece.ord)
                             FROM (SELECT value, ord
                                   FROM json_array_elements(parked_records->'records')
@@ -215,11 +253,29 @@ class JobParking(JobStore):
                 ).first()
                 if page is None:
                     return None
-                plan = ParkPlan.from_json(page[0], page[1])
-                if plan is not None:
-                    plan.offset, plan.plan_size = offset, page[2]
-                return plan
-            row: Any = (
-                await db.execute(select(Job.parked_records, Job.stats).where(Job.job_id == job_id))
-            ).first()
-        return None if row is None else ParkPlan.from_json(row[0], row[1])
+                value, stats, total = page
+            else:
+                row = (
+                    await db.execute(
+                        select(Job.parked_records, Job.stats).where(Job.job_id == job_id)
+                    )
+                ).first()
+                if row is None:
+                    return None
+                value, stats = row
+                total = None
+            if (
+                isinstance(value, dict)
+                and cast(Dict[str, Any], value).get("format") == record_chunks.FORMAT
+            ):
+                header = cast(Dict[str, Any], value)
+                total = int(header["record_count"])
+                if not 0 <= offset < total:
+                    return None
+                stop = min(offset + limit, total) if limit is not None else total
+                records = await record_chunks.load_records(db, job_id, offset, stop)
+                value = {**header, "records": records}
+            plan = ParkPlan.from_json(value, stats)
+            if plan is not None and total is not None:
+                plan.offset, plan.plan_size = offset, total
+            return plan

@@ -1,7 +1,8 @@
 """The public API as the web UI uses it, over a run that went through Kafka to the workers.
 
 The UI reads executions, jobs and stats from the API only, which forwards to the manager
-(api/manager_proxy.py), so these tests go through ``E2E_DIST_API_URL``, which they require.
+(api/manager_proxy.py), so these tests go through ``E2E_DIST_API_URL`` (the local
+Docker stack's API by default).
 """
 
 import os
@@ -14,11 +15,11 @@ import httpx
 import pytest
 
 from tests.e2e.contract_answers import check_console_reads
-from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
+from tests.e2e.jobs_indexes import assert_the_next_manager_builds_them
+from tests.e2e_distributed.helpers import API_URL, Manager, Sink, assert_exactly_once
 
 Params = Callable[..., Dict[str, Any]]
 PIPELINE = "dist_abstract"
-API_URL = os.getenv("E2E_DIST_API_URL", "")
 TOKEN = os.getenv("REFLOWFY_API_TOKEN", "").strip()
 # As the UI does once signed in: the token when the deployment needs one.
 HEADERS = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
@@ -28,7 +29,6 @@ HEADERS = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
 def ui() -> Iterator[httpx.Client]:
     # Through the API or not at all: the manager's own routes would prove nothing about
     # the forwarding these tests are for.
-    assert API_URL, "set E2E_DIST_API_URL to the deployment's API (the UI's only backend)"
     with httpx.Client(base_url=API_URL, timeout=60.0, headers=HEADERS) as client:
         yield client
 
@@ -147,7 +147,7 @@ def test_the_pipeline_metadata_carries_its_description(manager: Manager, ui: htt
     pipeline = manager.http.get(f"/pipelines/{PIPELINE}").json()
 
     assert pipeline["description"] == "Distributed E2E: generated records -> sink"
-    # The API's list (the ui fixture needs E2E_DIST_API_URL) adds what kind it is.
+    # The API's list (the ui fixture) adds what kind it is.
     listed = {p["name"]: p for p in ui.get("/pipelines").json()["pipelines"]}
     assert listed[PIPELINE]["description"] == pipeline["description"]
     assert listed[PIPELINE]["kind"] == "pull"
@@ -168,7 +168,6 @@ def test_the_pipeline_metadata_carries_its_description(manager: Manager, ui: htt
 
 
 def test_the_api_tells_the_ui_its_version_and_whether_a_token_is_needed(manager: Manager):
-    assert API_URL, "set E2E_DIST_API_URL: /config is served by the API only"
     with httpx.Client(base_url=API_URL, timeout=30.0, headers=HEADERS) as api:
         config = api.get("/config").json()
         health = manager.http.get("/health").json()
@@ -181,7 +180,6 @@ def test_the_api_tells_the_ui_its_version_and_whether_a_token_is_needed(manager:
 
 
 def test_the_api_serves_the_console(manager: Manager):
-    assert API_URL, "set E2E_DIST_API_URL: the console is served by the API"
     # No token: the console's files are open (they hold no data); its data is not.
     with httpx.Client(base_url=API_URL, timeout=30.0) as api:
         page = api.get("/ui/")
@@ -197,38 +195,57 @@ def test_the_api_serves_the_console(manager: Manager):
             assert api.get("/executions").status_code == 401
 
 
-def test_the_deployments_manager_built_every_index_the_console_reads_through(manager: Manager):
-    """The manager builds the indexes an upgrade adds on a thread of its own, after it
-    answers: on this deployment they all end up there and valid (none left INVALID by a
-    build that died, none missing)."""
-    database_url = os.getenv("E2E_DIST_DATABASE_URL", "")
-    assert database_url, "set E2E_DIST_DATABASE_URL (the deployment's Postgres as tests reach it)"
-    from sqlalchemy import create_engine, text
+def _wait_for_every_index(engine: Any) -> None:
+    from sqlalchemy import text
 
     from reflowfy.reflow_manager.database import INDEXES
 
-    assert manager.http.get("/health").status_code == 200
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=60)
+    while True:
+        with engine.connect() as conn:
+            found = dict(
+                conn.execute(
+                    text(
+                        "SELECT c.relname, i.indisvalid FROM pg_class c JOIN pg_index i"
+                        " ON i.indexrelid = c.oid WHERE c.relname = ANY(:names)"
+                    ),
+                    {"names": list(INDEXES)},
+                ).all()
+            )
+        if found == dict.fromkeys(INDEXES, True):
+            return
+        # A manager that has just started may still be building
+        assert datetime.now(timezone.utc) < deadline, found
+        time.sleep(1.0)
+
+
+@pytest.fixture
+def database() -> Iterator[Any]:
+    database_url = os.getenv("E2E_DIST_DATABASE_URL", "")
+    assert database_url, "set E2E_DIST_DATABASE_URL (the deployment's Postgres as tests reach it)"
+    from sqlalchemy import create_engine
+
     engine = create_engine(database_url)
-    try:
-        deadline = datetime.now(timezone.utc) + timedelta(seconds=60)
-        while True:
-            with engine.connect() as conn:
-                found = dict(
-                    conn.execute(
-                        text(
-                            "SELECT c.relname, i.indisvalid FROM pg_class c JOIN pg_index i"
-                            " ON i.indexrelid = c.oid WHERE c.relname = ANY(:names)"
-                        ),
-                        {"names": list(INDEXES)},
-                    ).all()
-                )
-            if found == dict.fromkeys(INDEXES, True):
-                break
-            # A manager that has just started may still be building
-            assert datetime.now(timezone.utc) < deadline, found
-            time.sleep(1.0)
-    finally:
-        engine.dispose()
+    yield engine
+    engine.dispose()
+
+
+def test_the_deployments_manager_built_every_index_the_console_reads_through(
+    manager: Manager, database: Any
+):
+    """The manager builds the indexes an upgrade adds on a thread of its own, after it
+    answers: on this deployment they all end up there and valid (none left INVALID by a
+    build that died, none missing)."""
+    assert manager.http.get("/health").status_code == 200
+    _wait_for_every_index(database)
+
+
+@pytest.mark.chaos
+@pytest.mark.exclusive_manager
+def test_a_jobs_table_from_before_the_dispatch_indexes_gets_them(database: Any, chaos: Any):
+    """As an upgrade finds it: the table is there, the dispatch loop's indexes are not. The
+    manager that starts next builds them, with the definitions a new table has."""
+    assert_the_next_manager_builds_them(database, chaos.restart_manager)
 
 
 def test_the_platform_health_reads_the_kafka_lag_and_the_workers_through_the_api(

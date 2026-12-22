@@ -24,7 +24,7 @@ from reflowfy.transformations.base import BaseTransformation
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.worker.job_stats import JobStats, step_entry
-from reflowfy.worker.job_store import JobStore
+from reflowfy.worker.job_store import JobStore, JobWrite
 
 pytestmark = pytest.mark.real_claim
 
@@ -193,7 +193,7 @@ def _finished(token: str, *, deduplicated: bool = False) -> JobStats:
     return stats
 
 
-async def _write(db_file: str, job_id: str, stats: JobStats) -> bool:
+async def _write(db_file: str, job_id: str, stats: JobStats) -> JobWrite:
     store = JobStore(database_url=f"sqlite+aiosqlite:///{db_file}")
     try:
         return await store._write_job_row("e", job_id, stats, None)
@@ -207,8 +207,8 @@ async def test_each_total_lands_in_its_own_column_and_a_deduplicated_job_counts(
     _claimed(db, "j1", "t1")
     _claimed(db, "j2", "t2")
 
-    assert await _write(db_file, "j1", _finished("t1")) is True
-    assert await _write(db_file, "j2", _finished("t2", deduplicated=True)) is True
+    assert await _write(db_file, "j1", _finished("t1")) is JobWrite.SAVED
+    assert await _write(db_file, "j2", _finished("t2", deduplicated=True)) is JobWrite.SAVED
 
     assert db.query(Job).filter(Job.job_id == "j2").one().state == "deduplicated"
     assert _counts(db) == {
@@ -222,12 +222,12 @@ async def test_each_total_lands_in_its_own_column_and_a_deduplicated_job_counts(
 async def test_a_delivery_that_lost_its_job_adds_nothing(db: Session, db_file: str) -> None:
     # Another delivery holds the claim now (the lease expired and the job was taken).
     _claimed(db, "j1", "someone-else")
-    assert await _write(db_file, "j1", _finished("t1")) is False
+    assert await _write(db_file, "j1", _finished("t1")) is JobWrite.SUPERSEDED
 
     # And a job already finished by its owner is not counted again by a late delivery.
     _claimed(db, "j2", "t2")
-    assert await _write(db_file, "j2", _finished("t2")) is True
-    assert await _write(db_file, "j2", _finished("t2")) is False
+    assert await _write(db_file, "j2", _finished("t2")) is JobWrite.SAVED
+    assert await _write(db_file, "j2", _finished("t2")) is JobWrite.SUPERSEDED
 
     assert _counts(db) == {
         "records_in": 10,

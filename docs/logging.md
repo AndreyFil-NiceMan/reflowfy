@@ -62,6 +62,8 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `reflow_manager/dlq_routes.py`: `dlq_cancel_rejected`, `dlq_cancelled`, `dlq_dispatch_empty`, `dlq_dispatch_error`, `dlq_dispatch_rejected`, `dlq_dispatch_requested`, `dlq_schedule_rejected`, `dlq_scheduled`
 - `reflow_manager/dlq_scheduler.py`: `dlq_archived`, `dlq_dispatch_error`, `dlq_dispatched`, `dlq_due`, `dlq_job_due`, `dlq_poll_error`, `dlq_process`, `dlq_rescheduled`
 - `reflow_manager/execution.py`: `terminal_listener_error`
+- `reflow_manager/live_feed.py`: `live_feed_failed`, `live_feed_started`, `live_feed_stopped`
+- `api/event_routes.py`: `live_stream_lost`, `live_stream_unavailable`
 - `reflow_manager/lifecycle.py`: `execution_chained`, `hook_failed`, `hook_fired`, `hooks_already_fired`, `rate_bucket_cleanup_error`
 - `reflow_manager/local_dispatcher.py`: `local_dispatch_error`, `rate_limit_wait`
 - `reflow_manager/manager.py`: `manager_init`

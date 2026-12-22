@@ -1063,8 +1063,8 @@ def test_an_empty_plan_cancelled_before_it_ends_stays_cancelled(db, monkeypatch)
     monkeypatch.setattr(runner, "_drive_execution", _no_loop)
     real_mark = runner.execution_manager.mark_plan_complete
 
-    def cancel_meanwhile(execution_id: str) -> None:
-        real_mark(execution_id)
+    def cancel_meanwhile(execution_id: str, *, distributed: bool) -> None:
+        real_mark(execution_id, distributed=distributed)
         runner.execution_manager.update_execution_state(execution_id, "cancelled")
 
     monkeypatch.setattr(runner.execution_manager, "mark_plan_complete", cancel_meanwhile)
@@ -1506,10 +1506,8 @@ def test_idle_parked_run_does_not_rescan_stats_or_rewrite_counts(db, monkeypatch
     monkeypatch.setattr(runner, "_sync_counts_from_db", lambda key: pytest.fail("idle write"))
     for _ in range(10):
         assert _step(runner, track) is None
-    assert reads == ["e"]
-    track["sized_at"] -= loop_mod.RECORD_RATE_SIZE_SECONDS
-    assert _step(runner, track) is None
-    assert reads == ["e", "e"]
+    assert reads == []  # its single dispatch slot is independent of job size
+    assert "sized_at" not in track
 
 
 def test_manager_defers_low_rate_work_until_near_the_token(db, monkeypatch):
@@ -1605,3 +1603,85 @@ def test_scheduler_bounds_initial_size_probes(db, monkeypatch):
     for _ in range(3):
         assert _step(runner, track) is None
     assert waits == [0.5, 0.75, 2]
+
+
+def test_one_rpm_checks_controls_without_scanning_jobs_between_tokens(db, monkeypatch):
+    from reflowfy.store.models import RateLimitState
+
+    clock = _Clock()
+    monkeypatch.setattr(clock, "monotonic", clock.time, raising=False)
+    monkeypatch.setattr(loop_mod, "time", clock)
+    monkeypatch.setattr(loop_mod, "CHECKPOINT_POLL_INTERVAL", 2)
+    monkeypatch.setenv("REFLOWFY_RATE_SCHEDULER", "1")
+    utc_start = _now()
+    start = clock.now
+    monkeypatch.setattr(
+        loop_mod, "utc_now", lambda: utc_start + timedelta(seconds=clock.now - start)
+    )
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=1)
+    _add_jobs(db, 1)
+    db.add(
+        RateLimitState(
+            pipeline_name="p:e:records",
+            tokens=0,
+            max_tokens=1,
+            refill_rate=1 / 60,
+            last_update=utc_start,
+        )
+    )
+    db.commit()
+    dispatcher = _Dispatcher(db, complete=False)
+    runner = _runner(db, dispatcher)
+    track = _track(clock.now)
+    counts, renewals = [], []
+    original_count = runner.job_manager.get_job_counts
+    original_snapshot = runner.execution_manager.heartbeat_snapshot
+
+    def count(key):
+        counts.append(clock.now - start)
+        return original_count(key)
+
+    def snapshot(key, driver, *, renew=True):
+        renewals.append(renew)
+        return original_snapshot(key, driver, renew=renew)
+
+    async def advance(delay):
+        assert not db.in_transaction()
+        assert 0 < delay <= 2
+        clock.now += delay
+
+    monkeypatch.setattr(runner.job_manager, "get_job_counts", count)
+    monkeypatch.setattr(runner.execution_manager, "heartbeat_snapshot", snapshot)
+    monkeypatch.setattr(loop_mod.asyncio, "sleep", advance)
+    while clock.now < start + 60:
+        assert _step(runner, track) is None
+    assert counts == [0]
+    assert sum(renewals) <= 4
+    assert len(renewals) == 30
+    assert not dispatcher.sent
+    assert _step(runner, track) is None
+    assert len(dispatcher.sent) == 1
+
+
+@pytest.mark.parametrize("change", ["rate", "pause", "takeover"])
+def test_idle_dispatch_observes_live_changes_before_token_is_due(db, monkeypatch, change):
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=1)
+    _add_jobs(db, 2)
+    track = _track(time.time())
+    track.update(slot_rate=1, slot_due=time.monotonic() + 60, renew_at=time.monotonic() + 20)
+    dispatcher = _Dispatcher(db, complete=False)
+    runner = _runner(db, dispatcher)
+    assert _step(runner, track) is None
+    fields = {
+        "rate": {"record_rate_limit": 0},
+        "pause": {"state": "paused"},
+        "takeover": {"driver_id": "new"},
+    }[change]
+    db.query(Execution).update(fields)
+    db.commit()
+    if change == "rate":
+        assert _step(runner, track) is None
+        assert len(dispatcher.sent) == 2
+    else:
+        assert _step(runner, track) is not None
+        assert not dispatcher.sent

@@ -15,7 +15,7 @@ export interface Call {
   auth: string | null
 }
 
-const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString().replace('Z', '')
+export const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString().replace('Z', '')
 
 export function execution(over: Partial<A.ExecutionRow> = {}): A.ExecutionRow {
   return {
@@ -490,6 +490,17 @@ export function history(over: Partial<History> = {}): History {
   }
 }
 
+/** One open `GET /events`, as the test drives it. */
+export interface Stream {
+  execution: string | null
+  /** Whether the console still reads it. */
+  open: boolean
+  /** Raw bytes, cut wherever the test likes. */
+  raw(text: string): void
+  send(name: string, data: unknown): void
+  end(): void
+}
+
 export interface FakeApi {
   calls: Call[]
   db: {
@@ -514,6 +525,9 @@ export interface FakeApi {
   /** Answer `method path` (a regex on the path) with this status and body instead, until the
    * function it returns is called. */
   fail(method: string, route: RegExp, status: number, body?: unknown): () => void
+  /** `GET /events`: null, a 404, as an API from before the route; `[]`, served, and each open
+   * stream is in it. */
+  streams: Stream[] | null
   /** The requests made to a route, method and path regex. */
   sent(method: string, route: RegExp): Call[]
   token: string | null
@@ -525,6 +539,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
   const seed = opts.seed ?? true
   const failures: { method: string; route: RegExp; status: number; body: unknown }[] = []
   const api: FakeApi = {
+    streams: null,
     calls: [],
     token: opts.token ?? null,
     db: {
@@ -600,6 +615,31 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
     new Response(body === undefined ? '' : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
   /** A success: the body is what the route's contract says it answers. */
   const ok = <R extends keyof A.Answers>(_route: R, body: A.Answers[R], status = 200) => json(status, body)
+
+  function stream(streams: Stream[], c: Call, signal?: AbortSignal | null): Response {
+    const bytes = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      start(to) {
+        const one: Stream = {
+          execution: c.query.execution ?? null,
+          open: true,
+          raw: (text) => to.enqueue(bytes.encode(text)),
+          send: (name, data) => one.raw(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`),
+          end: () => {
+            one.open = false
+            to.close()
+          },
+        }
+        signal?.addEventListener('abort', () => {
+          if (one.open) to.error(new DOMException('aborted', 'AbortError'))
+          one.open = false
+        })
+        streams.push(one)
+        one.raw(': open\n\n')
+      },
+    })
+    return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
 
   function route(c: Call): Response {
     for (const f of failures) if (f.method === c.method && f.route.test(c.path)) return json(f.status, f.body)
@@ -820,7 +860,8 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       auth: headers.get('Authorization'),
     }
     api.calls.push(c)
-    return route(c)
+    const answer = route(c)
+    return c.path === '/events' && answer.status === 404 && api.streams ? stream(api.streams, c, init?.signal) : answer
   })
   vi.stubGlobal('fetch', api.fetch)
   return api

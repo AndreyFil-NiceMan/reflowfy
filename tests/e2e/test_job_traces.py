@@ -228,7 +228,9 @@ def test_a_child_runs_plan_links_to_the_job_that_asked(run: Run, client: httpx.C
     trace_id = jobs[0]["job_payload"]["metadata"]["traceparent"].split("-")[1]
     [plan] = [s for s in wait_for_span(trace_id, "plan") if s["name"] == "plan"]
     [link] = plan["links"]
-    assert link.split("-")[0] == job["stats"]["trace_id"]
+    asked = job["stats"]["trace_id"]
+    [process_job] = [s for s in wait_for_span(asked, "process_job") if s["name"] == "process_job"]
+    assert link == f"{asked}-{process_job['span_id']}"
 
 
 def test_the_probes_make_no_spans(client: httpx.Client) -> None:

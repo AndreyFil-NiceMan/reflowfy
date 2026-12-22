@@ -113,6 +113,10 @@ class _Stream:
         self.ts = ts
         self.id = id_
 
+    def keys(self, db: Session, where: ColumnElement[bool]) -> List[Key]:
+        """The keys alone of the rows :meth:`read` would answer: no row is loaded."""
+        return [(ts, id_) for ts, id_ in db.execute(select(self.ts, self.id).where(where))]
+
     def finished(self) -> ColumnElement[bool]:
         raise NotImplementedError
 
@@ -613,19 +617,18 @@ class AnalyticsSync(PeriodicTask):
 
     def _late(self, db: Session, stream: _Stream, watermark: Key) -> List[_Read]:
         """Rows behind the watermark (within the overlap) that ClickHouse does not have:
-        transactions that committed after a later one was copied."""
+        transactions that committed after a later one was copied. Told by their keys: this
+        looks at every row of the overlap each round, and nearly all are there already."""
         if self.settings.sync_overlap_seconds <= 0:
             return []
         low = watermark[0] - timedelta(seconds=self.settings.sync_overlap_seconds)
-        candidates = stream.read(
-            db,
-            and_(stream.ts >= low, _at_or_before(stream.ts, stream.id, watermark)),
-            None,
-        )
-        if not candidates:
+        overlap = and_(stream.ts >= low, _at_or_before(stream.ts, stream.id, watermark))
+        keys = stream.keys(db, and_(stream.finished(), overlap))
+        if not keys:
             return []
         present = self._present(stream, low, watermark[0])
-        return [r for r in candidates if (r.key[1], _ms(r.key[0])) not in present]
+        missing = [id_ for ts, id_ in keys if (id_, _ms(ts)) not in present]
+        return stream.read(db, and_(stream.id.in_(missing), overlap), None) if missing else []
 
     def _present(self, stream: _Stream, low: datetime, high: datetime) -> Set[Tuple[str, int]]:
         id_column, ts_column = stream.key_columns

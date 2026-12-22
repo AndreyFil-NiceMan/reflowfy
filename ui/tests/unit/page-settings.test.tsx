@@ -45,8 +45,6 @@ describe('Settings on the mock', () => {
     noApi()
     const { user } = await renderAt('/settings')
     await onSource('mock')
-    await user.selectOptions(screen.getByLabelText('Live refresh'), '0')
-    expect(screen.getByLabelText('Live refresh')).toHaveValue('0')
     await user.selectOptions(screen.getByLabelText('Times'), 'utc')
     expect(screen.getByLabelText('Times')).toHaveValue('utc')
     expect(about()).toHaveTextContent('Demo: no API answered GET /config')

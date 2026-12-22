@@ -9,13 +9,14 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     String,
     Text,
 )
 from reflowfy.store.db_clock import utc_now
-from reflowfy.store.states import DLQStatus, PipelineStartStatus, ScheduleEnabled
+from reflowfy.store.states import DLQStatus, JobState, PipelineStartStatus, ScheduleEnabled
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -88,6 +89,8 @@ class Execution(Base):
     driver_heartbeat_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # False while the manager is still planning (saving) the execution's jobs, True once
     # every job is saved.
+    # Only plans positively identified as distributed may be taken over online.
+    distributed_plan: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     plan_complete: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Completed with nothing to move: the source planned no jobs, or every job fetched
     # 0 records. Set with the terminal state, so an empty run is not an ordinary success.
@@ -303,6 +306,35 @@ class Job(Base):
             "dispatched_at": self.dispatched_at.isoformat() if self.dispatched_at else None,
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
         }
+
+
+Index("ix_jobs_page", Job.execution_id, Job.created_at, Job.job_id).ddl_if(dialect="postgresql")
+Index("ix_jobs_execution_state", Job.execution_id, Job.state)
+Index(
+    "ix_jobs_execution_parked",
+    Job.execution_id,
+    Job.state,
+    Job.parked_sent,
+    postgresql_where=Job.parked_sent.is_not(None),
+).ddl_if(dialect="postgresql")
+Index(
+    "ix_jobs_pending_dispatch",
+    Job.execution_id,
+    Job.parked_sent.is_(None),
+    Job.batch_number,
+    Job.created_at,
+    postgresql_where=Job.state == JobState.PENDING,
+).ddl_if(dialect="postgresql")
+Index(
+    "ix_jobs_pending_retry",
+    Job.execution_id,
+    Job.next_attempt_at,
+    postgresql_where=(
+        (Job.state == JobState.PENDING)
+        & Job.parked_sent.is_(None)
+        & Job.next_attempt_at.is_not(None)
+    ),
+).ddl_if(dialect="postgresql")
 
 
 class DLQJob(Base):
@@ -622,3 +654,15 @@ class AnalyticsSyncState(Base):
     last_error_type: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     last_error_stream: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     last_error_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class JobRecordChunk(Base):
+    """One bounded range of a parked job. The key supports seeking by record offset."""
+
+    __tablename__ = "job_record_chunks"
+
+    job_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("jobs.job_id", ondelete="CASCADE"), primary_key=True
+    )
+    first_record: Mapped[int] = mapped_column(Integer, primary_key=True)
+    records: Mapped[List[Any]] = mapped_column(JSON, nullable=False)

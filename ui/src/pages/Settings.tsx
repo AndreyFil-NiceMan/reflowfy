@@ -14,7 +14,6 @@ export function Settings() {
   const [token, setToken] = useState('')
   const [show, setShow] = useState(false)
   const [tested, setTested] = useState<null | 'ok' | 'fail' | 'busy'>(null)
-  const [refresh, setRefresh] = useState('2')
   const [tz, setTz] = useState('local')
 
   const urlErr = ''
@@ -159,15 +158,6 @@ export function Settings() {
             </div>
             <div className="form-section">
               <div className="form-row">
-                <div className="field">
-                  <label htmlFor="refresh">Live refresh</label>
-                  <select id="refresh" className="select" value={refresh} onChange={(e) => setRefresh(e.target.value)}>
-                    <option value="2">Every 2 seconds</option>
-                    <option value="10">Every 10 seconds</option>
-                    <option value="0">Off (refresh by hand)</option>
-                  </select>
-                  <span className="hint">Boards poll the manager; paused while this tab is hidden.</span>
-                </div>
                 <div className="field">
                   <label htmlFor="tz">Times</label>
                   <select id="tz" className="select" value={tz} onChange={(e) => setTz(e.target.value)}>

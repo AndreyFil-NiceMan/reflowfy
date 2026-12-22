@@ -128,6 +128,7 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
             "driver_id",
             "driver_heartbeat_at",
             "plan_complete",
+            "distributed_plan",
             "hooks_fired_at",
             "hook_error",
             "hooks_finished_at",
@@ -466,3 +467,23 @@ def test_the_builder_runs_on_a_thread_of_its_own(monkeypatch):
     thread.join(5)
 
     assert ran == ["index-builder"] and thread.daemon
+
+
+def test_the_jobs_indexes_built_later_are_the_ones_a_new_table_gets():
+    """An index of the models reaches an existing table only through database.INDEXES."""
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateIndex
+
+    from reflowfy.store.models import Job
+
+    def words(definition):
+        return definition.replace("(", " ").replace(")", " ").replace("jobs.", "").split()
+
+    of_the_models = {
+        str(index.name): str(CreateIndex(index).compile(dialect=postgresql.dialect()))
+        for index in Job.__table__.indexes
+        if str(index.name).startswith("ix_jobs_") and len(index.expressions) > 1
+    }
+    assert len(of_the_models) == 5
+    for name, created in of_the_models.items():
+        assert words(created) == ["CREATE", "INDEX", name, *words(database.INDEXES[name])]

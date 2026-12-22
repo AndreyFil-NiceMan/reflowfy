@@ -680,6 +680,61 @@ class TestChaos:
         assert stats["state"] == "completed", stats
         assert_exactly_once(sink, channel, ids(100))
 
+    @pytest.mark.exclusive_manager
+    def test_a_run_the_supervisor_took_over_is_handed_over_too(
+        self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
+    ):
+        """A run whose dispatch loop was lost is taken over by the running manager
+        (supervisor.py, within 30 s of the lease going stale). Stopped then, the manager
+        hands that run over like the ones it started, and the next one ends it."""
+        from sqlalchemy import create_engine, text
+
+        database_url = os.getenv("E2E_DIST_DATABASE_URL", "")
+        assert database_url, "set E2E_DIST_DATABASE_URL (the deployment's Postgres)"
+        execution = manager.run(PIPELINE, params(total=200, per_job=1), rate_limit=300)
+        manager.wait_jobs(execution, at_least=5)
+
+        engine = create_engine(database_url)
+        try:
+            # Another manager's lease, long stale: the loop here finds itself replaced and
+            # stops, and nothing drives the run, as after a manager that died.
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "UPDATE executions SET driver_id = 'lost:1:0', driver_heartbeat_at ="
+                        " timezone('UTC', now()) - interval '1 hour' WHERE execution_id = :id"
+                    ),
+                    {"id": execution},
+                )
+            deadline = time.time() + 60
+            while True:
+                with engine.connect() as conn:
+                    driver = conn.execute(
+                        text("SELECT driver_id FROM executions WHERE execution_id = :id"),
+                        {"id": execution},
+                    ).scalar()
+                if driver != "lost:1:0":
+                    break
+                assert time.time() < deadline, "nobody took the run over"
+                time.sleep(0.5)
+        finally:
+            engine.dispose()
+        assert driver, "the run has no driver"
+
+        stopped_at = datetime.now(timezone.utc).isoformat()
+        took = chaos.sigterm_manager()
+
+        assert took < STOP_BUDGET_S, f"the stop took {took:.1f} s: it waited for the run"
+        of_the_run = {"match_phrase": {"execution_id": execution}}
+        since = {"range": {"@timestamp": {"gte": stopped_at}}}
+        _shipped_log("dispatch_recovered", of_the_run)
+        _shipped_log("dispatch_handed_over", of_the_run, since)
+        handed = _shipped_log("runs_handed_over", since)
+        assert handed["runs"] >= 1, handed
+        stats = manager.wait(execution, timeout=600)
+        assert stats["state"] == "completed", stats
+        assert_exactly_once(sink, channel, ids(200))
+
     def test_a_manager_killed_while_planning_fails_the_run_instead_of_completing_it(
         self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
     ):

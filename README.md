@@ -2,6 +2,8 @@
 
 **A horizontally scalable data movement and transformation framework**
 
+[![Read the docs](https://img.shields.io/badge/Read_the_docs-2450b8?style=for-the-badge)](https://andreyfil-niceman.github.io/reflowfy-docs/)
+
 Reflowfy enables you to build pipelines that fetch data from sources, apply custom transformations, and send results to destinations—all with millions+ record scalability.
 
 ## 🎯 Key Features

@@ -292,6 +292,11 @@ test('a run Postgres no longer holds opens its jobs from the history', async ({ 
       await route.fulfill({ response: answer, json: Array.isArray(body) ? left(body) : { ...body, executions: left(body.executions) } })
     },
   )
+  // Nor is it pushed: an ended stream, so the console asks for the lists above.
+  await page.route(
+    (url) => url.pathname === '/events',
+    (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }),
+  )
   await page.reload()
   await expect(page.getByRole('note')).toContainText('Shown from history')
   await page.getByRole('button', { name: /^Open job/ }).first().click()
@@ -345,4 +350,31 @@ test('the system page shows what each process uses', async ({ page, request }) =
     // The collector scrapes every 15 s; CPU needs two scrapes.
     await expect(processes.getByRole('row').filter({ hasText: new RegExp(`^${service}:`) })).toContainText(/\d\.\d\d cores\s*\d+ MiB/, { timeout: 60_000 })
   }
+})
+
+test('a run is followed live: one stream, and nothing asked for again', async ({ page }) => {
+  const streams: string[] = []
+  const stats: string[] = []
+  page.on('request', (r) => {
+    const { pathname, search } = new URL(r.url())
+    if (pathname === '/events') streams.push(search)
+    if (pathname.endsWith('/stats')) stats.push(pathname)
+  })
+  await startRun(page, 'e2e_ui_gateway')
+  await expect(header(page)).toContainText('Completed')
+  const id = page.url().split('/').pop()!
+  await expect.poll(() => streams.at(-1)).toBe(`?execution=${id}`)
+
+  // Started elsewhere, a run is on the screen without the page asking again and again.
+  await open(page, '/')
+  await expect(page.getByText('Updates as it happens').first()).toBeVisible()
+  const asked = stats.length
+  const answer = await page.request.post(`${API}/pipelines/e2e_ui_gateway/run`, {
+    headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {},
+    params: { mode: 'local' },
+  })
+  expect(answer.ok(), await answer.text()).toBe(true)
+  await open(page, `/executions/${(await answer.json()).execution_id}`)
+  await expect(header(page)).toContainText('Completed')
+  expect(stats.length - asked).toBeLessThanOrEqual(2) // the page's own first read
 })

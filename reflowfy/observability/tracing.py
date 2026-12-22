@@ -37,8 +37,9 @@ _provider: Optional[Any] = None
 _buffer: Optional["JobSpanBuffer"] = None
 
 #: Requests no trace is made for: the probes, hit every few seconds by every kubelet
-#: and scraper. Anchored: ``/system/health`` is a real route.
-PROBE_URLS = r"^https?://[^/]+/(health|metrics)/?$"
+#: and scraper, and the live event stream, whose span would last as long as a console is
+#: open. Anchored: ``/system/health`` is a real route, and so the query is matched too.
+UNTRACED_URLS = r"^https?://[^/]+/(health|metrics|events)/?(\?.*)?$"
 
 
 def _number(name: str, default: float) -> float:
@@ -319,7 +320,7 @@ def job_spans_dropped() -> int:
 def instrument_fastapi(app: Any) -> None:
     """Auto-instrument a FastAPI app (no-op if tracing disabled or lib missing).
 
-    ``/health`` and ``/metrics`` make no span, unless the standard
+    ``/health``, ``/metrics`` and ``/events`` make no span, unless the standard
     ``OTEL_PYTHON[_FASTAPI]_EXCLUDED_URLS`` say which requests to leave out instead.
     """
     if not os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"):
@@ -330,7 +331,7 @@ def instrument_fastapi(app: Any) -> None:
         theirs = os.getenv("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS") or os.getenv(
             "OTEL_PYTHON_EXCLUDED_URLS"
         )
-        excluded = None if theirs else PROBE_URLS
+        excluded = None if theirs else UNTRACED_URLS
         FastAPIInstrumentor.instrument_app(app, excluded_urls=excluded)
     except ImportError:
         pass  # optional package: requests are not traced

@@ -89,6 +89,9 @@ SERIAL = (
     "test_reflow_manager.py::TestCrashRecovery::",
     "test_observability.py::test_the_api_restarts_quickly",
     "test_kafka_down_at_start.py::",
+    "test_live_updates.py::TestServicesStop::",
+    "test_live_updates.py::test_the_end_of_a_run_older",  # 200 rows in the list for a moment
+    "test_live_updates.py::test_a_quiet_stream",  # any run would make it speak
     "test_history_housekeeping.py::test_the_retention_sweep",
     "test_analytics_history.py::test_history_outlives_the_postgres_purge",
     "test_analytics_history.py::test_a_retry_waits_for_history_unless_forced",

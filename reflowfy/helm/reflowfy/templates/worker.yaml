@@ -77,6 +77,12 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           env:
+            - name: REFLOWFY_PARK_CHUNKS
+              value: {{ .Values.worker.parkChunks | quote }}
+            - name: DB_POOL_SIZE
+              value: {{ .Values.worker.dbPool.size | quote }}
+            - name: DB_MAX_OVERFLOW
+              value: {{ .Values.worker.dbPool.maxOverflow | quote }}
             {{- include "reflowfy.observability.env" . | nindent 12 }}
             {{- if and .Values.reflowManager.enabled .Values.reflowManager.rateScheduler }}
             - name: REFLOWFY_RATE_SCHEDULER_TOKEN
