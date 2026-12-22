@@ -119,6 +119,8 @@ def _apply_column_migrations() -> None:
         "ON executions(parent_execution_id)",
         # start_pipeline chains: how many pipelines deep this run is
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS depth INTEGER NOT NULL DEFAULT 0",
+        # A started child's records are cleared once its plan is saved; their count stays
+        "ALTER TABLE pipeline_starts ADD COLUMN IF NOT EXISTS records_count INTEGER",
         # A PushPipeline's records: their count, and the list only for an end-of-run hook
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_count INTEGER",
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS pushed_records JSON",

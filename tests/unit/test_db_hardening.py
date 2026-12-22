@@ -114,6 +114,7 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
             "pushed_records",
             "no_data",
         ],
+        "pipeline_starts": ["execution_id", "records_count"],
         "pipeline_schedules": ["pipeline_name", "paused", "paused_at", "paused_reason"],
     }
     if missing:
