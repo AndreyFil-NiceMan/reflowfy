@@ -21,13 +21,14 @@ from reflowfy.destinations.decorators import destination as record_destination
 from reflowfy.destinations.pipeline import pipeline_destination
 from reflowfy.execution.job_runner import JobSlices, run_job_records_async
 from reflowfy.sources.static import StaticSource
-from reflowfy.store.models import JobRecordChunk, PipelineStart
+from reflowfy.store.models import Job, JobRecordChunk, PipelineStart
 from reflowfy.worker import parking
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 from reflowfy.worker.parking import ParkPlan
 
-from tests.unit.test_record_rate_parking import (  # noqa: F401 (fixtures)
+# As pytest names it (no package here): a second name would register its steps twice.
+from test_record_rate_parking import (  # noqa: F401 (fixtures)
     PIPE,
     RATE,
     _events,
@@ -359,7 +360,7 @@ async def test_saved_records_gone_between_two_slices_fail_the_job(db, db_file, m
 
 
 def _slices() -> JobSlices:
-    return JobSlices(size=2, whole_job=lambda *_: False)
+    return JobSlices(size=2, whole_job=lambda *_: False, can_save=parking.can_save_untransformed)
 
 
 def _pipe(steps: Any, **attributes: Any) -> Any:
@@ -434,3 +435,165 @@ def test_step_times_add_up_over_the_slices() -> None:
     now.transformed_per_slice = True
     merged = merge_parked_stats(before, now.to_dict())
     assert merged["transformation_times"] == {"a": 1.5, "b": 0.25}
+
+
+# ----- what a review found ----------------------------------------------------------------------
+
+
+async def test_define_destination_starts_cover_every_slice(db, db_file, monkeypatch):
+    out = _Sent()
+
+    def define_destination(records: Any, params: Any) -> Any:
+        start_pipeline(_PushChild.name, records=[{"id": r["id"]} for r in records])
+        return out
+
+    _use(monkeypatch, out, [enlarge])
+    monkeypatch.setattr(pipeline_registry.get(PIPE), "define_destination", define_destination)
+    assert (await _finish(db, db_file, _payload())).state == "completed"
+    (start,) = db.query(PipelineStart).all()
+    assert _ids(start.records) == list(range(12))  # in the order they were sent
+
+
+async def test_dedup_resolving_again_keeps_the_earlier_slices_starts(db, db_file, monkeypatch):
+    from reflowfy.store.models import ProcessedRecord
+
+    out = _Sent()
+
+    def define_destination(records: Any, params: Any) -> Any:
+        start_pipeline(_PushChild.name, records=[{"id": r["id"]} for r in records])
+        return out
+
+    _use(monkeypatch, out, [enlarge], enable_duplicate_records=False, dedup_key="id")
+    monkeypatch.setattr(pipeline_registry.get(PIPE), "define_destination", define_destination)
+    payload = _payload(dedup_check=True)
+    await _run(db_file, payload)
+    # As if another job sent record 7 meanwhile.
+    claim = WorkerExecutor._claim_records
+
+    async def without_seven(self: Any, *args: Any) -> Any:
+        kept, hashes = await claim(self, *args)
+        return [r for r in kept if r["id"] != 7], hashes
+
+    monkeypatch.setattr(WorkerExecutor, "_claim_records", without_seven)
+    assert (await _finish(db, db_file, payload)).state == "completed"
+    assert db.query(ProcessedRecord).count() == 12
+    (start,) = db.query(PipelineStart).all()
+    assert _ids(start.records) == [i for i in range(12) if i != 7] == _ids(out.sent)
+
+
+async def test_a_last_slice_with_nothing_left_asks_for_no_destination(db, db_file, monkeypatch):
+    @transformation("slice_not_the_last", per_record=True)
+    def not_the_last(record: Any, params: Any) -> Any:
+        return record if record["id"] < 10 else None
+
+    out = _Sent()
+    seen = _use(monkeypatch, out, [not_the_last])
+    job = await _finish(db, db_file, _payload())
+    assert (job.state, seen, _ids(out.sent)) == ("completed", [5, 5], list(range(10)))
+
+
+async def test_steps_chosen_by_the_records_keep_the_job_whole(db, db_file, monkeypatch):
+    @transformation("slice_mark", per_record=True)
+    def mark(record: Any, params: Any) -> Any:
+        return {**record, "marked": True}
+
+    out = _Sent()
+    _use(
+        monkeypatch,
+        out,
+        lambda records, params: (
+            [enlarge, mark] if any(r["id"] == 11 for r in records) else [enlarge]
+        ),
+    )
+    assert (await _finish(db, db_file, _payload())).state == "completed"
+    assert [r.get("marked") for r in out.sent] == [True] * 12
+
+
+async def test_a_later_slice_that_runs_other_steps_fails_loudly(db, db_file, monkeypatch):
+    @transformation("slice_flags_seven", per_record=True)
+    def flags(record: Any, params: Any) -> Any:
+        if record["id"] == 7:
+            params["flag"] = True
+        return record
+
+    out = _Sent()
+    _use(monkeypatch, out, lambda r, params: [flags, enlarge] if params.get("flag") else [flags])
+    await _run(db_file, _payload())
+    assert await _run(db_file, _payload()) is False
+    job = _job(db)
+    assert (job.state, _ids(out.sent)) == ("failed", [0, 1, 2, 3, 4])
+    assert "transform_per_slice = False" in job.error_message
+
+
+async def test_starting_over_does_not_double_the_starts(db, db_file, monkeypatch):
+    @transformation("slice_starts_then_filters", per_record=True)
+    def step(record: Any, params: Any) -> Any:
+        start_pipeline(_PushChild.name, records=[{"id": record["id"]}])
+        if record["id"] < 5:
+            return None
+        params["more"] = True
+        return record
+
+    out = _Sent()
+    _use(monkeypatch, out, lambda r, params: [step, enlarge] if params.get("more") else [step])
+    assert (await _finish(db, db_file, _payload())).state == "completed"
+    (start,) = db.query(PipelineStart).all()
+    assert sorted(_ids(start.records)) == list(range(12))
+
+
+async def test_a_raised_rate_sets_when_the_job_resumes(db, db_file, monkeypatch):
+    _use(monkeypatch, _Sent(), [enlarge])
+    await _run(db_file, _payload(rate=1.0))  # planned at 1 a minute, now RATE
+    assert _job(db).stats["resume_in_seconds"] == 0
+
+
+async def test_a_large_fetched_record_is_not_chunked_but_transformed(db, db_file, monkeypatch):
+    from reflowfy.worker import record_chunks
+
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", "1")
+    monkeypatch.setattr(record_chunks, "MAX_BYTES", 600)
+
+    @transformation("slice_reduce", per_record=True)
+    def reduce(record: Any, params: Any) -> Any:
+        return {"id": record["id"]}
+
+    out = _Sent()
+    _use(monkeypatch, out, [reduce])
+    payload = _payload()
+    payload["source"]["config"]["records"][3]["document"] = "x" * 1000
+    assert (await _finish(db, db_file, payload)).state == "completed"
+    assert _ids(out.sent) == list(range(12))
+
+
+async def test_records_that_shrink_are_saved_transformed(db, db_file, monkeypatch):
+    @transformation("slice_shrink", per_record=True)
+    def shrink(record: Any, params: Any) -> Any:
+        return {"id": record["id"]}
+
+    out = _Sent()
+    _use(monkeypatch, out, [shrink])
+    payload = _payload()
+    for record in payload["source"]["config"]["records"]:
+        record["document"] = "x" * 20_000
+    await _run(db_file, payload)
+    assert len(json.dumps(_job(db).parked_records)) < 5000
+    assert (await _finish(db, db_file, payload)).state == "completed"
+    assert _ids(out.sent) == list(range(12))
+    assert parking.shrinks([{"d": "x" * 100_000}], []) is False
+
+
+async def test_a_failed_slice_counts_its_skips_once(db, db_file, monkeypatch):
+    @transformation("slice_skips_one", per_record=True)
+    def skip_one(record: Any, params: Any) -> Any:
+        if record["id"] == 1:
+            raise SkipRecord("one")
+        return record
+
+    out = _Sent(fail_after=2, error=ValueError("no"))
+    _use(monkeypatch, out, [skip_one])
+    assert await _run(db_file, _payload()) is False
+    db.query(Job).update({"state": "pending"})
+    db.commit()
+    out.fail_after = None
+    job = await _finish(db, db_file, _payload())
+    assert (job.stats["records_skipped"], job.stats["records_output"]) == (1, 11)

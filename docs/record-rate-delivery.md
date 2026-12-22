@@ -34,6 +34,10 @@ transformed. `transform_per_slice` on the pipeline class decides: `None` (defaul
 whole job first. A pipeline that overrides `should_apply_transformation` is not sliced unless it
 sets `True`, since that hook may decide on the whole batch.
 
+- The steps must be the same for every slice as for the whole job. A `define_transformations` that
+  chooses them by looking at the records, or a step that brings in more steps, keeps the job
+  whole; if a later slice runs other steps than the first, the job fails and says so.
+- A job whose large records become much smaller is saved transformed instead.
 - Every slice starts from the job's params as they were before any transformation.
 - `record_type` still checks all the job's records before the first send.
 - A record that fails, or a `SkipJob`, in a later slice does so after earlier slices were sent.
@@ -41,6 +45,8 @@ sets `True`, since that hook may decide on the whole batch.
 - A slice whose records are all skipped is passed over in the same delivery.
 - A step that turns a slice into more records than a delivery may send, or a destination that
   cannot be parked, makes the job fall back to being transformed whole.
+- `define_destination` sees one slice at a time, and what it asks `start_pipeline` for adds up
+  over the slices. If the records cannot be saved, the job fails before it sends any.
 - A worker from before this refuses such a saved plan (the job fails, nothing untransformed is
   sent). Upgrade every worker; `/retry-failed` sends such a job on from its position.
 

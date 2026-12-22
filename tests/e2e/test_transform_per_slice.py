@@ -47,6 +47,12 @@ def step(record: Any, params: Any) -> Any:
     params["ran"] = True
     if mode == "middle" and 5 <= number < 10:
         return None
+    if mode == "tail" and number >= 10:
+        return None
+    if mode == "shrink":
+        return {"id": number}
+    if mode == "later" and number == 7:
+        params["more"] = True
     if mode == "drop" and number == 7:
         raise SkipJob("enough")
     if mode == "explode" and number == 0:
@@ -82,11 +88,17 @@ class SlicePipeline(AbstractPipeline[Any]):
             raise KeyError("mode")
         if runtime_params["mode"] == "late_batch" and runtime_params.get("ran"):
             return [step, batch]
+        if runtime_params["mode"] == "later" and runtime_params.get("more"):
+            return [step, step]
+        if runtime_params["mode"] == "chosen" and any(r["id"] == 11 for r in records):
+            return [step, step]
         return [step]
 
     def define_destination(self, records: Any, runtime_params: Any) -> Any:
         if runtime_params["mode"] == "to_pipeline":
             return pipeline_destination(SliceChild.name)
+        if runtime_params["mode"] == "starts":
+            start_pipeline(SliceChild.name, records=[{"id": -r["id"]} for r in records])
         return Keep({"run": runtime_params["run"]})
 
 
@@ -178,6 +190,8 @@ async def _to_the_end(case: _Case, worker: WorkerExecutor) -> Any:
         ("drop", [0, 1, 2, 3, 4]),
         ("explode", [0] * 12 + list(range(1, 12))),
         ("late_batch", list(range(12))),
+        ("chosen", list(range(12))),
+        ("tail", list(range(10))),
     ],
 )
 async def test_every_turn_sends_each_record_once(case, monkeypatch, chunks, mode, expected):
@@ -205,7 +219,8 @@ async def test_starts_of_every_slice_are_saved_with_the_last(case):
     assert made.starts == []
     assert (await _to_the_end(made, worker)).state == "completed"
     (start,) = made.starts
-    assert sorted(r["id"] for r in start.records) == list(range(12))
+    # Each record once from the step and once from define_destination (negative).
+    assert sorted(r["id"] for r in start.records) == sorted([*range(12), *range(0, -12, -1)])
 
 
 async def test_a_job_sending_to_a_pipeline_is_not_sliced(case):
@@ -228,6 +243,27 @@ async def test_records_json_cannot_hold_are_sent_whole(case):
     made.records[3]["nan"] = float("nan")
     assert await made.deliver(worker) is True
     assert made.job.state == "completed" and sent.pop(made.run) == list(range(12))
+
+
+@pytest.mark.parametrize("chunks", ["0", "1"])
+async def test_large_records_that_shrink_are_saved_transformed(case, monkeypatch, chunks):
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", chunks)
+    made, worker = case("shrink")
+    for record in made.records:
+        # With chunks: more than one chunk may hold.
+        record["document"] = "x" * (1_100_000 if chunks == "1" else 20_000)
+    await made.deliver(worker)
+    assert len(str(made.job.parked_records)) < 5000
+    assert (await _to_the_end(made, worker)).state == "completed"
+    assert sent.pop(made.run) == list(range(12))
+
+
+async def test_a_later_slice_that_runs_other_steps_fails_loudly(case):
+    made, worker = case("later")
+    await made.deliver(worker)
+    assert await made.deliver(worker) is False
+    assert made.job.state == "failed" and sent.pop(made.run) == [0, 1, 2, 3, 4]
+    assert "transform_per_slice = False" in made.job.error_message
 
 
 async def test_a_broken_define_transformations_fails_with_its_own_error(case):

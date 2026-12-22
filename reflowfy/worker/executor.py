@@ -8,7 +8,7 @@ deduplicates and sends, then records the outcome. The row writes and dedup claim
 import asyncio
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import traceback
 from functools import cached_property
 from typing import Any, Callable, Dict, List, Optional, cast
@@ -26,6 +26,7 @@ from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.retry import count_retries
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.start_buffer import (
+    ORIGIN_CALL,
     ORIGIN_DEFINE_DESTINATION,
     collect_starts,
     drop_current,
@@ -68,8 +69,10 @@ from reflowfy.worker.job_store import PAUSED_EXECUTION, JobWrite
 from reflowfy.worker.parking import (
     JobParking,
     ParkPlan,
+    can_save_untransformed,
     park_seconds,
     resume_delay,
+    shrinks,
     slice_size,
     why_not_parked,
     window_size,
@@ -521,18 +524,24 @@ class WorkerExecutor(JobParking):
         )
 
     @staticmethod
-    def _slices(rate: float, seconds: float) -> JobSlices:
+    def _slices(rate: float, seconds: float, *, first: bool = False) -> JobSlices:
         """How a job held back by ``rate`` is transformed slice by slice, if it can be."""
 
-        def whole_job(destination: Any, transformed: List[Any], taken: int) -> bool:
+        def whole_job(destination: Any, transformed: List[Any], window: List[Any]) -> bool:
             # Records a step multiplied (one order, a thousand items) take longer than a
             # delivery may: saved as transformed, they are parked between too.
-            return why_not_parked(destination) is not None or (
-                len(transformed) > taken
-                and slice_size(destination, transformed, rate, seconds) < len(transformed)
+            return (
+                why_not_parked(destination) is not None
+                or (
+                    len(transformed) > len(window)
+                    and slice_size(destination, transformed, rate, seconds) < len(transformed)
+                )
+                or (first and shrinks(window, transformed))
             )
 
-        return JobSlices(size=window_size(rate, seconds), whole_job=whole_job)
+        return JobSlices(
+            size=window_size(rate, seconds), whole_job=whole_job, can_save=can_save_untransformed
+        )
 
     async def _resume_untransformed(
         self,
@@ -559,6 +568,7 @@ class WorkerExecutor(JobParking):
 
         slices.active, slices.read, slices.size = True, read, resume.window
         slices.total, slices.taken, slices.params = plan.total, sent, plan.runtime_params
+        slices.steps = plan.steps
         logger.info(
             "Resuming a job parked by its record rate limit: %d of %d records sent, %d left",
             sent,
@@ -572,19 +582,23 @@ class WorkerExecutor(JobParking):
                 "transformed_per_slice": True,
             },
         )
+        starts = current_buffer()
+        if starts is not None:
+            # What the earlier slices asked for. Settled: define_destination called again
+            # for this slice (dedup) replaces only what it asked for this slice.
+            starts.extend([replace(s, origin=ORIGIN_CALL) for s in plan.starts])
         taken, routed, applied, destination = await resume_job_slice_async(
             pipeline, slices, runtime_params
         )
-        if sent:
-            # Asked for once, by the first slice (saved in the plan); not again per slice.
-            drop_current(ORIGIN_DEFINE_DESTINATION)
-        starts = current_buffer()
-        if starts is not None:
-            starts.extend(plan.starts)
         return taken, routed, applied, destination, slices
 
     async def _park_untransformed(
-        self, job_id: str, stats: JobStats, slices: JobSlices, plan: Optional[ParkPlan]
+        self,
+        job_id: str,
+        stats: JobStats,
+        slices: JobSlices,
+        plan: Optional[ParkPlan],
+        rate: Optional[float],
     ) -> "Optional[_Park]":
         """Where a job transformed per slice parks after this one (None: it was the last).
 
@@ -600,6 +614,7 @@ class WorkerExecutor(JobParking):
                 runtime_params=slices.params,
                 starts=[],
                 untransformed=True,
+                steps=slices.steps,
             )
             if not await self._save_park_plan(job_id, stats.claim_token, plan):
                 raise RuntimeError(
@@ -609,7 +624,7 @@ class WorkerExecutor(JobParking):
         return _Park(
             sent=slices.taken,
             total=slices.total,
-            resume_in=resume_delay(stats.record_rate_limit or 0.0),
+            resume_in=resume_delay(rate or 0.0),
             plan=plan,
         )
 
@@ -846,7 +861,7 @@ class WorkerExecutor(JobParking):
                         record_bucket_key(pipeline_name, execution_id), metadata, stats=stats
                     )
                     if rate:
-                        slices = self._slices(rate, seconds)
+                        slices = self._slices(rate, seconds, first=True)
                         window_args["slices"] = slices
                         if getattr(pipeline, "record_rate_windowed_routing", False) is True:
                             window_args["routing_window"] = (window_size(rate, seconds), remainder)
@@ -889,9 +904,8 @@ class WorkerExecutor(JobParking):
             )
             # Too long to send at the run's record rate limit: send a slice, park the rest.
             if slices is not None and slices.active:
-                stats.record_rate_limit = stats.record_rate_limit or rate
                 plan_total = slices.total
-                more = await self._park_untransformed(job_id, stats, slices, plan)
+                more = await self._park_untransformed(job_id, stats, slices, plan, rate)
             elif resume is None or plan is None:
                 if rate is None and stats.claim_token and seconds > 0 and transformed_records:
                     rate = await self._record_rate_now(

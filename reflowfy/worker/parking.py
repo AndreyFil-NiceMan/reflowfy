@@ -56,6 +56,8 @@ logger = get_logger("worker.parking")
 DEFAULT_PARK_SECONDS = 30.0
 # A saved plan of transformed records above this is worth a warning: each resume reads it.
 LARGE_PLAN_BYTES = 16 * 1024 * 1024
+# A slice's fetched records below this are never worth transforming to save space.
+SHRINK_BYTES = 64 * 1024
 # A parked job comes back this much before its next token is due, so the time it takes
 # to be sent again and claimed is not lost from the rate (the pacer waits the rest).
 RESUME_EARLY_SECONDS = 2.0
@@ -126,6 +128,8 @@ class ParkPlan:
     records_input: Optional[int] = None
     #: The records are as fetched: each delivery transforms the ones it sends.
     untransformed: bool = False
+    #: The steps every slice of such a plan runs (None: not checked).
+    steps: Optional[List[str]] = None
     #: What the job row holds (without the records of a chunked plan).
     saved: Optional[Dict[str, Any]] = None
     saved_bytes: int = 0
@@ -144,6 +148,8 @@ class ParkPlan:
             "runtime_params": self.runtime_params,
             "starts": [asdict(s) for s in self.starts],
         }
+        if self.untransformed:
+            value["steps"] = self.steps
         if chunked:
             value.update(
                 format=record_chunks.SOURCE_FORMAT if self.untransformed else record_chunks.FORMAT,
@@ -182,12 +188,41 @@ class ParkPlan:
             runtime_params=cast(Dict[str, Any], params),
             records_input=raw.get("records_input"),
             untransformed=untransformed,
+            steps=raw.get("steps"),
             saved=raw,
             starts=[StartRequest(**cast(Dict[str, Any], s)) for s in cast(List[Any], starts)],
             previous_stats=(
                 cast(Dict[str, Any], previous_stats) if isinstance(previous_stats, dict) else None
             ),
         )
+
+
+def park_chunks() -> bool:
+    """Whether this worker saves plans in chunks (``REFLOWFY_PARK_CHUNKS``)."""
+    return os.getenv("REFLOWFY_PARK_CHUNKS", "").lower() in {"1", "true"}
+
+
+def can_save_untransformed(records: List[Any], runtime_params: Dict[str, Any]) -> bool:
+    """Whether the job row can hold a job's records as fetched: JSON, and small enough for
+    its chunks (one may be large, and its transformations make it small)."""
+    try:
+        plan = ParkPlan(records, runtime_params, [], untransformed=True)
+        plan.to_json(chunked=park_chunks())
+        if park_chunks():
+            for _ in record_chunks.record_chunks(records):
+                pass
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def shrinks(window: List[Any], transformed: List[Any]) -> bool:
+    """Whether transformations made ``window`` much smaller, and it was large: such a job
+    is better saved transformed. (Not when they dropped it all: nothing to compare.)"""
+    if not transformed:
+        return False
+    before = len(json.dumps(window))
+    return before > SHRINK_BYTES and before > 2 * len(json.dumps(transformed, default=str))
 
 
 class JobParking(JobStore):
@@ -200,7 +235,7 @@ class JobParking(JobStore):
         logged, when it cannot be saved: the job is then sent in one delivery."""
         from sqlalchemy import delete, insert, update
 
-        chunked = os.getenv("REFLOWFY_PARK_CHUNKS", "").lower() in {"1", "true"}
+        chunked = park_chunks()
         try:
             value = plan.to_json(chunked=chunked)
         except (TypeError, ValueError) as exc:

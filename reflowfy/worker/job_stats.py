@@ -292,6 +292,9 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
     slice: then the times add up), skip reasons and step retries added
     up, and the duration and throughput recomputed over the whole job.
     """
+    if not now.get("success", True) and now.get("transformed_per_slice"):
+        # The retry transforms and sends the failed slice again: count it then.
+        now = {**now, "records_output": 0, "records_skipped": 0, "record_skip_reasons": {}}
     if not isinstance(previous, dict):
         return now
     merged = dict(now)

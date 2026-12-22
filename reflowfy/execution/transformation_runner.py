@@ -187,28 +187,41 @@ def _decides_steps(pipeline: Any) -> bool:
     return hook is not AbstractPipeline.should_apply_transformation
 
 
-async def transforms_per_record(
-    pipeline: Any, records: List[Any], runtime_params: Dict[str, Any]
-) -> bool:
-    """Whether every step ``pipeline`` resolves for ``records`` works on one record at a
-    time, so a job may be transformed in parts. No steps, or a pipeline that decides on
-    the batch which steps apply: no.
+async def per_record_steps(
+    pipeline: Any, records: List[Any], runtime_params: Dict[str, Any], size: int
+) -> Optional[List[str]]:
+    """The names of the steps ``pipeline`` runs on ``records``, if the job may be
+    transformed ``size`` records at a time with the same result; else None.
+
+    So: every step is per record, and ``define_transformations`` answers the same for each
+    part as for the whole job (it may choose steps by looking at the records). No steps, or
+    a pipeline that decides on the batch which steps apply: None.
     """
     if _decides_steps(pipeline):
-        return False
-    try:
-        # A question, not a run: starts it asks for are dropped with this buffer.
-        with collect_starts():
-            steps = as_transformations(
-                await call_hook(
-                    pipeline.define_transformations,
-                    copy.deepcopy(records),
-                    copy.deepcopy(runtime_params),
-                )
+        return None
+
+    async def resolve(part: List[Any]) -> List[Any]:
+        return as_transformations(
+            await call_hook(
+                pipeline.define_transformations,
+                copy.deepcopy(part),
+                copy.deepcopy(runtime_params),
             )
+        )
+
+    try:
+        # Questions, not runs: starts they ask for are dropped with this buffer.
+        with collect_starts():
+            steps = await resolve(records)
+            if not steps or not all(isinstance(step, RecordTransformation) for step in steps):
+                return None
+            for start in range(0, len(records), size):
+                part = await resolve(records[start : start + size])
+                if [(type(s), vars(s)) for s in part] != [(type(s), vars(s)) for s in steps]:
+                    return None
     except Exception:
-        return False  # the run itself raises it, with its context
-    return bool(steps) and all(isinstance(step, RecordTransformation) for step in steps)
+        return None  # the run itself raises it, with its context
+    return [step_name(step) for step in steps]
 
 
 async def _should_apply(
