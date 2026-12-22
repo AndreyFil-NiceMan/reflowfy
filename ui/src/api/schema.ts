@@ -173,6 +173,7 @@ export interface ErrorEntry {
   type: string
   message: string
   at: string | null
+  trace_id: string | null
   [key: string]: unknown
 }
 
@@ -473,6 +474,8 @@ export interface HistoryJobAttempt {
   error_history: ErrorEntry[]
   step_retries: Record<string, number>
   started_pipelines: Record<string, number>
+  trace_id: string | null
+  trace_kept: boolean
   steps: HistoryStep[]
   [key: string]: unknown
 }
@@ -587,6 +590,17 @@ export interface JobStats {
   [key: string]: unknown
 }
 
+/** `GET /analytics/jobs/{job_id}/trace`. `available` false: `reason` says why there are no spans to show (telemetry off, the trace not kept, or not arrived). */
+export interface JobTrace {
+  available: boolean
+  reason?: string | null
+  trace_id?: string | null
+  traces?: TraceRef[] | null
+  spans?: TraceSpan[] | null
+  truncated?: boolean | null
+  [key: string]: unknown
+}
+
 /** `GET /analytics/executions/{id}/lineage`: every run started from this one, breadth first; `truncated` when more were found than are returned. */
 export interface Lineage {
   execution_id: string
@@ -634,13 +648,6 @@ export interface ListedPipeline {
   folder: string
   run_path: string
   runtime_parameters: string[]
-  [key: string]: unknown
-}
-
-/** An answer that needs telemetry (traces, platform metrics) while it is off. */
-export interface NotAvailable {
-  available: boolean
-  reason: string
   [key: string]: unknown
 }
 
@@ -759,6 +766,17 @@ export interface Point {
   [key: string]: unknown
 }
 
+/** One process of the platform: CPU in cores, resident memory in bytes. */
+export interface ProcessUsage {
+  service: string
+  instance: string
+  last_seen_at: string
+  logs_dropped: number
+  cpu_cores: SystemPoint[]
+  memory_bytes: SystemPoint[]
+  [key: string]: unknown
+}
+
 /** The answer to `/retry-failed`: how many failed jobs went back to pending. */
 export interface RetryFailedAnswer {
   execution_id: string
@@ -827,6 +845,14 @@ export interface SourceInfo {
   [key: string]: unknown
 }
 
+/** A retry, or a record whose call failed. `offset_ms` counts from the trace's start. */
+export interface SpanEvent {
+  name: string
+  offset_ms: number
+  attributes: Record<string, string>
+  [key: string]: unknown
+}
+
 /** The runs a job asked for of one target, and their records. */
 export interface StartedPipeline {
   runs: number
@@ -889,6 +915,23 @@ export interface SystemHealth {
   [key: string]: unknown
 }
 
+export interface SystemPoint {
+  at: string
+  value: number | null
+  [key: string]: unknown
+}
+
+/** `GET /analytics/system`; only `available` and `reason` with telemetry off. */
+export interface SystemUsage {
+  available: boolean
+  reason?: string | null
+  window?: TimeWindow | null
+  step_seconds?: number | null
+  processes?: ProcessUsage[] | null
+  dlq_depth?: SystemPoint[] | null
+  [key: string]: unknown
+}
+
 /** `GET /analytics/pipelines/{name}/timeseries`: one metric per interval; an interval with no job is absent. */
 export interface TimeSeries {
   window: TimeWindow
@@ -903,6 +946,27 @@ export interface TimeSeries {
 export interface TimeWindow {
   start: string
   end: string
+  [key: string]: unknown
+}
+
+/** One run of the job that has a trace; `error_type` for a run that failed. */
+export interface TraceRef {
+  trace_id: string
+  error_type: string | null
+  [key: string]: unknown
+}
+
+export interface TraceSpan {
+  span_id: string
+  parent_span_id: string | null
+  name: string
+  service: string
+  started_at: string
+  offset_ms: number
+  duration_ms: number
+  failed: boolean
+  attributes: Record<string, string>
+  events: SpanEvent[]
   [key: string]: unknown
 }
 
@@ -941,7 +1005,7 @@ export interface Answers {
   'GET /analytics/executions/{execution_id}/jobs': HistoryJobPage
   'GET /analytics/executions/{execution_id}/lineage': Lineage
   'GET /analytics/jobs/{job_id}': HistoryJobDetail
-  'GET /analytics/jobs/{job_id}/trace': NotAvailable
+  'GET /analytics/jobs/{job_id}/trace': JobTrace
   'GET /analytics/overview': AnalyticsOverview
   'GET /analytics/pipelines': PipelineHistoryList
   'GET /analytics/pipelines/{pipeline_name}/errors': PipelineErrors
@@ -949,7 +1013,7 @@ export interface Answers {
   'GET /analytics/pipelines/{pipeline_name}/steps': PipelineSteps
   'GET /analytics/pipelines/{pipeline_name}/timeseries': TimeSeries
   'GET /analytics/status': AnalyticsStatus
-  'GET /analytics/system': NotAvailable
+  'GET /analytics/system': SystemUsage
   'GET /archive/jobs': ArchiveList
   'GET /archive/jobs/{job_id}': ArchivedRun
   'GET /config': ApiConfig

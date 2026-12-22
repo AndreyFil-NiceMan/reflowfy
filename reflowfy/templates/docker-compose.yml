@@ -79,6 +79,7 @@ services:
       ELASTIC_LOG_VERIFY_CERTS: ${ELASTIC_LOG_VERIFY_CERTS:-false}
       ELASTIC_LOG_CA_CERTS: ${ELASTIC_LOG_CA_CERTS:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-${OTLP_TOKEN:+authorization=Bearer%20${OTLP_TOKEN}}}
       OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-traceidratio}
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
       # Which jobs' traces are kept (jobs run in this service in local mode)
@@ -103,6 +104,14 @@ services:
       CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE:-reflowfy}
       ANALYTICS_RETENTION_DAYS: ${ANALYTICS_RETENTION_DAYS:-30}
       ANALYTICS_SYNC_INTERVAL_SECONDS: ${ANALYTICS_SYNC_INTERVAL_SECONDS:-10}
+      # Spans and platform metrics in the same ClickHouse. In .env, besides the analytics
+      # settings: TELEMETRY_ENABLED=true, an OTLP_TOKEN of your choice and
+      # OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318; then
+      # `docker compose --profile analytics --profile telemetry up -d` and
+      # `reflowfy analytics init`.
+      TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-false}
+      TELEMETRY_DATABASE: ${TELEMETRY_DATABASE:-otel}
+      TELEMETRY_RETENTION_DAYS: ${TELEMETRY_RETENTION_DAYS:-30}
     networks:
       - reflowfy-network
     healthcheck:
@@ -138,6 +147,27 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+
+  # OpenTelemetry collector - spans and metrics to ClickHouse (only with --profile telemetry)
+  otel-collector:
+    image: ${OTEL_COLLECTOR_IMAGE:-otel/opentelemetry-collector-contrib:0.167.0}
+    container_name: reflowfy-otel-collector
+    profiles: ['telemetry']
+    restart: unless-stopped
+    command: ['--config=/etc/reflowfy/otel-collector.yaml']
+    mem_limit: 512m
+    environment:
+      # Set it in .env: the services send it (OTEL_EXPORTER_OTLP_HEADERS); without one the
+      # collector does not start
+      OTLP_TOKEN: ${OTLP_TOKEN:-}
+      CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-reflowfy}
+      TELEMETRY_DATABASE: ${TELEMETRY_DATABASE:-otel}
+    volumes:
+      - ./otel-collector.yaml:/etc/reflowfy/otel-collector.yaml:ro
+    networks:
+      - reflowfy-network
 
   # Reflowfy API - Main API service
   api:
@@ -175,6 +205,7 @@ services:
       ELASTIC_LOG_VERIFY_CERTS: ${ELASTIC_LOG_VERIFY_CERTS:-false}
       ELASTIC_LOG_CA_CERTS: ${ELASTIC_LOG_CA_CERTS:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-${OTLP_TOKEN:+authorization=Bearer%20${OTLP_TOKEN}}}
       OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-traceidratio}
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
     networks:

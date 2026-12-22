@@ -7,7 +7,7 @@ from typing import Any, Dict, List, cast
 import pytest
 
 from analytics_support import FakeClickHouse, settings
-from reflowfy.analytics import schema
+from reflowfy.analytics import schema, telemetry
 from reflowfy.analytics.client import (
     DEDUP_SETTINGS,
     ClickHouseClient,
@@ -225,7 +225,7 @@ class TestRender:
         assert "ReplacingMergeTree(synced_at)" in sql and "ON CLUSTER" not in sql
         assert sql.count("non_replicated_deduplication_window = 1000") == len(schema.TTL_COLUMNS)
         assert "INTERVAL 30 DAY" in sql and "{" not in sql.replace("{shard}", "")
-        assert sql.endswith("VALUES (1);\n")
+        assert sql.endswith("VALUES (2);\n")
 
     def test_a_cluster_gets_replicated_engines_and_on_cluster(self) -> None:
         sql = schema.print_sql(settings(cluster="main", retention_days=9))
@@ -248,11 +248,11 @@ class TestInit:
     def test_creates_everything_once(self) -> None:
         client = FakeClickHouse()
         first = schema.init(client, settings())
-        assert first.applied == [1] and first.retention_moved == []
+        assert first.applied == [1, 2] and first.retention_moved == {}
         assert set(client.tables) == set(schema.TABLES)
         sent = len(client.commands)
         again = schema.init(client, settings())
-        assert again.applied == [] and again.retention_moved == []
+        assert again.applied == [] and again.retention_moved == {}
         # Only the bootstrap (IF NOT EXISTS) runs again
         assert len(client.commands) - sent == 2
 
@@ -260,12 +260,14 @@ class TestInit:
         client = FakeClickHouse()
         schema.init(client, settings())
         moved = schema.init(client, settings(retention_days=7))
-        assert sorted(moved.retention_moved) == sorted(schema.TTL_COLUMNS)
+        assert moved.retention_moved == {t: 7 for t in schema.TTL_COLUMNS}
         alters = [c for c in client.commands if "MODIFY TTL" in c]
         assert any("rf.pipeline_hourly MODIFY TTL hour + INTERVAL 7 DAY" in a for a in alters)
         assert any("toDateTime(completed_at) + INTERVAL 7 DAY" in a for a in alters)
         assert all(a.endswith("materialize_ttl_after_modify = 0") for a in alters)
-        assert schema.ttl_days(client, settings()) == {t: 7 for t in schema.TTL_COLUMNS}
+        assert schema.ttl_days(client, "rf", schema.TTL_COLUMNS) == {
+            t: 7 for t in schema.TTL_COLUMNS
+        }
 
     def test_on_a_cluster_the_ttl_change_runs_on_every_node(self) -> None:
         client = FakeClickHouse()
@@ -285,10 +287,63 @@ class TestInit:
         )
         client.tables["not_ours"] = ("MergeTree", "MergeTree TTL d + toIntervalDay(1)")
         client.tables["job_steps"] = ("ReplacingMergeTree", "ReplacingMergeTree(synced_at)")
-        assert schema.ttl_days(client, settings()) == {"executions": 12}
+        assert schema.ttl_days(client, "rf", schema.TTL_COLUMNS) == {"executions": 12}
+
+
+class TestTelemetryTables:
+    ON = {"telemetry": True, "telemetry_retention_days": 9}
+
+    def test_off_there_are_none(self) -> None:
+        assert "otel_" not in schema.print_sql(settings())
+        client = FakeClickHouse()
+        schema.init(client, settings())
+        assert schema.status(client, settings()).missing_telemetry == []
+
+    def test_on_they_are_made_in_their_own_database_with_their_own_retention(self) -> None:
+        sql = schema.print_sql(settings(**self.ON))
+        assert "CREATE DATABASE IF NOT EXISTS otel;" in sql
+        for table in telemetry.TABLES:
+            assert f"otel.{table}" in sql
+        assert "TTL toDateTime(Timestamp) + INTERVAL 9 DAY" in sql
+        assert "TTL toDateTime(completed_at) + INTERVAL 30 DAY" in sql
+        client = FakeClickHouse()
+        schema.init(client, settings(**self.ON))
+        found = schema.status(client, settings(**self.ON))
+        assert found.ready and found.missing_telemetry == []
+        assert found.retention_days["otel_traces"] == 9 and found.retention_days["executions"] == 30
+
+    def test_on_a_cluster_they_are_replicated(self) -> None:
+        sql = "\n".join(schema._telemetry(settings(cluster="main", **self.ON)))
+        assert "CREATE DATABASE IF NOT EXISTS otel ON CLUSTER main" in sql
+        assert sql.count("ReplicatedMergeTree(") == len(telemetry.TTL_MOMENTS)
+
+    def test_each_databases_retention_moves_alone(self) -> None:
+        client = FakeClickHouse()
+        schema.init(client, settings(**self.ON))
+        moved = schema.init(client, settings(telemetry=True, telemetry_retention_days=3))
+        assert moved.retention_moved == {t: 3 for t in telemetry.TTL_MOMENTS}
+        assert any(
+            c.startswith("ALTER TABLE otel.otel_metrics_sum MODIFY TTL TimeUnix + INTERVAL 3 DAY")
+            for c in client.commands
+        )
+
+    def test_turned_on_later_what_is_missing_is_named_and_the_history_still_ready(self) -> None:
+        client = FakeClickHouse()
+        schema.init(client, settings())
+        found = schema.status(client, settings(**self.ON))
+        assert found.missing_telemetry == list(telemetry.TABLES)
+        assert found.ready  # the sync does not write them
 
 
 class TestStatus:
+    def test_a_version_not_applied_is_a_problem_the_sync_names(self) -> None:
+        client = FakeClickHouse()
+        schema.init(client, settings())
+        client.versions.discard(2)  # made by an older Reflowfy
+        found = schema.status(client, settings())
+        assert not found.ready and found.missing_tables == []
+        assert found.problems() == ["version 2 not applied"]
+
     def test_an_empty_server_is_not_ready(self) -> None:
         found = schema.status(FakeClickHouse(version="25.8.2"), settings())
         assert found.server_version == "25.8.2"
@@ -300,7 +355,7 @@ class TestStatus:
         client = FakeClickHouse()
         schema.init(client, settings())
         found = schema.status(client, settings())
-        assert found.ready and found.applied == [1]
+        assert found.ready and found.applied == [1, 2]
         assert found.retention_days == {t: 30 for t in schema.TTL_COLUMNS}
 
     def test_a_table_that_would_keep_a_resent_batch_twice_is_named(self) -> None:

@@ -129,6 +129,38 @@ services:
       retries: 30
 
   # ============================================================================
+  # OpenTelemetry collector: the scaffold's own configuration, and beside it a copy of
+  # every span to the mock HTTP server, which the trace tests read
+  # ============================================================================
+
+  e2e-otel-collector:
+    image: ${E2E_OTEL_COLLECTOR_IMAGE:-otel/opentelemetry-collector-contrib:0.167.0}
+    container_name: reflofy-e2e-otel-collector
+    command:
+      - --config=/etc/reflowfy/otel-collector.yaml
+      - --config=/etc/reflowfy/e2e.yaml
+    mem_limit: 512m
+    restart: unless-stopped
+    depends_on:
+      e2e-clickhouse:
+        condition: service_healthy
+    environment:
+      OTLP_TOKEN: e2e-token
+      CLICKHOUSE_URL: http://reflofy-e2e-clickhouse:8123
+      CLICKHOUSE_USER: reflowfy_collector
+      CLICKHOUSE_PASSWORD: e2e
+      BATCH_TIMEOUT: 1s
+      SCRAPE_INTERVAL: 2s
+    ports:
+      - '4319:4318'
+      - '13134:13133'
+    volumes:
+      - ./otel-collector.yaml:/etc/reflowfy/otel-collector.yaml:ro
+      - ./tests/e2e/otel-collector.e2e.yaml:/etc/reflowfy/e2e.yaml:ro
+    networks:
+      - reflowfy-network
+
+  # ============================================================================
   # Kafka with SASL_PLAINTEXT (for E2E Tests)
   # ============================================================================
 

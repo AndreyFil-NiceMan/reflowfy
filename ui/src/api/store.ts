@@ -564,7 +564,8 @@ async function pollHistory() {
       return commit({ history: null, history_asked: true, level: 'live' })
     }
     const behind = Math.max(0, ...status.streams.map((s) => s.lag_seconds))
-    commit({ history: status, history_asked: true, level: status.telemetry ? 'telemetry' : 'history', synced_at: Date.now() - behind * 1000 })
+    // Not 'telemetry', whatever status.telemetry says: those panels still draw mock data (U5)
+    commit({ history: status, history_asked: true, level: 'history', synced_at: Date.now() - behind * 1000 })
   } catch {
     // not answered this time: the next poll asks again
     commit({ history_asked: true })

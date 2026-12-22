@@ -1,0 +1,57 @@
+# The telemetry collector (`docker compose --profile telemetry up -d`): the services' spans
+# and /metrics, into the `otel` tables that `reflowfy analytics init` makes when
+# TELEMETRY_ENABLED=true. What differs between deployments is an environment variable
+# (docker-compose.yml). The Helm chart renders its own, which finds the pods to scrape.
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  bearertokenauth:
+    token: ${env:OTLP_TOKEN}
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        auth:
+          authenticator: bearertokenauth
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: reflow-manager
+          scrape_interval: ${env:SCRAPE_INTERVAL:-30s}
+          static_configs:
+            - targets: ['${env:MANAGER_METRICS_TARGET:-reflow-manager:8001}']
+        - job_name: api
+          scrape_interval: ${env:SCRAPE_INTERVAL:-30s}
+          static_configs:
+            - targets: ['${env:API_METRICS_TARGET:-api:8000}']
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+exporters:
+  clickhouse:
+    endpoint: ${env:CLICKHOUSE_URL}
+    username: ${env:CLICKHOUSE_USER}
+    password: ${env:CLICKHOUSE_PASSWORD}
+    database: ${env:TELEMETRY_DATABASE:-otel}
+    create_schema: false
+    # ClickHouse down: retried from memory, then dropped. Run history does not come this
+    # way (the manager copies it), so only spans and metrics can be lost.
+    sending_queue:
+      batch:
+        flush_timeout: ${env:BATCH_TIMEOUT:-5s}
+        min_size: 5000
+        max_size: 10000
+service:
+  extensions: [health_check, bearertokenauth]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter]
+      exporters: [clickhouse]
+    metrics:
+      receivers: [prometheus]
+      processors: [memory_limiter]
+      exporters: [clickhouse]

@@ -58,9 +58,11 @@ def create_app() -> FastAPI:
         # Setup routes after pipelines are registered
         setup_pipeline_routes(app)
 
-        yield
-        # In a thread: sending what is queued must not freeze this loop.
-        await asyncio.to_thread(shutdown_tracing)
+        try:
+            yield
+        finally:
+            # In a thread: sending what is queued must not freeze this loop.
+            await asyncio.to_thread(shutdown_tracing)
 
     app = FastAPI(
         title="Reflowfy API",

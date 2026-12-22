@@ -32,6 +32,7 @@ class FakeClickHouse:
         self.version = version
         self.commands: List[str] = []
         self.tables: Dict[str, Tuple[str, str]] = {}  # name -> (engine, engine_full)
+        self.database_of: Dict[str, str] = {}
         self.versions: Set[int] = set()
         self.rows: Dict[str, List[Dict[str, Any]]] = {}
         self.tokens: List[str] = []
@@ -48,6 +49,7 @@ class FakeClickHouse:
         created = _CREATE.search(sql)
         if created:
             name = created.group(2)
+            self.database_of.setdefault(name, created.group(1))
             if name not in self.tables:
                 if "MATERIALIZED VIEW" in sql:
                     self.tables[name] = ("MaterializedView", "")
@@ -72,8 +74,10 @@ class FakeClickHouse:
             return [(self.version,)]
         if "FROM system.tables" in sql:
             if "engine_full" in sql and "engine," in sql:
-                return [(n, e, f) for n, (e, f) in self.tables.items()]
-            return [(n, f) for n, (_, f) in self.tables.items()]
+                return [(n, e, f) for n, (e, f) in self._in(parameters["db"])]
+            if "engine_full" in sql:
+                return [(n, f) for n, (_, f) in self._in(parameters["db"])]
+            return [(n,) for n, _ in self._in(parameters["db"])]
         if "schema_migrations" in sql:
             return [(v,) for v in sorted(self.versions)]
         if "WHERE execution_id = " in sql:
@@ -113,6 +117,12 @@ class FakeClickHouse:
 
     def close(self) -> None:
         self.closed += 1
+
+    def _in(self, database: str) -> List[Tuple[str, Tuple[str, str]]]:
+        """The database's tables; one a test put there itself is in any."""
+        return [
+            (n, t) for n, t in self.tables.items() if self.database_of.get(n, database) == database
+        ]
 
     # ----- for the tests --------------------------------------------------------------
 

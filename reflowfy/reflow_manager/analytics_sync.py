@@ -420,11 +420,8 @@ class AnalyticsSync(PeriodicTask):
     def _check_schema(self) -> None:
         found = schema.status(self._connected(), self.settings)
         if not found.ready:
-            problems = found.missing_tables + [
-                f"{table} (no dedup window)" for table in found.without_dedup_window
-            ]
             raise SchemaNotReady(
-                f"{self.settings.database} is not ready ({', '.join(problems)}): "
+                f"{self.settings.database} is not ready ({', '.join(found.problems())}): "
                 "run `reflowfy analytics init`"
             )
         self._schema_ready = True
@@ -922,7 +919,7 @@ def sync_status(db: Session, settings: AnalyticsSettings) -> Dict[str, Any]:
         "database": settings.database,
         "retention_days": settings.retention_days,
         "max_range_days": settings.range_days,
-        "telemetry": False,
+        "telemetry": settings.telemetry,
         "sync_owner": lease.owner,
         "sync_heartbeat_at": _stamp(lease.heartbeat_at),
         "last_error_type": lease.last_error_type,

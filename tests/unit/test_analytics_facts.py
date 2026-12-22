@@ -95,6 +95,19 @@ def test_a_failed_job_keeps_its_error_and_a_cut_traceback() -> None:
     assert row["error_traceback"] == "x" * 10 + "…"
     assert row["records_input"] == 0  # a bool is not a count
     assert row["step_retries"] == {} and row["error_history"] == []
+    assert (row["trace_id"], row["trace_kept"], row["error_trace_ids"]) == ("", False, [])
+
+
+def test_the_trace_of_the_last_run_and_of_each_failed_one_beside_its_error() -> None:
+    history = [
+        {"type": "TimeoutError", "message": "slow", "trace_id": "t1"},
+        {"type": "OSError", "message": "gone"},  # its trace was not kept
+    ]
+    stats = {"trace_id": "t3", "trace_kept": True, "error_history": history}
+    row = dict(zip(schema.JOB_COLUMNS, facts.job_outcome_row(_job(stats=stats), "p", 0, 10)))
+    assert (row["trace_id"], row["trace_kept"]) == ("t3", True)
+    assert row["error_trace_ids"] == ["t1", ""]
+    assert [entry[0] for entry in row["error_history"]] == ["TimeoutError", "OSError"]
 
 
 def test_a_job_cancelled_before_it_ran_has_zero_counts() -> None:

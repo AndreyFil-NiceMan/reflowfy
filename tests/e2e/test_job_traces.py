@@ -2,7 +2,7 @@
 
 The stack keeps half of the ordinary jobs' traces (``REFLOWFY_TRACE_SAMPLE_RATIO=0.5``,
 scripts/e2e_lib.sh), every failed job's and every one of 5 s or more; the services export
-to the mock HTTP server's OTLP receiver. A job's row says whether its trace was kept, so the two are compared.
+to the collector, which copies them to the mock HTTP server's OTLP receiver. A job's row says whether its trace was kept, so the two are compared.
 """
 
 import json

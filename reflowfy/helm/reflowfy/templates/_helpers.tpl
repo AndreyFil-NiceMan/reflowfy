@@ -261,10 +261,25 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if and .Values.telemetry.enabled .Values.observability.otel.endpoint }}
+{{- fail "telemetry.enabled runs a collector of its own: leave observability.otel.endpoint blank" }}
+{{- end }}
 {{- with .Values.observability.otel }}
-{{- if .endpoint }}
+{{- if or .endpoint $.Values.telemetry.enabled }}
+{{- if $.Values.telemetry.enabled }}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: "http://{{ $.Release.Name }}-otel-collector:4318"
+- name: OTLP_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "reflowfy.telemetry.secret" $ }}
+      key: token
+- name: OTEL_EXPORTER_OTLP_HEADERS
+  value: "authorization=Bearer%20$(OTLP_TOKEN)"
+{{- else }}
 - name: OTEL_EXPORTER_OTLP_ENDPOINT
   value: {{ .endpoint | quote }}
+{{- end }}
 - name: OTEL_TRACES_SAMPLER
   value: "traceidratio"
 - name: OTEL_TRACES_SAMPLER_ARG
@@ -367,5 +382,20 @@ for /analytics/*) from the same Secret, key reader-password.
 - name: ANALYTICS_MAX_RESULT_ROWS
   value: {{ .maxResultRows | quote }}
 {{- end }}
+{{- with .Values.telemetry }}
+- name: TELEMETRY_ENABLED
+  value: {{ .enabled | quote }}
+- name: TELEMETRY_DATABASE
+  value: {{ .database | quote }}
+- name: TELEMETRY_RETENTION_DAYS
+  value: {{ .retentionDays | quote }}
 {{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+The Secret (key token) the services show the telemetry collector.
+*/}}
+{{- define "reflowfy.telemetry.secret" -}}
+{{- .Values.telemetry.existingSecret | default (printf "%s-otel-collector" .Release.Name) -}}
 {{- end -}}

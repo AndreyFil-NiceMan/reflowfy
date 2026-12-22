@@ -7,8 +7,8 @@ comes from Postgres (``source: live``), every other from ClickHouse (``source:
 history``), and a run in both is shown once, as Postgres has it.
 
 With analytics off every route answers 404 saying how to turn it on; ClickHouse not
-answering is a 503. Traces and platform metrics need telemetry (phase 4): their routes
-answer ``available: false`` until then, so the console hides those panels.
+answering is a 503. Traces and platform metrics need telemetry (``TELEMETRY_ENABLED`` and
+the collector): with it off their routes answer ``available: false`` and say so.
 
 The routes are plain ``def``: FastAPI runs them in its threadpool, so a ClickHouse read
 never blocks the event loop.
@@ -34,6 +34,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.orm import Session
 
+from reflowfy.analytics import telemetry_queries
 from reflowfy.analytics.client import connect_reader
 from reflowfy.analytics.facts import SKIPPED
 from reflowfy.analytics.queries import (
@@ -55,12 +56,13 @@ from reflowfy.contracts.analytics import (
     HistoryExecutionPage,
     HistoryJobDetail,
     HistoryJobPage,
+    JobTrace,
     Lineage,
-    NotAvailable,
     PipelineErrors,
     PipelineHistoryList,
     PipelineSkipReasons,
     PipelineSteps,
+    SystemUsage,
     TimeSeries,
 )
 from reflowfy.core.pipeline_starts import max_depth
@@ -68,7 +70,7 @@ from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.database import get_db
 from reflowfy.reflow_manager.execution import with_live_counts
 from reflowfy.reflow_manager.job_manager import JobManager
-from reflowfy.reflow_manager.redaction import redact_row
+from reflowfy.reflow_manager.redaction import public_row, redact_row
 from reflowfy.store.models import Execution
 from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
 
@@ -84,7 +86,7 @@ OFF = (
     "Analytics is off: set ANALYTICS_ENABLED=true and CLICKHOUSE_URL on the manager, "
     "and run `reflowfy analytics init` once"
 )
-NO_TELEMETRY = "telemetry not enabled"
+NO_TELEMETRY = "telemetry is off: run the collector and set TELEMETRY_ENABLED=true on the manager"
 
 FROM = Query(None, alias="from", description="Start of the range (UTC); default: a day before `to`")
 TO = Query(None, alias="to", description="End of the range (UTC, exclusive); default: now")
@@ -108,10 +110,13 @@ def get_queries(settings: AnalyticsSettings = Depends(get_settings)) -> Iterator
 
 
 def _window(
-    settings: AnalyticsSettings, start: Optional[datetime], end: Optional[datetime]
+    settings: AnalyticsSettings,
+    start: Optional[datetime],
+    end: Optional[datetime],
+    max_days: Optional[int] = None,
 ) -> TimeRange:
     try:
-        return TimeRange.of(start, end, settings.range_days)
+        return TimeRange.of(start, end, max_days or settings.range_days)
     except QueryError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -545,16 +550,115 @@ def analytics_job(
     return {"job_id": job_id, "attempts": attempts}
 
 
-@router.get("/jobs/{job_id}/trace", response_model=NotAvailable, response_model_exclude_unset=True)
+def get_telemetry(settings: AnalyticsSettings = Depends(get_settings)) -> Iterator[Queries]:
+    """A reader of the telemetry database, as ``get_queries`` is of the history."""
+    queries = Queries(settings.telemetry_database, lambda: connect_reader(settings))
+    try:
+        yield queries
+    finally:
+        queries.close()
+
+
+def _live_traces(job: Mapping[str, Any]) -> Tuple[bool, List[Dict[str, Any]]]:
+    """``(ran traced, its kept traces, newest first)`` from a job row's stats."""
+    stats: Mapping[str, Any] = job.get("stats") or {}
+    refs: List[Dict[str, Any]] = []
+    if stats.get("trace_kept"):
+        refs.append({"trace_id": stats["trace_id"], "error_type": stats.get("error_type")})
+    for entry in reversed(stats.get("error_history") or []):
+        refs.append({"trace_id": entry.get("trace_id"), "error_type": entry.get("type")})
+    return bool(stats.get("trace_id")), _distinct(refs)
+
+
+def _history_traces(attempts: Sequence[Mapping[str, Any]]) -> Tuple[bool, List[Dict[str, Any]]]:
+    """The same from the job's attempts in the history."""
+    refs: List[Dict[str, Any]] = []
+    for attempt in attempts:
+        if attempt["trace_kept"]:
+            refs.append({"trace_id": attempt["trace_id"], "error_type": attempt["error_type"]})
+        for entry in reversed(attempt["error_history"]):
+            refs.append({"trace_id": entry["trace_id"], "error_type": entry["type"]})
+    return any(a["trace_id"] for a in attempts), _distinct(refs)
+
+
+def _distinct(refs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each trace once: a job that failed for good has its last one in both places."""
+    found: Dict[str, Dict[str, Any]] = {}
+    for ref in refs:
+        if ref["trace_id"]:
+            found.setdefault(ref["trace_id"], ref)
+    return list(found.values())
+
+
+@router.get("/jobs/{job_id}/trace", response_model=JobTrace, response_model_exclude_unset=True)
 def analytics_job_trace(
-    job_id: str, settings: AnalyticsSettings = Depends(get_settings)
+    job_id: str,
+    trace_id: Optional[str] = Query(
+        None, description="One of the job's `traces` (a run that was retried); default: the newest"
+    ),
+    settings: AnalyticsSettings = Depends(get_settings),
+    queries: Queries = Depends(get_queries),
+    telemetry: Queries = Depends(get_telemetry),
+    db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """The job's span tree. Needs telemetry, which this version does not collect yet."""
-    return {"available": False, "reason": NO_TELEMETRY}
+    """What the job did, span by span: its fetch, each step, and every send. Failed jobs
+    always have one (unless the deployment turned that off), others by the sample."""
+    if not settings.telemetry:
+        return {"available": False, "reason": NO_TELEMETRY}
+    row = JobManager(db).get_job(job_id)
+    # The row holds the job's last run only: /retry-failed clears it, the retention sweep
+    # deletes it. The history has every finished one.
+    run: Optional[Dict[str, Any]] = None
+    if row is not None:
+        name = select(Execution.pipeline_name).where(Execution.execution_id == row.execution_id)
+        run = {"pipeline_name": db.scalar(name), "execution_id": row.execution_id}
+    attempts = _ask(lambda: queries.job(job_id, run))
+    if row is None and not attempts:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+    traced, traces = _history_traces(attempts)
+    if row is not None:
+        live_traced, live = _live_traces(public_row(row))
+        traced, traces = traced or live_traced, _distinct([*live, *traces])
+    if trace_id is not None and trace_id not in {t["trace_id"] for t in traces}:
+        raise HTTPException(status_code=422, detail="trace_id is one of the job's traces")
+    if not traces:
+        if row is not None and row.state not in OUTCOMES:
+            reason = "the job has not finished"
+        elif traced:
+            reason = "this job's trace was not kept (sampling)"
+        else:
+            reason = "the job was not traced"
+        return {"available": False, "reason": reason, "traces": []}
+    shown = trace_id or str(traces[0]["trace_id"])
+    spans, truncated = _ask(lambda: telemetry_queries.spans(telemetry, shown))
+    if not spans:
+        return {
+            "available": False,
+            "reason": "the trace has not arrived yet, or is past the retention",
+            "trace_id": shown,
+            "traces": traces,
+        }
+    return {
+        "available": True,
+        "trace_id": shown,
+        "traces": traces,
+        "spans": spans,
+        "truncated": truncated,
+    }
 
 
-@router.get("/system", response_model=NotAvailable, response_model_exclude_unset=True)
-def analytics_system(settings: AnalyticsSettings = Depends(get_settings)) -> Dict[str, Any]:
-    """Workers, DLQ depth and pod resources over time. Needs telemetry, which this version
-    does not collect yet (``GET /system/health`` has the platform as it is now)."""
-    return {"available": False, "reason": NO_TELEMETRY}
+@router.get("/system", response_model=SystemUsage, response_model_exclude_unset=True)
+def analytics_system(
+    start: Optional[datetime] = FROM,
+    end: Optional[datetime] = TO,
+    settings: AnalyticsSettings = Depends(get_settings),
+    telemetry: Queries = Depends(get_telemetry),
+) -> Dict[str, Any]:
+    """CPU, memory and dropped log lines of every service process over the range, and the
+    DLQ's depth (``GET /system/health`` has the platform as it is now)."""
+    if not settings.telemetry:
+        return {"available": False, "reason": NO_TELEMETRY}
+    window = _window(
+        settings, start, end, settings.max_range_days or settings.telemetry_retention_days
+    )
+    return _ask(lambda: telemetry_queries.system(telemetry, window))

@@ -87,15 +87,16 @@ def init_command(
         console.print(f"[green]✓[/green] Applied version(s) {result.applied}")
     else:
         console.print("[green]✓[/green] Schema up to date")
-    for table in result.retention_moved:
-        console.print(f"  retention of {escape(table)} set to {settings.retention_days} days")
+    for table, days in result.retention_moved.items():
+        console.print(f"  retention of {escape(table)} set to {days} days")
     logger.info(
         "Analytics schema ready in %s",
         settings.database,
         extra={
             "event": "analytics_schema_initialized",
             "versions_applied": result.applied,
-            "retention_moved": result.retention_moved,
+            "retention_moved": list(result.retention_moved),
+            "telemetry": settings.telemetry,
         },
     )
 
@@ -103,7 +104,7 @@ def init_command(
 @analytics_app.command("status")
 def status_command() -> None:
     """Check the history tables: exit 1 unless they are all there and deduplicate."""
-    from reflowfy.analytics import schema
+    from reflowfy.analytics import schema, telemetry
 
     settings = _settings()
     with _session(settings) as client:
@@ -114,12 +115,21 @@ def status_command() -> None:
     console.print(f"Schema versions applied: {found.applied or 'none'}")
     for table in found.missing_tables:
         console.print(f"[red]✗ missing table {escape(table)}[/red]")
+    for version in found.pending:
+        console.print(f"[red]✗ version {version} not applied[/red]")
+    for table in found.missing_telemetry:
+        console.print(f"[red]✗ missing telemetry table {escape(table)}[/red]")
     for table in found.without_dedup_window:
         console.print(f"[red]✗ {escape(table)} does not deduplicate retried inserts[/red]")
     for table, days in sorted(found.retention_days.items()):
-        mark = "[green]✓[/green]" if days == settings.retention_days else "[yellow]![/yellow]"
+        wanted = (
+            settings.telemetry_retention_days
+            if table in telemetry.TTL_MOMENTS
+            else settings.retention_days
+        )
+        mark = "[green]✓[/green]" if days == wanted else "[yellow]![/yellow]"
         console.print(f"{mark} {escape(table)}: kept {days} days")
-    if not found.ready:
+    if not found.ready or found.missing_telemetry:
         console.print("Run `reflowfy analytics init`")
         raise typer.Exit(1)
     console.print("[green]✓[/green] Ready")
