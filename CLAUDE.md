@@ -1045,7 +1045,7 @@ Opt-in (`ANALYTICS_ENABLED` + `CLICKHOUSE_URL`, extra `reflowfy[clickhouse]`, in
 - **An endless answer must be sent through `core/serving.until_exit`**, and both services run on `serving.serve` (`StreamingServer`): uvicorn waits for open answers *before* the app's shutdown, so one open console would hold a manager's SIGTERM until the kill, and its runs would not be handed over.
 - Request spans leave `/events` out (`tracing.UNTRACED_URLS`). Metrics `reflowfy_live_streams`, `reflowfy_live_feed_read_seconds`; logs `live_feed_started` / `_stopped` / `_failed`, API `live_stream_unavailable` / `live_stream_lost`.
 - Console: `ui/src/api/events.ts` (fetch, since EventSource cannot send the token) and `store.ts` (`openStream`): **one stream per tab** (a browser opens six connections per host), closed while the tab is hidden; `state.pushed` is what stops the polling. An answer asked for before an event never overwrites it (`pushedSince`).
-- Tests: `tests/unit/test_live_feed.py`, `test_api_event_routes.py`; E2E `tests/e2e/test_live_updates.py` (stops the manager and Postgres); distributed `tests/e2e_distributed/test_live_updates.py`; `ui/tests/unit/liveUpdates.test.ts`.
+- Map: `docs/features/live-updates.toml`. Tests: `tests/unit/test_live_feed.py`, `test_api_event_routes.py`; E2E `tests/e2e/test_live_updates.py` (stops the manager and Postgres); distributed `tests/e2e_distributed/test_live_updates.py`; `ui/tests/unit/liveUpdates.test.ts`.
 
 ### Telemetry (spans and platform metrics in ClickHouse)
 

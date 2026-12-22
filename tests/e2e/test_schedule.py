@@ -251,12 +251,14 @@ class TestManualTriggerResetsSchedule:
             f"({before}) — reset_schedule was not called"
         )
 
-        # next_run_at must still be in the future
+        # The next run is after the trigger. Not after "now": the minute may turn between
+        # the trigger and this line, and the every-minute schedule is then due already.
         nra_str = entry["next_run_at"].rstrip("Z").split("+")[0]
         next_run = dt.datetime.fromisoformat(nra_str)
-        assert next_run > dt.datetime.now(dt.timezone.utc).replace(
-            tzinfo=None
-        ), f"next_run_at ({next_run}) should be in the future"
+        triggered = triggered_at_of(entry)
+        assert (
+            triggered < next_run <= triggered + dt.timedelta(minutes=1)
+        ), f"next_run_at ({next_run}) should be the minute after the trigger ({triggered})"
 
     def test_manual_run_creates_execution_record(self, reflow_client):
         execution_id = f"e2e-sched-{uuid.uuid4().hex[:8]}"

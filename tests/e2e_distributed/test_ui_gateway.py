@@ -197,38 +197,81 @@ def test_the_api_serves_the_console(manager: Manager):
             assert api.get("/executions").status_code == 401
 
 
-def test_the_deployments_manager_built_every_index_the_console_reads_through(manager: Manager):
-    """The manager builds the indexes an upgrade adds on a thread of its own, after it
-    answers: on this deployment they all end up there and valid (none left INVALID by a
-    build that died, none missing)."""
-    database_url = os.getenv("E2E_DIST_DATABASE_URL", "")
-    assert database_url, "set E2E_DIST_DATABASE_URL (the deployment's Postgres as tests reach it)"
-    from sqlalchemy import create_engine, text
+def _wait_for_every_index(engine: Any) -> None:
+    from sqlalchemy import text
 
     from reflowfy.reflow_manager.database import INDEXES
 
-    assert manager.http.get("/health").status_code == 200
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=60)
+    while True:
+        with engine.connect() as conn:
+            found = dict(
+                conn.execute(
+                    text(
+                        "SELECT c.relname, i.indisvalid FROM pg_class c JOIN pg_index i"
+                        " ON i.indexrelid = c.oid WHERE c.relname = ANY(:names)"
+                    ),
+                    {"names": list(INDEXES)},
+                ).all()
+            )
+        if found == dict.fromkeys(INDEXES, True):
+            return
+        # A manager that has just started may still be building
+        assert datetime.now(timezone.utc) < deadline, found
+        time.sleep(1.0)
+
+
+@pytest.fixture
+def database() -> Iterator[Any]:
+    database_url = os.getenv("E2E_DIST_DATABASE_URL", "")
+    assert database_url, "set E2E_DIST_DATABASE_URL (the deployment's Postgres as tests reach it)"
+    from sqlalchemy import create_engine
+
     engine = create_engine(database_url)
-    try:
-        deadline = datetime.now(timezone.utc) + timedelta(seconds=60)
-        while True:
-            with engine.connect() as conn:
-                found = dict(
-                    conn.execute(
-                        text(
-                            "SELECT c.relname, i.indisvalid FROM pg_class c JOIN pg_index i"
-                            " ON i.indexrelid = c.oid WHERE c.relname = ANY(:names)"
-                        ),
-                        {"names": list(INDEXES)},
-                    ).all()
-                )
-            if found == dict.fromkeys(INDEXES, True):
-                break
-            # A manager that has just started may still be building
-            assert datetime.now(timezone.utc) < deadline, found
-            time.sleep(1.0)
-    finally:
-        engine.dispose()
+    yield engine
+    engine.dispose()
+
+
+def test_the_deployments_manager_built_every_index_the_console_reads_through(
+    manager: Manager, database: Any
+):
+    """The manager builds the indexes an upgrade adds on a thread of its own, after it
+    answers: on this deployment they all end up there and valid (none left INVALID by a
+    build that died, none missing)."""
+    assert manager.http.get("/health").status_code == 200
+    _wait_for_every_index(database)
+
+
+@pytest.mark.chaos
+def test_a_jobs_table_from_before_the_dispatch_indexes_gets_them(database: Any, chaos: Any):
+    """As an upgrade finds it: the table is there, the dispatch loop's indexes are not. The
+    manager that starts next builds them, with the definitions a new table has."""
+    from sqlalchemy import text
+
+    from reflowfy.reflow_manager.database import INDEXES
+
+    names = [name for name in INDEXES if name.startswith("ix_jobs_")]
+    assert len(names) == 5
+    _wait_for_every_index(database)
+
+    def definitions() -> Dict[str, str]:
+        with database.connect() as conn:
+            rows = conn.execute(
+                text("SELECT indexname, indexdef FROM pg_indexes WHERE indexname = ANY(:names)"),
+                {"names": names},
+            )
+            return {name: definition for name, definition in rows}
+
+    as_created = definitions()
+    with database.begin() as conn:
+        for name in names:
+            conn.execute(text(f"DROP INDEX {name}"))
+    assert definitions() == {}
+
+    chaos.restart_manager()
+
+    _wait_for_every_index(database)
+    assert definitions() == as_created
 
 
 def test_the_platform_health_reads_the_kafka_lag_and_the_workers_through_the_api(

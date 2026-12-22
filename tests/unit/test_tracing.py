@@ -186,14 +186,24 @@ class TestInstrumentFastapi:
         [
             ("/health", True),
             ("/metrics", True),
-            ("/events", True),
-            ("/events?execution=e", True),
             ("/system/health", False),
             ("/health/x", False),
         ],
     )
-    def test_only_the_probes_and_the_event_stream_are_left_out(self, path, probe):
+    def test_only_the_probes_are_left_out(self, path, probe):
         assert bool(re.search(tracing.UNTRACED_URLS, f"http://api:8001{path}")) is probe
+
+    @pytest.mark.parametrize(
+        "path, stream",
+        [
+            ("/events", True),
+            ("/events?execution=e", True),
+            ("/events/x", False),
+            ("/x/events", False),
+        ],
+    )
+    def test_the_event_stream_is_left_out(self, path, stream):
+        assert bool(re.search(tracing.UNTRACED_URLS, f"http://api:8001{path}")) is stream
 
     def test_instrumentation_error_is_swallowed(self, monkeypatch):
         def boom(app: Any, **_: Any) -> None:
