@@ -81,6 +81,10 @@ unit = [
     "tests/unit/test_authoring_checks.py::TestDiscovery::test_a_failed_import_names_the_authors_line",
     "tests/unit/test_authoring_checks.py::TestDiscovery::test_a_pipeline_that_raised_names_the_authors_line",
     "tests/unit/test_authoring_checks.py::TestDiscovery::test_an_error_with_no_frame_of_the_project",
+    "tests/unit/test_authoring_checks.py::TestMissingHooks::test_another_misspelling_is_not_given_as_the_reason",
+    "tests/unit/test_authoring_checks.py::TestReflowfyTest::test_a_misspelled_setting_exits_1",
+    "tests/unit/test_authoring_checks.py::TestReflowfyTest::test_a_project_file_with_nothing_to_run",
+    "tests/unit/test_authoring_checks.py::TestReflowfyTest::test_a_file_outside_the_project_says_what_is_wrong_in_it",
     "tests/unit/test_pipeline_discovery.py::test_a_file_that_fails_to_import_is_recorded_with_its_error",
     "tests/unit/test_cli_test_command.py::TestOutputAccuracy::test_discovery_progress_is_hidden_unless_verbose",
     "tests/unit/test_cli_validate.py::test_every_problem_is_listed_and_exits_1",
@@ -94,7 +98,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_authoring_mistakes.py::test_validate_passes_a_deployed_pipeline_and_lists_each_mistake_beside_it",
 ]
-e2e_exempt = { "reflowfy/core/authoring_checks.py:163-164" = "a project source file that cannot be read or parsed while another one loads: unit-tested", "reflowfy/core/authoring_checks.py:219" = "a class whose module has no file: only made in memory, unit-tested" }
+e2e_exempt = { "reflowfy/core/authoring_checks.py:162-163" = "a project source file that cannot be read or parsed while another one loads: unit-tested", "reflowfy/core/authoring_checks.py:218" = "a class whose module has no file: only made in memory, unit-tested" }
 
 [cover.observability]
 logs = ["pipeline_code_problem"]

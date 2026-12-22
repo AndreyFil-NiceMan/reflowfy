@@ -44,10 +44,9 @@ def _def_line(code: types.CodeType) -> int:
     """The ``def`` line of a function: ``co_firstlineno`` is its first decorator's."""
     first = code.co_firstlineno
     if linecache.getline(code.co_filename, first).lstrip().startswith("@"):
-        for number in range(first, first + 50):
-            line = linecache.getline(code.co_filename, number).lstrip()
-            if line.startswith(("def ", "async def ")):
-                return number
+        below = enumerate(linecache.getlines(code.co_filename)[first:], first + 1)
+        defs = (n for n, line in below if line.lstrip().startswith(("def ", "async def ")))
+        return next(defs, first)
     return first
 
 

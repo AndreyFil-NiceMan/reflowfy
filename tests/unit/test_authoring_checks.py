@@ -9,11 +9,17 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List
 
 import pytest
+import typer
 from typing_extensions import override
 
 from reflowfy import AbstractPipeline, PushPipeline, RuntimeParams, console_destination
-from reflowfy.cli.commands.preview_inputs import load_from_path
+from reflowfy.cli.commands.preview_inputs import (
+    load_from_path,
+    refuse_misspelled,
+    resolve_pipeline,
+)
 from reflowfy.cli.commands.preview_report import user_frames
+from reflowfy.cli.utils import console
 from reflowfy.core import authoring_checks as checks
 from reflowfy.core import pipeline_discovery
 from reflowfy.core.exceptions import PipelineError, failure_type
@@ -159,6 +165,7 @@ def project_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setenv("PIPELINE_MODULE", "ac_pipelines")
+    monkeypatch.setattr(pipeline_registry, "_failures", {})
     failures = dict(pipeline_discovery._load_failures)
     yield tmp_path / "ac_pipelines"
     for name in [n for n in pipeline_registry.list_names() if n.startswith("ac_")]:
@@ -290,6 +297,10 @@ class TestMissingHooks:
         [record] = [r for r in caplog.records if "ac_missing" in r.getMessage()]
         assert not record.exc_info
 
+    def test_another_misspelling_is_not_given_as_the_reason(self) -> None:
+        cls = _make((AbstractPipeline,), define_parameter=lambda self: [])
+        assert "misspelling" not in str(checks.missing_hooks_error(cls))
+
     def test_no_steps_is_an_empty_list(self) -> None:
         cls = _make((AbstractPipeline,), define_destination=_Base.define_destination)
         assert "return [] for no steps" in str(checks.missing_hooks_error(cls))
@@ -361,3 +372,67 @@ class TestDiscovery:
 
     def test_an_error_with_no_frame_of_the_project(self) -> None:
         assert checks.failure_reason(ImportError("x"), "/nowhere/p.py") == "ImportError: x"
+
+
+class TestReflowfyTest:
+    """What `reflowfy test` prints while it finds the pipeline."""
+
+    @pytest.fixture
+    def printed(self, monkeypatch: pytest.MonkeyPatch) -> List[str]:
+        lines: List[str] = []
+        monkeypatch.setattr(console, "print", lambda *args, **kw: lines.append(str(args[0])))
+        return lines
+
+    def test_a_misspelled_setting_exits_1(self, printed: List[str]) -> None:
+        # Joined so that this file does not read the name.
+        cls = _make(name="ac_cli_typo", **{"rate" + "limits": 5})
+        with pytest.raises(typer.Exit):
+            refuse_misspelled(cls())
+        assert "did you mean rate_limit?" in printed[0]
+        refuse_misspelled(_make(name="ac_cli_fine")())
+        assert len(printed) == 1
+
+    def test_a_project_file_with_nothing_to_run(
+        self, project_dir: Path, printed: List[str]
+    ) -> None:
+        text = f"from reflowfy import AbstractPipeline\nclass Orders(AbstractPipeline):{HOOKS}\n"
+        (project_dir / "p.py").write_text(text)
+        (project_dir / "q.py").write_text(
+            f"{text}class Q(AbstractPipeline):\n    name = 'ac_no_hooks'\n"
+        )
+        with pytest.raises(typer.Exit):
+            resolve_pipeline("ac_no_hooks", no_input=True)
+        said = "\n".join(printed)
+        assert "p.py: pipeline class Orders has no name of its own" in said
+        assert said.count("does not implement") == 1, said  # only in "No pipeline named"
+
+        printed.clear()
+        with pytest.raises(typer.Exit):
+            resolve_pipeline("ac_pipelines/p.py", no_input=True)
+        assert "test_pipeline_module" not in sys.modules  # discovery imported it already
+        assert "No pipelines found in the file" in "\n".join(printed)
+
+    def test_a_file_outside_the_project_says_what_is_wrong_in_it(
+        self, project_dir: Path, printed: List[str]
+    ) -> None:
+        (project_dir / "p.py").write_text(
+            f"from reflowfy import AbstractPipeline\nclass Shared(AbstractPipeline):{HOOKS}\n"
+            "class Orders(Shared):\n    name = 'ac_taken'\n"
+        )
+        outside = project_dir.parent / "outside.py"
+        outside.write_text(
+            f"from reflowfy import AbstractPipeline\nclass Shared(AbstractPipeline):{HOOKS}\n"
+            "class Unnamed(Shared):\n    pass\n"
+            "class Unfinished(AbstractPipeline):\n    name = 'ac_unfinished'\n"
+            "class Taken(Shared):\n    name = 'ac_taken'\n"
+        )
+        pipeline_registry.record_failure("ac_known", KeyError("ES_URL"))
+
+        with pytest.raises(typer.Exit):
+            resolve_pipeline(str(outside), no_input=True)
+
+        said = "\n".join(printed)
+        assert "outside.py: pipeline class Unnamed has no name of its own" in said
+        assert "Pipeline 'ac_unfinished' failed to register" in said
+        assert "Pipeline name 'ac_taken' is used by 2 classes" in said
+        assert said.count("ac_known") == 1  # a warning of the project's, not said again
