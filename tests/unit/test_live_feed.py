@@ -8,6 +8,7 @@ import signal
 import socket
 import threading
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Any, AsyncGenerator, Dict, List, Tuple
 
@@ -15,6 +16,7 @@ import httpx
 import pytest
 import uvicorn
 from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -431,6 +433,44 @@ class TestServer:
         finally:
             server.force_exit = server.should_exit = True
             thread.join(10)
+
+    def test_a_client_that_stopped_reading_does_not_hold_the_shutdown(self, monkeypatch):
+        """Its stream is held in the send, where no end reaches it."""
+        monkeypatch.setattr(serving, "STOP_SECONDS", 1)
+        sent: List[int] = []
+        stopped: List[bool] = []
+
+        async def endless() -> AsyncGenerator[bytes, None]:
+            while True:
+                sent.append(1)
+                yield b"x" * 1_000_000
+
+        @asynccontextmanager
+        async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+            yield
+            stopped.append(True)  # where the manager hands its runs over
+
+        app = FastAPI(lifespan=lifespan)
+        app.get("/s")(lambda: StreamingResponse(serving.until_exit(endless())))
+        with socket.socket() as listening:
+            listening.bind(("127.0.0.1", 0))
+            listening.listen()
+            server = serving.StreamingServer(uvicorn.Config(app, log_config=None))
+            thread = threading.Thread(target=server.run, args=([listening],))
+            thread.start()
+            with socket.create_connection(listening.getsockname()) as client:
+                client.sendall(b"GET /s HTTP/1.1\r\nHost: x\r\n\r\n")
+                seen = -1
+                while not sent or len(sent) != seen:  # until nothing more fits
+                    seen = len(sent)
+                    time.sleep(0.3)
+                server.handle_exit(signal.SIGTERM, None)
+                thread.join(10)
+                held = thread.is_alive()
+            server.force_exit = True
+            thread.join(10)
+        assert not held
+        assert stopped == [True]
 
     def test_a_server_that_cannot_start_exits_as_uvicorn_does(self, monkeypatch):
         monkeypatch.setattr(serving.StreamingServer, "run", lambda self: None)

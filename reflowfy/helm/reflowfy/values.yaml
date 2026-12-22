@@ -281,6 +281,8 @@ analytics:                     # the manager copies finished runs to ClickHouse
   tracebackMaxChars: 4000      # of a failed job's traceback
   syncIntervalSeconds: 10
   syncBatch: 10000
+  syncOverlapSeconds: 30       # how far behind it the sync looks for rows committed late
+  syncLeaseSeconds: 60         # a stopped manager's sync is taken over after this long
   maxHoldHours: 72             # Postgres keeps a run not yet copied this long past its purge
   maxRangeDays: 0              # widest range one /analytics/* request may ask; 0: retentionDays
   queryTimeoutSeconds: 10      # one /analytics/* query's time in ClickHouse

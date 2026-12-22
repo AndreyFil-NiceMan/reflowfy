@@ -3,12 +3,13 @@ change (reflow_manager/live_feed.py), which the console follows instead of polli
 
 import os
 import re
+import socket
 import subprocess
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Iterator
 
 import httpx
@@ -267,6 +268,33 @@ class TestServicesStop:
                 _docker("start", API)
                 _wait_until_served(f"{API_URL}/health")
         assert took < 20
+
+    def test_a_client_that_stopped_reading_does_not_hold_a_managers_stop(self) -> None:
+        """Answers asked for one after the other on a connection nobody reads: the manager is
+        held in a send, and has to cut it off to get to its own shutdown."""
+        asked = b"GET /openapi.json HTTP/1.1\r\nHost: manager\r\n\r\n" * 500
+        with socket.create_connection(("localhost", 8002)) as client:
+            client.sendall(asked)
+            time.sleep(3)  # every buffer on the way is full by then
+            since = datetime.now(timezone.utc).isoformat()
+            began = time.monotonic()
+            _docker("stop", "-t", "60", MANAGER)
+            took = time.monotonic() - began
+        try:
+            told = subprocess.run(
+                ["docker", "logs", "--since", since, MANAGER],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        finally:
+            _docker("start", MANAGER)
+            _wait_until_served(f"{REFLOW_MANAGER_URL}/health")
+        lines = told.stdout + told.stderr
+        assert "timeout graceful shutdown exceeded" in lines, lines  # it was held
+        assert "Application shutdown complete" in lines, lines
+        assert took < 40
 
     def test_a_manager_that_dies_ends_the_stream(self) -> None:
         with stream() as answer:

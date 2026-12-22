@@ -7,7 +7,7 @@ open console together, only while one watches, and sends the
 rows that changed (of the newest 200 runs and every older one until it has ended and its jobs in
 hand have too), with the stats of the run on the screen; the API passes the stream on with
 the token. A failed read ends the streams, so consoles poll until one opens again; a service
-told to stop ends its open streams first, and any opened after that at once, so none holds the stop. Request spans leave it out.
+told to stop ends its open streams first, and any opened after that at once, so none holds the stop; a client that has stopped reading is cut off after 10 s. Request spans leave it out.
 
 The console follows it (outside the feature gates, same change; `ui/src/api/events.ts`, `store.ts`):
 one stream per tab, closed while the tab is hidden. While it is open the list is read every 15 s
@@ -49,6 +49,7 @@ unit = [
     "tests/unit/test_live_feed.py::TestUntilExit::test_a_source_that_raises_raises",
     "tests/unit/test_live_feed.py::TestUntilExit::test_told_to_exit_it_ends_and_closes_its_source",
     "tests/unit/test_live_feed.py::TestServer::test_an_open_stream_does_not_hold_the_shutdown",
+    "tests/unit/test_live_feed.py::TestServer::test_a_client_that_stopped_reading_does_not_hold_the_shutdown",
     "tests/unit/test_live_feed.py::TestServer::test_a_server_that_cannot_start_exits_as_uvicorn_does",
     "tests/unit/test_live_feed.py::TestServer::test_ctrl_c_is_an_ordinary_stop",
     "tests/unit/test_api_event_routes.py::test_the_stream_is_passed_on_with_the_token",
@@ -67,6 +68,7 @@ e2e = [
     "tests/e2e/test_live_updates.py::test_a_quiet_stream_is_kept_open",
     "tests/e2e/test_live_updates.py::TestServicesStop::test_an_open_stream_does_not_hold_a_managers_stop",
     "tests/e2e/test_live_updates.py::TestServicesStop::test_an_open_stream_does_not_hold_the_apis_stop",
+    "tests/e2e/test_live_updates.py::TestServicesStop::test_a_client_that_stopped_reading_does_not_hold_a_managers_stop",
     "tests/e2e/test_live_updates.py::test_a_stream_makes_no_request_span",
     "tests/e2e/test_live_updates.py::TestServicesStop::test_a_manager_that_dies_ends_the_stream",
     "tests/e2e/test_live_updates.py::TestServicesStop::test_without_the_database_the_stream_ends_and_opens_again_with_it",
@@ -74,7 +76,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_live_updates.py::test_the_jobs_the_workers_finish_are_told_as_they_do",
 ]
-e2e_exempt = { "reflowfy/core/serving.py:86-87" = "Ctrl-C in a terminal; the e2e services stop on SIGTERM; unit-tested (test_ctrl_c_is_an_ordinary_stop)", "reflowfy/core/serving.py:88-89" = "a server that could not start (its port taken): the container would not come up, and one stopped by SIGTERM ends inside run(), where uvicorn raises the signal again; unit-tested (test_a_server_that_cannot_start_exits_as_uvicorn_does)", "reflowfy/api/event_routes.py:72-74" = "a manager from before the route, or with another token, during an upgrade; the e2e stack runs one version; unit-tested (test_no_stream_from_the_manager_is_a_502)" }
+e2e_exempt = { "reflowfy/core/serving.py:98-99" = "Ctrl-C in a terminal; the e2e services stop on SIGTERM; unit-tested (test_ctrl_c_is_an_ordinary_stop)", "reflowfy/core/serving.py:100-101" = "a server that could not start (its port taken): the container would not come up, and one stopped by SIGTERM ends inside run(), where uvicorn raises the signal again; unit-tested (test_a_server_that_cannot_start_exits_as_uvicorn_does)", "reflowfy/api/event_routes.py:72-74" = "a manager from before the route, or with another token, during an upgrade; the e2e stack runs one version; unit-tested (test_no_stream_from_the_manager_is_a_502)" }
 
 [cover.observability]
 logs = ["live_feed_started", "live_feed_stopped", "live_feed_failed", "live_stream_unavailable", "live_stream_lost"]
@@ -106,7 +108,7 @@ none = "the supervisor's dispatch_recovered, stop_runs' runs_handed_over and the
 
 [[cover]]
 what = """The manager's event loop, which the live stream and the Kafka check of /system/health share,
-is not held by the reads. Every GET route with a database session is a plain def (run in a thread):
+is not held by the reads. Every GET route with a database session, and POST /dlq/schedule, is a plain def (run in a thread):
 the polled stats, lists, job pages, errors and statistics waited for Postgres on the loop. And the
 analytics sync looks for late rows by their keys: each round it loaded, redacted and built every
 row of the last 30 seconds only to drop those ClickHouse had, a third of a busy manager's CPU.
@@ -163,3 +165,39 @@ e2e_dist = ["tests/e2e_distributed/test_abstract_pipelines.py::TestChaos::test_a
 
 [cover.observability]
 none = "service_start and routes_ready already tell of a start; they are now logged once per start instead of twice"
+
+[[cover]]
+what = """`reflowfy deploy` sends run history (ClickHouse), telemetry and Kibana to the chart. Helm starts
+from the chart's defaults on every deploy and the command did not know these settings, so a history
+turned on by hand with helm was off again after the next deploy. They are read from .env by the class
+the manager and `reflowfy analytics` use (AnalyticsSettings), so the deployed services use the tables
+`analytics init` made; settings that cannot work stop the deploy before helm runs, and passwords go
+in the secret values file."""
+source = [
+    "reflowfy/cli/commands/deploy.py",
+    "reflowfy/cli/history_values.py",
+    "reflowfy/helm/reflowfy/values.yaml",
+    "reflowfy/helm/reflowfy/templates/_helpers.tpl",
+    "reflowfy/templates/.env.template",
+]
+unit = [
+    "tests/unit/test_cli_deploy_history.py::test_what_the_env_says_reaches_the_chart",
+    "tests/unit/test_cli_deploy_history.py::test_every_value_sent_is_one_the_chart_has",
+    "tests/unit/test_analytics_deploy.py::test_the_chart_gives_the_manager_its_clickhouse_settings",
+    "tests/unit/test_cli_deploy_history.py::test_existing_secrets_are_named_and_no_password_is_sent",
+    "tests/unit/test_cli_deploy_history.py::test_the_user_is_the_one_analytics_init_connects_as",
+    "tests/unit/test_cli_deploy_history.py::test_off_sends_nothing_and_says_what_it_resets",
+    "tests/unit/test_cli_deploy_history.py::test_settings_that_cannot_work_stop_before_helm",
+    "tests/unit/test_cli_deploy_history.py::test_the_env_template_names_the_variables_that_are_read",
+    "tests/unit/test_cli_deploy_history.py::test_a_ca_file_of_this_machine_is_pointed_out",
+    "tests/unit/test_cli_deploy_history.py::test_what_helm_would_read_as_syntax_is_escaped",
+]
+e2e = [
+    "tests/e2e/cli/test_deploy_history.py::test_the_values_a_deploy_sends_read_the_managers_history",
+    "tests/e2e/cli/test_deploy_history.py::test_existing_secrets_and_a_local_ca_file",
+    "tests/e2e/cli/test_deploy_history.py::test_settings_that_cannot_work_stop_the_deploy",
+]
+e2e_dist = ["tests/e2e_distributed/test_deploy_history.py::test_the_values_a_deploy_sends_read_what_the_workers_did"]
+
+[cover.observability]
+none = "a CLI command: it prints where history goes, or that this deploy turns it off, before helm runs"

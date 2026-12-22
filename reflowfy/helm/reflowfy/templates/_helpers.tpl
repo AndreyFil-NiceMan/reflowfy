@@ -371,6 +371,10 @@ for /analytics/*) from the same Secret, key reader-password.
   value: {{ .syncIntervalSeconds | quote }}
 - name: ANALYTICS_SYNC_BATCH
   value: {{ .syncBatch | quote }}
+- name: ANALYTICS_SYNC_OVERLAP_SECONDS
+  value: {{ .syncOverlapSeconds | quote }}
+- name: ANALYTICS_SYNC_LEASE_SECONDS
+  value: {{ .syncLeaseSeconds | quote }}
 - name: ANALYTICS_MAX_HOLD_HOURS
   value: {{ .maxHoldHours | quote }}
 - name: ANALYTICS_TRACEBACK_MAX_CHARS

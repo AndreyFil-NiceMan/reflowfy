@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import typer
@@ -11,6 +12,7 @@ from urllib.parse import urlparse
 
 import reflowfy
 from reflowfy.cli.utils import console, get_helm_chart_path, require_tool
+from reflowfy.cli.history_values import history_notes, history_values
 from reflowfy.cli.project import RELEASE, image_repository, require_registry
 
 _SECRET_KEY_MARKERS = ("password", "secret", "token")
@@ -67,6 +69,15 @@ def split_secrets(cmd: List[str]) -> Tuple[List[str], Dict[str, Any]]:
         public.append(arg)
         i += 1
     return public, values
+
+
+def _set_pair(key: str, value: str) -> List[str]:
+    """``--set key=value`` holding exactly ``value``: helm reads ``{a}`` as a list (a
+    ClickHouse cluster may be the macro ``{cluster}``) and ``,`` as the next pair. A
+    credential stays as it is: ``split_secrets`` moves it to a file, which has no escapes."""
+    if not _is_secret_key(key):
+        value = re.sub(r"([\\,{}])", r"\\\1", value)
+    return ["--set", f"{key}={value}"]
 
 
 def register(app: typer.Typer) -> None:
@@ -213,6 +224,12 @@ def register(app: typer.Typer) -> None:
             envvar="ELASTIC_LOG_PASSWORD",
             help="Elasticsearch password (or set ELASTIC_LOG_PASSWORD in .env)",
         ),
+        kibana_url: Optional[str] = typer.Option(
+            None,
+            "--kibana-url",
+            envvar="KIBANA_URL",
+            help="Kibana, for the web console's log links (or set KIBANA_URL in .env)",
+        ),
         api_token: Optional[str] = typer.Option(
             None,
             "--api-token",
@@ -234,6 +251,10 @@ def register(app: typer.Typer) -> None:
         Deploy Reflowfy to Kubernetes/OpenShift using Helm.
 
         Reads configuration from .env file if present. Command-line options override .env values.
+
+        Run history in ClickHouse and telemetry have no options: they are read from the
+        variables `reflowfy analytics` reads (ANALYTICS_ENABLED, CLICKHOUSE_URL,
+        TELEMETRY_ENABLED, ...).
         """
         from rich.panel import Panel
 
@@ -259,6 +280,12 @@ def register(app: typer.Typer) -> None:
                 style="red",
             )
             raise typer.Exit(code=1)
+
+        try:
+            history = history_values()
+        except ValueError as e:
+            console.print(f"❌ {e}", style="red", markup=False)
+            raise typer.Exit(code=1) from None
 
         image_tag = tag or getattr(reflowfy, "__version__", "latest")
 
@@ -455,6 +482,16 @@ def register(app: typer.Typer) -> None:
             cmd.extend(["--set", f"observability.elasticLog.username={elastic_log_username}"])
         if elastic_log_password:
             cmd.extend(["--set", f"observability.elasticLog.password={elastic_log_password}"])
+
+        if kibana_url and kibana_url.strip():
+            cmd.extend(_set_pair("observability.kibanaUrl", kibana_url.strip()))
+
+        # Helm starts from the chart's defaults on every deploy, so what is not sent here
+        # is reset: a history turned on by hand was off after the next deploy.
+        for key, value in history.items():
+            cmd.extend(_set_pair(key, value))
+        for note in history_notes(history):
+            console.print(note, style="yellow" if note.startswith("⚠️") else "blue", markup=False)
 
         # The token is a chart value: without one here, the release's token (if any)
         # was dropped and both Routes below answered anyone.
