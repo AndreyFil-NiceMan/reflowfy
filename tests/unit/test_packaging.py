@@ -5,6 +5,7 @@ a consumer's type checker ignoring the package (no ``py.typed``) or as
 ``reflowfy deploy`` finding no chart, after the release is out.
 """
 
+import asyncio
 import re
 import shutil
 import subprocess
@@ -142,9 +143,61 @@ def _check_the_ingress_renders_only_for_the_hosts_given() -> None:
     assert "ingressClassName" not in api_only["spec"] and "tls" not in api_only["spec"]
 
 
+def _service_pods() -> dict[str, dict[str, Any]]:
+    """The pod specs of the two Deployments an Ingress or a Route sends requests to."""
+    specs = {
+        d["metadata"]["name"]: d["spec"]["template"]["spec"]
+        for d in _render()
+        if d["kind"] == "Deployment"
+    }
+    return {name: specs[name] for name in ("smoke-api", "smoke-reflow-manager")}
+
+
+def _redirect_location(app: Any, path: str) -> str:
+    """Where uvicorn, as the environment configures it, redirects an https client to when
+    TLS ended at a proxy in front of it."""
+
+    async def ask() -> httpx.Response:
+        config = uvicorn.Config(app, log_config=None)
+        config.load()
+        transport = httpx.ASGITransport(app=config.loaded_app, client=("10.42.0.7", 1234))
+        async with httpx.AsyncClient(transport=transport, base_url="http://api.lab") as client:
+            return await client.get(path, headers={"X-Forwarded-Proto": "https"})
+
+    answer = asyncio.run(ask())
+    assert answer.status_code == 307, answer.text
+    return answer.headers["location"]
+
+
+def _check_redirects_keep_https_behind_a_tls_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A redirect to http:// made clients drop the token and get a 401."""
+    from reflowfy.api.app import create_app
+    from reflowfy.reflow_manager.app import app as manager
+
+    monkeypatch.delenv("REFLOWFY_API_TOKEN", raising=False)
+    pods = _service_pods()
+    for name, app, path in (
+        ("smoke-api", create_app(), "/pipelines/"),
+        ("smoke-reflow-manager", manager, "/schedules/"),
+    ):
+        monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+        assert _redirect_location(app, path).startswith("http://api.lab/")  # uvicorn's default
+        env = {e["name"]: e.get("value") for e in pods[name]["containers"][0]["env"]}
+        monkeypatch.setenv("FORWARDED_ALLOW_IPS", env["FORWARDED_ALLOW_IPS"])
+        assert _redirect_location(app, path).startswith("https://api.lab/"), name
+
+
+def _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go() -> None:
+    """Without the wait every deploy answered 502 for a second or two."""
+    for name, pod in _service_pods().items():
+        command = pod["containers"][0]["lifecycle"]["preStop"]["exec"]["command"]
+        assert command[0] == "sleep", name
+        assert pod["terminationGracePeriodSeconds"] == 30 + int(command[1]), name
+
+
 @pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
 @pytest.mark.parametrize("chart", CHART_DIRS, ids=lambda p: p.name)
-def test_helm_lint_and_template(chart: Path):
+def test_helm_lint_and_template(chart: Path, monkeypatch: pytest.MonkeyPatch):
     assert _helm is not None
     lint = subprocess.run([_helm, "lint", str(chart)], capture_output=True, text=True, timeout=120)
     assert lint.returncode == 0, lint.stdout + lint.stderr
@@ -160,52 +213,8 @@ def test_helm_lint_and_template(chart: Path):
     assert re.search(r"^kind: ", rendered.stdout, re.MULTILINE)
     if chart.name == "reflowfy":
         _check_the_ingress_renders_only_for_the_hosts_given()
-
-
-def _service_pods() -> dict[str, dict[str, Any]]:
-    """The pod specs of the two Deployments an Ingress or a Route sends requests to."""
-    specs = {
-        d["metadata"]["name"]: d["spec"]["template"]["spec"]
-        for d in _render()
-        if d["kind"] == "Deployment"
-    }
-    return {name: specs[name] for name in ("smoke-api", "smoke-reflow-manager")}
-
-
-@pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
-@pytest.mark.parametrize("name", ["smoke-api", "smoke-reflow-manager"])
-async def test_redirects_keep_https_behind_a_tls_proxy(name: str, monkeypatch: pytest.MonkeyPatch):
-    """TLS ends at the Ingress. With the chart's environment the services believe its
-    X-Forwarded-Proto: a redirect to http:// made clients drop the token and get a 401."""
-    from reflowfy.api.app import create_app
-    from reflowfy.reflow_manager.app import app as manager
-
-    async def location() -> str:
-        app, path = (create_app(), "/pipelines/") if name == "smoke-api" else (manager, "/schedules/")
-        config = uvicorn.Config(app, log_config=None)
-        config.load()
-        transport = httpx.ASGITransport(app=config.loaded_app, client=("10.42.0.7", 1234))
-        async with httpx.AsyncClient(transport=transport, base_url="http://api.lab") as client:
-            answer = await client.get(path, headers={"X-Forwarded-Proto": "https"})
-        assert answer.status_code == 307, answer.text
-        return answer.headers["location"]
-
-    monkeypatch.delenv("REFLOWFY_API_TOKEN", raising=False)
-    monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
-    assert (await location()).startswith("http://api.lab/")  # what the setting is for
-
-    env = {e["name"]: e.get("value") for e in _service_pods()[name]["containers"][0]["env"]}
-    monkeypatch.setenv("FORWARDED_ALLOW_IPS", env["FORWARDED_ALLOW_IPS"])
-    assert (await location()).startswith("https://api.lab/")
-
-
-@pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
-def test_a_stopping_service_pod_waits_for_the_ingress_to_let_go():
-    """Without the wait every deploy answered 502 for a second or two."""
-    for name, pod in _service_pods().items():
-        command = pod["containers"][0]["lifecycle"]["preStop"]["exec"]["command"]
-        assert command[0] == "sleep", name
-        assert pod["terminationGracePeriodSeconds"] == 30 + int(command[1]), name
+        _check_redirects_keep_https_behind_a_tls_proxy(monkeypatch)
+        _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go()
 
 
 # --- CLI -------------------------------------------------------------------------
