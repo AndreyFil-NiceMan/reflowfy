@@ -482,15 +482,21 @@ async def resume_execution(
 async def retry_failed_jobs(
     execution_id: str,
     error_contains: Optional[str] = None,
+    error_type: Optional[str] = Query(
+        None,
+        description="Only the jobs GET /executions/{id}/errors?group=error_type counts under "
+        "this type; empty (error_type=) for its group without a type",
+    ),
     force: bool = Query(False, description="Retry even while history is not synced yet"),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
     """Re-run an execution's failed jobs (optionally only those whose error contains
-    ``error_contains``) and resume dispatching.
+    ``error_contains``, or of one ``error_type``) and resume dispatching.
 
     Retried jobs run again from scratch: a job that had already written part of its
-    records to the destination before failing writes them a second time, unless the
-    execution used ``enable_duplicate_records=false`` (content dedup).
+    records to the destination before failing writes them a second time. With
+    ``enable_duplicate_records=false`` (content dedup) it leaves out the records the
+    destination had acknowledged.
 
     With analytics on, a retry clears the failures it re-runs, so it answers 409 while
     one is not in ClickHouse yet (seconds, unless ClickHouse is down); ``force=true``
@@ -509,8 +515,8 @@ async def retry_failed_jobs(
         )
 
     # The stored row's id, not the request's: it is logged (log injection, Sonar S5145).
-    await _check_history_synced(manager, execution.execution_id, error_contains, force)
-    requeued = manager.job_manager.requeue_failed(execution_id, error_contains)
+    await _check_history_synced(manager, execution.execution_id, error_contains, error_type, force)
+    requeued = manager.job_manager.requeue_failed(execution_id, error_contains, error_type)
     # Requeue first, then reopen (compare-and-set, terminal -> running). An execution
     # that is still open keeps its loop, which sees the requeued jobs (it cannot settle
     # while one is pending); one its loop settled meanwhile is reopened here and gets a
@@ -522,7 +528,11 @@ async def retry_failed_jobs(
 
 
 async def _check_history_synced(
-    manager: ReflowManager, execution_id: str, error_contains: Optional[str], force: bool
+    manager: ReflowManager,
+    execution_id: str,
+    error_contains: Optional[str],
+    error_type: Optional[str],
+    force: bool,
 ) -> None:
     """409 while a failed job the retry would requeue is not in ClickHouse; with ``force``
     log and count what history loses instead. The check asks ClickHouse, so it runs in a
@@ -532,7 +542,9 @@ async def _check_history_synced(
     from reflowfy.observability import metrics
     from reflowfy.reflow_manager.analytics_sync import failed_jobs_waiting
 
-    waiting = await asyncio.to_thread(failed_jobs_waiting, manager.db, execution_id, error_contains)
+    waiting = await asyncio.to_thread(
+        failed_jobs_waiting, manager.db, execution_id, error_contains, error_type
+    )
     if not waiting:
         return
     if not force:
@@ -730,13 +742,16 @@ def get_jobs(
     jobs = manager.job_manager.get_jobs(execution_id, state, limit=limit, offset=offset)
     if not jobs:
         _require_execution(manager, execution_id)
-    rows = [public_row(job) for job in jobs]
-    if compact:
-        from reflowfy.reflow_manager.job_history import payload_preview
+    return [_compact_row(job) if compact else public_row(job) for job in jobs]
 
-        for row in rows:
-            row["job_payload"] = payload_preview(row["job_payload"])
-    return rows
+
+def _compact_row(job: Any) -> Dict[str, Any]:
+    """A job's row with every long list of its payload cut (``compact=true``)."""
+    from reflowfy.reflow_manager.job_history import payload_preview
+
+    row = public_row(job)
+    row["job_payload"] = payload_preview(row["job_payload"])
+    return row
 
 
 @app.get("/executions/{execution_id}/jobs/page")
@@ -750,6 +765,27 @@ def get_jobs_page(
     """Get one page of jobs, oldest first."""
     _validate_job_state(state)
     return _job_page(manager, execution_id, state, limit, cursor)
+
+
+# After /jobs/page: the first route that matches answers.
+@app.get(
+    "/executions/{execution_id}/jobs/{job_id}",
+    response_model=JobRow,
+    response_model_exclude_unset=True,
+)
+def get_job(
+    execution_id: str,
+    job_id: str,
+    manager: ReflowManager = Depends(get_reflow_manager),
+) -> Dict[str, Any]:
+    """One job of an execution, as ``/executions/{id}/jobs?compact=true`` lists it."""
+    job = manager.job_manager.get_job(job_id)
+    if job is None or job.execution_id != execution_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Execution '{execution_id}' has no job '{job_id}'",
+        )
+    return _compact_row(job)
 
 
 @app.get(

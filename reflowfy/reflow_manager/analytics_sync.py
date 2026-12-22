@@ -767,13 +767,14 @@ def unsynced_failed_jobs(
     client: Optional[HistoryClient],
     settings: AnalyticsSettings,
     error_contains: Optional[str] = None,
+    error_type: Optional[str] = None,
 ) -> int:
     """How many of the failed jobs ``/retry-failed`` would requeue (``error_contains``
     as there) ClickHouse does not have yet: past the jobs watermark, or within the
     overlap behind it and not found there. ``client`` None (unreachable) counts every
     one within the overlap."""
     mark = watermarks(db)[JOBS]
-    failed = retried_jobs(execution_id, error_contains)
+    failed = retried_jobs(execution_id, error_contains, error_type)
     if mark is None:
         return int(db.execute(select(func.count()).where(*failed)).scalar_one())
     after = int(
@@ -827,7 +828,10 @@ RETRY_REQUEST_SECONDS = 2.0
 
 
 def failed_jobs_waiting(
-    db: Session, execution_id: str, error_contains: Optional[str] = None
+    db: Session,
+    execution_id: str,
+    error_contains: Optional[str] = None,
+    error_type: Optional[str] = None,
 ) -> int:
     """How many of the failed jobs ``/retry-failed`` would requeue (``error_contains`` as
     there) it would take out of history before the sync copied them: 0 with analytics off. Asks ClickHouse on a client of its
@@ -848,13 +852,17 @@ def failed_jobs_waiting(
             extra={"event": "analytics_unreachable", "error_type": type(exc).__name__},
         )
     try:
-        waiting = unsynced_failed_jobs(db, execution_id, client, settings, error_contains)
+        waiting = unsynced_failed_jobs(
+            db, execution_id, client, settings, error_contains, error_type
+        )
         # The catch-up leaves time for the second check's request
         left = deadline - time.monotonic() - RETRY_REQUEST_SECONDS
         if waiting and left > 0 and sync.catch_up(left):
             # The run just ended and the sync had not been round yet: it has now
             db.rollback()  # read the watermark the sync just wrote, not this snapshot's
-            waiting = unsynced_failed_jobs(db, execution_id, client, settings, error_contains)
+            waiting = unsynced_failed_jobs(
+                db, execution_id, client, settings, error_contains, error_type
+            )
     finally:
         if client is not None:
             client.close()

@@ -3,7 +3,20 @@
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.orm import Session
-from sqlalchemy import ColumnElement, case, exists, func, insert, literal, null, or_, tuple_
+from sqlalchemy import (
+    ColumnElement,
+    case,
+    delete,
+    exists,
+    func,
+    insert,
+    literal,
+    null,
+    or_,
+    select,
+    tuple_,
+)
+from reflowfy.reflow_manager.job_history import ERROR_TYPE
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Execution, Job
 from reflowfy.store.states import ExecutionState, JobState
@@ -23,17 +36,24 @@ _JOB_ERROR_COLUMNS = (
 
 
 def retried_jobs(
-    execution_id: str, error_contains: Optional[str] = None
+    execution_id: str,
+    error_contains: Optional[str] = None,
+    error_type: Optional[str] = None,
 ) -> List[ColumnElement[bool]]:
     """The jobs ``/retry-failed`` requeues: the execution's failed ones, only those whose
-    error message contains ``error_contains`` when given. One definition for the requeue
-    and for the history check that must count exactly the jobs it would requeue."""
+    error message contains ``error_contains`` and whose type is ``error_type`` when given
+    (empty: those without one, the null group of ``/errors?group=error_type``). One
+    definition for the requeue and for the history check that must count exactly the jobs
+    it would requeue."""
     where: List[ColumnElement[bool]] = [
         Job.execution_id == execution_id,
         Job.state == JobState.FAILED,
     ]
     if error_contains:
         where.append(Job.error_message.contains(error_contains))
+    if error_type is not None:
+        # "" names no type, and a query string cannot carry a null.
+        where.append(ERROR_TYPE == error_type if error_type else ERROR_TYPE.is_(None))
     return where
 
 
@@ -346,19 +366,25 @@ class JobManager:
         self.db.commit()
         return cancelled
 
-    def requeue_failed(self, execution_id: str, error_contains: Optional[str] = None) -> int:
+    def requeue_failed(
+        self,
+        execution_id: str,
+        error_contains: Optional[str] = None,
+        error_type: Optional[str] = None,
+    ) -> int:
         """Put an execution's failed jobs back in the queue for another go.
 
         Resets attempts, so a retry gets the full JOB_MAX_ATTEMPTS, and clears the
         recorded error. ``error_contains`` limits it to jobs whose error message
-        contains that text (e.g. retry only the ``No search context`` failures).
+        contains that text (e.g. retry only the ``No search context`` failures),
+        ``error_type`` to one error type (see :func:`retried_jobs`).
 
         Returns:
             Number of jobs requeued.
         """
         requeued = (
             self.db.query(Job)
-            .filter(*retried_jobs(execution_id, error_contains))
+            .filter(*retried_jobs(execution_id, error_contains, error_type))
             .update(
                 {
                     "state": JobState.PENDING,

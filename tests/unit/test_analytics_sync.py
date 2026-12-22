@@ -699,6 +699,7 @@ class TestTheRestOfTheManager:
         # The sync's thread is not running here: nothing catches up, the job waits
         assert analytics_sync.failed_jobs_waiting(db, "e1") == 1
         assert analytics_sync.failed_jobs_waiting(db, "e1", error_contains="nothing") == 0
+        assert analytics_sync.failed_jobs_waiting(db, "e1", error_type="nothing") == 0
         sync.tick()
         assert analytics_sync.failed_jobs_waiting(db, "e1") == 0
 
