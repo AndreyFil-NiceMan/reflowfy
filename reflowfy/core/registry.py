@@ -4,6 +4,8 @@ import logging
 import threading
 from typing import TYPE_CHECKING, Dict, List, Optional
 
+from reflowfy.core.authoring_checks import failure_reason
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -51,7 +53,7 @@ class PipelineRegistry:
             error: The exception raised during instantiation/registration
         """
         with self._registry_lock:
-            self._failures[name] = f"{type(error).__name__}: {error}"
+            self._failures[name] = failure_reason(error)
 
     def describe_missing(self, name: str) -> str:
         """Explain why a pipeline is absent, as a message suffix.

@@ -95,6 +95,8 @@ of records_per_job. Auto-registered — no need to call pipeline_registry.regist
 
 from typing import Any, List, Sequence
 
+from typing_extensions import override
+
 from reflowfy import BaseTransformation, PushPipeline, RuntimeParams
 from reflowfy import BaseDestination, PipelineError, get_logger
 
@@ -116,17 +118,20 @@ class {class_name}(PushPipeline[{class_name}Params]):
     # as keys instead, implement define_source; the job's share is
     # runtime_params.get("pushed_records"):
     #
+    # @override
     # def define_source(self, runtime_params: {class_name}Params) -> BaseSource:
     #     from reflowfy import id_based_api_source
     #     return id_based_api_source(base_url="https://api.example.com",
     #                                endpoint_template="/users/{{id}}",
     #                                ids=runtime_params.get("pushed_records", []))
 
+    @override
     def define_transformations(
         self, records: List[Any], runtime_params: {class_name}Params
     ) -> Sequence[BaseTransformation]:
         return []
 
+    @override
     def define_destination(
         self, records: List[Any], runtime_params: {class_name}Params
     ) -> BaseDestination:
@@ -181,6 +186,8 @@ Auto-registered — no need to call pipeline_registry.register().
 
 from typing import Any, List, Sequence
 
+from typing_extensions import override
+
 from reflowfy import AbstractPipeline, BaseTransformation, RuntimeParams
 from reflowfy import BaseDestination, BaseSource, PipelineError, get_logger
 
@@ -220,6 +227,7 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
     # define_parameters() is derived from {class_name}Params. Override it to
     # build the list by hand instead.
 
+    @override
     def define_source(self, runtime_params: {class_name}Params) -> BaseSource:
         logger.info("Resolving source for {name}")
         # Raise from any define_* hook to fail deliberately; the message, type and
@@ -234,11 +242,13 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
     # Or, to split the work into jobs yourself, implement define_jobs INSTEAD
     # of define_source — each element of the returned list is one job:
     #
+    # @override
     # def define_jobs(self, runtime_params: {class_name}Params) -> Iterable[Any]:
     #     from reflowfy import chunk
     #     rows = httpx.get(runtime_params["url"]).json()["items"]
     #     return chunk(rows, size=10)   # 10 records per job
 
+    @override
     def define_destination(
         self, records: List[Any], runtime_params: {class_name}Params
     ) -> BaseDestination:
@@ -248,6 +258,7 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
         # return kafka_destination(bootstrap_servers="kafka:9092", topic="output")
         raise PipelineError("define_destination is not implemented for {name}")
 
+    @override
     def define_transformations(
         self, records: List[Any], runtime_params: {class_name}Params
     ) -> Sequence[BaseTransformation]:

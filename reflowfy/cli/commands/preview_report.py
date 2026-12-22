@@ -18,6 +18,7 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     pass
 from reflowfy.cli.utils import console, masked
+from reflowfy.core.authoring_checks import HookResultError
 from reflowfy.core.exceptions import DestinationError, PipelineError, SkipRecord
 from reflowfy.destinations.record import RecordDestinationError
 from reflowfy.core.start_buffer import StartRequest
@@ -242,7 +243,10 @@ def user_frames(exc: BaseException) -> List[traceback.FrameSummary]:
     nothing (the failure really was inside the framework), return everything
     rather than an empty trace.
     """
-    tb = root_cause(exc).__traceback__ or exc.__traceback__
+    cause = root_cause(exc)
+    if isinstance(cause, HookResultError) and cause.frame is not None:
+        return [cause.frame]  # the hook had returned: the traceback has none of its lines
+    tb = cause.__traceback__ or exc.__traceback__
     if tb is None:
         return []
     frames = traceback.extract_tb(tb)

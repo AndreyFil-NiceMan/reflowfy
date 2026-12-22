@@ -1,9 +1,11 @@
 """Shared utilities for CLI commands."""
 
+import logging
 import os
 import re
 import shutil
 import subprocess
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict
 
@@ -154,6 +156,22 @@ def warn_if_base_image_missing(image: str) -> None:
             "(from the release), or set REFLOWFY_BASE_IMAGE.",
             style="yellow",
         )
+
+
+#: What loading a project logs, for the services' startup logs.
+_LOADING_LOGGERS = ("core.pipeline_discovery", "core.abstract_pipeline", "core.registry")
+
+
+def quiet_loading(ctx: typer.Context) -> None:
+    """Keep the project's loading out of the output until the command ends.
+
+    The command prints every problem itself, one line each; the log had the same ones
+    again, each with a traceback through importlib.
+    """
+    for name in _LOADING_LOGGERS:
+        log = logging.getLogger(f"reflowfy.{name}")
+        ctx.call_on_close(partial(log.setLevel, log.level))
+        log.setLevel(logging.CRITICAL)
 
 
 def masked(params: Dict[str, Any]) -> Dict[str, Any]:
