@@ -39,14 +39,15 @@ from reflowfy.sources.mock import generate_sample_data, mock_source
 logger = get_logger(__name__)
 
 # ============================================================================
-# Transformations
+# Transformations. A name is unique in the project (it is the step's metric label), hence
+# the pipeline's name in front.
 # ============================================================================
 
 
 class UppercaseNames(BaseTransformation):
     """Transform names to uppercase."""
 
-    name = "uppercase_names"
+    name = "simple_test_pipeline_uppercase_names"
 
     def apply(self, records: Records, runtime_params: Dict[str, Any]) -> Records:
         """Convert first_name and last_name to uppercase."""
@@ -70,7 +71,7 @@ class UppercaseNames(BaseTransformation):
 class FilterActiveUsers(BaseTransformation):
     """Filter only active users."""
 
-    name = "filter_active_users"
+    name = "simple_test_pipeline_filter_active_users"
 
     def apply(self, records: Records, runtime_params: Dict[str, Any]) -> Records:
         """Keep only records where active=True."""
@@ -80,7 +81,7 @@ class FilterActiveUsers(BaseTransformation):
 class AddProcessingInfo(BaseTransformation):
     """Add processing metadata to each record."""
 
-    name = "add_processing_info"
+    name = "simple_test_pipeline_add_processing_info"
 
     def apply(self, records: Records, runtime_params: Dict[str, Any]) -> Records:
         """Add processing information from context."""
@@ -135,8 +136,12 @@ class SimpleTestPipeline(AbstractPipeline[SimpleTestParams]):
         # self.load_query() finds the file (recursively, so subfolders work) and
         # parses .json to a dict, returning .sql/.txt as text:
         #
-        #   from reflowfy.sources.sql import sql_source
-        #   return sql_source(query=self.load_query("example_query.sql"), id_column="id")
+        #   from reflowfy import secret, sql_source
+        #   return sql_source(
+        #       connection_url=secret("EVENTS_DB_URL"),  # set it in .env.pipelines
+        #       query=self.load_query("example_query.sql"),
+        #       id_column="id",
+        #   )
         return mock_source(
             data=SAMPLE_DATA,
             batch_size=10,

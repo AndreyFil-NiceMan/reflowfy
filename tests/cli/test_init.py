@@ -105,3 +105,12 @@ def test_panel_names_no_removed_decorators(cli_anywhere):
     result = cli_anywhere("init", "p", "--no-lock")
     assert result.code == 0
     assert "@source" not in result.out and "@destination decorator" not in result.out
+
+
+def test_a_second_sample_in_one_project_loads(project):
+    """Its steps had the first sample's names, so the second file did not import."""
+    assert project.cli("init", ".", "--name", "second", "--no-lock").code == 0
+    valid = project.cli("validate")
+    assert valid.code == 0, str(valid)
+    assert "my_pipeline" in valid.out and "second" in valid.out
+    assert project.pytest("tests").code == 0

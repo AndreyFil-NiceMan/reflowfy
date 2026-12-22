@@ -93,9 +93,9 @@ def test_rendered_template_runs_its_transformations(rendered, isolated_registry)
     assert report.fetched == 50
     # mock_source(batch_size=10): 5 jobs, each running the same three steps.
     assert [s.name for s in report.applied] == [
-        "filter_active_users",
-        "uppercase_names",
-        "add_processing_info",
+        "simple_test_pipeline_filter_active_users",
+        "simple_test_pipeline_uppercase_names",
+        "simple_test_pipeline_add_processing_info",
     ] * 5
     assert report.transformed, "sample data should contain active users"
     for record in report.transformed:
@@ -128,3 +128,25 @@ def test_template_sends_through_destination(rendered, isolated_registry, monkeyp
     assert report.sent_count == 2  # mock_source(batch_size=10) -> 2 jobs
     sent = [r for call in sink.send_with_retry.call_args_list for r in call.args[0]]
     assert sent == report.transformed
+
+
+def test_every_step_name_starts_with_the_pipelines_so_two_samples_live_side_by_side(
+    rendered, isolated_registry
+):
+    """Step names are unique in a project: `init --name second` made one that did not load."""
+    module = _import(rendered, "rendered_pipeline_template_names")
+    steps = (module.FilterActiveUsers, module.UppercaseNames, module.AddProcessingInfo)
+    assert all(step.name.startswith("simple_test_pipeline_") for step in steps)
+
+
+def test_the_example_queries_are_files_load_query_reads_as_they_are(rendered, tmp_path):
+    """The JSON one held `_comment` and `_usage`, which Elasticsearch refuses, and both
+    named files that `init` does not write."""
+    import json
+
+    queries = tmp_path / "proj" / "src" / "queries"
+    assert set(json.loads((queries / "example_query.json").read_text())) == {"query", "sort"}
+    sql = (queries / "example_query.sql").read_text()
+    for name in ("example_query.sql", "example_query.json"):
+        assert f'self.load_query("{name}")' in sql
+    assert "events_by_date" not in sql and "read_text" not in sql

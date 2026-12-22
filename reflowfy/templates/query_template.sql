@@ -9,16 +9,15 @@
 -- {{ table_name | ident }} (letters, digits, _ and . only).
 --
 -- Usage in a pipeline:
---   def my_sql_source(**overrides):
---       from reflowfy import sql_source
---       from pathlib import Path
---
---       query = Path("queries/events_by_date.sql").read_text()
+--   def define_source(self, runtime_params):   # from reflowfy import secret, sql_source
 --       return sql_source(
---           connection_url=secret("EVENTS_DB_URL"),  # from reflowfy.core.secrets
---           query=query,
---           **overrides,
+--           connection_url=secret("EVENTS_DB_URL"),   -- set it in .env.pipelines
+--           query=self.load_query("example_query.sql"),
+--           id_column="id",
 --       )
+--
+-- example_query.json beside this file is an Elasticsearch one:
+--   elastic_source(url=..., index=..., base_query=self.load_query("example_query.json"))
 -- =============================================================================
 
 SELECT
