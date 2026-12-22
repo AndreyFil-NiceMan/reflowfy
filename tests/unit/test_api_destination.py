@@ -1,6 +1,7 @@
 """Unit tests for ApiDestination."""
 
 import base64
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -307,13 +308,9 @@ class TestPerRecord:
         assert await dest.health_check() is True
         assert dest._client.head.await_args.args[0] == "https://api.example.com/users/"
 
-    async def test_placeholders_untouched_without_per_record(self, mock_response):
-        dest = api_destination(url="https://api.example.com/{id}", body={"a": 1})
-        calls = await self._capture(dest, mock_response)
-        await dest.send([{"id": 1}, {"id": 2}])
-        assert len(calls) == 1
-        assert calls[0]["url"] == "https://api.example.com/{id}"
-        assert calls[0]["json"] == {"a": 1}
+    def test_placeholders_refused_without_per_record(self):
+        with pytest.raises(ValueError, match=r"url has the placeholder \{id\}.*per_record=True"):
+            api_destination(url="https://api.example.com/{id}", body={"a": 1})
 
     async def test_param_placeholders_filled_from_each_record(self, mock_response):
         dest = api_destination(
@@ -348,11 +345,32 @@ class TestPerRecord:
             await dest.send([{"version": 1}, {"id": 2}])
         assert calls == []
 
-    async def test_param_placeholders_untouched_without_per_record(self, mock_response):
-        dest = api_destination(url="https://api.example.com", params={"v": "{version}"})
-        calls = await self._capture(dest, mock_response)
-        await dest.send([{"version": 1}])
-        assert calls[0]["params"] == {"v": "{version}"}
+    def test_param_placeholders_refused_without_per_record(self):
+        with pytest.raises(ValueError, match=r"params\['v'\] has the placeholder \{version\}"):
+            api_destination(url="https://api.example.com", params={"n": 1, "v": "{version}"})
+
+    @pytest.mark.parametrize("method, warned", [("POST", 1), ("PATCH", 1), ("DELETE", 0)])
+    async def test_a_request_without_the_records_warns_once(
+        self, mock_response, caplog, monkeypatch, method, warned
+    ):
+        monkeypatch.setattr("reflowfy.destinations.api._warned_no_body", set())
+        with caplog.at_level(logging.WARNING, logger="reflowfy.destinations.api"):
+            for _ in range(2):  # a destination is built per job
+                dest = api_destination(url="https://u:PW@api.example.com/x?t=T", method=method)
+                await self._capture(dest, mock_response)
+                await dest.send([{"id": 1}])
+            await dest.send([])
+        assert caplog.text.count("has no body, so the job's 1 record(s) are not sent") == warned
+        assert "PW" not in caplog.text and "?t=" not in caplog.text
+
+    async def test_a_body_or_no_records_does_not_warn(self, mock_response, caplog, monkeypatch):
+        monkeypatch.setattr("reflowfy.destinations.api._warned_no_body", set())
+        with caplog.at_level(logging.WARNING, logger="reflowfy.destinations.api"):
+            for body, records in (({"a": 1}, [{"id": 1}]), (None, [])):
+                dest = api_destination(url="https://api.example.com", body=body)
+                await self._capture(dest, mock_response)
+                await dest.send(records)
+        assert "has no body" not in caplog.text
 
     async def test_params_field_merged_over_params_and_left_out_of_body(self, mock_response):
         dest = api_destination(
