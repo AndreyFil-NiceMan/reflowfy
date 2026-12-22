@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import time
 from datetime import datetime, timezone
+from typing import Tuple
 
 import httpx
 import pytest
@@ -88,13 +89,8 @@ def test_logs_land_in_elastic(check_reflow_manager, check_elasticsearch, reflow_
     assert total > 0, "no reflowfy logs found in Elasticsearch (reflowfy-logs-*)"
 
 
-def test_the_api_restarts_quickly_and_ships_its_startup_logs(check_elasticsearch):
-    """uvicorn.run closes our Elasticsearch log handler (logging.config.dictConfig)
-    while holding logging's module lock. Joining the shipper there deadlocked it
-    until the 5 s join timeout, so the API took ~6.4 s to answer after a restart.
-    The lines logged before uvicorn took over still reach Elasticsearch."""
-    from elasticsearch import Elasticsearch
-
+def _restart_api() -> Tuple[datetime, float]:
+    """Restart the API and wait until it serves: when, and the seconds it took."""
     command = shlex.split(RESTART_API_CMD)
     assert command and shutil.which(
         command[0]
@@ -113,6 +109,17 @@ def test_the_api_restarts_quickly_and_ships_its_startup_logs(check_elasticsearch
         time.sleep(0.1)
 
     assert healthy_after is not None, "the API did not come back within 30 s"
+    return restarted_at, healthy_after
+
+
+def test_the_api_restarts_quickly_and_ships_its_startup_logs(check_elasticsearch):
+    """uvicorn.run closes our Elasticsearch log handler (logging.config.dictConfig)
+    while holding logging's module lock. Joining the shipper there deadlocked it
+    until the 5 s join timeout, so the API took ~6.4 s to answer after a restart.
+    The lines logged before uvicorn took over still reach Elasticsearch."""
+    from elasticsearch import Elasticsearch
+
+    restarted_at, healthy_after = _restart_api()
     assert (
         healthy_after < API_RESTART_BUDGET_S
     ), f"the API took {healthy_after:.1f} s to answer after a restart"
@@ -137,5 +144,12 @@ def test_the_api_restarts_quickly_and_ships_its_startup_logs(check_elasticsearch
             break
         time.sleep(POLL_INTERVAL)
     assert hits, "the API's startup line (service_listen) never reached Elasticsearch"
-    # main() built every pipeline's route, then the app's startup built them all again.
-    assert startup_events(ELASTICSEARCH_URL, restarted_at).count("routes_ready") == 1
+
+
+def test_a_start_of_the_api_builds_the_routes_once(check_elasticsearch):
+    """main() built every pipeline's route, then the app's startup built them all again."""
+    restarted_at, _ = _restart_api()
+
+    started = startup_events(ELASTICSEARCH_URL, restarted_at)
+    assert started.count("routes_ready") == 1, started
+    assert started.count("service_start") == 1, started

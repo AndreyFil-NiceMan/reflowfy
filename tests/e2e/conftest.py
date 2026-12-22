@@ -88,6 +88,7 @@ SHARED_GROUPS = {
 SERIAL = (
     "test_reflow_manager.py::TestCrashRecovery::",
     "test_observability.py::test_the_api_restarts_quickly",
+    "test_observability.py::test_a_start_of_the_api",
     "test_kafka_down_at_start.py::",
     "test_live_updates.py::TestServicesStop::",
     "test_live_updates.py::test_the_end_of_a_run_older",  # 200 rows in the list for a moment

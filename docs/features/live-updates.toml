@@ -158,7 +158,7 @@ the app's own startup did it again: every route was built and registered twice, 
 start with 350 pipelines."""
 source = ["reflowfy/api/app.py"]
 unit = ["tests/unit/test_api_app.py::TestMain::test_main_discovers_wires_and_serves_on_configured_host_port"]
-e2e = ["tests/e2e/test_observability.py::test_the_api_restarts_quickly_and_ships_its_startup_logs"]
+e2e = ["tests/e2e/test_observability.py::test_a_start_of_the_api_builds_the_routes_once"]
 e2e_dist = ["tests/e2e_distributed/test_abstract_pipelines.py::TestChaos::test_a_restarted_api_serves_at_once_and_its_runs_arrive"]
 
 [cover.observability]
