@@ -27,6 +27,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_cli_cancel.py::test_the_preview_of_a_distributed_pipeline_adds_its_jobs_up",
 ]
+e2e_exempt = { "reflowfy/templates/pipeline_template.py:90" = "init copies the template into the project, and that copy is what runs end to end", "reflowfy/templates/transformation_template.py:49" = "init copies the template into the project as an example nothing calls" }
 
 [cover.observability]
 none = "what the CLI prints on the author's terminal: no new outcome; JSON and Elasticsearch log lines keep every field"
