@@ -264,11 +264,16 @@ class TestReadByTheAuthor:
         assert pipeline_registry.get("ac_reads") is not None
         assert self._problems() == []
 
-    def test_a_module_that_is_not_where_its_name_says_is_one_file(self) -> None:
-        import collections.abc
-
-        files = checks._source_files(collections.abc.Sized)
-        assert files == {collections.abc.__file__}
+    def test_a_module_that_is_not_where_its_name_says_is_one_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """As collections.abc is: its file is the library's own _collections_abc.py."""
+        (tmp_path / "beside.py").write_text("")
+        module = types.ModuleType("ac_lib.abc")
+        module.__file__ = str(tmp_path / "_ac_lib_abc.py")
+        monkeypatch.setitem(sys.modules, "ac_lib.abc", module)
+        cls = type("Sized", (), {"__module__": "ac_lib.abc"})
+        assert checks._source_files(cls) == {module.__file__}
 
     def test_a_package_is_read_whole(self, project_dir: Path) -> None:
         self._file(project_dir, "")
