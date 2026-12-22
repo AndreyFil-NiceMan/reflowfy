@@ -297,8 +297,12 @@ class TestMissingHooks:
         [record] = [r for r in caplog.records if "ac_missing" in r.getMessage()]
         assert not record.exc_info
 
-    def test_another_misspelling_is_not_given_as_the_reason(self) -> None:
+    def test_another_misspelling_is_not_given_as_the_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(checks, "_names_read", lambda path: set())  # this file names it
         cls = _make((AbstractPipeline,), define_parameter=lambda self: [])
+        assert checks.misspelled_names(cls) == {"define_parameter": "define_parameters"}
         assert "misspelling" not in str(checks.missing_hooks_error(cls))
 
     def test_no_steps_is_an_empty_list(self) -> None:
