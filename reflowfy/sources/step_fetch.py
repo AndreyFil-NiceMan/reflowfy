@@ -262,7 +262,7 @@ async def in_fetch_thread(call: Callable[[], T]) -> T:
     with _set(_in_pool, True):
         context = copy_context()
     return await asyncio.get_running_loop().run_in_executor(
-        _threads, context.run, call_user_code, call
+        _threads, lambda: context.run(call_user_code, call)
     )
 
 
