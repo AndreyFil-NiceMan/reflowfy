@@ -821,3 +821,8 @@ class TestStatus:
         assert streams["executions"]["lag_seconds"] > 500
         assert streams["executions"]["synced_until"] is None and streams["jobs"]["lag_seconds"] == 0
         assert queries.asked == []
+
+    def test_it_says_whether_telemetry_is_on(self, client: TestClient) -> None:
+        overrides = app_module.app.dependency_overrides
+        overrides[get_settings] = lambda: settings(telemetry=True)
+        assert client.get("/analytics/status").json()["telemetry"] is True

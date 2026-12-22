@@ -626,7 +626,7 @@ describe('the Executions list query', () => {
 })
 
 describe('the deployment\'s level', () => {
-  it('is history when /analytics/status answers, telemetry when it says so, live when it is off', async () => {
+  it('is history when /analytics/status answers, live when it is off', async () => {
     const api = fakeApi()
     api.db.history = history()
     const { state, store, stop } = await liveStore(api)
@@ -638,13 +638,15 @@ describe('the deployment\'s level', () => {
 
     api.db.history = history({ status: historyStatus({ telemetry: true }) })
     store.reloadLive()
-    await waitFor(() => expect(state().level).toBe('telemetry'))
+    // Known, and not yet shown: the trace and pod panels draw mock data until U5
+    await waitFor(() => expect(state().history?.telemetry).toBe(true))
+    expect(state().level).toBe('history')
 
     // A status that cannot be read leaves the level as it was; analytics turned off ends it.
     api.fail('GET', /^\/analytics\/status$/, 503)
     store.reloadLive()
     await waitFor(() => expect(api.sent('GET', /^\/analytics\/status$/).length).toBeGreaterThanOrEqual(3))
-    expect(state().level).toBe('telemetry')
+    expect(state().level).toBe('history')
     stop()
   })
 

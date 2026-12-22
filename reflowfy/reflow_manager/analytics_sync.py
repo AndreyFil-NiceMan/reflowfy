@@ -919,7 +919,7 @@ def sync_status(db: Session, settings: AnalyticsSettings) -> Dict[str, Any]:
         "database": settings.database,
         "retention_days": settings.retention_days,
         "max_range_days": settings.range_days,
-        "telemetry": False,
+        "telemetry": settings.telemetry,
         "sync_owner": lease.owner,
         "sync_heartbeat_at": _stamp(lease.heartbeat_at),
         "last_error_type": lease.last_error_type,

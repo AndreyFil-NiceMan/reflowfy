@@ -14,6 +14,8 @@ user that may only SELECT (``CLICKHOUSE_QUERY_USER`` in scripts/e2e_lib.sh).
   sync's failure until it copies again (stops ClickHouse, renames a table: serial).
 """
 
+import json
+import os
 import subprocess
 import time
 import uuid
@@ -33,6 +35,7 @@ from tests.e2e.test_analytics_history import (
 )
 
 PIPELINE = "e2e_analytics_api"
+MANAGER_CONTAINER = os.getenv("E2E_MANAGER_CONTAINER", "reflofy-e2e-reflow-manager")
 TERMINAL = ("completed", "failed", "cancelled")
 
 
@@ -450,7 +453,7 @@ class TestStatusAndLimits:
             lambda answer: answer["last_error_type"] is None
             and all(s["lag_seconds"] < 30 for s in answer["streams"]),
         )
-        assert status["enabled"] is True and status["telemetry"] is False
+        assert status["enabled"] is True and status["telemetry"] is True
         assert (status["database"], status["retention_days"]) == (DATABASE, 30)
         assert status["max_range_days"] == 30 and status["sync_owner"]
         streams = {s["stream"]: s for s in status["streams"]}
@@ -459,8 +462,7 @@ class TestStatusAndLimits:
         assert streams["executions"]["last_copied_at"] is not None
         assert status["last_error_type"] is None, status
 
-    def test_what_needs_telemetry_says_it_is_not_there(self, api: httpx.Client) -> None:
-        """A job cancelled before a worker had it was never traced: not an empty trace."""
+    def test_a_job_no_worker_ran_says_why_it_has_no_trace(self, api: httpx.Client) -> None:
         params = {"run": f"untraced-{uuid.uuid4().hex[:8]}", "jobs": 60, "plan_seconds": 0.5}
         run = f"{REFLOW_MANAGER_URL}/executions/{_start('e2e_traces', params)}"
         assert httpx.post(f"{run}/pause", timeout=60).status_code == 200
@@ -470,9 +472,31 @@ class TestStatusAndLimits:
             time.sleep(POLL_INTERVAL)
             found = httpx.get(f"{run}/jobs", params={"limit": 100}, timeout=60).json()
             waiting = [j for j in found if j["state"] == "pending"]
+        path = f"/analytics/jobs/{waiting[-1]['job_id']}/trace"
+        untraced = {"available": False, "traces": []}
+        assert _get(api, path) == {**untraced, "reason": "the job has not finished"}
         assert httpx.post(f"{run}/cancel", timeout=60).status_code == 200
-        answer = _get(api, f"/analytics/jobs/{waiting[-1]['job_id']}/trace")
-        assert answer == {"available": False, "reason": "the job was not traced", "traces": []}
+        assert _get(api, path) == {**untraced, "reason": "the job was not traced"}
+
+    def test_what_needs_telemetry_says_it_is_not_there(self) -> None:
+        """The manager's app in its own container, with that one setting off."""
+        ask = """
+import json
+from fastapi.testclient import TestClient
+from reflowfy.reflow_manager.app import app
+client = TestClient(app)
+paths = ("jobs/any/trace", "system", "status")
+print(json.dumps([client.get(f"/analytics/{path}").json() for path in paths]))
+"""
+        command = ["docker", "exec", "-e", "TELEMETRY_ENABLED=false", MANAGER_CONTAINER]
+        ran = subprocess.run(
+            [*command, "python", "-c", ask], capture_output=True, text=True, timeout=120
+        )
+        assert ran.returncode == 0, ran.stderr
+        trace, system, status = json.loads(ran.stdout.splitlines()[-1])
+        assert trace == system and trace["available"] is False
+        assert "telemetry is off" in trace["reason"]
+        assert status["enabled"] is True and status["telemetry"] is False
 
     @pytest.mark.parametrize(
         ("path", "params", "said"),

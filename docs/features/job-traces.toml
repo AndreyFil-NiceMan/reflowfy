@@ -167,7 +167,8 @@ checks them; the history's job_outcomes gets the job's trace ids (version 2), wh
 deployment applies with `init`: until then the sync says "version 2 not applied" and copies
 nothing. The collector is the published image with a configuration of ours, in the Helm chart
 and the scaffolded compose file: it asks for a token, scrapes the services' /metrics, creates no
-table and can write as a user that may insert and no more than find a trace's times. Off by default."""
+table and can write as a user that may insert and no more than find a trace's times. Off by default. The log is `analytics_schema_initialized`, which says
+whether it made these tables too (`telemetry`)."""
 source = [
     "reflowfy/analytics/schema.py",
     "reflowfy/analytics/telemetry.py",
@@ -292,7 +293,8 @@ logs = ["telemetry"]
 what = """GET /analytics/jobs/{id}/trace answers a job's spans as a tree with offsets, events and
 attributes: its newest kept trace, or an earlier failed run's by `trace_id`; found from the live
 row, or from the history once Postgres purged it. A job whose trace was not kept, or has not
-arrived, says which. GET /analytics/system answers CPU (over the time the scrapes cover, a
+arrived, or that has not finished or never ran, says which. With telemetry off both routes, and
+/analytics/status (`telemetry`), say so. GET /analytics/system answers CPU (over the time the scrapes cover, a
 restart counted from 0), memory and dropped log lines per process, and the DLQ's depth. A span
 the collector stored twice (an insert retried) is answered once."""
 source = [
@@ -312,6 +314,7 @@ unit = [
     "tests/unit/test_analytics_routes.py::TestTelemetry::test_a_purged_jobs_traces_come_from_its_history",
     "tests/unit/test_analytics_routes.py::TestTelemetry::test_a_job_run_again_keeps_its_earlier_runs_traces",
     "tests/unit/test_analytics_routes.py::TestTelemetry::test_the_system_range_is_the_telemetrys_retention",
+    "tests/unit/test_analytics_routes.py::TestStatus::test_it_says_whether_telemetry_is_on",
     "tests/unit/test_analytics_routes.py::TestTelemetry::test_system_per_process_with_cpu_over_the_time_observed",
     "tests/unit/test_analytics_routes.py::TestTelemetry::test_the_telemetry_reader_reads_its_own_database_and_is_closed",
     "tests/unit/test_analytics_queries.py::TestFloat::test_an_empty_aggregate_is_none_and_a_number_stays",
@@ -380,7 +383,9 @@ e2e = [
     "tests/e2e/test_telemetry.py::test_a_batch_stored_twice_is_read_once",
     "tests/e2e/test_telemetry.py::test_the_runs_plan_is_a_trace_of_the_managers",
     "tests/e2e/test_analytics_api.py::TestAFinishedRun::test_a_jobs_attempts_with_their_steps",
+    "tests/e2e/test_analytics_api.py::TestStatusAndLimits::test_a_job_no_worker_ran_says_why_it_has_no_trace",
     "tests/e2e/test_analytics_api.py::TestStatusAndLimits::test_what_needs_telemetry_says_it_is_not_there",
+    "tests/e2e/test_analytics_api.py::TestStatusAndLimits::test_the_status_says_how_far_the_sync_is",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_telemetry.py::test_the_trace_of_a_job_is_the_one_its_worker_sent",

@@ -188,7 +188,7 @@ def test_a_counters_growth(
     service = f"scraped-{uuid.uuid4().hex[:8]}"
     end = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(minutes=2)
 
-    def store(table: str, metric: str, values: List[float]) -> None:
+    def store(table: str, metric: str, values: List[float], service: str = service) -> None:
         rows = ", ".join(
             f"(map('service.instance.id', 'p1'), '{service}', '{metric}', "
             f"'{end - timedelta(seconds=90 - 30 * i):%Y-%m-%d %H:%M:%S}', "
@@ -201,8 +201,11 @@ def test_a_counters_growth(
     store("otel_metrics_sum", "process_cpu_seconds_total", cpu)
     store("otel_metrics_sum", "reflowfy_logs_dropped_total", dropped)
     store("otel_metrics_gauge", "process_resident_memory_bytes", [7, 8, FAILED_SCRAPE])
+    # Counters and no memory: something else the collector was pointed at, left out.
+    store("otel_metrics_sum", "process_cpu_seconds_total", cpu, service=f"{service}-other")
     since = (end - timedelta(minutes=10)).isoformat()
     answer = api.get("/analytics/system", params={"from": since}).json()
+    assert f"{service}-other" not in {p["service"] for p in answer["processes"]}
     [process] = [p for p in answer["processes"] if p["service"] == service]
     assert [p["value"] for p in process["cpu_cores"]] == [grown[0] / 60], process
     assert process["logs_dropped"] == grown[1]
