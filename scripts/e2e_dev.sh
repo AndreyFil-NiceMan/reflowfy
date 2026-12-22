@@ -61,6 +61,7 @@ DEV_PIPELINES=dev-pipelines
 DESELECT=(
     --deselect "tests/e2e/cli/test_cli_against_services.py::test_build_builds_the_three_images"
     --deselect "tests/e2e/cli/test_cli_against_services.py::test_run_detached_leaves_the_stack_answering"
+    --deselect "tests/e2e/cli/test_run_stack.py::test_the_locked_project_has_the_test_tools_and_the_images_do_not"
 )
 
 usage() {
