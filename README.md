@@ -774,9 +774,8 @@ uv run ruff check reflowfy/ && uv run pyright && uv run mypy reflowfy/
 ```
 
 `tests/e2e_distributed/` runs the same kind of tests over Kafka and real workers, against a
-deployment or the local Docker stack; see its README. The `E2E (nightly)` workflow
-(`.github/workflows/e2e-nightly.yml`) runs both suites, the Elasticsearch and chaos tests
-included, every night and on demand.
+deployment or the local Docker stack; see its README. CI does not run
+either E2E suite; run them locally.
 
 ## 📝 License
 
