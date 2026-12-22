@@ -494,8 +494,6 @@ async function call<T>(fn: () => Promise<T>): Promise<T> {
 
 /** Execution ids a schedule or the DLQ started, so the list can say how a run began. */
 let startedBy = { schedule: new Set<string>(), dlq: new Set<string>() }
-/** The executions opened by id: they keep their place when the list no longer has them. */
-const watched = new Set<string>()
 
 async function pollExecutions() {
   const asked = pushes
@@ -507,10 +505,11 @@ async function pollExecutions() {
   })
   const ids = new Set(listed.map((e) => e.execution_id))
   // Not in the answer is not gone: it holds the newest ones, as they were when it was asked for.
+  // What stays beside them is what something still keeps current, or it would never change again.
   const beside = state.executions.filter(
     (e) =>
       !ids.has(e.execution_id) &&
-      (watched.has(e.execution_id) || pushedSince(e.execution_id, asked) || (state.pushed && live.isOpen(e.state))),
+      (e.execution_id === onScreen || pushedSince(e.execution_id, asked) || (followed.has(e.execution_id) && live.isOpen(e.state))),
   )
   commit({ executions: beside.length ? [...listed, ...beside].sort(newestFirst) : listed, poll_error: null })
 }
@@ -523,6 +522,10 @@ let pushes = 0
 const pushedAt = new Map<string, number>()
 const pushedSince = (id: string, asked: number) => (pushedAt.get(id) ?? 0) > asked
 
+/** The executions the open stream has told of. Its first event is every one it follows, so an open
+ * run it never named has ended while there was no stream. */
+const followed = new Set<string>()
+
 const newestFirst = (a: Execution, b: Execution) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.execution_id.localeCompare(a.execution_id)
 
 function onEvent(event: LiveEvent) {
@@ -534,6 +537,7 @@ function onEvent(event: LiveEvent) {
   const all = new Map(state.executions.map((e) => [e.execution_id, e]))
   for (const row of event.data) {
     pushedAt.set(row.execution_id, pushes)
+    followed.add(row.execution_id)
     all.set(row.execution_id, live.toExecution(row, all.get(row.execution_id), startedBy.schedule, startedBy.dlq))
   }
   commit({ executions: [...all.values()].sort(newestFirst), poll_error: null })
@@ -544,7 +548,6 @@ function applyStats(s: A.ExecutionStats) {
   const id = s.execution_id
   const current = state.executions.find((e) => e.execution_id === id)
   const next = live.withStats(current ?? live.toExecution(s, undefined, startedBy.schedule, startedBy.dlq), s)
-  watched.add(id)
   commit({ executions: current ? state.executions.map((e) => (e.execution_id === id ? next : e)) : [...state.executions, next] })
 }
 
@@ -562,6 +565,7 @@ function openStream() {
   window.clearTimeout(reopen)
   stream?.abort()
   stream = null
+  followed.clear()
   if (!isLive() || document.hidden || refused) return commit({ pushed: false })
   const mine = new AbortController()
   stream = mine
@@ -576,6 +580,7 @@ function openStream() {
   const ended = (err?: unknown) => {
     if (stream !== mine) return
     stream = null
+    followed.clear()
     commit({ pushed: false })
     refused = err instanceof ApiError && (err.status === 404 || err.status === 401)
     if (refused) return

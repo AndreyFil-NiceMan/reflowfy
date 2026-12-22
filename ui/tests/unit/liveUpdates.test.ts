@@ -204,6 +204,23 @@ describe('the list, still read now and then', () => {
     expect(has()).toBe(false)
   })
 
+  it('drops an older run that ended while there was no stream', async () => {
+    const { state, streams } = await following()
+    const has = () => state().executions.some((e) => e.execution_id === 'e-ancient-01')
+    await send(streams[0], 'executions', [row({ execution_id: 'e-ancient-01', created_at: ago(60 * 24 * 9), state: 'running' })])
+    await hide(true)
+    expect(has()).toBe(true)
+
+    // It ends here, so the next stream has no reason to name it. Its first event comes before
+    // the answer of the list, which is asked for at the same time.
+    const answer = holdTheList()
+    await hide(false)
+    await send(last(streams), 'executions', [row({})])
+    expect(state().pushed).toBe(true)
+    await answer()
+    expect(has()).toBe(false)
+  })
+
   it('keeps the latest stats of a run opened by id that it does not have', async () => {
     const { api, store, state, streams } = await following()
     const old = execution({ execution_id: 'e-ancient-01', created_at: ago(60 * 24 * 9) })
@@ -211,11 +228,48 @@ describe('the list, still read now and then', () => {
     await waitFor(() => expect(last(streams).execution).toBe('e-ancient-01'))
     await send(last(streams), 'execution', { ...stats(old), jobs_running: 5 })
     await send(last(streams), 'execution', { ...stats(old), jobs_running: 6 })
-    page.unmount()
     const before = lists(api)
     await pass(16_000)
     expect(lists(api)).toBeGreaterThan(before)
     expect(state().executions.find((e) => e.execution_id === 'e-ancient-01')?.jobs.running).toBe(6)
+    page.unmount()
+  })
+})
+
+describe('the Executions page', () => {
+  it('shows a pushed row at once, and is read again after an event only, or every 15 s', async () => {
+    const { api, store, streams } = await following()
+    await send(streams[0], 'executions', [row({})])
+    const filters = { state: 'all', pipeline: '', trigger: '', hours: null, before: null } as const
+    const page = renderHook(() => store.useExecutionPage(filters, 15))
+    const reads = () => api.sent('GET', /^\/executions$/).filter((c) => c.query.limit === '16').length
+    const shown = () => page.result.current.rows.map((e) => e.execution_id)
+    await waitFor(() => expect(shown()).toEqual(['e-run-0001', 'e-done-0002', 'e-old-0003']))
+    await pass(3_100) // whatever came before the page opened is read by now
+    const before = reads()
+
+    await pass(6_000)
+    expect(reads()).toBe(before)
+
+    await send(streams[0], 'executions', [row({ jobs_completed: 9 })])
+    expect(page.result.current.rows[0].jobs.completed).toBe(9) // the page itself not read yet
+    expect(reads()).toBe(before)
+
+    // A run started since: on the page with the read that follows its event.
+    const fresh = execution({ execution_id: 'e-new-0009', created_at: ago(0) })
+    api.db.executions.unshift(fresh)
+    await send(streams[0], 'executions', [row({ execution_id: 'e-new-0009', created_at: fresh.created_at })])
+    await pass(3_100)
+    expect(reads()).toBe(before + 1)
+    expect(shown()[0]).toBe('e-new-0009')
+
+    streams[0].raw(': keep-alive\n\n')
+    await pass(9_000)
+    expect(reads()).toBe(before + 1)
+    streams[0].raw(': keep-alive\n\n')
+    await pass(9_000)
+    expect(reads()).toBe(before + 2)
+    page.unmount()
   })
 })
 

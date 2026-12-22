@@ -47,7 +47,7 @@ def _run(size: int = 4) -> str:
     return execution_id
 
 
-def test_a_run_is_told_from_start_to_end() -> None:
+def test_a_run_started_is_told_as_the_list_has_it_once_it_ended() -> None:
     with stream() as answer:
         assert answer.headers["content-type"].startswith("text/event-stream")
         assert answer.headers["cache-control"] == "no-store"

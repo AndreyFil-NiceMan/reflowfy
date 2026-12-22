@@ -10,9 +10,11 @@ the token. A failed read ends the streams, so consoles poll until one opens agai
 told to stop ends its open streams first, and any opened after that at once, so none holds the stop. Request spans leave it out.
 
 The console follows it (outside the feature gates, same change; `ui/src/api/events.ts`, `store.ts`):
-one stream per tab, closed while the tab is hidden, polling only while no stream is open, and an
-answer asked for before an event never put over it (nor a run told since taken off the list for
-being missing from it; an open run older than the list's page stays while the stream tells it). Its tests: `ui/tests/unit/liveUpdates.test.ts`
+one stream per tab, closed while the tab is hidden. While it is open the list is read every 15 s
+instead of every 3, the Executions page after an event or every 15 s (its rows shown as pushed
+meanwhile), and the stats of the run on the screen not at all. An answer asked for before an event
+is never put over it, nor takes a run told since off the list; an open run older than the list's
+page stays while the open stream follows it, and goes if it ended while there was none. Its tests: `ui/tests/unit/liveUpdates.test.ts`
 (vitest) and `ui/tests/e2e/live/live.spec.ts` in a browser against the e2e stack."""
 source = [
     "reflowfy/reflow_manager/live_feed.py",
@@ -58,7 +60,7 @@ unit = [
     "tests/unit/test_tracing.py::TestInstrumentFastapi::test_the_event_stream_is_left_out",
 ]
 e2e = [
-    "tests/e2e/test_live_updates.py::test_a_run_is_told_from_start_to_end",
+    "tests/e2e/test_live_updates.py::test_a_run_started_is_told_as_the_list_has_it_once_it_ended",
     "tests/e2e/test_live_updates.py::test_the_run_on_the_screen_comes_with_its_stats",
     "tests/e2e/test_live_updates.py::test_the_managers_metrics_count_the_streams",
     "tests/e2e/test_live_updates.py::test_the_end_of_a_run_older_than_the_list_is_told",
