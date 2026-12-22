@@ -5,6 +5,7 @@
 
 import asyncio
 import contextlib
+import difflib
 import functools
 import inspect
 import json
@@ -66,6 +67,24 @@ def _named_config_keys() -> frozenset[str]:
     """Config keys KafkaDestination.__init__ names; anything else is **producer_config."""
     params = inspect.signature(KafkaDestination.__init__).parameters
     return frozenset(params) - {"self", "retry_config", "producer_config"}
+
+
+def _warn_unknown_settings(producer_config: Mapping[str, Any]) -> None:
+    """Say once per process that a setting is ignored, when the destination is built: a
+    test sees it, and ``vaule_field=`` is not first noticed as a wrong payload."""
+    accepted = _producer_parameters()
+    for key in producer_config:
+        if key in accepted or key in _warned_producer_keys:
+            continue
+        _warned_producer_keys.add(key)
+        close = difflib.get_close_matches(key, sorted(accepted | _named_config_keys()), n=1)
+        logger.warning(
+            "Kafka destination: ignoring producer setting %r "
+            "(not an AIOKafkaProducer parameter, or one it sets itself)%s",
+            key,
+            f"; did you mean {close[0]!r}?" if close else "",
+            extra={"event": "producer_setting_ignored"},
+        )
 
 
 class KafkaDestination(BaseDestination):
@@ -142,6 +161,7 @@ class KafkaDestination(BaseDestination):
         """
         _check_topic(topic)
         _check_compression(compression_type)
+        _warn_unknown_settings(producer_config)
         headers_fn, static_headers = _check_headers(headers)
         key_fn, static_key = _check_key(key)
         config = {
@@ -206,23 +226,13 @@ class KafkaDestination(BaseDestination):
         # **producer_config (acks, linger_ms, ...) — everything the constructor
         # did not name. Explicit producer settings win over the defaults above.
         # A key AIOKafkaProducer does not take (e.g. the Java client's batch_size,
-        # which aiokafka calls max_batch_size) was always ignored; keep ignoring
-        # it, loudly, rather than failing every job with a TypeError.
+        # which aiokafka calls max_batch_size) is ignored, with a warning when the
+        # destination is built (_warn_unknown_settings).
         accepted = _producer_parameters()
         named = _named_config_keys()
         for key, value in self.config.items():
-            if key in named:
-                continue
-            if key in accepted:
+            if key not in named and key in accepted:
                 producer_kwargs[key] = value
-            elif key not in _warned_producer_keys:
-                _warned_producer_keys.add(key)
-                logger.warning(
-                    "Kafka destination: ignoring producer setting %r "
-                    "(not an AIOKafkaProducer parameter, or one it sets itself)",
-                    key,
-                    extra={"event": "producer_setting_ignored"},
-                )
         return producer_kwargs
 
     def _connection_key(self) -> str:

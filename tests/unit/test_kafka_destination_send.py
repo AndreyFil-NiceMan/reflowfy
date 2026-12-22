@@ -202,6 +202,13 @@ class TestProducer:
         assert "batch_size" not in kwargs and kwargs["acks"] == "all"
         assert caplog.text.count("ignoring producer setting 'batch_size'") == 1
 
+    def test_an_unknown_setting_is_told_when_built_with_a_suggestion(self, caplog, monkeypatch):
+        monkeypatch.setattr(kafka_mod, "_warned_producer_keys", set())
+        with caplog.at_level(logging.WARNING, logger="reflowfy.destinations.kafka"):
+            _dest(vaule_field="x", zzz=1)
+        assert "'vaule_field'" in caplog.text and "did you mean 'value_field'?" in caplog.text
+        assert "'zzz'" in caplog.text and caplog.text.count("did you mean") == 1
+
     async def test_serializers_are_never_forwarded(self, fake_producer, monkeypatch):
         # send() hands the producer bytes already; a serializer would encode them twice.
         monkeypatch.setattr(kafka_mod, "_warned_producer_keys", set())
