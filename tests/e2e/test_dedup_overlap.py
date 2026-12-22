@@ -144,6 +144,7 @@ def test_a_retried_job_gets_past_its_own_claims(client, run):
             text("UPDATE jobs SET state = 'failed' WHERE execution_id = :run"), {"run": first}
         )
     engine.dispose()
+    assert _claims(_job(client, first)["job_id"]) == 4  # what the retry meets
 
     retried = client.post(f"/executions/{first}/retry-failed")
     assert retried.status_code < 300, retried.text
