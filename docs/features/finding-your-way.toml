@@ -43,7 +43,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_cli_cancel.py::test_finding_the_way_in_the_distributed_project",
 ]
-e2e_exempt = { "reflowfy/cli/project.py:55-56" = "a folder that may not be read: unit-tested", "reflowfy/cli/project.py:78-79" = "a current folder that may not be listed: unit-tested" }
+e2e_exempt = { "reflowfy/cli/project.py:55-56" = "a folder that may not be read: unit-tested", "reflowfy/cli/project.py:69-70" = "a current folder that may not be listed: unit-tested" }
 
 [cover.observability]
 none = "what the CLI prints on the author's terminal, with its exit code: nothing runs in a service"

@@ -62,22 +62,21 @@ def _is_root(folder: Path) -> bool:
     return _has_pipelines(folder / "src") or (folder.name != "src" and _has_pipelines(folder))
 
 
+def _projects_below() -> List[Path]:
+    """The projects directly under this folder."""
+    try:
+        return sorted(folder for folder in Path.cwd().iterdir() if _is_root(folder))
+    except OSError:
+        return []
+
+
 def components_dir() -> Optional[Path]:
     """Where the project in this folder keeps its code: ``src``, or ``.`` for a project without
     one. None when this folder is not the root of a project."""
     if _is_root(Path.cwd()):
         return Path("src") if _has_pipelines(Path("src")) else Path(".")
-    return Path("src") if Path("src").is_dir() else None  # no pipeline yet
-
-
-def _nearby_projects() -> List[Path]:
-    """The projects directly under this folder, else the one it is inside of."""
-    here = Path.cwd()
-    try:
-        below = sorted(folder for folder in here.iterdir() if _is_root(folder))
-    except OSError:
-        below = []
-    return below or [folder for folder in here.parents if _is_root(folder)][:1]
+    # A project with no pipeline yet, unless it is a home folder's src/ beside real projects.
+    return Path("src") if Path("src").is_dir() and not _projects_below() else None
 
 
 def cd(folder: str) -> str:
@@ -87,7 +86,7 @@ def cd(folder: str) -> str:
 
 def not_in_project() -> str:
     """What to say in a folder that is not a project's root: where the project is."""
-    found = _nearby_projects()
+    found = _projects_below() or [f for f in Path.cwd().parents if _is_root(f)][:1]
     if not found:
         return "This folder is not a Reflowfy project. Make one with: reflowfy init"
     first = found[0]

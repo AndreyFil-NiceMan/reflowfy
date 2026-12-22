@@ -159,7 +159,8 @@ def _say_where_the_project_is() -> None:
 
 
 def refuse_no_name() -> NoReturn:
-    """`reflowfy test` with no name: say which names there are. Exits 2, a usage error."""
+    """`reflowfy test` with no name: say which names there are. Exits 2, a usage
+    error, or 1 when a file of the project is broken."""
     from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
     from reflowfy.core.registry import pipeline_registry
 

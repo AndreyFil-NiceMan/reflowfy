@@ -93,6 +93,8 @@ class TestWhereTheProjectIs:
         (tmp_path / "src").mkdir()
         assert cli("new", "source", "orders").exit_code == 0
         assert (tmp_path / "src" / "sources" / "orders.py").is_file()
+        _project(tmp_path / "shop")  # src/ is then a folder of other code beside it
+        assert components_dir() is None and not_in_project() == f"{NOT_THE_ROOT}shop"
 
     def test_pipelines_under_another_name(self, tmp_path, monkeypatch):
         monkeypatch.setenv("PIPELINE_MODULE", "jobs.flows")
