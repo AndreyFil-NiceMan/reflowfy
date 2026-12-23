@@ -76,7 +76,9 @@ def test_a_paused_run_resumes_at_the_rate_its_plan_saved(
     time.sleep(2)  # the loop looks at the state about once a second
     manager.post(f"/executions/{execution}/resume").raise_for_status()
 
-    assert manager.wait(execution)["state"] == "completed"
+    stats = manager.wait(execution)
+    assert stats["state"] == "completed", stats
+    assert stats["rate_limit"] == 6000, stats
     assert_exactly_once(sink, channel, range(1, 31))
 
 

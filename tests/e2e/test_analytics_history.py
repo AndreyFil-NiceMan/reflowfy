@@ -13,6 +13,8 @@ stack, tables made by ``reflowfy analytics init`` in scripts/e2e_lib.sh).
 - A row ClickHouse lost behind the watermark is sent again (the overlap; serial).
 - A batch ClickHouse refused stays pending and is resent with its token (serial).
 - A history table gone: the sync names it, and a retry waits (renames a table: serial).
+- A manager that stalled on ClickHouse past its lease copies nothing more while another
+  one holds it (pauses ClickHouse: serial).
 - The history outlives the Postgres purge (restarts the manager: serial).
 - The real tables keep a batch inserted twice with one token once, rollup included.
 """
@@ -740,3 +742,121 @@ def test_a_retry_with_clickhouse_not_answering_is_a_409_in_time(client: httpx.Cl
             ["docker", "unpause", CLICKHOUSE_CONTAINER], check=True, capture_output=True, timeout=60
         )
         _clickhouse_up()
+
+
+OTHER_MANAGER = "e2e-other-manager:1"
+
+
+def _on_sync_state(*statements: str) -> List[Any]:
+    """Run ``statements`` on ``analytics_sync_state`` in one transaction (``:other`` is
+    the other manager); the first column of the last one's rows."""
+    engine = create_engine(DATABASE_URL)
+    try:
+        with engine.begin() as connection:
+            rows: List[Any] = []
+            for statement in statements:
+                result = connection.execute(text(statement), {"other": OTHER_MANAGER})
+                rows = list(result.scalars()) if result.returns_rows else []
+            return rows
+    finally:
+        engine.dispose()
+
+
+def _seconds_since_heartbeat() -> float:
+    [age] = _on_sync_state(
+        "SELECT extract(epoch FROM timezone('UTC', clock_timestamp()) - heartbeat_at)::float "
+        "FROM analytics_sync_state WHERE stream = 'lease'"
+    )
+    return float(age)
+
+
+def _copied_jobs(execution_ids: List[str]) -> Dict[str, int]:
+    """Rows per job of the runs in ClickHouse, as stored (no ``FINAL``)."""
+    rows = query(
+        f"SELECT job_id, count() AS n FROM {DATABASE}.job_outcomes "
+        "WHERE has({ids:Array(String)}, execution_id) GROUP BY job_id",
+        ids="[" + ",".join(f"'{i}'" for i in execution_ids) + "]",
+    )
+    return {str(r["job_id"]): int(r["n"]) for r in rows}
+
+
+@pytest.mark.serial
+def test_a_manager_that_stalled_past_its_lease_sends_nothing_more(client: httpx.Client) -> None:
+    """ClickHouse stops answering while the manager's sync is in a round, and another
+    manager takes the lease over meanwhile. When ClickHouse answers again the first one
+    sends nothing of what it had left and stands by; once the lease is free it copies the
+    runs, each job once. The other manager is its lease row, written here. Pauses
+    ClickHouse for a few seconds, well under the sync's 30 s request timeout: serial."""
+    # Copied just now, so a round asks ClickHouse about it first (the overlap) and waits
+    wait_until_copied([_run_and_end(client)])
+    deadline = time.time() + 30
+    while client.get("/analytics/status").json()["last_error_type"] and time.time() < deadline:
+        time.sleep(POLL_INTERVAL)  # a failure of an earlier test, until a round has passed
+
+    subprocess.run(
+        ["docker", "pause", CLICKHOUSE_CONTAINER], check=True, capture_output=True, timeout=60
+    )
+    paused_at = time.monotonic()
+    try:
+        try:
+            # Its job asks for child runs, so every stream has something to send: whichever
+            # one the round waits in, it has rows left when ClickHouse answers.
+            started = client.post("/run", json={"pipeline_name": "e2e_start_parent"})
+            assert started.status_code == 202, started.text
+            stalled = str(started.json()["execution_id"])
+            assert _ended(client, stalled)["state"] == "completed"
+            # A round starts every second and renews the heartbeat: 3 s old, one is waiting
+            while _seconds_since_heartbeat() < 3:
+                assert time.monotonic() - paused_at < 20, "the sync did not wait on ClickHouse"
+                time.sleep(POLL_INTERVAL)
+            taken_over = datetime.now(timezone.utc).isoformat()
+            _on_sync_state(
+                "UPDATE analytics_sync_state SET owner = :other, "
+                "heartbeat_at = timezone('UTC', clock_timestamp()) WHERE stream = 'lease'",
+                # A batch of another run, if one was on its way: resent and confirmed
+                "UPDATE analytics_sync_state SET watermark_ts = pending_to_ts, "
+                "watermark_id = pending_to_id, pending_ids = NULL, pending_to_ts = NULL, "
+                "pending_to_id = NULL, pending_token = NULL WHERE pending_token IS NOT NULL",
+            )
+        finally:
+            subprocess.run(
+                ["docker", "unpause", CLICKHOUSE_CONTAINER],
+                check=True,
+                capture_output=True,
+                timeout=60,
+            )
+        # Had the request timed out, the round would have ended as a failure instead
+        assert time.monotonic() - paused_at < 30
+        wait_until_up()
+
+        line = _shipped("analytics_sync_lease", taken_over)
+        assert line["holding"] is False, line
+        while_held = _run_and_end(client)  # its end wakes the sync at once
+        status = client.get("/analytics/status").json()
+        assert status["sync_owner"] == OTHER_MANAGER
+        assert status["last_error_type"] is None, status
+        assert [s["pending_rows"] for s in status["streams"]] == [0, 0, 0]
+        assert {s["stream"]: s["lag_seconds"] > 0 for s in status["streams"]} == {
+            "executions": True,
+            "jobs": True,
+            "pipeline_starts": True,
+        }
+        # The holder reports the lag: this manager's gauge is gone, not left at its last value
+        assert "reflowfy_analytics_sync_lag_seconds{" not in client.get("/metrics").text
+        assert _copied_jobs([stalled, while_held]) == {}
+        assert not query(
+            f"SELECT execution_id FROM {DATABASE}.executions "
+            "WHERE has({ids:Array(String)}, execution_id)",
+            ids=f"['{stalled}','{while_held}']",
+        )
+    finally:
+        _on_sync_state(
+            "UPDATE analytics_sync_state SET owner = NULL, heartbeat_at = NULL "
+            "WHERE stream = 'lease' AND owner = :other"
+        )
+
+    jobs = [j["job_id"] for i in (stalled, while_held) for j in _postgres_jobs(i)]
+    wait_until_copied([stalled, while_held])
+    wait_until_copied(jobs, "job_outcomes", "job_id")
+    assert _copied_jobs([stalled, while_held]) == dict.fromkeys(jobs, 1)
+    assert client.get("/analytics/status").json()["sync_owner"] != OTHER_MANAGER

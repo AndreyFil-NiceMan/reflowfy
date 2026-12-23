@@ -29,7 +29,7 @@ if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotation
     from reflowfy.core.abstract_pipeline import AbstractPipeline
     from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.cli.utils import console, masked, quiet_loading
-from reflowfy.core.authoring_checks import refuse_none
+from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.async_utils import run_coroutine_sync
@@ -948,7 +948,7 @@ def run_single(
     flat = build_flat_params(pipeline, dict(params))
 
     try:
-        source = refuse_none(pipeline.define_jobs, pipeline.define_jobs(flat))
+        source = refuse_unplannable(pipeline.define_jobs, pipeline.define_jobs(flat))
     except Exception as exc:  # noqa: BLE001 — reported, not swallowed
         report = BatchReport(error=exc)
         render_failure(exc, opts, indent)

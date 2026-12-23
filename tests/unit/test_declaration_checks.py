@@ -9,6 +9,7 @@ import types
 from typing import Any, Dict, Iterator, List
 
 import pytest
+import typer
 from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
@@ -23,6 +24,7 @@ from reflowfy import (
     start_pipeline,
     transformation,
 )
+from reflowfy.cli.commands.preview_inputs import collect_params
 from reflowfy.core import pipeline_discovery
 from reflowfy.core.authoring_checks import HookResultError, takes
 from reflowfy.core.exceptions import PipelineError, TransformationError
@@ -177,6 +179,17 @@ def test_a_framework_key_in_define_parameters_is_refused() -> None:
     (problem,) = project_problems()
     assert problem.startswith("pipeline 'ac_p': Parameter 'batch_id' is a key reflowfy sets")
     assert "'batch_id' is a key reflowfy sets" in pipeline().validate_parameters({})[0]
+
+
+def test_reflowfy_test_refuses_a_framework_key_as_a_parameter(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The preview ran and sent, with the framework's value over the one passed."""
+    pipeline = make(define_parameters=lambda self: [PipelineParameter(name="batch_id")])
+    with pytest.raises(typer.Exit) as stopped:
+        collect_params(pipeline(), {"batch_id": "mine"}, no_input=True)
+    assert stopped.value.exit_code == 1
+    assert "'batch_id' is a key reflowfy sets" in " ".join(capsys.readouterr().out.split())
 
 
 def test_a_framework_key_as_a_job_param_is_refused_unless_it_is_handed_on() -> None:

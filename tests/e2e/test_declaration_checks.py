@@ -75,6 +75,17 @@ def test_a_mistake_fails_the_job_naming_it(
     assert _sent_ids(run) == []
 
 
+def test_a_value_a_per_record_step_refuses_gets_no_hint_about_keys(
+    manager: httpx.Client, run: str
+) -> None:
+    stats = _run(manager, "e2e_ac_mistakes", {"run": run, "scenario": "bad_value"})
+    assert stats["state"] == "failed", stats
+    (job,) = manager.get(f"/executions/{stats['execution_id']}/jobs").json()
+    message = job["error_message"]
+    assert "e2e_ac_amount" in message and "ValueError: amount is not a number" in message, job
+    assert "record['data']" not in message, job
+
+
 def test_a_framework_key_as_a_job_param_fails_the_run_naming_it(
     manager: httpx.Client, run: str
 ) -> None:

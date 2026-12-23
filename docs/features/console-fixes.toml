@@ -165,6 +165,7 @@ unit = [
 e2e = [
     "tests/e2e/test_analytics_history.py::test_a_cancelled_runs_row_counts_the_job_that_finished_after_it",
     "tests/e2e/test_analytics_history.py::test_a_number_its_column_cannot_hold_does_not_stop_the_copy",
+    "tests/e2e/test_analytics_history.py::test_a_manager_that_stalled_past_its_lease_sends_nothing_more",
     "tests/e2e/test_analytics_api.py::TestStatusAndLimits::test_a_request_that_cannot_be_answered_as_asked_is_a_422",
 ]
 e2e_dist = [
@@ -185,8 +186,14 @@ the resume raises; a run that ends early leaves no job `pending`; with content d
 out the records a destination had acknowledged; a schedule declared again counts from now; text Postgres
 cannot store no longer breaks a run's row; a rate limit lifted or changed as a dispatch loop starts
 neither fails the run nor is undone. (Unit tests only: the schedule, which needs two versions of the
-project's code, and a resume that raises, which needs one that breaks between two starts.) `/retry-failed` takes the `error_type` of an error group, and
-`GET /executions/{id}/jobs/{job_id}` answers one job, which the console's retry dialog and job drawer use."""
+project's code, and a resume that raises, which needs one that breaks between two starts.)
+`/retry-failed` takes the `error_type` of an error group, and `GET /executions/{id}/jobs/{job_id}`
+answers one job, which the console's retry dialog and job drawer use.
+
+The console's own part of this round (outside the feature gates, same change): the interactive guide
+(`ui/src/components/Guide.tsx`, `lib/guide.ts`; `guide.test.tsx`, `demo/guide.spec.ts`), the settings
+and run pages (`page-settings`, `page-run-pipeline`, `demo/run.spec.ts`) and the live store
+(`store.test.ts`), under `ui/tests/unit` (vitest) and `ui/tests/e2e` (Playwright)."""
 source = [
     "reflowfy/api/app.py",
     "reflowfy/api/execution_routes.py",
@@ -270,6 +277,10 @@ e2e = [
     "tests/e2e/test_run_lifecycle.py::test_a_run_that_fails_while_planning_leaves_no_job_pending",
     "tests/e2e/test_run_lifecycle.py::test_a_deduplicated_run_shows_its_checkpoint_completed",
     "tests/e2e/test_run_lifecycle.py::test_text_postgres_cannot_store_breaks_no_later_read",
+    "tests/e2e/test_run_lifecycle.py::test_a_retry_leaves_out_what_each_destination_acknowledged",
+    "tests/e2e/test_run_lifecycle.py::test_a_retry_with_nothing_left_to_send_is_completed",
+    "tests/e2e/test_record_rate_limit.py::TestChangingTheRateMidRun::test_a_rate_change_while_another_writer_makes_the_bucket_lands",
+    "tests/e2e/test_record_rate_limit.py::TestChangingTheRateMidRun::test_lifting_the_job_rate_through_the_public_api",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_run_lifecycle.py::test_a_retry_by_error_type_sends_only_what_was_not_acknowledged",
@@ -343,6 +354,7 @@ e2e = [
     "tests/e2e/cli/test_agent_context.py::test_the_scaffolded_context_is_there_and_its_example_pipeline_runs",
     "tests/e2e/cli/test_analytics_cli.py::test_unreachable_and_unusable_settings_exit_non_zero",
     "tests/e2e/cli/test_finding_your_way.py::test_a_broken_file_is_said_beside_the_names",
+    "tests/e2e/cli/test_declaration_checks.py::test_a_log_level_that_does_not_exist_is_said",
     "tests/e2e/cli/test_run_stack.py::test_run_reuses_the_build_cache_and_says_where_the_stack_is",
     "tests/e2e/test_custom_source.py::test_a_secret_of_env_pipelines_reaches_the_services",
 ]
@@ -398,6 +410,7 @@ unit = [
     "tests/unit/test_declaration_checks.py::test_a_framework_key_declared_with_another_type_does_not_register",
     "tests/unit/test_declaration_checks.py::test_a_framework_key_restated_with_its_own_type_registers",
     "tests/unit/test_declaration_checks.py::test_a_framework_key_in_define_parameters_is_refused",
+    "tests/unit/test_declaration_checks.py::test_reflowfy_test_refuses_a_framework_key_as_a_parameter",
     "tests/unit/test_declaration_checks.py::test_a_framework_key_as_a_job_param_is_refused_unless_it_is_handed_on",
     "tests/unit/test_declaration_checks.py::test_should_apply_returning_none_fails_the_job_and_false_skips",
     "tests/unit/test_declaration_checks.py::test_a_rate_of_the_wrong_type_does_not_register",
@@ -415,7 +428,15 @@ unit = [
     "tests/unit/test_kafka_destination_send.py::TestProducer::test_an_unknown_setting_is_told_when_built_with_a_suggestion",
 ]
 e2e = [
+    "tests/e2e/cli/test_declaration_checks.py::test_validate_names_every_declaration_the_framework_cannot_use",
+    "tests/e2e/cli/test_declaration_checks.py::test_a_reserved_parameter_is_refused_before_a_run",
+    "tests/e2e/cli/test_declaration_checks.py::test_a_hook_that_returned_something_unusable_is_named",
+    "tests/e2e/cli/test_declaration_checks.py::test_a_placeholder_nothing_fills_is_refused_and_sends_nothing",
     "tests/e2e/test_declaration_checks.py::test_the_pipeline_without_a_mistake_completes",
+    "tests/e2e/test_declaration_checks.py::test_a_value_a_per_record_step_refuses_gets_no_hint_about_keys",
+    "tests/e2e/test_run_lifecycle.py::test_a_request_without_a_body_is_warned_about_once",
+    "tests/e2e/test_custom_source.py::test_an_argument_left_out_of_the_config_is_warned_about",
+    "tests/e2e/test_typed_records.py::TestTypedRecords::test_skip_drops_the_invalid_record_and_delivers_the_rest",
     "tests/e2e/test_declaration_checks.py::test_a_mistake_fails_the_job_naming_it",
     "tests/e2e/test_declaration_checks.py::test_a_framework_key_as_a_job_param_fails_the_run_naming_it",
     "tests/e2e/test_declaration_checks.py::test_a_changed_default_does_not_reach_the_next_run",
@@ -445,7 +466,10 @@ unit = [
     "tests/unit/test_transform_per_slice.py::test_the_steps_of_two_passes_are_one_chain",
     "tests/unit/test_transform_per_slice.py::test_a_failed_slice_leaves_its_steps_to_the_retry",
 ]
-e2e = ["tests/e2e/test_transform_per_slice.py::test_every_turn_sends_each_record_once"]
+e2e = [
+    "tests/e2e/test_transform_per_slice.py::test_every_turn_sends_each_record_once",
+    "tests/e2e/test_transform_per_slice.py::test_the_skip_reasons_of_every_slice_are_added_up",
+]
 e2e_dist = [
     "tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_transformation_that_grows_the_records_runs_as_each_slice_is_sent",
 ]

@@ -2,7 +2,8 @@
 
 - ``e2e_ac_mistakes``: ``scenario`` picks the mistake: ``should_apply_transformation`` returning None, a
   framework key as a job param, ``start_pipeline`` in ``define_transformations``, and
-  ``record["amount"]`` for what is under ``record["data"]``; ``ok`` makes none.
+  ``record["amount"]`` for what is under ``record["data"]``; ``ok`` makes none. In
+  ``bad_value`` it is a record's value that a per-record step cannot use, not the code.
 - ``e2e_ac_defaults``: changes a mutable default in place.
 - ``e2e_ac_typed_list``: a parameter with a default that is not ``NotRequired``.
 
@@ -54,6 +55,13 @@ def e2e_ac_flat_key(records: Records, runtime_params: AcParams) -> Records:
     return [{"id": record["id"], "amount": record["amount"]} for record in records]
 
 
+@transformation("e2e_ac_amount", per_record=True)
+def e2e_ac_amount(record: Record, runtime_params: AcParams) -> Record:
+    if not record["data"]["amount"].isdigit():
+        raise ValueError("amount is not a number")
+    return record
+
+
 @transformation("e2e_ac_unwrap")
 def e2e_ac_unwrap(records: Records, runtime_params: AcRequiredParams) -> Records:
     return [record["data"] for record in records]
@@ -88,6 +96,8 @@ class AcMistakes(AbstractPipeline[AcParams]):
             start_pipeline("e2e_ac_child", records=[{"id": 1}])
         if scenario == "flat_key":
             return [e2e_ac_flat_key]
+        if scenario == "bad_value":
+            return [e2e_ac_amount]
         return [e2e_ac_step]
 
     def should_apply_transformation(

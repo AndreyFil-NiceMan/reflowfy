@@ -3,26 +3,38 @@
 Pipelines: ``tests/e2e/test_pipelines/run_lifecycle_pipelines.py``.
 
 1. ``/retry-failed?error_type=`` requeues the jobs that error group counts, and with content
-   dedup the retry leaves out the records already acknowledged; ``GET
+   dedup the retry leaves out the records already acknowledged, by each destination of a list
+   on its own, and ends ``completed`` when another run has sent the rest; ``GET
    /executions/{id}/jobs/{job_id}`` is the job's row of the compact list;
 2. a run resumed while its job is still running sends each record once, at the rate its
    plan saved;
 3. a run that failed while planning leaves no job pending;
 4. a run whose jobs were all deduplicated shows its checkpoint as completed;
-5. a skip reason or an error holding text Postgres cannot store breaks no later read.
+5. a skip reason or an error holding text Postgres cannot store breaks no later read;
+6. an ``api_destination`` without a body warns that the records are not sent, once.
 
 A schedule declared again after a manager restart is unit tested only
 (``test_pipeline_scheduler_loop.py``): it needs two versions of the project's code.
 """
 
+import asyncio
+import json
+import re
 import time
 import uuid
 from typing import Any, Dict, Iterator, List
 
 import httpx
 import pytest
+from aiokafka import AIOKafkaConsumer, TopicPartition
 
-from tests.e2e.conftest import API_URL, MOCK_HTTP_URL
+from tests.e2e.conftest import (
+    API_URL,
+    ELASTICSEARCH_URL,
+    KAFKA_BOOTSTRAP_SERVERS,
+    MOCK_HTTP_URL,
+    REFLOW_MANAGER_URL,
+)
 from tests.e2e.polling import POLL_INTERVAL
 from tests.e2e.test_round2_fixes import _log_line
 
@@ -67,7 +79,7 @@ def _wait(api: httpx.Client, execution_id: str) -> Dict[str, Any]:
     raise AssertionError(f"{execution_id} did not finish: {stats}")
 
 
-def _answers(run: str, record_id: int) -> List[int]:
+def _answers(run: str, record_id: int | str) -> List[int]:
     log = httpx.get(f"{MOCK_HTTP_URL}/gaps/{run}/{record_id}", timeout=10).json()["requests"]
     return [request["status"] for request in log]
 
@@ -100,6 +112,74 @@ def test_a_retry_by_error_type_sends_only_what_was_not_acknowledged(
     assert (job["stats"]["records_output"], job["stats"]["records_deduplicated"]) == (3, 2)
 
 
+def _on_topic(run: str) -> List[int]:
+    """The ids ``run`` wrote to the topic of ``e2e_run_fan_out``, from its start to its end now."""
+
+    async def read() -> List[int]:
+        consumer = AIOKafkaConsumer(
+            bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
+            enable_auto_commit=False,
+            security_protocol="SASL_PLAINTEXT",
+            sasl_mechanism="PLAIN",
+            sasl_plain_username="admin",
+            sasl_plain_password="admin-secret",
+        )
+        await consumer.start()
+        try:
+            partition = TopicPartition("e2e-run-lifecycle", 0)
+            consumer.assign([partition])
+            end = (await consumer.end_offsets([partition]))[partition]
+            await consumer.seek_to_beginning(partition)
+            ids: List[int] = []
+            while await consumer.position(partition) < end:
+                message = await asyncio.wait_for(consumer.getone(), 30)
+                value = json.loads(message.value)
+                if value["run"] == run:
+                    ids.append(value["id"])
+            return ids
+        finally:
+            await consumer.stop()
+
+    return asyncio.run(read())
+
+
+def test_a_retry_leaves_out_what_each_destination_acknowledged(api: httpx.Client, run: str) -> None:
+    """Kafka, then a webhook (one request a job), then one request a record, which fails at
+    record 3. Record 1 is over Kafka's default ``max_request_size``."""
+    execution_id = _start(api, "e2e_run_fan_out", run=run, refuse_once=3)
+    assert _wait(api, execution_id)["state"] == "failed"
+    assert _on_topic(run) == [1, 2, 3, 4, 5]
+    assert _answers(run, "told") == [200]
+    assert [_answers(run, i) for i in range(1, 6)] == [[200], [200], [503], [], []]
+
+    answer = api.post(f"/executions/{execution_id}/retry-failed", params={"force": "true"})
+    assert answer.json()["requeued"] == 1, answer.text
+
+    assert _wait(api, execution_id)["state"] == "completed"
+    assert [_answers(run, i) for i in range(1, 6)] == [[200], [200], [503, 200], [200], [200]]
+    assert _on_topic(run) == [1, 2, 3, 4, 5]
+    assert _answers(run, "told") == [200]
+
+
+def test_a_retry_with_nothing_left_to_send_is_completed(api: httpx.Client, run: str) -> None:
+    """Another run has sent the rest since: the job did send records, so it is no duplicate."""
+    failed = _start(api, "e2e_run_dedup", run=run, refuse_once=3)
+    assert _wait(api, failed)["state"] == "failed"
+    other = _wait(api, _start(api, "e2e_run_dedup", run=run, refuse_once=3))
+    assert (other["state"], other["records_out"]) == ("completed", 3), other
+    sent = [[200], [200], [503, 200], [200], [200]]
+    assert [_answers(run, i) for i in range(1, 6)] == sent
+
+    answer = api.post(f"/executions/{failed}/retry-failed", params={"force": "true"})
+    assert answer.json()["requeued"] == 1, answer.text
+
+    stats = _wait(api, failed)
+    assert (stats["state"], stats["deduplicated_jobs"]) == ("completed", 0), stats
+    (job,) = api.get(f"/executions/{failed}/jobs").json()
+    assert (job["state"], job["stats"]["records_deduplicated"]) == ("completed", 5), job
+    assert [_answers(run, i) for i in range(1, 6)] == sent
+
+
 def test_a_run_resumed_while_its_job_runs_sends_each_record_once(
     api: httpx.Client, run: str
 ) -> None:
@@ -115,6 +195,7 @@ def test_a_run_resumed_while_its_job_runs_sends_each_record_once(
     # define_rate_limit cannot be asked again: the resume failed on its KeyError.
     stats = _wait(api, execution_id)
     assert stats["state"] == "completed", stats
+    assert stats["rate_limit"] == 6000, stats
     assert [_answers(run, i) for i in range(1, 4)] == [[200], [200], [200]]
 
 
@@ -151,3 +232,34 @@ def test_text_postgres_cannot_store_breaks_no_later_read(api: httpx.Client, run:
     (failed,) = [j for j in jobs if j["state"] == "failed"]
     assert dropped["stats"]["skip_reason"] == "cut emoji ? and "
     assert "cut emoji ? and " in failed["error_message"]
+
+
+def test_a_request_without_a_body_is_warned_about_once(api: httpx.Client, run: str) -> None:
+    """Two runs PUT and one GETs, all without ``body=``. Only this test uses the mock's name
+    ``e2e-mock-http``, and the warning is once per method and host in a manager's life."""
+    metrics = httpx.get(f"{REFLOW_MANAGER_URL}/metrics", timeout=30).text
+    (started,) = re.findall(r"^process_start_time_seconds (\S+)$", metrics, re.MULTILINE)
+    for method in ("PUT", "PUT", "GET"):
+        execution_id = _start(api, "e2e_run_no_body", run=run, method=method)
+        assert _wait(api, execution_id)["state"] == "completed"
+        # Lines are shipped in order: once this one is there, so is any warning of the run.
+        _log_line("execution_finished", execution_id)
+    requests = httpx.get(f"{MOCK_HTTP_URL}/gaps/{run}/trigger", timeout=10).json()["requests"]
+    assert [request["body"] for request in requests] == [None, None]
+
+    since = {"range": {"@timestamp": {"gte": int(float(started) * 1000)}}}
+    query = {
+        "bool": {
+            "filter": [
+                {"match_phrase": {"event.action": "api_request_without_body"}},
+                {"match_phrase": {"message": "e2e-mock-http"}},
+                since,
+            ]
+        }
+    }
+    answer = httpx.post(
+        f"{ELASTICSEARCH_URL}/reflowfy-logs-*/_search", json={"query": query}, timeout=10
+    )
+    (line,) = [hit["_source"] for hit in answer.json()["hits"]["hits"]]
+    assert "PUT to http://e2e-mock-http:8091 has no body" in line["message"], line
+    assert "2 record(s) are not sent" in line["message"], line
