@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import typer
@@ -11,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import reflowfy
-from reflowfy.cli.utils import console, get_helm_chart_path, require_tool
+from reflowfy.cli.utils import ask_cluster, console, get_helm_chart_path, require_tool
 from reflowfy.cli.project import RELEASE, image_repository, require_registry
 
 
@@ -56,6 +57,36 @@ def split_secrets(cmd: List[str]) -> Tuple[List[str], Dict[str, Any]]:
         public.append(arg)
         i += 1
     return public, values
+
+
+#: A Kubernetes storage size such as 10Gi or 500M.
+_QUANTITY = re.compile(r"\d+(\.\d+)?([EPTGMk]|[EPTGMK]i)?")
+
+
+def existing_database_disk(namespace: str) -> Optional[str]:
+    """The disk size the release's PostgreSQL was created with; None when it has none yet.
+
+    Kubernetes refuses any other size on an existing StatefulSet, so a new default in the chart
+    (1Gi until 1.1.16, 10Gi since) made the upgrade fail half way. Read from the cluster, not
+    from Helm: after such a failure Helm's last release names the size that was refused.
+    """
+    answer, problem = ask_cluster(
+        ["get", "statefulset", f"{RELEASE}-postgresql", "-n", namespace, "--ignore-not-found"]
+        + ["-o", "jsonpath={.spec.volumeClaimTemplates[0].spec.resources.requests.storage}"]
+    )
+    if answer == "":
+        return None
+    if answer is not None:
+        if _QUANTITY.fullmatch(answer):
+            return answer
+        problem = f"unexpected answer: {answer[:80]}"
+    console.print(
+        f"⚠️  Could not check for an existing database ({problem}). If this release has one with "
+        "another disk size than the chart's, Helm will refuse the upgrade.",
+        style="yellow",
+        markup=False,
+    )
+    return None
 
 
 def create_routes(namespace: str) -> None:
@@ -464,6 +495,10 @@ def register(app: typer.Typer) -> None:
         # PostgreSQL configuration
         if deploy_postgres:
             cmd.extend(["--set", "postgresql.enabled=true"])
+            disk = existing_database_disk(namespace)
+            if disk:
+                console.print(f"💾 Keeping the database's {disk} disk", style="blue")
+                cmd.extend(["--set", f"postgresql.primary.persistence.size={disk}"])
             if postgres_image:
                 # Parse image string into repo and tag
                 if ":" in postgres_image:

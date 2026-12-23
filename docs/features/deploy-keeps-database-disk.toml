@@ -1,0 +1,23 @@
+feature = "An upgrade keeps the disk size of the chart's PostgreSQL"
+
+[[cover]]
+what = """`reflowfy deploy` asks the cluster (kubectl or oc) for the disk size the release's
+PostgreSQL was created with and passes it to Helm. Kubernetes refuses another size, so the
+chart's new default (1Gi until 1.1.16, 10Gi since) failed every upgrade of an older release half
+way. When it cannot ask, it warns and goes on."""
+source = ["reflowfy/cli/commands/deploy.py", "reflowfy/cli/utils.py"]
+unit = [
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_its_disk_size_is_kept",
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_a_new_database_gets_the_charts_default",
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_the_cluster_helm_changes_is_asked",
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_an_external_database_is_not_looked_for",
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_without_kubectl_oc_is_asked",
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_no_client_or_one_that_hangs",
+]
+e2e = ["tests/e2e/cli/test_cov_a_cli_commands.py::test_deploy_keeps_the_disk_of_an_existing_database"]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_deploy.py::test_upgrading_to_the_running_version_keeps_the_databases_disk",
+]
+
+[cover.observability]
+none = "a CLI command run by hand: it prints the size it keeps, or why it could not ask; no service code changes"

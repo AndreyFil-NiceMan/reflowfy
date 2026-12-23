@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 import reflowfy
 from reflowfy.cli.commands import deploy as deploy_mod
+from reflowfy.cli import utils
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
 
@@ -77,7 +78,21 @@ def calls(monkeypatch, tmp_path) -> List[Dict[str, Any]]:
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(deploy_mod.subprocess, "run", fake_run)
+    monkeypatch.delenv("HELM_KUBECONTEXT", raising=False)
+    cluster_answers(monkeypatch)  # no database in the namespace yet
     return recorded
+
+
+def cluster_answers(monkeypatch, stdout: str = "", code: int = 0, stderr: str = "") -> List[Any]:
+    """What the cluster says when deploy asks for the database; returns the commands asked."""
+    asked: List[Any] = []
+
+    def answer(cmd: List[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        asked.append(cmd)
+        return subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr=stderr)
+
+    monkeypatch.setattr(utils, "_run_quietly", answer)
+    return asked
 
 
 BASE = ["--registry", "reg.local", "--kafka", "k1:9092,k2:9092", "--kafka-password", "kpw"]
@@ -689,3 +704,70 @@ class TestKubernetesPlatform:
         result = deploy(*BASE, "--platform", "nomad")
         assert result.exit_code == 2
         assert calls == []
+
+
+class TestExistingDatabase:
+    """The disk size of an existing database cannot change in an upgrade: Kubernetes refuses it,
+    after the other deployments have already changed."""
+
+    SIZE = "postgresql.primary.persistence.size"
+
+    def test_its_disk_size_is_kept(self, calls, monkeypatch):
+        asked = cluster_answers(monkeypatch, stdout="1Gi")
+        result = deploy(*BASE, "--namespace", "team")
+        assert result.exit_code == 0, result.output
+        assert set_map(calls[0]["cmd"])[self.SIZE] == "1Gi"
+        assert "Keeping the database's 1Gi disk" in result.output
+        (cmd,) = asked
+        assert cmd[:4] == ["kubectl", "get", "statefulset", "reflowfy-postgresql"]
+        assert cmd[cmd.index("-n") + 1] == "team" and "--context" not in cmd
+
+    def test_a_new_database_gets_the_charts_default(self, calls):
+        result = deploy(*BASE)
+        assert result.exit_code == 0 and self.SIZE not in set_map(calls[0]["cmd"])
+        assert "disk" not in result.output
+
+    def test_the_cluster_helm_changes_is_asked(self, calls, monkeypatch):
+        asked = cluster_answers(monkeypatch, stdout="1Gi")
+        monkeypatch.setenv("HELM_KUBECONTEXT", "prod")
+        assert deploy(*BASE).exit_code == 0
+        assert asked[0][-2:] == ["--context", "prod"]
+
+    def test_an_external_database_is_not_looked_for(self, calls, monkeypatch):
+        asked = cluster_answers(monkeypatch, stdout="1Gi")
+        monkeypatch.setenv("DATABASE_URL", "postgresql://db/x")
+        assert deploy(*BASE, "--no-deploy-postgres").exit_code == 0
+        assert asked == [] and self.SIZE not in set_map(calls[0]["cmd"])
+
+    @pytest.mark.parametrize(
+        "answer, reason",
+        [
+            ({"code": 1, "stderr": "warning\nError: forbidden [x]"}, "(Error: forbidden [x])"),
+            ({"code": 7}, "(kubectl failed (exit 7))"),
+            ({"stdout": "10Gi,postgresql.enabled=false"}, "(unexpected answer: 10Gi,"),
+        ],
+    )
+    def test_when_it_cannot_be_read_the_deploy_goes_on_with_a_warning(
+        self, calls, monkeypatch, answer, reason
+    ):
+        cluster_answers(monkeypatch, **answer)
+        result = deploy(*BASE)
+        assert result.exit_code == 0 and self.SIZE not in set_map(calls[0]["cmd"])
+        assert "Could not check for an existing database" in result.output
+        assert reason in result.output
+
+    def test_without_kubectl_oc_is_asked(self, calls, monkeypatch):
+        asked = cluster_answers(monkeypatch, stdout="1Gi")
+        monkeypatch.setattr(utils, "_which", lambda name: None if name == "kubectl" else name)
+        assert deploy(*BASE).exit_code == 0
+        assert asked[0][0] == "oc"
+
+    def test_no_client_or_one_that_hangs(self, calls, monkeypatch):
+        def hangs(cmd: List[str], **kwargs: Any) -> None:
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+        monkeypatch.setattr(utils, "_run_quietly", hangs)
+        assert "kubectl: TimeoutExpired" in deploy(*BASE).output
+        monkeypatch.setattr(utils, "_which", lambda name: name if name == "helm" else None)
+        result = deploy(*BASE)
+        assert result.exit_code == 0 and "neither kubectl nor oc was found" in result.output

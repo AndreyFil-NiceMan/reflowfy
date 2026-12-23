@@ -537,3 +537,42 @@ def test_deploy_to_rancher_needs_no_oc(project, tmp_path):
     no_host = project.cli(*kubernetes, "--ingress-class", "nginx", cwd=plain, env=env)
     assert no_host.code == 1 and "An Ingress needs a host" in flat(no_host), str(no_host)
     assert not called.exists()
+
+
+def test_deploy_keeps_the_disk_of_an_existing_database(project, tmp_path):
+    """Kubernetes refuses another disk size on an existing database, so deploy asks the cluster
+    for the one it has. What it cannot ask or understand is a warning, not a failure."""
+    called = tmp_path / "called"
+    deploy = [*DEPLOY, "--no-kafka-sasl", "--namespace", "team"]
+    helm = f'echo "$@" >> {called}'
+    size = "postgresql.primary.persistence.size"
+    empty = tmp_path / "work"
+    empty.mkdir()
+
+    def run_with(name, **tools):
+        called.unlink(missing_ok=True)
+        env = _tools(tmp_path / name, helm=helm, **tools)
+        env["PATH"] = str(tmp_path / name / "bin")  # no kubectl of the machine's own
+        done = project.cli(*deploy, cwd=empty, env={**env, "HELM_KUBECONTEXT": "lab"})
+        assert done.code == 0, str(done)
+        return done, called.read_text()
+
+    asks = 'case "$*" in *"reflowfy-postgresql -n team"*"--context lab"*) echo 1Gi;; esac'
+    kept, ran = run_with("old", kubectl=asks)
+    assert f"{size}=1Gi" in ran and "Keeping the database's 1Gi disk" in flat(kept), str(kept)
+    new, ran = run_with("new", kubectl="exit 0")
+    assert size not in ran and "existing database" not in flat(new), str(new)
+    for name, body, reason in (
+        ("denied", "echo forbidden >&2; exit 1", "(forbidden)"),
+        ("odd", "echo pods", "(unexpected answer: pods)"),
+    ):
+        warned, ran = run_with(name, kubectl=body)
+        assert size not in ran and reason in flat(warned), str(warned)
+    none, ran = run_with("none")
+    assert size not in ran and "neither kubectl nor oc" in flat(none), str(none)
+    broken = tmp_path / "broken" / "bin"
+    broken.mkdir(parents=True)
+    (broken / "kubectl").write_text("#!/no/such/interpreter\n")
+    (broken / "kubectl").chmod(0o755)
+    failed, ran = run_with("broken")
+    assert size not in ran and "(kubectl: FileNotFoundError)" in flat(failed), str(failed)

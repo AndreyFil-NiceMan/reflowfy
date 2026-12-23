@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Tuple
 
 import typer
 from rich.console import Console
@@ -102,6 +102,28 @@ def require_tool(name: str, purpose: str) -> str:
 #: subprocess.run, by its own name: the run command's tests replace subprocess.run and
 #: assert the docker commands it got, which this check is not one of.
 _run_quietly = subprocess.run
+
+
+def ask_cluster(args: List[str]) -> Tuple[Optional[str], str]:
+    """What kubectl (or oc, whichever is installed) prints for ``args``, and "". None and why
+    when it could not be asked."""
+    tool = next((name for name in ("kubectl", "oc") if _which(name)), None)
+    if tool is None:
+        return None, "neither kubectl nor oc was found on PATH"
+    cmd = [tool, *args, "--request-timeout=15s"]
+    context = os.environ.get("HELM_KUBECONTEXT")
+    if context:  # helm's own setting: ask the cluster helm is going to change
+        cmd += ["--context", context]
+    try:
+        # The timeout covers a login plugin that waits for ever; the flag, only the request.
+        asked = _run_quietly(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"{tool}: {type(exc).__name__}"
+    if asked.returncode != 0:
+        lines = asked.stderr.strip().splitlines()
+        return None, lines[-1] if lines else f"{tool} failed (exit {asked.returncode})"
+    return asked.stdout.strip(), ""
+
 
 DEFAULT_BASE_IMAGE = "reflowfy-base:latest"
 

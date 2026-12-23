@@ -53,3 +53,19 @@ def test_a_rancher_deploy_installs_the_version_that_is_running(
 
     check = project.cli("check", cwd=tmp_path, env={**env, "NAMESPACE": "team"})
     assert check.code == 0 and "-n team" in check.out, str(check)
+
+
+def test_upgrading_to_the_running_version_keeps_the_databases_disk(
+    project: Any, manager: Manager, tmp_path: Path
+) -> None:
+    """A release made by 1.1.16 has a 1Gi database; the chart's default is larger since."""
+    called = tmp_path / "called"
+    env = _tools(tmp_path, helm=f'echo "$@" >> {called}', kubectl="echo 1Gi")
+    options = "--registry reg.local --kafka k:9092 --no-kafka-sasl --platform kubernetes"
+    result = project.cli("deploy", *options.split(), cwd=tmp_path, env=env)
+    assert result.code == 0, str(result)
+    ran = called.read_text()
+    assert "postgresql.primary.persistence.size=1Gi" in ran, ran
+    assert f"worker.image.tag={manager.http.get('/health').json()['version']}" in ran, ran
+    chart = yaml.safe_load((CHART / "values.yaml").read_text())
+    assert chart["postgresql"]["primary"]["persistence"]["size"] != "1Gi"
