@@ -18,7 +18,8 @@ import time
 import threading
 import pytest
 import httpx
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import create_engine
+from tests.e2e.manager_database import bucket_writes
 from tests.e2e.polling import POLL_INTERVAL
 from tests.e2e.test_reflow_manager import DATABASE_URL
 
@@ -78,14 +79,6 @@ def _run_pipeline(client, pipeline_name, *, rate_limit=None, runtime_params=None
     raise TimeoutError(
         f"Pipeline '{pipeline_name}' (exec {execution_id}) did not complete in {MAX_WAIT}s"
     )
-
-
-def _bucket_updates(engine: Engine) -> int:
-    """How many times a token bucket was written, as Postgres counts it."""
-    with engine.connect() as db:
-        return db.execute(
-            text("SELECT n_tup_upd FROM pg_stat_user_tables WHERE relname = 'rate_limit_state'")
-        ).scalar_one()
 
 
 class TestRateLimiting:
@@ -195,10 +188,10 @@ class TestRateLimiting:
         are taken together. It was one transaction on the bucket's row for every job."""
         engine = create_engine(DATABASE_URL)
         try:
-            before = _bucket_updates(engine)
+            before = bucket_writes(engine)
             _, stats, _ = _run_pipeline(client, "e2e_many_jobs")
             time.sleep(1.5)
-            updates = _bucket_updates(engine) - before
+            updates = bucket_writes(engine) - before
         finally:
             engine.dispose()
 

@@ -96,6 +96,8 @@ SERIAL = (
     "test_database_trouble.py::test_a_manager_stopped_during_a_job_leaves_it_to_the_next_one",
     "test_database_trouble.py::test_runs_outlive_a_database_outage",
     "test_kafka_down_at_start.py::",
+    # Counts the writes to every run's token bucket
+    "test_rate_limiting.py::TestRateLimiting::test_a_fast_rate_takes_its_tokens_in_groups",
     "test_live_updates.py::TestServicesStop::",
     "test_live_updates.py::test_the_end_of_a_run_older",  # 200 rows in the list for a moment
     "test_live_updates.py::test_a_quiet_stream",  # any run would make it speak

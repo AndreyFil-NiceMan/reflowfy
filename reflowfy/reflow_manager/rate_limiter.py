@@ -111,8 +111,9 @@ class RateLimiter:
 
         A rate changed mid-run (``PATCH /executions/{id}/rate-limit``): the tokens it
         accrued at the old rate are kept, capped at the new burst; takers follow the new
-        rate at once, but for the few job tokens a dispatch loop already holds. A bucket set to 0 grants whatever is asked, and stays so a limit can
-        be put back, and so whoever is taking from it does not find it gone.
+        rate at once, but for the few job tokens a dispatch loop already holds. A bucket
+        set to 0 grants whatever is asked, and stays so a limit can be put back, and so
+        whoever is taking from it does not find it gone.
         """
         refill_rate = self._tokens_per_second(rate_per_minute)
         now = self._now()
@@ -190,7 +191,8 @@ class RateLimiter:
             count: Number of tokens to consume
             rate_limit: Rate limit (jobs per minute); None = unlimited
             spare: Take up to this many more in the same transaction, if the bucket
-                already holds them (at most AHEAD_SECONDS of the rate); :meth:`acquire_token` hands them out next
+                already holds them (at most AHEAD_SECONDS of the rate);
+                :meth:`acquire_token` hands them out next
 
         Returns:
             True if tokens were consumed, False if not enough tokens
@@ -240,9 +242,10 @@ class RateLimiter:
         With proper rate limiting, it will block for 60/rate_limit seconds between tokens.
 
         A loop slower than its rate finds several tokens accrued. They are taken together,
-        up to ``jobs`` and AHEAD_SECONDS of the rate, and the next calls use them without the database: one transaction
-        a job held every limited run to about 100 jobs a second. Only tokens that are there
-        are taken, never waited for, so no job is sent earlier than the bucket allows.
+        up to ``jobs`` and AHEAD_SECONDS of the rate, and the next calls use them without
+        the database: one transaction a job held every limited run to about 100 jobs a
+        second. Only tokens that are there are taken, never waited for, so no job is sent
+        earlier than the bucket allows.
 
         Args:
             pipeline_name: Pipeline name

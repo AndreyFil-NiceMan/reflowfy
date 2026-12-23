@@ -382,12 +382,15 @@ class TestBrokerDownAtStart:
             await _dispatcher().dispatch_jobs_batch(_jobs(1), "p")
 
 
-async def test_each_token_request_says_how_many_jobs_are_left():
+async def test_each_token_request_says_how_many_jobs_are_left(monkeypatch):
     d = _dispatcher()
     left: List[int] = []
     acquire = d.rate_limiter.acquire_token
-    d.rate_limiter.acquire_token = (  # type: ignore[method-assign]
-        lambda *args, jobs, **kwargs: left.append(jobs) or acquire(*args, **kwargs)
-    )
+
+    def acquire_token(*args: Any, jobs: int, **kwargs: Any) -> bool:
+        left.append(jobs)
+        return acquire(*args, **kwargs)
+
+    monkeypatch.setattr(d.rate_limiter, "acquire_token", acquire_token)
     assert await d.dispatch_jobs_batch(_jobs(3), "p", 600) == 3
     assert left == [3, 2, 1]

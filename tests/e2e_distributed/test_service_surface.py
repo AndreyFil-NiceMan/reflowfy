@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, Iterator, List
 import httpx
 import pytest
 
+from tests.e2e.manager_database import queries_to_list
 from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
 
 PIPELINE = "dist_abstract"
@@ -203,44 +204,14 @@ def test_executions_are_listed_newest_first_on_both_services(
 def test_a_longer_list_of_executions_takes_no_more_queries(
     manager: Manager, params: Params
 ) -> None:
-    """The route's own code on this stack's database: every listed row used to be read
-    again on its own after the jobs were counted."""
-    from sqlalchemy import create_engine, event
-    from sqlalchemy.orm import Session
-
-    from reflowfy.reflow_manager import app as manager_app
-    from reflowfy.reflow_manager.factory import make_manager
+    """Every listed row used to be read again on its own after the jobs were counted."""
 
     ids = [manager.run(PIPELINE, params(total=10 * n, per_job=10)) for n in (1, 2, 3)]
     for execution_id in ids:
         assert manager.wait(execution_id)["state"] == "completed"
 
-    statements: List[str] = []
-    taken: Dict[int, int] = {}
-    engine = create_engine(DATABASE_URL)
-    event.listen(
-        engine, "before_cursor_execute", lambda c, cur, sql, p, ctx, many: statements.append(sql)
-    )
-    try:
-        for limit in (1, 3):
-            with Session(engine) as db:
-                statements.clear()
-                rows = manager_app.list_executions(
-                    pipeline=PIPELINE,
-                    state=None,
-                    triggered_by=None,
-                    since=None,
-                    until=None,
-                    limit=limit,
-                    offset=0,
-                    before=None,
-                    manager=make_manager(db),
-                )
-                assert len(rows) == limit
-                taken[limit] = len(statements)
-    finally:
-        engine.dispose()
-    assert taken[3] == taken[1], statements
+    one, three = (queries_to_list(DATABASE_URL, PIPELINE, limit) for limit in (1, 3))
+    assert len(three) == len(one), three
 
     # And over HTTP, each row has its own run's counts.
     listed = {row["execution_id"]: row for row in _listed(manager.http, pipeline=PIPELINE)}

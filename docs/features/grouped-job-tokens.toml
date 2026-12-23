@@ -26,6 +26,7 @@ unit = [
     "tests/unit/test_rate_limiter_state.py::test_held_tokens_serve_only_their_own_run_rate_and_second",
     "tests/unit/test_rate_limiter_state.py::test_a_bucket_deleted_as_it_is_made_is_an_error",
     "tests/unit/test_kafka_dispatcher.py::test_each_token_request_says_how_many_jobs_are_left",
+    "tests/unit/test_local_dispatcher.py::TestDispatchJobsBatch::test_rate_limit_takes_a_token_per_job",
 ]
 e2e = [
     "tests/e2e/test_rate_limiting.py::TestRateLimiting::test_a_fast_rate_takes_its_tokens_in_groups",
@@ -35,6 +36,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_dispatch_races.py::test_a_fast_rate_takes_its_tokens_in_groups",
     "tests/e2e_distributed/test_dispatch_races.py::test_grouped_tokens_keep_the_job_rate",
 ]
+e2e_exempt = { "reflowfy/reflow_manager/rate_limiter.py:169-173" = "the drive loop makes every run's bucket before its first send, so a live run never finds it missing; unit-tested (test_state_is_created_on_first_use_with_one_token, test_a_bucket_deleted_as_it_is_made_is_an_error)" }
 
 [cover.observability]
 none = "no new outcome or decision: the same jobs are sent at the same limit, with fewer statements; a wait for a token is logged as before (rate_limit_wait)"
