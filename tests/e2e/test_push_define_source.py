@@ -193,6 +193,8 @@ def test_a_define_source_the_framework_cannot_call_is_refused() -> None:
     ):
 
         class _TooMany(PushPipeline[RuntimeParams]):
+            name = "e2e_push_source_too_many"
+
             def define_source(self, records: Any, runtime_params: Any, more: Any) -> Any:
                 return records
 
