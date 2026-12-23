@@ -591,10 +591,12 @@ def test_credentials_in_lists_and_variables_are_hidden():
         'metadata:\n  annotations:\n    lab/vault-token: x7\n    "db.password": "x8"\n'
         "triggers:\n  - password: |-\n        x9\n    user: y2\n"
         "automountServiceAccountToken: false\nsecretKeyRef: {key: password}\n"
+        "usePasswordFiles: true\n\n"
     )
     shown = helm_values.hide_secrets(manifest)
     assert not any(f"x{n}" in shown for n in range(1, 10)) and "@h/y1" in shown
     assert "user: y2" in shown and "Token: false" in shown and "{key: password}" in shown
+    assert "usePasswordFiles: true" in shown
 
 
 def test_every_setting_init_writes_is_one_of_the_chart():

@@ -430,6 +430,6 @@ def hide_secrets(manifests: str) -> str:
 
 
 def _hide_line(line: "re.Match[str]") -> str:
-    if not _is_credential(line[4], line[5].strip("\"'")):
+    if not _is_credential(line[4], line[5].strip("\"' \n")):  # blank lines may follow it
         return line[0]
     return f'{line[0][: line.start(5) - line.start()]}"***"'

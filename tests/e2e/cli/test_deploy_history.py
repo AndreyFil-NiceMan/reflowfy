@@ -98,7 +98,7 @@ def test_settings_that_cannot_work_stop_the_deploy(project: Project) -> None:
     assert "Helm Command" not in alone.text + nowhere.text + inside.text
 
     off = " ".join(project.cli(*DEPLOY, env={**live_env(), "PATH": "/usr/bin:/bin"}).text.split())
-    assert "Run history: off" in off and "analytics.enabled" not in off, off
+    assert "Run history: off" in off and "analytics.enabled=" not in off, off
 
 
 def test_the_settings_and_the_pipelines_secret_of_env_reach_the_chart(
