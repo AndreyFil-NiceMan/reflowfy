@@ -194,7 +194,7 @@ textarea {
 
 .rail-brand {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--s-2);
   padding: var(--s-5) var(--s-5) var(--s-4);
   color: var(--bp-ink);
@@ -210,10 +210,8 @@ textarea {
 }
 
 .wordmark-mark {
-  width: 10px;
-  height: 10px;
-  background: var(--bp-accent);
-  align-self: center;
+  width: 28px;
+  height: 28px;
 }
 
 .rail-env {
@@ -3130,11 +3128,6 @@ kbd {
   font-size: var(--t-19);
   font-weight: 700;
   letter-spacing: -0.01em;
-}
-
-.wordmark-mark {
-  border-radius: 3px;
-  background: var(--blue);
 }
 
 .rail-env {

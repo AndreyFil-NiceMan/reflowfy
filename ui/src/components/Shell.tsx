@@ -45,8 +45,10 @@ function Clock() {
   )
 }
 
-/** Pages that say for themselves what is loading or failed: the runs are shown while the catalog is slow. */
-const READS_ITS_OWN = /^\/(executions|settings)(\/|$)/
+/** Is the page ready to show? Every list has been read, or the page says for itself what is loading:
+ * settings always, the runs (shown while the catalog is slow) once it is known where they are read. */
+const showsItself = (path: string, source: string) =>
+  /^\/settings(\/|$)/.test(path) || (source !== 'probing' && /^\/executions(\/|$)/.test(path))
 
 /** In place of a page until its lists have been read: an empty one would say there is nothing here. */
 function Connecting({ error }: { error: string | null }) {
@@ -111,7 +113,7 @@ export function Shell() {
     <div className="shell" data-nav={navOpen ? 'open' : 'closed'}>
       <aside className="rail" aria-label="Main">
         <Link to="/" className="rail-brand" aria-label="Reflowfy overview">
-          <span className="wordmark-mark" aria-hidden="true" />
+          <img className="wordmark-mark" src="./logo.svg" alt="" />
           <span className="wordmark">Reflowfy</span>
         </Link>
         <div className="rail-env">
@@ -221,7 +223,7 @@ export function Shell() {
               </div>
             </div>
           )}
-          {read || READS_ITS_OWN.test(location.pathname) ? <Outlet /> : <Connecting error={pollError} />}
+          {read || showsItself(location.pathname, source) ? <Outlet /> : <Connecting error={pollError} />}
         </main>
       </div>
       <CommandPalette open={palette} onClose={() => setPalette(false)} />

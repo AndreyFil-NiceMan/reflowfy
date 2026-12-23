@@ -44,7 +44,7 @@ export function SignIn() {
     <main className="signin">
       <form className="signin-card" onSubmit={submit} noValidate>
         <div className="rail-brand" style={{ padding: 0 }}>
-          <span className="wordmark-mark" aria-hidden="true" />
+          <img className="wordmark-mark" src="./logo.svg" alt="" />
           <span className="wordmark">Reflowfy</span>
         </div>
         <div>

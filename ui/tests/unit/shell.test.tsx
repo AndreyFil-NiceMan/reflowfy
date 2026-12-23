@@ -189,6 +189,20 @@ describe('before the first answer', () => {
     expect(await screen.findByRole('heading', { name: 'DLQ' })).toBeInTheDocument()
   })
 
+  it('lists no runs before it knows where to read them', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi()
+    const heal = api.fail('GET', /^\/config$/, 502, { error: 'The manager is unavailable' })
+    await renderAt('/executions')
+    expect(await screen.findByRole('alert')).toHaveTextContent('The manager is unavailable')
+    expect(screen.queryByText('No executions match these filters')).not.toBeInTheDocument()
+
+    heal()
+    await act(async () => vi.advanceTimersByTimeAsync(3100))
+    await onSource('live')
+    expect(await screen.findByRole('heading', { name: 'Executions' })).toBeInTheDocument()
+  })
+
   it('offers no sign-out where there is no sign-in', async () => {
     fakeApi()
     await renderAt('/')
