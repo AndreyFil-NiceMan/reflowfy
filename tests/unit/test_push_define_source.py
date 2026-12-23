@@ -158,10 +158,6 @@ class TestTheRecordsArriveAsAnArgument:
     def test_one_whose_params_are_optional_gets_the_records(self, new: Any) -> None:
         assert _with(new)().resolve_source({"pushed_records": [1, 2]}) == [1, 2]
 
-    def test_one_without_a_place_for_the_params_never_gets_them_as_records(self) -> None:
-        with pytest.raises(TypeError, match="positional argument"):
-            _with(lambda self, records, **more: list(records))().resolve_source({})
-
     def test_the_params_are_the_jobs_own(self) -> None:
         def define_source(self: Any, records: List[Any], runtime_params: Any) -> Any:
             runtime_params["seen"] = list(records)
@@ -172,7 +168,13 @@ class TestTheRecordsArriveAsAnArgument:
         assert planned.params == {"env": "x", "pushed_records": [1, 2], "seen": [1, 2]}
 
     @pytest.mark.parametrize(
-        "wrong", [lambda self: [], lambda self, records, runtime_params, more: []]
+        "wrong",
+        [
+            lambda self: [],
+            lambda self, records: [],
+            lambda self, records, **more: [],
+            lambda self, records, runtime_params, more: [],
+        ],
     )
     def test_one_that_cannot_be_called_is_refused(self, wrong: Any) -> None:
         with pytest.raises(TypeError, match=r"define_source\(self, records, runtime_params\)"):
@@ -286,14 +288,24 @@ class TestStarting:
             await destination.send_with_retry(records, {})
         assert destination.failed_optional and buffer.requests == []
 
+    @pytest.mark.parametrize("child", [_WithHeader.name, "ut_push_source_raises"])
     @pytest.mark.parametrize("optional", [True, False])
-    def test_the_toolkit_treats_an_optional_one_as_the_worker_does(self, optional: bool) -> None:
+    def test_the_toolkit_treats_an_optional_one_as_the_worker_does(
+        self, optional: bool, child: str
+    ) -> None:
+        class _Raises(_Checked):
+            name = "ut_push_source_raises"
+
+            def validate_parameters(self, runtime_params: Any) -> List[str]:
+                return [r["missing"] for r in runtime_params["records"]]
+
         class _Pipe(_Sender):
-            name = f"ut_push_source_toolkit_{optional}"
+            name = f"ut_push_source_toolkit_{optional}_{child}"
 
             def define_destination(self, records: Any, runtime_params: Any) -> Any:
-                child = pipeline_destination(_WithHeader.name)
-                return fan_out(console_destination(), child, optional=[child] if optional else [])
+                target = pipeline_destination(child)
+                chosen = [target] if optional else []
+                return fan_out(console_destination(), target, optional=chosen)
 
         result = run_pipeline(_Pipe.name)
         assert result.ok is optional and result.started_pipelines == []

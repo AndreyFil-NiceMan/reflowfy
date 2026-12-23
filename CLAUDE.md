@@ -314,7 +314,8 @@ Notes:
   `records`. Keys it adds stay with that job. `id_based_api_source` without `ids` reads
   `pushed_records`. Only a PushPipeline's takes the records: every call goes through
   `_build_source`, which still calls the form up to 1.2.0, `define_source(self, runtime_params)`,
-  when the hook takes one argument (`authoring_checks.check_signatures` accepts both). Type
+  when the hook can be called with one argument and that is not named `records`
+  (`authoring_checks.takes_pushed_records`; `check_signatures` accepts both forms). Type
   checkers accept only the new form.
 - **Pushed records are passed as they were pushed**; nothing guesses their shape.
   `pipeline_destination` pushes whole ones, `{"data": {...}}`, so an id is `r["data"]["id"]`. A

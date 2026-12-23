@@ -73,7 +73,7 @@ class RuntimeParams(TypedDict, total=False):
     # manager strips it from each job before dispatch (a job handling 100
     # records has no use for the other million). `pushed_records` is one job's
     # share of them, as pushed: with `define_source` it travels as the job's param
-    # (the keys to fetch with); without, the worker sets it from the job's records.
+    # (what it fetches with); without, the worker sets it from the job's records.
     records: List[Any]
     pushed_records: List[Any]
     # Written by the framework when a hook raises SkipJob: the reason the job

@@ -143,7 +143,8 @@ def check_signatures(pipeline: object) -> None:
         )
         names = list(inspect.signature(getattr(base, hook)).parameters)
         own = len(names) - 1  # a PushPipeline's define_source takes the pushed records too
-        if any(takes(getattr(pipeline, hook), n) for n in {own, count}):
+        given = getattr(pipeline, hook)
+        if takes(given, own) or (own != count and not takes_pushed_records(given)):
             continue
         raise TypeError(
             f"{cls.__name__}.{hook} cannot be called with {own} argument(s): it must be "

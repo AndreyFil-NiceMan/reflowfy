@@ -126,7 +126,8 @@ class PushPipeline(AbstractPipeline[P]):
         Called once per job. Return a ``BaseSource`` (fetched normally) or a list of
         records (used verbatim). The share is ``runtime_params["pushed_records"]`` too, for
         the job's later hooks; ``define_source(self, runtime_params)``, the form up to
-        1.2.0, is still called and reads it there.
+        1.2.0, is still called and reads it there. Name the first argument ``records``: a
+        hook that can be called with one argument is told apart by that name.
 
         Not implemented (the default), the pushed records are the job's records.
 

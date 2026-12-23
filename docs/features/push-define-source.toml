@@ -18,7 +18,6 @@ unit = [
     "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_the_form_up_to_1_2_0_gets_the_params",
     "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_the_params_are_the_jobs_own",
     "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_one_whose_params_are_optional_gets_the_records",
-    "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_one_without_a_place_for_the_params_never_gets_them_as_records",
     "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_one_that_cannot_be_called_is_refused",
     "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_a_pipeline_that_is_not_pushed_to_has_no_records_to_give",
     "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_a_description_is_of_no_records",
