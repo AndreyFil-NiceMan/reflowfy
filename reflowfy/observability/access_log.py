@@ -5,7 +5,8 @@ uvicorn's access line (``"POST /pipelines/x/run?api_token=… HTTP/1.1" 200``) u
 write a credential passed that way in clear text. :class:`RedactQueryFilter` rewrites
 the path of each access record: the value of a credential-named query parameter
 (:func:`~reflowfy.core.secrets.is_sensitive_query_key`) becomes ``***`` and the password of
-any ``scheme://user:password@`` URL in a value is masked.
+any ``scheme://user:password@`` URL in a value is masked. So is the run's reason
+(``run_reason``): a person's own words, kept on the execution and never logged.
 """
 
 import copy
@@ -13,10 +14,15 @@ import logging
 from typing import Any, Dict, Tuple
 from urllib.parse import parse_qsl
 
+from reflowfy.core.run_reason import RUN_REASON_PARAM
 from reflowfy.core.secrets import REDACTED, is_sensitive_query_key, mask_url_password
 
 # uvicorn's access record: args = (client_addr, method, full_path, http_version, status)
 _PATH_ARG = 2
+
+
+def _is_hidden(key: str) -> bool:
+    return key == RUN_REASON_PARAM or is_sensitive_query_key(key)
 
 
 def redact_path(path: str) -> str:
@@ -26,8 +32,7 @@ def redact_path(path: str) -> str:
         return path
     pairs = parse_qsl(query, keep_blank_values=True)
     redacted = [
-        (key, REDACTED if is_sensitive_query_key(key) else mask_url_password(value))
-        for key, value in pairs
+        (key, REDACTED if _is_hidden(key) else mask_url_password(value)) for key, value in pairs
     ]
     if redacted == pairs:
         return path

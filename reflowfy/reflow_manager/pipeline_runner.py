@@ -339,13 +339,14 @@ class PipelineRunner(Recovery):
             runtime_params=enriched_params,
         )
 
+        # Saved with the execution by whoever started it: a request, the DLQ, start_pipeline.
+        saved_rate = self.execution_manager.get_rate_limit(execution_id)
         saved_record_rate = self.execution_manager.get_record_rate_limit(execution_id)
         # define_rate_limit and define_record_rate_limit are user code: they may be slow.
         self._release_connection()
         # The rate it runs at, persisted so a resume (manager restart, /resume) reuses it.
-        # (What is persisted at this point is only the /run override, passed in here.)
         effective_rate_limit = resolve_rate_limit(
-            pipeline, enriched_params, override=rate_limit_override
+            pipeline, enriched_params, override=rate_limit_override, persisted=saved_rate
         )
         # Records per minute, applied by the workers: every job carries it, and the drive
         # loop creates the run's record bucket from the saved value before dispatching.

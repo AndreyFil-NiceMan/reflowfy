@@ -176,7 +176,9 @@ def _push_payloads_over_the_wire(ids):
     from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 
     runner = PipelineRunner(
-        execution_manager=MagicMock(**{"get_record_rate_limit.return_value": None}),
+        execution_manager=MagicMock(
+            **{"get_rate_limit.return_value": None, "get_record_rate_limit.return_value": None}
+        ),
         job_manager=MagicMock(),
         dispatcher=MagicMock(),
     )

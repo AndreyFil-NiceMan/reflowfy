@@ -325,7 +325,7 @@ Borders are 1px hairlines throughout. The two dashed forms carry meaning: a 1.5p
 ## Components
 
 ### App shell
-Quiet and white. The sidebar is `--surface` with a right hairline: the logo of the docs site (`public/logo.svg`, 28px) beside "Reflowfy", an environment box on sunken grey, nav groups labelled in 12px/500 sentence case, nav links 14px/500 Ink Secondary. Hover fills sunken grey; the current page fills Action Blue Wash with blue text, blue icon and 600 weight. Counts are pills (sunken grey, hairline border); an alert count is solid red with white text. The foot shows the local clock (16px/600, seconds muted), the date and the mock-data flag. Focus ring: 2px Action Blue, 2px offset everywhere.
+Quiet and white. The sidebar is `--surface` with a right hairline: the logo of the docs site (`public/logo.svg`, 28px) beside "Reflowfy", an environment box on sunken grey, nav groups labelled in 12px/500 sentence case, nav links 14px/500 Ink Secondary. Hover fills sunken grey; the current page fills Action Blue Wash with blue text, blue icon and 600 weight. Counts are pills (sunken grey, hairline border); an alert count is solid red with white text. The foot, under a hairline, holds only what needs saying: runs failed in the last 6 h, the mock-data flag, the "Not updating" line. With none of them there is no foot. Focus ring: 2px Action Blue, 2px offset everywhere.
 
 ### Buttons
 - **Primary**: Action Blue fill, white 13px/600 text, 34px tall, 6px corners; hover deepens to #1d439d; active nudges down 1px.
@@ -377,7 +377,15 @@ Mono 12px on sunken grey, hairline border, 6px corners, 12px padding, line-heigh
 Centred on the ground: a 400px white card, 10px corners, card shadow, 32px padding, 24px gaps, the logo and name, a 23px/600 heading with a 13px muted line, a mono token input with a show/hide icon button, and a primary button.
 
 ### Drawer, dialogs and command palette
-Native `<dialog>` with a Hairline Strong border, 6px corners and the dialog shadow; it rises 8px over 200ms. Dialogs are 520px: head with a 19px title, body in Ink Secondary, footer on sunken grey with right-aligned actions. The drawer is a right-side sheet up to 720px that slides in 32px over 240ms. The palette is a 640px dialog 12vh from the top with a 52px input, grouped results (8px 12px rows, 6px corners) and a hint footer.
+Native `<dialog>` with a Hairline Strong border, 6px corners and the dialog shadow; it rises 8px over 200ms. Dialogs are 520px: head with a 19px title, body in Ink Secondary, footer on sunken grey with right-aligned actions. The drawer is a right-side sheet that slides in 32px over 240ms; the reader sets its width.
+
+- **Width**: 720px at first, from 400px to the window less a 64px strip of page. The chosen width is kept for every drawer and the next visit; a smaller window holds it in without forgetting it.
+- **Handle**: the left edge, an 18px hit area (36px for touch) with a 5 by 40px Hairline Strong grip; on hover, focus and drag the grip and the whole edge turn Action Blue. Double-click goes back to 720px; from the keyboard, arrows move it 20px (100px with Shift), Home and End go to the narrowest and widest.
+- **Expand**: a ghost icon button beside Close switches between the widest and the chosen width.
+- **Under 860px** it fills the screen, with no handle and no expand button.
+- **Content** follows the drawer's width, not the window's (container queries on `.drawer-body`): figures go 2 by 2 and form rows stack when it is narrow; key/value lists keep the key column to its text and let code blocks and the trace take the room.
+
+The palette is a 640px dialog 12vh from the top with a 52px input, grouped results (8px 12px rows, 6px corners) and a hint footer.
 
 ### Callouts and needs-attention list
 Callouts are 6px hairline boxes with an icon: fail (red wash), warn (amber wash), info (blue wash). The Needs attention list is one dense card of 13px rows with a state icon, a bold subject (red for a failing run), a one-line muted reason and an action button.

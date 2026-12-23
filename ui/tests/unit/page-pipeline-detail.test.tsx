@@ -17,7 +17,7 @@ describe('A pipeline on the mock', () => {
     // The API does not send a pipeline's code, so the page must not show any as if it did.
     expect(screen.queryByText('Pipeline class')).not.toBeInTheDocument()
     expect(document.body).not.toHaveTextContent('class OrdersToKafkaPipeline')
-    expect(section('Settings')).toHaveTextContent('600 jobs/min')
+    expect(section('Settings')).toHaveTextContent('600 jobs / min')
     expect(section('Settings')).toHaveTextContent('On, by order_id')
     expect(section('Settings')).toHaveTextContent('2 retries')
     expect(section('Settings')).toHaveTextContent('on_execution_complete / _failed')
@@ -57,7 +57,7 @@ describe('A pipeline on the mock', () => {
     expect(section('Settings')).toHaveTextContent('PushPipeline, 100 records per job')
     expect(section('Settings')).toHaveTextContent('Off (duplicates allowed)')
     expect(section('Settings')).toHaveTextContent('Off: failed jobs stay failed')
-    expect(section('Settings')).toHaveTextContent('None: unlimited')
+    expect(section('Settings')).toHaveTextContent('Record rate limit3,000 records / min')
     expect(section('Schedules')).toHaveTextContent('Runs only on demand.')
   })
 

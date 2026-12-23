@@ -77,6 +77,7 @@ from reflowfy.core.literal import literal_params
 from reflowfy.core.query_loader import QueryLoaderMixin
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS, P, Param, RuntimeParams
 from reflowfy.core.registry import pipeline_registry
+from reflowfy.core.run_reason import RUN_REASON_PARAM
 from reflowfy.core.secrets import redact_config
 
 if TYPE_CHECKING:
@@ -515,7 +516,9 @@ _PARAM_TYPES = frozenset({str, int, float, bool, list, dict})
 
 # Names the generated run route takes for itself (``?mode=``, ``?rate_limit=``, the
 # body): a parameter named like one leaves the pipeline with no route.
-RESERVED_ROUTE_PARAMS = frozenset({"mode", "rate_limit", "record_rate_limit", "body"})
+RESERVED_ROUTE_PARAMS = frozenset(
+    {"mode", "rate_limit", "record_rate_limit", RUN_REASON_PARAM, "body"}
+)
 
 
 def params_from_typeddict(params_type: type) -> List[PipelineParameter]:

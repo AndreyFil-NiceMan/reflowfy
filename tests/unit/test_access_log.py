@@ -29,6 +29,8 @@ class TestRedactPath:
             # Encoded the way a client sends it: decoded for reading, still masked.
             ("/run?url=postgresql%3A%2F%2Fu%3Apw%40h%2Fdb", "/run?url=postgresql://u:***@h/db"),
             ("/run?token=", "/run?token=***"),
+            # Not a credential, but a person's own words: never logged.
+            ("/run?run_reason=for%20Dana&n=1", "/run?run_reason=***&n=1"),
         ],
     )
     def test_credentials_in_the_query_are_masked(self, path: str, expected: str) -> None:

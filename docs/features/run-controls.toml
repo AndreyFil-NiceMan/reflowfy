@@ -1,0 +1,95 @@
+feature = "Run controls: a reason on every run, and the limits and reason a DLQ job starts its run with"
+
+[[cover]]
+what = """The reason a run is started with (run_reason on a pipeline's run route, reason on the manager's
+/run): trimmed, blank is none, 422 past 500 characters, kept in executions.reason, shown in the
+execution rows and /stats with URL passwords masked, never logged (the access log hides the query
+parameter's value); a pipeline that declares run_reason itself is refused as one declaring mode is"""
+source = [
+    "reflowfy/core/run_reason.py",
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/api/routes.py",
+    "reflowfy/execution/distributed_executor.py",
+    "reflowfy/observability/access_log.py",
+    "reflowfy/observability/tracing.py",
+    "reflowfy/contracts/executions.py",
+    "reflowfy/store/models.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/manager.py",
+    "reflowfy/reflow_manager/schemas.py",
+]
+unit = [
+    "tests/unit/test_run_reason.py::test_a_reason_is_trimmed_and_a_blank_one_is_none",
+    "tests/unit/test_run_reason.py::test_a_reason_past_the_limit_or_not_text_is_refused",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_the_run_reason_is_trimmed_and_forwarded",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_a_run_reason_past_the_limit_is_refused",
+    "tests/unit/test_api_routes_unit.py::TestRunRouteSchema::test_reserved_parameter_names_are_rejected",
+    "tests/unit/test_distributed_executor.py::TestExecute::test_the_reason_is_sent_only_when_there_is_one",
+    "tests/unit/test_access_log.py::TestRedactPath::test_credentials_in_the_query_are_masked",
+    "tests/unit/test_distributed_executor.py::TestExecute::test_a_refusal_is_logged_without_what_was_sent",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_a_requests_span_hides_what_the_access_log_hides",
+    "tests/unit/test_manager_app_routes.py::test_run_keeps_the_reason_and_logs_only_that_there_is_one",
+    "tests/unit/test_manager_app_routes.py::test_run_refuses_a_reason_past_the_limit",
+    "tests/unit/test_db_hardening.py::test_a_missing_run_reason_column_is_added_to_each_table",
+]
+e2e = [
+    "tests/e2e/test_run_controls.py::TestReason::test_the_run_route_keeps_the_reason_on_the_execution",
+    "tests/e2e/test_run_controls.py::TestReason::test_the_reason_is_not_in_the_requests_span",
+    "tests/e2e/test_run_controls.py::TestReason::test_a_blank_reason_is_none_and_one_too_long_is_refused",
+    "tests/e2e/test_run_controls.py::TestReason::test_a_pipeline_that_declares_run_reason_gets_no_route",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_run_controls.py::test_the_reason_of_an_api_run_is_kept_while_the_workers_run_it",
+]
+
+[cover.observability]
+logs = ["has_reason"]
+
+[cover.e2e_exempt]
+"reflowfy/observability/tracing.py:341" = "url.query is set only with OTEL_SEMCONV_STABILITY_OPT_IN=http, which the e2e stack does not use; unit-tested (test_a_requests_span_hides_what_the_access_log_hides)"
+
+[[cover]]
+what = """A DLQ job's rate_limit, record_rate_limit and reason (POST /dlq/schedule, checked as /run checks
+them) are kept on its row and in the archive, and its run starts with them, from the poll and from
+both manual dispatches. Due jobs share a run only with the same params and limits; the run gets
+their distinct reasons joined, cut to 500 characters. Planning keeps the job rate saved with an
+execution: it wrote the pipeline's own over it, which also lost start_pipeline's rate_limit"""
+source = [
+    "reflowfy/core/run_reason.py",
+    "reflowfy/contracts/dlq.py",
+    "reflowfy/contracts/schedules.py",
+    "reflowfy/store/models.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/dlq_routes.py",
+    "reflowfy/reflow_manager/dlq_scheduler.py",
+    "reflowfy/reflow_manager/dlq_schemas.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/pipeline_runner.py",
+    "reflowfy/reflow_manager/start.py",
+]
+unit = [
+    "tests/unit/test_run_reason.py::test_merged_reasons_are_distinct_in_order_and_fit_the_limit",
+    "tests/unit/test_dlq_routes.py::test_schedule_keeps_the_limits_and_the_reason",
+    "tests/unit/test_dlq_routes.py::test_schedule_refuses_a_bad_limit_or_reason",
+    "tests/unit/test_dlq_routes.py::test_schedule_logs_the_limits_and_only_that_there_is_a_reason",
+    "tests/unit/test_dlq_scheduler.py::test_due_jobs_share_a_run_only_with_the_same_limits",
+    "tests/unit/test_dlq_scheduler.py::test_a_job_is_retried_then_archived_after_max_retries",
+    "tests/unit/test_dlq_scheduler.py::test_stage_and_start_use_the_real_execution_row",
+    "tests/unit/test_record_rate_limit.py::test_the_job_rate_saved_at_creation_wins_too",
+    "tests/unit/test_db_hardening.py::test_a_missing_run_reason_column_is_added_to_each_table",
+]
+e2e = [
+    "tests/e2e/test_run_controls.py::TestDLQRunControls::test_jobs_with_the_same_limits_share_a_run_that_carries_them",
+    "tests/e2e/test_run_controls.py::TestDLQRunControls::test_long_reasons_of_one_run_are_cut_to_fit",
+    "tests/e2e/test_run_controls.py::TestDLQRunControls::test_a_due_job_starts_its_run_with_its_limits",
+    "tests/e2e/test_run_controls.py::TestDLQRunControls::test_a_bad_limit_or_reason_is_a_422",
+    "tests/e2e/test_run_controls.py::TestDLQRunControls::test_the_archive_keeps_what_the_job_asked_for",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_run_controls.py::test_a_dlq_jobs_limits_reach_the_workers_and_each_record_arrives_once",
+]
+
+[cover.observability]
+logs = ["has_reason", "rate_limit", "record_rate_limit"]

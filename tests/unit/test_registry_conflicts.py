@@ -186,7 +186,7 @@ class TestProjectProblems:
         assert pipeline_registry.get("rc_mode_param") is not None
         assert project_problems() == [
             "pipeline 'rc_mode_param' declares parameter(s) ['mode'], reserved by its run "
-            "route (body, mode, rate_limit, record_rate_limit): it gets no API route; "
+            "route (body, mode, rate_limit, record_rate_limit, run_reason): it gets no API route; "
             "rename them"
         ]
 

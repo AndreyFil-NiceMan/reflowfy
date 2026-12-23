@@ -17,6 +17,7 @@ import type {
   JobState,
   ParamType,
   Pipeline,
+  RunOptions,
   Schedule,
   StepStat,
   SystemHealth,
@@ -93,6 +94,7 @@ export function toPipeline(r: A.ListedPipeline, schedules: Schedule[]): Pipeline
         choices: p.choices ? p.choices.map(String) : undefined,
       })),
     rate_limit: r.rate_limit ?? null,
+    record_rate_limit: r.record_rate_limit ?? null,
     enable_duplicate_records: r.enable_duplicate_records,
     dedup_key: r.dedup_key ?? null,
     job_retry: retry
@@ -217,6 +219,8 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
     records_skipped: r.records_skipped ?? 0,
     records_deduplicated: r.records_deduplicated ?? 0,
     rate_limit: r.rate_limit ?? null,
+    record_rate_limit: r.record_rate_limit ?? null,
+    reason: r.reason ?? null,
     in_flight: jobs.dispatched + jobs.running,
     max_in_flight: prev?.max_in_flight ?? 1000,
     checkpoints_total: prev?.checkpoints_total ?? 0,
@@ -276,6 +280,10 @@ export function withStats(e: Execution, s: A.ExecutionStats): Execution {
     records_out: s.records_out ?? 0,
     records_skipped: s.records_skipped ?? 0,
     records_deduplicated: s.records_deduplicated ?? 0,
+    // A running execution's limits can be changed (PATCH …/rate-limit).
+    rate_limit: s.rate_limit ?? null,
+    record_rate_limit: s.record_rate_limit ?? null,
+    reason: s.reason ?? null,
     // List rows leave runtime_params out; /stats is the only route that carries them.
     runtime_params: s.runtime_params ?? e.runtime_params,
   }
@@ -458,6 +466,14 @@ export interface Day {
 
 // ---- DLQ -------------------------------------------------------------------------------------
 
+/** What the run was queued with, and why a try of it did not start. */
+const queuedWith = (r: A.DLQJobResponse | A.ArchivedRun) => ({
+  rate_limit: r.rate_limit ?? null,
+  record_rate_limit: r.record_rate_limit ?? null,
+  reason: r.reason ?? null,
+  error: r.error_message ?? null,
+})
+
 export function toDlq(r: A.DLQJobResponse): DlqJob {
   return {
     job_id: String(r.id),
@@ -465,7 +481,7 @@ export function toDlq(r: A.DLQJobResponse): DlqJob {
     status: r.status,
     scheduled_for: iso(r.scheduled_at) ?? '',
     created_at: iso(r.created_at) ?? '',
-    reason: r.error_message ?? '',
+    ...queuedWith(r),
     job_payload: r.job_payload,
     execution_id: r.execution_id ?? null,
   }
@@ -479,7 +495,7 @@ export function toSettled(r: A.DLQJobResponse): ArchivedDlqJob {
     pipeline_name: r.pipeline_name,
     archived_at: iso(r.processed_at) ?? iso(r.updated_at) ?? iso(r.scheduled_at) ?? '',
     outcome: r.status === 'cancelled' ? 'cancelled' : 'completed',
-    reason: r.error_message ?? '',
+    ...queuedWith(r),
     execution_id: r.execution_id ?? null,
     job_payload: r.job_payload,
   }
@@ -492,7 +508,7 @@ export function toArchived(r: A.ArchivedRun): ArchivedDlqJob {
     pipeline_name: r.pipeline_name,
     archived_at: iso(r.archived_at) ?? '',
     outcome: 'failed',
-    reason: r.error_message ?? '',
+    ...queuedWith(r),
     execution_id: null,
     job_payload: r.job_payload,
   }
@@ -586,11 +602,17 @@ export const read = {
 
 /** What a pipeline's run route takes: list/dict parameters in the body, everything else in the
  * query. `mode` null leaves it to the manager's EXECUTION_MODE. */
-export function runRequest(p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode | null, rateLimit: number | null) {
+export function runRequest(p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode | null, options: RunOptions) {
   const bodyNames = new Set(p.parameters.filter((x) => !x.choices && (x.type === 'list' || x.type === 'dict')).map((x) => x.name))
   // A push pipeline's records are not among its parameters (toPipeline), and always go in the body.
   if (p.kind === 'push') bodyNames.add('records')
-  const query: Record<string, string | number | null> = { mode, rate_limit: rateLimit }
+  const query: Record<string, string | number | null> = {
+    mode,
+    rate_limit: options.rate_limit,
+    record_rate_limit: options.record_rate_limit,
+    // `run_reason`: a pipeline may have a parameter called `reason`.
+    run_reason: options.reason,
+  }
   const body: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(params)) {
     if (bodyNames.has(k)) body[k] = v
@@ -599,9 +621,16 @@ export function runRequest(p: Pipeline, params: Record<string, unknown>, mode: E
   return { query, body: bodyNames.size ? body : undefined }
 }
 
-/** `POST /dlq/schedule` takes a wait in whole minutes, not a time. */
-export function scheduleBody(pipeline: string, params: Record<string, unknown>, at: Date) {
-  return { pipeline_name: pipeline, job_payload: params, delay_minutes: Math.max(0, Math.ceil((at.getTime() - Date.now()) / 60_000)) }
+/** `POST /dlq/schedule` takes a wait in whole minutes, not a time. Options not set are left out. */
+export function scheduleBody(pipeline: string, params: Record<string, unknown>, at: Date, options: RunOptions) {
+  return {
+    pipeline_name: pipeline,
+    job_payload: params,
+    delay_minutes: Math.max(0, Math.ceil((at.getTime() - Date.now()) / 60_000)),
+    ...(options.rate_limit === null ? {} : { rate_limit: options.rate_limit }),
+    ...(options.record_rate_limit === null ? {} : { record_rate_limit: options.record_rate_limit }),
+    ...(options.reason ? { reason: options.reason } : {}),
+  }
 }
 
 export const write = {
@@ -613,9 +642,9 @@ export const write = {
     call('POST /executions/{execution_id}/retry-failed', { execution_id: id }, { query: { error_type: errorType } }),
   forceFail: (id: string, message: string) =>
     call('PATCH /executions/{execution_id}/state', { execution_id: id }, { body: { state: 'failed', error_message: message || null } }),
-  run: (p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode | null, rateLimit: number | null) => {
+  run: (p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode | null, options: RunOptions) => {
     // Each pipeline's own route (not in the generated document: added once pipelines load).
-    return api<A.PipelineRunResponse>(p.run_path, { method: 'POST', ...runRequest(p, params, mode, rateLimit) })
+    return api<A.PipelineRunResponse>(p.run_path, { method: 'POST', ...runRequest(p, params, mode, options) })
   },
   pauseSchedules: (pipeline: string, schedule: string | null, reason: string) => {
     const body = reason ? { reason } : {}
@@ -629,6 +658,6 @@ export const write = {
       : call('POST /schedules/{pipeline_name}/resume', { pipeline_name: pipeline }),
   cancelDlq: (id: string) => call('DELETE /dlq/jobs/{job_id}', { job_id: id }),
   dispatchDlq: (id: string) => call('POST /dlq/jobs/{job_id}/dispatch', { job_id: id }),
-  scheduleDlq: (pipeline: string, payload: Record<string, unknown>, at: string) =>
-    call('POST /dlq/schedule', none, { body: scheduleBody(pipeline, payload, new Date(at)) }),
+  scheduleDlq: (pipeline: string, payload: Record<string, unknown>, at: string, options: RunOptions) =>
+    call('POST /dlq/schedule', none, { body: scheduleBody(pipeline, payload, new Date(at), options) }),
 }

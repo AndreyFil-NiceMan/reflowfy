@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search, X } from 'lucide
 import { useExecutionList, useExecutionPage, useMaxRangeDays, useStore, type ExecutionStateFilter } from '../api/store'
 import type { Execution } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
+import '../components/queue-run.css'
 import { useLevel } from '../components/levels'
 import { CopyText, Empty, JobFlow, Magnitude, MiniPlate, Skeleton, StateBadge, useLoaded } from '../components/bits'
 import { clock, dayWord, duration, num, shortId, triggerLabel } from '../lib/format'
@@ -223,6 +224,11 @@ export function Executions() {
                         {e.parent_execution_id && ` · depth ${e.depth}`}
                         {e.mode && ` · ${e.mode}`}
                       </span>
+                      {e.reason && (
+                        <span className="sub reason-line" title={e.reason}>
+                          {e.reason}
+                        </span>
+                      )}
                         </div>
                       </div>
                     </td>

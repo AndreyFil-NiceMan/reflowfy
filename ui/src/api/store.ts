@@ -31,6 +31,7 @@ import type {
   JobState,
   Overview,
   Pipeline,
+  RunOptions,
   Schedule,
   ServiceHealth,
   SystemHealth,
@@ -187,7 +188,7 @@ let runSeq = 0
 function mock_runPipeline(
   name: string,
   params: Record<string, unknown>,
-  opts: { mode: ExecutionMode | null; rate_limit: number | null },
+  opts: RunOptions & { mode: ExecutionMode | null },
 ): string {
   const p = state.pipelines.find((x) => x.name === name)
   if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
@@ -217,6 +218,8 @@ function mock_runPipeline(
     records_skipped: 0,
     records_deduplicated: 0,
     rate_limit: opts.rate_limit ?? p.rate_limit,
+    record_rate_limit: opts.record_rate_limit ?? p.record_rate_limit,
+    reason: opts.reason,
     in_flight: 0,
     max_in_flight: 1000,
     checkpoints_total: Math.max(1, Math.ceil(total / 500)),
@@ -279,13 +282,26 @@ function syncPipelineSchedules() {
 
 // ---- DLQ -------------------------------------------------------------------------------------
 
+const settled = (j: DlqJob, outcome: ArchivedDlqJob['outcome'], execution_id: string | null): ArchivedDlqJob => ({
+  job_id: j.job_id,
+  pipeline_name: j.pipeline_name,
+  archived_at: nowIso(),
+  outcome,
+  rate_limit: j.rate_limit,
+  record_rate_limit: j.record_rate_limit,
+  reason: j.reason,
+  error: j.error,
+  execution_id,
+  job_payload: j.job_payload,
+})
+
 function mock_cancelDlq(jobId: string) {
   const j = state.dlq.find((x) => x.job_id === jobId)
   if (!j || j.status !== 'pending') throw new ActionError('Only a pending DLQ job can be cancelled (400)')
   commit({
     dlq: state.dlq.filter((x) => x.job_id !== jobId),
     archive: [
-      { job_id: j.job_id, pipeline_name: j.pipeline_name, archived_at: nowIso(), outcome: 'cancelled', reason: j.reason, execution_id: null, job_payload: j.job_payload },
+      settled(j, 'cancelled', null),
       ...state.archive,
     ],
   })
@@ -294,19 +310,24 @@ function mock_cancelDlq(jobId: string) {
 function mock_dispatchDlq(jobId: string): string {
   const j = state.dlq.find((x) => x.job_id === jobId)
   if (!j || j.status !== 'pending') throw new ActionError('Only a pending DLQ job can be dispatched')
-  const id = mock_runPipeline(j.pipeline_name, j.job_payload, { mode: 'distributed', rate_limit: null })
+  const id = mock_runPipeline(j.pipeline_name, j.job_payload, {
+    mode: 'distributed',
+    rate_limit: j.rate_limit,
+    record_rate_limit: j.record_rate_limit,
+    reason: j.reason,
+  })
   patchExecution(id, (x) => ({ ...x, triggered_by: 'dlq' }))
   commit({
     dlq: state.dlq.filter((x) => x.job_id !== jobId),
     archive: [
-      { job_id: j.job_id, pipeline_name: j.pipeline_name, archived_at: nowIso(), outcome: 'completed', reason: j.reason, execution_id: id, job_payload: j.job_payload },
+      settled(j, 'completed', id),
       ...state.archive,
     ],
   })
   return id
 }
 
-function mock_scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, reason: string) {
+function mock_scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, options: RunOptions) {
   if (!state.pipelines.some((p) => p.name === pipeline)) throw new ActionError(`Pipeline '${pipeline}' not found (404)`)
   const r = rng(Date.now())
   commit({
@@ -318,7 +339,8 @@ function mock_scheduleDlq(pipeline: string, payload: Record<string, unknown>, at
         status: 'pending',
         scheduled_for: at,
         created_at: nowIso(),
-        reason,
+        ...options,
+        error: null,
         job_payload: payload,
         execution_id: null,
       },
@@ -838,12 +860,12 @@ export async function forceFail(id: string, msg: string) {
 export async function runPipeline(
   name: string,
   params: Record<string, unknown>,
-  opts: { mode: ExecutionMode | null; rate_limit: number | null },
+  opts: RunOptions & { mode: ExecutionMode | null },
 ): Promise<string> {
   if (!isLive()) return mock_runPipeline(name, params, opts)
   const p = state.pipelines.find((x) => x.name === name)
   if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
-  const r = await call(() => live.write.run(p, params, opts.mode, opts.rate_limit))
+  const r = await call(() => live.write.run(p, params, opts.mode, opts))
   await refresh()
   return r.execution_id
 }
@@ -877,10 +899,9 @@ export async function dispatchDlq(jobId: string): Promise<string> {
   return id
 }
 
-export async function scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, reason: string) {
-  if (!isLive()) return mock_scheduleDlq(pipeline, payload, at, reason)
-  // The DLQ keeps no reason of its own yet (BACKEND_GAPS P1); the time and params are sent.
-  await call(() => live.write.scheduleDlq(pipeline, payload, at))
+export async function scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, options: RunOptions) {
+  if (!isLive()) return mock_scheduleDlq(pipeline, payload, at, options)
+  await call(() => live.write.scheduleDlq(pipeline, payload, at, options))
   await refresh('all')
 }
 

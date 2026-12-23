@@ -80,7 +80,8 @@ def test_validate_reports_a_reserved_parameter_and_refused_schedule_params(
     out = flat(listed.out)
     assert (
         "pipeline 'cli_r6_mode_param' declares parameter(s) ['mode'], reserved by its run "
-        "route (body, mode, rate_limit, record_rate_limit): it gets no API route; rename them"
+        "route (body, mode, rate_limit, record_rate_limit, run_reason): it gets no API route; "
+        "rename them"
     ) in out, out
     assert (
         "pipeline 'cli_r6_scheduled' schedule 'typo' cannot run: Missing required parameter: "

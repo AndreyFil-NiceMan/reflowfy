@@ -12,6 +12,7 @@ import { RunTimeline } from '../components/RunTimeline'
 import { RangePicker, SyncedAgo, useLevel } from '../components/levels'
 import { ThroughputChart } from '../components/ThroughputChart'
 import { ago, clock, countdown, cronText, dayWord, duration, num, rate, short, triggerLabel } from '../lib/format'
+import { limitText } from '../lib/limits'
 
 export function NowRunningBoard({
   rows,
@@ -125,7 +126,8 @@ export function NowRunningBoard({
                             <span className="dim">—</span>
                           )}
                         </div>
-                        {e.rate_limit && <span className="via num">limit {num(e.rate_limit)}/min</span>}
+                        {Boolean(e.rate_limit) && <span className="via num">limit {limitText(e.rate_limit, 'jobs')}</span>}
+                        {Boolean(e.record_rate_limit) && <span className="via num">limit {limitText(e.record_rate_limit, 'records')}</span>}
                       </td>
                     )}
                     <td className="c-state">

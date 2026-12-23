@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowRight, Ban, ChevronLeft, ChevronRight, CircleAlert, OctagonX, Pause, Play, RotateCcw } from 'lucide-react'
+import { ArrowRight, Ban, CalendarPlus, ChevronLeft, ChevronRight, CircleAlert, OctagonX, Pause, Play, RotateCcw } from 'lucide-react'
 import {
   ActionError,
   cancelExecution,
@@ -22,10 +22,12 @@ import type { Execution, Job, JobState } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Capacity, CopyText, Empty, Flap, JobFlow, Skeleton, StateBadge, stateLabel, useLoaded } from '../components/bits'
 import { Dialog, Drawer, useToast } from '../components/overlays'
+import { QueueRun } from '../components/QueueRun'
 import { JobDetail } from '../components/JobDetail'
 import { KibanaLink, SyncedAgo } from '../components/levels'
 import { ExecutionHistory } from './ExecutionHistory'
 import { ago, duration, fullTime, num, short, shortId } from '../lib/format'
+import { limitText } from '../lib/limits'
 
 type Tab = 'jobs' | 'errors' | 'lineage' | 'params' | 'hooks'
 const JOB_PAGE = 20
@@ -42,6 +44,7 @@ export function ExecutionDetail() {
   // The error type to retry (ErrorGroup.retry_type), or null for every failed job.
   const [retryType, setRetryType] = useState<string | null>(null)
   const [failMsg, setFailMsg] = useState('')
+  const [queueing, setQueueing] = useState(false)
 
   const tab = (params.get('tab') ?? 'jobs') as Tab
   const jobFilter = (params.get('jobs') ?? 'all') as JobState | 'all'
@@ -153,6 +156,11 @@ export function ExecutionDetail() {
           </span>
           {terminal && <SyncedAgo />}
         </div>
+        {e.reason && (
+          <p className="exec-reason">
+            <strong>Reason:</strong> {e.reason}
+          </p>
+        )}
         <div className="exec-actions" data-guide="run-actions">
           {e.state === 'running' || e.state === 'pending' ? (
             <button className="btn" onClick={() => void act(async () => (await pauseExecution(e.execution_id), 'Paused. Jobs already in flight will finish; nothing new is sent.'))}>
@@ -169,6 +177,9 @@ export function ExecutionDetail() {
               <RotateCcw size={14} /> Retry failed jobs
             </button>
           )}
+          <button className="btn" onClick={() => setQueueing(true)}>
+            <CalendarPlus size={14} /> Send to DLQ…
+          </button>
           <KibanaLink filter={{ execution_id: e.execution_id }} from={e.created_at} to={e.completed_at} />
           {!terminal && (
             <div className="danger-zone">
@@ -231,8 +242,12 @@ export function ExecutionDetail() {
               </div>
             </div>
             <div>
-              <div className="dim" style={{ fontSize: 12 }}>Rate limit</div>
-              <div style={{ fontWeight: 600, marginTop: 2 }}>{e.rate_limit ? `${num(e.rate_limit)} jobs / min` : 'Unlimited'}</div>
+              <div className="dim" style={{ fontSize: 12 }}>Job rate limit</div>
+              <div style={{ fontWeight: 600, marginTop: 2 }}>{limitText(e.rate_limit, 'jobs')}</div>
+            </div>
+            <div>
+              <div className="dim" style={{ fontSize: 12 }}>Record rate limit</div>
+              <div style={{ fontWeight: 600, marginTop: 2 }}>{limitText(e.record_rate_limit, 'records')}</div>
             </div>
             {e.jobs_retry_scheduled > 0 && (
               <div>
@@ -338,6 +353,8 @@ export function ExecutionDetail() {
           <Empty title="The job could not be read">{elsewhere.error ?? `This execution has no job ${openJobId}.`}</Empty>
         )}
       </Drawer>
+
+      <QueueRun from={queueing ? { kind: 'execution', execution: e } : null} onClose={() => setQueueing(false)} />
 
       <Dialog
         open={dialog === 'cancel'}
@@ -684,8 +701,10 @@ function ParamsTab({ e }: { e: Execution }) {
           <dd className="num">
             {e.checkpoints_done} / {e.checkpoints_total}
           </dd>
-          <dt>Rate limit</dt>
-          <dd>{e.rate_limit ? `${num(e.rate_limit)} jobs / min (persisted at planning)` : 'Unlimited'}</dd>
+          <dt>Job rate limit</dt>
+          <dd>{limitText(e.rate_limit, 'jobs')}</dd>
+          <dt>Record rate limit</dt>
+          <dd>{limitText(e.record_rate_limit, 'records')}</dd>
           <dt>In-flight window</dt>
           <dd className="num">{num(e.max_in_flight)} jobs</dd>
           <dt>Mode</dt>

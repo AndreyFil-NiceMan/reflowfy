@@ -81,6 +81,9 @@ def schedule_dlq_job(
         status=DLQStatus.PENDING,
         retry_count=0,
         max_retries=DLQ_MAX_RETRIES,
+        rate_limit=request.rate_limit,
+        record_rate_limit=request.record_rate_limit,
+        reason=request.reason,
     )
 
     db.add(dlq_job)
@@ -97,6 +100,9 @@ def schedule_dlq_job(
             "pipeline_name": request.pipeline_name,
             "delay_minutes": delay_minutes,
             "param_count": len(request.job_payload or {}),
+            "rate_limit": request.rate_limit,
+            "record_rate_limit": request.record_rate_limit,
+            "has_reason": request.reason is not None,
         },
     )
     answer = public_row(dlq_job)
@@ -314,7 +320,7 @@ def dispatch_pipeline_dlq_jobs(
 
         return {
             "dispatched_count": count,
-            # One execution per distinct set of params; execution_id is the first.
+            # One execution per distinct params and limits; execution_id is the first.
             "execution_id": execution_ids[0],
             "execution_ids": execution_ids,
             "message": f"Dispatched {count} DLQ job(s) for pipeline '{pipeline_name}'",

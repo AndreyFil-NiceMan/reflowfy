@@ -18,7 +18,8 @@
 > - Every action calls its real route: cancel, pause, resume, retry-failed, force-fail, the
 >   typed run route, schedule pause/resume, and DLQ schedule/dispatch/cancel.
 > - What the P1 list names still shows as missing in live mode rather than being invented:
->   per-step records in/out, the DLQ `reason`, and a pipeline's source and destination.
+>   per-step records in/out, the DLQ `reason` (done since, see the DLQ below), and a pipeline's
+>   source and destination.
 >
 > **Update 2026-12-17: execution mode and record totals are done.**
 > - `executions.mode` is set by the planner, `local` or `distributed`, and logged as
@@ -123,7 +124,7 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 |---|---|---|
 | Form from typed params | ✅ `runtime_parameters` on the api's `/pipelines` | — |
 | Submit | ✅ `POST /pipelines/<folder>/<name>/run` | — |
-| `rate_limit` override, `mode` | 🟡 check that the dynamic route accepts both | Make sure the run body schema documents both. |
+| `rate_limit` and `record_rate_limit` overrides, `mode`, `run_reason` | ✅ query parameters of the run route (`run_reason`, since a pipeline may declare a `reason`) | — |
 | Push records upload | ✅ `records` in the body | — |
 
 ### Executions list
@@ -141,6 +142,8 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 
 | Needs | Today | Work |
 |---|---|---|
+| Reason and both rate limits | ✅ `reason`, `rate_limit`, `record_rate_limit` on the row and `/stats`; the ClickHouse history has none of them | — |
+| Send to the DLQ again | ✅ `/stats` `runtime_params`, credentials masked; a push run keeps only the number of its records | — |
 | Header, state, params, hooks, parent, depth, children | ✅ `/executions/{id}/stats` (`child_pipelines`, `hooks`, `depth`) | Forward it through the api. |
 | Pause, resume, cancel, retry failed, force-fail | ✅ manager routes | Forward them through the api. |
 | Jobs by state, progress bar | ✅ | — |
@@ -182,9 +185,10 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 |---|---|---|
 | List, filter by status and pipeline | ✅ `/dlq/jobs` | Forward it. |
 | Detail, cancel, dispatch now, dispatch per pipeline | ✅ | Forward it. |
-| Schedule new | ✅ `POST /dlq/schedule` | Forward it. |
+| Schedule new | ✅ `POST /dlq/schedule`: params, `rate_limit`, `record_rate_limit`, `reason` | — |
+| Limits and reason on each row | ✅ `rate_limit`, `record_rate_limit`, `reason` on queued and archived rows; null is the pipeline's own | — |
 | Archive | ✅ `/archive/jobs` | Forward it. |
-| Field names | 🟡 `id` / `scheduled_at` / `error_message` versus the mock's `job_id` / `scheduled_for` / `reason` | Rename on the UI side, not the backend. |
+| Field names | 🟡 `id` / `scheduled_at` / `error_message` versus the mock's `job_id` / `scheduled_for` / `error` | Rename on the UI side, not the backend. |
 
 ### System
 

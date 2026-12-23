@@ -292,43 +292,13 @@ textarea {
   margin-top: auto;
   padding: var(--s-4) var(--s-5) var(--s-5);
   border-top: 1px solid var(--bp-line);
-}
-
-.clock {
-  font-family: var(--font-cond);
-  font-size: var(--t-28);
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  line-height: 1;
-}
-
-.clock-sec {
-  color: var(--bp-accent);
-}
-
-.clock-bar {
-  height: 2px;
-  margin-top: var(--s-2);
-  background: var(--bp-line);
-  position: relative;
-  overflow: hidden;
-}
-
-.clock-bar span {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: var(--fail);
-  transition: width 1s linear;
-}
-
-.clock-date {
-  margin-top: var(--s-2);
-  font-size: var(--t-12);
-  color: var(--bp-dim);
+  display: grid;
+  gap: var(--s-3);
+  justify-items: start;
 }
 
 .mock-flag {
-  margin-top: var(--s-3);
+  margin: 0;
   font-size: var(--t-11);
   color: var(--bp-dim);
   line-height: 1.4;
@@ -1721,6 +1691,7 @@ a.plate-name:hover {
   padding: 0;
   cursor: pointer;
   color: inherit;
+  text-align: left;
 }
 
 .copy svg {
@@ -1889,8 +1860,91 @@ dialog[open] {
   margin: 0 0 0 auto;
   height: 100dvh;
   max-height: 100dvh;
-  width: min(720px, 100vw);
+  /* The width itself is inline, set by the reader; these hold it (DRAWER_MIN and
+     DRAWER_PAGE_STRIP in overlays.tsx are the same numbers). */
+  min-width: 400px;
+  max-width: calc(100vw - 64px);
   border-width: 0 0 0 1px;
+  overflow: visible; /* the handle reaches over the edge; the body scrolls */
+}
+
+.drawer[data-resizing] {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.drawer-handle {
+  position: absolute;
+  inset: 0 auto 0 -8px;
+  width: 18px;
+  z-index: 1;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.drawer-handle:focus-visible {
+  outline: none;
+}
+
+/* The line on the edge, and the grip in its middle. */
+.drawer-handle::before,
+.drawer-handle::after {
+  content: '';
+  position: absolute;
+  transition: background-color 150ms var(--ease);
+}
+
+.drawer-handle::before {
+  inset: 0 auto 0 6px;
+  width: 3px;
+}
+
+.drawer-handle::after {
+  top: calc(50% - 20px);
+  left: 5px;
+  width: 5px;
+  height: 40px;
+  border-radius: 999px;
+  background: var(--line-strong);
+}
+
+.drawer-handle:hover::before,
+.drawer-handle:hover::after,
+.drawer-handle:focus-visible::before,
+.drawer-handle:focus-visible::after,
+.drawer[data-resizing] .drawer-handle::before,
+.drawer[data-resizing] .drawer-handle::after {
+  background: var(--blue);
+}
+
+@media (pointer: coarse) {
+  .drawer-handle::before {
+    left: 14px;
+  }
+
+  .drawer-handle::after {
+    left: 13px;
+  }
+
+  .drawer-handle {
+    left: -16px;
+    width: 36px;
+  }
+}
+
+@media (max-width: 860px) {
+  .drawer {
+    min-width: 100vw;
+    max-width: 100vw;
+    border-left: 0;
+  }
+
+  .drawer-handle,
+  .drawer-expand {
+    display: none;
+  }
 }
 
 .drawer[open] {
@@ -1919,12 +1973,43 @@ dialog[open] {
   font-weight: 700;
 }
 
+.drawer-tools {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  gap: var(--s-1);
+}
+
 .drawer-body {
   overflow-y: auto;
   padding: var(--s-5);
   display: grid;
   gap: var(--s-5);
   align-content: start;
+  container-type: inline-size;
+}
+
+/* What is in the drawer follows the drawer's width, not the window's. */
+.drawer .figures {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.drawer .figure {
+  border: 0;
+  background: var(--surface);
+}
+
+@container (max-width: 540px) {
+  .drawer .figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .drawer .form-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .palette {
@@ -3190,21 +3275,6 @@ kbd {
   border-top-color: var(--line);
 }
 
-.clock {
-  font-size: var(--t-16);
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.clock-sec {
-  color: var(--ink-3);
-}
-
-.clock-bar {
-  display: none;
-}
-
-.clock-date,
 .mock-flag {
   color: var(--ink-3);
 }

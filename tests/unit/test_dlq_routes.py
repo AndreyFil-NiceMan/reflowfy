@@ -29,6 +29,8 @@ from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.runtime_params import Param, RuntimeParams
 from reflowfy.store.models import Base, DLQJob
 
+CONTROLS = ("rate_limit", "record_rate_limit", "reason")
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -95,6 +97,7 @@ class _Runner:
         self.calls: List[Dict[str, Any]] = []
         self.started: List[str] = []
         self.fail = fail
+        self.controls: Dict[str, Any] = {}
 
     def stage(
         self,
@@ -104,7 +107,9 @@ class _Runner:
         params: Dict[str, Any],
         *,
         triggered_by: str,
+        **controls: Any,
     ):
+        self.controls = controls
         assert triggered_by == "dlq"  # every DLQ dispatch says the DLQ started it
         self.calls.append(
             {"pipeline_name": pipeline_name, "params": params, "execution_id": execution_id}
@@ -156,6 +161,35 @@ def test_schedule_stores_a_pending_job(client, db):
 
     row = _row(db, body["id"])
     assert row.status == "pending" and row.job_payload == {"customer": 42}
+
+
+def test_schedule_keeps_the_limits_and_the_reason(client, runner):
+    plain = _schedule(client, "q")
+    assert [plain[k] for k in CONTROLS] == [None, None, None]
+
+    job = _schedule(client, rate_limit=0, record_rate_limit=90.5, reason="  after the outage ")
+
+    wanted = {"rate_limit": 0, "record_rate_limit": 90.5, "reason": "after the outage"}
+    assert {k: job[k] for k in CONTROLS} == wanted
+    assert {k: client.get(f"/dlq/jobs/{job['id']}").json()[k] for k in CONTROLS} == wanted
+    assert client.post(f"/dlq/jobs/{job['id']}/dispatch").status_code == 200
+    assert runner.controls == wanted
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"rate_limit": -1},
+        {"record_rate_limit": -1},
+        {"rate_limit": "60"},
+        {"record_rate_limit": True},
+        {"reason": "x" * 501},
+    ],
+)
+def test_schedule_refuses_a_bad_limit_or_reason(client, db, bad):
+    body = {"pipeline_name": "p", "job_payload": {}, **bad}
+    assert client.post("/dlq/schedule", json=body).status_code == 422
+    assert db.query(DLQJob).count() == 0
 
 
 def test_schedule_uses_the_default_delay(client):
@@ -456,6 +490,16 @@ def test_schedule_is_logged_with_a_count_and_never_the_payload(client, logs):
     assert rec.delay_minutes == 30 and rec.param_count == 2
     assert all("hunter2" not in r.getMessage() for r in logs.records)
     assert all("hunter2" not in str(r.__dict__) for r in logs.records)
+
+
+def test_schedule_logs_the_limits_and_only_that_there_is_a_reason(client, logs):
+    _schedule(client, rate_limit=5, record_rate_limit=60, reason="for Dana")
+    _schedule(client)
+
+    with_reason, without = logs.events("dlq_scheduled")
+    assert (with_reason.rate_limit, with_reason.record_rate_limit) == (5, 60)
+    assert (with_reason.has_reason, without.has_reason) == (True, False)
+    assert "Dana" not in str([r.__dict__ for r in logs.records])
 
 
 class _SentParams(RuntimeParams, total=False):

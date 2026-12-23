@@ -69,6 +69,13 @@ class TestExecute:
         ex.execute(PIPELINE, {}, record_rate_limit_override=120.0)
         assert json.loads(requests[0].content)["record_rate_limit"] == 120.0
 
+    def test_the_reason_is_sent_only_when_there_is_one(self):
+        ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 1}))
+        ex.execute(PIPELINE, {}, reason="audit")
+        ex.execute(PIPELINE, {})
+        assert json.loads(requests[0].content)["reason"] == "audit"
+        assert "reason" not in json.loads(requests[1].content)
+
     def test_execution_id_is_generated_when_omitted(self):
         ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 0}))
 
@@ -161,6 +168,16 @@ class TestExecute:
         status = ex.execute(PIPELINE, {}, execution_id="e")
 
         assert (status.error_message or "").startswith(expected)
+
+    def test_a_refusal_is_logged_without_what_was_sent(self, caplog):
+        # An older manager refuses the field and quotes it.
+        item = {"loc": ["body", "reason"], "msg": "Extra inputs", "input": "for Dana"}
+        ex, _ = _executor(lambda r: httpx.Response(422, json={"detail": [item]}))
+
+        status = ex.execute(PIPELINE, {}, execution_id="e", reason="for Dana")
+
+        assert "Extra inputs" in caplog.text and "Dana" not in caplog.text
+        assert "Dana" not in (status.error_message or "")
 
     def test_a_refusal_that_is_not_json_keeps_the_http_error(self):
         ex, _ = _executor(lambda r: httpx.Response(400, text="<html>bad</html>"))

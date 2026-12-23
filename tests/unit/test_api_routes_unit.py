@@ -1,6 +1,7 @@
 """Dynamic /pipelines/{name}/run routes: schema, validation and forwarding."""
 
 import json
+import logging
 import types
 from typing import Any, Dict, Iterator, List, Literal
 from unittest.mock import MagicMock
@@ -28,6 +29,10 @@ class RouteParams(RuntimeParams, total=False):
 class ScalarParams(RuntimeParams, total=False):
     env: Annotated[NotRequired[Literal["dev", "prod"]], Param(default="dev")]
     verbose: NotRequired[bool]
+
+
+class ReasonParams(RuntimeParams, total=False):
+    reason: NotRequired[str]
 
 
 class ChoiceKindParams(RuntimeParams, total=False):
@@ -163,7 +168,14 @@ class TestRunRouteSchema:
         op = _app(pipeline).openapi()["paths"]["/pipelines/routes_schema_typed/run"]["post"]
         params = {p["name"]: p for p in op["parameters"]}
 
-        assert set(params) == {"mode", "rate_limit", "record_rate_limit", "env", "limit"}
+        assert set(params) == {
+            "mode",
+            "rate_limit",
+            "record_rate_limit",
+            "run_reason",
+            "env",
+            "limit",
+        }
         assert all(p["in"] == "query" for p in params.values())
 
         env = params["env"]
@@ -206,7 +218,9 @@ class TestRunRouteSchema:
         assert env["schema"]["default"] == "dev"
         assert env["schema"]["enum"] == ["dev", "prod"]
 
-    @pytest.mark.parametrize("reserved", ["mode", "rate_limit", "record_rate_limit", "body"])
+    @pytest.mark.parametrize(
+        "reserved", ["mode", "rate_limit", "record_rate_limit", "run_reason", "body"]
+    )
     def test_reserved_parameter_names_are_rejected(self, reserved):
         pipeline = MagicMock()
         pipeline.name = "routes_reserved"
@@ -301,6 +315,37 @@ class TestRunRouteRequests:
         assert resp.json()["mode"] == answered
         expected_sent = query.partition("=")[2] or None
         assert manager.execute.call_args.kwargs["mode"] == expected_sent
+
+    @pytest.mark.parametrize(
+        "sent, forwarded", [(None, None), ("  month-end fix ", "month-end fix"), ("   ", None)]
+    )
+    def test_the_run_reason_is_trimmed_and_forwarded(self, make_pipeline, caplog, sent, forwarded):
+        manager = _executor()
+        app = _app(make_pipeline("routes_run_reason", ReasonParams), manager)
+        op = app.openapi()["paths"]["/pipelines/routes_run_reason/run"]["post"]
+        param = next(p for p in op["parameters"] if p["name"] == "run_reason")
+        assert param["in"] == "query" and param["required"] is False
+
+        # The pipeline's own `reason` parameter stays its own.
+        query = {"reason": "theirs", **({} if sent is None else {"run_reason": sent})}
+        with caplog.at_level(logging.INFO, logger="reflowfy.api.routes"):
+            resp = TestClient(app).post("/pipelines/routes_run_reason/run", params=query)
+
+        assert resp.status_code == 200, resp.text
+        call = manager.execute.call_args.kwargs
+        assert call["reason"] == forwarded
+        assert call["runtime_params"] == {"reason": "theirs"}
+        (requested,) = [r for r in caplog.records if getattr(r, "event", "") == "run_requested"]
+        assert getattr(requested, "has_reason") is (forwarded is not None)
+        assert "month-end" not in str([r.__dict__ for r in caplog.records])
+
+    def test_a_run_reason_past_the_limit_is_refused(self, make_pipeline):
+        manager = _executor()
+        client = TestClient(_app(make_pipeline("routes_run_reason_long", ScalarParams), manager))
+        url = "/pipelines/routes_run_reason_long/run"
+        assert client.post(url, params={"run_reason": "x" * 501}).status_code == 422
+        manager.execute.assert_not_called()
+        assert client.post(url, params={"run_reason": f" {'x' * 500} "}).status_code == 200
 
     def test_record_rate_limit_is_forwarded_and_documented(self, make_pipeline):
         manager = _executor()

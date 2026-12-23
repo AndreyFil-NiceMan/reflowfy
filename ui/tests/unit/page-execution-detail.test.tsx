@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
 import { errorGroup, fakeApi, history, historyAttempt, historyStatus, jobRow, noApi, purgedRun, span } from './fakeApi'
@@ -10,6 +10,43 @@ const panel = () => screen.getByRole('tabpanel')
 const dialog = () => screen.getByRole('dialog')
 
 describe('An execution on the mock', () => {
+  it('shows why it was started and both limits', async () => {
+    noApi()
+    const { user } = await renderAt(at(0))
+    await onSource('mock')
+    expect(screen.getByText(/Finance needs Q3 returns rebuilt/)).toHaveTextContent(`Reason: ${EXECUTIONS[0].reason}`)
+    expect(screen.getByRole('region', { name: 'Jobs' })).toHaveTextContent('Job rate limit300 jobs / minRecord rate limit90,000 records / min')
+    await user.click(tab('Parameters'))
+    await waitFor(() => expect(panel()).toHaveTextContent('Record rate limit90,000 records / min'))
+  })
+
+  it('is sent to the DLQ with its parameters and limits, in any state', async () => {
+    noApi()
+    const { user, store } = await renderAt(at(9)) // failed
+    await onSource('mock')
+    expect(screen.queryByText('Reason:')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Send to DLQ/ }))
+    expect(dialog()).toHaveTextContent('Send to the DLQ')
+    expect(screen.getByLabelText(/^tenant/)).toHaveValue('us-east')
+    expect(screen.getByLabelText(/Job rate limit/)).toHaveValue('120')
+    const records = screen.getByLabelText(/Record rate limit/)
+    expect(records).toHaveValue('6000')
+    await user.clear(records)
+    await user.type(records, '500')
+    await user.type(screen.getByLabelText(/^Reason/), 'CRM merge is fixed')
+    await user.click(within(dialog()).getByRole('button', { name: 'Queue run' }))
+    await toastSays(/^customer_sync queued for .* Open DLQ/)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    const { result } = renderHook(() => store.useStore((s) => s.dlq.at(-1)))
+    expect(result.current).toMatchObject({
+      pipeline_name: 'customer_sync',
+      job_payload: { tenant: 'us-east', dry_run: false },
+      rate_limit: 120,
+      record_rate_limit: 500,
+      reason: 'CRM merge is fixed',
+    })
+  })
+
   it('pauses a running run and resumes a paused one', async () => {
     noApi()
     const { user } = await renderAt(at(1))

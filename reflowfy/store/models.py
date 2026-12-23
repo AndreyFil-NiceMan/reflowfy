@@ -114,6 +114,8 @@ class Execution(Base):
     # What started it: one of store.states.ExecutionTrigger, written when the row is
     # created. None for executions from before the column.
     triggered_by: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    # Why it was started, in the words of whoever did (core.run_reason). Never logged.
+    reason: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     # Records of the execution's finished jobs (completed or deduplicated), added in the
     # commit that finishes each job (JobStore): what the source fetched, what reached the
     # destination, what steps dropped, and what content dedup dropped. A failed job's
@@ -178,6 +180,7 @@ class Execution(Base):
             "depth": self.depth or 0,
             "mode": self.mode,
             "triggered_by": self.triggered_by,
+            "reason": self.reason,
             "plan_complete": bool(self.plan_complete),
             **self.record_counts(),
             "hooks_fired_at": self.hooks_fired_at.isoformat() if self.hooks_fired_at else None,
@@ -354,6 +357,10 @@ class DLQJob(Base):
     status: Mapped[str] = mapped_column(String(50), default=DLQStatus.PENDING, index=True)
     retry_count: Mapped[int] = mapped_column(Integer, default=0)
     max_retries: Mapped[int] = mapped_column(Integer, default=5)
+    # The limits its run starts with (None: the pipeline's own; 0: no limit), and why.
+    rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    record_rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
@@ -380,6 +387,9 @@ class DLQJob(Base):
             "status": self.status,
             "retry_count": self.retry_count,
             "max_retries": self.max_retries,
+            "rate_limit": self.rate_limit,
+            "record_rate_limit": self.record_rate_limit,
+            "reason": self.reason,
             "error_message": self.error_message,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
@@ -403,6 +413,10 @@ class DLQJobArchive(Base):
     delay_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     retry_count: Mapped[int] = mapped_column(Integer, nullable=False)
     max_retries: Mapped[int] = mapped_column(Integer, nullable=False)
+    # The limits its run starts with (None: the pipeline's own; 0: no limit), and why.
+    rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    record_rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     archived_at: Mapped[datetime] = mapped_column(
@@ -420,6 +434,9 @@ class DLQJobArchive(Base):
             "delay_minutes": self.delay_minutes,
             "retry_count": self.retry_count,
             "max_retries": self.max_retries,
+            "rate_limit": self.rate_limit,
+            "record_rate_limit": self.record_rate_limit,
+            "reason": self.reason,
             "error_message": self.error_message,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "archived_at": self.archived_at.isoformat() if self.archived_at else None,

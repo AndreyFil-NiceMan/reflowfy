@@ -18,6 +18,7 @@ from reflowfy.contracts import (
     RetryFailedAnswer,
     SystemHealth,
 )
+from reflowfy.core.run_reason import RunReason
 
 __all__ = [
     "ChangeRateLimitsRequest",
@@ -73,6 +74,8 @@ class RunPipelineRequest(BaseModel):
     rate_limit: Optional[float] = Field(None, ge=0, strict=True)
     # Records sent per minute, every worker together; 0 = no record limit.
     record_rate_limit: Optional[float] = Field(None, ge=0, strict=True)
+    # Why the run is started; shown on the execution.
+    reason: RunReason = None
     execution_id: Optional[str] = None
     # Defaults to the EXECUTION_MODE env var. Any other string used to run distributed.
     mode: Optional[Literal["local", "distributed"]] = None

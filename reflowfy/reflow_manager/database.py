@@ -155,6 +155,14 @@ def _apply_column_migrations() -> None:
         "NOT NULL DEFAULT (timezone('UTC', statement_timestamp()))",
         # The span of the job that asked for a child run (observability.tracing)
         "ALTER TABLE pipeline_starts ADD COLUMN IF NOT EXISTS traceparent VARCHAR(64)",
+        # Why a run was started, and the limits and reason a DLQ job starts its run with
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS reason TEXT",
+        "ALTER TABLE dlq_jobs ADD COLUMN IF NOT EXISTS rate_limit DOUBLE PRECISION",
+        "ALTER TABLE dlq_jobs ADD COLUMN IF NOT EXISTS record_rate_limit DOUBLE PRECISION",
+        "ALTER TABLE dlq_jobs ADD COLUMN IF NOT EXISTS reason TEXT",
+        "ALTER TABLE dlq_jobs_archive ADD COLUMN IF NOT EXISTS rate_limit DOUBLE PRECISION",
+        "ALTER TABLE dlq_jobs_archive ADD COLUMN IF NOT EXISTS record_rate_limit DOUBLE PRECISION",
+        "ALTER TABLE dlq_jobs_archive ADD COLUMN IF NOT EXISTS reason TEXT",
         # Bulk retention deletes leave dead tuples; vacuum at 2% instead of the 20% default
         "ALTER TABLE jobs SET (autovacuum_vacuum_scale_factor = 0.02, "
         "autovacuum_analyze_scale_factor = 0.02)",

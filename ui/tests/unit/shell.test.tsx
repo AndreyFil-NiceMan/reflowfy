@@ -23,7 +23,7 @@ describe('the shell on the mock', () => {
     if (due > 0) expect(within(rail()).getByLabelText(`${due} due`)).toBeInTheDocument()
     expect(rail()).toHaveTextContent('Mock data.')
     expect(rail()).toHaveTextContent('reflowfy 1.1.14 (mock)')
-    expect(within(rail()).getByLabelText(/^Local time \d\d:\d\d$/)).toBeInTheDocument()
+    expect(within(rail()).queryByLabelText(/^Local time/)).not.toBeInTheDocument()
     const failing = EXECUTIONS.filter((e) => e.state === 'failed' && Date.parse(e.created_at) > Date.now() - 6 * 3600_000).length
     if (failing > 0) expect(within(rail()).getByRole('link', { name: /failed in the last 6 h/ })).toHaveAttribute('href', '/executions?state=failed')
   })
@@ -201,6 +201,23 @@ describe('before the first answer', () => {
     await act(async () => vi.advanceTimersByTimeAsync(3100))
     await onSource('live')
     expect(await screen.findByRole('heading', { name: 'Executions' })).toBeInTheDocument()
+  })
+
+  it('has a foot only while it has something to say', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi()
+    api.db.executions = []
+    const { container } = await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Overview' })).toBeInTheDocument())
+    expect(container.querySelector('.rail-foot')).toBeNull()
+
+    const heal = api.fail('GET', /^\/dlq\/jobs$/, 502, { error: 'The manager is unavailable' })
+    await act(async () => vi.advanceTimersByTimeAsync(20_000))
+    await waitFor(() => expect(container.querySelector('.rail-foot')).toHaveTextContent('Not updating.'))
+    heal()
+    await act(async () => vi.advanceTimersByTimeAsync(20_000))
+    await waitFor(() => expect(container.querySelector('.rail-foot')).toBeNull())
   })
 
   it('offers no sign-out where there is no sign-in', async () => {
