@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { CalendarClock, Play, Search } from 'lucide-react'
 import { pipelineSummaries, rangeAllowed, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
@@ -10,7 +10,6 @@ import { useHistory } from '../api/useHistory'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Plate, Spark, StateBadge } from '../components/bits'
 import { useLevel } from '../components/levels'
-import { Dialog } from '../components/overlays'
 import { ago, cronText, duration, num, rate } from '../lib/format'
 
 function lastRun(executions: Execution[], name: string) {
@@ -39,12 +38,8 @@ function Record({ of: h, loading }: { of: PipelineHistory | undefined; loading: 
 export function Pipelines() {
   const pipelines = useStore((s) => s.pipelines)
   const executions = useStore((s) => s.executions)
-  const [params, setParams] = useSearchParams()
-  const navigate = useNavigate()
   const [q, setQ] = useState('')
   const [kind, setKind] = useState<'all' | 'pull' | 'push' | 'scheduled'>('all')
-  const [pick, setPick] = useState('')
-  const picking = params.get('run') === '1'
   const { history } = useLevel()
   const maxDays = useMaxRangeDays()
   const range: RangeKey = rangeAllowed('7d', history, maxDays) ? '7d' : '24h'
@@ -173,35 +168,6 @@ export function Pipelines() {
           ))
         )}
       </section>
-
-      <Dialog
-        open={picking}
-        onClose={() => setParams({}, { replace: true })}
-        title="Which pipeline do you want to run?"
-        footer={
-          <>
-            <button className="btn" onClick={() => setParams({}, { replace: true })}>
-              Cancel
-            </button>
-            <button className="btn btn-primary" disabled={!pick} onClick={() => navigate(`/pipelines/${pick}/run`)}>
-              Continue to parameters
-            </button>
-          </>
-        }
-      >
-        <div className="field">
-          <label htmlFor="pick">Pipeline</label>
-          <select id="pick" className="select" value={pick} onChange={(e) => setPick(e.target.value)}>
-            <option value="">Choose a pipeline…</option>
-            {pipelines.map((p) => (
-              <option key={p.name} value={p.name}>
-                {p.folder}/{p.name}
-              </option>
-            ))}
-          </select>
-          <span className="hint">Next you fill in its parameters and choose the mode and rate limit.</span>
-        </div>
-      </Dialog>
     </>
   )
 }

@@ -27,17 +27,13 @@ for (const lesson of LESSONS) {
   })
 }
 
-test('the reader does the steps on the real page, and a dialog is not in the way', async ({ page }) => {
+test('the reader does the steps on the real page', async ({ page }) => {
   await open(page, '/')
   await page.getByRole('button', { name: 'Guide', exact: true }).click()
   await page.getByRole('button', { name: /^Run a pipeline/ }).click()
   const card = page.locator('.guide-card')
   await expect(card).toContainText('Choose a pipeline')
-  await page.getByRole('button', { name: 'Run pipeline' }).click()
-  const picker = page.getByRole('dialog', { name: 'Which pipeline do you want to run?' })
-  await expect(picker).toBeVisible()
-  await expect(card).toBeHidden()
-  await picker.getByLabel('Pipeline').selectOption('orders_to_kafka')
-  await picker.getByRole('button', { name: 'Continue to parameters' }).click()
+  await page.getByRole('link', { name: 'Run pipeline' }).click()
+  await page.locator('.pipe-row', { hasText: 'orders_to_kafka' }).getByRole('link', { name: 'Run', exact: true }).click()
   await expect(card).toContainText('Fill in its parameters')
 })
