@@ -1,5 +1,6 @@
 """`reflowfy deploy`: who wins between .env, deploy/values.yaml, options and --set."""
 
+import json
 import subprocess
 from pathlib import Path
 from typing import Any, Dict
@@ -142,6 +143,7 @@ class TestCredentialOrExistingSecret:
             ("{existingSecret: file}", "", ["--set", "auth.apiToken=set"], "set", ""),
             ("{apiToken: a, existingSecret: b}", "", [], None, None),  # the chart decides
             ("{}", "envs", [], None, "envs"),
+            ("{apiToken: '', existingSecret: ''}", "envs", [], None, "envs"),  # blank: nothing
             ("{apiToken: file}", "", ["--api-token-secret", "typed"], None, "typed"),
         ],
     )
@@ -153,6 +155,24 @@ class TestCredentialOrExistingSecret:
         assert set_map(calls[0]["cmd"]).get("auth.existingSecret") == secret
         sent = secrets(calls[0]) if token else {}
         assert sent.get("auth.apiToken") == token
+
+    @pytest.mark.parametrize(
+        "text, options, password, secret",
+        [
+            ("existingSecret: s", [], None, None),
+            ("host: h", ["--set", "postgresql.external.password=x"], "x", None),
+            ("existingSecret: s", ["--set", "postgresql.external.password=x"], "x", ""),
+            ("host: h", [], "env", None),
+        ],
+    )
+    def test_an_external_database(self, calls, monkeypatch, text, options, password, secret):
+        write(f"postgresql: {{enabled: false, external: {{{text}}}}}\n")
+        monkeypatch.setenv("DATABASE_URL", "postgresql://u:env@db/d")
+        result = deploy(*NO_SASL, *options)
+        assert result.exit_code == 0, result.output
+        assert set_map(calls[0]["cmd"]).get("postgresql.external.existingSecret") == secret
+        sent = secrets(calls[0]) if password else {}
+        assert sent.get("postgresql.external.password") == password
 
     def test_a_token_removed_with_set_is_no_token(self, calls):
         write("auth: {apiToken: file}\n")
@@ -260,8 +280,13 @@ class TestMistakes:
         [
             ("worker: {replicaCount: 3\n", "Could not read the values file deploy/values.yaml"),
             ("- worker\n", "must hold settings such as `worker:`"),
-            ("a: [\n  hunter2\nb: 'x\n", "deploy/values.yaml: line "),  # the line is not quoted
-            ("a: \x01\n", "it is not a UTF-8 text file"),
+            ("a: 1\nb: *hunter2\n", "line 2 is not valid YAML"),  # nothing of the line is shown
+            ("a: !hunter2 x\n", "line 1 is not valid YAML"),
+            ("worker: {keda.enabled: true}\n", "keda.enabled as nested settings, keda: {enabled"),
+            ("worker: {keda: {enabled: 'false'}}\n", "must be true or false, without quotes"),
+            ("postgresql: {primary: {persistence: }}\n", "persistence has no settings below it"),
+            ("observability:\n", "observability has no settings below it"),
+            ("a: \x01\n", "it is not valid YAML"),
             ("worker.keda.enabled: true\n", "nested settings, worker: {keda: {enabled: ...}}"),
             ("worker:\n", "deploy/values.yaml: worker has no settings below it"),
         ],
@@ -277,6 +302,9 @@ class TestMistakes:
         [
             ("kafka.sasl.password=ab,hunter2", "Write a comma inside a value as \\,"),
             ("x.env[0].password=hunter2", "put a credential inside a list in a values file"),
+            ("x[0].name=DB_PASSWORD,x[0].value=hunter2", "put a credential inside a list"),
+            ("x[0].value=http://u:hunter2@h", "put a credential inside a list"),
+            ("postgresql.primary.persistence=null", "name a setting below it"),
         ],
     )
     def test_a_credential_in_a_mistaken_set_is_not_shown(self, calls, option, reason):
@@ -291,6 +319,39 @@ class TestMistakes:
         shown = flat(deploy(*NO_SASL, "-f", "b.yaml", "-f", "c.yaml", "--dry-run"))
         assert "worker.keda.cooldownPeriod = 7 (c.yaml)" in shown and "extra.a = 1" in shown
         assert "pollingInterval" not in shown and "extra = " not in shown
+
+    def test_an_empty_section_in_a_later_file_changes_nothing(self, calls):
+        write("worker: {replicaCount: 3, image: {pullPolicy: Never}}\n")
+        write("worker: {image: {}}\n", "b.yaml")
+        write("worker: {}\n", "c.yaml")
+        assert deploy(*NO_SASL, "-f", "b.yaml", "-f", "c.yaml").exit_code == 0
+        sent = set_map(calls[0]["cmd"])
+        assert not {"worker.replicaCount", "worker.image.pullPolicy"} & set(sent)
+
+    def test_two_files_in_one_option(self, calls):
+        result = deploy(*NO_SASL, "-f", "a.yaml,b.yaml")
+        assert result.exit_code == 1 and "give each file its own --values" in flat(result)
+
+    def test_a_switch_named_like_a_credential_stays_a_switch(self, calls):
+        assert deploy(*NO_SASL, "--set", "postgresql.auth.usePasswordFiles=false").exit_code == 0
+        # In the secrets file it would be a text, which is "on" for the chart.
+        assert "postgresql.auth.usePasswordFiles=false" in sets(calls[0]["cmd"])
+
+    def test_a_password_in_an_address_is_a_credential(self, calls, monkeypatch):
+        write("observability: {otel: {endpoint: 'http://u:hunter2@o'}}\n")
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://other")
+        result = deploy(*NO_SASL, "--elastic-log-url", "http://u:hunter3@es:9200", "--dry-run")
+        assert secrets(calls[0]) == {"observability.elasticLog.url": "http://u:hunter3@es:9200"}
+        assert "hunter" not in result.output + " ".join(calls[0]["cmd"])
+
+    def test_a_text_where_deploy_has_settings_to_add(self, calls):
+        write("postgresql: {image: mine}\n")
+        result = deploy(*NO_SASL, "--postgres-image", "pg:1")
+        assert result.exit_code == 1 and "postgresql.image has no settings below" in flat(result)
+
+    def test_a_password_that_is_the_word_null(self, calls):
+        assert deploy(*BASE, "--kafka-password", "null").exit_code == 0
+        assert secrets(calls[0]) == {"kafka.sasl.password": "null"}
 
     def test_a_key_with_a_dot_in_its_name(self, calls):
         write("ingress: {annotations: {example.com/size: 1}}\n")
@@ -367,7 +428,7 @@ class TestDiskOfAnExistingDatabase:
         "now, text",
         [
             ("1Gi fast", "{persistence: {size: , storageClass: ''}}"),
-            ("1Gi fast", "{persistence: {enabled: true}}"),
+            ("1Gi fast", "{persistence: {size: ''}}"),
         ],
     )
     def test_a_blank_in_the_file_does_not_undo_it(self, calls, monkeypatch, now, text):
@@ -445,12 +506,16 @@ class TestDryRun:
 
 def test_credentials_in_lists_and_variables_are_hidden():
     listed = {"env": [{"name": "DB_PASSWORD", "value": "x"}, {"name": "A", "value": 1}], "on": [2]}
-    assert helm_values._masked([listed]) == [
+    assert json.loads(helm_values._masked([listed], "x")) == [
         {"env": [{"name": "DB_PASSWORD", "value": "***"}, {"name": "A", "value": 1}], "on": [2]}
     ]
-    manifest = "kind: Pod\nenv:\n  - name: MY_API_KEY\n    value: x1\n  - name: B\n    value: y1\n"
+    manifest = (
+        "kind: Pod\nenv:\n  - name: MY_API_KEY\n    value: x1\n"
+        "  - name: TLS_SECRET\n    value: |-\n      x2\n\n      x3\n"
+        "  - name: B\n    value: http://u:x4@h/y1\n"
+    )
     shown = helm_values.hide_secrets(manifest)
-    assert "x1" not in shown and "y1" in shown
+    assert not any(f"x{n}" in shown for n in range(1, 5)) and "@h/y1" in shown
 
 
 def test_every_setting_init_writes_is_one_of_the_chart():

@@ -10,13 +10,14 @@ import os
 import re
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Dict, List, NoReturn, Optional, Tuple, cast
+from typing import Any, Dict, List, NoReturn, Optional, Set, Tuple, cast
 
 import typer
 import yaml
 
 from reflowfy.cli import SHELL_ENV
-from reflowfy.cli.utils import console
+from reflowfy.cli.utils import console, get_package_path
+from reflowfy.core.secrets import mask_url_passwords_in_text
 
 #: Read by every deploy when the project has it; `reflowfy init` writes it.
 VALUES_FILE = Path("deploy") / "values.yaml"
@@ -41,7 +42,7 @@ _DEFAULT = "deploy's default"
 #: The name of an environment variable that holds a credential.
 _SECRET_NAME = re.compile(r"PASSWORD|TOKEN|SECRET|CREDENTIAL|API_?KEY", re.IGNORECASE)
 _SECRET_VARIABLE = re.compile(
-    rf"^(\s*- name: \"?\w*(?:{_SECRET_NAME.pattern})\w*\"?\n\s*value: ).*$",
+    rf"^( *- name: \"?\w*(?:{_SECRET_NAME.pattern})\w*\"?\n( *)value: ).*(?:\n(?:\2 +.*| *$))*",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -53,9 +54,22 @@ _UNITS.update({f"{unit}i": 1024**n for n, unit in enumerate("KMGTPE", 1)})
 
 def is_secret_key(key: str) -> bool:
     """A key whose value is a credential: judged by its last part, so the *name* of a
-    secret (``existingSecret``, ``imagePullSecrets[0].name``) is not one."""
+    secret (``existingSecret``, ``imagePullSecrets[0].name``) or of a key in one
+    (``existingSecretPasswordKey``) is not one."""
     leaf = _parts(key)[-1].lower()
-    return "password" in leaf or "token" in leaf
+    return ("password" in leaf or "token" in leaf) and not leaf.endswith("key")
+
+
+def _is_credential(key: str, value: Any) -> bool:
+    """Also a password inside a URL; not a switch such as ``usePasswordFiles: false``."""
+    text = str(value)
+    if is_secret_key(key):
+        return text.lower() not in ("true", "false")
+    return _without_passwords(text) != text
+
+
+def _without_passwords(text: str) -> str:
+    return mask_url_passwords_in_text(text) or ""
 
 
 def _parts(key: str) -> List[str]:
@@ -74,24 +88,27 @@ def read_values(path: Path) -> Dict[str, Any]:
     try:
         loaded: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.MarkedYAMLError as exc:
-        # Not the whole error: it quotes the line, which can hold a password.
-        line = f"line {exc.problem_mark.line + 1}: " if exc.problem_mark else ""
-        fail(f"Could not read the values file {path}: {line}{exc.problem}")
+        # Not what the error says: it quotes the line, which can hold a password.
+        line = f"line {exc.problem_mark.line + 1}" if exc.problem_mark else "it"
+        fail(
+            f"Could not read the values file {path}: {line} is not valid YAML. A text with "
+            "special characters needs 'single quotes' around it."
+        )
     except (OSError, ValueError, yaml.YAMLError) as exc:
-        reason = exc.strerror if isinstance(exc, OSError) else "it is not a UTF-8 text file"
+        reason = exc.strerror if isinstance(exc, OSError) else "it is not valid YAML"
         fail(f"Could not read the values file {path}: {reason}")
     if loaded is None:  # empty, or comments only: what `init` writes
         return {}
     if not isinstance(loaded, dict):
         fail(f"The values file {path} must hold settings such as `worker:`, not a list or a text.")
-    values = cast(Dict[str, Any], loaded)
-    for key in values:
-        if "." in str(key):  # Helm would ignore it without a word
-            nested = ": {".join(str(key).split("."))
-            fail(
-                f"{path}: write {key} as nested settings, {nested}: ...{'}' * str(key).count('.')}"
-            )
-    return values
+    return cast(Dict[str, Any], loaded)
+
+
+def chart_sections() -> Set[str]:
+    """The keys of the chart that hold other settings, such as ``worker.keda``."""
+    chart = get_package_path() / "helm" / "reflowfy" / "values.yaml"
+    keys = flatten(yaml.safe_load(chart.read_text(encoding="utf-8")))
+    return {key[: dot.start()] for key in keys for dot in re.finditer(r"(?<!\\)\.", key)}
 
 
 def fail(message: str) -> NoReturn:
@@ -111,9 +128,12 @@ def parse_set(pairs: str) -> List[Tuple[str, str]]:
                 "--set takes key=value, for example --set worker.replicaCount=3. "
                 "Write a comma inside a value as \\,"
             )
-        if is_secret_key(key) and "[" in key:
-            fail(f"--set {key.strip()}: put a credential inside a list in a values file instead.")
         parsed.append((key.strip(), value))
+    for key, value in parsed:
+        # The name beside `extraEnvVars[0].value` says what the value is.
+        name = dict(parsed).get(re.sub(r"\.value$", ".name", key), "")
+        if "[" in key and (_is_credential(key, value) or _SECRET_NAME.search(name)):
+            fail(f"--set {key}: put a credential inside a list in a values file instead.")
     return parsed
 
 
@@ -139,7 +159,11 @@ class HelmValues:
         self._env = {p.name: str(getattr(p, "envvar", None)) for p in ctx.command.params}
         self._from_files: Dict[str, Tuple[Any, str]] = {}
         for path in self.files:
+            if "," in str(path):
+                fail(f"--values {path}: give each file its own --values.")
             for key, value in flatten(read_values(path)).items():
+                if value == {} and any(old.startswith(f"{key}.") for old in self._from_files):
+                    continue  # adds nothing to what an earlier file has there
                 # A section replaces a value and the other way round, as in Helm.
                 for old in list(self._from_files):
                     if old.startswith(f"{key}.") or key.startswith(f"{old}."):
@@ -147,6 +171,27 @@ class HelmValues:
                 self._from_files[key] = (value, path.as_posix())
         self._set = [pair for option in set_options for pair in parse_set(option)]
         self._sent: Dict[str, Tuple[Any, str]] = {}
+        self._refuse_what_helm_ignores()
+
+    def _refuse_what_helm_ignores(self) -> None:
+        """Mistakes that Helm drops without a word, or answers with an error of its own code."""
+        sections = chart_sections()
+        for key, (value, path) in self._from_files.items():
+            if key in sections and not isinstance(value, dict):
+                _no_settings_below(path, key)
+            parent = ""
+            for part in re.split(r"(?<!\\)\.", key):
+                # A name with a slash is an annotation or a label.
+                if "\\." in part and "/" not in part and (not parent or parent in sections):
+                    names = _parts(part)[0].split(".")
+                    fail(
+                        f"{path}: write {'.'.join(names)} as nested settings, "
+                        f"{': {'.join(names)}: ...{'}' * (len(names) - 1)}"
+                    )
+                parent = f"{parent}.{part}" if parent else part
+        for key, _ in self._set:
+            if key in sections:
+                fail(f"--set {key}: name a setting below it, such as {key}.<setting>=<value>.")
 
     def _source(self, option: Optional[str]) -> str:
         """``--workers``, ``.env (WORKERS)``, ``environment (WORKERS)`` or `_DEFAULT`."""
@@ -179,6 +224,9 @@ class HelmValues:
 
     def is_on(self, key: str, value: bool, option: Optional[str] = None) -> bool:
         """`get` for an on/off setting: ``--set x=false`` is a text."""
+        chosen = self._from_files.get(key)
+        if chosen and isinstance(chosen[0], str):  # the chart takes any text for "on"
+            fail(f"{chosen[1]}: {key} must be true or false, without quotes.")
         return str(self.get(key, value, option)).lower() == "true"
 
     def flag(self, key: str, value: bool, option: str) -> bool:
@@ -191,13 +239,13 @@ class HelmValues:
         source = source or self._source(option)
         for parent, (held, path) in self._from_files.items():
             if key.startswith(f"{parent}.") and not isinstance(held, dict):
-                fail(f"{path}: {parent} has no settings below it. Add some, or remove the line.")
+                _no_settings_below(path, parent)
         chosen = self._chosen(key)
         if chosen is None or source.startswith("--"):
             self._sent[key] = (value, source)
             return
         if source != _DEFAULT and str(chosen[0]).lower() != str(value).lower():
-            shown = "" if is_secret_key(key) else f" = {chosen[0]}"
+            shown = "" if _is_credential(key, chosen[0]) else f" = {chosen[0]}"
             console.print(
                 f"ℹ️  {key}{shown} from {chosen[1]}; {source} is not used",
                 style="dim",
@@ -222,10 +270,11 @@ class HelmValues:
         self,
         key: str,
         value: Optional[str],
-        option: str,
+        option: Optional[str],
         secret_key: str,
         secret: Optional[str] = None,
         secret_option: Optional[str] = None,
+        source: str = "",
     ) -> bool:
         """Send a credential, or the name of the existing secret that holds it, whichever comes
         from the stronger place: the chart itself always prefers the secret. False: neither is
@@ -233,13 +282,18 @@ class HelmValues:
         by_value = self._strength(key, value, option)
         by_secret = self._strength(secret_key, secret, secret_option)
         if by_value > by_secret:
-            if value:
-                self.put(key, value, option)
+            self._send_credential(key, value, source or self._source(option), by_value)
             if by_secret:
                 self.keep(secret_key, "", f"{key} is used instead")
-        elif secret:
-            self.put(secret_key, secret, secret_option)
+        else:
+            self._send_credential(secret_key, secret, self._source(secret_option), by_secret)
         return bool(by_value or by_secret)
+
+    def _send_credential(self, key: str, value: Optional[str], source: str, strength: int) -> None:
+        if value and strength in (1, 3):  # also over a blank in a file, which sets nothing
+            self.keep(key, value, source)
+        elif value:
+            self.put(key, value, source=source)
 
     def put_env_settings(self) -> None:
         """The .env settings with no option of their own."""
@@ -257,16 +311,17 @@ class HelmValues:
         secrets: Dict[str, Any] = {}
         # Helm reads a backslash as an escape, so both it and the comma are escaped.
         ours = [
-            (key, re.sub(r"([\\,])", r"\\\1", str(value))) for key, (value, _) in self._sent.items()
+            (key, re.sub(r"([\\,])", r"\\\1", str(value)), False)
+            for key, (value, _) in self._sent.items()
         ]
-        for key, value in ours + self._set:
-            if value and is_secret_key(key):
+        for key, value, removes in ours + [(k, v, v == "null") for k, v in self._set]:
+            if value and _is_credential(key, value):
                 *parents, leaf = _parts(key)
                 node = secrets
                 for part in parents:
                     node = node.setdefault(part, {})
                 # A string, as with --set-string: a password of digits must not become a number.
-                node[leaf] = None if value == "null" else re.sub(r"\\(.)", r"\1", value)
+                node[leaf] = None if removes else re.sub(r"\\(.)", r"\1", value)
             else:
                 args += ["--set", f"{key}={value}"]
         return args, secrets
@@ -276,7 +331,7 @@ class HelmValues:
         final = {**self._from_files, **self._sent}
         final.update({key: (value, "--set") for key, value in self._set})
         return [
-            f"{key} = {'***' if is_secret_key(key) else _text(_masked(value))}  ({source})"
+            f"{key} = {_masked(value, key)}  ({source})"
             for key, (value, source) in sorted(final.items())
         ]
 
@@ -285,23 +340,31 @@ def env_source(name: str) -> str:
     return f"{'environment' if name in SHELL_ENV else '.env'} ({name})"
 
 
-def _masked(value: Any) -> Any:
+def _no_settings_below(path: str, key: str) -> NoReturn:
+    fail(f"{path}: {key} has no settings below it. Add some, or remove the line.")
+
+
+def _masked(value: Any, key: str) -> str:
+    """The value of a setting as a text, with the credentials in it hidden."""
+    if is_secret_key(key) and _is_credential(key, value):
+        return "***"
+    text = value if isinstance(value, str) else json.dumps(_masked_items(value), default=str)
+    return _without_passwords(text)
+
+
+def _masked_items(value: Any) -> Any:
     """A list or map from a values file with the credentials in it hidden, an environment
     variable (``{name: DB_PASSWORD, value: ...}``) included."""
     if isinstance(value, list):
-        return [_masked(item) for item in cast(List[Any], value)]
+        return [_masked_items(item) for item in cast(List[Any], value)]
     if not isinstance(value, dict):
         return value
     items = {str(key): item for key, item in cast(Dict[Any, Any], value).items()}
     hidden = "value" in items and _SECRET_NAME.search(str(items.get("name")))
     return {
-        key: "***" if is_secret_key(key) or (hidden and key == "value") else _masked(item)
+        key: "***" if is_secret_key(key) or (hidden and key == "value") else _masked_items(item)
         for key, item in items.items()
     }
-
-
-def _text(value: Any) -> str:
-    return value if isinstance(value, str) else json.dumps(value, default=str)
 
 
 def hide_secrets(manifests: str) -> str:
@@ -316,4 +379,4 @@ def hide_secrets(manifests: str) -> str:
                     secret[part] = {name: "***" for name in secret[part]}
             document = "\n" + yaml.safe_dump(secret, sort_keys=False)
         shown.append(document)
-    return _SECRET_VARIABLE.sub(r'\1"***"', "---".join(shown))
+    return _without_passwords(_SECRET_VARIABLE.sub(r'\1"***"', "---".join(shown)))

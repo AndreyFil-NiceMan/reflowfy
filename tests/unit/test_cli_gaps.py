@@ -97,12 +97,14 @@ def test_deploy_without_a_registry_does_not_blame_a_missing_env_file(
 def test_deploy_rejects_an_unparseable_database_url(
     calls: List[Any], monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    monkeypatch.setenv("DATABASE_URL", f"postgresql://u:{_DB_PW}@db:not-a-port/reflow")
+    # The error of urlparse would quote what it takes for the port: "hunt".
+    monkeypatch.setenv("DATABASE_URL", f"postgresql://u:hunt/{_DB_PW}@db:5432/reflow")
 
     result = deploy(*BASE, "--no-deploy-postgres")
 
     assert result.exit_code == 1
     assert "Failed to parse DATABASE_URL" in result.output
+    assert "hunt" not in result.output and _DB_PW not in result.output
     assert calls == []  # helm never ran
 
 

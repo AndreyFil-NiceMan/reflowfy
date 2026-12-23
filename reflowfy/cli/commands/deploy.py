@@ -606,14 +606,26 @@ def register(app: typer.Typer) -> None:
                     "username": url.username,
                     "password": url.password or "",
                 }
-            except Exception as e:
-                console.print(f"❌ Failed to parse DATABASE_URL: {e}", style="red")
-                raise typer.Exit(code=1)
+            except ValueError:
+                # Not what the error says: it can quote a part of the password.
+                fail(
+                    "Failed to parse DATABASE_URL. It looks like postgresql://user:password@host:"
+                    "5432/database, with a special character in the password written as %XX "
+                    "(/ is %2F)."
+                )
             if db_url:
+                source = env_source("DATABASE_URL")
+                password = str(external.pop("password"))
                 for key, part in external.items():
-                    values.put(
-                        f"postgresql.external.{key}", part, source=env_source("DATABASE_URL")
-                    )
+                    values.put(f"postgresql.external.{key}", part, source=source)
+                if not values.put_credential(
+                    "postgresql.external.password",
+                    password,
+                    None,
+                    "postgresql.external.existingSecret",
+                    source=source,
+                ):
+                    values.put("postgresql.external.password", "", source=source)
             host = values.get("postgresql.external.host", external["host"])
             port = values.get("postgresql.external.port", external["port"])
             console.print(f"🔗 Configuring external PostgreSQL: {host}:{port}", style="blue")

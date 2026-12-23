@@ -235,7 +235,7 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
 - name: LOG_DESTINATION
   value: {{ .Values.observability.logDestination | default "stdout" | quote }}
 - name: LOG_JSON
-  value: {{ .Values.observability.logJson | quote }}
+  value: {{ ne (toString .Values.observability.logJson) "false" | quote }}
 {{- with .Values.observability.elasticLog }}
 {{- if .url }}
 - name: ELASTIC_LOG_URL

@@ -130,9 +130,11 @@ def test_mistakes_stop_before_helm(project, tmp_path, work):
     for text, answer in (
         ("worker: {\n", "Could not read the values file"),
         ("- a\n", "must hold settings such as"),
-        ("a: \x01\n", "it is not a UTF-8 text file"),
+        ("a: \x01\n", "it is not valid YAML"),
         ("worker.replicaCount: 3\n", "worker: {replicaCount: ...}"),
         ("worker:\n", "worker has no settings below it"),
+        ("worker: {keda: {enabled: 'false'}}\n", "must be true or false, without quotes"),
+        ("busybox: {image: {}}\nglobal: {security: 1}\n", "global.security has no settings"),
     ):
         (work / "deploy/values.yaml").write_text(text)
         bad = project.cli(*PLAIN, cwd=work, env=env)
@@ -141,9 +143,16 @@ def test_mistakes_stop_before_helm(project, tmp_path, work):
     for option, answer in (
         ("worker", "--set takes key=value"),
         ("a[0].password=x", "put a credential inside a list in a values file"),
+        ("worker.keda=null", "name a setting below it"),
     ):
         odd = project.cli(*PLAIN, "--set", option, cwd=work, env=env)
         assert odd.code == 1 and answer in flat(odd), str(odd)
+    both = project.cli(*PLAIN, "-f", "a.yaml,b.yaml", cwd=work, env=env)
+    assert both.code == 1 and "give each file its own --values" in flat(both), str(both)
+    url = {"DATABASE_URL": "postgresql://u:hunt/er2@db:5432/d"}
+    bad = project.cli(*PLAIN, "--no-deploy-postgres", cwd=work, env={**env, **url})
+    assert bad.code == 1 and "Failed to parse DATABASE_URL" in flat(bad), str(bad)
+    assert "hunt" not in flat(bad), str(bad)
     assert not (tmp_path / "called").exists()
 
 
@@ -152,7 +161,7 @@ def test_a_credential_and_the_secret_that_replaces_it(project, tmp_path, work):
     env = _env(tmp_path)
     (work / "deploy/values.yaml").write_text("auth: {existingSecret: tok}\n")
     (work / "deploy/b.yaml").write_text("auth: 1\n")
-    (work / "deploy/c.yaml").write_text("auth: {existingSecret: other}\n")
+    (work / "deploy/c.yaml").write_text("auth: {existingSecret: other}\nworker: {}\n")
     files = ["-f", "deploy/b.yaml", "-f", "deploy/c.yaml"]
     done = project.cli(*PLAIN, *files, "--api-token", "t-e2e", cwd=work, env=env)
     assert done.code == 0 and "auth.existingSecret=" in _called(tmp_path), str(done)
@@ -166,6 +175,21 @@ def test_a_credential_and_the_secret_that_replaces_it(project, tmp_path, work):
     assert kept.code == 0 and "envs" not in " ".join(_called(tmp_path)), str(kept)
     typed = project.cli(*PLAIN, "--api-token-secret", "mine", cwd=work, env=env)
     assert "auth.existingSecret=mine" in _called(tmp_path), str(typed)
+
+
+def test_an_external_database_with_and_without_a_password(project, tmp_path, work):
+    env = {**_env(tmp_path), "DATABASE_URL": "postgresql://u:pw-e2e@db/d"}
+    (work / "deploy/values.yaml").write_text("worker: {replicaCount: 2}\n")
+    (work / "deploy/b.yaml").write_text("worker: {}\n")
+    asked = [*PLAIN, "--no-deploy-postgres", "-f", "deploy/b.yaml"]
+    done = project.cli(*asked, cwd=work, env=env)
+    assert done.code == 0 and "postgresql.external.host=db" in _called(tmp_path), str(done)
+    assert not any(a.startswith("worker.replicaCount=") for a in _called(tmp_path)), str(done)
+    assert "pw-e2e" not in " ".join(_called(tmp_path)) + flat(done), str(done)
+
+    env["DATABASE_URL"] = "postgresql://u@db/d"
+    without = project.cli(*asked, cwd=work, env=env)
+    assert "postgresql.external.password=" in _called(tmp_path), str(without)
 
 
 def test_the_database_route_follows_the_file(project, tmp_path, work):
