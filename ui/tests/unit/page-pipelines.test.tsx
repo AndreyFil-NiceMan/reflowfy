@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { PIPELINES } from '../../src/api/mockData'
 import { fakeApi, history, noApi, pipelineHistory } from './fakeApi'
@@ -44,21 +44,6 @@ describe('Pipelines on the mock', () => {
     await router.navigate('/pipelines')
     await user.click(screen.getAllByRole('link', { name: /Run/ }).find((a) => a.getAttribute('href')?.endsWith('/run'))!)
     expect(router.state.location.pathname).toMatch(/\/run$/)
-  })
-
-  it('asks which pipeline to run with ?run=1', async () => {
-    noApi()
-    const { user, router } = await renderAt('/pipelines?run=1')
-    await onSource('mock')
-    const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByRole('button', { name: 'Continue to parameters' })).toBeDisabled()
-    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
-    expect(router.state.location.search).toBe('')
-
-    await router.navigate('/pipelines?run=1')
-    await user.selectOptions(await screen.findByLabelText('Pipeline'), 'customer_sync')
-    await user.click(screen.getByRole('button', { name: 'Continue to parameters' }))
-    expect(router.state.location.pathname).toBe('/pipelines/customer_sync/run')
   })
 })
 
