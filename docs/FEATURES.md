@@ -116,7 +116,7 @@ class MyPipeline(AbstractPipeline[MyParams]):
 - `chunk(rows, size=N)` slices a list into job-sized lists.
 - `job(records, **params)` gives one job its own params (tenant, shard, id). They merge into that job's `runtime_params` only.
 - Jobs are written to Postgres in checkpoint groups of `CHECKPOINT_BATCH_SIZE`, in inserts of at most about 4 MiB (`PLAN_FLUSH_BYTES`); `plan_complete` is set only after the last job is saved.
-- Records returned from `define_jobs` travel inside the Kafka message, so keep them under about 1 MB. Return re-fetching sources for bigger payloads.
+- Records returned from `define_jobs` are saved in PostgreSQL with the job and travel inside its Kafka message. A job too large for a Kafka message (1 MiB by default) is sent as a reference, and the worker reads its records from PostgreSQL. Return re-fetching sources for large payloads all the same: they keep the database small. Upgrade the workers before the manager: an older worker skips such a message, and the job is sent again after `JOB_DISPATCH_LEASE_SECONDS`.
 
 ### Writing your own source
 
@@ -490,4 +490,4 @@ Install with `pip install "reflowfy[test]"`. Everything runs through the worker'
 
 ### Tunables (environment variables)
 
-`EXECUTION_MODE`, `PIPELINE_MODULE`, `MAX_IN_FLIGHT_JOBS` (1000), `CHECKPOINT_BATCH_SIZE`, `DRIVER_LEASE_SECONDS` (60), `JOB_HEARTBEAT_SECONDS` (30), `JOB_RUNNING_LEASE_SECONDS` (300), `JOB_DISPATCH_LEASE_SECONDS` (3600), `JOB_MAX_ATTEMPTS` (3), `TRANSFORM_CONCURRENCY` (16), `DESTINATION_POOL_IDLE_SECONDS` (300), `CONTENT_DEDUP_RETENTION_HOURS` (24), `CONTENT_DEDUP_PURGE_CHUNK_SIZE` (10,000), `HOOK_TIMEOUT_SECONDS` (60), `HOOK_SWEEP_INTERVAL_SECONDS` (300), `HOOK_SWEEP_WINDOW_HOURS` (24), `PIPELINE_START_POLL_SECONDS` (2), `PIPELINE_START_MAX_RECORDS` (10,000), `PIPELINE_START_MAX_DEPTH` (10), `REFLOWFY_API_TOKEN`, `DB_SESSION_KEEPALIVES`, `LOG_DESTINATION`, `REFLOWFY_NO_MENU`.
+`EXECUTION_MODE`, `PIPELINE_MODULE`, `MAX_IN_FLIGHT_JOBS` (1000), `CHECKPOINT_BATCH_SIZE`, `DRIVER_LEASE_SECONDS` (60), `JOB_HEARTBEAT_SECONDS` (30), `JOB_RUNNING_LEASE_SECONDS` (300), `JOB_DISPATCH_LEASE_SECONDS` (3600), `JOB_MAX_ATTEMPTS` (3), `JOB_TIMEOUT_SECONDS` (0: off), `TRANSFORM_CONCURRENCY` (16), `DESTINATION_POOL_IDLE_SECONDS` (300), `CONTENT_DEDUP_RETENTION_HOURS` (24), `CONTENT_DEDUP_PURGE_CHUNK_SIZE` (10,000), `EXECUTION_RETENTION_HOURS` (24), `DLQ_ARCHIVE_RETENTION_HOURS` (720), `HOOK_TIMEOUT_SECONDS` (60), `HOOK_SWEEP_INTERVAL_SECONDS` (300), `HOOK_SWEEP_WINDOW_HOURS` (24), `PIPELINE_START_POLL_SECONDS` (2), `PIPELINE_START_MAX_RECORDS` (10,000), `PIPELINE_START_MAX_DEPTH` (10), `REFLOWFY_API_TOKEN`, `DB_SESSION_KEEPALIVES`, `LOG_DESTINATION`, `REFLOWFY_NO_MENU`.

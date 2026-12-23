@@ -1,9 +1,14 @@
 """Database connection and session management."""
 
+import functools
+import inspect
 import logging
 import re
 import time
-from typing import Generator
+from typing import Any, Callable, Generator
+
+from fastapi.dependencies.models import Dependant
+from fastapi.routing import APIRoute
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import QueuePool
@@ -119,6 +124,8 @@ def _apply_column_migrations() -> None:
         "ON executions(parent_execution_id)",
         # start_pipeline chains: how many pipelines deep this run is
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS depth INTEGER NOT NULL DEFAULT 0",
+        # A started child's records are cleared once its plan is saved; their count stays
+        "ALTER TABLE pipeline_starts ADD COLUMN IF NOT EXISTS records_count INTEGER",
         # A PushPipeline's records: their count, and the list only for an end-of-run hook
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_count INTEGER",
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS pushed_records JSON",
@@ -196,3 +203,47 @@ def get_db() -> Generator[Session, None, None]:
         yield db
     finally:
         db.close()
+
+
+class DBRoute(APIRoute):
+    """The route class of every manager route: database work never holds up the service.
+
+    A route that takes a session (``get_db``, directly or through its manager):
+
+    - must be a plain ``def``, which FastAPI runs in its threadpool. An ``async def`` one
+      ran its queries on the event loop, so one slow query stopped every request,
+      ``/health`` included; declaring one is a ``TypeError`` at import;
+    - gives its connection back in the handler's own thread. FastAPI closes the session
+      only after the answer is encoded and sent, which needs another thread: with every
+      thread waiting for a connection, the ten requests holding one never got it, and the
+      manager stood still until the pool timed out.
+    """
+
+    def __init__(self, path: str, endpoint: Callable[..., Any], **kwargs: Any) -> None:
+        is_async = inspect.iscoroutinefunction(endpoint)
+        super().__init__(path, endpoint if is_async else _closing_session(endpoint), **kwargs)
+        if is_async and _uses_db(self.dependant):
+            raise TypeError(
+                f"{endpoint.__name__} ({path}) uses the database: declare it with `def`, not "
+                "`async def`, or its queries block the event loop"
+            )
+
+
+def _uses_db(dependant: Dependant) -> bool:
+    return any(d.call is get_db or _uses_db(d) for d in dependant.dependencies)
+
+
+def _closing_session(endpoint: Callable[..., Any]) -> Callable[..., Any]:
+    """``endpoint``, closing the session it was given (or its manager's) when it returns."""
+
+    @functools.wraps(endpoint)
+    def run(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return endpoint(*args, **kwargs)
+        finally:
+            for value in kwargs.values():
+                session = value if isinstance(value, Session) else getattr(value, "db", None)
+                if isinstance(session, Session):
+                    session.close()
+
+    return run

@@ -63,7 +63,8 @@ class _FakeEs:
             return {"fields": {}}
         return {"fields": {fields: {self.field_type: {"type": self.field_type}}}}
 
-    def search(self, body=None, size=10, index=None):
+    def search(self, body=None, size=10, index=None, allow_partial_search_results=None):
+        assert allow_partial_search_results is False
         if "aggs" in body:
             return self._aggregate(body)
         assert self.pits[body["pit"]["id"]], "search on a closed PIT"
@@ -74,6 +75,7 @@ class _FakeEs:
             (d for d in docs if d["v"] is not None), key=lambda d: (d["v"], d["id"]), reverse=rev
         )
         docs = valued + sorted((d for d in docs if d["v"] is None), key=lambda d: d["id"])
+        total = {"value": len(docs)}
         after = body.get("search_after")
         if after is not None:  # resume after the doc the cursor names (ids are unique)
             at = next(i for i, d in enumerate(docs) if d["id"] == after[1])
@@ -82,7 +84,7 @@ class _FakeEs:
             {"_source": {"v": d["v"], "id": d["id"]}, "sort": [d["v"], d["id"]]}
             for d in docs[:size]
         ]
-        return {"hits": {"hits": hits}}
+        return {"hits": {"total": total, "hits": hits}}
 
     def _aggregate(self, body):
         assert body["size"] == 0 and "pit" not in body  # counts only, no PIT

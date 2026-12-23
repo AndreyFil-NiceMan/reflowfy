@@ -15,6 +15,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.rate_limiter as rl_mod
+from reflowfy.store import token_bucket
 from reflowfy.store.models import Base, RateLimitState
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
 
@@ -43,7 +44,7 @@ class _Clock:
 @pytest.fixture
 def clock(monkeypatch) -> _Clock:
     c = _Clock()
-    monkeypatch.setattr(rl_mod, "utc_now", lambda: c.now)
+    monkeypatch.setattr(token_bucket, "utc_now", lambda: c.now)
     monkeypatch.setattr(rl_mod, "time", SimpleNamespace(time=c.time, sleep=c.sleep))
     return c
 

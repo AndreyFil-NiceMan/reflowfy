@@ -6,19 +6,19 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func, case, desc
 
-from reflowfy.reflow_manager.database import get_db
+from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.store.models import Execution, Job, DLQJob, DLQJobArchive
 from reflowfy.store.states import DLQStatus, ExecutionState, JobState
 from reflowfy.core.secrets import mask_error_text
 
-router = APIRouter(prefix="/stats", tags=["Stats"])
+router = APIRouter(prefix="/stats", tags=["Stats"], route_class=DBRoute)
 
 
 # ===== 1. Global Overview =====
 
 
 @router.get("/overview")
-async def get_overview_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
+def get_overview_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
     """
     Global dashboard statistics across all pipelines.
 
@@ -90,7 +90,7 @@ async def get_overview_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
 
 
 @router.get("/pipelines")
-async def get_pipeline_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
+def get_pipeline_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
     """
     Statistics grouped by pipeline name.
 
@@ -172,7 +172,7 @@ async def get_pipeline_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
 
 
 @router.get("/pipelines/{pipeline_name}")
-async def get_pipeline_detail(
+def get_pipeline_detail(
     pipeline_name: str,
     limit: int = Query(10, ge=1),
     db: Session = Depends(get_db),
@@ -300,7 +300,7 @@ async def get_pipeline_detail(
 
 
 @router.get("/failures")
-async def get_failure_stats(
+def get_failure_stats(
     pipeline_name: Optional[str] = None,
     limit: int = Query(20, ge=1),
     db: Session = Depends(get_db),
@@ -355,7 +355,7 @@ async def get_failure_stats(
 
 
 @router.get("/dlq")
-async def get_dlq_stats(
+def get_dlq_stats(
     pipeline_name: Optional[str] = None,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:

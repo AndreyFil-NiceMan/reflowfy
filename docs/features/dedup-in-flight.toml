@@ -27,6 +27,8 @@ unit = [
     "tests/unit/test_dedup_in_flight.py::test_a_job_whose_execution_ended_does_not_wait",
     "tests/unit/test_dedup_in_flight.py::test_a_job_taken_over_meanwhile_is_left_alone",
     "tests/unit/test_dedup_in_flight.py::test_a_wait_count_that_cannot_be_read_starts_over",
+    "tests/unit/test_dedup_in_flight.py::test_a_wait_stands_when_the_cleanup_after_it_times_out",
+    "tests/unit/test_dedup_in_flight.py::test_a_waiting_job_stores_no_character_postgresql_refuses",
 ]
 e2e = [
     "tests/e2e/test_dedup_overlap.py::test_a_run_waits_for_the_one_that_holds_its_records",
@@ -39,7 +41,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_dedup_overlap.py::test_the_overlapping_run_sends_what_the_failed_one_did_not",
     "tests/e2e_distributed/test_dedup_overlap.py::test_many_runs_at_once_send_each_record_once_though_some_fail",
 ]
-e2e_exempt = { "reflowfy/worker/job_store.py:825-830" = "a PostgreSQL deadlock between two takeovers of abandoned claims cannot be forced from outside; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:845-851" = "needs PostgreSQL to fail between two of the job's statements; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:886" = "the job is taken from its worker between its claim and its wait: a stalled worker; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:903-910" = "the execution ends in the milliseconds between the job's claim and its wait; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:919-928" = "the same two races, after the write; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/execution/content_dedup.py:186-187" = "needs a worker that dies while its run is paused or failed; unit-tested in tests/unit/test_dedup_in_flight.py" }
+e2e_exempt = { "reflowfy/worker/job_store.py:972-977" = "a PostgreSQL deadlock between two takeovers of abandoned claims cannot be forced from outside; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:992-998" = "needs PostgreSQL to fail between two of the job's statements; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:1033" = "the job is taken from its worker between its claim and its wait: a stalled worker; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:1050-1057" = "the execution ends in the milliseconds between the job's claim and its wait; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:1066-1067" = "the same two races, after the write; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/worker/job_store.py:1070-1076" = "the same two races, after the write; unit-tested in tests/unit/test_dedup_in_flight.py", "reflowfy/execution/content_dedup.py:186-187" = "needs a worker that dies while its run is paused or failed; unit-tested in tests/unit/test_dedup_in_flight.py" }
 
 [cover.observability]
 logs = ["dedup_waiting", "dedup_waits_read_error"]

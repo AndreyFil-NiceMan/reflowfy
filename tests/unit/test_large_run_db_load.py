@@ -475,3 +475,37 @@ def test_resuming_a_push_run_uses_the_rate_its_plan_saved(db, monkeypatch, overr
     runner.resume_execution("p6", rate_limit_override=override)
 
     assert seen == [expected]
+
+
+def test_large_payloads_are_loaded_a_few_jobs_at_a_time(db: Session, monkeypatch):
+    from reflowfy.reflow_manager import job_manager
+
+    ExecutionManager(db).create_execution("big", "p", {})
+    jobs = JobManager(db)
+    jobs.create_jobs(
+        [
+            {
+                "execution_id": "big",
+                "job_id": f"b{n}",
+                "job_payload": {"rows": "x" * 1000},
+                "batch_number": n,
+            }
+            for n in range(6)
+        ]
+    )
+    monkeypatch.setattr(job_manager, "DISPATCH_FETCH_BYTES", 2500)
+    assert [j.job_id for j in jobs.get_pending_jobs("big", limit=10)] == ["b0", "b1"]
+    monkeypatch.setattr(job_manager, "DISPATCH_FETCH_BYTES", 10)
+    assert [j.job_id for j in jobs.get_pending_jobs("big", limit=10)] == ["b0"]
+
+
+def test_postgres_is_asked_for_the_stored_size_not_the_payload(monkeypatch):
+    from unittest.mock import MagicMock
+
+    session = MagicMock()
+    session.get_bind.return_value.dialect.name = "postgresql"
+    session.query.return_value.filter.return_value.order_by.return_value.limit.return_value.all.return_value = (
+        []
+    )
+    assert JobManager(session).get_pending_jobs("e", limit=5) == []
+    assert "pg_column_size(jobs.job_payload)" in str(session.query.call_args.args[1])

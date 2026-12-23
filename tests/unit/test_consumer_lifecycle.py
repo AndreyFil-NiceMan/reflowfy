@@ -276,7 +276,7 @@ class TestConsumeLoop:
         assert consumer.events.count("commit") == 1
         assert "Job failed; recorded to DB" in logs
 
-    @pytest.mark.parametrize("version", [None, 1, 3, "2"])
+    @pytest.mark.parametrize("version", [None, 1, 4, "2"])
     async def test_wrong_schema_version_is_rejected_and_committed(self, fake_kafka, version):
         worker = _worker()
         job = _job("old")

@@ -138,3 +138,19 @@ class TestInstrumentFastapi:
         monkeypatch.setattr(otel_fastapi.FastAPIInstrumentor, "instrument_app", staticmethod(boom))
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://apm:4318")
         tracing.instrument_fastapi(FastAPI())  # must not raise
+
+
+def test_flush_sends_the_buffered_spans_and_does_nothing_when_tracing_is_off(monkeypatch) -> None:
+    waited: List[int] = []
+
+    class _Provider:
+        def force_flush(self, timeout_millis: int) -> bool:
+            waited.append(timeout_millis)
+            return True
+
+    monkeypatch.setattr(tracing.trace, "get_tracer_provider", _Provider)
+    tracing.flush_tracing()
+    monkeypatch.setattr(tracing.trace, "get_tracer_provider", object)
+    tracing.flush_tracing()
+
+    assert waited == [5000]

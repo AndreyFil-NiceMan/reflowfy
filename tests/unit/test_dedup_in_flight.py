@@ -5,6 +5,7 @@ job used to drop the claimed records and finish; when the first job then failed,
 left to send them. Now it waits for that job's outcome. Real worker, real (SQLite) rows.
 """
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, List
@@ -13,6 +14,7 @@ import pytest
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from reflowfy import SkipRecord, transformation
 from reflowfy.core.exceptions import PermanentDestinationError
 from reflowfy.execution.content_dedup import SENT, RecordsInFlight, claim_record_hashes
 from reflowfy.observability import metrics
@@ -345,3 +347,39 @@ async def test_a_wait_count_that_cannot_be_read_starts_over(caplog) -> None:
     finally:
         await worker.close()
     assert _events(caplog, "dedup_waits_read_error")
+
+
+async def test_a_wait_stands_when_the_cleanup_after_it_times_out(
+    db, db_file, monkeypatch, caplog
+) -> None:
+    caplog.set_level(logging.INFO)
+    monkeypatch.setenv("JOB_TIMEOUT_SECONDS", "1")
+    destination = _Sent()
+    monkeypatch.setattr(destination, "close", lambda: asyncio.sleep(60))
+    _register(monkeypatch, destination)
+    _add_job(db, "first", state="running")
+    await _hold(db_file, "first", 2)
+    assert await _run(db_file, _small(2)) is True
+    assert _events(caplog, "job_timed_out") and not _events(caplog, "job_failed")
+    assert (_job(db).state, _job(db).stats["dedup_waits"]) == ("pending", 1)
+
+
+async def test_a_waiting_job_stores_no_character_postgresql_refuses(
+    db, db_file, monkeypatch
+) -> None:
+    @transformation("dedup_wait_skips_one", per_record=True)
+    def skip_second(record: Any, params: Any) -> Any:
+        if record["id"] == 1:
+            raise SkipRecord("bad\x00value")
+        return record
+
+    @transformation("dedup_wait_whole_batch")  # so the job is transformed whole, not per slice
+    def whole(records: Any, params: Any) -> Any:
+        return records
+
+    _register(monkeypatch, _Sent(), [skip_second(), whole()])
+    _add_job(db, "first", state="running")
+    await _hold(db_file, "first", 1)
+    assert await _run(db_file, _payload(dedup_check=True)) is True
+    assert _job(db).stats["dedup_waits"] == 1
+    assert "badvalue" in str(_job(db).stats["record_skip_reasons"])

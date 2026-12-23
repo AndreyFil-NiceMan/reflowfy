@@ -303,7 +303,8 @@ class PipelineScheduler(PeriodicTask):
         A manual trigger isn't tied to one particular named schedule, so this
         pushes out every schedule belonging to the pipeline — preventing the
         scheduler from immediately re-running any of them right after a
-        manual run via the API.
+        manual run via the API. One already due is left for the poll: its cron run
+        has not started yet, and pushing it out here lost it without a trace.
         The caller is responsible for committing the session.
         """
         schedules = (
@@ -311,6 +312,7 @@ class PipelineScheduler(PeriodicTask):
             .filter(
                 PipelineSchedule.pipeline_name == pipeline_name,
                 PipelineSchedule.enabled == ScheduleEnabled.TRUE,
+                PipelineSchedule.next_run_at > triggered_at,
             )
             .all()
         )

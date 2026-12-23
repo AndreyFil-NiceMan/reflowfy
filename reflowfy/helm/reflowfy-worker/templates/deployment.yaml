@@ -23,6 +23,8 @@ spec:
         env:
           - name: REFLOWFY_PARK_CHUNKS
             value: {{ .Values.parkChunks | quote }}
+          - name: JOB_TIMEOUT_SECONDS
+            value: {{ .Values.jobTimeoutSeconds | default 0 | quote }}
           - name: DB_POOL_SIZE
             value: {{ .Values.dbPool.size | quote }}
           - name: DB_MAX_OVERFLOW

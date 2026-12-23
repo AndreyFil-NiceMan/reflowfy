@@ -16,6 +16,7 @@ from typing import (
     cast,
 )
 
+from reflowfy.core.async_utils import await_user_code
 from reflowfy.core.record_rate import (
     RecordRateNotSupported,
     current_pacer,
@@ -242,10 +243,12 @@ class BaseDestination(ABC):
         # failed attempt already wrote (reflowfy.destinations.delivered).
         with one_send(self):
             await retry_async(
-                lambda: self.send(records, metadata),
+                lambda: await_user_code(self.send(records, metadata)),
                 self.retry_config,
                 step=f"destination:{type(self).__name__}",
                 defaults=destination_defaults,
+                # A per-record API send retries each request itself.
+                final=lambda e: isinstance(e, DestinationError) and e.retried_by is self,
             )
 
     def __repr__(self) -> str:

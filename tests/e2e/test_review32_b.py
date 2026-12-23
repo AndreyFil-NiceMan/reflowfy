@@ -16,11 +16,10 @@ stack's Elasticsearch (``reflowfy-logs-*``, ``LOG_DESTINATION=elastic``).
    plans, before any request;
 4. a ``kafka_destination`` record that is not JSON fails the job naming its type, not its
    value;
-5. ``kafka_destination``: the producer refuses the third of three messages on hand-over;
-   the retries send only that one (the first two arrive once each, and the
-   ``destination_retry_resumed`` log says 2 already written); a per-record
-   ``api_destination`` whose first record fails lets the three requests in flight finish
-   (the retry does not send them again) and starts no new one;
+5. ``kafka_destination``: the third of three messages is over ``max_request_size``, so the
+   job fails at once with none of them written (it used to write the first two, then retry
+   the third); a per-record ``api_destination`` whose first record fails every attempt lets
+   the three requests in flight finish and starts no new one;
 6. a ``RecordDestination`` whose instance sets ``concurrency = 0`` fails the job;
 7. the ``job_failed`` log line of a job whose error quotes a database URL, and the
    exception logged with it, have the password masked.
@@ -314,30 +313,23 @@ async def _resume_topic_values(run: str, expected: int) -> List[int]:
     return found
 
 
-async def test_a_kafka_retry_sends_only_the_message_not_acknowledged(
+async def test_a_kafka_message_too_large_fails_the_job_with_nothing_written(
     manager: httpx.Client,
 ) -> None:
     run = _run_key("kresume")
 
-    execution_id, job = await asyncio.to_thread(
+    _, job = await asyncio.to_thread(
         _one_job, manager, "e2e_r32b_kafka_resume", {"run": run}, "failed"
     )
 
     message = job["error_message"] or ""
-    assert "record 3 of 3" in message and "MessageSizeTooLarge" in message, job
+    assert "record 3 of 3 is" in message and "over max_request_size (4096)" in message, job
+    assert "xxx" not in message, job
     stats: Dict[str, Any] = job["stats"] or {}
-    assert stats["step_retries"] == {"destination:KafkaDestination": 2}, stats
-    # Each retry sent the whole job again: the two acknowledged messages arrived 3 times.
-    assert sorted(await _resume_topic_values(run, expected=2)) == [0, 1]
-    lines = await asyncio.to_thread(_log_docs, execution_id, "destination_retry_resumed")
-    assert len(lines) == 2, lines  # both retries
-    for line in lines:
-        assert line["destination"] == "kafka_destination", line
-        assert line["records_already_written"] == 2, line
-        assert line["records_resent"] == 1, line
-        assert "kafka_destination retry sends 1 of 3 records (2 already written)" in (
-            line["message"]
-        ), line
+    # Two retries of a message no retry can shrink, after the other two were written.
+    assert "step_retries" not in stats, stats
+    assert stats["error_type"] == "PermanentDestinationError", stats
+    assert await _resume_topic_values(run, expected=0) == []
 
 
 def test_a_per_record_failure_lets_requests_in_flight_finish_and_starts_no_more(
@@ -347,16 +339,14 @@ def test_a_per_record_failure_lets_requests_in_flight_finish_and_starts_no_more(
 
     execution_id, job = _one_job(manager, "e2e_r32b_in_flight", {"run": run}, "failed")
 
-    # Four at a time: item 0 fails at once while 1-3 are held 1.5 s. Those three finish
-    # (cancelling them would leave them unmarked, and the retry would send them again),
-    # no new request starts; the retry sends 0 and 4-6 the same way, then gives up.
+    # Four at a time: item 0 fails both its attempts at once while 1-3 are held 1.5 s.
+    # Those three finish (the server has them already) and no new request starts.
     assert "record 1 of 12" in (job["error_message"] or ""), job
     received = sorted(int(r["item_id"]) for r in _items(run))
-    assert received == [1, 2, 3, 4, 5, 6], received
-    (line,) = _log_docs(execution_id, "destination_retry_resumed")
-    assert line["destination"] == "api_destination", line
-    assert line["records_already_written"] == 3, line
-    assert line["records_resent"] == 9, line
+    assert received == [1, 2, 3], received
+    assert job["stats"]["step_retries"] == {"destination:ApiDestination": 1}, job["stats"]
+    (line,) = _log_docs(execution_id, "api_requests_retried")
+    assert (line["requests"], line["requests_retried"]) == (12, 1), line
 
 
 # ---------------------------------------------------------------------------

@@ -11,14 +11,20 @@ import time
 from dataclasses import dataclass, replace
 import traceback
 from functools import cached_property
-from typing import Any, Callable, Dict, List, Optional, cast
+from typing import Any, Callable, Coroutine, Dict, List, Optional, cast
 
 
 import httpx
 
 from reflowfy.worker.rate_budget import BudgetClient
-from reflowfy.core.async_utils import call_hook
-from reflowfy.core.exceptions import failure_type, pipeline_step
+from reflowfy.core.async_utils import await_user_code, call_hook
+from reflowfy.core.exceptions import (
+    ForcedExit,
+    JobTimeoutError,
+    UserCodeError,
+    failure_type,
+    pipeline_step,
+)
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
 from reflowfy.core.record_rate import RecordRateStopped, delivery_scope
@@ -42,6 +48,7 @@ from reflowfy.execution.record_rate import (
     HeldTokens,
     JobPacer,
     RateOf,
+    Take,
     cached_rate_of,
     database_error_fields,
     database_give_back,
@@ -64,10 +71,11 @@ from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import extract_and_attach
 from reflowfy.sources.step_fetch import count_fetches, job_fetches
 from reflowfy.store.states import JobState
-from reflowfy.store.token_bucket import record_bucket_key
+from reflowfy.store.token_bucket import Grant, record_bucket_key
 
 from reflowfy.worker.job_stats import JobStats, report_steps
-from reflowfy.worker.job_store import PAUSED_EXECUTION, JobWrite
+from reflowfy.worker import job_timeout
+from reflowfy.worker.job_store import PAUSED_EXECUTION, ClaimAbandoned, JobWrite
 from reflowfy.worker.parking import (
     JobParking,
     ParkPlan,
@@ -137,6 +145,14 @@ class WorkerExecutor(JobParking):
     5. Rate limiting
     6. Update job status directly in PostgreSQL (async)
     """
+
+    #: The event loop's threads, when JOB_TIMEOUT_SECONDS is set.
+    _job_threads: Optional[job_timeout.JobThreads] = None
+
+    @cached_property
+    def _left_behind(self) -> List[Callable[[], bool]]:
+        """Whether each thing a timed-out job left behind still runs."""
+        return []
 
     @staticmethod
     def record_job_metrics(pipeline: str, stats: JobStats) -> None:
@@ -266,8 +282,12 @@ class WorkerExecutor(JobParking):
                         return await self._execute_job_inner(
                             job_payload, stats, execution_id, job_id, pipeline_name
                         )
+        except ClaimAbandoned:
+            stats.not_run = True
+            raise
         finally:
-            self.record_job_metrics(pipeline_name, stats)
+            if not stats.not_run:
+                self.record_job_metrics(pipeline_name, stats)
 
     @cached_property
     def _record_rates(self) -> RateOf:
@@ -344,16 +364,27 @@ class WorkerExecutor(JobParking):
         if per_minute is None:
             return None
         wanted = tokens()
+        take: Take = (
+            BudgetClient(self._budget_client, stats)
+            if stats.scheduler_url
+            else database_take(self._async_session)
+        )
+
+        async def uncounted_take(key: str, want: int) -> Optional[Grant]:
+            with job_timeout.not_counted():  # it may queue for its turn
+                return await take(key, want)
+
+        async def uncounted_sleep(seconds: float) -> None:
+            with job_timeout.not_counted():
+                await asyncio.sleep(seconds)
+
         pacer = JobPacer(
             key,
             stats.record_rate_limit or 0.0,
-            (
-                BudgetClient(self._budget_client, stats)
-                if stats.scheduler_url
-                else database_take(self._async_session)
-            ),
+            uncounted_take,
             wanted,
             held=None if stats.scheduler_url else self._held_tokens,
+            sleep=uncounted_sleep,
         )
         expected, limit = pacer.expected_seconds(), max_poll_seconds()
         if expected > 0.8 * limit:
@@ -770,12 +801,9 @@ class WorkerExecutor(JobParking):
         job_id: str,
         pipeline_name: str,
     ) -> bool:
-        """Fetch the slice, transform, write to destination, report to Postgres."""
+        """Claim the job, run it, and report to Postgres."""
         # job_id/execution_id/pipeline_name are bound onto every record here by the
         # log_context() the caller entered — no need to pass them per call.
-        claimed_record_hashes: List[bytes] = []
-        claimed_for: Dict[int, List[bytes]] = {}  # per destination group, for optional ones
-        destination: Any = None
         heartbeat: Optional["asyncio.Task[None]"] = None
 
         try:
@@ -810,7 +838,122 @@ class WorkerExecutor(JobParking):
             # short (a dead worker is noticed in minutes) without re-running a job that
             # is merely long.
             heartbeat = asyncio.create_task(self._heartbeat_job(job_id, stats.claim_token))
+            return await self._run_job(
+                self._run_claimed_job(job_payload, stats, execution_id, job_id, pipeline_name),
+                stats,
+            )
+        except ClaimAbandoned:
+            raise
+        except Exception as e:
+            # The claim failed, or the job's code cancelled it: _run_claimed_job records
+            # every other failure itself.
+            return await self._record_failure(
+                job_payload, stats, execution_id, job_id, pipeline_name, e
+            )
+        finally:
+            if heartbeat is not None:
+                heartbeat.cancel()
+                # Let it actually stop: cancelled mid-write, it still held a database
+                # connection while the job (and close()) went on. asyncio.wait never
+                # raises the task's CancelledError, and an outer cancel still propagates.
+                await asyncio.wait({heartbeat})
 
+    async def _run_job(self, work: Coroutine[Any, Any, bool], stats: JobStats) -> bool:
+        """Run a claimed job in a task of its own, and tell who cancelled it.
+
+        This task cancelled: the worker is stopping, and the job stops with it, its row left
+        for another delivery. Only the job's task cancelled: the pipeline's code did it (a
+        future it had cancelled, say). That used to look like a stop: it ended the worker,
+        and then every worker that took the job after it.
+
+        A job past ``JOB_TIMEOUT_SECONDS`` is cancelled too, and raises ``JobTimeoutError``.
+        """
+        limit = self._job_timeout
+        clock = job_timeout.JobClock() if limit else None
+        if limit and self._job_threads is None:
+            self._new_job_threads()
+        in_job = job_timeout.job_clock.set(clock)
+        job = asyncio.ensure_future(work)
+        job_timeout.job_clock.reset(in_job)
+        try:
+            while not job.done():
+                left = limit - clock.elapsed() if clock is not None else None
+                if left is not None and left <= 0:
+                    await self._stop_overdue(job, limit)
+                    if stats.outcome_saved:  # only its cleanup hung
+                        return stats.success
+                    raise JobTimeoutError(
+                        f"The job ran for more than {limit:g}s (JOB_TIMEOUT_SECONDS) and was stopped"
+                    )
+                await asyncio.wait({job}, timeout=None if left is None else max(left, 0.05))
+        except asyncio.CancelledError:
+            # asyncio.run ending cancels every task, this one's job too: once is enough (a
+            # second cancel cut its cleanup short). Python 3.10 cannot tell.
+            if not getattr(job, "cancelling", int)():
+                job.cancel()
+            await asyncio.wait({job})  # it gives back its dedup claims and closes
+            raise
+        try:
+            return job.result()
+        except asyncio.CancelledError as exc:
+            raise UserCodeError(exc) from exc
+
+    @cached_property
+    def _job_timeout(self) -> float:
+        return job_timeout.job_timeout_seconds()
+
+    def _new_job_threads(self) -> None:
+        self._job_threads = job_timeout.JobThreads()
+        asyncio.get_running_loop().set_default_executor(self._job_threads)
+
+    async def _stop_overdue(self, job: "asyncio.Future[bool]", limit: float) -> None:
+        """Cancel a job past its time limit. What it leaves running is in ``_left_behind``."""
+        threads = self._job_threads
+        assert threads is not None
+        logger.error(
+            "Job timed out after %gs (JOB_TIMEOUT_SECONDS); stopping it (%d threads busy)",
+            limit,
+            threads.busy,
+            extra={
+                "event": "job_timed_out",
+                "timeout_seconds": limit,
+                "busy_threads": threads.busy,
+                "stuck_at": threads.where(),
+            },
+        )
+        # Its threads may all be taken for good: what is left to do gets new ones.
+        self._new_job_threads()
+        self._left_behind.append(lambda: threads.busy > 0)
+        job.add_done_callback(lambda done: done.cancelled() or done.exception())  # retrieved
+        job.cancel()
+        await asyncio.wait({job}, timeout=job_timeout.CANCEL_GRACE_SECONDS)
+        if not job.done():
+            self._left_behind.append(lambda: not job.done())
+
+    async def is_stuck(self) -> bool:
+        """Whether code of a job that timed out still runs: only a new process is rid of it."""
+        give_up = time.monotonic() + job_timeout.THREAD_GRACE_SECONDS
+        while any(running() for running in self._left_behind):
+            if time.monotonic() >= give_up:
+                return True
+            await asyncio.sleep(0.05)
+        self._left_behind = []
+        return False
+
+    async def _run_claimed_job(
+        self,
+        job_payload: Dict[str, Any],
+        stats: "JobStats",
+        execution_id: str,
+        job_id: str,
+        pipeline_name: str,
+    ) -> bool:
+        """Fetch the slice, transform, write to destination, record the outcome."""
+        claimed_record_hashes: List[bytes] = []
+        claimed_for: Dict[int, List[bytes]] = {}  # per destination group, for optional ones
+        destination: Any = None
+
+        try:
             metadata = job_payload.get("metadata", {})
             source_descriptor: Dict[str, Any] = job_payload.get("source") or {}
 
@@ -1135,42 +1278,9 @@ class WorkerExecutor(JobParking):
             await self._update_job_in_db(execution_id, job_id, stats)
             return True
 
-        except Exception as e:
-            # Stored on the job and served by the API: a database error's traceback
-            # repeats the statement's bound values, which error_message leaves out.
-            tb_str = mask_error_text(traceback.format_exc())
-            # Served by /executions/{id}/jobs as stats.error and shipped with the log: an
-            # error quoting a database URL carried its password in clear in both.
-            error_text = mask_error_text(str(e))
-            logger.error(
-                "Job failed: %s",
-                error_text,
-                exc_info=True,
-                extra={"event": "job_failed", "error_type": failure_type(e)},
-            )
-
-            # Both the summary and the full traceback are kept on the job.
-            stats.success = False
-            stats.error = error_text
-            stats.error_type = failure_type(e)
-            stats.error_traceback = tb_str
-            stats.end_time = time.time()
-
-            if claimed_record_hashes:
-                await self._release_claims(claimed_record_hashes, job_id)
-            self._drop_starts(pipeline_name, "the job failed")
-
-            if (stats.scheduler_url or stats.record_rate_limit) and stats.claim_token is None:
-                # No ownership proof. Leave the row for lease recovery.
-                return False
-            # Failed, or back to pending when the pipeline's job_retry retries this error.
-            await self._finish_failed_job(job_payload, execution_id, job_id, stats, e)
-
-            return False
-
-        except BaseException:
-            # Shutdown mid-job (SIGTERM's SystemExit, or the task cancelled on a
-            # scale-down/rollout) bypasses `except Exception`. Release the claim so the
+        except (asyncio.CancelledError, GeneratorExit, ForcedExit):
+            # The worker is stopping mid-job (a second SIGTERM, or its task cancelled), or
+            # the job's code cancelled it (_run_job tells which). Release the claim so the
             # redelivered message runs again; left held, the redelivery was marked
             # deduplicated and the unwritten rest of the job was silently lost.
             if claimed_record_hashes:
@@ -1182,22 +1292,67 @@ class WorkerExecutor(JobParking):
                     pass  # the original shutdown below is what matters
             raise
 
+        except BaseException as e:
+            # Any other BaseException too: raised by the pipeline's code, it must not take
+            # the worker down.
+            if claimed_record_hashes:
+                await self._release_claims(claimed_record_hashes, job_id)
+            if not isinstance(e, Exception):
+                e = UserCodeError(e)
+            return await self._record_failure(
+                job_payload, stats, execution_id, job_id, pipeline_name, e
+            )
+
         finally:
-            if heartbeat is not None:
-                heartbeat.cancel()
-                # Let it actually stop: cancelled mid-write, it still held a database
-                # connection while the job (and close()) went on. asyncio.wait never
-                # raises the task's CancelledError, and an outer cancel still propagates.
-                await asyncio.wait({heartbeat})
             # Always release the per-job destination's resources (e.g. the
             # Kafka producer started during health_check/send). Without this,
             # every job leaks a broker connection and a background sender task.
             if destination is not None:
                 try:
-                    await destination.close()
+                    await await_user_code(destination.close())
                 except Exception as close_err:
                     logger.warning(
                         "Failed to close destination: %s",
                         close_err,
                         extra={"event": "destination_close_error"},
                     )
+
+    async def _record_failure(
+        self,
+        job_payload: Dict[str, Any],
+        stats: "JobStats",
+        execution_id: str,
+        job_id: str,
+        pipeline_name: str,
+        e: Exception,
+    ) -> bool:
+        """Record why the job failed: ``failed``, or ``pending`` when job_retry retries it."""
+        # Stored on the job and served by the API: a database error's traceback
+        # repeats the statement's bound values, which error_message leaves out.
+        tb_str = mask_error_text(traceback.format_exc())
+        # Served by /executions/{id}/jobs as stats.error and shipped with the log: an
+        # error quoting a database URL carried its password in clear in both.
+        error_text = mask_error_text(str(e))
+        logger.error(
+            "Job failed: %s",
+            error_text,
+            exc_info=True,
+            extra={"event": "job_failed", "error_type": failure_type(e)},
+        )
+
+        # Both the summary and the full traceback are kept on the job.
+        stats.success = False
+        stats.error = error_text
+        stats.error_type = failure_type(e)
+        stats.error_traceback = tb_str
+        stats.end_time = time.time()
+
+        self._drop_starts(pipeline_name, "the job failed")
+
+        if (stats.scheduler_url or stats.record_rate_limit) and stats.claim_token is None:
+            # No ownership proof. Leave the row for lease recovery.
+            return False
+        # Failed, or back to pending when the pipeline's job_retry retries this error.
+        await self._finish_failed_job(job_payload, execution_id, job_id, stats, e)
+
+        return False

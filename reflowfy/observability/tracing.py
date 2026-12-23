@@ -41,6 +41,13 @@ def init_tracing(service_name: str = "reflowfy") -> None:
     _initialized = True
 
 
+def flush_tracing(timeout_ms: int = 5000) -> None:
+    """Send the spans still buffered, for a process that ends without its exit handlers."""
+    flush = getattr(trace.get_tracer_provider(), "force_flush", None)  # none when disabled
+    if flush is not None:
+        flush(timeout_ms)
+
+
 def instrument_fastapi(app: Any) -> None:
     """Auto-instrument a FastAPI app (no-op if tracing disabled or lib missing)."""
     if not os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"):
