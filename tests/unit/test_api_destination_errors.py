@@ -8,6 +8,7 @@
   when the destination is pooled.
 """
 
+import asyncio
 import email.utils
 import logging
 import time
@@ -56,9 +57,11 @@ def transport(monkeypatch: pytest.MonkeyPatch) -> Callable[[Handler], List[httpx
 def sleeps(monkeypatch: pytest.MonkeyPatch) -> List[float]:
     """Every asyncio.sleep the retry loop asked for, without waiting."""
     waited: List[float] = []
+    real_sleep = asyncio.sleep
 
     async def fake_sleep(seconds: float, *args: Any, **kwargs: Any) -> None:
         waited.append(seconds)
+        await real_sleep(0)  # the pool's sweeper sleeps in a loop: never yielding, it hung here
 
     monkeypatch.setattr("asyncio.sleep", fake_sleep)
     return waited

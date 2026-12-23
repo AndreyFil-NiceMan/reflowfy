@@ -8,12 +8,14 @@ from types import FrameType
 from typing import Optional
 
 from reflowfy.store.db_settings import database_url as env_database_url
+from reflowfy.core.exceptions import ForcedExit
 from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
 from reflowfy.observability import metrics
 from reflowfy.observability.logging import setup_logging
 from reflowfy.observability.tracing import init_tracing
 from reflowfy.worker.consumer import KafkaJobConsumer
+from reflowfy.worker.job_timeout import job_timeout_seconds
 
 from prometheus_client import start_http_server
 from reflowfy.store.leases import JobLeases
@@ -49,6 +51,8 @@ def main() -> None:
 
     kafka = KafkaSettings.from_env()
     JobLeases.from_env().warn_if_inconsistent(logger)
+    if job_timeout := job_timeout_seconds():  # a bad value stops the worker here
+        logger.info("Jobs time out after %gs", job_timeout, extra={"event": "service_config"})
     database_url = env_database_url()
 
     # Database host only — never log credentials.
@@ -91,7 +95,7 @@ def main() -> None:
             logger.warning(
                 "Second shutdown signal, exiting now", extra={"event": "shutdown_forced"}
             )
-            sys.exit(1)
+            raise ForcedExit(1)
         logger.info(
             "Shutdown signal received; finishing the current job, then stopping",
             extra={"event": "shutdown_drain"},

@@ -2,7 +2,7 @@
 errors and retrying its failed jobs.
 
 The manager owns executions; this forwards to its ``GET /executions``,
-``PATCH /executions/{id}/rate-limit``, ``GET /executions/{id}/errors`` and
+``PATCH /executions/{id}/rate-limit``, ``GET /executions/{id}/errors[/page]`` and
 ``POST /executions/{id}/retry-failed`` with the API token, as the schedule routes do. The
 manager's 404, 409 or 422 is passed on (per route); anything else that is not a success
 (or no answer) is a 502.
@@ -125,13 +125,37 @@ _ERRORS_ROUTE = "/executions/{execution_id}/errors"
 
 
 @router.get(_ERRORS_ROUTE)
-async def execution_errors(execution_id: str) -> Any:
-    """The execution's failed jobs, with their error messages.
+async def execution_errors(
+    execution_id: str,
+    limit: int = Query(1000, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+) -> Any:
+    """The execution's failed jobs with their error messages, oldest first, at most 1000.
 
-    A failed run's ``error_message`` points here; it was served by the manager only.
+    A failed run's ``error_message`` points here. ``limit``/``offset`` page through the
+    rest; ``/errors/page`` also says whether there is more.
     """
     path = f"/executions/{quote(execution_id, safe='')}/errors"
-    return await _forward("GET", path, _ERRORS_ROUTE, {404})
+    query: Dict[str, Any] = {"limit": limit, "offset": offset}
+    return await _forward("GET", path, _ERRORS_ROUTE, {404}, params=query)
+
+
+_ERRORS_PAGE_ROUTE = "/executions/{execution_id}/errors/page"
+
+
+@router.get(_ERRORS_PAGE_ROUTE)
+async def execution_errors_page(
+    execution_id: str,
+    limit: int = Query(100, ge=1, le=1000),
+    cursor: Optional[str] = Query(None, max_length=4096),
+) -> Any:
+    """One page of the failed jobs: ``items``, and the ``next_cursor`` that gets the next
+    page (null on the last one)."""
+    path = f"/executions/{quote(execution_id, safe='')}/errors/page"
+    query: Dict[str, Any] = {"limit": limit}
+    if cursor is not None:
+        query["cursor"] = cursor
+    return await _forward("GET", path, _ERRORS_PAGE_ROUTE, {404, 422}, params=query)
 
 
 _RETRY_ROUTE = "/executions/{execution_id}/retry-failed"

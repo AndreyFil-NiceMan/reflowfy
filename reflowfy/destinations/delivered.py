@@ -42,6 +42,11 @@ def _positions(owner: object) -> Optional[Set[int]]:
     return scope[1]
 
 
+def in_one_send(owner: object) -> bool:
+    """Whether this runs inside ``owner``'s retrying send, not a bare ``send()``."""
+    return _positions(owner) is not None
+
+
 def mark_written(owner: object, position: int) -> None:
     """Record that ``owner`` had the record at ``position`` acknowledged."""
     written = _positions(owner)

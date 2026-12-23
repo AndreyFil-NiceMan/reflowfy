@@ -21,9 +21,14 @@ from typing import (
 )
 
 from reflowfy.core.authoring_checks import HookResultError, refuse_none
-from reflowfy.core.exceptions import SkipJob, SkipRecord
+from reflowfy.core.exceptions import SkipJob, SkipRecord, error_name
 from reflowfy.core.query_loader import QueryLoaderMixin
-from reflowfy.core.async_utils import wait_for
+from reflowfy.core.async_utils import (
+    await_user_code,
+    call_user_code,
+    run_in_thread,
+    wait_for,
+)
 from reflowfy.core.retry import RetryConfig, retry_async, retry_sync
 from reflowfy.core.record_steps import (
     count_skip_reason,
@@ -379,9 +384,11 @@ class RecordTransformation(AsyncTransformation):
 
     async def _call_one(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
         if self.timeout is None:
-            return await self.apply_record(record, runtime_params)
+            return await await_user_code(self.apply_record(record, runtime_params))
         try:
-            return await wait_for(lambda: self.apply_record(record, runtime_params), self.timeout)
+            return await wait_for(
+                lambda: await_user_code(self.apply_record(record, runtime_params)), self.timeout
+            )
         except asyncio.TimeoutError as exc:
             # The bare asyncio.TimeoutError says nothing on its own.
             raise TimeoutError(f"timed out after {self.timeout}s") from exc
@@ -408,7 +415,7 @@ class RecordTransformation(AsyncTransformation):
             log_record_skipped(logger, self.name, index, str(exc), exc.extra)
             return _Skipped(str(exc))
         if self.on_error == "skip":
-            return _Skipped(type(exc).__name__)
+            return _Skipped(error_name(exc))
         raise RecordFailure(index, record, exc) from exc
 
     @staticmethod
@@ -513,14 +520,14 @@ class SyncRecordTransformation(RecordTransformation):
         return 1
 
     async def _apply_all(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
-        return await asyncio.to_thread(self._apply_all_sync, records, runtime_params)
+        return await run_in_thread(self._apply_all_sync, records, runtime_params)
 
     def _apply_all_sync(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
         results: List[Any] = []
         for index, record in enumerate(records):
             try:
                 result = retry_sync(
-                    lambda: self.apply_record_sync(record, runtime_params),
+                    lambda: call_user_code(self.apply_record_sync, record, runtime_params),
                     self.retry,
                     step=self.name,
                     log_level=logging.DEBUG,

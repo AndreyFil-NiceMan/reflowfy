@@ -4,9 +4,10 @@
 # pyright: reportTypedDictNotRequiredAccess=false
 """AWS S3 source with pagination support."""
 
+import inspect
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, cast
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from reflowfy.core.literal import literal
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.sources.base import BaseSource
@@ -17,6 +18,16 @@ from reflowfy.core.health import log_unhealthy
 from reflowfy.observability.logging import get_logger
 
 logger = get_logger(__name__)
+
+# What a read raises: an answer that is an error, and (BotoCoreError) no whole answer: a
+# timeout, a dropped connection, a body cut short.
+_READ_ERRORS = (ClientError, BotoCoreError)
+
+# Keyword arguments of boto3's client() a source passes on beside its own parameters.
+CLIENT_SETTINGS = frozenset(inspect.signature(cast(Any, boto3).Session.client).parameters) - {
+    "self",
+    "service_name",
+}
 
 
 class S3ContentError(SourceError, ValueError):
@@ -43,7 +54,7 @@ class S3Source(BaseSource):
     """
 
     # Hidden in API responses; pass it as secret("ENV") to keep it out of job messages.
-    secret_fields = ("aws_secret_access_key",)
+    secret_fields = ("aws_secret_access_key", "aws_session_token")
 
     def __init__(
         self,
@@ -73,8 +84,15 @@ class S3Source(BaseSource):
             aws_secret_access_key: AWS secret key (uses env if not provided)
             region_name: AWS region
             endpoint_url: Custom endpoint URL (for S3-compatible services)
-            **kwargs: Additional boto3 client params
+            **kwargs: Additional boto3 client params (``aws_session_token``,
+                ``verify``, ``use_ssl``…); a name boto3 does not take raises
         """
+        unknown = sorted(set(kwargs) - CLIENT_SETTINGS - {"keys"})  # keys: from split()
+        if unknown:
+            raise TypeError(
+                f"s3_source: unknown setting {', '.join(unknown)}; it takes its own parameters "
+                f"and those of boto3.client ({', '.join(sorted(CLIENT_SETTINGS))})"
+            )
         config = {
             "bucket": bucket,
             "prefix": prefix,
@@ -94,25 +112,21 @@ class S3Source(BaseSource):
     def _get_client(self) -> "S3Client":
         """Get or create S3 client."""
         if self._client is None:
-            # Every argument passed explicitly: boto3.client is typed by overloads on
-            # the literal service name, and a **kwargs splat matches none of them —
-            # which makes the returned client (and everything derived from it) Unknown.
             key_id = self.config.get("aws_access_key_id") or None
             key = self.config["aws_secret_access_key"] if key_id else None
             region = self.config["region_name"]
-            endpoint = self.config.get("endpoint_url") or None
+            settings: Dict[str, Any] = {
+                **{k: v for k, v in self.config.items() if k in CLIENT_SETTINGS},
+                "region_name": region,
+                "aws_access_key_id": key_id,
+                "aws_secret_access_key": key,
+                "endpoint_url": self.config.get("endpoint_url") or None,
+            }
 
             def create() -> "S3Client":
-                client: "S3Client" = cast(Any, boto3).client(
-                    "s3",
-                    region_name=region,
-                    aws_access_key_id=key_id,
-                    aws_secret_access_key=key,
-                    endpoint_url=endpoint,
-                )
+                client: "S3Client" = cast(Any, boto3).client("s3", **settings)
                 return client
 
-            settings = [region, key_id, key, endpoint]
             shared = shared_client(self, settings, create, lambda client: client.close())
             if shared is not None:
                 return shared
@@ -138,7 +152,7 @@ class S3Source(BaseSource):
         try:
             response = client.get_object(Bucket=bucket, Key=key)
             body = response["Body"].read()
-        except ClientError as e:
+        except _READ_ERRORS as e:
             raise SourceError("s3", f"Failed to read object {key}: {e}", e)
 
         if content_type == "json" and not body.strip():
@@ -249,7 +263,7 @@ class S3Source(BaseSource):
 
             return records
 
-        except ClientError as e:
+        except _READ_ERRORS as e:
             raise SourceError("s3", f"Failed to fetch data: {e}", e)
 
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["S3Source"]:
@@ -307,7 +321,8 @@ def s3_source(
         ...     content_type="json"
         ... )
 
-    ``retry`` (a :class:`RetryConfig`) retries a failed fetch inside the job.
+    ``retry`` (a :class:`RetryConfig`) retries a failed fetch inside the job. Other
+    keyword arguments go to ``boto3.client`` (``aws_session_token``, ``verify``…).
     """
     return S3Source(
         bucket=bucket,

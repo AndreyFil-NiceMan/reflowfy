@@ -8,11 +8,14 @@ all start executions. Each used to check the pipeline and its params in its own 
 
 import logging
 import threading
+import time
 from typing import Any, Callable, Dict, Optional
 
 from sqlalchemy.orm import Session
 
 from reflowfy.reflow_manager.execution import ExecutionManager
+from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.store.db_errors import TRANSIENT_DB_ERRORS, next_backoff
 from reflowfy.store.states import ExecutionState
 
 logger = logging.getLogger(__name__)
@@ -100,7 +103,7 @@ def start_in_background(
                 "Building the runner failed",
                 extra={"event": "dispatch_failed", "execution_id": execution_id},
             )
-            _fail_unstarted(execution_id, str(exc), log)
+            _fail_unstarted(execution_id, str(exc) or type(exc).__name__, log)
             return
         drive_execution(
             runner.execution_manager.db,
@@ -114,15 +117,62 @@ def start_in_background(
     threading.Thread(target=drive, name=f"run-{execution_id[:12]}", daemon=True).start()
 
 
+def fail_run(db: Session, execution_id: str, error: str, log: logging.Logger) -> None:
+    """End a run that raised as ``failed``, in a way ``/retry-failed`` can bring back.
+
+    The jobs of a finished plan that no worker started fail with it, carrying the same
+    error: they stayed ``pending`` under a failed run, where /retry-failed (failed jobs
+    only), /resume and /cancel all refused it. The jobs of a plan cut short are cancelled:
+    part of a plan is never run, so that run has to be started again.
+
+    The jobs go first: if the second write is lost, the run is still open and settles as
+    failed, while the other way round it would be failed with its jobs pending again. Tried
+    until the database answers: a run left ``running`` with nobody behind it never ended.
+    """
+    backoff = 0.0
+    while True:
+        try:
+            db.rollback()
+            manager, jobs = ExecutionManager(db), JobManager(db)
+            execution = manager.get_execution(execution_id)
+            if execution is not None and execution.plan_complete:
+                failed = jobs.fail_unstarted_jobs(execution_id, f"The run stopped: {error}")
+                if failed:
+                    log.warning(
+                        "Failed %d unstarted job(s) with their run; /retry-failed runs them",
+                        failed,
+                        extra={
+                            "event": "jobs_failed_with_run",
+                            "execution_id": execution_id,
+                            "jobs_failed": failed,
+                        },
+                    )
+            else:
+                jobs.cancel_unstarted_jobs(execution_id)
+            manager.update_execution_state(execution_id, ExecutionState.FAILED, error_message=error)
+            return
+        except TRANSIENT_DB_ERRORS:
+            backoff = next_backoff(backoff)
+            log.warning(
+                "Database error marking the execution failed; retrying in %.0fs",
+                backoff,
+                exc_info=True,
+                extra={
+                    "event": "execution_mark_failed_retry",
+                    "execution_id": execution_id,
+                    "retry_in_s": backoff,
+                },
+            )
+            time.sleep(backoff)
+
+
 def _fail_unstarted(execution_id: str, message: str, log: logging.Logger) -> None:
     from reflowfy.reflow_manager.database import SessionLocal
 
     try:
         db = SessionLocal()
         try:
-            ExecutionManager(db).update_execution_state(
-                execution_id, ExecutionState.FAILED, error_message=message
-            )
+            fail_run(db, execution_id, message, log)
         finally:
             db.close()
     except Exception:
@@ -147,7 +197,7 @@ def drive_execution(
     ``make_runner(db)`` builds what runs it (a ``ReflowManager`` or ``PipelineRunner``);
     ``run_kwargs`` go to its ``run_pipeline_jobs``. Anything that goes wrong, building
     the runner included, is logged (``dispatch_failed``) and ends the execution
-    ``failed`` with the error as its message. Never raises: it is the body of a
+    ``failed`` with the error as its message (:func:`fail_run`). Never raises: it is the body of a
     background thread or task.
     """
     try:
@@ -167,10 +217,7 @@ def drive_execution(
             },
         )
         try:
-            db.rollback()
-            ExecutionManager(db).update_execution_state(
-                execution_id, ExecutionState.FAILED, error_message=str(exc)
-            )
+            fail_run(db, execution_id, str(exc) or type(exc).__name__, log)
         except Exception:
             log.exception(
                 "Failed to mark execution as failed",

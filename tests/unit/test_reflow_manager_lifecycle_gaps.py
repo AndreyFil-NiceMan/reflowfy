@@ -65,11 +65,16 @@ def test_main_serves_the_app_on_the_configured_address(monkeypatch: pytest.Monke
         "run",
         lambda app, host, port, log_config: served.append((app, host, port, log_config)),
     )
+    # Nothing after the server: Python's own shutdown failed the job in hand of local runs.
+    ended: List[Any] = []
+    monkeypatch.setattr(app_module.logging, "shutdown", lambda: ended.append("logs flushed"))
+    monkeypatch.setattr(app_module.os, "_exit", ended.append)
     monkeypatch.setenv("HOST", "127.0.0.1")
     monkeypatch.setenv("PORT", "9101")
 
     app_module.main()
 
+    assert ended == ["logs flushed", 0]
     ((app, host, port, log_config),) = served
     assert (app, host, port) == (app_module.app, "127.0.0.1", 9101)
     assert log_config["handlers"]["access"]["filters"] == ["redact_query"]

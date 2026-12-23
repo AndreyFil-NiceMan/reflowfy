@@ -288,6 +288,8 @@ class _PlanningCluster:
         return {"fields": {"k": {"keyword": {}}}}
 
     def search(self, body: Any, **kwargs: Any) -> Any:
+        if body.get("track_total_hits"):  # a snapshot plan's count
+            return {"hits": {"total": {"value": 3}, "hits": []}}
         self.pages += 1
         if "aggs" in body:
             buckets = [{"key": {"k": VALUES[0]}, "doc_count": 1}] if self.pages < 3 else []

@@ -93,5 +93,5 @@ async def test_supervisor_lifetime(monkeypatch, mode):
     before = asyncio.all_tasks()
     async with sup.supervise(Mock()):
         started = asyncio.all_tasks() - before
-        assert len(started) == int(mode == "distributed")
+        assert len(started) == 1  # local mode too: it fails plans whose planner is gone
     assert all(t.done() for t in started)
