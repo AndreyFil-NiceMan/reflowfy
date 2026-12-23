@@ -340,8 +340,11 @@ class TestChangingTheRateMidRun:
         paced = [j for j in jobs if j["stats"].get("record_rate_limit") == 300]
         assert len(paced) >= 3, jobs
         assert all(j["stats"]["record_rate_tokens"] == 10 for j in paced)
-        # 10 records from one token at 5 a second take about 1.8 s.
-        assert all(j["stats"]["record_rate_wait_seconds"] >= 1.0 for j in paced), paced
+        # The paced records arrive at 5 a second, after at most a second's worth in the bucket
+        # (the job rate alone would let all 50 out in about 4 s). Not the jobs' own waits: on a
+        # busy machine the sends take so long that the tokens are there already.
+        span = _span([r["at"] for r in _items(run_key)])
+        assert span >= (10 * len(paced) - 5) / 5, (span, paced)
 
     def test_raising_the_job_rate_dispatches_the_rest_at_once(self, manager, run_key):
         # 8 jobs at 6 a minute (one every 10 s) would take over a minute.
