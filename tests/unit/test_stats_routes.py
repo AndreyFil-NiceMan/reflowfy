@@ -4,7 +4,7 @@ Each endpoint is checked on an empty database, on a database holding executions 
 every state, and with its pipeline filter, asserting that the counts add up.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict
 
@@ -365,3 +365,113 @@ def test_a_limit_below_one_is_a_422_not_a_500(client, mixed, path, params):
     response = client.get(path, params=params)
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["query", "limit"]
+
+
+# ----- since: hourly counts and error groups -------------------------------------------
+
+
+def utc_now() -> datetime:
+    """This process's now, as naive UTC (sqlite's clock is this process's too)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _recent(db: Session) -> None:
+    now = utc_now()
+    _execution(db, "r1", "alpha", "failed", 0)
+    _execution(db, "r2", "beta", "failed", 0)
+    for job_id, eid, state, kind in (
+        ("r-a", "r1", "failed", "KeyError"),
+        ("r-b", "r1", "completed", None),
+        ("r-c", "r2", "failed", "KeyError"),
+        ("r-d", "r2", "failed", "TimeoutError"),
+    ):
+        db.add(
+            Job(
+                job_id=job_id,
+                execution_id=eid,
+                job_payload={},
+                batch_number=1,
+                state=state,
+                completed_at=now - timedelta(minutes=5),
+                stats={"error_type": kind, "records_input": 4} if kind else {"records_input": 4},
+            )
+        )
+    db.add(
+        Job(
+            job_id="r-old",
+            execution_id="r1",
+            job_payload={},
+            batch_number=1,
+            state="failed",
+            completed_at=now - timedelta(days=3),
+            stats={"error_type": "KeyError"},
+        )
+    )
+    db.commit()
+
+
+def test_overview_since_adds_hourly_counts(client, db):
+    _recent(db)
+    since = (utc_now() - timedelta(hours=2)).isoformat()
+
+    body = client.get("/stats/overview", params={"since": since}).json()
+
+    assert body["since"] == since
+    hours = [h["hour"] for h in body["hourly"]]
+    assert hours[0] == since[:13] + ":00:00"  # the hour `since` falls in
+    assert hours[-1] == utc_now().isoformat()[:13] + ":00:00"  # the hour in progress
+    assert sum(h["failed"] for h in body["hourly"]) == 3
+    assert sum(h["completed"] for h in body["hourly"]) == 1
+    assert sum(h["records_in"] for h in body["hourly"]) == 16
+    assert "hourly" not in client.get("/stats/overview").json()
+
+
+def test_since_more_than_31_days_back_is_422(client):
+    since = (utc_now() - timedelta(days=40)).isoformat() + "+00:00"
+    for path in ("/stats/overview", "/stats/errors"):
+        response = client.get(path, params={"since": since})
+        assert response.status_code == 422 and "31 days" in response.json()["detail"]
+
+
+def test_since_is_bounded_on_the_databases_clock(client, monkeypatch):
+    """The bound is counted back from the database's now, the clock the buckets are cut on:
+    with the database a year behind this process, 30 days before its now is still allowed."""
+    from reflowfy.reflow_manager import stats_routes
+
+    db_now = utc_now() - timedelta(days=365)
+    monkeypatch.setattr(stats_routes, "database_now", lambda db: db_now)
+    allowed = (db_now - timedelta(days=30)).isoformat()
+    refused = (db_now - timedelta(days=32)).isoformat()
+    for path in ("/stats/overview", "/stats/errors"):
+        assert client.get(path, params={"since": allowed}).status_code == 200
+        assert client.get(path, params={"since": refused}).status_code == 422
+
+
+def test_error_groups_across_executions(client, db):
+    _recent(db)
+
+    every = client.get("/stats/errors").json()
+    assert every["since"] is None and every["total_failed_jobs"] == 4
+    assert [(g["error_type"], g["count"]) for g in every["groups"]] == [
+        ("KeyError", 3),
+        ("TimeoutError", 1),
+    ]
+
+    since = (utc_now() - timedelta(hours=1)).isoformat()
+    recent = client.get("/stats/errors", params={"since": since}).json()
+    assert recent["since"] == since and recent["total_failed_jobs"] == 3
+    (key,) = [g for g in recent["groups"] if g["error_type"] == "KeyError"]
+    assert key["pipelines"] == ["alpha", "beta"] and key["executions"] == 2
+
+    beta = client.get("/stats/errors", params={"pipeline": "beta", "error_type": "KeyError"})
+    assert [(g["error_type"], g["pipelines"]) for g in beta.json()["groups"]] == [
+        ("KeyError", ["beta"])
+    ]
+
+
+def test_error_groups_on_an_empty_database(client):
+    assert client.get("/stats/errors").json() == {
+        "since": None,
+        "total_failed_jobs": 0,
+        "groups": [],
+    }

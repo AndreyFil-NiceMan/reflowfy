@@ -20,6 +20,8 @@ from reflowfy.reflow_manager.rate_limiter import RateLimiter, change_rate_limits
 from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
+from reflowfy.reflow_manager import drive_loop
+from reflowfy.reflow_manager.job_history import finished_per_minute
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
 logger = logging.getLogger(__name__)
@@ -116,6 +118,7 @@ class ReflowManager:
         rate_limit: Optional[float] = None,
         parent_execution_id: Optional[str] = None,
         record_rate_limit: Optional[float] = None,
+        triggered_by: Optional[str] = None,
     ) -> Execution:
         return self.execution_manager.create_execution(
             execution_id,
@@ -124,6 +127,7 @@ class ReflowManager:
             rate_limit,
             parent_execution_id=parent_execution_id,
             record_rate_limit=record_rate_limit,
+            triggered_by=triggered_by,
         )
 
     def get_execution(self, execution_id: str) -> Optional[Execution]:
@@ -222,6 +226,10 @@ class ReflowManager:
             # Pending, waiting for a job_retry backoff to pass (included in jobs_pending).
             "jobs_retry_scheduled": self.job_manager.count_scheduled_retries(execution_id),
             "jobs_running": job_counts.get(JobState.RUNNING, 0),
+            # The drive loop's window of jobs dispatched or running at once, and how many
+            # finished in each of the last 30 minutes (oldest first).
+            "max_in_flight": drive_loop.MAX_IN_FLIGHT_JOBS,
+            "jobs_per_minute": finished_per_minute(self.db, execution_id),
             "jobs_cancelled": job_counts.get(JobState.CANCELLED, 0),
             "jobs_completed": job_counts.get(JobState.COMPLETED, 0),
             "jobs_failed": job_counts.get(JobState.FAILED, 0),
@@ -232,6 +240,7 @@ class ReflowManager:
             "created_at": execution.created_at.isoformat() if execution.created_at else None,
             "updated_at": execution.updated_at.isoformat() if execution.updated_at else None,
             "completed_at": execution.completed_at.isoformat() if execution.completed_at else None,
+            "started_at": execution.started_at.isoformat() if execution.started_at else None,
             "error_message": execution.error_message,
             "runtime_params": execution.public_params(),
             "rate_limit": execution.rate_limit,
@@ -252,6 +261,11 @@ class ReflowManager:
             "no_data": bool(execution.no_data),
             "parent_execution_id": execution.parent_execution_id,
             "depth": execution.depth or 0,
+            "mode": execution.mode,
+            # What started the run (store.states.ExecutionTrigger; None on older rows).
+            "triggered_by": execution.triggered_by,
+            "plan_complete": bool(execution.plan_complete),
+            **execution.record_counts(),
             # Runs its jobs asked for (start_pipeline / pipeline_destination).
             "child_pipelines": self._child_pipelines(execution_id),
             # Lifecycle hooks: when they fired (once the execution ended) and
@@ -312,6 +326,9 @@ class ReflowManager:
                 func.count(Job.job_id).label("total_jobs"),
                 func.sum(case((Job.state == JobState.PENDING, 1), else_=0)).label("pending"),
                 func.sum(case((Job.state == JobState.COMPLETED, 1), else_=0)).label("completed"),
+                func.sum(case((Job.state == JobState.DEDUPLICATED, 1), else_=0)).label(
+                    "deduplicated"
+                ),
                 func.sum(case((Job.state == JobState.FAILED, 1), else_=0)).label("failed"),
             )
             .filter(Job.execution_id == execution_id, Job.batch_number.isnot(None))
@@ -322,12 +339,14 @@ class ReflowManager:
 
         batches: List[Dict[str, Any]] = []
         for row in results:
-            # Determine batch state
+            # Determine batch state. A deduplicated job is finished too: its records were
+            # already sent.
+            done = (row.completed or 0) + (row.deduplicated or 0)
             if row.failed and row.failed > 0:
                 state = "failed"
-            elif row.completed == row.total_jobs:
+            elif done == row.total_jobs:
                 state = "completed"
-            elif row.completed and row.completed > 0:
+            elif done > 0:
                 state = "in_progress"
             else:
                 state = "pending"

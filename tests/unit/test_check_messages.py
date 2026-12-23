@@ -50,7 +50,7 @@ class TestDestinations:
             api_destination(url="http://h/{tenant}", per_record=True).check_messages(RECORDS)
 
     def test_a_batch_api_and_others_build_nothing(self) -> None:
-        api_destination(url="http://h/{tenant}", body={"n": 2}).check_messages(RECORDS)
+        api_destination(url="http://h/x", body={"n": 2}).check_messages(RECORDS)
         ConsoleDestination().check_messages(RECORDS)
 
 

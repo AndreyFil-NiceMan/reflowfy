@@ -25,7 +25,7 @@ from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.reflow_manager.start import stage_execution, start_in_background
 from reflowfy.store.models import Execution, PipelineStart
-from reflowfy.store.states import PipelineStartStatus
+from reflowfy.store.states import ExecutionTrigger, PipelineStartStatus
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +127,7 @@ class PipelineStartPoller(PeriodicTask):
                     row.execution_id,
                     row.pipeline_name,
                     params,
+                    triggered_by=ExecutionTrigger.PIPELINE_START,
                     rate_limit=row.rate_limit,
                     parent_execution_id=row.parent_execution_id,
                     depth=row.depth,

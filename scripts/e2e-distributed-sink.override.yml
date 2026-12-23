@@ -12,7 +12,7 @@
 #     uv run pytest tests/e2e_distributed -m "not chaos and not needs_es"
 services:
   e2e-sink:
-    image: python:3.11-slim
+    image: python:3.12-slim
     container_name: reflofy-e2e-sink
     command: python /app/tests/e2e_distributed/sink/server.py
     working_dir: /app

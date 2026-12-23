@@ -42,6 +42,7 @@ services:
       # Prometheus metrics (worker/main.py METRICS_PORT): tests read job outcomes
       # counted in the worker, e.g. test_skip_job's status="skipped".
       - "9102:9100"
+    env_file: [.env.pipelines]  # as the scaffold's services (e2e_lib.sh writes it)
     depends_on:
       postgres:
         condition: service_healthy
@@ -58,9 +59,17 @@ services:
       SQL_CONNECTION_URL: postgresql://reflowfy:reflowfy@postgres:5432/reflowfy
       MOCK_HTTP_URL: http://reflofy-e2e-mock-http:8091/webhook
       MOCK_API_URL: http://reflofy-e2e-mock-api:8092
-      LOG_DESTINATION: stdout
+      # stdout (as text) and the e2e Elasticsearch, as the manager and the API: the
+      # distributed suite reads a worker's job lines there (trace.id, ...).
+      LOG_DESTINATION: both
+      ELASTIC_LOG_URL: http://reflofy-e2e-elasticsearch:9200
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_JSON: 'false'
+      # Spans to the collector, as the other services (e2e_lib.sh)
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://reflofy-e2e-otel-collector:4318
+      OTEL_EXPORTER_OTLP_HEADERS: authorization=Bearer%20e2e-token
+      REFLOWFY_TRACE_SAMPLE_RATIO: "0.5"  # so the tests see kept and dropped traces
+      REFLOWFY_TRACE_SLOW_JOB_SECONDS: "5"  # as e2e_lib.sh: a slow job's is always kept
       JOB_HEARTBEAT_SECONDS: "3"  # see reflow-manager
       JOB_RUNNING_LEASE_SECONDS: "15"
       # A killed worker's partitions move to the others after 6 s instead of 10.

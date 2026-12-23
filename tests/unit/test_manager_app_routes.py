@@ -6,8 +6,9 @@ on purpose; `TestClient` without a `with` block never runs the app's lifespan, s
 connects to Postgres or Kafka.
 """
 
+import threading
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Literal
+from typing import Any, Dict, List, Literal, Optional
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import Annotated, NotRequired, Required
 
 import reflowfy.reflow_manager.app as app_module
+import reflowfy.reflow_manager.start as start_module
 from reflowfy import __version__
 from reflowfy.core.abstract_pipeline import AbstractPipeline, ScheduledRun
 from reflowfy.core.push_pipeline import PushPipeline
@@ -26,6 +28,8 @@ from reflowfy.store.models import Base, Execution, Job, PipelineSchedule
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.pipeline_scheduler import PipelineScheduler
 from reflowfy.sources.static import StaticSource
+
+_REAL_ON_THREAD_OF_ITS_OWN = start_module.on_thread_of_its_own
 
 
 class _RouteParams(RuntimeParams, total=False):
@@ -107,16 +111,23 @@ def db(factory) -> Session:
 
 @pytest.fixture
 def background(monkeypatch) -> Dict[str, List[Any]]:
-    """Record the background tasks the routes schedule instead of running them."""
-    calls: Dict[str, List[Any]] = {"dispatch": [], "resume": []}
+    """Record the background work the routes start instead of running it.
+
+    The routes start it on a thread of the run's own (``start.on_thread_of_its_own``); here
+    it runs inline, so a test reads what was asked for as soon as the response is back."""
+    calls: Dict[str, List[Any]] = {"dispatch": [], "resume": [], "threads": []}
+
+    def inline(execution_id: str, target: Any) -> None:
+        calls["threads"].append(execution_id)
+        target()
+
+    monkeypatch.setattr(start_module, "on_thread_of_its_own", inline)
     monkeypatch.setattr(
         app_module, "_dispatch_pipeline_jobs", lambda **kw: calls["dispatch"].append(kw)
     )
     monkeypatch.setattr(
         app_module, "_resume_execution_sync", lambda eid: calls["resume"].append(eid)
     )
-    # The threads themselves are tested in test_manager_never_locks_up.py.
-    monkeypatch.setattr(app_module, "_in_own_thread", lambda work, *a, **kw: work(*a, **kw))
     return calls
 
 
@@ -349,6 +360,7 @@ def test_run_accepts_persists_and_schedules_the_dispatch(client, db, background)
     assert execution.state == "pending" and execution.plan_complete is False
     assert execution.rate_limit == 120  # reused by a resume after a manager restart
     assert execution.runtime_params == {"env": "prod"}
+    assert execution.triggered_by == "api"  # what the console's list shows as its trigger
 
     assert background["dispatch"] == [
         {
@@ -360,6 +372,45 @@ def test_run_accepts_persists_and_schedules_the_dispatch(client, db, background)
             "enable_duplicate_records": False,
         }
     ]
+
+
+def test_run_answers_while_its_run_goes_on_on_a_daemon_thread_of_its_own(
+    client, background, monkeypatch
+):
+    """Not a BackgroundTask: uvicorn's graceful shutdown waits for those, so a SIGTERM
+    waited for every run in flight (5.6 s for a 6 s run) and the kill came anyway."""
+    monkeypatch.setattr(start_module, "on_thread_of_its_own", _REAL_ON_THREAD_OF_ITS_OWN)
+    started, release = threading.Event(), threading.Event()
+    seen: List[threading.Thread] = []
+
+    def dispatch(**_: Any) -> None:
+        seen.append(threading.current_thread())
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(app_module, "_dispatch_pipeline_jobs", dispatch)
+
+    response = client.post(
+        "/run",
+        json={"pipeline_name": PIPE, "runtime_params": {"env": "prod"}, "execution_id": "t1"},
+    )
+
+    assert response.status_code == 202
+    assert started.wait(5) and not release.is_set()  # answered while the run goes on
+    release.set()
+    assert seen[0].daemon and seen[0].name == "run-t1"
+
+
+@pytest.mark.parametrize("route", ["resume", "retry-failed"])
+def test_resume_and_retry_restart_the_loop_on_a_thread_of_its_own(client, db, background, route):
+    if route == "resume":
+        _execution(db, "paused")
+    else:
+        _failed_run(db)
+
+    assert client.post(f"/executions/e/{route}").status_code == 200
+
+    assert background["threads"] == ["e"] and background["resume"] == ["e"]
 
 
 def test_run_saves_the_record_rate_limit_override(client, db, background):
@@ -654,6 +705,24 @@ def test_retry_failed_filters_by_error(client, db, background):
     }
 
 
+def test_retry_failed_by_error_type_requeues_what_its_group_counts(client, db, background):
+    _execution(db, "failed", error_message="4 jobs failed", completed_at=_now())
+    _job(db, "k1", "failed", stats={"error_type": "KeyError"})
+    _job(db, "k2", "failed", stats={"error_type": "KeyError"})
+    _job(db, "v1", "failed", stats={"error_type": "ValueError"})
+    _job(db, "none", "failed")  # the lease sweep's: no stats
+    _job(db, "blank", "failed", stats={"records_input": 1})
+
+    for error_type in ("KeyError", None, "ValueError"):
+        groups = client.get("/executions/e/errors", params={"group": "error_type"}).json()
+        (group,) = [g for g in groups if g["error_type"] == error_type]
+        answer = client.post("/executions/e/retry-failed", params={"error_type": error_type or ""})
+        assert answer.json()["requeued"] == group["count"]
+        left = client.get("/executions/e/errors", params={"group": "error_type"}).json()
+        assert error_type not in [g["error_type"] for g in left]
+    assert client.post("/executions/e/retry-failed?error_type=Nope").json()["requeued"] == 0
+
+
 def test_retry_failed_on_a_running_execution_reuses_its_loop(client, db, background):
     _failed_run(db, state="running")
     assert client.post("/executions/e/retry-failed").json()["requeued"] == 2
@@ -676,6 +745,69 @@ def test_retry_failed_errors(client, db):
     _execution(db, "paused")
     assert client.post("/executions/e/retry-failed").status_code == 409
     assert client.post("/executions/nope/retry-failed").status_code == 404
+
+
+def test_retry_failed_waits_while_a_failure_is_not_in_clickhouse(
+    client, db, background, monkeypatch, caplog
+):
+    import logging
+
+    from reflowfy.reflow_manager import analytics_sync
+
+    _failed_run(db)
+    asked: List[str] = []
+
+    def waiting(
+        session: Session,
+        execution_id: str,
+        error_contains: Optional[str],
+        error_type: Optional[str],
+    ) -> int:
+        asked.append(f"{execution_id}:{error_contains}:{error_type}")
+        return 2
+
+    monkeypatch.setattr(analytics_sync, "failed_jobs_waiting", waiting)
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+
+    with caplog.at_level(logging.INFO, logger=app_module.__name__):
+        response = client.post("/executions/e/retry-failed?error_contains=boom&error_type=KeyError")
+
+    assert response.status_code == 409
+    assert "2 failed job(s) is not synced yet" in response.json()["detail"]
+    assert asked == ["e:boom:KeyError"] and background["resume"] == []
+    db.expire_all()
+    assert {j.state for j in db.query(Job) if j.job_id != "j3"} == {"failed"}
+    (refused,) = [
+        r for r in caplog.records if getattr(r, "event", "") == "analytics_retry_waiting_for_sync"
+    ]
+    assert refused.jobs_waiting == 2
+
+
+def test_retry_failed_with_force_retries_and_counts_what_history_loses(
+    client, db, background, monkeypatch, caplog
+):
+    import logging
+
+    from reflowfy.observability import metrics
+    from reflowfy.reflow_manager import analytics_sync
+
+    _failed_run(db)
+    monkeypatch.setattr(
+        analytics_sync, "failed_jobs_waiting", lambda session, eid, contains, kind: 2
+    )
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+    dropped = metrics.analytics_rows_dropped_total.labels(stream="jobs")
+    before = dropped._value.get()
+
+    with caplog.at_level(logging.INFO, logger=app_module.__name__):
+        response = client.post("/executions/e/retry-failed?force=true")
+
+    assert response.json() == {"execution_id": "e", "requeued": 2}
+    (skipped,) = [
+        r for r in caplog.records if getattr(r, "event", "") == "analytics_history_skipped"
+    ]
+    assert skipped.levelno == logging.WARNING and skipped.jobs_skipped == 2
+    assert dropped._value.get() - before == 2
 
 
 # ----- jobs, errors, checkpoints, stats ---------------------------------------------
@@ -709,6 +841,26 @@ def test_jobs_list_and_state_filter(client, with_jobs):
     failed = client.get("/executions/e/jobs", params={"state": "failed"}).json()
     assert {j["job_id"] for j in failed} == {"j2", "j4"}
     assert client.get("/executions/e/jobs", params={"state": "running"}).json() == []
+
+
+def test_one_job_is_its_row_of_the_compact_list(client, db):
+    _execution(db, "running")
+    _execution(db, "running", "other")
+    payload = {"source": {"config": {"records": list(range(50)), "password": "hunter2"}}}
+    _job(db, "j1", "completed", stats={"records_input": 50})
+    db.query(Job).update({"job_payload": payload})
+    db.commit()
+    _job(db, "theirs", "completed", eid="other")
+
+    (listed,) = client.get("/executions/e/jobs", params={"compact": "true"}).json()
+    response = client.get("/executions/e/jobs/j1")
+
+    assert (response.status_code, response.json()) == (200, listed)
+    assert "hunter2" not in response.text
+    assert listed["job_payload"]["_truncated"]
+    for path in ("/executions/e/jobs/theirs", "/executions/e/jobs/no", "/executions/no/jobs/j1"):
+        assert client.get(path).status_code == 404
+    assert client.get("/executions/e/jobs/page").json()["items"]  # not read as a job id
 
 
 def test_jobs_are_paged_in_a_stable_order(client, db):
@@ -915,7 +1067,7 @@ def test_executions_with_the_same_created_at_page_in_a_stable_order(client, db):
     for eid in ("b", "c", "a"):
         db.add(Execution(execution_id=eid, pipeline_name=PIPE, state="completed", created_at=same))
     db.commit()
-    assert [_ids(client, limit=1, offset=n) for n in range(3)] == [["a"], ["b"], ["c"]]
+    assert [_ids(client, limit=1, offset=n) for n in range(3)] == [["c"], ["b"], ["a"]]
 
 
 @pytest.mark.parametrize(
@@ -971,3 +1123,197 @@ def test_listed_and_paused_executions_count_their_jobs_as_they_are_now(client, d
     assert resumed["jobs_completed"] == 3
     cancelled = client.post("/executions/live/cancel").json()["execution"]
     assert (cancelled["state"], cancelled["jobs_completed"]) == ("cancelled", 3)
+
+
+# ===== GET /executions: time, several states and a cursor =====
+
+
+def _at(minutes_ago: int) -> datetime:
+    return _now() - timedelta(minutes=minutes_ago)
+
+
+def test_executions_are_listed_newest_first_and_redacted(client, db):
+    _execution(db, "completed", "old", created_at=_at(30))
+    _execution(
+        db,
+        "failed",
+        "new",
+        created_at=_at(1),
+        error_message="connect to postgresql://app:hunter2@db:5432/x failed",
+    )
+
+    answer = client.get("/executions").json()
+
+    assert [e["execution_id"] for e in answer] == ["new", "old"]
+    # A list row carries error_message (not runtime_params): its URL password is masked.
+    assert "postgresql://app:" in answer[0]["error_message"]
+    assert "hunter2" not in str(answer)
+
+
+def test_executions_are_filtered_by_state_pipeline_and_time(client, db):
+    _execution(db, "completed", "a", created_at=_at(50))
+    _execution(db, "failed", "b", created_at=_at(20))
+    _execution(db, "running", "c", created_at=_at(10))
+    db.add(Execution(execution_id="d", pipeline_name="other", state="failed", created_at=_at(5)))
+    db.commit()
+
+    def ids(query: str) -> list:
+        return [e["execution_id"] for e in client.get(f"/executions?{query}").json()]
+
+    assert ids("state=failed") == ["d", "b"]
+    assert ids("state=failed,%20running") == ["d", "c", "b"]
+    assert ids(f"pipeline={PIPE}&state=failed") == ["b"]
+    since = _at(30).isoformat()
+    until = _at(8).isoformat()
+    assert ids(f"since={since}&until={until}") == ["c", "b"]
+    # A time with an offset is the same instant in UTC.
+    aware = (_at(30).replace(tzinfo=timezone.utc)).astimezone(timezone(timedelta(hours=3)))
+    assert ids(f"pipeline={PIPE}&since={aware.isoformat().replace('+', '%2B')}") == ["c", "b"]
+
+
+def test_executions_are_filtered_by_what_started_them(client, db):
+    for eid, trigger, minutes in (("a", "api", 30), ("s", "schedule", 20), ("q", "dlq", 10)):
+        db.add(
+            Execution(
+                execution_id=eid,
+                pipeline_name=PIPE,
+                state="completed",
+                created_at=_at(minutes),
+                triggered_by=trigger,
+            )
+        )
+    db.add(Execution(execution_id="old", pipeline_name=PIPE, state="completed", created_at=_at(40)))
+    db.commit()
+
+    def rows(query: str) -> list:
+        return [
+            (e["execution_id"], e["triggered_by"])
+            for e in client.get(f"/executions?{query}").json()
+        ]
+
+    assert rows("triggered_by=schedule") == [("s", "schedule")]
+    assert rows("triggered_by=dlq,%20api") == [("q", "dlq"), ("a", "api")]
+    # Rows from before the column say None and are listed only unfiltered.
+    assert ("old", None) in rows("")
+    assert client.get("/executions/s/stats").json()["triggered_by"] == "schedule"
+
+
+def test_the_list_and_the_stats_say_when_a_run_started(client, db):
+    started = _at(5)
+    db.add(Execution(execution_id="b", pipeline_name=PIPE, state="running", created_at=_at(9)))
+    db.add(
+        Execution(
+            execution_id="r",
+            pipeline_name=PIPE,
+            state="running",
+            created_at=_at(10),
+            started_at=started,
+        )
+    )
+    db.commit()
+
+    listed = {e["execution_id"]: e["started_at"] for e in client.get("/executions").json()}
+    assert listed == {"b": None, "r": started.isoformat()}
+    assert client.get("/executions/r/stats").json()["started_at"] == started.isoformat()
+
+
+def test_executions_page_by_the_last_one_seen(client, db):
+    created = _at(5)
+    for eid in ("p1", "p2", "p3"):  # same created_at: the id breaks the tie, descending
+        _execution(db, "completed", eid, created_at=created)
+    _execution(db, "completed", "p0", created_at=_at(60))
+
+    def page(query: str) -> list:
+        return [e["execution_id"] for e in client.get(f"/executions?{query}").json()]
+
+    first = page("limit=2")
+    # A run started between the pages does not shift the second one.
+    _execution(db, "running", "late", created_at=_at(0))
+
+    assert first == ["p3", "p2"]
+    assert page(f"limit=2&before={first[-1]}") == ["p1", "p0"]
+    assert page("limit=2&before=p0") == []
+
+
+@pytest.mark.parametrize(
+    "query, fragment",
+    [
+        ("state=done", "Unknown state 'done'"),
+        ("triggered_by=cron", "Unknown triggered_by 'cron'"),
+        ("before=nope", "before names no execution"),
+    ],
+)
+def test_executions_with_an_unknown_state_or_cursor_are_422(client, query, fragment):
+    response = client.get(f"/executions?{query}")
+
+    assert response.status_code == 422
+    assert fragment in response.json()["detail"]
+
+
+def test_an_empty_state_filter_lists_everything(client, db):
+    _execution(db, "completed", "x", created_at=_at(1))
+
+    assert len(client.get("/executions?state=").json()) == 1
+    assert len(client.get("/executions?state=,%20").json()) == 1
+
+
+# ----- the console's window, rate, trimmed payloads and grouped errors ---------------
+
+
+def test_execution_stats_report_the_window_and_jobs_per_minute(client, db):
+    from reflowfy.reflow_manager import drive_loop
+
+    _execution(db, "running")
+    _job(db, "j1", "completed", completed_at=_now() - timedelta(seconds=1))
+    _job(db, "j2", "failed", completed_at=_now() - timedelta(seconds=2))
+    _job(db, "j3", "completed", completed_at=_now() - timedelta(hours=2))
+
+    body = client.get("/executions/e/stats").json()
+
+    assert body["max_in_flight"] == drive_loop.MAX_IN_FLIGHT_JOBS
+    assert len(body["jobs_per_minute"]) == 30 and sum(body["jobs_per_minute"]) == 2
+
+
+def test_jobs_compact_cuts_long_payload_lists(client, db):
+    _execution(db, "running")
+    db.add(
+        Job(
+            job_id="j1",
+            execution_id="e",
+            batch_number=1,
+            state="pending",
+            job_payload={"source": {"config": {"records": list(range(30))}}},
+        )
+    )
+    db.commit()
+
+    (full,) = client.get("/executions/e/jobs").json()
+    (compact,) = client.get("/executions/e/jobs", params={"compact": "true"}).json()
+
+    assert len(full["job_payload"]["source"]["config"]["records"]) == 30
+    assert "_truncated" not in full["job_payload"]
+    assert compact["job_payload"]["source"]["config"]["records"] == list(range(20))
+    assert compact["job_payload"]["_truncated"] == {"source.config.records": 30}
+
+
+def test_errors_grouped_by_type(client, db):
+    _execution(db, "failed")
+    _job(db, "j1", "failed", stats={"error_type": "KeyError"}, error_message="KeyError: 'x'")
+    _job(db, "j2", "failed", stats={"error_type": "KeyError"})
+    _job(db, "j3", "failed", stats={"error_type": "ValueError"})
+
+    groups = client.get("/executions/e/errors", params={"group": "error_type"}).json()
+
+    assert [(g["error_type"], g["count"], g["executions"]) for g in groups] == [
+        ("KeyError", 2, 1),
+        ("ValueError", 1, 1),
+    ]
+    assert groups[0]["sample_job_id"] == "j1"
+    assert groups[0]["sample_error_message"] == "KeyError: 'x'"
+
+
+def test_errors_grouped_of_an_unknown_execution_or_by_another_key(client, db):
+    _execution(db, "completed")
+    assert client.get("/executions/e/errors", params={"group": "error_type"}).json() == []
+    assert client.get("/executions/nope/errors", params={"group": "error_type"}).status_code == 404
+    assert client.get("/executions/e/errors", params={"group": "pipeline"}).status_code == 422

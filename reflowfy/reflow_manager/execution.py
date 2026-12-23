@@ -1,10 +1,13 @@
 """Execution management for ReflowManager."""
 
 import logging
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Tuple, cast
-from sqlalchemy import and_, exists, null, or_, select, update
+from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Sequence, Tuple, cast
+from reflowfy.store.db_clock import utc_now
+from sqlalchemy import and_, exists, func, null, or_, select, update
 from sqlalchemy.orm import Session
+from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
@@ -79,6 +82,20 @@ def with_live_counts(row: Dict[str, Any], counts: Mapping[str, int]) -> Dict[str
     return {**row, **count_columns(counts)}
 
 
+@dataclass(frozen=True)
+class ExecutionPage:
+    """What ``GET /executions`` asks for: filters (all optional) and a keyset cursor."""
+
+    pipeline: Optional[str] = None
+    states: List[str] = field(default_factory=lambda: [])
+    #: What started them (``ExecutionTrigger`` values; empty: any).
+    triggers: List[str] = field(default_factory=lambda: [])
+    since: Optional[datetime] = None  # naive UTC, as created_at is stored
+    until: Optional[datetime] = None
+    #: The last execution id of the previous page: rows listed after it.
+    before: Optional[str] = None
+
+
 class DriverSnapshot(NamedTuple):
     """Execution controls observed at the same instant as the lease renewal."""
 
@@ -107,6 +124,7 @@ class ExecutionManager:
         commit: bool = True,
         depth: int = 0,
         record_rate_limit: Optional[float] = None,
+        triggered_by: Optional[str] = None,
     ) -> Execution:
         """
         Create new execution record.
@@ -124,6 +142,7 @@ class ExecutionManager:
             commit: Commit now (default) or leave it to the caller
             depth: How many pipelines deep a ``start_pipeline`` chain this run is
             record_rate_limit: The request's record_rate_limit override (records/min)
+            triggered_by: What started it, one of ``ExecutionTrigger`` (None: not said)
 
         Returns:
             Created Execution object
@@ -143,20 +162,44 @@ class ExecutionManager:
             plan_complete=False,
             parent_execution_id=parent_execution_id,
             depth=depth,
+            triggered_by=triggered_by,
         )
 
         self.db.add(execution)
         if not commit:
             self.db.flush()
-            return execution
-        self.db.commit()
-        self.db.refresh(execution)
-
+        else:
+            self.db.commit()
+            self.db.refresh(execution)
+        # "Why did this run start?": the answer, once, with the execution's id. Uncommitted
+        # (a scheduler's stage_execution) it is "staged": the caller's commit may still fail.
+        logger.info(
+            "Execution %s of %s %s (triggered by %s)",
+            execution_id,
+            pipeline_name,
+            "created" if commit else "staged",
+            triggered_by or "unknown",
+            extra={
+                "event": "execution_created",
+                "execution_id": execution_id,
+                "pipeline_name": pipeline_name,
+                "triggered_by": triggered_by,
+                "parent_execution_id": parent_execution_id,
+                "committed": commit,
+            },
+        )
         return execution
 
     def set_total_jobs(self, execution_id: str, total: int) -> None:
         self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
             {"total_jobs": total}, synchronize_session=False
+        )
+        self.db.commit()
+
+    def set_mode(self, execution_id: str, mode: str) -> None:
+        """Record how the execution is dispatched: ``local`` or ``distributed``."""
+        self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
+            {"mode": mode}, synchronize_session=False
         )
         self.db.commit()
 
@@ -202,20 +245,40 @@ class ExecutionManager:
         return query.first()
 
     def list_executions(
-        self,
-        pipeline_name: Optional[str] = None,
-        state: Optional[str] = None,
-        limit: int = 50,
-        offset: int = 0,
+        self, page: "ExecutionPage", limit: Optional[int] = 50, offset: int = 0
     ) -> List[Execution]:
-        """Executions, newest first, optionally of one pipeline and/or in one state."""
+        """Executions, newest first, filtered by ``page`` (``limit`` None: all).
+
+        Raises ``LookupError`` when ``page.before`` names no execution.
+        """
         query = self.db.query(Execution)
-        if pipeline_name is not None:
-            query = query.filter(Execution.pipeline_name == pipeline_name)
-        if state is not None:
-            query = query.filter(Execution.state == state)
+        if page.pipeline is not None:
+            query = query.filter(Execution.pipeline_name == page.pipeline)
+        if page.states:
+            query = query.filter(Execution.state.in_(page.states))
+        if page.triggers:
+            query = query.filter(Execution.triggered_by.in_(page.triggers))
+        if page.since is not None:
+            query = query.filter(Execution.created_at >= page.since)
+        if page.until is not None:
+            query = query.filter(Execution.created_at < page.until)
+        if page.before is not None:
+            cursor = (
+                self.db.query(Execution.created_at)
+                .filter(Execution.execution_id == page.before)
+                .scalar()
+            )
+            if cursor is None:
+                raise LookupError("before names no execution")
+            query = query.filter(
+                or_(
+                    Execution.created_at < cursor,
+                    and_(Execution.created_at == cursor, Execution.execution_id < page.before),
+                )
+            )
         return (
-            query.order_by(Execution.created_at.desc(), Execution.execution_id)
+            # Ties by id, descending: the order of idx_executions_created_at, so no sort.
+            query.order_by(Execution.created_at.desc(), Execution.execution_id.desc())
             .offset(offset)
             .limit(limit)
             .all()
@@ -269,8 +332,11 @@ class ExecutionManager:
         values: Dict[Any, Any] = {"state": state, "updated_at": now}
         if error_message:
             values["error_message"] = error_message
+        if state == ExecutionState.RUNNING:
+            # The first time only: a resume or a reopen keeps when the run began.
+            values["started_at"] = func.coalesce(Execution.started_at, utc_now())
         if state in self.TERMINAL_STATES:
-            values["completed_at"] = now
+            values["completed_at"] = utc_now()  # one clock for every manager
             # Written on every end, so the flag always describes the latest one (a run
             # reopened by /retry-failed that then fetches records is no longer no_data).
             values["no_data"] = no_data
@@ -307,6 +373,10 @@ class ExecutionManager:
             return None
 
         if notify and state in self.TERMINAL_STATES:
+            if state != ExecutionState.COMPLETED:
+                # Nothing will send the jobs no worker has started: left pending, neither
+                # /retry-failed nor /cancel reached them. Before the hooks, which count them.
+                JobManager(self.db).cancel_unstarted_jobs(execution_id)
             self.notify_terminal(execution_id, state)
 
         return execution
@@ -344,6 +414,12 @@ class ExecutionManager:
             or_(Execution.rate_limit_changed_at.is_(None), current.is_(None)),
         ).update({column: rate}, synchronize_session=False)
         self.db.commit()
+
+    def lock(self, execution_id: str) -> None:
+        """Lock the execution's row until the transaction ends."""
+        self.db.query(Execution.execution_id).filter(
+            Execution.execution_id == execution_id
+        ).with_for_update().first()
 
     def changed_rate_limit(self, execution_id: str) -> Tuple[bool, Optional[float]]:
         """Whether the job rate was changed mid-run, and the rate (jobs/min; None: none)."""
@@ -461,6 +537,9 @@ class ExecutionManager:
             .update(
                 {
                     "state": ExecutionState.RUNNING,
+                    # Kept: the retry is the same run. Filled only on a row from before
+                    # the column, like update_execution_state's move to running.
+                    "started_at": func.coalesce(Execution.started_at, utc_now()),
                     "completed_at": None,
                     "error_message": None,
                     # Its next end fires the hooks again (they reported the run before
@@ -480,31 +559,39 @@ class ExecutionManager:
             return None
         return self.get_execution(execution_id)  # fresh: the commit expired it
 
-    def claim_driver(self, execution_id: str, driver_id: str, lease_seconds: float) -> bool:
+    def claim_driver(
+        self,
+        execution_id: str,
+        driver_id: str,
+        lease_seconds: float,
+        in_states: Optional[Sequence[str]] = None,
+    ) -> bool:
         """Take ownership of dispatching this execution. True if this driver owns it.
 
         Succeeds when nobody owns it, this driver already does, or the owner's
-        heartbeat is older than ``lease_seconds`` (its loop died). A row lease rather
+        heartbeat is older than ``lease_seconds`` (its loop died). With ``in_states``,
+        only while the execution is in one of them: the drive loop claims only a running
+        run, so a loop standing by does not take a cancelled run's lease once it goes
+        stale (it checked the state only between tries). A row lease rather
         than a Postgres advisory lock: a session lock held by a force-killed pod stays
         on its zombie connection until TCP keepalive notices (hours), blocking every
         resume in between.
         """
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         stale = now - timedelta(seconds=lease_seconds)
-        claimed = (
-            self.db.query(Execution)
-            .filter(
-                Execution.execution_id == execution_id,
-                or_(
-                    Execution.driver_id.is_(None),
-                    Execution.driver_id == driver_id,
-                    Execution.driver_heartbeat_at < stale,
-                ),
-            )
-            .update(
-                {"driver_id": driver_id, "driver_heartbeat_at": now},
-                synchronize_session=False,
-            )
+        query = self.db.query(Execution).filter(
+            Execution.execution_id == execution_id,
+            or_(
+                Execution.driver_id.is_(None),
+                Execution.driver_id == driver_id,
+                Execution.driver_heartbeat_at < stale,
+            ),
+        )
+        if in_states is not None:
+            query = query.filter(Execution.state.in_(list(in_states)))
+        claimed = query.update(
+            {"driver_id": driver_id, "driver_heartbeat_at": now},
+            synchronize_session=False,
         )
         self.db.commit()
         return claimed == 1

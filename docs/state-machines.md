@@ -185,7 +185,7 @@ stateDiagram-v2
 | `running → pending` (retry) | `_write_job_row` with `retry_in` | execution `ACTIVE`; not the job's own state |
 | `running → pending\|failed`, `dispatched → pending` | `JobManager.reclaim_expired_leases` (`job_manager.py:179`) | CAS on state and timestamp |
 | `dispatched\|running → pending` | `DriveLoop._requeue_orphans`, local mode | the driver lease is held: the loop that ran them is gone |
-| `pending\|dispatched → failed` | `JobManager.fail_unstarted_jobs`, when a planned run raises (`start._fail_run`) | CAS, and the execution is `ACTIVE`; `/retry-failed` runs them again |
+| `pending\|dispatched → failed` | `JobManager.fail_unstarted_jobs`, when a planned run raises (`start.fail_run`) | CAS, and the execution is `ACTIVE`; `/retry-failed` runs them again |
 | `pending\|dispatched → cancelled` | `JobManager.cancel_unstarted_jobs` | CAS |
 | `pending → failed` | `on_unsendable` → `JobManager.update_job_state` (`job_manager.py:246`) | **none** (generic setter) |
 | `failed → pending` | `JobManager.requeue_failed` | CAS |

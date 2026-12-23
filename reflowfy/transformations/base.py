@@ -20,7 +20,7 @@ from typing import (
     get_origin,
 )
 
-from reflowfy.core.authoring_checks import HookResultError, refuse_none
+from reflowfy.core.authoring_checks import HookResultError, refuse_none, refuse_unusable
 from reflowfy.core.exceptions import SkipJob, SkipRecord, error_name
 from reflowfy.core.query_loader import QueryLoaderMixin
 from reflowfy.core.async_utils import (
@@ -30,6 +30,7 @@ from reflowfy.core.async_utils import (
     wait_for,
 )
 from reflowfy.core.retry import RetryConfig, retry_async, retry_sync
+from reflowfy.core.spans import add_event
 from reflowfy.core.record_steps import (
     count_skip_reason,
     default_record_concurrency,
@@ -195,7 +196,18 @@ def as_transformations(steps: Any, hook: Any = None) -> List[Any]:
     ``hook`` is the pipeline's method, named in the error when it returned None.
     """
     steps = refuse_none(hook, steps, " return [] for no steps")
-    return [as_transformation(step) for step in steps]
+    refuse_unusable(
+        hook, steps, hasattr(steps, "__iter__"), "a list of steps: put a single one in a list"
+    )
+    built = [as_transformation(step) for step in steps]
+    for step in built:
+        refuse_unusable(
+            hook,
+            step,
+            callable(getattr(step, "apply", None)),
+            "steps: functions decorated with @transformation, or BaseTransformation objects",
+        )
+    return built
 
 
 class AsyncTransformation(BaseTransformation):
@@ -414,6 +426,7 @@ class RecordTransformation(AsyncTransformation):
         if isinstance(exc, SkipRecord):
             log_record_skipped(logger, self.name, index, str(exc), exc.extra)
             return _Skipped(str(exc))
+        add_event("record_failed", record_index=index, error_type=type(exc).__name__)
         if self.on_error == "skip":
             return _Skipped(error_name(exc))
         raise RecordFailure(index, record, exc) from exc

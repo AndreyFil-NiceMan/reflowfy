@@ -85,12 +85,22 @@ spec:
               value: "8000"
             - name: REFLOW_MANAGER_URL
               value: "http://{{ .Release.Name }}-reflow-manager:{{ .Values.reflowManager.service.port }}"
+            {{- with .Values.observability.kibanaUrl }}
+            - name: KIBANA_URL
+              value: {{ . | quote }}
+            {{- end }}
             - name: KAFKA_BOOTSTRAP_SERVERS
               value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
             - name: KAFKA_TOPIC
               value: {{ include "reflowfy.kafka.topic" . | quote }}
             - name: PIPELINE_MODULE
               value: {{ .Values.reflowManager.pipelineModule | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.observability.logLevel | default "INFO" | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- include "reflowfy.extraEnvFrom" . | nindent 10 }}
           {{- include "reflowfy.drain.lifecycle" . | nindent 10 }}
           livenessProbe:
             httpGet:

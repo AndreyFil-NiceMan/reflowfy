@@ -3,9 +3,31 @@
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.orm import Session
-from sqlalchemy import Text, case, cast, exists, func, insert, null, or_, tuple_, literal
-from reflowfy.store.models import Execution, Job
+from sqlalchemy import (
+    ColumnElement,
+    Text,
+    case,
+    cast,
+    delete,
+    exists,
+    func,
+    insert,
+    literal,
+    null,
+    or_,
+    select,
+    tuple_,
+)
+from reflowfy.observability.logging import get_logger
+from reflowfy.reflow_manager.job_history import ERROR_TYPE
+from reflowfy.store.db_clock import utc_now
+from reflowfy.store.models import Execution, Job, JobRecordChunk
 from reflowfy.store.states import ExecutionState, JobState
+
+logger = get_logger(__name__)
+
+#: Jobs one commit of ``cancel_unstarted_jobs`` cancels.
+CANCEL_BATCH_SIZE = 5000
 
 # Stored size of the job payloads get_pending_jobs loads at once.
 DISPATCH_FETCH_BYTES = 32 * 1024 * 1024
@@ -18,6 +40,28 @@ _JOB_ERROR_COLUMNS = (
     Job.error_traceback,
     Job.completed_at,
 )
+
+
+def retried_jobs(
+    execution_id: str,
+    error_contains: Optional[str] = None,
+    error_type: Optional[str] = None,
+) -> List[ColumnElement[bool]]:
+    """The jobs ``/retry-failed`` requeues: the execution's failed ones, only those whose
+    error message contains ``error_contains`` and whose type is ``error_type`` when given
+    (empty: those without one, the null group of ``/errors?group=error_type``). One
+    definition for the requeue and for the history check that must count exactly the jobs
+    it would requeue."""
+    where: List[ColumnElement[bool]] = [
+        Job.execution_id == execution_id,
+        Job.state == JobState.FAILED,
+    ]
+    if error_contains:
+        where.append(Job.error_message.contains(error_contains))
+    if error_type is not None:
+        # "" names no type, and a query string cannot carry a null.
+        where.append(ERROR_TYPE == error_type if error_type else ERROR_TYPE.is_(None))
+    return where
 
 
 class JobManager:
@@ -324,32 +368,58 @@ class JobManager:
         (pending|dispatched -> running) fails for a cancelled job, so it is skipped. Jobs
         already ``running`` are left to finish.
 
+        ``CANCEL_BATCH_SIZE`` at a time, each its own commit with its own time: stamped by
+        one statement, a large run's jobs all carried the moment it began, which by its
+        commit could be behind the history sync's window.
+
         Returns:
             Number of jobs cancelled.
         """
+        cancelled = 0
+        while True:
+            job_ids = list(
+                self.db.scalars(
+                    select(Job.job_id)
+                    .where(Job.execution_id == execution_id, Job.state.in_(JobState.UNSTARTED))
+                    .limit(CANCEL_BATCH_SIZE)
+                )
+            )
+            if not job_ids:
+                self.db.commit()
+                if cancelled:  # whoever ended the run: /retry-failed does not take these
+                    logger.info(
+                        "Cancelled %d job(s) no worker had started; their run is over",
+                        cancelled,
+                        extra={
+                            "event": "unstarted_jobs_cancelled",
+                            "execution_id": execution_id,
+                            "jobs_cancelled": cancelled,
+                        },
+                    )
+                return cancelled
+            cancelled += self._cancel_unstarted(job_ids)
+
+    def _cancel_unstarted(self, job_ids: List[str]) -> int:
+        """Cancel those of these jobs still unstarted, in one commit."""
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         cancelled = (
             self.db.query(Job)
-            .filter(Job.execution_id == execution_id, Job.state.in_(JobState.UNSTARTED))
+            .filter(Job.job_id.in_(job_ids), Job.state.in_(JobState.UNSTARTED))
             .update(
                 # A parked job's saved records are not needed any more.
                 {
                     "state": JobState.CANCELLED,
-                    "completed_at": now,
+                    "completed_at": utc_now(),
                     "updated_at": now,
                     "parked_records": null(),
                 },
                 synchronize_session=False,
             )
         )
-        if cancelled:
-            from sqlalchemy import delete, select
-            from reflowfy.store.models import JobRecordChunk
-
-            cancelled_jobs = select(Job.job_id).where(
-                Job.execution_id == execution_id, Job.state == JobState.CANCELLED
-            )
-            self.db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id.in_(cancelled_jobs)))
+        cancelled_ids = select(Job.job_id).where(
+            Job.job_id.in_(job_ids), Job.state == JobState.CANCELLED
+        )
+        self.db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id.in_(cancelled_ids)))
         self.db.commit()
         return cancelled
 
@@ -368,7 +438,7 @@ class JobManager:
         """Mark every job no worker has started ``failed`` with the error that ended their
         run, unless the run has already ended. ``/retry-failed`` requeues them; left
         ``pending`` under a failed run, nothing could."""
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        now = utc_now()
         failed = (
             self.db.query(Job)
             .filter(
@@ -392,34 +462,39 @@ class JobManager:
         self.db.commit()
         return failed
 
-    def requeue_failed(self, execution_id: str, error_contains: Optional[str] = None) -> int:
+    def requeue_failed(
+        self,
+        execution_id: str,
+        error_contains: Optional[str] = None,
+        error_type: Optional[str] = None,
+    ) -> int:
         """Put an execution's failed jobs back in the queue for another go.
 
         Resets attempts, so a retry gets the full JOB_MAX_ATTEMPTS, and clears the
         recorded error. ``error_contains`` limits it to jobs whose error message
-        contains that text (e.g. retry only the ``No search context`` failures).
+        contains that text (e.g. retry only the ``No search context`` failures),
+        ``error_type`` to one error type (see :func:`retried_jobs`).
 
         Returns:
             Number of jobs requeued.
         """
-        query = self.db.query(Job).filter(
-            Job.execution_id == execution_id, Job.state == JobState.FAILED
-        )
-        if error_contains:
-            query = query.filter(Job.error_message.contains(error_contains))
-        requeued = query.update(
-            {
-                "state": JobState.PENDING,
-                "attempts": 0,
-                "next_attempt_at": None,
-                "error_message": None,
-                "error_traceback": None,
-                "completed_at": None,
-                # A parked job sends on from its position: its stats so far stay with it.
-                "stats": case((Job.parked_sent.isnot(None), Job.stats), else_=null()),
-                "updated_at": datetime.now(timezone.utc).replace(tzinfo=None),
-            },
-            synchronize_session=False,
+        requeued = (
+            self.db.query(Job)
+            .filter(*retried_jobs(execution_id, error_contains, error_type))
+            .update(
+                {
+                    "state": JobState.PENDING,
+                    "attempts": 0,
+                    "next_attempt_at": None,
+                    "error_message": None,
+                    "error_traceback": None,
+                    "completed_at": None,
+                    # A parked job sends on from its position: its stats so far stay with it.
+                    "stats": case((Job.parked_sent.isnot(None), Job.stats), else_=null()),
+                    "updated_at": datetime.now(timezone.utc).replace(tzinfo=None),
+                },
+                synchronize_session=False,
+            )
         )
         self.db.commit()
         return requeued
@@ -464,7 +539,7 @@ class JobManager:
                         f"Worker lost: no result within {running_lease_seconds:.0f}s, "
                         f"{max_attempts} attempt(s)"
                     ),
-                    "completed_at": now,
+                    "completed_at": utc_now(),
                     "updated_at": now,
                 },
                 synchronize_session=False,
@@ -508,7 +583,7 @@ class JobManager:
         }
 
         if state in JobState.FINISHED:  # deduplicated is finished too
-            update_data["completed_at"] = datetime.now(timezone.utc).replace(tzinfo=None)
+            update_data["completed_at"] = utc_now()
         if error_message:
             update_data["error_message"] = error_message
 

@@ -167,7 +167,7 @@ ensure_deps_image() {
 _build_deps_image() {
     local ctx=$1
     cp "$PROJECT_ROOT/Dockerfile.base" "$ctx/"
-    uv export --project "$PROJECT_ROOT" --frozen --no-dev --no-emit-project --no-hashes \
+    uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --no-emit-project --no-hashes \
         --no-header --quiet -o "$ctx/e2e-requirements.txt" || {
         log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
         return 1
@@ -373,11 +373,14 @@ export_dist_env() {
     export E2E_DIST_ES_INTERNAL_URL="http://reflofy-e2e-elasticsearch:9200"
     export E2E_DIST_KILL_WORKER_CMD="docker restart -t 0 reflofy-e2e-worker"
     export E2E_DIST_RESTART_MANAGER_CMD="docker restart -t 0 reflofy-e2e-reflow-manager"
+    export E2E_DIST_SIGTERM_MANAGER_CMD="docker restart reflofy-e2e-reflow-manager"
     export E2E_DIST_API_URL="$E2E_API_URL"
     export E2E_DIST_RESTART_API_CMD="docker restart -t 1 reflofy-e2e-api"
     # The Kafka-down-at-start test skipped silently without these.
     export E2E_DIST_STOP_KAFKA_CMD="docker stop reflofy-e2e-kafka"
     export E2E_DIST_START_KAFKA_CMD="docker start reflofy-e2e-kafka"
+    export E2E_DIST_STOP_CLICKHOUSE_CMD="docker stop reflofy-e2e-clickhouse"
+    export E2E_DIST_START_CLICKHOUSE_CMD="docker start reflofy-e2e-clickhouse"
     # The stack's scheduler polls every 2 s (configure_workspace); the tests assume 30
     # unless told, and wait that out twice.
     export E2E_DIST_SCHEDULER_POLL_SECONDS=2
@@ -399,6 +402,13 @@ cmd_up() {
     timer_start "dependency image"
     ensure_deps_image
 
+    # The API serves reflowfy/ui_dist (the mounted checkout's) at /ui; build it once, as the
+    # full run does. `./scripts/build_ui.sh` again picks up console changes.
+    if [[ ! -f "$PROJECT_ROOT/reflowfy/ui_dist/index.html" ]]; then
+        timer_start "build ui"
+        "$PROJECT_ROOT/scripts/build_ui.sh"
+    fi
+
     timer_start "workspace"
     ensure_workspace_scaffolded
     case $mode_arg in
@@ -415,6 +425,8 @@ cmd_up() {
     # --remove-orphans: both files are one compose project, so each file's services
     # are the other's "orphans".
     infra_compose up -d
+    timer_start "ClickHouse tables"
+    init_clickhouse || return 1
     local services
     mapfile -t services < <(app_services)
     app_compose up -d --no-build postgres "${services[@]}"
@@ -432,9 +444,8 @@ cmd_up() {
     timer_stop
 }
 
-# The API, and in distributed mode the worker's metrics port and the sink.
+# In distributed mode, the worker's metrics port and the sink.
 wait_for_extra_services() {
-    wait_for_service "$E2E_API_URL/health" "API" 60
     if [ "$(current_mode)" = distributed ]; then
         wait_for_service "http://localhost:9102/metrics" "Worker" 120
         wait_for_service "http://localhost:8090/health" "Sink" 60
@@ -458,13 +469,15 @@ cmd_reset() {
     reset_kafka_topics
     timer_start "reset Elasticsearch"
     reset_elasticsearch
+    timer_start "reset ClickHouse"
+    init_clickhouse --fresh
     timer_start "restart mocks"
     reset_mocks
     sync_pipelines
 
     timer_start "start app services"
     docker start "${containers[@]}" > /dev/null
-    wait_for_service "$E2E_MANAGER_URL/health" "ReflowManager" 120
+    wait_for_app
     wait_for_extra_services
     wait_for_service "http://localhost:8091/health" "Mock HTTP server" 60
     wait_for_service "http://localhost:8092/health" "Mock API server" 60
@@ -485,7 +498,7 @@ cmd_reload() {
     timer_start "restart app services"
     sync_pipelines
     docker restart -t 1 "${containers[@]}" > /dev/null
-    wait_for_service "$E2E_MANAGER_URL/health" "ReflowManager" 120
+    wait_for_app
     wait_for_extra_services
     timer_stop
 }
@@ -535,7 +548,9 @@ cmd_test() {
     if [ -n "$chaos_phases" ]; then
         # Worker kills and the API restart together: each test tolerates a worker
         # killed at any moment (that is what it checks). Then the manager restarts,
-        # one at a time: a restart fails any other run that is still planning.
+        # one at a time: a restart fails any other run that is still planning. -k matches
+        # marker names too: @pytest.mark.exclusive_manager tests (ClickHouse stopped, the
+        # sync's watermarks rewound) run in that phase as well.
         pytest "${args[@]}" -k "not manager" -n "${E2E_CHAOS_XDIST:-6}" --dist load \
             -v --tb=short -ra || code=$?
         pytest "${args[@]}" -k manager -v --tb=short -ra || code=$?

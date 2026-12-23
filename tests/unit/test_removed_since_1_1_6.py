@@ -101,8 +101,10 @@ def test_kafka_concurrency_is_dropped_like_any_unknown_producer_setting() -> Non
     from reflowfy.destinations import kafka
 
     kafka._warned_producer_keys.discard("concurrency")
-    destination = reflowfy.kafka_destination(bootstrap_servers="k:9092", topic="t", concurrency=4)
     with capture_logs(kafka.logger.name) as messages:
+        destination = reflowfy.kafka_destination(
+            bootstrap_servers="k:9092", topic="t", concurrency=4
+        )
         kwargs = destination._producer_kwargs()
     assert "concurrency" not in kwargs
     assert any("ignoring producer setting 'concurrency'" in m for m in messages)

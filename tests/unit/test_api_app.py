@@ -66,6 +66,18 @@ def no_logging_setup(monkeypatch) -> None:
     monkeypatch.setattr(api_app, "setup_logging", lambda service_name="api": None)
 
 
+_LISTED_KEYS = (
+    "name",
+    "kind",
+    "folder",
+    "run_path",
+    "transformations",
+    "runtime_parameters",
+    "rate_limit",
+    "record_rate_limit",
+)
+
+
 class TestLifespan:
     def test_startup_discovers_pipelines_then_wires_their_routes(
         self, monkeypatch, isolated_registry, executors, no_logging_setup
@@ -88,18 +100,17 @@ class TestLifespan:
             assert "/pipelines/app_discovered/run" in paths
             assert "/pipelines/app_discovered/status" not in paths
 
-            listed = client.get("/pipelines").json()["pipelines"]
-            assert listed == [
-                {
-                    "name": "app_discovered",
-                    "folder": "",
-                    "run_path": "/pipelines/app_discovered/run",
-                    "transformations": [],
-                    "runtime_parameters": [],
-                    "rate_limit": 50,
-                    "record_rate_limit": None,
-                }
-            ]
+            (listed,) = client.get("/pipelines").json()["pipelines"]
+            assert {k: listed[k] for k in _LISTED_KEYS} == {
+                "name": "app_discovered",
+                "kind": "pull",
+                "folder": "",
+                "run_path": "/pipelines/app_discovered/run",
+                "transformations": [],
+                "runtime_parameters": [],
+                "rate_limit": 50,
+                "record_rate_limit": None,
+            }
 
         # One client for every route; each run names its own mode.
         assert executors == [{"reflow_manager_url": "http://mgr:9001"}]
@@ -294,18 +305,8 @@ class TestBuiltinEndpoints:
 
 class TestMain:
     def test_main_discovers_wires_and_serves_on_configured_host_port(
-        self, monkeypatch, isolated_registry, executors, no_logging_setup
+        self, monkeypatch, isolated_registry, executors, no_logging_setup, served
     ):
-        import uvicorn
-
-        served: Dict[str, Any] = {}
-        monkeypatch.setattr(
-            uvicorn,
-            "run",
-            lambda app, host, port, log_config: served.update(
-                app=app, host=host, port=port, log_config=log_config
-            ),
-        )
         monkeypatch.setattr(
             api_app, "discover_and_load_pipelines", lambda: _register("app_main_pipeline")
         )
@@ -314,24 +315,25 @@ class TestMain:
 
         api_app.main()
 
-        assert served["host"] == "127.0.0.1"
-        assert served["port"] == 8123
-        assert isinstance(served["app"], FastAPI)
-        assert "/pipelines/app_main_pipeline/run" in served["app"].openapi()["paths"]
+        (call,) = served
+        assert (call["host"], call["port"]) == ("127.0.0.1", 8123)
+        assert isinstance(call["app"], FastAPI)
+        run_path = "/pipelines/app_main_pipeline/run"
+        with TestClient(call["app"]) as client:  # what uvicorn does: the app's own startup
+            assert run_path in client.get("/openapi.json").json()["paths"]
+        # Once: main() built every route too, and the startup built them all again.
+        assert [getattr(r, "path", "") for r in call["app"].routes].count(run_path) == 1
         # The access log hides credentials passed as query parameters.
-        assert served["log_config"]["handlers"]["access"]["filters"] == ["redact_query"]
+        assert call["log_config"]["handlers"]["access"]["filters"] == ["redact_query"]
 
-    def test_main_defaults(self, monkeypatch, isolated_registry, executors, no_logging_setup):
-        import uvicorn
-
-        served: Dict[str, Any] = {}
-        monkeypatch.setattr(
-            uvicorn, "run", lambda app, host, port, **kw: served.update(host=host, port=port)
-        )
+    def test_main_defaults(
+        self, monkeypatch, isolated_registry, executors, no_logging_setup, served
+    ):
         monkeypatch.setattr(api_app, "discover_and_load_pipelines", lambda: None)
         monkeypatch.delenv("API_HOST", raising=False)
         monkeypatch.delenv("API_PORT", raising=False)
 
         api_app.main()
 
-        assert served == {"host": "0.0.0.0", "port": 8000}
+        (call,) = served
+        assert (call["host"], call["port"]) == ("0.0.0.0", 8000)

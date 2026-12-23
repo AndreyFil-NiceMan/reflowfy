@@ -37,9 +37,7 @@ def _run_key(name: str) -> str:
 
 
 def _start(manager: httpx.Client, pipeline: str, params: Dict[str, Any], **extra: Any) -> str:
-    resp = manager.post(
-        "/run", json={"pipeline_name": pipeline, "runtime_params": params, **extra}
-    )
+    resp = manager.post("/run", json={"pipeline_name": pipeline, "runtime_params": params, **extra})
     assert resp.status_code == 202, resp.text
     return resp.json()["execution_id"]
 
@@ -73,9 +71,7 @@ def _wait_requests(run: str, name: str, count: int, timeout: float = 30) -> List
 
 
 def _ids(requests: List[Dict[str, Any]], status: Optional[int] = 200) -> List[int]:
-    return sorted(
-        r["body"]["id"] for r in requests if status is None or r["status"] == status
-    )
+    return sorted(r["body"]["id"] for r in requests if status is None or r["status"] == status)
 
 
 # ---------------------------------------------------------------------------
@@ -93,9 +89,7 @@ class TestSqlSource:
 
     def test_an_injection_attempt_is_a_value_not_sql(self, manager):
         run = _run_key("sqlinj")
-        execution_id = _start(
-            manager, "e2e_gaps_sql", {"run": run, "status": "x' OR '1'='1"}
-        )
+        execution_id = _start(manager, "e2e_gaps_sql", {"run": run, "status": "x' OR '1'='1"})
         stats = _wait(manager, execution_id)
         # Bound as a value it matches no row: nothing planned, nothing sent.
         assert stats["state"] == "completed", stats
@@ -163,7 +157,9 @@ class TestTransformations:
         stats = _wait(manager, execution_id)
         assert stats["state"] == "failed", stats
         job = _jobs(manager, execution_id)[0]
-        assert "a record, a list of records, or None" in (job["error_message"] or ""), job["error_message"]
+        assert "a record, a list of records, or None" in (job["error_message"] or ""), job[
+            "error_message"
+        ]
         assert _requests(run, "out") == []
 
 
@@ -185,9 +181,7 @@ class TestDestinations:
 
     def test_fan_out_with_a_failing_required_destination_fails_the_job(self, manager):
         run = _run_key("fanoutreq")
-        execution_id = _start(
-            manager, "e2e_gaps_dest", {"run": run, "scenario": "fanout_required"}
-        )
+        execution_id = _start(manager, "e2e_gaps_dest", {"run": run, "scenario": "fanout_required"})
         stats = _wait(manager, execution_id)
         assert stats["state"] == "failed", stats
 
@@ -296,6 +290,7 @@ class TestLifecycle:
         assert child["parent_execution_id"] == execution_id
         stats = manager.get(f"/executions/{child['execution_id']}/stats").json()
         assert stats["parent_execution_id"] == execution_id
+        assert stats["triggered_by"] == "run_pipeline"
 
     def test_define_rate_limit_is_used_and_persisted(self, manager):
         run = _run_key("rate")

@@ -52,19 +52,13 @@ async def test_startup_survives_the_dedup_sweeper_failing_to_start(
 
     await app_module._startup()
 
-    assert startup_spies["order"][-1] == "start_poller"  # everything before it ran
+    assert startup_spies["order"][-1] == "analytics"  # everything before it ran
     assert app_module._db_ready is True
 
 
-def test_main_serves_the_app_on_the_configured_address(monkeypatch: pytest.MonkeyPatch) -> None:
-    import uvicorn
-
-    served: List[Any] = []
-    monkeypatch.setattr(
-        uvicorn,
-        "run",
-        lambda app, host, port, log_config: served.append((app, host, port, log_config)),
-    )
+def test_main_serves_the_app_on_the_configured_address(
+    monkeypatch: pytest.MonkeyPatch, served: List[Any]
+) -> None:
     # Nothing after the server: Python's own shutdown failed the job in hand of local runs.
     ended: List[Any] = []
     monkeypatch.setattr(app_module.logging, "shutdown", lambda: ended.append("logs flushed"))
@@ -75,9 +69,9 @@ def test_main_serves_the_app_on_the_configured_address(monkeypatch: pytest.Monke
     app_module.main()
 
     assert ended == ["logs flushed", 0]
-    ((app, host, port, log_config),) = served
-    assert (app, host, port) == (app_module.app, "127.0.0.1", 9101)
-    assert log_config["handlers"]["access"]["filters"] == ["redact_query"]
+    (call,) = served
+    assert (call["app"], call["host"], call["port"]) == (app_module.app, "127.0.0.1", 9101)
+    assert call["log_config"]["handlers"]["access"]["filters"] == ["redact_query"]
 
 
 def test_a_mode_override_selects_the_dispatcher(

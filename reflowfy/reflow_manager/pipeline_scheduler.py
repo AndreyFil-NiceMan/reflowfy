@@ -14,7 +14,7 @@ from croniter import croniter
 from sqlalchemy.orm import Session
 
 from reflowfy.store.models import PipelineSchedule
-from reflowfy.store.states import ScheduleEnabled
+from reflowfy.store.states import ExecutionTrigger, ScheduleEnabled
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.start import stage_execution, start_in_background
 from reflowfy.reflow_manager.periodic import PeriodicTask
@@ -145,7 +145,13 @@ class PipelineScheduler(PeriodicTask):
                 raise RuntimeError("Pipeline runner factory not configured")
 
             # What can never run is refused here, as /run does, not left to fail later.
-            stage_execution(db, execution_id, pipeline_name, runtime_params)
+            stage_execution(
+                db,
+                execution_id,
+                pipeline_name,
+                runtime_params,
+                triggered_by=ExecutionTrigger.SCHEDULE,
+            )
             run = (execution_id, pipeline_name, runtime_params)
 
             schedule.last_execution_id = execution_id
@@ -236,8 +242,21 @@ class PipelineScheduler(PeriodicTask):
                     )
 
                 else:
-                    # Re-enable if it was previously disabled
-                    existing.enabled = ScheduleEnabled.TRUE
+                    if existing.enabled != ScheduleEnabled.TRUE:
+                        # Declared again: count from now. A cron time that passed while it
+                        # was not declared would fire at once.
+                        existing.enabled = ScheduleEnabled.TRUE
+                        existing.next_run_at = self._compute_next_run(run.cron, now)
+                        logger.info(
+                            "Schedule '%s' for '%s' is declared again",
+                            run.name,
+                            pipeline.name,
+                            extra={
+                                "event": "schedule_reenabled",
+                                "schedule_name": run.name,
+                                "pipeline_name": pipeline.name,
+                            },
+                        )
 
                     if existing.cron_expression != run.cron:
                         # Cron expression changed — recalculate next fire time

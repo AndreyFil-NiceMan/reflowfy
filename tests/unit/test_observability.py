@@ -94,6 +94,28 @@ def test_unknown_destination_falls_back_to_stdout(monkeypatch):
     assert any(isinstance(h, logging.StreamHandler) for h in logger.handlers)
 
 
+def test_unknown_level_warns_and_logs_at_info(monkeypatch, capsys):
+    """LOG_LEVEL=VERBOSE ran at INFO without a word."""
+    monkeypatch.setenv("LOG_DESTINATION", "stdout")
+    monkeypatch.setenv("LOG_JSON", "false")
+    monkeypatch.setenv("LOG_LEVEL", "VERBOSE")
+    assert setup_logging(service_name="api").level == logging.INFO
+    assert "Unrecognized LOG_LEVEL='VERBOSE'" in capsys.readouterr().out
+    for value, level in ((" debug ", logging.DEBUG), ("", logging.INFO)):
+        monkeypatch.setenv("LOG_LEVEL", value)
+        assert setup_logging(service_name="api").level == level
+        assert "Unrecognized" not in capsys.readouterr().out
+
+
+def test_a_blank_environment_is_local(monkeypatch, capsys):
+    """The scaffolded .env leaves ENVIRONMENT blank."""
+    monkeypatch.setenv("LOG_DESTINATION", "stdout")
+    monkeypatch.setenv("LOG_JSON", "true")
+    monkeypatch.setenv("ENVIRONMENT", "")
+    setup_logging(service_name="api").warning("hi")
+    assert json.loads(capsys.readouterr().out)["service.environment"] == "local"
+
+
 # --- ElasticLogHandler ---
 
 
@@ -389,28 +411,30 @@ def test_extra_may_repeat_a_bound_context_field():
 
 
 def test_traceparent_roundtrips_through_metadata():
-    from opentelemetry import trace
     from opentelemetry.sdk.trace import TracerProvider
 
-    from reflowfy.observability.tracing import extract_and_attach, inject_trace_context
+    from reflowfy.observability.tracing import inject_trace_context, linked_span
 
-    trace.set_tracer_provider(TracerProvider())
+    # A tracer of its own: a global provider cannot be removed, and traces later tests.
+    tracer = TracerProvider().get_tracer("t")
     meta: dict = {}
-    with trace.get_tracer("test").start_as_current_span("dispatch"):
+    with tracer.start_as_current_span("dispatch") as span:
         inject_trace_context(meta)
-    assert "traceparent" in meta
-    assert extract_and_attach(meta) is not None
+    linked = linked_span(meta)
+    assert linked is not None and linked.span_id == span.get_span_context().span_id
+    # A job message with no trace, or a malformed one, links to nothing.
+    assert linked_span(None) is None and linked_span({"traceparent": "junk"}) is None
 
 
 def test_build_job_payload_carries_traceparent(monkeypatch):
-    from opentelemetry import trace
     from opentelemetry.sdk.trace import TracerProvider
 
     from reflowfy.reflow_manager import pipeline_runner as pr
 
-    trace.set_tracer_provider(TracerProvider())
+    # A tracer of its own: a global provider cannot be removed, and traces later tests.
+    tracer = TracerProvider().get_tracer("t")
     monkeypatch.setattr(pr.SourceFactory, "serialize", lambda s, **_: {"type": "x", "config": {}})
-    with trace.get_tracer("t").start_as_current_span("run"):
+    with tracer.start_as_current_span("run"):
         payload = pr.build_job_payload("e", "j", "p", object(), {"foo": 1})
     assert "traceparent" in payload["metadata"]
     assert payload["metadata"]["foo"] == 1

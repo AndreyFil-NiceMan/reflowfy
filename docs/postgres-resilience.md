@@ -17,8 +17,10 @@ separate control-state reads for cancellation and live rate changes.
 
 Upgrade the manager and workers together. The worker reads the original parking
 format; chunk storage is opt-in after upgrade. See [chunk storage](parked-record-chunks.md).
-For an existing PostgreSQL installation, apply scripts/migrate_job_indexes.sql
-using psql in autocommit mode. New databases get the indexes on creation.
+New databases get the indexes on creation. On an existing PostgreSQL installation
+the manager builds the missing ones itself after it starts, one at a time and
+without blocking writes; to have them before the upgrade, apply
+scripts/migrate_job_indexes.sql using psql in autocommit mode.
 Use the PostgreSQL Grafana dashboard and review database sizing against actual
 worker replica counts. The pool defaults are 5+5 manager and 2+1 per worker.
 The new bounded jobs and errors page endpoints are documented in REFLOW_MANAGER.md.

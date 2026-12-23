@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.app as app_module
 import reflowfy.reflow_manager.drive_loop as loop_mod
+import reflowfy.reflow_manager.execution as execution_mod
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.runtime_params import RuntimeParams
 from reflowfy.execution.job_runner import job
@@ -276,6 +277,89 @@ def test_planning_stops_when_the_execution_is_cancelled(engine, db, monkeypatch)
     assert execution.total_jobs == 0
     assert driven == []  # no dispatch phase after an aborted plan
     assert "pending" not in _by_state(db) and "dispatched" not in _by_state(db)
+
+
+class _LateCancel(AbstractPipeline[RuntimeParams]):
+    """Cancelled after the planner's last look, before it saves the last jobs."""
+
+    name = "cancel_before_last_save_test"
+    bind: Any = None
+
+    def define_jobs(self, runtime_params: Any):
+        yield job([1], job_index=0)
+        with sessionmaker(bind=_LateCancel.bind)() as other:
+            ReflowManager(other, execution_mode="local").cancel_execution("e")
+        yield job([2], job_index=1)
+
+    def define_transformations(self, records: Any, runtime_params: Any):
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any):
+        raise AssertionError("not reached")
+
+
+def test_jobs_saved_after_a_cancel_are_cancelled_too(engine, db, monkeypatch):
+    _execution(db, "pending")
+    db.query(Execution).update({"pipeline_name": _LateCancel.name, "plan_complete": False})
+    db.commit()
+    monkeypatch.setattr(PipelineRunner, "_drive_execution", lambda *a: pytest.fail("dispatched"))
+    _LateCancel.bind = engine
+
+    PipelineRunner(ExecutionManager(db), JobManager(db), None).run_pipeline_jobs(
+        "e", _LateCancel.name, {}
+    )
+
+    assert _by_state(db) == {"cancelled": 2}
+    assert db.query(Execution).one().plan_complete is False
+
+
+@pytest.mark.parametrize("state", ["failed", "cancelled"])
+def test_a_run_that_ends_early_leaves_no_job_pending(db, monkeypatch, state):
+    """A run its own thread failed kept every planned job `pending` for good."""
+    _execution(db)
+    _jobs(db, pending=3, dispatched=1, running=1, completed=1)
+    seen: List[Any] = []
+    monkeypatch.setattr(execution_mod, "_terminal_listeners", [])
+    execution_mod.add_terminal_listener(lambda *a: seen.append(_by_state(db)))
+
+    ExecutionManager(db).update_execution_state("e", state, error_message="boom")
+
+    left = {"cancelled": 4, "running": 1, "completed": 1}
+    assert _by_state(db) == left
+    assert seen == [left]  # before the hooks, which count them
+
+
+def test_a_large_cancel_commits_in_batches_each_with_its_own_time(db, monkeypatch):
+    """One UPDATE stamped a large run's jobs with the moment it began."""
+    from sqlalchemy import event
+
+    import reflowfy.reflow_manager.job_manager as jobs_mod
+
+    monkeypatch.setattr(jobs_mod, "CANCEL_BATCH_SIZE", 2)
+    _execution(db)
+    _jobs(db, pending=4, dispatched=1, running=1)
+    done: List[int] = []
+    event.listen(db, "after_commit", lambda session: done.append(1))
+    updates: List[int] = []
+    real = JobManager._cancel_unstarted
+
+    def counted(self: JobManager, job_ids: List[str]) -> int:
+        updates.append(len(job_ids))
+        before = len(done)
+        cancelled = real(self, job_ids)
+        assert len(done) == before + 1
+        return cancelled
+
+    monkeypatch.setattr(JobManager, "_cancel_unstarted", counted)
+
+    said: List[Any] = []
+    monkeypatch.setattr(jobs_mod.logger, "info", lambda *a, **k: said.append(k["extra"]))
+
+    assert JobManager(db).cancel_unstarted_jobs("e") == 5
+    assert updates == [2, 2, 1]
+    assert JobManager(db).cancel_unstarted_jobs("e") == 0  # none left: nothing said
+    assert said == [{"event": "unstarted_jobs_cancelled", "execution_id": "e", "jobs_cancelled": 5}]
+    assert _by_state(db) == {"cancelled": 5, "running": 1}
 
 
 # ----- the API --------------------------------------------------------------------

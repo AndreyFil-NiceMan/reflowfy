@@ -68,6 +68,16 @@ def test_reads_are_forwarded(client, monkeypatch, sent, path, manager_path):
     assert request.headers["authorization"] == "Bearer tok"
 
 
+def test_upcoming_is_forwarded_only_when_asked(client, monkeypatch, sent):
+    _manager(monkeypatch, sent, _ok({"schedules": []}))
+
+    client.get("/schedules", params={"upcoming": 3})
+    client.get("/schedules")
+
+    assert [dict(r.url.params) for r in sent] == [{"upcoming": "3"}, {}]
+    assert client.get("/schedules", params={"upcoming": 21}).status_code == 422
+
+
 @pytest.mark.parametrize(
     "path",
     [

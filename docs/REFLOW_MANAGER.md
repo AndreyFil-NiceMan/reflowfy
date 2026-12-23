@@ -218,10 +218,10 @@ GET /health
 
 ### Job indexes on existing databases
 
-For an existing PostgreSQL database, use the table owner to apply the job index
-migration after the manager has applied its column migrations. The index builds
-run concurrently with normal reads and writes. Run the script in psql's default
-autocommit mode so each statement can run independently.
+The manager builds the missing job indexes itself after it starts, concurrently with
+normal reads and writes. To build them at a time you choose, use the table owner to
+apply the job index migration after the manager has applied its column migrations. Run
+the script in psql's default autocommit mode so each statement can run independently.
 
 ```bash
 psql "$DATABASE_URL" -f scripts/migrate_job_indexes.sql

@@ -59,6 +59,13 @@ def _schedule(manager: Manager) -> Dict[str, Any]:
     return dict(schedule)
 
 
+def _board_row(manager: Manager) -> Dict[str, Any]:
+    """dist_scheduled's row of the console's schedule board (``GET /schedules?upcoming=3``)."""
+    board = manager.http.get("/schedules", params={"upcoming": 3}).json()["schedules"]
+    (row,) = [s for s in board if s["pipeline_name"] == PIPELINE]
+    return dict(row)
+
+
 def _make_due() -> bool:
     """Set the schedule's next_run_at a second in the past, as if its cron time had come.
     What fires it is unchanged: the scheduler's own query for enabled, unpaused rows with
@@ -109,6 +116,8 @@ def test_a_paused_schedule_stops_cron_runs_only(
     time.sleep(POLL_SLACK_S)
     held = _schedule(manager)
     assert (held["paused"], held["paused_reason"]) == (True, "dist test")
+    # The console's board: a paused schedule has no fire times ahead
+    assert _board_row(manager)["upcoming_runs"] == []
     last_before = held["last_execution_id"]
     if _make_due():
         time.sleep(POLL_SLACK_S)  # several polls see it due
@@ -130,6 +139,12 @@ def test_a_paused_schedule_stops_cron_runs_only(
     (resumed,) = response.json()["schedules"]
     assert resumed["paused"] is False
     assert _parse(resumed["next_run_at"]) > _now() - dt.timedelta(seconds=1)  # not at once
+    # Resumed, the board lists its next three fire times: next_run_at, then a minute apart
+    # ("* * * * *")
+    row = _board_row(manager)  # one read: a fire in between moves both together
+    upcoming = [_parse(t) for t in row["upcoming_runs"]]
+    assert upcoming[0] == _parse(row["next_run_at"])
+    assert [b - a for a, b in zip(upcoming, upcoming[1:])] == [dt.timedelta(minutes=1)] * 2
 
     _make_due()
     fired = _wait_for_fire(manager, last_before, timeout=60 + 2 * POLL_SLACK_S)

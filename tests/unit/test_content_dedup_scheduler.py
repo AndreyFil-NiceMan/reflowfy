@@ -16,7 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 import reflowfy.reflow_manager.content_dedup_scheduler as sweep_mod
 from reflowfy.reflow_manager.content_dedup_scheduler import ContentDedupScheduler
-from reflowfy.store.models import Base, Execution, Job, ProcessedRecord
+from reflowfy.store.models import Base, Execution, Job, PipelineStart, ProcessedRecord
 
 
 def _now() -> datetime:
@@ -70,7 +70,7 @@ class _SteppedStop(threading.Event):
 
 def _stepped(scheduler: ContentDedupScheduler) -> _SteppedStop:
     stop = _SteppedStop()
-    scheduler._stop_event = stop
+    scheduler._wake_event = stop
     return stop
 
 
@@ -155,7 +155,13 @@ def test_a_sweep_purges_expired_hashes_and_executions_and_commits(sessions, capl
     assert [j.job_id for j in db.query(Job)] == ["jl"]
     messages = [r.getMessage() for r in caplog.records]
     assert "Content Dedup Sweeper purged 1 expired hash(es)" in messages
-    assert any("purged 1 execution(s) older than 24h" in m for m in messages)
+    assert (
+        "Retention sweeper purged 1 execution(s) with their jobs (0 with failed jobs, "
+        "kept 168h; the others 24h) and 0 child-run request(s)"
+    ) in messages
+    (purged,) = [r for r in caplog.records if getattr(r, "event", None) == "executions_purged"]
+    assert (purged.executions_purged, purged.failed_executions_purged) == (1, 0)
+    assert purged.pipeline_starts_purged == 0
 
 
 def test_start_and_stop_are_idempotent(sessions, monkeypatch):
@@ -188,3 +194,161 @@ def test_the_module_singleton_starts_and_stops(sessions, monkeypatch):
     assert sweep_mod._sweeper is None
     assert not sweeper._running
     sweep_mod.stop_content_dedup_scheduler()
+
+
+@pytest.mark.parametrize(
+    "executions, failed, said",
+    [
+        (24, 72, "executions 24h, with failed jobs 72h"),
+        (24, 0, "executions 24h, with failed jobs forever"),
+        (48, 12, "executions 48h, with failed jobs 48h"),  # never less than the others
+        (0, 72, "executions forever, with failed jobs 72h"),
+    ],
+)
+def test_the_start_line_states_both_execution_windows(
+    sessions, monkeypatch, caplog, executions, failed, said
+):
+    _count_sweeps(monkeypatch)
+    scheduler = ContentDedupScheduler(
+        sweep_interval=900,
+        execution_retention_hours=executions,
+        failed_execution_retention_hours=failed,
+    )
+    stop = _stepped(scheduler)
+    with caplog.at_level(logging.INFO, logger=sweep_mod.__name__):
+        scheduler.start()
+        try:
+            stop.wait_for_sweep()
+        finally:
+            scheduler.stop()
+
+    (started,) = [r for r in caplog.records if getattr(r, "event", None) == "sweeper_start"]
+    assert started.getMessage() == (
+        f"Content Dedup Sweeper started (every 900s, retain 24h; {said})"
+    )
+    assert (started.execution_retention_hours, started.failed_execution_retention_hours) == (
+        executions,
+        failed,
+    )
+
+
+def test_the_purge_line_says_runs_with_failed_jobs_are_kept_forever(sessions, caplog):
+    """FAILED_EXECUTION_RETENTION_HOURS=0 keeps them forever: the line said "kept 24h"."""
+    db = sessions()
+    old = _now() - timedelta(hours=48)
+    db.add(Execution(execution_id="done", pipeline_name="p", state="completed", completed_at=old))
+    db.add(Execution(execution_id="bad", pipeline_name="p", state="failed", completed_at=old))
+    db.add(Job(job_id="jb", execution_id="bad", job_payload={}, state="failed"))
+    db.commit()
+    scheduler = ContentDedupScheduler(
+        execution_retention_hours=24, failed_execution_retention_hours=0, sweep_interval=900
+    )
+    stop = _stepped(scheduler)
+    with caplog.at_level(logging.INFO, logger=sweep_mod.__name__):
+        scheduler.start()
+        try:
+            stop.wait_for_sweep()
+        finally:
+            scheduler.stop()
+
+    db.expire_all()
+    assert [e.execution_id for e in db.query(Execution)] == ["bad"]
+    assert (
+        "Retention sweeper purged 1 execution(s) with their jobs (0 with failed jobs, "
+        "kept forever; the others 24h) and 0 child-run request(s)"
+    ) in [r.getMessage() for r in caplog.records]
+
+
+def test_a_run_kept_for_a_pending_child_request_is_logged(sessions, caplog):
+    """Past its window but kept: without the line, a stuck poller would keep it silently."""
+    db = sessions()
+    old = _now() - timedelta(hours=48)
+    db.add(Execution(execution_id="parent", pipeline_name="p", state="completed", completed_at=old))
+    db.add(
+        PipelineStart(
+            execution_id="child",
+            parent_execution_id="parent",
+            parent_job_id="j",
+            pipeline_name="c",
+            params={},
+            status="pending",
+        )
+    )
+    db.commit()
+    scheduler = ContentDedupScheduler(execution_retention_hours=24, sweep_interval=900)
+    stop = _stepped(scheduler)
+
+    with caplog.at_level(logging.INFO, logger=sweep_mod.__name__):
+        scheduler.start()
+        try:
+            stop.wait_for_sweep()
+        finally:
+            scheduler.stop()
+
+    db.expire_all()
+    assert [e.execution_id for e in db.query(Execution)] == ["parent"]
+    (kept,) = [
+        r for r in caplog.records if getattr(r, "event", None) == "executions_kept_for_child_runs"
+    ]
+    assert kept.executions_kept == 1
+    assert kept.getMessage() == (
+        "Retention sweeper kept 1 expired execution(s): a child-run request of theirs is "
+        "still pending"
+    )
+
+
+def test_with_analytics_on_the_sweep_holds_unsynced_runs_and_says_so(sessions, monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    from reflowfy.analytics.settings import AnalyticsSettings
+    from reflowfy.observability import metrics
+
+    db = sessions()
+    for eid, hours in [("held", 30), ("dropped", 200)]:
+        db.add(
+            Execution(
+                execution_id=eid,
+                pipeline_name="p",
+                state="completed",
+                completed_at=_now() - timedelta(hours=hours),
+            )
+        )
+    db.commit()
+    # Nothing has been copied yet (no watermark): every run is unsynced
+    monkeypatch.setattr(
+        sweep_mod.analytics_sync,
+        "current",
+        lambda: SimpleNamespace(settings=AnalyticsSettings(max_hold_hours=72)),
+    )
+    dropped = metrics.analytics_rows_dropped_total.labels(stream="executions")
+    before = dropped._value.get()
+    scheduler = ContentDedupScheduler(execution_retention_hours=24)
+
+    with caplog.at_level(logging.INFO, logger=sweep_mod.__name__):
+        scheduler.tick()
+
+    db.expire_all()
+    assert [e.execution_id for e in db.query(Execution)] == ["held"]
+    events = {getattr(r, "event", None): r for r in caplog.records}
+    assert events["retention_waiting_for_analytics"].executions_kept == 1
+    assert events["analytics_history_dropped"].executions_dropped == 1
+    assert events["analytics_history_dropped"].levelno == logging.WARNING
+    assert dropped._value.get() - before == 1
+
+
+def test_with_analytics_off_nothing_is_held(sessions, caplog):
+    db = sessions()
+    db.add(
+        Execution(
+            execution_id="old",
+            pipeline_name="p",
+            state="completed",
+            completed_at=_now() - timedelta(hours=30),
+        )
+    )
+    db.commit()
+    with caplog.at_level(logging.INFO, logger=sweep_mod.__name__):
+        ContentDedupScheduler(execution_retention_hours=24).tick()
+    db.expire_all()
+    assert db.query(Execution).count() == 0
+    assert not any("analytics" in str(getattr(r, "event", "")) for r in caplog.records)

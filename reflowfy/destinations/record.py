@@ -78,6 +78,7 @@ from reflowfy.core.exceptions import PipelineError, SkipJob, SkipRecord, error_n
 from reflowfy.destinations.base import BaseDestination, ConnectionPool, check_concurrency
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.observability.logging import get_logger
+from reflowfy.core.spans import add_event, open_step
 from reflowfy.core.record_steps import (
     count_skip_reason,
     default_record_concurrency,
@@ -382,6 +383,7 @@ class RecordDestination(BaseDestination):
         if isinstance(exc, SkipRecord):
             log_record_skipped(logger, self.name, index, str(exc), exc.extra)
             return RouteSkip(str(exc))
+        add_event("record_failed", record_index=index, error_type=type(exc).__name__)
         if self.on_error == "skip":
             # The type, not the message: a message can carry record values, and
             # reasons are counted.
@@ -460,7 +462,12 @@ class RecordDestination(BaseDestination):
                 return
             try:
                 if retry:
-                    await destination.send_with_retry(batch, metadata)
+                    with open_step(
+                        f"send {type(destination).__name__}",
+                        records=len(batch),
+                        optional=not self._group_required[index],
+                    ):
+                        await destination.send_with_retry(batch, metadata)
                 else:
                     await destination.send(batch, metadata)
             except (RecordRateStopped, RecordRateNotSupported):

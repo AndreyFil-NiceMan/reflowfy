@@ -240,7 +240,12 @@ def _reserved_param_problems() -> List[str]:
     """Pipelines with a parameter named like the run route's own: the API built no
     route for them, and only its log said so (``validate`` passed them).
     """
-    from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS, AbstractPipeline
+    from reflowfy.core.abstract_pipeline import (
+        RESERVED_ROUTE_PARAMS,
+        AbstractPipeline,
+        reserved_parameter,
+    )
+    from reflowfy.core.runtime_params import FRAMEWORK_KEYS
     from reflowfy.core.registry import pipeline_registry
 
     problems: List[str] = []
@@ -249,7 +254,10 @@ def _reserved_param_problems() -> List[str]:
         p for p in pipeline_registry.list_all() if isinstance(cast(object, p), AbstractPipeline)
     ]
     for pipeline in sorted(pipelines, key=lambda p: p.name):
-        clash = sorted(RESERVED_ROUTE_PARAMS & {p.name for p in pipeline.get_all_parameters()})
+        declared = {p.name for p in pipeline.get_all_parameters()}
+        for name in sorted(FRAMEWORK_KEYS & declared):
+            problems.append(f"pipeline '{pipeline.name}': {reserved_parameter(name)}")
+        clash = sorted(RESERVED_ROUTE_PARAMS & declared)
         if clash:
             problems.append(
                 f"pipeline '{pipeline.name}' declares parameter(s) {clash}, reserved by its run "

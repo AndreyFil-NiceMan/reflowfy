@@ -123,6 +123,13 @@ reflowfy deploy \
   --kafka kafka.lab.local:9092
 ```
 
+If your pipelines read variables of their own (`secret("ORDERS_DB_URL")`), keep them in
+`.env.pipelines`, make a Secret of it and add `--env-from-secret reflowfy-pipelines`:
+
+```bash
+oc create secret generic reflowfy-pipelines -n reflowfy --from-env-file=.env.pipelines
+```
+
 Get access URLs:
 
 ```bash

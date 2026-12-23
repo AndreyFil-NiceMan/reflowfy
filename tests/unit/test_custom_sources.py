@@ -222,3 +222,46 @@ def test_reregistering_the_same_class_is_silent(caplog: pytest.LogCaptureFixture
 def test_unknown_type_points_at_discovery() -> None:
     with pytest.raises(ValueError, match="pipeline discovery imports"):
         SourceFactory.create("NoSuchSource", {})
+
+
+class LeavesOutSource(PagesSource):
+    """``size`` is not in its config: the worker rebuilds it with the default."""
+
+    def __init__(self, pages: int = 1, *, size: int = 1, **more: Any):
+        super().__init__(pages)
+        self.config = {"pages": pages}
+        self.size = size
+
+
+class LeavesOutOwnRebuild(LeavesOutSource):
+    @classmethod
+    def from_config(cls, config: Dict[str, Any]) -> "LeavesOutOwnRebuild":
+        return cls(**config)
+
+
+@pytest.mark.parametrize(
+    "source, warned",
+    [
+        (LeavesOutSource(5, size=3), 1),
+        (LeavesOutOwnRebuild(5, size=3), 0),
+        (ConfigDictSource({"n": 1}), 0),
+        (PagesSource(1), 0),
+    ],
+)
+def test_an_argument_left_out_of_the_config_is_a_warning_at_planning(
+    source: BaseSource,
+    warned: int,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(SourceFactory, "_checked", set())
+    for _ in range(2):  # once per type and config keys
+        SourceFactory.serialize(source)
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if getattr(r, "event", None) == "source_config_incomplete"
+    ]
+    assert len(lines) == warned
+    if warned:
+        assert "LeavesOutSource: constructor argument(s) size are not in its config" in lines[0]

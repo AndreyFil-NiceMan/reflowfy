@@ -1,5 +1,6 @@
 """FastAPI application factory."""
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -11,7 +12,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from reflowfy import __version__
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from reflowfy.core.api_auth import auth_headers, install_api_auth
+from reflowfy.contracts import ApiConfig, PipelineList
+from reflowfy.core.api_auth import api_token, auth_headers, install_api_auth
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.pipeline_discovery import discover_and_load_pipelines, project_problems
 from reflowfy.core.secrets import mask_error_text
@@ -19,10 +21,14 @@ from reflowfy.observability import (  # noqa: F401  (register families)
     metrics as _metrics,  # pyright: ignore[reportUnusedImport]
 )
 from reflowfy.observability.logging import setup_logging
-from reflowfy.observability.tracing import init_tracing, instrument_fastapi
+from reflowfy.observability.tracing import init_tracing, instrument_fastapi, shutdown_tracing
 from reflowfy.api.routes import create_pipeline_routes, pipeline_folder, pipeline_route_base
+from reflowfy.api.manager_proxy import router as manager_router
+from reflowfy.api.event_routes import router as event_router
 from reflowfy.api.execution_routes import router as execution_router
 from reflowfy.api.schedule_routes import router as schedule_router
+from reflowfy.api.ui import mount_ui
+from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.execution.distributed_executor import DistributedExecutor
 
 # Named explicitly: the Dockerfiles start this with `python -m`, where __name__ is "__main__" and a
@@ -42,6 +48,7 @@ def create_app() -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         """Initialize pipelines on startup."""
         setup_logging(service_name="api")
+        init_tracing(service_name="api")  # after logging: it logs its settings
         logger.info(
             "Starting Reflowfy API (version %s)", __version__, extra={"event": "service_start"}
         )
@@ -52,7 +59,11 @@ def create_app() -> FastAPI:
         # Setup routes after pipelines are registered
         setup_pipeline_routes(app)
 
-        yield
+        try:
+            yield
+        finally:
+            # In a thread: sending what is queued must not freeze this loop.
+            await asyncio.to_thread(shutdown_tracing)
 
     app = FastAPI(
         title="Reflowfy API",
@@ -79,38 +90,54 @@ def create_app() -> FastAPI:
     def metrics_endpoint() -> Response:
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
-    init_tracing(service_name="api")
-    instrument_fastapi(app)
+    instrument_fastapi(app)  # its spans go to the tracer the lifespan sets
 
     # Read schedules and pause/resume cron runs (forwarded to the manager)
     app.include_router(schedule_router)
-    # Change a running execution's rate limits (forwarded to the manager)
+    # List executions, their errors, retries and rate limits (forwarded to the manager)
     app.include_router(execution_router)
+    # The rest of executions, stats and the DLQ, forwarded to the manager: the UI talks to
+    # the API only
+    app.include_router(manager_router)
+    # The executions as they change, streamed from the manager
+    app.include_router(event_router)
+    # The web UI's built files at /ui, when REFLOWFY_UI_DIR names them
+    mount_ui(app)
 
     # Health check endpoint
     @app.get("/health")
     async def health_check() -> Dict[str, Any]:
         return {"status": "healthy", "service": "reflowfy-api", "version": __version__}
 
-    # List all pipelines (plain def: get_transformation_names() runs the user's hooks)
-    @app.get("/pipelines")
+    # List all pipelines: where to run each, and what it is (``to_dict``, credentials redacted)
+    # A plain def: to_dict calls the pipelines' own hooks (once each), which may block, so
+    # FastAPI runs this in its threadpool instead of on the event loop.
+    @app.get("/pipelines", response_model=PipelineList, response_model_exclude_unset=True)
     def list_pipelines() -> Dict[str, Any]:
         pipelines = pipeline_registry.list_all()
         return {
             "pipelines": [
                 {
-                    "name": p.name,
+                    **p.to_dict(),
+                    "kind": "push" if isinstance(p, PushPipeline) else "pull",
                     "folder": pipeline_folder(p),
                     "run_path": f"{pipeline_route_base(p)}/run",
-                    "transformations": p.get_transformation_names(),
                     "runtime_parameters": p.get_runtime_parameters(),
-                    "rate_limit": p.rate_limit,
-                    "record_rate_limit": p.record_rate_limit,
                 }
                 for p in pipelines
             ],
             # A pipeline that failed to load or register used to just be missing here.
             "problems": [mask_error_text(line) for line in project_problems()],
+        }
+
+    @app.get("/config", response_model=ApiConfig, response_model_exclude_unset=True)
+    async def ui_config() -> Dict[str, Any]:
+        """What a client of this API needs to know about it. Behind the token, so the UI's
+        sign-in checks a token by reading it."""
+        return {
+            "version": __version__,
+            "auth": api_token() is not None,
+            "kibana_url": os.getenv("KIBANA_URL") or None,
         }
 
     @app.get("/executions/{execution_id}/status")
@@ -214,20 +241,11 @@ def setup_pipeline_routes(app: FastAPI) -> None:
 
 def main() -> None:
     """Application entry point."""
-    import uvicorn
-
     setup_logging(service_name="api")
 
+    # Its lifespan loads the pipelines and makes their routes. Done here as well, every
+    # route was built and registered twice, about a second of each start.
     app = create_app()
-
-    # Note: User must import their pipeline definitions before starting the server
-    # This triggers registration via metaclass
-    logger.info("Starting Reflowfy API (version %s)", __version__, extra={"event": "service_start"})
-
-    discover_and_load_pipelines()
-
-    # Setup routes after pipelines are registered
-    setup_pipeline_routes(app)
 
     host = os.getenv("API_HOST", "0.0.0.0")
     port = int(os.getenv("API_PORT", "8000"))
@@ -240,10 +258,9 @@ def main() -> None:
     )
 
     # Start server
-    from reflowfy.observability.access_log import uvicorn_log_config
+    from reflowfy.core.serving import serve
 
-    # The access log hides credentials passed as query parameters (pipeline params).
-    uvicorn.run(app, host=host, port=port, log_config=uvicorn_log_config())
+    serve(app, host, port)
 
 
 if __name__ == "__main__":

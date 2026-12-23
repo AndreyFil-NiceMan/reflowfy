@@ -1,0 +1,117 @@
+# Reflowfy UI (mock)
+
+An operations console for Reflowfy: what is running now, what runs next, what failed,
+and (with ClickHouse) the history behind it. The plan for the real thing, combining the
+UI ground work with the ClickHouse analytics design, is in [`PLAN.md`](PLAN.md). It talks to
+the Reflowfy API, which serves it at `/ui` (see Shipping) and is its only backend
+(`src/api/live.ts`). When the server has no `/config` (`REFLOWFY_API_URL=none npm run dev`), it runs on demo data instead: every pipeline, number
+and error then comes from `src/api/mockData.ts`, and a 2-second ticker in `src/api/store.ts`
+advances running executions. The rail says which one you are looking at.
+
+```bash
+cd ui
+npm install
+npm run dev        # http://localhost:5173
+npm run build      # static files in dist/, relative paths, hash routing
+npm run lint       # oxlint
+```
+
+## Shipping
+
+The wheel carries the console, and every API serves it at `/ui` with no setting:
+`../scripts/build_ui.sh` builds it into `reflowfy/ui_dist` (package data, not committed), so
+run it before `python -m build`. A wheel built without it has no `/ui`, and the API logs
+`ui_not_served` (`reason: not_bundled`). `REFLOWFY_UI_DIR` serves another build instead, and
+`REFLOWFY_UI_DIR=none` turns the UI off.
+
+## Screens
+
+| Route | What it is for |
+| --- | --- |
+| `#/` Overview | Service strip, **run timeline** (6 h + next hour), **Now running**, throughput with 24 h totals, **Next scheduled runs**, needs attention, failures by error type, recently finished |
+| `#/executions` | Every run: state filter with counts, search, pipeline, trigger and time range filters, sortable columns, paging |
+| `#/executions/:id` | Kibana link, "synced Ns ago" once finished; job flow, checkpoints, in-flight capacity, rate limit, job_retry; tabs for jobs, errors (grouped, retry by error text), child pipelines (lineage), params, lifecycle hooks; job drawer (trace waterfall when kept, v2 job message, worker log, Kibana link); pause, resume, retry failed, cancel, force fail |
+| `#/pipelines` | The registry by folder, each with its station plate, last run and schedule |
+| `#/pipelines/:name` | What a job does, **history** (slowest steps, jobs per day, top errors), parameters, settings, schedules with pause and resume, recent runs |
+| `#/pipelines/:name/run` | Typed parameter form, pushed records for a PushPipeline, mode, rate-limit override, "run later" into the DLQ, the request it would send |
+| `#/schedules` | Next scheduled runs with countdowns; pause and resume per schedule or per pipeline, with a reason |
+| `#/dlq` | Runs queued for later, and the archive; run now, cancel, queue a run |
+| `#/errors` | Error types across pipelines: failed jobs vs failures, trend, first/last seen, a failing job to open (`/analytics/…/errors`) |
+| `#/system` | Service health, history sync lag per stream, each process's CPU, memory and dropped log lines (`/analytics/status`, `/analytics/system`) |
+| `#/sign-in` | The one API token, kept in session storage |
+| `#/settings` | Session, the deployment's **data level** (on demo data, a switch: live only / history / telemetry), about |
+
+<kbd>Ctrl</kbd>/<kbd>⌘</kbd> <kbd>K</kbd> or <kbd>/</kbd> opens the command palette.
+
+**Guide** (in the sidebar, offered once on the Overview) holds short lessons: find your way around,
+find out why a run failed, run a pipeline, pause or plan runs. Each step points at the real control
+and moves on when the reader does it; it never starts, retries or stops anything itself. The lessons
+are data in `src/lib/guide.ts`: a step names the element it points at by its `data-guide` attribute,
+so keep the attribute when you rework a page (`tests/e2e/demo/guide.spec.ts` walks every step).
+
+## Mock actions → manager routes
+
+Each store action mirrors the manager route a real client would call, so swapping in
+`fetch` is mechanical:
+
+| Action | Route |
+| --- | --- |
+| `runPipeline` | `POST /pipelines/{folder}/{name}/run` |
+| `pauseExecution` / `resumeExecution` | `POST /executions/{id}/pause` / `resume` |
+| `cancelExecution` | `POST /executions/{id}/cancel` |
+| `retryFailed` | `POST /executions/{id}/retry-failed?error_type=…` |
+| `forceFail` | `PATCH /executions/{id}/state` (`failed`) |
+| `pauseSchedules` / `resumeSchedules` | `POST /schedules/{pipeline}[/{schedule}]/pause` / `resume` |
+| `scheduleDlq` / `cancelDlq` / `dispatchDlq` | `POST /dlq/schedule`, `DELETE /dlq/jobs/{id}`, `POST /dlq/pipelines/{name}/dispatch` |
+
+Some screens need data the services do not serve yet (marked `PLANNED` in
+`src/api/types.ts`): a paged `GET /executions`, per-execution rate history, and job
+detail with step stats.
+
+## Data levels
+
+Every screen works with ClickHouse off (D10 of the ClickHouse design). Settings → Data
+switches the mock between **live only** (Postgres: ~24 h, no traces), **history**
+(30 days, errors explorer, slowest steps) and **telemetry** (trace waterfalls, processes).
+Panels a level does not have are replaced by one line saying what turns them on.
+Mock answers for `/analytics/*` live in `src/api/analytics.ts`.
+
+## Design
+
+A calm product console: light sidebar, IBM Plex Sans with JetBrains Mono for machine
+strings, rounded white cards, sentence-case tables, solid stacked progress bars, one
+blue for actions and running work, red only for failure. `PRODUCT.md` is the product
+brief; `DESIGN.md` still describes an earlier direction and is due a rewrite.
+
+## Tests
+
+```bash
+npm test               # unit tests: Vitest + Testing Library in jsdom (tests/unit)
+npm run test:cov       # the same with coverage; fails under 90% lines/statements/functions, 80% branches
+npm run test:e2e       # build, then the browser tests: Playwright (tests/e2e)
+```
+
+- **Unit** (`tests/unit`). Every page and component renders on a memory router (`render.tsx`
+  `renderAt`), once on the demo data (`noApi()`) and once against `fakeApi.ts`. That is an
+  in-memory API installed as `fetch` that answers what the real API answers, field for field.
+  It keeps every request, so a test can check what the console sent (`api.sent`), and it can
+  refuse any route (`api.fail`). The store is one module-level object, so `renderAt` loads the
+  modules fresh for each test.
+- **Browser** (`tests/e2e`, `playwright.config.ts`). Two `vite preview` servers:
+  - `demo`, on :4173 with no API behind it, runs every page and action on the demo data with
+    nothing else running.
+  - `live`, on :4174, proxies to a real API (`REFLOWFY_API_URL`, default the e2e stack's :8003)
+    and runs real pipelines of `tests/e2e/test_pipelines`:
+    - `e2e_ui_gateway`: records in/out/skipped;
+    - `e2e_slow_rate`: pause, resume, cancel;
+    - `error_pipeline_test`: errors, retry;
+    - `e2e_push_pipeline_test`: a push run;
+    - `e2e_scheduled_pause_test`: pause and resume of a schedule;
+    - plus a DLQ round trip, and the console as the API itself serves it at `/ui` (the build
+      in the wheel, under its strict Content-Security-Policy).
+
+    It skips when no API answers. Start the stack with `./scripts/e2e_dev.sh up` from the repo
+    root. `REFLOWFY_API_TOKEN` signs in when the API needs a token.
+- Every browser test fails on a console error or an uncaught exception
+  (`tests/e2e/fixtures.ts`). The only errors it ignores are the expected 404s of API routes on
+  the demo server.

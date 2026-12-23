@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from reflowfy.worker.consumer import KafkaJobConsumer
+from reflowfy.worker.presence import WorkerPresence
 
 
 def _consumer():
@@ -12,6 +13,8 @@ def _consumer():
     c = KafkaJobConsumer.__new__(KafkaJobConsumer)
     c.consumer = AsyncMock()
     c.executor = AsyncMock()
+    # What __init__ builds: the presence row the consumer marks the job in hand on.
+    c.presence = WorkerPresence(c.executor.sessions, "test")
     return c
 
 

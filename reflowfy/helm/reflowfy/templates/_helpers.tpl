@@ -235,7 +235,7 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
 - name: LOG_DESTINATION
   value: {{ .Values.observability.logDestination | default "stdout" | quote }}
 - name: LOG_JSON
-  value: {{ .Values.observability.logJson | default true | quote }}
+  value: {{ .Values.observability.logJson | quote }}
 {{- with .Values.observability.elasticLog }}
 {{- if .url }}
 - name: ELASTIC_LOG_URL
@@ -244,6 +244,12 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
   value: {{ .index | default "reflowfy-logs" | quote }}
 - name: ELASTIC_LOG_VERIFY_CERTS
   value: {{ .verifyCerts | default false | quote }}
+- name: ELASTIC_LOG_FLUSH_DOCS
+  value: {{ .flushDocs | quote }}
+- name: ELASTIC_LOG_FLUSH_SECONDS
+  value: {{ .flushSeconds | quote }}
+- name: ELASTIC_LOG_QUEUE_MAX
+  value: {{ .queueMax | quote }}
 {{- if .caCerts }}
 - name: ELASTIC_LOG_CA_CERTS
   value: {{ .caCerts | quote }}
@@ -261,15 +267,57 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if and .Values.telemetry.enabled .Values.observability.otel.endpoint }}
+{{- fail "telemetry.enabled runs a collector of its own: leave observability.otel.endpoint blank" }}
+{{- end }}
 {{- with .Values.observability.otel }}
-{{- if .endpoint }}
+{{- if or .endpoint $.Values.telemetry.enabled }}
+{{- if $.Values.telemetry.enabled }}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: "http://{{ $.Release.Name }}-otel-collector:4318"
+- name: OTLP_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "reflowfy.telemetry.secret" $ }}
+      key: token
+- name: OTEL_EXPORTER_OTLP_HEADERS
+  value: "authorization=Bearer%20$(OTLP_TOKEN)"
+{{- else }}
 - name: OTEL_EXPORTER_OTLP_ENDPOINT
   value: {{ .endpoint | quote }}
+{{- end }}
 - name: OTEL_TRACES_SAMPLER
   value: "traceidratio"
 - name: OTEL_TRACES_SAMPLER_ARG
-  value: {{ .tracesSamplerArg | default "0.1" | quote }}
+  value: {{ .tracesSamplerArg | quote }}
+{{- with .jobs }}
+{{- if not (or (kindIs "invalid" .sampleRatio) (eq (toString .sampleRatio) "")) }}
+- name: REFLOWFY_TRACE_SAMPLE_RATIO
+  value: {{ .sampleRatio | quote }}
 {{- end }}
+- name: REFLOWFY_TRACE_KEEP_ERRORS
+  value: {{ .keepErrors | quote }}
+{{- if .slowJobSeconds }}
+- name: REFLOWFY_TRACE_SLOW_JOB_SECONDS
+  value: {{ .slowJobSeconds | quote }}
+{{- end }}
+- name: REFLOWFY_TRACE_STEPS
+  value: {{ .steps | quote }}
+- name: REFLOWFY_TRACE_MAX_BUFFERED_SPANS
+  value: {{ .maxBufferedSpans | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+What the user's pipelines read (extraEnv, extraEnvFrom), in every service: the manager plans
+with their sources and the api describes them. An `env` entry wins over an envFrom key.
+*/}}
+{{- define "reflowfy.extraEnvFrom" -}}
+{{- with .Values.extraEnvFrom }}
+envFrom:
+  {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- end -}}
 
@@ -287,6 +335,90 @@ existing Secret is configured: unset, both services run without authentication).
       key: {{ .existingSecretKey | default "token" }}
 {{- end }}
 {{- end }}
+{{- end -}}
+
+{{/*
+The manager's history sync to ClickHouse and its /analytics/* reads (analytics.enabled).
+The writer's password comes from clickhouse.existingSecret (key writer-password) or the
+chart's <release>-clickhouse Secret; the reader's (clickhouse.users.reader, read-only,
+for /analytics/*) from the same Secret, key reader-password.
+*/}}
+{{- define "reflowfy.analytics.env" -}}
+{{- if .Values.analytics.enabled }}
+{{- $ch := .Values.clickhouse }}
+- name: ANALYTICS_ENABLED
+  value: "true"
+- name: CLICKHOUSE_URL
+  value: {{ required "analytics.enabled needs clickhouse.endpoint (https://host:8443, ClickHouse's HTTP interface)" $ch.endpoint | quote }}
+- name: CLICKHOUSE_USER
+  value: {{ $ch.users.writer | quote }}
+{{- if or $ch.existingSecret $ch.writerPassword }}
+- name: CLICKHOUSE_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $ch.existingSecret | default (printf "%s-clickhouse" $.Release.Name) }}
+      key: writer-password
+{{- end }}
+{{- if $ch.users.reader }}
+- name: CLICKHOUSE_QUERY_USER
+  value: {{ $ch.users.reader | quote }}
+{{- if or $ch.existingSecret $ch.readerPassword }}
+- name: CLICKHOUSE_QUERY_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $ch.existingSecret | default (printf "%s-clickhouse" $.Release.Name) }}
+      key: reader-password
+      optional: true
+{{- end }}
+{{- end }}
+- name: CLICKHOUSE_DATABASE
+  value: {{ $ch.database | quote }}
+{{- if $ch.cluster }}
+- name: CLICKHOUSE_CLUSTER
+  value: {{ $ch.cluster | quote }}
+{{- end }}
+{{- if $ch.caSecret }}
+- name: CLICKHOUSE_CA_CERTS
+  value: /etc/reflowfy/clickhouse-ca/ca.crt
+{{- end }}
+{{- with .Values.analytics }}
+- name: ANALYTICS_RETENTION_DAYS
+  value: {{ .retentionDays | quote }}
+- name: ANALYTICS_SYNC_INTERVAL_SECONDS
+  value: {{ .syncIntervalSeconds | quote }}
+- name: ANALYTICS_SYNC_BATCH
+  value: {{ .syncBatch | quote }}
+- name: ANALYTICS_SYNC_OVERLAP_SECONDS
+  value: {{ .syncOverlapSeconds | quote }}
+- name: ANALYTICS_SYNC_LEASE_SECONDS
+  value: {{ .syncLeaseSeconds | quote }}
+- name: ANALYTICS_MAX_HOLD_HOURS
+  value: {{ .maxHoldHours | quote }}
+- name: ANALYTICS_TRACEBACK_MAX_CHARS
+  value: {{ .tracebackMaxChars | quote }}
+- name: ANALYTICS_MAX_RANGE_DAYS
+  value: {{ .maxRangeDays | quote }}
+- name: ANALYTICS_QUERY_TIMEOUT_SECONDS
+  value: {{ .queryTimeoutSeconds | quote }}
+- name: ANALYTICS_MAX_RESULT_ROWS
+  value: {{ .maxResultRows | quote }}
+{{- end }}
+{{- with .Values.telemetry }}
+- name: TELEMETRY_ENABLED
+  value: {{ .enabled | quote }}
+- name: TELEMETRY_DATABASE
+  value: {{ .database | quote }}
+- name: TELEMETRY_RETENTION_DAYS
+  value: {{ .retentionDays | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+The Secret (key token) the services show the telemetry collector.
+*/}}
+{{- define "reflowfy.telemetry.secret" -}}
+{{- .Values.telemetry.existingSecret | default (printf "%s-otel-collector" .Release.Name) -}}
 {{- end -}}
 
 {{/*

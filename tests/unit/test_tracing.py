@@ -1,20 +1,27 @@
 """init_tracing / instrument_fastapi: on with an OTLP endpoint, inert without one.
 
-The OTel globals (tracer provider, logging instrumentation) are process-wide and
+The OTel globals (the tracer provider) are process-wide and
 set-once, so every test stubs the pieces init_tracing would install rather than
 installing them for real.
 """
 
+import re
 from typing import Any, Dict, List
 
 import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 import opentelemetry.exporter.otlp.proto.http.trace_exporter as otlp_exporter
 import opentelemetry.instrumentation.fastapi as otel_fastapi
-import opentelemetry.instrumentation.logging as otel_logging
 import opentelemetry.sdk.trace.export as sdk_export
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+from reflowfy.core import spans
 from reflowfy.observability import tracing
+from test_worker_executor_paths import capture_logs
 
 
 class _FakeExporter:
@@ -41,19 +48,14 @@ class _FakeProcessor:
 
 @pytest.fixture
 def otel(monkeypatch) -> Dict[str, List[Any]]:
-    """Stub exporter, processor, provider install and logging instrumentation."""
-    seen: Dict[str, List[Any]] = {"providers": [], "logging": []}
+    """Stub exporter, processor and provider install."""
+    seen: Dict[str, List[Any]] = {"providers": []}
 
-    monkeypatch.setattr(tracing, "_initialized", False)
+    monkeypatch.setattr(tracing, "_provider", None)
+    monkeypatch.setattr(tracing, "_buffer", None)
     monkeypatch.setattr(otlp_exporter, "OTLPSpanExporter", _FakeExporter)
     monkeypatch.setattr(sdk_export, "BatchSpanProcessor", _FakeProcessor)
     monkeypatch.setattr(tracing.trace, "set_tracer_provider", seen["providers"].append)
-
-    class _FakeLoggingInstrumentor:
-        def instrument(self, **kwargs: Any) -> None:
-            seen["logging"].append(kwargs)
-
-    monkeypatch.setattr(otel_logging, "LoggingInstrumentor", _FakeLoggingInstrumentor)
     return seen
 
 
@@ -62,8 +64,7 @@ class TestInitTracing:
         monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
         tracing.init_tracing("api")
         assert otel["providers"] == []
-        assert otel["logging"] == []
-        assert tracing._initialized is False
+        assert tracing._provider is None
 
     def test_blank_endpoint_counts_as_disabled(self, monkeypatch, otel):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
@@ -80,10 +81,11 @@ class TestInitTracing:
         provider = otel["providers"][0]
         assert provider.resource.attributes["service.name"] == "worker"
         processors = provider._active_span_processor._span_processors
-        assert [type(p) for p in processors] == [_FakeProcessor]
-        assert isinstance(processors[0].exporter, _FakeExporter)
-        assert otel["logging"] == [{"set_logging_format": False}]
-        assert tracing._initialized is True
+        [buffer] = processors  # each job's spans wait there for the job's outcome
+        assert isinstance(buffer, tracing.JobSpanBuffer)
+        assert isinstance(buffer._export, _FakeProcessor)
+        assert isinstance(buffer._export.exporter, _FakeExporter)
+        assert tracing._provider is provider
 
     def test_otel_service_name_env_wins(self, monkeypatch, otel):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://apm:4318")
@@ -97,18 +99,57 @@ class TestInitTracing:
         tracing.init_tracing("api")
         assert len(otel["providers"]) == 1
 
-    def test_logging_instrumentation_failure_does_not_break_init(self, monkeypatch, otel):
-        class _Broken:
-            def instrument(self, **kwargs: Any) -> None:
-                raise RuntimeError("already instrumented")
 
-        monkeypatch.setattr(otel_logging, "LoggingInstrumentor", _Broken)
+class TestShutdownTracing:
+    def test_sends_what_is_queued_once(self, monkeypatch, otel):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://apm:4318")
+        tracing.init_tracing("api")
+        stopped: List[str] = []
+        monkeypatch.setattr(otel["providers"][0], "shutdown", lambda: stopped.append("sent"))
+        with capture_logs("reflowfy.observability.tracing") as logs:
+            tracing.shutdown_tracing()
+            tracing.shutdown_tracing()
+        assert stopped == ["sent"] and logs == ["Tracing stopped; queued spans exported"]
+        assert tracing._provider is None
 
+    def test_a_kept_jobs_spans_arrive_though_the_exporter_was_not_due(self, monkeypatch):
+        arrived = InMemorySpanExporter()
+        waiting = BatchSpanProcessor(arrived, schedule_delay_millis=600_000)
+        buffer = tracing.JobSpanBuffer(waiting, tracing.TraceSettings(sample_ratio=1.0))
+        provider = TracerProvider()
+        provider.add_span_processor(buffer)
+        monkeypatch.setattr(tracing, "_provider", provider)
+        monkeypatch.setattr(tracing, "_buffer", buffer)
+        monkeypatch.setattr(spans, "_tracer", lambda: provider.get_tracer("t"))
+        with spans.open_root("process_job", spans.JOB_KIND), spans.open_step("dedup"):
+            pass
+        assert arrived.get_finished_spans() == ()
+        tracing.shutdown_tracing()
+        assert [s.name for s in arrived.get_finished_spans()] == ["dedup", "process_job"]
+
+    def test_a_collector_that_is_gone_does_not_stop_the_shutdown(self, monkeypatch, otel):
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://apm:4318")
         tracing.init_tracing("api")
 
-        assert len(otel["providers"]) == 1
-        assert tracing._initialized is True
+        def refused() -> None:
+            raise ConnectionError("collector gone")
+
+        monkeypatch.setattr(otel["providers"][0], "shutdown", refused)
+        with capture_logs("reflowfy.observability.tracing") as logs:
+            tracing.shutdown_tracing()
+        assert logs == ["Spans still queued could not be sent"]
+
+    def test_the_api_starts_it_after_logging_and_flushes_when_it_stops(self, monkeypatch):
+        import reflowfy.api.app as api_app
+
+        order: List[str] = []
+        monkeypatch.setattr(api_app, "discover_and_load_pipelines", lambda: None)
+        monkeypatch.setattr(api_app, "setup_logging", lambda **_: order.append("logging"))
+        monkeypatch.setattr(api_app, "init_tracing", lambda **k: order.append(k["service_name"]))
+        monkeypatch.setattr(api_app, "shutdown_tracing", lambda: order.append("flushed"))
+        with TestClient(api_app.create_app()):
+            order.append("served")
+        assert order == ["logging", "api", "served", "flushed"]
 
 
 class TestInstrumentFastapi:
@@ -116,7 +157,9 @@ class TestInstrumentFastapi:
     def instrumented(self, monkeypatch) -> List[Any]:
         apps: List[Any] = []
         monkeypatch.setattr(
-            otel_fastapi.FastAPIInstrumentor, "instrument_app", staticmethod(apps.append)
+            otel_fastapi.FastAPIInstrumentor,
+            "instrument_app",
+            staticmethod(lambda app, **kwargs: apps.append((app, kwargs["excluded_urls"]))),
         )
         return apps
 
@@ -128,11 +171,42 @@ class TestInstrumentFastapi:
     def test_instruments_app_when_enabled(self, monkeypatch, instrumented):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://apm:4318")
         app = FastAPI()
+        monkeypatch.delenv("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS", raising=False)
         tracing.instrument_fastapi(app)
-        assert instrumented == [app]
+        # Probes make no span; the standard variable replaces what is left out.
+        monkeypatch.setenv("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS", "ready")
+        tracing.instrument_fastapi(app)
+        monkeypatch.delenv("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS")
+        monkeypatch.setenv("OTEL_PYTHON_EXCLUDED_URLS", "ready")
+        tracing.instrument_fastapi(app)
+        assert instrumented == [(app, tracing.UNTRACED_URLS), (app, None), (app, None)]
+
+    @pytest.mark.parametrize(
+        "path, probe",
+        [
+            ("/health", True),
+            ("/metrics", True),
+            ("/system/health", False),
+            ("/health/x", False),
+        ],
+    )
+    def test_only_the_probes_are_left_out(self, path, probe):
+        assert bool(re.search(tracing.UNTRACED_URLS, f"http://api:8001{path}")) is probe
+
+    @pytest.mark.parametrize(
+        "path, stream",
+        [
+            ("/events", True),
+            ("/events?execution=e", True),
+            ("/events/x", False),
+            ("/x/events", False),
+        ],
+    )
+    def test_the_event_stream_is_left_out(self, path, stream):
+        assert bool(re.search(tracing.UNTRACED_URLS, f"http://api:8001{path}")) is stream
 
     def test_instrumentation_error_is_swallowed(self, monkeypatch):
-        def boom(app: Any) -> None:
+        def boom(app: Any, **_: Any) -> None:
             raise RuntimeError("instrumentation unavailable")
 
         monkeypatch.setattr(otel_fastapi.FastAPIInstrumentor, "instrument_app", staticmethod(boom))

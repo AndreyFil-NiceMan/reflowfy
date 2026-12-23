@@ -167,6 +167,7 @@ def test_poll_fires_only_due_enabled_schedules(sessions, sync_threads):
     execution = db.query(Execution).one()
     assert execution.execution_id == fired.last_execution_id
     assert (execution.pipeline_name, execution.state) == ("due", "pending")
+    assert execution.triggered_by == "schedule"
     assert execution.runtime_params == {"region": "eu"}
     assert ran == [
         {
@@ -175,6 +176,29 @@ def test_poll_fires_only_due_enabled_schedules(sessions, sync_threads):
             "runtime_params": {"region": "eu"},
         }
     ]
+
+
+def test_a_schedule_declared_again_does_not_fire_for_the_time_it_was_gone(
+    sessions, sync_threads, monkeypatch, caplog
+):
+    """Its next_run_at was from before it was removed: the first poll ran it at once."""
+    declared = SimpleNamespace(
+        name="p", schedules=[SimpleNamespace(name="default", cron="*/5 * * * *", params={})]
+    )
+    monkeypatch.setattr(pipeline_registry, "list_all", lambda: [declared])
+    db = sessions()
+    _schedule(db, "p", enabled="false")
+    scheduler = PipelineScheduler()
+
+    with caplog.at_level(logging.INFO, logger="reflowfy"):
+        scheduler.sync_schedules_from_registry(db)
+
+    row = _rows(db)["p/default"]
+    assert row.enabled == "true" and row.next_run_at > _now()
+    assert [r for r in caplog.records if getattr(r, "event", "") == "schedule_reenabled"]
+    kept = row.next_run_at
+    scheduler.sync_schedules_from_registry(db)  # a plain restart keeps it
+    assert _rows(db)["p/default"].next_run_at == kept
 
 
 def test_a_paused_schedule_does_not_fire_even_when_due(sessions, sync_threads):
@@ -272,7 +296,7 @@ def test_trigger_whose_execution_cannot_be_created_advances_and_dispatches_nothi
     _schedule(db, "due")
     ran: List[Dict[str, Any]] = []
 
-    def refuse(*_args: Any) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
         raise RuntimeError("insert failed")
 
     monkeypatch.setattr(ps_mod, "stage_execution", refuse)

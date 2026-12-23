@@ -3,6 +3,11 @@
 # Combined with image.pullPolicy=Always this guarantees pods pull the latest image.
 deployTimestamp: ""
 
+# Environment of every service, for what your pipelines read: secret("ORDERS_DB_URL").
+# `reflowfy deploy --env-from-secret NAME` sets extraEnvFrom to that Secret.
+extraEnv: []                   # [{name: ORDERS_TABLE, value: orders}, ...]
+extraEnvFrom: []               # [{secretRef: {name: reflowfy-pipelines}}, ...]
+
 #####################################
 # INFRASTRUCTURE - POSTGRESQL
 #####################################
@@ -145,6 +150,9 @@ reflowManager:
   rateSchedulerSecret: ""
   enabled: true
   replicaCount: 1
+  # On SIGTERM the manager hands its runs over (RUN_STOP_TIMEOUT_SECONDS, 20) and lets
+  # lifecycle hooks in flight finish (HOOK_TIMEOUT_SECONDS + 5): keep this above both.
+  terminationGracePeriodSeconds: 120
   image:
     repository: image-registry.openshift-image-registry.svc:5000/kofli-dev/reflowfy-reflow-manager
     tag: 'latest'
@@ -234,19 +242,85 @@ busybox:
 observability:
   environment: production      # ECS service.environment tag on every log (filter in Kibana)
   logDestination: both         # stdout | elastic | both
+  logLevel: ''                 # every service's: DEBUG | INFO | WARNING | ERROR (blank: INFO, the
+                               # manager's from reflowManager.logLevel)
   logJson: true
+  kibanaUrl: ''                # e.g. https://kibana.internal — the console's "View logs" links (blank: none)
   elasticLog:
     url: ''                    # e.g. https://es:9200 — blank keeps logs on stdout only
     index: reflowfy-logs       # daily index reflowfy-logs-YYYY.MM.DD
     verifyCerts: false         # TLS verify off by default (ES8 self-signed); true to enforce
-    caCerts: ''                # path to CA bundle when verifyCerts is true
+    caCerts: ''                # path to a CA bundle in the containers, when verifyCerts is true
+    flushDocs: 2000            # bulk flush trigger (docs)
+    flushSeconds: 1            # bulk flush trigger (seconds)
+    queueMax: 50000            # bounded queue; the oldest lines are dropped when it is full
     username: ''               # e.g. elastic
     password: ''               # stored in a chart-managed Secret (<release>-elastic-log)
     existingSecret: ''         # optional: reference a pre-created Secret instead of password
     existingSecretPasswordKey: password
   otel:
     endpoint: ''               # e.g. http://apm-server:8200 — blank disables tracing
-    tracesSamplerArg: '0.1'    # 10% head sampling
+    tracesSamplerArg: '0.1'    # 10% of requests and jobs
+    # A job's trace is kept or dropped when the job ends, so a failed one is always there.
+    jobs:
+      sampleRatio: ''          # share of ordinary jobs kept (0.05, 0); blank: as above
+      keepErrors: true         # keep every failed job's trace
+      slowJobSeconds: ''       # also keep jobs at least this long; blank: off
+      steps: true              # a span per step; false: one span per job
+      maxBufferedSpans: 500    # spans held per job, besides its steps
+
+# Run history in ClickHouse: the customer's ClickHouse (Reflowfy never deploys it).
+# Make its tables first with `reflowfy analytics init` (a DDL user), or have a DBA run
+# `reflowfy analytics init --print-sql`; `reflowfy analytics status` checks them.
+clickhouse:
+  endpoint: ''                 # e.g. https://ch.internal:8443 (the HTTP interface)
+  cluster: ''                  # set for a replicated cluster (ON CLUSTER DDL)
+  database: reflowfy
+  users:
+    writer: reflowfy_writer    # the manager's sync: INSERT and SELECT on the database
+    reader: ''                 # /analytics/* reads: SELECT only (blank: the writer reads).
+                               # Not under a readonly=1 profile: the reads set their own limits
+    collector: ''              # the telemetry collector (blank: the writer), with grants INSERT ON
+                               # otel.*, SELECT(TraceId, Timestamp) ON otel.otel_traces
+  writerPassword: ''           # stored in a chart-managed Secret (<release>-clickhouse)
+  readerPassword: ''           # same Secret, key reader-password (may be absent: no password)
+  collectorPassword: ''        # same Secret, key collector-password
+  existingSecret: ''           # or a pre-created Secret: writer-password (+ reader-, collector-password)
+  caSecret: ''                 # a Secret with key ca.crt: a private CA for https
+
+analytics:                     # the manager copies finished runs to ClickHouse
+  enabled: false
+  retentionDays: 30            # history kept in ClickHouse (the tables' TTL)
+  tracebackMaxChars: 4000      # of a failed job's traceback
+  syncIntervalSeconds: 10
+  syncBatch: 10000
+  syncOverlapSeconds: 30       # how far behind it the sync looks for rows committed late
+  syncLeaseSeconds: 60         # a stopped manager's sync is taken over after this long
+  maxHoldHours: 72             # Postgres keeps a run not yet copied this long past its purge
+  maxRangeDays: 0              # widest range one /analytics/* request may ask; 0: retentionDays
+  queryTimeoutSeconds: 10      # one /analytics/* query's time in ClickHouse
+  maxResultRows: 100000        # ClickHouse refuses an /analytics/* query returning more
+
+# Spans and platform metrics (CPU, memory, dropped logs) in the same ClickHouse, by an
+# OpenTelemetry collector the chart runs: a job's trace and the System page's history.
+# Needs analytics.enabled; make the tables with `reflowfy analytics init` and
+# TELEMETRY_ENABLED=true. Replaces observability.otel.endpoint (what is sampled stays there).
+telemetry:
+  enabled: false
+  database: otel
+  retentionDays: 30            # spans and metrics kept in ClickHouse (the tables' TTL)
+  token: ''                    # what the services send the collector; blank: generated. Pods
+                               # read it when they start: after changing it, restart them all
+  existingSecret: ''           # or a pre-created Secret with key token (GitOps: `helm template`
+                               # cannot see the generated one and would make a new one each time)
+  collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    pullPolicy: IfNotPresent
+    scrapeIntervalSeconds: 30
+    networkPolicy: true        # only this release's pods may send to it
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+      limits: {cpu: 500m, memory: 512Mi}
 
 # Ingress for clusters without OpenShift Routes (Rancher, any Kubernetes):
 # `reflowfy deploy --platform kubernetes --api-host ... --manager-host ...`.

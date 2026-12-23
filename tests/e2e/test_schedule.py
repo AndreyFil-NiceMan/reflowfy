@@ -221,16 +221,23 @@ class TestManualTriggerResetsSchedule:
         """
         import datetime as dt
 
-        # Trigger manually
+        def triggered_at_of(entry):
+            ts_str = entry["last_triggered_at"].rstrip("Z").split("+")[0]
+            return dt.datetime.fromisoformat(ts_str)
+
+        # An earlier test's trigger has already set last_triggered_at, with the
+        # next_run_at of its own minute: wait for this trigger's write, not any.
+        # (Whole seconds: the manager's clock and this one may differ slightly.)
+        before = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None, microsecond=0)
         resp = reflow_client.post("/run", json={"pipeline_name": SCHEDULED_PIPELINE})
         assert resp.status_code == 202
 
-        # Poll until last_triggered_at appears (up to 10s — synchronous commit)
+        # Poll until this trigger's last_triggered_at appears (up to 10s)
         deadline = time.time() + 10
         entry = None
         while time.time() < deadline:
             entry = _get_schedule(reflow_client, SCHEDULED_PIPELINE)
-            if entry and entry.get("last_triggered_at"):
+            if entry and entry.get("last_triggered_at") and triggered_at_of(entry) >= before:
                 break
             time.sleep(POLL_INTERVAL)
 
@@ -239,19 +246,19 @@ class TestManualTriggerResetsSchedule:
             "last_triggered_at must be set after a manual trigger — "
             "reset_schedule was not called"
         )
+        assert triggered_at_of(entry) >= before, (
+            f"last_triggered_at ({entry['last_triggered_at']}) is from before this trigger "
+            f"({before}) — reset_schedule was not called"
+        )
 
-        # last_triggered_at must be recent (within the last 30s)
-        ts_str = entry["last_triggered_at"].rstrip("Z").split("+")[0]
-        triggered_at = dt.datetime.fromisoformat(ts_str)
-        age = (dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - triggered_at).total_seconds()
-        assert age < 30, f"last_triggered_at is too old ({age:.1f}s ago)"
-
-        # next_run_at must still be in the future
+        # The next run is after the trigger. Not after "now": the minute may turn between
+        # the trigger and this line, and the every-minute schedule is then due already.
         nra_str = entry["next_run_at"].rstrip("Z").split("+")[0]
         next_run = dt.datetime.fromisoformat(nra_str)
-        assert next_run > dt.datetime.now(dt.timezone.utc).replace(
-            tzinfo=None
-        ), f"next_run_at ({next_run}) should be in the future"
+        triggered = triggered_at_of(entry)
+        assert (
+            triggered < next_run <= triggered + dt.timedelta(minutes=1)
+        ), f"next_run_at ({next_run}) should be the minute after the trigger ({triggered})"
 
     def test_manual_run_creates_execution_record(self, reflow_client):
         execution_id = f"e2e-sched-{uuid.uuid4().hex[:8]}"
@@ -320,6 +327,8 @@ class TestSchedulerAutoTrigger:
             f"Scheduler did not auto-fire '{SCHEDULED_PIPELINE}' within {max_wait}s. "
             "Check that PIPELINE_SCHEDULER_POLL_INTERVAL_SECONDS is ≤30 in the service."
         )
+        stats = reflow_client.get(f"/executions/{new_execution_id}/stats").json()
+        assert stats["triggered_by"] == "schedule"
 
     @pytest.mark.slow
     def test_scheduler_advances_next_run_at_after_auto_fire(self, reflow_client):
@@ -657,6 +666,19 @@ class TestPauseAndResumeSchedules:
             listed = {s["schedule_name"]: s for s in api_client.get(base).json()["schedules"]}
             assert (listed["morning"]["paused"], listed["evening"]["paused"]) == (True, False)
             assert listed["morning"]["paused_reason"] is None
+
+            # The console's board: each schedule's next fire times, none while paused.
+            board = {
+                s["schedule_name"]: s
+                for s in api_client.get("/schedules", params={"upcoming": 3}).json()["schedules"]
+                if s["pipeline_name"] == MULTI_SCHEDULE_PIPELINE
+            }
+            assert board["morning"]["upcoming_runs"] == []
+            evening = [_parse(t) for t in board["evening"]["upcoming_runs"]]
+            assert len(evening) == 3 and evening == sorted(set(evening)), evening
+            assert evening[0] == _parse(board["evening"]["next_run_at"])
+            assert "last_execution_state" in board["evening"]
+            assert api_client.get("/schedules", params={"upcoming": 21}).status_code == 422
 
             stats = reflow_client.get(f"{base}/stats").json()["schedules"]
             paused_by_name = {s["schedule_name"]: s["paused"] for s in stats}

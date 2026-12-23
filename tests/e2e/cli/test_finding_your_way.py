@@ -21,6 +21,9 @@ def test_a_mistyped_name_and_no_name(project):
 
 def test_a_broken_file_is_said_beside_the_names(project):
     cases.test_a_broken_file_is_said_beside_the_names(project)
+    assert "-v shows the traceback." in project.cli("test").text
+    validated = project.cli("validate")
+    assert validated.code == 1 and "LOG_LEVEL=DEBUG shows the tracebacks." in validated.text
 
 
 def test_alone_it_shows_the_help(cli_anywhere):
@@ -49,8 +52,8 @@ def test_the_sample_step_marks_records_with_the_run(project):
     assert result.code == 0, str(result)
     batch = result.json["batches"][0]
     assert {s["name"] for s in batch["steps"]} == {
-        "filter_active_users",
-        "uppercase_names",
+        "my_pipeline_filter_active_users",
+        "my_pipeline_uppercase_names",
         "example_transform",
     }
     assert "Tagging" in result.err

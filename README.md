@@ -74,7 +74,7 @@ my_project/
 ├── uv.lock             # Locked versions — commit it
 ├── Dockerfile.api / Dockerfile.reflow-manager / Dockerfile.worker
 ├── .dockerignore
-├── .env
+├── .env                # Reflowfy's settings (.env.pipelines: what your pipelines read)
 └── docker-compose.yml
 ```
 
@@ -108,8 +108,8 @@ reflowfy test my_pipeline --dry-run
 
 ```
 ✓ Fetched 5 records
-  ✓ filter_active_users  5 → 2 records  (-3)
-  ✓ uppercase_names      2 → 2 records  (±0)
+  ✓ my_pipeline_filter_active_users  5 → 2 records  (-3)
+  ✓ my_pipeline_uppercase_names      2 → 2 records  (±0)
 ```
 
 When a transformation raises, it tells you which one, what it received, and the
@@ -696,7 +696,9 @@ A pause stops only the scheduler: a manual run still works, and the pause surviv
 - **S3** (`s3_source`, needs `boto3`): splits a bucket by prefix.
 
 Keep credentials out of job messages with `secret("ENV_VAR")`: the worker reads the variable
-from its own environment.
+from its own environment. Put the variable in `.env.pipelines` beside `.env`, one `KEY=value`
+per line without quotes: `reflowfy test` and `docker compose` (2.24 or newer) read it, and on a
+cluster it becomes a Secret (see [Kubernetes Deployment](#-kubernetes-deployment)).
 
 A source of your own subclasses `BaseSource` (`fetch` may return a list or `yield`
 its records) or `AsyncSource` (`async def fetch_async`, awaited on the worker):
@@ -756,10 +758,17 @@ Reflowfy natively supports OpenShift/Kubernetes via `reflowfy deploy`.
 1. **Configure environment**: Define connection strings in your `.env`:
    ```bash
    REGISTRY=ghcr.io/myname
-   dataset=my-project
+   PROJECT=my-project
    KAFKA_BOOTSTRAP_SERVERS=prod-kafka:9092
    ```
-2. **Deploy**:
+   Every setting in the scaffolded `.env` is sent on each deploy, except those it marks as local.
+2. **Give your pipelines their variables** (`secret("ORDERS_DB_URL")`): make a Secret of
+   `.env.pipelines` and name it. `deploy` lists the names it did not send, never the values.
+   ```bash
+   kubectl create secret generic reflowfy-pipelines -n NAMESPACE --from-env-file=.env.pipelines
+   echo 'PIPELINE_ENV_SECRET=reflowfy-pipelines' >> .env   # or --env-from-secret
+   ```
+3. **Deploy**:
    ```bash
    reflowfy deploy
    ```

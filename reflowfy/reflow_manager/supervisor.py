@@ -13,6 +13,7 @@ import threading
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import AsyncGenerator, Callable
 
 from sqlalchemy import and_, or_, select, update
@@ -23,6 +24,7 @@ from reflowfy.observability.metrics import dispatch_recoveries
 from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS
 from reflowfy.reflow_manager.factory import make_manager
 from reflowfy.reflow_manager.lease_keeper import live_plans
+from reflowfy.reflow_manager.start import on_thread_of_its_own
 from reflowfy.store.models import Execution
 from reflowfy.store.states import ExecutionState
 
@@ -152,9 +154,7 @@ async def _watch(sessions: Sessions) -> None:
                     continue
                 # A recovered run can live for days. Never occupy the API's shared
                 # executor or hold the scan transaction while it is running.
-                thread = threading.Thread(target=_take_over, args=(sessions, key), daemon=True)
-                thread.start()
-                active[key] = thread
+                active[key] = on_thread_of_its_own(key, partial(_take_over, sessions, key))
         except Exception:
             dispatch_recoveries.labels(result="scan_failed").inc()
             logger.exception("Recovery sweep failed", extra={"event": "dispatch_sweep_error"})

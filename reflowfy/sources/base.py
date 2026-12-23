@@ -1,11 +1,12 @@
 """Base source interface for data fetching and job splitting."""
 
 import inspect
+import json
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple, Type, TypeVar, cast
+from typing import Any, ClassVar, Dict, Iterator, List, Optional, Sized, Tuple, Type, TypeVar, cast
 
 from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.retry import RetryConfig
@@ -191,6 +192,21 @@ class BaseSource(ABC):
         """
         pass
 
+    def describe(self) -> Dict[str, Any]:
+        """What the console shows of this source: its type and its settings, credentials
+        hidden as in :meth:`__repr__`. A setting that is a list is shown by its length (a
+        static source's records, a batch of ids); deeper down, a list longer than
+        ``DESCRIBE_LIST_SHOWN`` too (ids in ``params`` or an Elasticsearch ``terms``), so the
+        answer stays small whatever the source holds. Anything not JSON is shown as text."""
+        config: Any = redact_config(self.config, self.secret_fields)
+        shown: Dict[str, Any] = {}
+        for key, value in cast(Dict[str, Any], config).items():
+            if isinstance(value, (list, tuple)):
+                shown[key] = f"{len(cast(Sized, value))} items"
+            else:
+                shown[key] = _shortened(json.loads(json.dumps(value, default=str)))
+        return {"type": type(self).__name__, "config": shown}
+
     def __repr__(self) -> str:
         # Shown by reflowfy test, in logs and in tracebacks: credentials (the
         # secret_fields, credential-named keys, URL passwords) are hidden, as a
@@ -199,6 +215,23 @@ class BaseSource(ABC):
             f"{self.__class__.__name__}"
             f"(config={redact_config(self.config, self.secret_fields)})"
         )
+
+
+#: Longest list inside a source's settings that ``BaseSource.describe`` shows in full.
+DESCRIBE_LIST_SHOWN = 20
+
+
+def _shortened(value: Any) -> Any:
+    """``value`` (decoded JSON) with every list longer than ``DESCRIBE_LIST_SHOWN``
+    replaced by its length, at any depth."""
+    if isinstance(value, dict):
+        return {k: _shortened(v) for k, v in cast(Dict[str, Any], value).items()}
+    if isinstance(value, list):
+        items = cast(List[Any], value)
+        if len(items) > DESCRIBE_LIST_SHOWN:
+            return f"{len(items)} items"
+        return [_shortened(item) for item in items]
+    return value
 
 
 class AsyncSource(BaseSource):

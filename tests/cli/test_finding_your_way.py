@@ -69,7 +69,10 @@ def test_the_next_steps_after_init_run_as_printed(cli_anywhere, tmp_path):
     assert "2. reflowfy test my_pipeline --dry-run" in made.out
     first = cli_anywhere("test", "my_pipeline", "--dry-run", "--no-input", cwd=tmp_path / "shop")
     assert first.code == 0, str(first)
-    assert "✓ filter_active_users" in first.out and "✓ uppercase_names" in first.out
+    assert (
+        "✓ my_pipeline_filter_active_users" in first.out
+        and "✓ my_pipeline_uppercase_names" in first.out
+    )
 
     here = cli_anywhere("init", ".", "--no-lock", "--agent", "none", cwd=tmp_path / "shop")
     assert "1. reflowfy test my_pipeline --dry-run" in here.out, str(here)

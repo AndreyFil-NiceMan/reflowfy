@@ -148,6 +148,19 @@ def test_batch_states_across_several_batches(db):
     ]
 
 
+def test_a_batch_of_deduplicated_jobs_is_finished(db):
+    """A completed run showed its deduplicated batches as `pending` for good."""
+    _execution(db, "completed")
+    _jobs(db, 1, deduplicated=2)
+    _jobs(db, 2, completed=1, deduplicated=1)
+    _jobs(db, 3, deduplicated=1, pending=1)
+
+    stats = _manager(db).get_execution_stats("e")
+
+    assert [c["state"] for c in stats["checkpoints"]] == ["completed", "completed", "in_progress"]
+    assert stats["current_checkpoint"] == 3
+
+
 def test_execution_stats_count_every_job_state(db):
     _execution(db, total_jobs=12, deduplicated_jobs=1, error_message=None)
     _jobs(db, 1, completed=3)

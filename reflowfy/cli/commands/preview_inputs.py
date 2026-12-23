@@ -115,6 +115,8 @@ def check_project(target: Optional[str] = None) -> None:
             "[red]Fix the project first: the services would load it the same way "
             "(`reflowfy validate` lists every problem).[/red]"
         )
+        if broken:
+            console.print("[dim]-v shows the traceback.[/dim]")
         raise typer.Exit(1)
 
 
@@ -275,10 +277,19 @@ def collect_params(
     """Resolve the pipeline's declared parameters from flags, defaults, prompts."""
     from rich.prompt import Confirm, Prompt
 
+    from reflowfy.core.abstract_pipeline import reserved_parameter
     from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
+    from reflowfy.core.runtime_params import FRAMEWORK_KEYS
 
     params: Dict[str, Any] = {}
     parameters = pipeline.get_all_parameters()
+
+    # Every other way to run it refuses these; the preview replaced the value unsaid.
+    reserved = [param.name for param in parameters if param.name in FRAMEWORK_KEYS]
+    if reserved:
+        for name in reserved:
+            console.print(f"[red]❌ {escape(reserved_parameter(name))}[/red]")
+        raise typer.Exit(1)
 
     if RECORDS_PARAM in supplied and not isinstance(pipeline, PushPipeline):
         # A pipeline pulls its records from its own source: these were dropped and the

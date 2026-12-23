@@ -6,7 +6,7 @@ For anything about writing, testing or running a pipeline, load the `reflowfy` s
 
 ## Commands
 
-- `reflowfy test <pipeline> --no-input --json -p key=value`: run a pipeline locally, no Docker. It reads the REAL source (network included); `--dry-run` only skips the send. For an offline check use `uv run pytest` with `run_pipeline(records=...)`. Exits non-zero on failure.
+- `reflowfy test <pipeline> --no-input --json -p key=value`: run a pipeline locally, no Docker. It reads the REAL source (network included); `--dry-run` only skips the send. For an offline check use `uv run pytest` with `run_pipeline(records=...)`. Exits non-zero on failure, except when only some jobs of a `PushPipeline` fail: check `"ok"` in the JSON, or pass `--fail-fast`.
 - `reflowfy new pipeline <name> [--push]`, `reflowfy new source|destination|transformation <name>`: scaffold.
 - `uv run pytest`: project tests. `uv add <package>`: add a dependency (updates `uv.lock`).
 - `reflowfy run --build`: full local stack in Docker. Only when asked.

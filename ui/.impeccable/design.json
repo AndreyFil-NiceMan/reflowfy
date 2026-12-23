@@ -1,0 +1,665 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-16T23:08:39+00:00",
+  "title": "Design System: Reflowfy console",
+  "extensions": {
+    "colorMeta": {
+      "action-blue": {
+        "role": "primary",
+        "displayName": "Action Blue",
+        "canonical": "#2450b8",
+        "cssVars": "--bp, --bp-accent, --blue, --run, --amber",
+        "tonalRamp": [
+          "#182134",
+          "#1f3466",
+          "#1f459e",
+          "#2859cd",
+          "#507add",
+          "#7f9ee6",
+          "#b8c7ea",
+          "#eef0f7"
+        ]
+      },
+      "action-blue-deep": {
+        "role": "primary",
+        "displayName": "Action Blue Deep",
+        "canonical": "#1d439d",
+        "cssVars": "--bp-raised",
+        "tonalRamp": [
+          "#182035",
+          "#1e3367",
+          "#1d449f",
+          "#2658cf",
+          "#4f79de",
+          "#7e9de7",
+          "#b8c7ea",
+          "#edf0f7"
+        ]
+      },
+      "action-blue-wash": {
+        "role": "primary",
+        "displayName": "Action Blue Wash",
+        "canonical": "#eaf0fb",
+        "cssVars": "--blue-soft, --run-soft",
+        "tonalRamp": [
+          "#182235",
+          "#1e3866",
+          "#1e4b9f",
+          "#2762ce",
+          "#4f82de",
+          "#7ea3e7",
+          "#b8caea",
+          "#edf1f7"
+        ]
+      },
+      "ground": {
+        "role": "neutral",
+        "displayName": "Ground",
+        "canonical": "#f5f6f8",
+        "cssVars": "--ground, --board-raised",
+        "tonalRamp": [
+          "#23252a",
+          "#393f4c",
+          "#4e596f",
+          "#657390",
+          "#8490a9",
+          "#a5aec0",
+          "#cbcfd8",
+          "#f1f2f3"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Surface",
+        "canonical": "#ffffff",
+        "cssVars": "--surface, --board, --bp-ink, --amber-ink",
+        "tonalRamp": [
+          "#262626",
+          "#424242",
+          "#5e5e5e",
+          "#7a7a7a",
+          "#969696",
+          "#b2b2b2",
+          "#d1d1d1",
+          "#f2f2f2"
+        ]
+      },
+      "surface-sunken": {
+        "role": "neutral",
+        "displayName": "Surface Sunken",
+        "canonical": "#f7f8fa",
+        "cssVars": "--surface-2, --board-row",
+        "tonalRamp": [
+          "#21252b",
+          "#363e4f",
+          "#495774",
+          "#5e7197",
+          "#7e8eaf",
+          "#a1adc4",
+          "#c9ceda",
+          "#f1f2f4"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#161b24",
+        "cssVars": "--ink, --board-ink",
+        "tonalRamp": [
+          "#21252b",
+          "#353f4f",
+          "#485875",
+          "#5d7298",
+          "#7d8fb0",
+          "#a0adc5",
+          "#c8cfda",
+          "#f1f2f4"
+        ]
+      },
+      "ink-secondary": {
+        "role": "neutral",
+        "displayName": "Ink Secondary",
+        "canonical": "#3d4552",
+        "cssVars": "--ink-2",
+        "tonalRamp": [
+          "#232629",
+          "#3b404a",
+          "#505b6c",
+          "#68768c",
+          "#8793a6",
+          "#a7b0be",
+          "#ccd0d6",
+          "#f1f2f3"
+        ]
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Ink Muted",
+        "canonical": "#5b6472",
+        "cssVars": "--ink-3, --bp-dim, --board-dim",
+        "tonalRamp": [
+          "#242629",
+          "#3c4148",
+          "#545c69",
+          "#6d7788",
+          "#8b94a2",
+          "#aab1bb",
+          "#cdd0d5",
+          "#f1f2f3"
+        ]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#e3e6eb",
+        "cssVars": "--line, --bp-line (--board-line #e6e8ec near-duplicate)",
+        "tonalRamp": [
+          "#23252a",
+          "#39404b",
+          "#4f5a6e",
+          "#66758f",
+          "#8592a8",
+          "#a6afbf",
+          "#cbd0d7",
+          "#f1f2f3"
+        ]
+      },
+      "hairline-strong": {
+        "role": "neutral",
+        "displayName": "Hairline Strong",
+        "canonical": "#c9ced6",
+        "cssVars": "--line-strong",
+        "tonalRamp": [
+          "#232629",
+          "#3b414a",
+          "#515b6b",
+          "#6a778b",
+          "#8893a5",
+          "#a8b0bd",
+          "#ccd0d6",
+          "#f1f2f3"
+        ]
+      },
+      "state-ok": {
+        "role": "state",
+        "displayName": "Completed Green",
+        "canonical": "#1d7a4c",
+        "cssVars": "--ok",
+        "tonalRamp": [
+          "#193326",
+          "#226343",
+          "#24985f",
+          "#2fc67b",
+          "#56d797",
+          "#83e2b3",
+          "#bae8d1",
+          "#eef7f2"
+        ]
+      },
+      "state-ok-wash": {
+        "role": "state",
+        "displayName": "Completed Wash",
+        "canonical": "#e6f4ec",
+        "cssVars": "--ok-soft",
+        "tonalRamp": [
+          "#1e2e25",
+          "#2e573f",
+          "#3a8359",
+          "#4baa74",
+          "#6ebf91",
+          "#95d0ae",
+          "#c3dfcf",
+          "#f0f5f2"
+        ]
+      },
+      "state-fail": {
+        "role": "state",
+        "displayName": "Failure Red",
+        "canonical": "#c4302b",
+        "cssVars": "--fail",
+        "tonalRamp": [
+          "#341a19",
+          "#642320",
+          "#9b2622",
+          "#c9312c",
+          "#d95854",
+          "#e38582",
+          "#e9bbba",
+          "#f7eeee"
+        ]
+      },
+      "state-fail-wash": {
+        "role": "state",
+        "displayName": "Failure Wash",
+        "canonical": "#fdecea",
+        "cssVars": "--fail-soft",
+        "tonalRamp": [
+          "#381915",
+          "#6e2016",
+          "#ac2110",
+          "#e02b15",
+          "#ed5240",
+          "#f28173",
+          "#efb9b3",
+          "#f8eeec"
+        ]
+      },
+      "state-warn": {
+        "role": "state",
+        "displayName": "Paused Amber-Brown",
+        "canonical": "#a35c00",
+        "cssVars": "--warn",
+        "tonalRamp": [
+          "#3b2911",
+          "#77490d",
+          "#bd6b00",
+          "#f58a00",
+          "#ffa42e",
+          "#ffbc66",
+          "#f6d6ac",
+          "#f9f3eb"
+        ]
+      },
+      "state-warn-wash": {
+        "role": "state",
+        "displayName": "Paused Wash",
+        "canonical": "#fdf2e1",
+        "cssVars": "--warn-soft",
+        "tonalRamp": [
+          "#392a14",
+          "#714c14",
+          "#b1700c",
+          "#e6910f",
+          "#f2aa3b",
+          "#f5c170",
+          "#f1d8b1",
+          "#f8f4ec"
+        ]
+      },
+      "state-dedup": {
+        "role": "state",
+        "displayName": "Dedup Teal",
+        "canonical": "#2b7480",
+        "cssVars": "--dedup",
+        "tonalRamp": [
+          "#1c2e31",
+          "#28555d",
+          "#2f808d",
+          "#3ea6b7",
+          "#62bcca",
+          "#8cced9",
+          "#bfdee3",
+          "#eff5f6"
+        ]
+      },
+      "state-dedup-wash": {
+        "role": "state",
+        "displayName": "Dedup Wash",
+        "canonical": "#e3f1f3",
+        "cssVars": "--dedup-soft",
+        "tonalRamp": [
+          "#1e2d2f",
+          "#2d5258",
+          "#397b84",
+          "#499fab",
+          "#6db6c0",
+          "#94c9d1",
+          "#c2dce0",
+          "#eff4f5"
+        ]
+      },
+      "state-idle": {
+        "role": "state",
+        "displayName": "Idle Grey",
+        "canonical": "#737c89",
+        "cssVars": "--idle",
+        "tonalRamp": [
+          "#242628",
+          "#3e4147",
+          "#565d67",
+          "#707885",
+          "#8d95a0",
+          "#acb1b9",
+          "#ced1d4",
+          "#f2f2f3"
+        ]
+      },
+      "state-idle-wash": {
+        "role": "state",
+        "displayName": "Idle Wash",
+        "canonical": "#eef0f3",
+        "cssVars": "--idle-soft",
+        "tonalRamp": [
+          "#23262a",
+          "#39404b",
+          "#4e5b6f",
+          "#657690",
+          "#8493a8",
+          "#a5b0c0",
+          "#cbd0d7",
+          "#f1f2f3"
+        ]
+      },
+      "state-dispatch": {
+        "role": "state",
+        "displayName": "Dispatched Light Blue",
+        "canonical": "#8fa9e0",
+        "cssVars": "--dispatch",
+        "tonalRamp": [
+          "#1a2232",
+          "#243860",
+          "#294b94",
+          "#3562c0",
+          "#5b81d2",
+          "#87a3de",
+          "#bccae6",
+          "#eef1f6"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "page-title": {
+        "displayName": "Page title",
+        "purpose": "One per page; also the sign-in heading."
+      },
+      "stat-value": {
+        "displayName": "Stat value",
+        "purpose": "The big figure in a stat-row cell."
+      },
+      "wordmark": {
+        "displayName": "Wordmark",
+        "purpose": "\"Reflowfy\" beside a 10px blue square."
+      },
+      "section-title": {
+        "displayName": "Section title",
+        "purpose": "Section bars between cards."
+      },
+      "panel-title": {
+        "displayName": "Panel title",
+        "purpose": "Head of every card and board."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Default text; nav links at 500."
+      },
+      "table": {
+        "displayName": "Table",
+        "purpose": "Table cells, notices, waterfall rows."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Sentence-case table headers, stat keys, meta, legends, tags, synced stamp."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Machine strings only: IDs, JSON, SQL, log lines, error messages."
+      }
+    },
+    "legacyAliases": [
+      {
+        "name": "--bp, --bp-accent, --amber",
+        "role": "action blue",
+        "rename": "--blue"
+      },
+      {
+        "name": "--bp-raised",
+        "role": "action blue hover",
+        "rename": "--blue-deep"
+      },
+      {
+        "name": "--bp-ink, --amber-ink, --board",
+        "role": "white surface / text on blue",
+        "rename": "--surface or --on-blue"
+      },
+      {
+        "name": "--bp-line, --board-line",
+        "role": "hairline",
+        "rename": "--line"
+      },
+      {
+        "name": "--bp-dim, --board-dim",
+        "role": "muted ink",
+        "rename": "--ink-3"
+      },
+      {
+        "name": "--board-ink",
+        "role": "ink",
+        "rename": "--ink"
+      },
+      {
+        "name": "--board-raised",
+        "role": "ground",
+        "rename": "--ground"
+      },
+      {
+        "name": "--board-row",
+        "role": "sunken surface",
+        "rename": "--surface-2"
+      },
+      {
+        "name": "--font-cond",
+        "role": "UI font",
+        "rename": "--font"
+      }
+    ],
+    "shadows": [
+      {
+        "name": "shadow-card",
+        "value": "0 1px 2px rgba(22, 27, 36, 0.05)",
+        "purpose": "Panels, boards, service strip, stat row, sign-in card."
+      },
+      {
+        "name": "shadow-dialog",
+        "value": "0 24px 48px -12px rgba(9, 18, 31, 0.35), 0 2px 6px rgba(9, 18, 31, 0.12)",
+        "purpose": "Dialogs, drawer, command palette; backdrop rgba(9, 18, 31, 0.5)."
+      },
+      {
+        "name": "shadow-toast",
+        "value": "0 12px 24px -8px rgba(9, 18, 31, 0.4)",
+        "purpose": "Toasts."
+      },
+      {
+        "name": "focus-halo",
+        "value": "0 0 0 3px var(--run-soft)",
+        "purpose": "Focused inputs (fail-soft when invalid)."
+      },
+      {
+        "name": "focus-ring",
+        "value": "outline: 2px solid var(--run); outline-offset: 2px",
+        "purpose": "Every :focus-visible."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "All transitions (--ease)."
+      },
+      {
+        "name": "hover",
+        "value": "150ms",
+        "purpose": "Background, border, colour changes."
+      },
+      {
+        "name": "dialog-rise",
+        "value": "200ms, translateY(8px) → 0",
+        "purpose": "Dialogs and palette open; toasts 220ms."
+      },
+      {
+        "name": "drawer-slide",
+        "value": "240ms, translateX(32px) → 0",
+        "purpose": "Drawer open."
+      },
+      {
+        "name": "progress",
+        "value": "500ms width",
+        "purpose": "Progress segments and capacity fill."
+      },
+      {
+        "name": "pulse",
+        "value": "1.6s ease-in-out infinite, opacity 0.35 at 50%",
+        "purpose": "Running badge dot only."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "durations 1ms",
+        "purpose": "prefers-reduced-motion: reduce."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "one-column",
+        "value": "1180px"
+      },
+      {
+        "name": "phone",
+        "value": "860px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one primary action per view (Run pipeline, Sign in).",
+      "html": "<button class=\"ds-btn ds-btn-primary\">Run pipeline</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 16px;border:1px solid #c9ced6;border-radius:6px;background:#fff;color:#161b24;font:600 13px 'IBM Plex Sans',system-ui,sans-serif;cursor:pointer;transition:background-color 150ms cubic-bezier(0.16,1,0.3,1),border-color 150ms}.ds-btn-primary{background:#2450b8;border-color:#2450b8;color:#fff}.ds-btn-primary:hover{background:#1d439d;border-color:#1d439d}.ds-btn:active{transform:translateY(1px)}.ds-btn:focus-visible{outline:2px solid #2450b8;outline-offset:2px}"
+    },
+    {
+      "name": "Secondary and Danger Buttons",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Secondary actions; destructive actions are outlined ink, never red, after a divider.",
+      "html": "<div class=\"ds-row\"><button class=\"ds-btn\">Pause</button><span class=\"ds-zone\"><button class=\"ds-btn ds-btn-danger\">Cancel execution</button></span></div>",
+      "css": ".ds-row{display:flex;align-items:center;gap:8px;font-family:'IBM Plex Sans',system-ui,sans-serif}.ds-btn{display:inline-flex;align-items:center;height:34px;padding:0 16px;border:1px solid #c9ced6;border-radius:6px;background:#fff;color:#161b24;font:600 13px 'IBM Plex Sans',system-ui,sans-serif;cursor:pointer}.ds-btn:hover{background:#f7f8fa;border-color:#5b6472}.ds-btn:focus-visible{outline:2px solid #2450b8;outline-offset:2px}.ds-zone{margin-left:16px;padding-left:16px;border-left:1px solid #e3e6eb}.ds-btn-danger{border-color:#161b24;font-weight:700}.ds-btn-danger:hover{background:#161b24;color:#fff}"
+    },
+    {
+      "name": "Sidebar Navigation",
+      "kind": "nav",
+      "refersTo": "nav-link-active",
+      "description": "Light sidebar: white, sentence-case group label, blue-wash current page, pill counts.",
+      "html": "<nav class=\"ds-rail\"><div class=\"ds-sec\">Operate</div><a class=\"ds-nav\" aria-current=\"page\" href=\"#\">Overview</a><a class=\"ds-nav\" href=\"#\">Executions <span class=\"ds-count\">4</span></a><a class=\"ds-nav\" href=\"#\">Errors <span class=\"ds-count ds-alert\">3</span></a></nav>",
+      "css": ".ds-rail{width:232px;padding:8px 12px;background:#fff;border-right:1px solid #e3e6eb;display:grid;gap:1px;font-family:'IBM Plex Sans',system-ui,sans-serif}.ds-sec{padding:16px 12px 4px;font-size:12px;font-weight:500;color:#5b6472}.ds-nav{display:flex;align-items:center;gap:12px;padding:7px 12px;border-radius:6px;color:#3d4552;text-decoration:none;font-size:14px;font-weight:500}.ds-nav:hover{background:#f7f8fa;color:#161b24}.ds-nav[aria-current=page]{background:#eaf0fb;color:#2450b8;font-weight:600}.ds-nav:focus-visible{outline:2px solid #2450b8;outline-offset:2px}.ds-count{margin-left:auto;min-width:22px;padding:0 6px;text-align:center;font-size:12px;font-weight:600;background:#f7f8fa;color:#3d4552;border:1px solid #e3e6eb;border-radius:999px}.ds-alert{background:#c4302b;border-color:#c4302b;color:#fff}"
+    },
+    {
+      "name": "State Badges",
+      "kind": "chip",
+      "refersTo": "badge-running",
+      "description": "One hue per state; running dot pulses, failed dot is hatched.",
+      "html": "<div class=\"ds-badges\"><span class=\"ds-b ds-run\"><i></i>Running</span><span class=\"ds-b ds-ok\"><i></i>Completed</span><span class=\"ds-b ds-fail\"><i></i>Failed</span><span class=\"ds-b ds-warn\"><i></i>Paused</span><span class=\"ds-b ds-dedup\"><i></i>Deduplicated</span><span class=\"ds-b ds-idle\"><i></i>Cancelled</span></div>",
+      "css": ".ds-badges{display:flex;gap:8px;flex-wrap:wrap;font-family:'IBM Plex Sans',system-ui,sans-serif}.ds-b{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:6px;font-size:12px;font-weight:600}.ds-b i{width:7px;height:7px;border-radius:50%;background:currentColor}.ds-run{color:#2450b8;background:#eaf0fb}.ds-run i{animation:ds-pulse 1.6s ease-in-out infinite}@keyframes ds-pulse{50%{opacity:.35}}.ds-ok{color:#1d7a4c;background:#e6f4ec}.ds-fail{color:#c4302b;background:#fdecea}.ds-fail i{border-radius:0;background:repeating-linear-gradient(135deg,#c4302b 0 2px,#fdecea 2px 5px)}.ds-warn{color:#a35c00;background:#fdf2e1}.ds-dedup{color:#2b7480;background:#e3f1f3}.ds-idle{color:#3d4552;background:#eef0f3}"
+    },
+    {
+      "name": "Panel with Stacked Progress",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "White 10px card, 48px head, solid stacked state bar and capacity meter.",
+      "html": "<section class=\"ds-panel\"><div class=\"ds-head\"><h3>Jobs</h3><span class=\"ds-meta\">1,240 of 2,000</span></div><div class=\"ds-body\"><div class=\"ds-flow\"><span style=\"width:52%;background:#1d7a4c\"></span><span style=\"width:6%;background:#2b7480\"></span><span style=\"width:8%;background:#2450b8\"></span><span style=\"width:5%;background:#8fa9e0\"></span><span style=\"width:2%;background:#c4302b\"></span></div><div class=\"ds-cap\"><div class=\"ds-track\"><div class=\"ds-fill\" style=\"width:64%\"></div></div><span>640 / 1,000 in flight</span></div></div></section>",
+      "css": ".ds-panel{background:#fff;border:1px solid #e3e6eb;border-radius:10px;box-shadow:0 1px 2px rgba(22,27,36,.05);overflow:hidden;font-family:'IBM Plex Sans',system-ui,sans-serif;font-feature-settings:'tnum' 1;color:#161b24}.ds-head{display:flex;align-items:center;gap:12px;min-height:48px;padding:12px 16px;border-bottom:1px solid #e3e6eb}.ds-head h3{margin:0;font-size:14px;font-weight:600}.ds-meta{font-size:12px;color:#5b6472}.ds-body{padding:16px;display:grid;gap:12px}.ds-flow{display:flex;height:8px;border-radius:999px;overflow:hidden;background:#eef0f3}.ds-flow span{height:100%}.ds-cap{display:grid;gap:4px;font-size:12px;color:#5b6472}.ds-track{height:8px;border-radius:999px;background:#eef0f3;overflow:hidden}.ds-fill{height:100%;background:#2450b8}"
+    },
+    {
+      "name": "Run Timeline",
+      "kind": "custom",
+      "refersTo": "timeline-bar",
+      "description": "Signature: runs per pipeline on a shared axis, bars by state, dashed scheduled ticks, now line.",
+      "html": "<div class=\"ds-tl\"><div class=\"ds-row\"><span class=\"ds-name\">customer_sync</span><div class=\"ds-track\"><i class=\"ds-grid\" style=\"left:33%\"></i><i class=\"ds-grid\" style=\"left:66%\"></i><button class=\"ds-bar\" style=\"left:8%;width:14%;background:#1d7a4c\" aria-label=\"Completed run\"></button><button class=\"ds-bar\" style=\"left:60%;width:24%;background:linear-gradient(90deg,#2450b8 0 calc(100% - 6px),#c4302b calc(100% - 6px))\" aria-label=\"Running with failed jobs\"></button><span class=\"ds-now\" style=\"left:84%\"></span><span class=\"ds-sched\" style=\"left:93%\"></span></div></div><div class=\"ds-row\"><span class=\"ds-name\">orders_export</span><div class=\"ds-track\"><button class=\"ds-bar\" style=\"left:20%;width:9%;background:#c4302b\" aria-label=\"Failed run\"></button><button class=\"ds-bar\" style=\"left:45%;width:12%;background:#a35c00\" aria-label=\"Paused run\"></button><span class=\"ds-now\" style=\"left:84%\"></span></div></div></div>",
+      "css": ".ds-tl{width:560px;border:1px solid #e3e6eb;border-radius:10px;background:#fff;padding:0 16px;font-family:'IBM Plex Sans',system-ui,sans-serif}.ds-row{display:grid;grid-template-columns:140px 1fr;align-items:center;min-height:36px;border-bottom:1px solid #e3e6eb}.ds-row:last-child{border-bottom:0}.ds-name{font-size:13px;font-weight:600;color:#161b24}.ds-track{position:relative;height:36px}.ds-grid{position:absolute;top:0;bottom:0;width:1px;background:#e3e6eb}.ds-bar{position:absolute;top:50%;height:16px;transform:translateY(-50%);min-width:6px;border:0;border-radius:4px;padding:0;cursor:pointer}.ds-bar:hover,.ds-bar:focus-visible{outline:none;box-shadow:0 0 0 2px #fff,0 0 0 4px #5b6472}.ds-now{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#2450b8;opacity:.5}.ds-sched{position:absolute;top:50%;transform:translateY(-50%);width:10px;height:16px;border-radius:4px;background:#fff;border:1.5px dashed #5b6472}"
+    },
+    {
+      "name": "Data Table",
+      "kind": "custom",
+      "refersTo": "table-header",
+      "description": "Sentence-case 12px headers on sunken grey, 13px cells, mono only for IDs.",
+      "html": "<table class=\"ds-table\"><thead><tr><th>Execution</th><th>Pipeline</th><th class=\"r\">Jobs</th></tr></thead><tbody><tr><td class=\"ds-mono\">a1f3c9e2</td><td><b>customer_sync</b></td><td class=\"r\">2,000</td></tr><tr><td class=\"ds-mono\">7b20d415</td><td><b>orders_export</b></td><td class=\"r\">48</td></tr></tbody></table>",
+      "css": ".ds-table{border-collapse:collapse;width:420px;font:400 13px 'IBM Plex Sans',system-ui,sans-serif;font-feature-settings:'tnum' 1;color:#161b24;background:#fff;border:1px solid #e3e6eb}.ds-table th{text-align:left;font-size:12px;font-weight:500;color:#5b6472;background:#f7f8fa;padding:8px 12px;border-bottom:1px solid #e3e6eb}.ds-table td{padding:9px 12px;border-bottom:1px solid #e3e6eb}.ds-table tbody tr:hover{background:#f2f6fd;cursor:pointer}.ds-table .r{text-align:right}.ds-table b{font-weight:600}.ds-mono{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;letter-spacing:-.01em;font-variant-ligatures:none}"
+    },
+    {
+      "name": "Segmented Control with Disabled Range",
+      "kind": "input",
+      "refersTo": "segmented-active",
+      "description": "Time range picker; ranges past Postgres retention stay visible but disabled.",
+      "html": "<div class=\"ds-seg\" role=\"group\"><button aria-pressed=\"true\">24 h</button><button disabled title=\"Needs ClickHouse history\">7 days</button><button disabled title=\"Needs ClickHouse history\">30 days</button></div>",
+      "css": ".ds-seg{display:inline-flex;gap:2px;padding:2px;border:1px solid #c9ced6;border-radius:6px;background:#fff;font-family:'IBM Plex Sans',system-ui,sans-serif}.ds-seg button{height:28px;padding:0 12px;border:0;border-radius:4px;background:transparent;font-size:13px;font-weight:600;color:#3d4552;cursor:pointer}.ds-seg button:hover{background:#f7f8fa;color:#161b24}.ds-seg button:focus-visible{outline:2px solid #2450b8;outline-offset:2px}.ds-seg button[aria-pressed=true]{background:#2450b8;color:#fff}.ds-seg button:disabled{color:#5b6472;opacity:.55;cursor:not-allowed;background:transparent}"
+    },
+    {
+      "name": "Needs-Level Notice",
+      "kind": "custom",
+      "refersTo": "needs-level",
+      "description": "One dashed line in place of a panel the deployment has not turned on.",
+      "html": "<div class=\"ds-need\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><ellipse cx=\"12\" cy=\"5\" rx=\"9\" ry=\"3\"/><path d=\"M3 5v14a9 3 0 0 0 18 0V5\"/><path d=\"M3 12a9 3 0 0 0 18 0\"/></svg><div>Error trends over 30 days. <span class=\"ds-dim\">Needs analytics (ClickHouse history) on this deployment.</span> <a href=\"#\">How to turn it on</a></div></div>",
+      "css": ".ds-need{display:flex;gap:12px;align-items:flex-start;padding:12px 16px;max-width:520px;font:400 13px/1.45 'IBM Plex Sans',system-ui,sans-serif;color:#3d4552;background:#f7f8fa;border:1px dashed #c9ced6;border-radius:10px}.ds-need svg{flex:none;margin-top:2px;color:#5b6472}.ds-dim{color:#5b6472}.ds-need a{color:#2450b8;text-underline-offset:3px}.ds-need a:focus-visible{outline:2px solid #2450b8;outline-offset:2px}"
+    },
+    {
+      "name": "Job Trace Waterfall",
+      "kind": "custom",
+      "refersTo": "timeline-bar",
+      "description": "Spans of one job: blue bars by start and width, red for errors, mono attributes.",
+      "html": "<div class=\"ds-wf\"><div class=\"ds-h\"><span>Span</span><span>Time</span></div><div class=\"ds-r\"><div><b>fetch</b><small>source=elastic</small></div><div class=\"ds-t\"><i style=\"left:0;width:30%\"></i><em>420 ms</em></div></div><div class=\"ds-r ds-err\"><div><b>send</b><small>destination=kafka</small></div><div class=\"ds-t\"><i style=\"left:34%;width:50%\"></i><em>700 ms</em></div></div></div>",
+      "css": ".ds-wf{width:480px;border:1px solid #e3e6eb;border-radius:10px;overflow:hidden;font:400 13px 'IBM Plex Sans',system-ui,sans-serif;color:#161b24;background:#fff}.ds-h,.ds-r{display:grid;grid-template-columns:1.1fr 1fr;gap:12px;padding:7px 12px;border-bottom:1px solid #e3e6eb}.ds-h{background:#f7f8fa;color:#5b6472;font-size:12px}.ds-r:last-child{border-bottom:0}.ds-r b{display:block;font-weight:600}.ds-r small{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:11.5px;color:#5b6472}.ds-t{position:relative;min-height:22px}.ds-t i{position:absolute;top:4px;height:12px;border-radius:3px;background:#2450b8}.ds-t em{position:absolute;right:0;bottom:-2px;font-style:normal;font-size:11px;color:#5b6472}.ds-err b{color:#c4302b}.ds-err .ds-t i{background:#c4302b}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Operations Ledger",
+    "overview": "**Creative North Star: \"The Operations Ledger\"**\n\nThe console reads like a well-kept ledger of work in motion: white cards on a cool grey ground, hairline rules, sentence-case headings and tabular figures, with colour spent only on state. It is a business tool for engineers, on-call and analysts, so every surface is calm by default and loud only where something needs a person. Structure (a run timeline per pipeline, a board of what runs now, status per service) carries the information; decoration carries none.\n\nThe world is light and flat. Cards sit on the ground with a one-pixel hairline and a barely-there shadow; the sidebar is the same white as the cards, separated by a rule, not by a dark slab. Blue is the one action colour and also the colour of running work, so \"the thing you can act on\" and \"the thing that is moving\" share a hue. Every other hue is a state and means exactly one thing.\n\nThe direction replaced an earlier dark \"departure board\" world (blue-black boards, amber times, condensed display type, split-flap motion, square station plates). Nothing of that world is part of this system; several CSS custom properties still carry its names and are recorded below as aliases to rename.",
+    "keyCharacteristics": [
+      "Light shell: white sidebar, white cards (10px corners), grey ground, hairline borders.",
+      "One typeface family (IBM Plex Sans) for all UI; JetBrains Mono only for machine strings.",
+      "Colour is state: one hue per state, red only for failure, blue for action and running.",
+      "Sentence case everywhere: table headers, section labels, nav groups.",
+      "Tabular figures on by default; numbers line up in every table and stat.",
+      "Panels that need a data level the deployment lacks collapse to one dashed notice."
+    ],
+    "rules": [
+      {
+        "name": "The One Meaning Rule",
+        "body": "Each state hue means one thing on every screen: blue runs, green completed, red failed, amber-brown paused or degraded, teal deduplicated, grey cancelled or idle, light blue dispatched. A hue never doubles as decoration.",
+        "section": "colors"
+      },
+      {
+        "name": "The Red Is Failure Rule",
+        "body": "Red appears only where something failed. Destructive actions (cancel, force fail) are ink, not red: outlined ink that fills ink on hover, set apart by a divider and by saying what they stop.",
+        "section": "colors"
+      },
+      {
+        "name": "The Legacy Alias Rule",
+        "body": "`--bp*`, `--board*` and `--amber*` are names from the replaced world that now hold light values. Read them by role (action, surface, ink, hairline), never by name; new code uses `--blue`, `--surface`, `--ink`, `--line` and the state tokens.",
+        "section": "colors"
+      },
+      {
+        "name": "The Machine Strings Rule",
+        "body": "Mono is for strings a machine wrote or will read back: IDs, code, JSON, log lines, SQL, error messages. Pipeline names, labels, numbers and times are Plex Sans.",
+        "section": "typography"
+      },
+      {
+        "name": "The Sentence Case Rule",
+        "body": "Headers, nav groups and labels are sentence case with no letter-spacing. Uppercase tracked micro-labels belong to the replaced world.",
+        "section": "typography"
+      },
+      {
+        "name": "The Hairline First Rule",
+        "body": "A card is defined by its 1px hairline; the card shadow only keeps it from looking printed. Nothing floats above the page except dialogs, drawers, the palette and toasts.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** use Action Blue (#2450b8) for the one primary action per view and for running work, nothing else.",
+      "**Do** colour bars, segments and badges by state with the fixed set, and keep red (#c4302b) for failure only.",
+      "**Do** put cards on the ground as white, 10px-cornered panels with a 1px hairline (#e3e6eb) and `--shadow-card`.",
+      "**Do** write table headers and labels in sentence case, 12px/500, Ink Muted on sunken grey (#f7f8fa).",
+      "**Do** use JetBrains Mono, ligatures off, only for IDs, code, JSON, log lines, SQL and error messages.",
+      "**Do** replace a panel the deployment cannot fill with one dashed `NeedsLevel` notice that says what it needs and links to Settings.",
+      "**Do** show \"synced N s ago\" next to any figure read from history.",
+      "**Do** label \"Failed jobs\" (latest attempt per job) and \"Failures\" (every attempt) as different counts wherever both appear.",
+      "**Do** keep numbers tabular and right-aligned in numeric columns."
+    ],
+    "donts": [
+      "**Don't** use red for destructive buttons; they are outlined ink (#161b24) set apart by a divider.",
+      "**Don't** reintroduce the replaced departure-board devices: dark boards, amber times, condensed display type, uppercase tracked micro-labels, split-flap motion or station plates.",
+      "**Don't** set pipeline names, labels or figures in mono.",
+      "**Don't** reach for a legacy token name (`--bp`, `--board*`, `--amber*`) in new code; use the role names.",
+      "**Don't** show an unavailable panel as an error or an empty chart; it is one dashed notice.",
+      "**Don't** add a second accent hue; a new meaning needs a new state, not a decoration."
+    ]
+  }
+}

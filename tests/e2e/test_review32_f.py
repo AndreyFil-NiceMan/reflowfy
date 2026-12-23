@@ -28,6 +28,7 @@ import httpx
 import pytest
 
 from tests.e2e.conftest import API_URL, ELASTICSEARCH_URL, REFLOW_MANAGER_URL
+from tests.e2e.held_claim import refused_claims_held
 from tests.e2e.polling import POLL_INTERVAL
 
 MOCK_URL = os.getenv("E2E_MOCK_HTTP_URL", "http://localhost:8091")
@@ -36,6 +37,10 @@ MANAGER_INTERNAL_URL = os.getenv("E2E_R32F_MANAGER_URL", "http://localhost:8001"
 MAX_WAIT = 120
 TERMINAL = ("completed", "failed", "cancelled")
 PIPELINES = ("e2e_r32f_reused_fan_out", "e2e_r32f_pause_self", "e2e_r32f_unhealthy_dedup")
+
+DATABASE_URL = os.getenv(
+    "E2E_DATABASE_URL", "postgresql://reflowfy:reflowfy@localhost:5433/reflowfy"
+)
 
 
 @pytest.fixture(scope="module")
@@ -208,6 +213,29 @@ class TestPausedHandBack:
         assert done["state"] == "completed", done
         assert done["jobs_completed"] == jobs, done
         # Each record once: a handed-back job ran only after /resume.
+        assert _ok_ids(run, "paused") == list(range(1, jobs + 1))
+
+    def test_a_resume_that_lands_while_a_job_is_handed_back_does_not_strand_it(
+        self, manager: httpx.Client
+    ) -> None:
+        """The claim was refused for the pause, /resume committed, and the hand-back found
+        no paused execution: the job stayed dispatched, unsent, and the run never ended."""
+        run = _run_key("r32fresume")
+        jobs = 4
+        params = {"run": run, "jobs": jobs, "manager_url": MANAGER_INTERNAL_URL}
+        execution_id = ""
+        try:
+            with refused_claims_held(DATABASE_URL, run) as wait_for_refused_claim:
+                execution_id = _start(manager, "e2e_r32f_pause_self", params)
+                wait_for_refused_claim(60)
+                resumed = manager.post(f"/executions/{execution_id}/resume")
+                assert resumed.status_code == 200, resumed.text
+            done = _wait(manager, execution_id)
+        finally:
+            manager.post(f"/executions/{execution_id}/cancel")  # 409 once finished
+
+        assert done["state"] == "completed", done
+        assert done["jobs_completed"] == jobs, done
         assert _ok_ids(run, "paused") == list(range(1, jobs + 1))
 
 

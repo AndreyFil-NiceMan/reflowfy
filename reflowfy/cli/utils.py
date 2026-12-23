@@ -166,8 +166,10 @@ def quiet_loading(ctx: typer.Context) -> None:
     """Keep the project's loading out of the output until the command ends.
 
     The command prints every problem itself, one line each; the log had the same ones
-    again, each with a traceback through importlib.
+    again, each with a traceback through importlib. LOG_LEVEL=DEBUG keeps them.
     """
+    if os.getenv("LOG_LEVEL", "").strip().upper() == "DEBUG":
+        return
     for name in _LOADING_LOGGERS:
         log = logging.getLogger(f"reflowfy.{name}")
         ctx.call_on_close(partial(log.setLevel, log.level))

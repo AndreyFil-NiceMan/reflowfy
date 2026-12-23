@@ -86,6 +86,23 @@ class RuntimeParams(TypedDict, total=False):
     _dlq_job_ids: List[Any]
 
 
+#: The keys of a job's params the framework writes itself, over any value of the same name.
+#: (``records`` and ``pushed_records`` are the author's to pass, so they are not here.)
+FRAMEWORK_KEYS = frozenset(
+    {
+        "execution_id",
+        "batch_id",
+        "pipeline_name",
+        "created_at",
+        "batch_number",
+        "total_batches",
+        "retry_count",
+        "is_retry",
+        "skip_reason",
+        "skip_extra",
+    }
+)
+
 # Bound so a params type must extend RuntimeParams; defaulted to Any so that a
 # bare `AbstractPipeline` subclass behaves exactly as it did before this module
 # existed. Defaulting to RuntimeParams instead would make every pre-existing

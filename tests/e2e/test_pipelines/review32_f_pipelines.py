@@ -8,11 +8,12 @@ per-test ``run`` key (``/gaps/{run}/{name}``), so tests never see each other's r
   required ``/gaps/{run}/req`` and an optional ``R32fFirstJobFails``, which refuses the
   first job this process sends it for the run and takes every later one. A step stamps each
   record with ``host`` (hostname:pid), so a test knows which process ran which job.
-- ``e2e_r32f_pause_self``: ``jobs`` one-record jobs, sent to ``/gaps/{run}/paused``. Job 1
-  sleeps 1.2 s (so the dispatch loop checks the execution's state again at job 2's start);
-  job 2 pauses its own execution through ``manager_url`` and returns at once, so the next
-  jobs are claimed before the loop sees the pause: the worker hands them back
-  (``job_paused``). Only on the job's first attempt.
+- ``e2e_r32f_pause_self``: ``jobs`` one-record jobs, sent to ``/gaps/{run}/paused``. The
+  first job to start sleeps 1.2 s (so the dispatch loop checks the execution's state again at
+  the next one's start); the second to start, whichever it is (the jobs of a plan are sent in
+  no promised order), pauses its own execution through ``manager_url`` and returns at once,
+  so the next jobs are claimed before the loop sees the pause: the worker hands them back
+  (``job_paused``).
 - ``e2e_r32f_unhealthy_dedup``: ``enable_duplicate_records = False``; one job of three
   records to ``fan_out(/gaps/{run}/req, /gaps/{run}/opt, optional=[opt])``. With
   ``opt_down`` the optional one's URL carries ``?head_status=503``: its health probe fails,
@@ -110,14 +111,19 @@ class R32fPauseParams(R32fParams, total=False):
     manager_url: Annotated[NotRequired[str], Param(default=MANAGER_INTERNAL_URL)]
 
 
-@transformation("e2e_r32f_pause_on_job_2")
-def e2e_r32f_pause_on_job_2(
+#: run -> jobs started (local mode: every job runs in the manager's process).
+_STARTED: Dict[str, int] = {}
+
+
+@transformation("e2e_r32f_pause_on_second_job")
+def e2e_r32f_pause_on_second_job(
     records: List[Dict[str, Any]], runtime_params: R32fPauseParams
 ) -> List[Any]:
-    ids = {record["id"] for record in records}
-    if 1 in ids:
+    run = runtime_params.get("run", "x")
+    _STARTED[run] = _STARTED.get(run, 0) + 1
+    if _STARTED[run] == 1:
         time.sleep(1.2)  # the loop checks the state again at the next job's start
-    if 2 in ids and not runtime_params.get("is_retry"):
+    if _STARTED[run] == 2:
         token = os.environ.get("REFLOWFY_API_TOKEN", "").strip()
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         url = runtime_params.get("manager_url", MANAGER_INTERNAL_URL)
@@ -137,7 +143,7 @@ class R32fPauseSelf(AbstractPipeline[R32fPauseParams]):
             yield job([{"id": i}])
 
     def define_transformations(self, records: List[Any], runtime_params: R32fPauseParams) -> Any:
-        return [e2e_r32f_pause_on_job_2]
+        return [e2e_r32f_pause_on_second_job]
 
     def define_destination(self, records: List[Any], runtime_params: R32fPauseParams) -> Any:
         return gap_destination(runtime_params.get("run", "x"), "paused")

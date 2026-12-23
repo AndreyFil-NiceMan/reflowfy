@@ -12,6 +12,7 @@ from typing import Any, List, Optional
 from typer.core import TyperGroup
 
 from reflowfy.cli.commands import (
+    analytics_cmd,
     build,
     check,
     deploy,
@@ -22,10 +23,23 @@ from reflowfy.cli.commands import (
     test,
     validate,
 )
+from reflowfy.cli.deploy_values import PIPELINES_ENV
 from reflowfy import __version__
 
 #: `reflowfy --help` lists the commands in the order a project needs them.
-_BY_USE = ["init", "new", "test", "validate", "run", "build", "deploy", "check", "skill", "version"]
+_BY_USE = [
+    "init",
+    "new",
+    "test",
+    "validate",
+    "run",
+    "build",
+    "deploy",
+    "check",
+    "analytics",
+    "skill",
+    "version",
+]
 
 
 class _ByUse(TyperGroup):
@@ -74,6 +88,7 @@ if env_path.exists():
     load_dotenv(dotenv_path=env_path)
 else:
     load_dotenv()
+load_dotenv(dotenv_path=Path(".") / PIPELINES_ENV)  # may be absent
 
 # Register all commands
 build.register(app)
@@ -85,6 +100,7 @@ test.register(app)
 new_cmd.register(app)
 skill_cmd.register(app)
 validate.register(app)
+analytics_cmd.register(app)
 
 
 if __name__ == "__main__":

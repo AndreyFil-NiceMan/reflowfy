@@ -50,10 +50,11 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `core/retry.py`: `step_retry`
 - `destinations/record.py`: `destination_optional_failed`, `destination_optional_unhealthy`, `destination_per_record`, `records_all_skipped`, `records_routed`, `records_skipped`
 - `execution/distributed_executor.py`: `execution_submit`, `execution_submit_error`, `execution_submit_rejected`, `execution_submitted`
+- `core/spans.py`: `span_not_described`
 - `execution/job_runner.py`: `job_dropped`, `records_skipped`, `skipjob_raised`
 - `execution/transformation_runner.py`: `transform_declined`, `transform_per_record_start`
 - `factories/source_factory.py`: `literal_secret_serialized`
-- `observability/tracing.py`: `tracing_error`
+- `observability/tracing.py`: `tracing_enabled`, `tracing_error`, `tracing_flushed`, `tracing_setting_invalid`
 - `reflow_manager/app.py`: `config_ignored`, `db_init`, `db_ready`, `driver_leases_released`, `hooks_abandoned`, `recovery_check`, `recovery_found`, `recovery_none`, `recovery_resume_scheduled`, `recovery_scheduled`, `resume_failed`, `run_accepted`, `run_failed`, `run_undeclared_params`, `scheduler_init_failed`, `scheduler_ready`, `service_config`, `service_listen`, `service_start`, `service_stop`, `service_stopped`, `stats_error`
 - `reflow_manager/content_dedup_scheduler.py`: `dedup_hashes_purged`, `executions_purged`, `sweeper_start`
 - `reflow_manager/database.py`: `db_connect_retry`, `migration_skipped`
@@ -61,6 +62,8 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `reflow_manager/dlq_routes.py`: `dlq_cancel_rejected`, `dlq_cancelled`, `dlq_dispatch_empty`, `dlq_dispatch_error`, `dlq_dispatch_rejected`, `dlq_dispatch_requested`, `dlq_schedule_rejected`, `dlq_scheduled`
 - `reflow_manager/dlq_scheduler.py`: `dlq_archived`, `dlq_dispatch_error`, `dlq_dispatched`, `dlq_due`, `dlq_job_due`, `dlq_poll_error`, `dlq_process`, `dlq_rescheduled`
 - `reflow_manager/execution.py`: `terminal_listener_error`
+- `reflow_manager/live_feed.py`: `live_feed_failed`, `live_feed_started`, `live_feed_stopped`
+- `api/event_routes.py`: `live_stream_lost`, `live_stream_unavailable`
 - `reflow_manager/lifecycle.py`: `execution_chained`, `hook_failed`, `hook_fired`, `hooks_already_fired`, `rate_bucket_cleanup_error`
 - `reflow_manager/local_dispatcher.py`: `local_dispatch_error`, `rate_limit_wait`
 - `reflow_manager/manager.py`: `manager_init`

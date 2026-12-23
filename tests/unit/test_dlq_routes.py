@@ -96,7 +96,16 @@ class _Runner:
         self.started: List[str] = []
         self.fail = fail
 
-    def stage(self, db: Any, execution_id: str, pipeline_name: str, params: Dict[str, Any]):
+    def stage(
+        self,
+        db: Any,
+        execution_id: str,
+        pipeline_name: str,
+        params: Dict[str, Any],
+        *,
+        triggered_by: str,
+    ):
+        assert triggered_by == "dlq"  # every DLQ dispatch says the DLQ started it
         self.calls.append(
             {"pipeline_name": pipeline_name, "params": params, "execution_id": execution_id}
         )
@@ -232,7 +241,7 @@ def _seed(db: Session) -> None:
         ("a", "pending"),
         ("a", "completed"),
         ("b", "pending"),
-        ("b", "failed"),
+        ("b", "cancelled"),
     ]
     for i, (pipeline, status) in enumerate(rows):
         db.add(

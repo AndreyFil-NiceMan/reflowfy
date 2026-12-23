@@ -43,6 +43,9 @@ services:
       args:
         REFLOWFY_BASE_IMAGE: ${REFLOWFY_BASE_IMAGE:-reflowfy-base:latest}
     container_name: reflowfy-reflow-manager
+    # On SIGTERM the manager hands its runs over (RUN_STOP_TIMEOUT_SECONDS, 20) and lets
+    # lifecycle hooks finish (HOOK_TIMEOUT_SECONDS + 5); docker's default is 10 s.
+    stop_grace_period: 2m
     # A source or destination on this machine is http://host.docker.internal:<port>
     # (Docker Desktop has the name; on Linux this line adds it).
     extra_hosts:
@@ -52,6 +55,11 @@ services:
         condition: service_healthy
     ports:
       - '8001:8001'
+    # What your pipelines read, e.g. secret('ORDERS_DB_URL'): KEY=value lines, in a file
+    # that may be absent (needs Docker Compose 2.24). `environment` below wins.
+    env_file:
+      - path: .env.pipelines
+        required: false
     environment:
       DATABASE_URL: postgresql://reflowfy:reflowfy@postgres:5432/reflowfy
       # Kafka settings are ignored in local mode
@@ -75,8 +83,44 @@ services:
       ELASTIC_LOG_PASSWORD: ${ELASTIC_LOG_PASSWORD:-}
       ELASTIC_LOG_VERIFY_CERTS: ${ELASTIC_LOG_VERIFY_CERTS:-false}
       ELASTIC_LOG_CA_CERTS: ${ELASTIC_LOG_CA_CERTS:-}
+      ELASTIC_LOG_FLUSH_DOCS: ${ELASTIC_LOG_FLUSH_DOCS:-2000}
+      ELASTIC_LOG_FLUSH_SECONDS: ${ELASTIC_LOG_FLUSH_SECONDS:-1}
+      ELASTIC_LOG_QUEUE_MAX: ${ELASTIC_LOG_QUEUE_MAX:-50000}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-${OTLP_TOKEN:+authorization=Bearer%20${OTLP_TOKEN}}}
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-traceidratio}
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
+      # Which jobs' traces are kept (jobs run in this service in local mode)
+      REFLOWFY_TRACE_SAMPLE_RATIO: ${REFLOWFY_TRACE_SAMPLE_RATIO:-}
+      REFLOWFY_TRACE_KEEP_ERRORS: ${REFLOWFY_TRACE_KEEP_ERRORS:-true}
+      REFLOWFY_TRACE_SLOW_JOB_SECONDS: ${REFLOWFY_TRACE_SLOW_JOB_SECONDS:-}
+      REFLOWFY_TRACE_STEPS: ${REFLOWFY_TRACE_STEPS:-true}
+      REFLOWFY_TRACE_MAX_BUFFERED_SPANS: ${REFLOWFY_TRACE_MAX_BUFFERED_SPANS:-500}
+      # Run history in ClickHouse, kept after Postgres purges it. Off unless .env sets
+      # ANALYTICS_ENABLED=true; `docker compose --profile analytics up -d` runs the
+      # ClickHouse below, then
+      # `docker compose exec reflow-manager reflowfy analytics init` makes its tables.
+      ANALYTICS_ENABLED: ${ANALYTICS_ENABLED:-false}
+      CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-reflowfy}
+      # /analytics/* reads as this user when set (a read-only one); else as the writer
+      CLICKHOUSE_QUERY_USER: ${CLICKHOUSE_QUERY_USER:-}
+      CLICKHOUSE_QUERY_PASSWORD: ${CLICKHOUSE_QUERY_PASSWORD:-}
+      ANALYTICS_MAX_RANGE_DAYS: ${ANALYTICS_MAX_RANGE_DAYS:-0}
+      ANALYTICS_QUERY_TIMEOUT_SECONDS: ${ANALYTICS_QUERY_TIMEOUT_SECONDS:-10}
+      ANALYTICS_MAX_RESULT_ROWS: ${ANALYTICS_MAX_RESULT_ROWS:-100000}
+      CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE:-reflowfy}
+      ANALYTICS_RETENTION_DAYS: ${ANALYTICS_RETENTION_DAYS:-30}
+      ANALYTICS_SYNC_INTERVAL_SECONDS: ${ANALYTICS_SYNC_INTERVAL_SECONDS:-10}
+      # Spans and platform metrics in the same ClickHouse. In .env, besides the analytics
+      # settings: TELEMETRY_ENABLED=true, an OTLP_TOKEN of your choice and
+      # OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318; then
+      # `docker compose --profile analytics --profile telemetry up -d` and
+      # `docker compose exec reflow-manager reflowfy analytics init`.
+      TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-false}
+      TELEMETRY_DATABASE: ${TELEMETRY_DATABASE:-otel}
+      TELEMETRY_RETENTION_DAYS: ${TELEMETRY_RETENTION_DAYS:-30}
     networks:
       - reflowfy-network
     healthcheck:
@@ -91,6 +135,48 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
+
+  # ClickHouse - run history (only with --profile analytics)
+  clickhouse:
+    image: ${CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:25.8}
+    container_name: reflowfy-clickhouse
+    profiles: ['analytics']
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-reflowfy}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports:
+      - '8123:8123'
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    networks:
+      - reflowfy-network
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://localhost:8123/ping || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # OpenTelemetry collector - spans and metrics to ClickHouse (only with --profile telemetry)
+  otel-collector:
+    image: ${OTEL_COLLECTOR_IMAGE:-otel/opentelemetry-collector-contrib:0.167.0}
+    container_name: reflowfy-otel-collector
+    profiles: ['telemetry']
+    restart: unless-stopped
+    command: ['--config=/etc/reflowfy/otel-collector.yaml']
+    mem_limit: 512m
+    environment:
+      # Set it in .env: the services send it (OTEL_EXPORTER_OTLP_HEADERS); without one the
+      # collector does not start
+      OTLP_TOKEN: ${OTLP_TOKEN:-}
+      CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-reflowfy}
+      TELEMETRY_DATABASE: ${TELEMETRY_DATABASE:-otel}
+    volumes:
+      - ./otel-collector.yaml:/etc/reflowfy/otel-collector.yaml:ro
+    networks:
+      - reflowfy-network
 
   # Reflowfy API - Main API service
   api:
@@ -109,11 +195,18 @@ services:
         condition: service_healthy
     ports:
       - '8000:8000'
+    # What your pipelines read, e.g. secret('ORDERS_DB_URL'): KEY=value lines, in a file
+    # that may be absent (needs Docker Compose 2.24). `environment` below wins.
+    env_file:
+      - path: .env.pipelines
+        required: false
     environment:
       API_HOST: 0.0.0.0
       API_PORT: 8000
       REFLOW_MANAGER_URL: http://reflow-manager:8001
       PIPELINE_MODULE: pipelines
+      # The console's "View logs in Kibana" links; empty = no links
+      KIBANA_URL: ${KIBANA_URL:-}
       # Same token as reflow-manager (sent to it on every run); empty = no auth
       REFLOWFY_API_TOKEN: ${REFLOWFY_API_TOKEN:-}
       # Observability — see .env (LOG_DESTINATION=stdout|elastic|both)
@@ -127,7 +220,12 @@ services:
       ELASTIC_LOG_PASSWORD: ${ELASTIC_LOG_PASSWORD:-}
       ELASTIC_LOG_VERIFY_CERTS: ${ELASTIC_LOG_VERIFY_CERTS:-false}
       ELASTIC_LOG_CA_CERTS: ${ELASTIC_LOG_CA_CERTS:-}
+      ELASTIC_LOG_FLUSH_DOCS: ${ELASTIC_LOG_FLUSH_DOCS:-2000}
+      ELASTIC_LOG_FLUSH_SECONDS: ${ELASTIC_LOG_FLUSH_SECONDS:-1}
+      ELASTIC_LOG_QUEUE_MAX: ${ELASTIC_LOG_QUEUE_MAX:-50000}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-${OTLP_TOKEN:+authorization=Bearer%20${OTLP_TOKEN}}}
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-traceidratio}
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
     networks:
       - reflowfy-network
@@ -150,3 +248,4 @@ networks:
 
 volumes:
   postgres_data:
+  clickhouse_data:

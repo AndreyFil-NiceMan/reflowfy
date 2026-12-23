@@ -1,0 +1,407 @@
+feature = "Telemetry: a job's trace, a span per step, kept for every failed job; spans and platform metrics in ClickHouse, read back"
+
+[[cover]]
+what = """A job is one trace: process_job over a span per step (fetch, record check, each
+transformation, routing, dedup, the send and each destination of a fan-out), with retries and
+records whose call raised as events, and counts, names and error types as attributes; never a record
+value, an error message or a credential. The steps can be turned off (REFLOWFY_TRACE_STEPS)."""
+source = [
+    "reflowfy/core/spans.py",
+    "reflowfy/core/retry.py",
+    "reflowfy/transformations/base.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/execution/transformation_runner.py",
+    "reflowfy/destinations/base.py",
+    "reflowfy/destinations/kafka.py",
+    "reflowfy/destinations/api.py",
+    "reflowfy/destinations/pipeline.py",
+    "reflowfy/destinations/record.py",
+    "reflowfy/worker/executor.py",
+]
+unit = [
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_the_tree_from_the_fetch_to_each_destination",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_every_span_counts_its_records",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_an_error_without_a_message_still_fails_the_job_span",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_failed_job_is_kept_whatever_the_sample",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_job_left_out_of_the_sample_exports_nothing_and_says_so",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_an_unhealthy_destination_is_a_destination_error",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_dropped_job_does_not_read_as_a_success_or_a_failure",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_job_stopped_by_a_cancel_did_not_fail",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_target_that_cannot_be_read_does_not_fail_the_job",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_send_cut_short_by_anothers_failure_is_not_a_failure",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_a_record_whose_router_raised_is_an_event_on_the_route",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_dedup_is_a_step",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_the_job_links_to_its_plan_in_a_trace_of_its_own",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_steps_can_be_turned_off",
+    "tests/unit/test_job_spans.py::TestOpenSpan::test_an_error_the_caller_is_handling_is_not_the_spans",
+    "tests/unit/test_job_spans.py::TestOpenSpan::test_close_ends_once_and_restores_the_span_around_it",
+    "tests/unit/test_job_spans.py::TestOpenSpan::test_events_are_capped_and_the_rest_counted",
+    "tests/unit/test_job_spans.py::TestOpenSpan::test_a_root_joins_no_trace_whatever_span_is_current",
+    "tests/unit/test_job_spans.py::TestOpenSpan::test_steps_enabled",
+    "tests/unit/test_job_spans.py::TestOpenSpan::test_a_destination_is_not_asked_for_a_span_nobody_records",
+    "tests/unit/test_job_spans.py::test_where_a_destination_writes_never_holds_a_credential",
+]
+e2e = [
+    "tests/e2e/test_job_traces.py::test_a_kept_job_shows_every_step",
+    "tests/e2e/test_job_traces.py::test_a_dropped_job_reads_as_neither_a_success_nor_a_failure",
+    "tests/e2e/test_job_traces.py::test_the_failed_jobs_trace_is_there_and_names_the_step",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_job_traces.py::test_the_rows_say_which_traces_the_workers_exported",
+]
+e2e_exempt = { "reflowfy/core/spans.py:126" = "REFLOWFY_TRACE_STEPS=false, a setting of the whole process: the e2e stack keeps the steps; unit-tested (TestAJobsTrace::test_steps_can_be_turned_off)", "reflowfy/core/spans.py:151-152" = "a user destination whose span_target raises; no connector's does; unit-tested (TestAJobsTrace::test_a_target_that_cannot_be_read_does_not_fail_the_job)", "reflowfy/core/spans.py:148" = "a send outside a recorded span: tracing off, and the e2e stack always exports; unit-tested (TestOpenSpan::test_a_destination_is_not_asked_for_a_span_nobody_records)" }
+
+[cover.observability]
+logs = ["span_not_described"]
+
+[[cover]]
+what = """Which jobs' traces are exported is decided when the job ends: failed, slow, or in the
+sample. The job row says so (stats.trace_id, stats.trace_kept), and what a process still holds
+is sent when it stops. The deploy files (Helm, compose, .env) carry the settings."""
+source = [
+    "reflowfy/observability/tracing.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/worker/job_store.py",
+    "reflowfy/worker/main.py",
+    "reflowfy/api/app.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/helm/reflowfy/templates/_helpers.tpl",
+    "reflowfy/helm/reflowfy/values.yaml",
+    "reflowfy/templates/docker-compose.yml",
+    "reflowfy/templates/.env.template",
+]
+unit = [
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_failed_slow_or_sampled",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_settings_from_the_environment",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_a_setting_that_is_no_number_is_said_and_left_out",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_a_jobs_spans_past_the_cap_are_counted_on_its_root",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_past_the_cap_the_steps_and_the_failure_are_still_there",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_undecided_a_job_is_kept_by_how_its_span_ended",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_once_kept_a_trace_stays_kept",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_outside_a_job_there_is_nothing_to_decide",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_without_tracing",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_flush_and_shutdown_reach_the_exporter",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_requests_follow_the_standard_sampler_and_jobs_do_not",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_a_parked_job_points_at_a_trace_that_was_kept",
+    "tests/unit/test_job_spans.py::TestWhichTracesAreKept::test_without_tracing_the_row_names_no_trace",
+    "tests/unit/test_tracing.py::TestInitTracing::test_disabled_without_endpoint",
+    "tests/unit/test_tracing.py::TestInitTracing::test_blank_endpoint_counts_as_disabled",
+    "tests/unit/test_tracing.py::TestInitTracing::test_enabled_installs_provider_named_after_service",
+    "tests/unit/test_tracing.py::TestInitTracing::test_otel_service_name_env_wins",
+    "tests/unit/test_tracing.py::TestInitTracing::test_second_call_is_a_no_op",
+    "tests/unit/test_tracing.py::TestShutdownTracing::test_sends_what_is_queued_once",
+    "tests/unit/test_tracing.py::TestShutdownTracing::test_a_kept_jobs_spans_arrive_though_the_exporter_was_not_due",
+    "tests/unit/test_tracing.py::TestShutdownTracing::test_a_collector_that_is_gone_does_not_stop_the_shutdown",
+    "tests/unit/test_tracing.py::TestShutdownTracing::test_the_api_starts_it_after_logging_and_flushes_when_it_stops",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_no_op_without_endpoint",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_instruments_app_when_enabled",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_only_the_probes_are_left_out",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_instrumentation_error_is_swallowed",
+    "tests/unit/test_tracing_deploy.py::test_the_chart_passes_them_on",
+    "tests/unit/test_packaging.py::test_helm_lint_and_template",
+    "tests/unit/test_tracing_deploy.py::test_the_scaffolded_compose_forwards_them_from_env",
+    "tests/unit/test_worker_main.py::test_the_spans_of_the_drained_job_are_sent_before_it_exits",
+    "tests/unit/test_job_retry_worker.py::test_a_failed_run_keeps_its_trace_id_after_a_retry_that_was_not_kept",
+    "tests/unit/test_job_retry_worker.py::test_a_failed_runs_dropped_trace_is_not_named",
+    "tests/unit/test_manager_startup.py::test_shutdown_hands_the_runs_over_once_nothing_starts_one",
+]
+e2e = [
+    "tests/e2e/test_job_traces.py::test_some_ordinary_jobs_are_kept_and_the_row_says_which",
+    "tests/e2e/test_job_traces.py::test_the_probes_make_no_spans",
+    "tests/e2e/test_job_traces.py::test_the_manager_says_what_it_keeps_and_flushes_when_it_stops",
+    "tests/e2e/test_job_traces.py::test_past_the_cap_a_job_keeps_its_steps_and_counts_the_rest",
+    "tests/e2e/test_job_traces.py::test_a_retried_jobs_failed_run_can_still_be_found",
+    "tests/e2e/test_job_traces.py::test_a_job_stopped_by_a_cancel_did_not_fail",
+    "tests/e2e/test_record_rate_limit.py::TestParking::test_a_long_job_is_sent_in_slices_at_the_rate",
+    "tests/e2e/test_history_housekeeping.py::test_a_jobs_log_lines_carry_the_ids_of_the_spans_it_exported",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_job_traces.py::test_the_rows_say_which_traces_the_workers_exported",
+    "tests/e2e_distributed/test_history_housekeeping.py::test_a_job_a_worker_ran_logs_the_ids_of_its_exported_span",
+]
+e2e_exempt = { "reflowfy/observability/tracing.py:50-51" = "a setting that is not a number: the e2e stack's are; unit-tested (TestWhichTracesAreKept::test_a_setting_that_is_no_number_is_said_and_left_out)", "reflowfy/observability/tracing.py:54-60" = "a setting that is not a number: the e2e stack's are; unit-tested (TestWhichTracesAreKept::test_a_setting_that_is_no_number_is_said_and_left_out)", "reflowfy/observability/tracing.py:72" = "a sampler other than traceidratio, which the scaffold names; unit-tested (TestWhichTracesAreKept::test_settings_from_the_environment)", "reflowfy/observability/tracing.py:174-175" = "a delivery that writes no outcome: in local mode a cancel or pause landing between two looks at the run's state, a second apart, which the stack cannot time; unit-tested (TestWhichTracesAreKept::test_undecided_a_job_is_kept_by_how_its_span_ended)", "reflowfy/observability/tracing.py:188" = "tracing off or no job's trace: the e2e stack always exports; unit-tested (TestWhichTracesAreKept::test_outside_a_job_there_is_nothing_to_decide)", "reflowfy/observability/tracing.py:202" = "the SDK's force_flush, which no service calls (they shut down); unit-tested (TestWhichTracesAreKept::test_flush_and_shutdown_reach_the_exporter)", "reflowfy/observability/tracing.py:229" = "the sampler's description, required by the SDK's interface and never read; unit-tested (TestWhichTracesAreKept::test_requests_follow_the_standard_sampler_and_jobs_do_not)", "reflowfy/observability/tracing.py:285" = "shutting down with tracing off: the e2e stack always exports; unit-tested (TestShutdownTracing::test_sends_what_is_queued_once)", "reflowfy/observability/tracing.py:288-292" = "an exporter whose shutdown raises; the OTLP one logs instead; unit-tested (TestShutdownTracing::test_a_collector_that_is_gone_does_not_stop_the_shutdown)", "reflowfy/observability/tracing.py:304" = "tracing off or no job's trace: the e2e stack always exports; unit-tested (TestWhichTracesAreKept::test_without_tracing)", "reflowfy/observability/tracing.py:307" = "tracing off or no job's trace: the e2e stack always exports; unit-tested (TestWhichTracesAreKept::test_outside_a_job_there_is_nothing_to_decide)", "reflowfy/observability/tracing.py:315" = "tracing off or no job's trace: the e2e stack always exports; unit-tested (TestWhichTracesAreKept::test_without_tracing)", "reflowfy/worker/job_store.py:596" = "the earlier retries could not be read: needs Postgres to fail between two statements; unit-tested (test_job_retry_worker.py::test_no_retry_is_scheduled_when_earlier_retries_cannot_be_read)", "reflowfy/worker/job_stats.py:392" = "a parked job whose earlier delivery was kept and this one not: the sample is drawn by random trace id; unit-tested (TestWhichTracesAreKept::test_a_parked_job_points_at_a_trace_that_was_kept)", "reflowfy/worker/main.py:15" = "no worker process in local mode; run by the distributed suite and tests/unit/test_worker_main.py", "reflowfy/worker/main.py:36" = "no worker process in local mode; run by the distributed suite and tests/unit/test_worker_main.py", "reflowfy/worker/main.py:119" = "no worker process in local mode; run by the distributed suite and tests/unit/test_worker_main.py" }
+
+[cover.observability]
+logs = ["tracing_enabled", "tracing_flushed", "tracing_error", "tracing_setting_invalid"]
+stats = ["trace_id", "trace_kept"]
+
+[[cover]]
+what = """A run's planning is a span of its own on the manager that every job of the run links
+to, across Kafka; the plan of a run started by start_pipeline links to the job that asked
+(pipeline_starts.traceparent)."""
+source = [
+    "reflowfy/reflow_manager/pipeline_runner.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/store/models.py",
+]
+unit = [
+    "tests/unit/test_job_spans.py::TestAPlansTrace::test_one_span_per_run_that_every_job_names",
+    "tests/unit/test_job_spans.py::TestAPlansTrace::test_a_plan_that_failed_is_a_failed_span",
+    "tests/unit/test_job_spans.py::TestAPlansTrace::test_a_run_nobody_asked_for_does_not_look_up_who_asked",
+    "tests/unit/test_job_spans.py::TestAPlansTrace::test_an_untraced_child_does_not_look_up_who_asked",
+    "tests/unit/test_job_spans.py::TestAPlansTrace::test_a_plan_cut_short_by_a_cancel_says_so",
+    "tests/unit/test_job_spans.py::TestAPlansTrace::test_a_child_runs_plan_links_to_the_job_that_asked",
+    "tests/unit/test_job_spans.py::TestAPlansTrace::test_a_child_asked_for_without_tracing_links_to_nothing",
+    "tests/unit/test_pipeline_starts_worker.py::test_a_start_keeps_the_span_of_the_job_that_asked",
+    "tests/unit/test_pipeline_starts_worker.py::test_an_untraced_start_does_not_name_the_managers_new_column",
+    "tests/unit/test_db_hardening.py::test_a_missing_start_request_traceparent_column_is_added",
+    "tests/unit/test_db_hardening.py::test_adding_pipeline_starts_updated_at_backfills_it_in_the_same_transaction",
+]
+e2e = [
+    "tests/e2e/test_job_traces.py::test_every_job_links_to_the_runs_plan",
+    "tests/e2e/test_job_traces.py::test_a_plan_cut_short_by_a_cancel_says_so",
+    "tests/e2e/test_job_traces.py::test_a_child_runs_plan_links_to_the_job_that_asked",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_job_traces.py::test_a_child_runs_plan_links_to_the_workers_job_that_asked",
+]
+e2e_exempt = { "reflowfy/reflow_manager/pipeline_runner.py:305" = "a cancel landing between /run's answer and the planner's first write: a race the stack cannot time; unit-tested (TestAPlansTrace::test_a_plan_cut_short_by_a_cancel_says_so)" }
+
+[cover.observability]
+none = "The plan span and its links are the observability; planning's outcomes are already logged."
+
+[[cover]]
+what = """With TELEMETRY_ENABLED, `reflowfy analytics init` also makes the tables an OpenTelemetry
+collector writes (a database of their own, retention of their own), and `analytics status`
+checks them; the history's job_outcomes gets the job's trace ids (version 2), which an upgraded
+deployment applies with `init`: until then the sync says "version 2 not applied" and copies
+nothing. The collector is the published image with a configuration of ours, in the Helm chart
+and the scaffolded compose file: it asks for a token, scrapes the services' /metrics, creates no
+table and can write as a user that may insert and no more than find a trace's times. Off by default. The log is `analytics_schema_initialized`, which says
+whether it made these tables too (`telemetry`). The console draws a job's trace and each process's
+CPU and memory from these routes, and links the logs in the Kibana that KIBANA_URL names (Helm
+`observability.kibanaUrl`, compose `.env`)."""
+source = [
+    "reflowfy/analytics/schema.py",
+    "reflowfy/analytics/telemetry.py",
+    "reflowfy/analytics/settings.py",
+    "reflowfy/analytics/facts.py",
+    "reflowfy/reflow_manager/analytics_sync.py",
+    "reflowfy/cli/commands/analytics_cmd.py",
+    "reflowfy/cli/commands/init_cmd.py",
+    "reflowfy/api/app.py",
+    "reflowfy/templates/otel-collector.yaml",
+    "reflowfy/templates/docker-compose.yml",
+    "reflowfy/helm/reflowfy/values.yaml",
+    "reflowfy/helm/reflowfy/templates/_helpers.tpl",
+    "reflowfy/helm/reflowfy/templates/secret.yaml",
+    "reflowfy/helm/reflowfy/templates/otel-collector.yaml",
+    "reflowfy/helm/reflowfy/templates/worker.yaml",
+    "reflowfy/helm/reflowfy/templates/api.yaml",
+]
+unit = [
+    "tests/unit/test_analytics_schema.py::TestTelemetryTables::test_off_there_are_none",
+    "tests/unit/test_analytics_schema.py::TestTelemetryTables::test_on_they_are_made_in_their_own_database_with_their_own_retention",
+    "tests/unit/test_analytics_schema.py::TestTelemetryTables::test_on_a_cluster_they_are_replicated",
+    "tests/unit/test_analytics_schema.py::TestTelemetryTables::test_each_databases_retention_moves_alone",
+    "tests/unit/test_analytics_schema.py::TestTelemetryTables::test_turned_on_later_what_is_missing_is_named_and_the_history_still_ready",
+    "tests/unit/test_analytics_schema.py::TestStatus::test_a_version_not_applied_is_a_problem_the_sync_names",
+    "tests/unit/test_analytics_schema.py::TestInit::test_creates_everything_once",
+    "tests/unit/test_analytics_schema.py::TestInit::test_a_new_retention_moves_every_ttl_without_rewriting_parts",
+    "tests/unit/test_analytics_facts.py::test_the_trace_of_the_last_run_and_of_each_failed_one_beside_its_error",
+    "tests/unit/test_analytics_facts.py::test_a_failed_job_keeps_its_error_and_a_cut_traceback",
+    "tests/unit/test_cli_analytics.py::test_status_names_a_version_left_to_apply",
+    "tests/unit/test_cli_analytics.py::test_telemetry_tables_are_made_checked_and_logged",
+    "tests/unit/test_cli_analytics.py::test_init_applies_once_and_logs",
+    "tests/unit/test_analytics_deploy.py::test_telemetry_is_off_by_default_and_wired_when_on",
+    "tests/unit/test_analytics_deploy.py::test_every_collector_configuration_is_closed_and_makes_no_tables",
+    "tests/unit/test_analytics_deploy.py::test_one_collector_version_everywhere",
+    "tests/unit/test_packaging.py::test_helm_lint_and_template",
+    "tests/unit/test_analytics_sync.py::TestCopy::test_one_tick_copies_every_stream_redacted",
+    "tests/unit/test_analytics_sync.py::TestCopy::test_an_open_execution_waits_for_its_end",
+    "tests/unit/test_analytics_sync.py::TestCopy::test_a_second_tick_sends_nothing_new",
+    "tests/unit/test_analytics_sync.py::TestCopy::test_a_backlog_drains_in_full_batches_in_one_tick",
+    "tests/unit/test_analytics_sync.py::TestCopy::test_logs_what_it_copied",
+    "tests/unit/test_analytics_sync.py::TestLateRows::test_a_row_committed_behind_the_watermark_is_sent_once",
+    "tests/unit/test_analytics_sync.py::TestLateRows::test_without_an_overlap_late_rows_are_not_looked_for",
+    "tests/unit/test_analytics_sync.py::TestLateRows::test_a_row_older_than_the_overlap_is_left",
+    "tests/unit/test_analytics_sync.py::TestResend::test_a_batch_left_unconfirmed_is_resent_with_its_token",
+    "tests/unit/test_analytics_sync.py::TestResend::test_the_same_batch_makes_the_same_token",
+    "tests/unit/test_analytics_sync.py::TestLease::test_one_manager_copies_the_other_stands_by",
+    "tests/unit/test_analytics_sync.py::TestLease::test_a_stale_lease_is_taken_over",
+    "tests/unit/test_analytics_sync.py::TestLease::test_a_lease_lost_mid_drain_stops_the_drain",
+    "tests/unit/test_analytics_sync.py::TestLease::test_a_lease_left_on_this_host_is_freed_at_the_first_tick",
+    "tests/unit/test_analytics_sync.py::TestLease::test_a_lease_of_another_host_is_left_and_freed_only_once",
+    "tests/unit/test_analytics_sync.py::TestLease::test_a_released_lease_is_free_at_once",
+    "tests/unit/test_analytics_sync.py::TestLease::test_state_rows_are_made_once",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_a_failed_insert_backs_off_and_logs_once_a_minute",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_the_last_failure_is_kept_for_the_status_and_cleared_by_a_good_tick",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_a_manager_that_lost_the_lease_does_not_clear_the_holders_failure",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_a_failure_postgres_cannot_keep_is_logged_not_raised",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_the_status_counts_the_batch_being_sent_and_each_streams_lag",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_a_schema_not_ready_is_named_and_nothing_sent",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_a_failed_stream_has_the_schema_checked_again",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_the_lag_keeps_growing_while_nothing_is_copied",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_a_manager_standing_by_reports_no_lag",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_a_table_without_its_dedup_window_stops_the_sync",
+    "tests/unit/test_analytics_sync.py::TestFailures::test_a_client_that_cannot_connect_is_retried",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_unsynced_execution_follows_every_stream",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_failed_jobs_waiting",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_the_retry_check_answers_within_the_apis_timeout",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_a_retry_has_the_running_sync_copy_its_jobs_first",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_catch_up_waits_for_a_tick_that_started_after_it_asked",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_nudge_wakes_the_running_sync",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_off_it_starts_nothing",
+    "tests/unit/test_analytics_sync.py::TestTheRestOfTheManager::test_on_it_listens_for_ends_and_stops_cleanly",
+    "tests/unit/test_analytics_sync.py::TestEdges::test_a_finished_row_without_its_time_is_refused",
+    "tests/unit/test_analytics_sync.py::TestEdges::test_state_rows_another_manager_added_first_are_kept",
+    "tests/unit/test_analytics_sync.py::TestEdges::test_says_how_it_runs_when_it_starts",
+    "tests/unit/test_analytics_sync.py::TestEdges::test_rows_purged_behind_the_watermark_are_not_looked_up",
+    "tests/unit/test_analytics_sync.py::TestEdges::test_a_job_that_ran_no_step_sends_no_step_rows",
+    "tests/unit/test_analytics_sync.py::TestEdges::test_a_failure_older_than_the_overlap_is_known_synced",
+    "tests/unit/test_analytics_sync.py::TestRecordCounts::test_a_start_without_a_list_of_records_counts_zero",
+    "tests/unit/test_analytics_sync.py::TestRecordCounts::test_on_postgres_a_scalar_is_not_measured",
+    "tests/unit/test_tracing.py::TestInitTracing::test_disabled_without_endpoint",
+    "tests/unit/test_tracing.py::TestInitTracing::test_blank_endpoint_counts_as_disabled",
+    "tests/unit/test_tracing.py::TestInitTracing::test_enabled_installs_provider_named_after_service",
+    "tests/unit/test_tracing.py::TestInitTracing::test_otel_service_name_env_wins",
+    "tests/unit/test_tracing.py::TestInitTracing::test_second_call_is_a_no_op",
+    "tests/unit/test_tracing.py::TestShutdownTracing::test_sends_what_is_queued_once",
+    "tests/unit/test_tracing.py::TestShutdownTracing::test_a_kept_jobs_spans_arrive_though_the_exporter_was_not_due",
+    "tests/unit/test_tracing.py::TestShutdownTracing::test_a_collector_that_is_gone_does_not_stop_the_shutdown",
+    "tests/unit/test_tracing.py::TestShutdownTracing::test_the_api_starts_it_after_logging_and_flushes_when_it_stops",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_no_op_without_endpoint",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_instruments_app_when_enabled",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_only_the_probes_are_left_out",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_instrumentation_error_is_swallowed",
+]
+e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list",
+    "tests/e2e/cli/test_analytics_cli.py::test_a_database_of_an_older_version_is_brought_up_to_date",
+    "tests/e2e/cli/test_analytics_cli.py::test_telemetry_has_a_database_of_its_own",
+    "tests/e2e/cli/test_analytics_cli.py::test_a_changed_retention_is_marked_then_moved",
+    "tests/e2e/test_telemetry.py::test_the_collector_refuses_spans_without_its_token",
+    "tests/e2e/test_telemetry.py::test_the_runs_plan_is_a_trace_of_the_managers",
+    "tests/e2e/test_analytics_history.py::test_a_runs_history_matches_postgres",
+    "tests/e2e/test_analytics_history.py::test_a_retried_failure_adds_a_second_row",
+    "tests/e2e/test_analytics_history.py::test_history_outlives_the_postgres_purge",
+    "tests/e2e/test_analytics_history.py::test_a_batch_inserted_twice_with_its_token_is_stored_once",
+    "tests/e2e/test_analytics_history.py::test_a_retry_waits_for_history_unless_forced",
+    "tests/e2e/test_analytics_history.py::test_a_child_run_request_is_history",
+    "tests/e2e/test_analytics_history.py::test_the_purge_holds_a_run_history_lacks_for_at_most_the_hold",
+    "tests/e2e/test_analytics_history.py::test_a_retried_jobs_error_history_is_history",
+    "tests/e2e/test_analytics_history.py::test_a_row_clickhouse_lost_is_sent_again",
+    "tests/e2e/test_analytics_history.py::test_a_history_table_gone_is_named_and_a_retry_waits",
+    "tests/e2e/test_analytics_history.py::test_a_batch_clickhouse_refused_is_resent_with_its_token",
+    "tests/e2e/test_analytics_history.py::test_a_manager_killed_and_restarted_copies_at_once",
+    "tests/e2e/test_analytics_history.py::test_a_retry_with_clickhouse_not_answering_is_a_409_in_time",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_telemetry.py::test_the_trace_of_a_job_is_the_one_its_worker_sent",
+]
+
+[cover.observability]
+logs = ["telemetry"]
+
+[[cover]]
+what = """GET /analytics/jobs/{id}/trace answers a job's spans as a tree with offsets, events and
+attributes: its newest kept trace, or an earlier failed run's by `trace_id`; found from the live
+row, or from the history once Postgres purged it. A job whose trace was not kept, or has not
+arrived, or that has not finished or never ran, says which. With telemetry off both routes, and
+/analytics/status (`telemetry`), say so. GET /analytics/system answers CPU (over the time the scrapes cover, a
+restart counted from 0), memory and dropped log lines per process, and the DLQ's depth. A span
+the collector stored twice (an insert retried) is answered once.
+
+The console reads both (outside the feature gates, same change): the job drawer
+(`ui/src/components/JobTrace.tsx`, also of a job only the history holds, `ExecutionHistory.tsx`) and
+the System page's processes. Their tests: `ui/tests/unit/spans.test.ts`, `page-execution-detail`,
+`page-system`, `page-overview`, `page-pipelines` (vitest), and `ui/tests/e2e/live/live.spec.ts` in a
+browser against the e2e stack."""
+source = [
+    "reflowfy/analytics/telemetry_queries.py",
+    "reflowfy/analytics/queries.py",
+    "reflowfy/contracts/analytics.py",
+    "reflowfy/contracts/jobs.py",
+    "reflowfy/reflow_manager/analytics_routes.py",
+    "reflowfy/api/manager_proxy.py",
+]
+unit = [
+    "tests/unit/test_analytics_routes.py::TestTelemetry::test_without_it_the_answer_says_so_and_is_no_error",
+    "tests/unit/test_analytics_routes.py::TestTelemetry::test_a_live_jobs_newest_trace_then_the_failed_runs_before_it",
+    "tests/unit/test_analytics_routes.py::TestTelemetry::test_an_earlier_run_is_asked_for_by_its_trace",
+    "tests/unit/test_analytics_routes.py::TestTelemetry::test_a_job_without_a_kept_trace_says_why",
+    "tests/unit/test_analytics_routes.py::TestTelemetry::test_a_trace_that_did_not_arrive_is_not_an_empty_one",
+    "tests/unit/test_analytics_routes.py::TestTelemetry::test_a_long_trace_is_cut_and_says_so",
+    "tests/unit/test_analytics_routes.py::TestTelemetry::test_a_purged_jobs_traces_come_from_its_history",
+    "tests/unit/test_analytics_routes.py::TestTelemetry::test_a_job_run_again_keeps_its_earlier_runs_traces",
+    "tests/unit/test_analytics_routes.py::TestTelemetry::test_the_system_range_is_the_telemetrys_retention",
+    "tests/unit/test_analytics_routes.py::TestStatus::test_it_says_whether_telemetry_is_on",
+    "tests/unit/test_analytics_routes.py::TestTelemetry::test_system_per_process_with_cpu_over_the_time_observed",
+    "tests/unit/test_analytics_routes.py::TestTelemetry::test_the_telemetry_reader_reads_its_own_database_and_is_closed",
+    "tests/unit/test_analytics_queries.py::TestFloat::test_an_empty_aggregate_is_none_and_a_number_stays",
+    "tests/unit/test_analytics_queries.py::TestTimeRange::test_defaults_to_the_last_day",
+    "tests/unit/test_analytics_queries.py::TestTimeRange::test_a_time_without_a_zone_is_utc",
+    "tests/unit/test_analytics_queries.py::TestTimeRange::test_an_empty_range_is_refused",
+    "tests/unit/test_analytics_queries.py::TestTimeRange::test_a_range_past_the_history_kept_is_refused",
+    "tests/unit/test_analytics_queries.py::TestCursors::test_a_cursor_round_trips",
+    "tests/unit/test_analytics_queries.py::TestCursors::test_a_cursor_no_answer_gave_is_refused",
+    "tests/unit/test_analytics_queries.py::TestCursors::test_a_postgres_time_is_cut_to_milliseconds",
+    "tests/unit/test_analytics_queries.py::TestAsking::test_values_are_parameters_and_the_database_is_the_settings",
+    "tests/unit/test_analytics_queries.py::TestAsking::test_one_client_answers_every_read_until_closed",
+    "tests/unit/test_analytics_queries.py::TestAsking::test_a_clickhouse_that_fails_is_unavailable_counted_and_logged",
+    "tests/unit/test_analytics_queries.py::TestAsking::test_a_client_that_cannot_be_made_is_unavailable",
+    "tests/unit/test_analytics_queries.py::TestAsking::test_a_query_is_timed_and_logged_at_debug",
+    "tests/unit/test_analytics_queries.py::TestOverview::test_hours_and_totals_by_outcome",
+    "tests/unit/test_analytics_queries.py::TestOverview::test_no_jobs_has_no_success_rate",
+    "tests/unit/test_analytics_queries.py::TestPipelines::test_runs_jobs_and_times_per_pipeline",
+    "tests/unit/test_analytics_queries.py::TestTimeseries::test_an_hour_or_more_reads_the_rollup",
+    "tests/unit/test_analytics_queries.py::TestTimeseries::test_under_an_hour_reads_the_jobs",
+    "tests/unit/test_analytics_queries.py::TestTimeseries::test_only_the_listed_metrics_and_intervals",
+    "tests/unit/test_analytics_queries.py::TestTimeseries::test_too_many_points_is_refused",
+    "tests/unit/test_analytics_queries.py::TestOnePipeline::test_errors_mask_the_sample_and_name_an_untyped_one",
+    "tests/unit/test_analytics_queries.py::TestOnePipeline::test_steps_slowest_first_with_a_skip_rate",
+    "tests/unit/test_analytics_queries.py::TestOnePipeline::test_skip_reasons_for_records_and_for_jobs",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_list_is_filtered_and_paged_by_parameters",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_run_carries_its_jobs_and_records_under_the_live_lists_names",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_completed_counts_what_the_execution_row_counts",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_the_first_page_has_no_position",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_run_not_in_the_history_is_none",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_runs_breakdown",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_run_with_no_job_has_no_durations",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_runs_jobs_filtered_and_paged",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_runs_jobs_first_page",
+    "tests/unit/test_analytics_queries.py::TestLineage::test_level_by_level_until_no_child",
+    "tests/unit/test_analytics_queries.py::TestLineage::test_no_deeper_than_the_chain_limit",
+    "tests/unit/test_analytics_queries.py::TestLineage::test_more_children_than_listed_is_truncated",
+    "tests/unit/test_analytics_queries.py::TestJob::test_every_attempt_with_its_steps",
+    "tests/unit/test_analytics_queries.py::TestJob::test_with_its_run_the_read_uses_the_keys",
+    "tests/unit/test_console_types.py::test_the_committed_types_are_what_the_api_declares",
+    "tests/unit/test_console_types.py::test_check_says_whether_the_file_is_current",
+    "tests/unit/test_console_types.py::test_each_json_schema_has_its_typescript_type",
+    "tests/unit/test_console_types.py::test_a_model_is_an_interface_that_keeps_the_keys_it_does_not_name",
+    "tests/unit/test_console_types.py::test_the_run_routes_answer_is_among_the_schemas",
+    "tests/unit/test_api_manager_proxy.py::test_every_forwarded_route_exists_on_the_manager_with_its_answer_model",
+    "tests/unit/test_api_manager_proxy.py::test_a_read_is_forwarded_with_its_query_and_the_token",
+    "tests/unit/test_api_manager_proxy.py::test_a_write_is_forwarded_with_its_body",
+    "tests/unit/test_api_manager_proxy.py::test_a_path_value_is_percent_encoded",
+    "tests/unit/test_api_manager_proxy.py::test_the_callers_mistakes_are_passed_on",
+    "tests/unit/test_api_manager_proxy.py::test_a_store_behind_the_manager_not_answering_is_passed_on",
+    "tests/unit/test_api_manager_proxy.py::test_a_manager_error_is_a_502_and_the_log_names_only_the_route",
+    "tests/unit/test_api_manager_proxy.py::test_an_unreachable_manager_is_a_502",
+    "tests/unit/test_api_manager_proxy.py::test_a_route_not_listed_is_not_forwarded",
+    "tests/unit/test_api_manager_proxy.py::test_the_api_app_serves_the_forwarded_routes",
+]
+e2e = [
+    "tests/e2e/test_telemetry.py::test_a_failed_jobs_trace_is_what_its_service_sent",
+    "tests/e2e/test_telemetry.py::test_a_retried_jobs_failed_run_is_asked_for_by_its_trace",
+    "tests/e2e/test_telemetry.py::test_a_job_without_a_trace_says_why",
+    "tests/e2e/test_telemetry.py::test_a_purged_jobs_trace_is_found_through_the_history",
+    "tests/e2e/test_telemetry.py::test_system_shows_each_service_as_scraped",
+    "tests/e2e/test_telemetry.py::test_a_range_past_the_history_kept_is_refused",
+    "tests/e2e/test_telemetry.py::test_a_counters_growth",
+    "tests/e2e/test_telemetry.py::test_a_job_run_again_by_hand_keeps_the_first_runs_trace",
+    "tests/e2e/test_telemetry.py::test_the_collector_refuses_spans_without_its_token",
+    "tests/e2e/test_telemetry.py::test_a_batch_stored_twice_is_read_once",
+    "tests/e2e/test_telemetry.py::test_the_runs_plan_is_a_trace_of_the_managers",
+    "tests/e2e/test_analytics_api.py::TestAFinishedRun::test_a_jobs_attempts_with_their_steps",
+    "tests/e2e/test_analytics_api.py::TestStatusAndLimits::test_a_job_no_worker_ran_says_why_it_has_no_trace",
+    "tests/e2e/test_analytics_api.py::TestStatusAndLimits::test_what_needs_telemetry_says_it_is_not_there",
+    "tests/e2e/test_analytics_api.py::TestStatusAndLimits::test_the_status_says_how_far_the_sync_is",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_telemetry.py::test_the_trace_of_a_job_is_the_one_its_worker_sent",
+    "tests/e2e_distributed/test_telemetry.py::test_every_scraped_worker_is_a_process_of_its_own",
+]
+
+[cover.observability]
+none = "Two more reads through Queries.rows, which already times, counts and logs each query by name."

@@ -172,6 +172,15 @@ rm -rf "$DIST_DIR"
 rm -rf "$PROJECT_ROOT/build"
 rm -rf "$WORKSPACE"
 
+timer_start "build ui"
+# The wheel carries the web console (reflowfy/ui_dist), which the API serves at /ui and
+# tests/e2e/test_ui_gateway.py checks. Needs npm (Node 20.19+ or 22.12+).
+log_info "Building the web console..."
+"$PROJECT_ROOT/scripts/build_ui.sh" || {
+    log_error "Failed to build the web console (scripts/build_ui.sh); it needs npm"
+    exit 1
+}
+
 timer_start "build wheel"
 log_info "Building package..."
 # `build` lives in the dev extra: a bare `uv run` syncs the venv without it. Install
@@ -233,7 +242,7 @@ cp "$PROJECT_ROOT/Dockerfile.base" .
 # until uv.lock changes and only the wheel itself is installed per run. The wheel is
 # installed with its dependencies resolved (not --no-deps), so a requirement the lock
 # does not satisfy is still installed rather than silently missing.
-uv export --project "$PROJECT_ROOT" --frozen --no-dev --no-emit-project --no-hashes \
+uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --no-emit-project --no-hashes \
     --no-header --quiet -o e2e-requirements.txt || {
     log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
     exit 1
@@ -268,6 +277,10 @@ parallel = true
 branch = true
 source = reflowfy
 sigterm = true
+# In local mode the manager runs jobs in-process, and the JobStore's SQLAlchemy async
+# engine switches greenlets: without greenlet here the tracer's frame stack falls out
+# of step at the first switch and the rest of that thread is recorded wrong or not at
+# all (lines that ran, e.g. a run thread's hand-over, read as never reached).
 concurrency = thread,greenlet
 COVEOF
     log_success "  E2E coverage on: data in $E2E_COVERAGE_DIR"
@@ -343,6 +356,9 @@ if [ "$SKIP_DOCKER" = false ]; then
         log_error "E2E infrastructure startup failed"
         exit 1
     }
+
+    timer_start "ClickHouse tables"
+    init_clickhouse --fresh || exit 1
 
     # Build the app images once, with the layer cache. Every image layer that matters
     # is keyed on its content (the new base image, src/, tests/), so a cached build

@@ -83,7 +83,7 @@ async def test_an_unreachable_destinations_health_log_names_scheme_host_and_port
 
     transport(refuse)
     destination = _probed_once_more_at_once(
-        api_destination(url="https://user:R32BSECRET@api.example.com:8443/users/{id}?t=R32BTOK")
+        api_destination(url="https://user:R32BSECRET@api.example.com:8443/users/7?t=R32BTOK")
     )
 
     with caplog.at_level(logging.WARNING, logger="reflowfy.destinations.api"):

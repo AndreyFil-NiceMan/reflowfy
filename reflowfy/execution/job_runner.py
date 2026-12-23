@@ -37,7 +37,7 @@ from reflowfy.core.async_utils import (
     run_coroutine_sync,
     run_in_thread,
 )
-from reflowfy.core.authoring_checks import refuse_none
+from reflowfy.core.authoring_checks import refuse_none, refuse_unplannable, refuse_unusable
 from reflowfy.core.execution_context import ExecutionContext, build_flat_runtime_params
 from reflowfy.core.exceptions import (
     RecordValidationError,
@@ -47,8 +47,10 @@ from reflowfy.core.exceptions import (
 )
 from reflowfy.core.literal import literal, literal_params, own_records, unmark_records
 from reflowfy.core.planning import PlannedJob
+from reflowfy.core.runtime_params import FRAMEWORK_KEYS
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
+from reflowfy.core.spans import open_step
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_DESTINATION,
     attempt_scope,
@@ -63,6 +65,7 @@ from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.transformation_runner import (
     AppliedStep,
     StepMode,
+    add_pass,
     apply_transformations_iteratively_async,
     per_record_steps,
 )
@@ -219,6 +222,7 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
     from reflowfy.sources.static import StaticSource
 
     if isinstance(jobs, PlannedJob):
+        _check_job_params(jobs, runtime_params)
         source: Any = jobs.source
         if isinstance(source, list):
             source = StaticSource(cast(List[Any], source))
@@ -226,6 +230,7 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
             yield PlannedJob(planned.source, jobs.params)
         return
 
+    refuse_unplannable("define_jobs", jobs)
     split = getattr(jobs, "split", None)
     if split is not None:
         retry = getattr(jobs, "retry", None)
@@ -236,7 +241,7 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
             yield PlannedJob(narrowed)
         return
 
-    if isinstance(jobs, (str, bytes, dict)) or not hasattr(jobs, "__iter__"):
+    if not hasattr(jobs, "__iter__"):
         # Duck-typed or custom source with no split() — one job, the source itself.
         yield PlannedJob(jobs)
         return
@@ -257,6 +262,24 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
                 "Wrap records with chunk(records, size=N), or put them in a list "
                 "of one element for a single job."
             )
+
+
+def _check_job_params(planned: PlannedJob, runtime_params: Dict[str, Any]) -> None:
+    """Refuse a job param the framework writes itself: the worker replaced it, unsaid.
+
+    The execution's own value handed on (``job(rows, **{**params, "tenant": t})``) is no
+    claim to set it.
+    """
+    taken = sorted(
+        key
+        for key in FRAMEWORK_KEYS & planned.params.keys()
+        if key not in runtime_params or planned.params[key] != runtime_params[key]
+    )
+    if taken:
+        raise ValueError(
+            f"a job's params set {', '.join(map(repr, taken))}, which reflowfy sets on every job "
+            "over that value; give the param of job(...) another name"
+        )
 
 
 def _set_pushed_records(pipeline: Any, records: List[Any], runtime_params: Dict[str, Any]) -> None:
@@ -349,10 +372,24 @@ async def resolve_destination_async(
         if records:  # with nothing to send, `if records: return …` is a fair hook
             refuse_none(pipeline.define_destination, produced)
         destination = as_destination(produced)
+        if destination is not None:
+            refuse_unusable(
+                pipeline.define_destination,
+                destination,
+                callable(getattr(destination, "send_with_retry", None)),
+                "a destination such as kafka_destination(...), or a list of them",
+            )
     if not isinstance(destination, RecordDestination) or not records:
         return records, destination, None
     start = time.time()
-    routed = await destination.route(records, runtime_params)
+    with open_step(f"route {destination.name}", records_in=len(records)) as routing:
+        routed = await destination.route(records, runtime_params)
+        routing.set(
+            records_out=len(routed.records),
+            records_skipped=len(records) - len(routed.records),
+            destinations=len(destination.destinations),
+            concurrency=_route_concurrency(destination),
+        )
     step = AppliedStep(
         name=destination.name,
         duration=time.time() - start,
@@ -462,16 +499,22 @@ async def _run_slice(
     """
     assert slices.read is not None
     first = slices.taken == 0
+    before = len(applied)  # what ran before the job's steps (its record_type check)
     taken: List[Any] = []
+    # The steps of the passes before this one, and this one's.
+    earlier: List[AppliedStep] = []
+    ran: List[AppliedStep] = []
 
     async def transform(stop: int) -> Tuple[List[Any], List[Any]]:
+        nonlocal earlier, ran
         assert slices.read is not None
         window = await slices.read(slices.taken, stop)
         transformed, steps = await apply_transformations_iteratively_async(
             pipeline, await asyncio.to_thread(copy.deepcopy, window), runtime_params
         )
         slices.check_steps(steps)
-        applied.extend(steps)
+        earlier, ran = applied[before:], list(steps)
+        applied[before:] = add_pass(earlier, ran)
         slices.taken += len(window)
         taken.extend(window)
         return window, await asyncio.to_thread(own_records, transformed)
@@ -512,7 +555,8 @@ async def _run_slice(
         elif job_starts is not None:
             job_starts.extend(starts.requests)
         if route is not None:
-            applied.append(route)
+            ran.append(route)
+            applied[before:] = add_pass(earlier, ran)
         if routed or slices.taken >= slices.total:
             return taken, routed, destination
         await destination.close()
@@ -616,8 +660,13 @@ async def _run_job(
     name = getattr(pipeline, "name", "<unknown>")
     steps: List[AppliedStep] = []  # what ran so far, reported even if the job is dropped
     try:
-        with pipeline_step("source fetch", name), main_source(source):
+        with (
+            open_step("source.fetch", source=type(source).__name__) as fetched,
+            pipeline_step("source fetch", name),
+            main_source(source),
+        ):
             records = await fetch_records(source, runtime_params)
+            fetched.set(records_out=len(records))
         if limit is not None:
             records = records[:limit]
         if not records:
@@ -629,7 +678,9 @@ async def _run_job(
         checked = records
         checks: List[AppliedStep] = []
         if getattr(pipeline, "record_type", None) is not None:
-            checked, check = await run_in_thread(check_record_type, pipeline, records)
+            with open_step("record_type.validate", records_in=len(records)) as validated:
+                checked, check = await run_in_thread(check_record_type, pipeline, records)
+                validated.set(records_out=len(checked), records_skipped=check.records_skipped)
             checks.append(check)
         steps = checks
         checks_run = list(checks)

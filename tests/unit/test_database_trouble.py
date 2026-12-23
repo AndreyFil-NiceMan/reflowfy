@@ -76,6 +76,12 @@ def waits(monkeypatch) -> List[float]:
         await real_sleep(0)
 
     monkeypatch.setattr(loop_mod.asyncio, "sleep", no_wait)
+
+    async def not_stopping(seconds: float) -> bool:
+        await no_wait(seconds)
+        return False
+
+    monkeypatch.setattr(loop_mod, "_wait_unless_stopping", not_stopping)
     monkeypatch.setattr(recovery_mod, "time", SimpleNamespace(sleep=asked.append))
     monkeypatch.setattr(start_mod, "time", SimpleNamespace(sleep=asked.append))
     return asked

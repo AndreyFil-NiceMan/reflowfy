@@ -54,6 +54,7 @@ _KAFKA_CONN: Dict[str, Any] = {
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
+
 def poll_until_terminal(client: httpx.Client, execution_id: str, timeout: int = 90) -> str:
     """Poll execution stats until state is terminal. Returns final state string."""
     start = time.time()
@@ -67,6 +68,7 @@ def poll_until_terminal(client: httpx.Client, execution_id: str, timeout: int = 
 
 
 # ── Fixtures ───────────────────────────────────────────────────────────────────
+
 
 @pytest.fixture(scope="module")
 def client():
@@ -112,6 +114,7 @@ async def kafka_producer(ensure_lag_test_topic):
 
 # ── Tests ──────────────────────────────────────────────────────────────────────
 
+
 class TestKafkaLagHealthCheck:
     """End-to-end tests for Kafka destination lag health check."""
 
@@ -142,10 +145,13 @@ class TestKafkaLagHealthCheck:
         await kafka_producer.flush()
 
         # 2. Trigger pipeline with a very low threshold
-        resp = client.post("/run", json={
-            "pipeline_name": "e2e_kafka_lag_health_check",
-            "runtime_params": {"lag_threshold": 100},
-        })
+        resp = client.post(
+            "/run",
+            json={
+                "pipeline_name": "e2e_kafka_lag_health_check",
+                "runtime_params": {"lag_threshold": 100},
+            },
+        )
         assert resp.status_code == 202, resp.text
         execution_id = resp.json()["execution_id"]
 
@@ -158,16 +164,12 @@ class TestKafkaLagHealthCheck:
         # manager-side DLQ-reschedule-on-lag mechanism was removed; see
         # docs/superpowers/specs/2026-06-24-worker-side-sourcing-design.md).
         stats = client.get(f"/executions/{execution_id}/stats").json()
-        assert final_state == "failed", (
-            f"Expected 'failed', got '{final_state}'. Stats: {stats}"
-        )
+        assert final_state == "failed", f"Expected 'failed', got '{final_state}'. Stats: {stats}"
         assert stats["jobs_dispatched"] >= 1, (
             f"Expected >=1 dispatched job (worker-side health check, not a "
             f"pre-dispatch gate), got {stats['jobs_dispatched']}"
         )
-        assert stats["jobs_failed"] >= 1, (
-            f"Expected >=1 failed job, got {stats['jobs_failed']}"
-        )
+        assert stats["jobs_failed"] >= 1, f"Expected >=1 failed job, got {stats['jobs_failed']}"
 
         print(
             f"✅ High-lag test passed: state={final_state}, "
@@ -182,28 +184,67 @@ class TestKafkaLagHealthCheck:
         lag_threshold=999_999 ensures the check always passes regardless of
         how many messages accumulated in the topic during the high-lag test.
         """
-        resp = client.post("/run", json={
-            "pipeline_name": "e2e_kafka_lag_health_check",
-            "runtime_params": {"lag_threshold": 999_999},
-        })
+        resp = client.post(
+            "/run",
+            json={
+                "pipeline_name": "e2e_kafka_lag_health_check",
+                "runtime_params": {"lag_threshold": 999_999},
+            },
+        )
         assert resp.status_code == 202, resp.text
         execution_id = resp.json()["execution_id"]
 
         final_state = poll_until_terminal(client, execution_id, timeout=120)
 
         stats = client.get(f"/executions/{execution_id}/stats").json()
-        assert final_state == "completed", (
-            f"Expected 'completed', got '{final_state}'. Stats: {stats}"
-        )
+        assert (
+            final_state == "completed"
+        ), f"Expected 'completed', got '{final_state}'. Stats: {stats}"
         assert stats["jobs_dispatched"] > 0, "Expected at least one dispatched job"
-        assert stats["jobs_failed"] == 0, (
-            f"Expected 0 failed jobs, got {stats['jobs_failed']}"
-        )
+        assert stats["jobs_failed"] == 0, f"Expected 0 failed jobs, got {stats['jobs_failed']}"
 
         print(
             f"✅ Low-lag test passed: state={final_state}, "
             f"dispatched={stats['jobs_dispatched']}, failed={stats['jobs_failed']}"
         )
+
+    @pytest.mark.asyncio
+    async def test_a_topic_with_no_partitions_yet_counts_no_lag(self, client):
+        """The lag check runs before the job's first send. On a topic that does not exist
+        yet it waits once for metadata, finds no partitions and counts no lag, so even a
+        threshold of 0 passes; the send then creates the topic and writes the records."""
+        import uuid
+
+        from aiokafka import AIOKafkaConsumer
+        from aiokafka.structs import TopicPartition
+
+        topic = f"e2e-lag-new-{uuid.uuid4().hex[:8]}"
+        resp = client.post(
+            "/run",
+            json={
+                "pipeline_name": "e2e_kafka_lag_health_check",
+                "runtime_params": {"lag_threshold": 0, "lag_topic": topic},
+            },
+        )
+        assert resp.status_code == 202, resp.text
+        execution_id = resp.json()["execution_id"]
+
+        final_state = poll_until_terminal(client, execution_id, timeout=120)
+        stats = client.get(f"/executions/{execution_id}/stats").json()
+        assert final_state == "completed", stats
+        assert stats["jobs_failed"] == 0, stats
+
+        consumer = AIOKafkaConsumer(**_KAFKA_CONN)
+        await consumer.start()
+        try:
+            partitions = consumer.partitions_for_topic(topic) or set()
+            if not partitions:
+                await consumer.topics()  # refresh the metadata
+                partitions = consumer.partitions_for_topic(topic) or set()
+            ends = await consumer.end_offsets([TopicPartition(topic, p) for p in partitions])
+        finally:
+            await consumer.stop()
+        assert sum(ends.values()) == 10  # the pipeline's ten records, in the new topic
 
 
 if __name__ == "__main__":

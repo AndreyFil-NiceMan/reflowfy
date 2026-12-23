@@ -1,0 +1,75 @@
+import { expect, open, test, titled, toast } from '../fixtures'
+
+test('filters the list and opens a run', async ({ page }) => {
+  await open(page, '/executions')
+  await titled(page, 'Executions')
+  const rows = page.getByRole('table').getByRole('row')
+  await expect(rows).toHaveCount(16) // header + 15 a page
+
+  await page.getByRole('group', { name: 'State' }).getByRole('button', { name: /Failed/ }).click()
+  await expect(page).toHaveURL(/state=failed/)
+  await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('invoice_export')
+  await expect(rows).toHaveCount(2)
+  await rows.nth(1).click()
+  await titled(page, /^invoice_export \w{8} · Reflowfy$/)
+  await expect(page.getByText('2 jobs failed: RecordValidationError')).toBeVisible()
+})
+
+test('pauses, resumes and cancels a running run', async ({ page }) => {
+  await open(page, '/executions?state=active')
+  await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('audit_log_archive')
+  await page.getByRole('table').getByRole('row').nth(1).click()
+  await titled(page, /^audit_log_archive/)
+
+  await page.getByRole('button', { name: 'Pause' }).click()
+  await expect(toast(page)).toContainText('Paused.')
+  await expect(page.getByText(/jobs wait as pending/)).toBeVisible()
+  await page.getByRole('button', { name: 'Resume' }).click()
+  await expect(toast(page)).toContainText('Resumed.')
+
+  await page.getByRole('button', { name: 'Cancel execution' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Cancel this execution?' })
+  await dialog.getByRole('button', { name: 'Cancel execution' }).click()
+  await expect(toast(page)).toContainText('jobs that had not started were cancelled')
+  await expect(page.getByRole('button', { name: 'Cancel execution' })).toBeHidden()
+})
+
+test('retries one error group from the errors tab', async ({ page }) => {
+  await open(page, '/executions?state=failed')
+  await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('fx_rates_ingest')
+  await page.getByRole('table').getByRole('row').nth(1).click()
+  await page.getByRole('tab', { name: /Errors/ }).click()
+  await page.getByRole('tabpanel').getByRole('button', { name: /Retry these/ }).first().click()
+  const dialog = page.getByRole('dialog', { name: 'Retry failed jobs' })
+  await dialog.getByRole('button', { name: /Requeue matching jobs/ }).click()
+  await expect(toast(page)).toContainText('The execution is running again.')
+})
+
+test('opens a job and shows its steps, message and log', async ({ page }) => {
+  await open(page, '/executions?state=active')
+  await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('customer_sync')
+  await page.getByRole('table').getByRole('row').nth(1).click()
+  await page.getByRole('group', { name: 'Job state' }).getByRole('button', { name: /Failed/ }).click()
+  await page.getByRole('tabpanel').getByRole('row').nth(1).click()
+  const drawer = page.getByRole('dialog')
+  await expect(drawer).toContainText('Job message')
+  await expect(drawer).toContainText('"schema_version": 2')
+  await expect(drawer).toContainText('job_failed')
+  await drawer.getByRole('button', { name: 'Close' }).click()
+  await expect(drawer).toBeHidden()
+})
+
+test('walks the tabs of a run that started children', async ({ page }) => {
+  await open(page, '/executions?state=active')
+  await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('returns_backfill')
+  await page.getByRole('table').getByRole('row').nth(1).click()
+  for (const [name, text] of [
+    ['Child pipelines', 'This execution · depth 0'],
+    ['Parameters', 'Runtime parameters'],
+    ['Hooks & timeline', 'Execution created'],
+    ['Jobs', 'oldest first'],
+  ]) {
+    await page.getByRole('tab', { name: new RegExp(name) }).click()
+    await expect(page.getByRole('tabpanel')).toContainText(text)
+  }
+})

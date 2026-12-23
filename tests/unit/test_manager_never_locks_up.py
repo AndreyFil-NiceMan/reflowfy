@@ -40,9 +40,9 @@ __all__ = ["db", "engine", "factory"]  # fixtures
 
 # ----- the routes: database work off the event loop ------------------------------------
 
-#: Routes that must stay on the event loop: neither does database work on it (the budget
-#: route hands its query to a thread).
-ASYNC_ROUTES = {"/health", BUDGET_PATH}
+#: Routes that must stay on the event loop: none does database work on it (the budget route
+#: and the health probes hand theirs to threads, the live feed reads in one).
+ASYNC_ROUTES = {"/health", "/system/health", "/events", BUDGET_PATH}
 
 
 def _manager_routes() -> List[APIRoute]:

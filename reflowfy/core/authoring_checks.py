@@ -16,7 +16,7 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 from traceback import FrameSummary, extract_tb
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Set
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set
 
 #: How alike a name must be to a framework one to be its misspelling: ``ratelimit`` and
 #: ``rate_limt`` are, ``max_rate_limit`` and ``my_rate_limit`` are names of their own.
@@ -53,9 +53,89 @@ def _def_line(code: types.CodeType) -> int:
 def refuse_none(hook: Any, returned: Any, hint: str = "") -> Any:
     """What ``hook`` returned, or :class:`HookResultError` for the None of a forgotten ``return``."""
     if returned is None:
-        name = getattr(hook, "__qualname__", None) or "define_transformations"
-        raise HookResultError(f"{name} returned None (did it forget `return`?{hint})", hook)
+        raise HookResultError(
+            f"{_hook_name(hook)} returned None (did it forget `return`?{hint})", hook
+        )
     return returned
+
+
+def _hook_name(hook: Any) -> str:
+    if isinstance(hook, str):
+        return hook
+    return getattr(hook, "__qualname__", None) or "define_transformations"
+
+
+def refuse_unusable(hook: Any, returned: object, usable: bool, expected: str) -> None:
+    """:class:`HookResultError` unless ``usable``: what the framework goes on to call is
+    there, whatever its class."""
+    if not usable:
+        kind = type(returned).__name__
+        raise HookResultError(f"{_hook_name(hook)} returned {kind}; it returns {expected}", hook)
+
+
+# Iterable (a str even has a `split`), but never a plan.
+_NOT_A_PLAN = (str, bytes, dict)
+
+
+def refuse_unplannable(hook: Any, returned: Any) -> Any:
+    """What ``define_source`` / ``define_jobs`` returned, or :class:`HookResultError` when
+    it is no source, ``job(...)`` or iterable of jobs."""
+    value: object = refuse_none(hook, returned)
+    readable = any(hasattr(value, name) for name in ("fetch", "split", "source", "__iter__"))
+    refuse_unusable(
+        hook,
+        value,
+        readable and not isinstance(value, _NOT_A_PLAN),
+        "a source, or (define_jobs) an iterable of jobs",
+    )
+    return returned
+
+
+#: How many arguments the framework calls each hook with (``self`` not counted).
+HOOK_ARGUMENTS: Dict[str, int] = {
+    "define_source": 1,
+    "define_jobs": 1,
+    "define_transformations": 2,
+    "define_destination": 2,
+    "define_parameters": 0,
+    "define_rate_limit": 1,
+    "define_record_rate_limit": 1,
+    "should_apply_transformation": 3,
+    "on_record_sent": 3,
+    "on_execution_complete": 2,
+    "on_execution_failed": 2,
+    "on_execution_cancelled": 2,
+}
+
+
+def takes(function: Callable[..., Any], count: int) -> bool:
+    """Whether ``function`` can be called with ``count`` positional arguments."""
+    try:
+        signature = inspect.signature(function)
+    except ValueError:  # a builtin without a readable signature (``max``)
+        return True
+    try:
+        signature.bind(*[None] * count)
+    except TypeError:
+        return False
+    return True
+
+
+def check_signatures(pipeline: object, base: type) -> None:
+    """Raise ``TypeError`` for a hook the framework could not call.
+
+    It used to surface at the first call: every job failed, and an end-of-run hook's
+    error was only stored on the finished execution (``hook_error``).
+    """
+    cls = type(pipeline)
+    for hook, count in HOOK_ARGUMENTS.items():
+        if getattr(cls, hook) is getattr(base, hook) or takes(getattr(pipeline, hook), count):
+            continue
+        names = list(inspect.signature(getattr(base, hook)).parameters)
+        raise TypeError(
+            f"{cls.__name__}.{hook} cannot be called with {count} argument(s): it must be "
+            f"def {hook}({', '.join(names)})"
+        )
 
 
 def _framework_names(cls: type) -> Dict[str, bool]:

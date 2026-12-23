@@ -19,6 +19,7 @@ from reflowfy import (
     PushPipeline,
     RuntimeParams,
     SkipJob,
+    SkipRecord,
     pipeline_destination,
     sql_source,
     start_pipeline,
@@ -55,6 +56,10 @@ def step(record: Any, params: Any) -> Any:
         params["lock"] = threading.Lock()  # like a client: it has no deep copy
     if mode == "middle" and 5 <= number < 10:
         return None
+    if mode == "reasons" and number % 4 == 1:
+        raise SkipRecord("closed")
+    if mode == "reasons" and number == 7:
+        raise SkipRecord("no owner")
     if mode == "tail" and number >= 10:
         return None
     if mode == "shrink":
@@ -233,7 +238,28 @@ async def test_every_turn_sends_each_record_once(case, monkeypatch, chunks, mode
     assert sent.pop(made.run) == expected
     assert job.stats["records_input"] == 12
     assert job.stats["records_output"] == len(expected)
+    # One entry a step of the chain, not one a slice ("chosen" lists the same step twice).
+    names = [s["name"] for s in job.stats["steps"] if s["name"] == "e2e_slice_step"]
+    assert len(names) == (2 if mode == "chosen" else 1), job.stats["steps"]
     assert job.stats["skip_reason"] == ("enough" if mode == "drop" else None)
+
+
+@pytest.mark.parametrize("chunks", ["0", "1"])
+async def test_the_skip_reasons_of_every_slice_are_added_up(case, monkeypatch, chunks):
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", chunks)
+    made, worker = case("reasons")
+    await made.deliver(worker)
+    assert made.job.stats["record_skip_reasons"] == {"closed": 1}  # ids 0 to 4: only 1
+
+    job = await _to_the_end(made, worker)
+
+    assert job.state == "completed", job.error_message
+    assert sent.pop(made.run) == [0, 2, 3, 4, 6, 8, 10, 11]
+    reasons = {"closed": 3, "no owner": 1}
+    assert job.stats["record_skip_reasons"] == reasons
+    assert job.stats["records_skipped"] == 4
+    (ran,) = [s for s in job.stats["steps"] if s["name"] == "e2e_slice_step"]
+    assert (ran["skip_reasons"], ran["records_in"], ran["records_out"]) == (reasons, 12, 8)
 
 
 async def test_starts_of_every_slice_are_saved_with_the_last(case):
@@ -322,7 +348,7 @@ async def test_a_plan_that_cannot_be_saved_or_is_gone_sends_no_more(case, monkey
 
 async def test_a_slice_the_router_skips_is_passed_over(case, monkeypatch):
     """Every record of the first slice skipped by the destination: the next one is sent."""
-    from reflowfy import SkipRecord, destination
+    from reflowfy import destination
 
     made, worker = case("plain")
 

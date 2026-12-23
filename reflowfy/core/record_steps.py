@@ -6,7 +6,7 @@ counted. Kept in core so destinations and the worker need not import transformat
 
 import logging
 import os
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional, cast
 
 DEFAULT_RECORD_CONCURRENCY = 16
 
@@ -21,6 +21,21 @@ def default_record_concurrency() -> int:
     if value < 1:
         raise ValueError(f"TRANSFORM_CONCURRENCY must be >= 1, got {value}")
     return value
+
+
+def wrapped_key_hint(error: BaseException, record: Any) -> str:
+    """``" ('amount' is under record['data'])"`` for a ``KeyError`` on a source's record.
+
+    Sources wrap what they fetch as ``{"data": item}``, so ``record["amount"]`` is the
+    common mistake. ``""`` for any other failure. It names the key, never a value.
+    """
+    if not isinstance(error, KeyError) or len(error.args) != 1 or not isinstance(record, dict):
+        return ""
+    key = error.args[0]
+    fetched: Any = cast(Dict[str, Any], record).get("data")
+    if key in record or not isinstance(fetched, dict) or key not in fetched:
+        return ""
+    return f" ({key!r} is under record['data'], where a source puts what it fetched)"
 
 
 MAX_SKIP_REASONS = 20

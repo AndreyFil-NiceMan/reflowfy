@@ -411,6 +411,7 @@ class TestContentDedup:
         dest = FakeDest()
         register(FakePipeline("p2-dedup", dest))
         claim = _claims(monkeypatch, won=False)
+        monkeypatch.setattr(executor_mod, "any_sent_by_job", AsyncMock(return_value=False))
         before = processed("p2-dedup", "deduplicated")
 
         with capture_logs() as logs:

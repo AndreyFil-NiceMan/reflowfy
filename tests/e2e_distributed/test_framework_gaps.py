@@ -41,6 +41,16 @@ class TestCustomSourceOnWorkers:
         assert payload["type"] == "DistGeneratedSource"
         assert payload["config"]["token"] == {"$secret": "HOSTNAME"}
 
+    def test_a_secret_of_env_pipelines_is_read_by_the_workers(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        """The deployment needs E2E_PIPELINE_TOKEN: scripts/e2e_lib.sh writes it to
+        .env.pipelines; on a cluster, deploy with --env-from-secret."""
+        execution = manager.run("dist_own_env", params(per_job=5))
+        assert manager.wait(execution)["state"] == "completed"
+        assert_exactly_once(sink, channel, ids(20))
+        assert all(b["meta"]["token_resolved"] for b in sink.batches(channel))
+
 
 class TestTransformations:
     def test_options_declined_step_and_skipped_records(
@@ -60,12 +70,17 @@ class TestTransformations:
     def test_the_per_record_return_contract_fails_jobs(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        execution = manager.run("dist_gaps_transform", params(total=10, per_job=5, scenario="contract"))
+        execution = manager.run(
+            "dist_gaps_transform", params(total=10, per_job=5, scenario="contract")
+        )
         stats = manager.wait(execution)
 
         assert stats["state"] == "failed", stats
         assert sink.ids(channel) == []
-        assert all("a record, a list of records, or None" in (j["error_message"] or "") for j in manager.jobs(execution))
+        assert all(
+            "a record, a list of records, or None" in (j["error_message"] or "")
+            for j in manager.jobs(execution)
+        )
 
 
 class TestDestinations:
@@ -74,7 +89,9 @@ class TestDestinations:
     ):
         sink.rules(f"{channel}-opt", fail_next=1000)
         try:
-            execution = manager.run("dist_gaps_dest", params(total=20, per_job=5, scenario="fanout"))
+            execution = manager.run(
+                "dist_gaps_dest", params(total=20, per_job=5, scenario="fanout")
+            )
             stats = manager.wait(execution)
         finally:
             sink.reset(f"{channel}-opt")

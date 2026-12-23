@@ -24,7 +24,7 @@ from typing import (
     Union,
     cast,
 )
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -39,6 +39,7 @@ from reflowfy.core.record_rate import observing_sends, pay_once, report_sent
 from reflowfy.core.retry import destination_defaults, retry_async
 from reflowfy.destinations.delivered import in_one_send, mark_written, still_to_send
 from reflowfy.core.record_templates import (
+    PLACEHOLDER,
     TemplateError,
     fill,
     fill_value,
@@ -60,6 +61,26 @@ ApiHeadersFn = Callable[[Any], Optional[Mapping[str, str]]]
 ApiHeaders = Union[Mapping[str, str], ApiHeadersFn]
 """What ``api_destination(headers=...)`` takes: a mapping (``{field}`` templates allowed
 in per-record mode) or, in per-record mode, a function of the record."""
+
+
+# (method, host) already warned about for sending no body, so a webhook that means it
+# logs once per process, not once per job.
+_warned_no_body: Set[str] = set()
+
+
+def _refuse_placeholders(url: str, params: Optional[Dict[str, Any]], headers: Any) -> None:
+    """``ValueError`` for a ``{field}`` nothing will fill: without ``per_record`` there is
+    no record to fill it from, and it was sent to the server as written."""
+    given = [("url", url)]
+    given += [(f"params[{name!r}]", value) for name, value in (params or {}).items()]
+    given += [(f"headers[{name!r}]", value) for name, value in headers.items()]
+    for where, value in given:
+        found = PLACEHOLDER.search(value) if isinstance(cast(object, value), str) else None
+        if found:
+            raise ValueError(
+                f"api_destination: {where} has the placeholder {found.group()}, which is "
+                "filled from each record: it needs per_record=True"
+            )
 
 
 TOTAL_TIMEOUT_FACTOR = 5
@@ -309,6 +330,8 @@ class ApiDestination(BaseDestination):
             raise ValueError("api_destination: body_field= requires per_record=True")
         if params_field is not None and not per_record:
             raise ValueError("api_destination: params_field= requires per_record=True")
+        if not per_record:
+            _refuse_placeholders(url, params, static_headers)
         if params_field is not None and params_field == body_field:
             raise ValueError("api_destination: params_field= and body_field= must differ")
         if body is not None and method.upper() in ("GET", "HEAD"):
@@ -419,12 +442,30 @@ class ApiDestination(BaseDestination):
         if self.config.get("per_record"):
             await self._send_per_record(records, metadata)
             return
+        if self.config.get("body") is None and records:
+            self._warn_no_body(len(records))
         try:
             body = await asyncio.to_thread(_encode_body, self.config.get("body"))
         except (TypeError, ValueError) as e:
             # The type only: the message can hold record values.
             raise PermanentDestinationError("api", f"Invalid request: {type(e).__name__}", e)
         await self._request(_Request(self.config["url"], body, self.config.get("params"), None))
+
+    def _warn_no_body(self, count: int) -> None:
+        """Say once that the job's records are not in the request: a forgotten ``body=`` or
+        ``per_record=True`` looked like a delivery."""
+        method, host = self.config["method"], origin(self.config["url"])
+        if method not in ("POST", "PUT", "PATCH") or f"{method} {host}" in _warned_no_body:
+            return
+        _warned_no_body.add(f"{method} {host}")
+        logger.warning(
+            "api_destination: %s to %s has no body, so the job's %d record(s) are not sent; "
+            "pass body= or per_record=True (fine if the request is only a trigger)",
+            method,
+            host,
+            count,
+            extra={"event": "api_request_without_body", "records_count": count},
+        )
 
     async def _send_per_record(
         self, records: List[Any], metadata: Optional[Dict[str, Any]] = None
@@ -481,7 +522,7 @@ class ApiDestination(BaseDestination):
             waiting.discard(task)
             mark_written(self, index)
             if observing_sends():
-                await report_sent(type(self).__name__, [records[index]], metadata)
+                await report_sent(self, [records[index]], metadata)
 
         async def send_one(_: int, index: int) -> None:
             if failures:
@@ -867,6 +908,10 @@ class ApiDestination(BaseDestination):
             return False
         except Exception as exc:
             return log_unhealthy(logger, f"API destination {origin(self.config['url'])}", exc)
+
+    def span_target(self) -> Dict[str, Any]:
+        """The host of the URL as written: a ``{field}`` in it stays a placeholder."""
+        return {"host": urlsplit(str(self.config["url"])).hostname}
 
     def health_key(self) -> Optional[str]:
         """One probe per host (and client settings) per job."""

@@ -18,6 +18,7 @@ from aiokafka.errors import KafkaConnectionError, KafkaError
 from aiokafka.structs import TopicPartition
 
 import reflowfy.destinations.kafka as kafka_mod
+import reflowfy.core.kafka_lag as kafka_lag_mod
 from reflowfy.destinations.base import RetryConfig
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.destinations.kafka import KafkaDestination, kafka_destination
@@ -200,6 +201,13 @@ class TestProducer:
         kwargs = fake_producer.instances[0].kwargs
         assert "batch_size" not in kwargs and kwargs["acks"] == "all"
         assert caplog.text.count("ignoring producer setting 'batch_size'") == 1
+
+    def test_an_unknown_setting_is_told_when_built_with_a_suggestion(self, caplog, monkeypatch):
+        monkeypatch.setattr(kafka_mod, "_warned_producer_keys", set())
+        with caplog.at_level(logging.WARNING, logger="reflowfy.destinations.kafka"):
+            _dest(vaule_field="x", zzz=1)
+        assert "'vaule_field'" in caplog.text and "did you mean 'value_field'?" in caplog.text
+        assert "'zzz'" in caplog.text and caplog.text.count("did you mean") == 1
 
     async def test_serializers_are_never_forwarded(self, fake_producer, monkeypatch):
         # send() hands the producer bytes already; a serializer would encode them twice.
@@ -531,7 +539,8 @@ class TestHealthCheck:
         async def fake_sleep(seconds: float) -> None:
             slept.append(seconds)
 
-        monkeypatch.setattr(kafka_mod.asyncio, "sleep", fake_sleep)
+        # The wait is the lag computation's own (core/kafka_lag.py), not the destination's.
+        monkeypatch.setattr(kafka_lag_mod.asyncio, "sleep", fake_sleep)
 
         assert await _lag_dest()._get_consumer_lag("downstream") == 0
         assert slept == [0.5]

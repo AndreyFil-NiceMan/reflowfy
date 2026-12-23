@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import httpx
 import pytest
@@ -101,21 +101,130 @@ def test_helm_charts_are_in_package_data_and_manifest():
 
 
 _helm = shutil.which("helm")
+HELM_VALUES = (
+    "kafka.sasl.password=smoke",
+    "observability.otel.endpoint=http://collector:4318",
+)
+#: The settings of observability.otel.jobs, and what they become in the env.
+TRACE_SETTINGS = [
+    # 0 and false are settings; a blank slowJobSeconds is left out.
+    (
+        {"sampleRatio": "0", "keepErrors": "false"},
+        {"SAMPLE_RATIO": "0", "KEEP_ERRORS": "false", "STEPS": "true", "MAX_BUFFERED_SPANS": "500"},
+    ),
+    # A blank sampleRatio is left out: the standard OTEL_TRACES_SAMPLER_ARG decides.
+    (
+        {"slowJobSeconds": "30", "steps": "false", "maxBufferedSpans": "50"},
+        {
+            "KEEP_ERRORS": "true",
+            "SLOW_JOB_SECONDS": "30",
+            "STEPS": "false",
+            "MAX_BUFFERED_SPANS": "50",
+        },
+    ),
+]
 
 
-def _render(*values: str, chart: Path = HELM_DIR / "reflowfy") -> list[dict[str, Any]]:
-    """The objects the umbrella chart renders with these ``--set`` values."""
+def _render(chart: Path, *values: str) -> "subprocess.CompletedProcess[str]":
     assert _helm is not None
-    args = [_helm, "template", "smoke", str(chart)]
-    for value in ("kafka.sasl.password=smoke", *values):
-        args += ["--set", value]
-    rendered = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    command = [_helm, "template", "smoke", str(chart), "--set", ",".join(values)]
+    return subprocess.run(command, capture_output=True, text=True, timeout=120)
+
+
+def _scraped(rules: List[Dict[str, Any]], pod: Dict[str, str]) -> Optional[Dict[str, str]]:
+    """The target Prometheus's relabelling makes of a pod's discovered labels, or None."""
+    labels = dict(pod)
+    for rule in rules:
+        value = ";".join(labels.get(name, "") for name in rule["source_labels"])
+        match = re.fullmatch(str(rule.get("regex", "(.*)")), value)
+        action = rule.get("action", "replace")
+        if action == "replace" and match:
+            # "$$" is the collector's escape for Prometheus's own "$"
+            made = str(rule.get("replacement", "$$1")).replace("$$1", match[1])
+            labels[rule["target_label"]] = made
+        elif action != "replace" and bool(match) != (action == "keep"):
+            return None
+    return labels
+
+
+def _check_telemetry(chart: Path) -> None:
+    """The umbrella chart with its collector on: one of its own, closed, finding each
+    service's metrics port, and refused without what it needs."""
+    on = ("kafka.sasl.password=smoke", "telemetry.enabled=true")
+    ready = (*on, "analytics.enabled=true", "clickhouse.endpoint=http://ch:8123")
+    for values, said in (
+        (on, "telemetry.enabled needs analytics.enabled"),
+        ((*ready, "observability.otel.endpoint=http://apm:4318"), "a collector of its own"),
+    ):
+        refused = _render(chart, *values)
+        assert refused.returncode != 0 and said in refused.stderr, refused.stderr
+
+    collector_user = ("clickhouse.users.collector=otel", "clickhouse.collectorPassword=pw")
+    rendered = _render(chart, *ready, *collector_user)
+    assert rendered.returncode == 0, rendered.stderr
+    documents = [d for d in yaml.safe_load_all(rendered.stdout) if d]
+    named = {(d["kind"], d["metadata"]["name"]): d for d in documents}
+    name = "smoke-otel-collector"
+    assert named[("Secret", name)]["data"]["token"]
+    assert set(named[("Secret", "smoke-clickhouse")]["data"]) == {"collector-password"}
+
+    def env_of(deployment: Dict[str, Any]) -> Dict[str, Any]:
+        [container] = deployment["spec"]["template"]["spec"]["containers"]
+        return {e["name"]: e.get("value", e.get("valueFrom")) for e in container["env"]}
+
+    token = {"secretKeyRef": {"name": name, "key": "token"}}
+    collector = env_of(named[("Deployment", name)])
+    assert collector["OTLP_TOKEN"] == token and collector["CLICKHOUSE_USER"] == "otel"
+    password = collector["CLICKHOUSE_PASSWORD"]["secretKeyRef"]
+    assert (password["name"], password["key"]) == ("smoke-clickhouse", "collector-password")
+
+    config = yaml.safe_load(named[("ConfigMap", name)]["data"]["config.yaml"])
+    http = config["receivers"]["otlp"]["protocols"]["http"]
+    assert http["auth"] == {"authenticator": "bearertokenauth"}
+    assert config["exporters"]["clickhouse"]["create_schema"] is False
+    assert named[("Service", name)]["spec"]["ports"][0]["port"] == 4318
+
+    [scrape] = config["receivers"]["prometheus"]["config"]["scrape_configs"]
+    found: Dict[str, str] = {}
+    for deployment in (d for d in documents if d["kind"] == "Deployment"):
+        template = deployment["spec"]["template"]
+        pod = {
+            "__meta_kubernetes_pod_label_" + re.sub(r"[^a-zA-Z0-9_]", "_", key): value
+            for key, value in template["metadata"]["labels"].items()
+        }
+        pod.update(
+            __meta_kubernetes_pod_phase="Running",
+            __meta_kubernetes_pod_container_init="false",
+            __meta_kubernetes_pod_ip="10.0.0.1",
+            __meta_kubernetes_pod_name="pod-1",
+        )
+        target = _scraped(scrape["relabel_configs"], pod)
+        if target is None:
+            continue
+        found[target["job"]] = target["__address__"]
+        assert target["instance"] == "pod-1"
+        # The port it scrapes is one the service's container listens on.
+        [container] = template["spec"]["containers"]
+        ports = [f"10.0.0.1:{p['containerPort']}" for p in container["ports"]]
+        assert target["__address__"] in ports, (target, ports)
+        sent = env_of(deployment)
+        assert sent["OTEL_EXPORTER_OTLP_ENDPOINT"] == f"http://{name}:4318"
+        assert sent["OTLP_TOKEN"] == token
+        assert sent["OTEL_EXPORTER_OTLP_HEADERS"] == "authorization=Bearer%20$(OTLP_TOKEN)"
+        finished = {**pod, "__meta_kubernetes_pod_phase": "Succeeded"}
+        assert _scraped(scrape["relabel_configs"], finished) is None
+    assert set(found) == {"api", "reflow-manager", "worker"}
+
+
+def _objects(*values: str, chart: Path = HELM_DIR / "reflowfy") -> list[dict[str, Any]]:
+    """The objects the umbrella chart renders with these ``--set`` values."""
+    rendered = _render(chart, "kafka.sasl.password=smoke", *values)
     assert rendered.returncode == 0, rendered.stderr
     return [d for d in yaml.safe_load_all(rendered.stdout) if d]
 
 
 def _ingress(*values: str) -> list[dict[str, Any]]:
-    return [d for d in _render(*values) if d["kind"] == "Ingress"]
+    return [d for d in _objects(*values) if d["kind"] == "Ingress"]
 
 
 def _check_the_ingress_renders_only_for_the_hosts_given() -> None:
@@ -156,7 +265,7 @@ def _check_the_notes_give_the_addresses_and_warn_about_a_missing_secret(tmp_path
     )
 
     def text(*values: str) -> str:
-        docs = _render(*values, chart=chart)
+        docs = _objects(*values, chart=chart)
         return next(d["data"]["text"] for d in docs if d["metadata"]["name"] == "notes")
 
     plain = text()
@@ -181,10 +290,35 @@ def _service_pods() -> dict[str, dict[str, Any]]:
     """The pod specs of the two Deployments an Ingress or a Route sends requests to."""
     specs = {
         d["metadata"]["name"]: d["spec"]["template"]["spec"]
-        for d in _render()
+        for d in _objects()
         if d["kind"] == "Deployment"
     }
     return {name: specs[name] for name in ("smoke-api", "smoke-reflow-manager")}
+
+
+def _check_the_users_variables_reach_every_service() -> None:
+    """``deploy --env-from-secret`` (extraEnvFrom) and extraEnv, in each service's container."""
+    services = {"smoke-api", "smoke-reflow-manager", "smoke-worker"}
+
+    def containers(*values: str) -> dict[str, dict[str, Any]]:
+        deployments = [d for d in _objects(*values) if d["kind"] == "Deployment"]
+        pods = {d["metadata"]["name"]: d["spec"]["template"]["spec"] for d in deployments}
+        assert services <= set(pods)
+        return {name: pods[name]["containers"][0] for name in services}
+
+    given = containers(
+        "extraEnvFrom[0].secretRef.name=reflowfy-pipelines",
+        "extraEnv[0].name=ORDERS_TABLE",
+        "extraEnv[0].value=orders",
+        "observability.logLevel=DEBUG",
+    )
+    for name, container in given.items():
+        assert container["envFrom"] == [{"secretRef": {"name": "reflowfy-pipelines"}}], name
+        env = [(e["name"], e.get("value")) for e in container["env"]]
+        assert env.count(("ORDERS_TABLE", "orders")) == 1, name
+        assert [value for key, value in env if key == "LOG_LEVEL"] == ["DEBUG"], name
+    for name, container in containers().items():
+        assert "envFrom" not in container, name
 
 
 def _redirect_location(app: Any, path: str) -> str:
@@ -222,33 +356,50 @@ def _check_redirects_keep_https_behind_a_tls_proxy(monkeypatch: pytest.MonkeyPat
 
 
 def _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go() -> None:
-    """Without the wait every deploy answered 502 for a second or two."""
+    """Without the wait every deploy answered 502 for a second or two. The pod then has the
+    time its service needs to stop: uvicorn's for the API; for the manager, handing its runs
+    over (RUN_STOP_TIMEOUT_SECONDS) and its hooks (HOOK_TIMEOUT_SECONDS + 5)."""
+    grace = {"smoke-api": 35, "smoke-reflow-manager": 120}
+    stopping = {"smoke-api": 30, "smoke-reflow-manager": 20 + 60 + 5}
     for name, pod in _service_pods().items():
         command = pod["containers"][0]["lifecycle"]["preStop"]["exec"]["command"]
         assert command[0] == "sleep", name
-        assert pod["terminationGracePeriodSeconds"] == 30 + int(command[1]), name
+        assert pod["terminationGracePeriodSeconds"] == grace[name], name
+        assert grace[name] >= int(command[1]) + stopping[name], name
 
 
 @pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
 @pytest.mark.parametrize("chart", CHART_DIRS, ids=lambda p: p.name)
-def test_helm_lint_and_template(chart: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+@pytest.mark.parametrize("jobs, env", TRACE_SETTINGS, ids=["zeros", "blank-ratio"])
+def test_helm_lint_and_template(
+    chart: Path,
+    jobs: Dict[str, str],
+    env: Dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
     assert _helm is not None
     lint = subprocess.run([_helm, "lint", str(chart)], capture_output=True, text=True, timeout=120)
     assert lint.returncode == 0, lint.stdout + lint.stderr
     # The umbrella chart refuses to render with SASL on (its default) and no password,
     # by design; give it one. Subcharts ignore the value.
-    rendered = subprocess.run(
-        [_helm, "template", "smoke", str(chart), "--set", "kafka.sasl.password=smoke"],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    values = [*HELM_VALUES, *(f"observability.otel.jobs.{k}={v}" for k, v in jobs.items())]
+    rendered = _render(chart, *values)
     assert rendered.returncode == 0, rendered.stdout + rendered.stderr
     assert re.search(r"^kind: ", rendered.stdout, re.MULTILINE)
+    found = re.findall(r"- name: REFLOWFY_TRACE_(\w+)\n\s+value: \"(.*)\"", rendered.stdout)
     if chart.name == "reflowfy":
         _check_the_ingress_renders_only_for_the_hosts_given()
+        assert dict(found) == env and len(set(found)) == len(env)
+        # The console's log links: only the API, and only when set.
+        assert "KIBANA_URL" not in rendered.stdout
+        linked = _render(chart, *values, "observability.kibanaUrl=https://kibana.example")
+        assert linked.stdout.count("- name: KIBANA_URL") == 1
+        assert re.search(r"KIBANA_URL\n\s+value: \"https://kibana.example\"", linked.stdout)
+        _check_telemetry(chart)
         _check_redirects_keep_https_behind_a_tls_proxy(monkeypatch)
         _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go()
+        _check_the_users_variables_reach_every_service()
         _check_the_notes_give_the_addresses_and_warn_about_a_missing_secret(tmp_path)
 
 

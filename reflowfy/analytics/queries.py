@@ -1,0 +1,913 @@
+"""What the ``/analytics/*`` routes ask ClickHouse: one function per answer, each a fixed
+statement whose values are server-side parameters (``{pipeline:String}``). Nothing a
+request holds becomes SQL: a metric or an interval picks a fragment from the tables
+below, and the database name is the deployment's setting.
+
+Every read is bounded: a time range (:class:`TimeRange`, at most
+``AnalyticsSettings.range_days``), a row limit, keyset cursors for lists, and the
+client's ClickHouse settings (``client.reader_settings``: read-only, its time and result
+rows capped).
+
+``executions`` and ``pipeline_starts`` are read ``FINAL``: a run reopened by
+``/retry-failed`` is copied again when it ends, and a child-run request each time its
+status moves; the latest copy is the row. The job tables hold one row per finished
+attempt and are read as stored.
+"""
+
+import base64
+import binascii
+import logging
+import math
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from itertools import zip_longest
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
+
+from reflowfy.analytics.client import QueryClient
+from reflowfy.analytics.facts import SKIPPED
+from reflowfy.core.secrets import mask_error_text
+from reflowfy.observability import metrics
+from reflowfy.store.states import ExecutionState, JobState
+
+logger = logging.getLogger(__name__)
+
+Row = Dict[str, Any]
+
+#: The rows a list answers with at most, and by default.
+MAX_PAGE = 200
+DEFAULT_PAGE = 50
+#: Child runs a lineage answer lists at most.
+MAX_LINEAGE = 500
+#: Points a time series answers with at most.
+MAX_POINTS = 2000
+
+#: ``interval`` -> seconds. One hour or more reads the hourly rollup.
+INTERVALS: Dict[str, int] = {
+    "5m": 300,
+    "15m": 900,
+    "1h": 3600,
+    "6h": 21_600,
+    "1d": 86_400,
+}
+HOUR = 3600
+
+#: ``metric`` -> (expression over the hourly rollup, over job_outcomes, outcome filter).
+METRICS: Dict[str, Tuple[str, str, Optional[str]]] = {
+    "jobs": ("countMerge(jobs)", "count()", None),
+    "records_out": ("sumMerge(records_output)", "sum(records_output)", None),
+    "failures": ("countMerge(jobs)", "count()", JobState.FAILED),
+    "p95_duration": (
+        "quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_ms)[2]",
+        "quantileTDigest(0.95)(duration_ms)",
+        None,
+    ),
+}
+
+
+#: What a run's row in a list holds, as ``history_execution`` reads it.
+RUN_COLUMNS = """execution_id, pipeline_name, state, triggered_by, mode,
+       parent_execution_id, depth, total_jobs, jobs_completed, jobs_failed,
+       jobs_deduplicated, jobs_skipped, records_in, records_out, records_skipped, records_deduplicated,
+       error_message, created_at, started_at, completed_at"""
+
+
+class QueryError(RuntimeError):
+    """A request the history cannot answer as asked (a 422)."""
+
+
+class HistoryUnavailable(RuntimeError):
+    """ClickHouse did not answer (a 503); the cause is chained."""
+
+
+@dataclass(frozen=True)
+class TimeRange:
+    """``[start, end)`` in UTC."""
+
+    start: datetime
+    end: datetime
+
+    @classmethod
+    def of(
+        cls,
+        start: Optional[datetime],
+        end: Optional[datetime],
+        max_days: int,
+        now: Optional[datetime] = None,
+    ) -> "TimeRange":
+        """``end`` defaults to now, ``start`` to a day before it. A range that is empty or
+        wider than ``max_days``, or a time no history can hold, is a :class:`QueryError`."""
+        end = _asked(end) if end is not None else (now or datetime.now(timezone.utc))
+        start = _asked(start) if start is not None else end - timedelta(days=1)
+        if start >= end:
+            raise QueryError("from must be before to")
+        if end - start > timedelta(days=max_days):
+            raise QueryError(f"the range is at most {max_days} days (the history kept)")
+        return cls(start, end)
+
+    def params(self) -> Dict[str, Any]:
+        return {"start": at(self.start), "end": at(self.end)}
+
+    def window(self) -> Dict[str, str]:
+        return {"start": iso(self.start), "end": iso(self.end)}
+
+
+def at(moment: datetime) -> str:
+    """A time as a ``DateTime64(3, 'UTC')`` parameter: text, which the server parses to
+    the millisecond whatever the client's version (a ``datetime`` was sent to the second
+    by older clickhouse-connect releases, and a cursor then skipped the rest of it)."""
+    return _aware(moment).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+
+def _aware(moment: datetime) -> datetime:
+    """A time given without a zone is UTC (the database's clock is)."""
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+#: The years a request may name: what ``DateTime64(3)`` holds, from the epoch on.
+YEARS = range(1970, 2299)
+
+
+def _asked(moment: datetime) -> datetime:
+    """A time of a request in UTC; a :class:`QueryError` for one out of ``YEARS`` (at the
+    ends of the calendar the conversion itself overflows)."""
+    if moment.year not in YEARS:
+        raise QueryError(f"times are from {YEARS.start} to {YEARS.stop - 1}")
+    return _aware(moment)
+
+
+def to_ms(moment: datetime) -> datetime:
+    """``moment`` in UTC at ClickHouse's precision (``DateTime64(3)``), so a Postgres time
+    orders and pages like the copy history holds."""
+    moment = _aware(moment)
+    return moment.replace(microsecond=moment.microsecond // 1000 * 1000)
+
+
+def iso(moment: datetime) -> str:
+    return _aware(moment).isoformat()
+
+
+def _maybe_iso(moment: Any) -> Optional[str]:
+    return None if moment is None else iso(moment)
+
+
+def _blank_none(value: Any) -> Optional[str]:
+    return None if value in (None, "") else str(value)
+
+
+def float_or_none(value: Any) -> Optional[float]:
+    """A ClickHouse aggregate as a float; None for an empty one (``nan``)."""
+    number = float(value)
+    return None if math.isnan(number) else number
+
+
+class Queries:
+    """The statements, over one database. ``client_factory`` makes a client per call: a
+    clickhouse-connect client runs one query at a time, and the routes run in threads:
+    one ``Queries`` (and so one client, made by its first read) per request, closed with
+    ``close()``."""
+
+    def __init__(self, database: str, client_factory: Callable[[], QueryClient]) -> None:
+        self.db = database
+        self._client_factory = client_factory
+        self._client: Optional[QueryClient] = None
+
+    def close(self) -> None:
+        """Close the client the answers were read with (made by the first read)."""
+        client, self._client = self._client, None
+        if client is not None:
+            client.close()
+
+    def rows(self, name: str, sql: str, parameters: Mapping[str, Any]) -> List[Row]:
+        started = time.monotonic()
+        try:
+            if self._client is None:
+                self._client = self._client_factory()
+            rows = self._client.query_named(sql.replace("{db}", self.db), dict(parameters))
+        except Exception as exc:
+            self.close()
+            raise self._unavailable(name, exc) from exc
+        seconds = time.monotonic() - started
+        metrics.analytics_query_seconds.labels(query=name).observe(seconds)
+        logger.debug(
+            "History query %s: %d rows in %.3fs",
+            name,
+            len(rows),
+            seconds,
+            extra={
+                "event": "analytics_query",
+                "query": name,
+                "rows": len(rows),
+                "duration_seconds": round(seconds, 4),
+            },
+        )
+        return rows
+
+    @staticmethod
+    def _unavailable(name: str, exc: BaseException) -> HistoryUnavailable:
+        """ClickHouse did not answer ``name``: counted and logged by the error's type (its
+        message may quote the statement's values)."""
+        metrics.analytics_query_errors_total.labels(query=name).inc()
+        logger.warning(
+            "History query %s failed (%s)",
+            name,
+            type(exc).__name__,
+            extra={
+                "event": "analytics_query_failed",
+                "query": name,
+                "error_type": type(exc).__name__,
+            },
+        )
+        return HistoryUnavailable(f"ClickHouse did not answer ({type(exc).__name__})")
+
+    # ----- across pipelines ---------------------------------------------------------
+
+    def overview(self, window: TimeRange) -> Dict[str, Any]:
+        hourly = self.rows(
+            "overview",
+            """SELECT hour, outcome, countMerge(jobs) AS jobs,
+       sumMerge(records_output) AS records_out
+FROM {db}.pipeline_hourly
+WHERE hour >= toStartOfHour({start:DateTime64(3, 'UTC')})
+  AND hour < {end:DateTime64(3, 'UTC')}
+GROUP BY hour, outcome
+ORDER BY hour""",
+            window.params(),
+        )
+        failing = self.rows(
+            "overview_failing",
+            """SELECT pipeline_name, countMerge(jobs) AS failures
+FROM {db}.pipeline_hourly
+WHERE hour >= toStartOfHour({start:DateTime64(3, 'UTC')})
+  AND hour < {end:DateTime64(3, 'UTC')}
+  AND outcome = {failed:String}
+GROUP BY pipeline_name
+ORDER BY failures DESC, pipeline_name
+LIMIT 10""",
+            {**window.params(), "failed": JobState.FAILED},
+        )
+        by_outcome: Dict[str, int] = {}
+        hours: Dict[str, Dict[str, Any]] = {}
+        records_out = 0
+        for row in hourly:
+            outcome, jobs = str(row["outcome"]), int(row["jobs"])
+            by_outcome[outcome] = by_outcome.get(outcome, 0) + jobs
+            bucket = hours.setdefault(
+                iso(row["hour"]), {"hour": iso(row["hour"]), "jobs": {}, "records_out": 0}
+            )
+            bucket["jobs"][outcome] = jobs
+            bucket["records_out"] += int(row["records_out"])
+            records_out += int(row["records_out"])
+        total = sum(by_outcome.values())
+        failures = by_outcome.get(JobState.FAILED, 0)
+        return {
+            "window": window.window(),
+            "jobs": total,
+            "jobs_by_outcome": by_outcome,
+            "records_out": records_out,
+            "failures": failures,
+            "success_rate": round(1 - failures / total, 4) if total else None,
+            "top_failing": [
+                {"pipeline": str(r["pipeline_name"]), "failures": int(r["failures"])}
+                for r in failing
+            ],
+            "hourly": list(hours.values()),
+        }
+
+    def pipelines(self, window: TimeRange) -> Dict[str, Any]:
+        runs = self.rows(
+            "pipelines_runs",
+            """SELECT pipeline_name, state, count() AS runs,
+       sum(records_in) AS records_in, sum(records_out) AS records_out,
+       max(completed_at) AS last_run_at
+FROM {db}.executions FINAL
+WHERE completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
+GROUP BY pipeline_name, state""",
+            window.params(),
+        )
+        last = self.rows(
+            "pipelines_last",
+            """SELECT pipeline_name, argMax(state, completed_at) AS last_state
+FROM {db}.executions FINAL
+WHERE completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
+GROUP BY pipeline_name""",
+            window.params(),
+        )
+        jobs = self.rows(
+            "pipelines_jobs",
+            """SELECT pipeline_name, toStartOfDay(hour) AS day, countMerge(jobs) AS jobs,
+       quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_ms) AS q
+FROM {db}.pipeline_hourly
+WHERE hour >= toStartOfHour({start:DateTime64(3, 'UTC')})
+  AND hour < {end:DateTime64(3, 'UTC')}
+GROUP BY pipeline_name, day
+ORDER BY day""",
+            window.params(),
+        )
+        spread = self.rows(
+            "pipelines_spread",
+            """SELECT pipeline_name, quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_ms) AS q
+FROM {db}.pipeline_hourly
+WHERE hour >= toStartOfHour({start:DateTime64(3, 'UTC')})
+  AND hour < {end:DateTime64(3, 'UTC')}
+GROUP BY pipeline_name""",
+            window.params(),
+        )
+        found: Dict[str, Dict[str, Any]] = {}
+
+        def entry(name: str) -> Dict[str, Any]:
+            return found.setdefault(
+                name,
+                {
+                    "pipeline": name,
+                    "runs": 0,
+                    "runs_by_state": {},
+                    "success_rate": None,
+                    "records_in": 0,
+                    "records_out": 0,
+                    "jobs": 0,
+                    "job_p50_ms": None,
+                    "job_p95_ms": None,
+                    "last_run_at": None,
+                    "last_state": None,
+                    "daily_jobs": [],
+                },
+            )
+
+        for row in runs:
+            item = entry(str(row["pipeline_name"]))
+            item["runs"] += int(row["runs"])
+            item["runs_by_state"][str(row["state"])] = int(row["runs"])
+            item["records_in"] += int(row["records_in"])
+            item["records_out"] += int(row["records_out"])
+            item["last_run_at"] = max(item["last_run_at"] or "", iso(row["last_run_at"]))
+        for row in last:
+            entry(str(row["pipeline_name"]))["last_state"] = str(row["last_state"])
+        for row in jobs:
+            item = entry(str(row["pipeline_name"]))
+            item["jobs"] += int(row["jobs"])
+            item["daily_jobs"].append({"day": iso(row["day"]), "jobs": int(row["jobs"])})
+        for row in spread:
+            item = entry(str(row["pipeline_name"]))
+            quantiles = cast(Sequence[Any], row["q"])
+            item["job_p50_ms"], item["job_p95_ms"] = float_or_none(quantiles[0]), float_or_none(
+                quantiles[1]
+            )
+        for item in found.values():
+            if item["runs"]:
+                completed = item["runs_by_state"].get(ExecutionState.COMPLETED, 0)
+                item["success_rate"] = round(completed / item["runs"], 4)
+        return {
+            "window": window.window(),
+            "pipelines": sorted(found.values(), key=lambda item: item["pipeline"]),
+        }
+
+    # ----- one pipeline -------------------------------------------------------------
+
+    def timeseries(
+        self, pipeline: str, metric: str, interval: str, window: TimeRange
+    ) -> Dict[str, Any]:
+        if metric not in METRICS:
+            raise QueryError(f"metric is one of {', '.join(METRICS)}")
+        if interval not in INTERVALS:
+            raise QueryError(f"interval is one of {', '.join(INTERVALS)}")
+        step = INTERVALS[interval]
+        if (window.end - window.start).total_seconds() / step > MAX_POINTS:
+            raise QueryError(f"at most {MAX_POINTS} points: a wider interval, or a shorter range")
+        rollup, raw, outcome = METRICS[metric]
+        params: Dict[str, Any] = {**window.params(), "pipeline": pipeline, "step": step}
+        only = ""
+        if outcome is not None:
+            only = "\n  AND outcome = {outcome:String}"
+            params["outcome"] = outcome
+        if step >= HOUR:
+            sql = f"""SELECT toStartOfInterval(hour, toIntervalSecond({{step:UInt32}})) AS at,
+       {rollup} AS value
+FROM {{db}}.pipeline_hourly
+WHERE pipeline_name = {{pipeline:String}}
+  AND hour >= toStartOfHour({{start:DateTime64(3, 'UTC')}})
+  AND hour < {{end:DateTime64(3, 'UTC')}}{only}
+GROUP BY at
+ORDER BY at"""
+        else:
+            sql = f"""SELECT toStartOfInterval(completed_at, toIntervalSecond({{step:UInt32}})) AS at,
+       {raw} AS value
+FROM {{db}}.job_outcomes
+WHERE pipeline_name = {{pipeline:String}}
+  AND completed_at >= {{start:DateTime64(3, 'UTC')}}
+  AND completed_at < {{end:DateTime64(3, 'UTC')}}{only}
+GROUP BY at
+ORDER BY at"""
+        rows = self.rows(f"timeseries_{metric}", sql, params)
+        return {
+            "window": window.window(),
+            "pipeline": pipeline,
+            "metric": metric,
+            "interval": interval,
+            "points": [{"at": iso(r["at"]), "value": float_or_none(r["value"])} for r in rows],
+        }
+
+    def errors(self, pipeline: str, window: TimeRange) -> Dict[str, Any]:
+        rows = self.rows(
+            "pipeline_errors",
+            """SELECT error_type, count() AS failures, uniqExact(job_id) AS failed_jobs,
+       uniqExact(execution_id) AS runs, min(completed_at) AS first_seen,
+       max(completed_at) AS last_seen,
+       argMax(error_message, completed_at) AS sample_message,
+       argMax(job_id, completed_at) AS sample_job_id,
+       argMax(execution_id, completed_at) AS sample_execution_id
+FROM {db}.job_outcomes
+WHERE pipeline_name = {pipeline:String}
+  AND completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
+  AND outcome = {failed:String}
+GROUP BY error_type
+ORDER BY failures DESC, error_type
+LIMIT 50""",
+            {**window.params(), "pipeline": pipeline, "failed": JobState.FAILED},
+        )
+        return {
+            "window": window.window(),
+            "pipeline": pipeline,
+            "errors": [
+                {
+                    "error_type": str(r["error_type"]) or "unknown",
+                    "failures": int(r["failures"]),
+                    "failed_jobs": int(r["failed_jobs"]),
+                    "runs": int(r["runs"]),
+                    "first_seen": iso(r["first_seen"]),
+                    "last_seen": iso(r["last_seen"]),
+                    "sample_message": mask_error_text(_blank_none(r["sample_message"])),
+                    "sample_job_id": str(r["sample_job_id"]),
+                    "sample_execution_id": str(r["sample_execution_id"]),
+                }
+                for r in rows
+            ],
+        }
+
+    def steps(self, pipeline: str, window: TimeRange) -> Dict[str, Any]:
+        rows = self.rows(
+            "pipeline_steps",
+            """SELECT step_name, mode, count() AS runs,
+       quantilesTDigest(0.5, 0.95, 0.99)(duration_ms) AS q,
+       sum(records_in) AS records_in, sum(records_out) AS records_out,
+       sum(records_skipped) AS records_skipped
+FROM {db}.job_steps
+WHERE pipeline_name = {pipeline:String}
+  AND completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
+GROUP BY step_name, mode
+ORDER BY q[2] DESC, step_name
+LIMIT 100""",
+            {**window.params(), "pipeline": pipeline},
+        )
+        steps: List[Dict[str, Any]] = []
+        for r in rows:
+            quantiles = cast(Sequence[Any], r["q"])
+            records_in = int(r["records_in"])
+            steps.append(
+                {
+                    "step": str(r["step_name"]),
+                    "mode": str(r["mode"]),
+                    "runs": int(r["runs"]),
+                    "p50_ms": float_or_none(quantiles[0]) or 0.0,
+                    "p95_ms": float_or_none(quantiles[1]) or 0.0,
+                    "p99_ms": float_or_none(quantiles[2]) or 0.0,
+                    "records_in": records_in,
+                    "records_out": int(r["records_out"]),
+                    "records_skipped": int(r["records_skipped"]),
+                    "skip_rate": (
+                        round(int(r["records_skipped"]) / records_in, 4) if records_in else None
+                    ),
+                }
+            )
+        return {"window": window.window(), "pipeline": pipeline, "steps": steps}
+
+    def skip_reasons(self, pipeline: str, window: TimeRange) -> Dict[str, Any]:
+        params = {**window.params(), "pipeline": pipeline}
+        records = self.rows(
+            "skip_reasons_records",
+            """SELECT step_name, reason, sum(n) AS count, max(completed_at) AS last_seen
+FROM {db}.job_steps
+ARRAY JOIN mapKeys(skip_reasons) AS reason, mapValues(skip_reasons) AS n
+WHERE pipeline_name = {pipeline:String}
+  AND completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
+GROUP BY step_name, reason
+ORDER BY count DESC, step_name, reason
+LIMIT 100""",
+            params,
+        )
+        jobs = self.rows(
+            "skip_reasons_jobs",
+            """SELECT skip_reason AS reason, count() AS count, max(completed_at) AS last_seen
+FROM {db}.job_outcomes
+WHERE pipeline_name = {pipeline:String}
+  AND completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
+  AND outcome = {skipped:String}
+GROUP BY reason
+ORDER BY count DESC, reason
+LIMIT 100""",
+            {**params, "skipped": SKIPPED},
+        )
+        return {
+            "window": window.window(),
+            "pipeline": pipeline,
+            "records": [
+                {
+                    "step": str(r["step_name"]),
+                    "reason": str(r["reason"]),
+                    "count": int(r["count"]),
+                    "last_seen": iso(r["last_seen"]),
+                }
+                for r in records
+            ],
+            "jobs": [
+                {
+                    "step": None,
+                    "reason": str(r["reason"]),
+                    "count": int(r["count"]),
+                    "last_seen": iso(r["last_seen"]),
+                }
+                for r in jobs
+            ],
+        }
+
+    # ----- runs ---------------------------------------------------------------------
+
+    def executions(
+        self,
+        window: TimeRange,
+        *,
+        pipeline: Optional[str],
+        states: Sequence[str],
+        triggered_by: Optional[str],
+        before: Optional[Tuple[datetime, str]],
+        limit: int,
+    ) -> List[Dict[str, Any]]:
+        """Finished runs created in the range, newest first (``created_at``, then id),
+        after ``before`` when given; ``limit`` rows at most."""
+        params: Dict[str, Any] = {
+            **window.params(),
+            "pipeline": pipeline or "",
+            "states": list(states),
+            "trigger": triggered_by or "",
+            "limit": limit,
+            "before_at": at(before[0] if before else window.end),
+            "before_id": before[1] if before else "",
+            "paged": 1 if before else 0,
+        }
+        rows = self.rows(
+            "executions",
+            """SELECT """ + RUN_COLUMNS + """
+FROM {db}.executions FINAL
+WHERE created_at >= {start:DateTime64(3, 'UTC')} AND created_at < {end:DateTime64(3, 'UTC')}
+  AND ({pipeline:String} = '' OR pipeline_name = {pipeline:String})
+  AND (empty({states:Array(String)}) OR has({states:Array(String)}, state))
+  AND ({trigger:String} = '' OR triggered_by = {trigger:String})
+  AND ({paged:UInt8} = 0
+       OR (created_at, execution_id)
+          < ({before_at:DateTime64(3, 'UTC')}, {before_id:String}))
+ORDER BY created_at DESC, execution_id DESC
+LIMIT {limit:UInt32}""",
+            params,
+        )
+        return [history_execution(r) for r in rows]
+
+    def execution(self, execution_id: str) -> Optional[Dict[str, Any]]:
+        rows = self.rows(
+            "execution",
+            """SELECT """ + RUN_COLUMNS + """
+FROM {db}.executions FINAL
+WHERE execution_id = {execution_id:String}
+LIMIT 1""",
+            {"execution_id": execution_id},
+        )
+        return history_execution(rows[0]) if rows else None
+
+    def execution_detail(self, execution: Mapping[str, Any]) -> Dict[str, Any]:
+        """The breakdown of a run :meth:`execution` found. ``pipeline_name`` is in every
+        filter: it leads the job table's sort key."""
+        params = {
+            "execution_id": execution["execution_id"],
+            "pipeline": execution["pipeline_name"],
+            "failed": JobState.FAILED,
+        }
+        latest = self.rows(
+            "execution_outcomes",
+            """SELECT outcome, count() AS jobs FROM (
+    SELECT job_id, argMax(outcome, completed_at) AS outcome
+    FROM {db}.job_outcomes
+    WHERE pipeline_name = {pipeline:String} AND execution_id = {execution_id:String}
+    GROUP BY job_id
+)
+GROUP BY outcome""",
+            params,
+        )
+        spread = self.rows(
+            "execution_spread",
+            """SELECT countIf(outcome = {failed:String}) AS failures,
+       min(duration_ms) AS min_ms, quantiles(0.5, 0.9, 0.99)(duration_ms) AS q,
+       max(duration_ms) AS max_ms, count() AS attempts
+FROM {db}.job_outcomes
+WHERE pipeline_name = {pipeline:String} AND execution_id = {execution_id:String}""",
+            params,
+        )
+        slowest = self.rows(
+            "execution_slowest",
+            """SELECT job_id, outcome, duration_ms, records_output, completed_at
+FROM {db}.job_outcomes
+WHERE pipeline_name = {pipeline:String} AND execution_id = {execution_id:String}
+ORDER BY duration_ms DESC, job_id
+LIMIT 10""",
+            params,
+        )
+        row = spread[0]  # an aggregate with no GROUP BY: always one row
+        attempts = int(row["attempts"])
+        quantiles = cast(Sequence[Any], row["q"])
+        return {
+            "execution": dict(execution),
+            "jobs_by_outcome": {str(r["outcome"]): int(r["jobs"]) for r in latest},
+            "failures": int(row["failures"]),
+            "durations": {
+                "min_ms": float_or_none(row["min_ms"]) if attempts else None,
+                "p50_ms": float_or_none(quantiles[0]) if attempts else None,
+                "p90_ms": float_or_none(quantiles[1]) if attempts else None,
+                "p99_ms": float_or_none(quantiles[2]) if attempts else None,
+                "max_ms": float_or_none(row["max_ms"]) if attempts else None,
+            },
+            "slowest_jobs": [
+                {
+                    "job_id": str(r["job_id"]),
+                    "outcome": str(r["outcome"]),
+                    "duration_ms": float(r["duration_ms"]),
+                    "records_output": int(r["records_output"]),
+                    "completed_at": iso(r["completed_at"]),
+                }
+                for r in slowest
+            ],
+        }
+
+    def execution_jobs(
+        self,
+        execution: Mapping[str, Any],
+        *,
+        outcome: Optional[str],
+        error_type: Optional[str],
+        before: Optional[Tuple[datetime, str]],
+        limit: int,
+    ) -> List[Dict[str, Any]]:
+        rows = self.rows(
+            "execution_jobs",
+            f"""SELECT {_JOB_FIELDS}
+FROM {{db}}.job_outcomes
+WHERE pipeline_name = {{pipeline:String}} AND execution_id = {{execution_id:String}}
+  AND ({{outcome:String}} = '' OR outcome = {{outcome:String}})
+  AND ({{error_type:String}} = '' OR error_type = {{error_type:String}})
+  AND ({{paged:UInt8}} = 0
+       OR (completed_at, job_id)
+          < ({{before_at:DateTime64(3, 'UTC')}}, {{before_id:String}}))
+ORDER BY completed_at DESC, job_id DESC
+LIMIT {{limit:UInt32}}""",
+            {
+                "execution_id": execution["execution_id"],
+                "pipeline": execution["pipeline_name"],
+                "outcome": outcome or "",
+                "error_type": error_type or "",
+                "paged": 1 if before else 0,
+                "before_at": at(before[0] if before else datetime.now(timezone.utc)),
+                "before_id": before[1] if before else "",
+                "limit": limit,
+            },
+        )
+        return [history_job(r) for r in rows]
+
+    def lineage(self, execution_id: str, max_depth: int) -> Dict[str, Any]:
+        """Every run started from ``execution_id``, level by level (one query a level, at
+        most ``max_depth``), :data:`MAX_LINEAGE` runs at most. A request's id is its child
+        run's, made from the job that asked: a run has one parent, so no run comes twice."""
+        children: List[Dict[str, Any]] = []
+        parents = [execution_id]
+        truncated = False
+        for _ in range(max_depth):
+            rows = self.rows(
+                "lineage",
+                """SELECT s.child_execution_id AS execution_id, s.parent_execution_id,
+       s.parent_job_id, s.target, s.status, s.records, s.depth, s.error,
+       e.state AS state
+FROM {db}.pipeline_starts AS s FINAL
+LEFT JOIN (
+    SELECT execution_id, state FROM {db}.executions FINAL
+    WHERE parent_execution_id IN {parents:Array(String)}
+) AS e ON e.execution_id = s.child_execution_id
+WHERE s.parent_execution_id IN {parents:Array(String)}
+ORDER BY s.depth, s.created_at, s.child_execution_id
+LIMIT {limit:UInt32}""",
+                {"parents": parents, "limit": MAX_LINEAGE - len(children) + 1},
+            )
+            level: List[str] = []
+            for r in rows:
+                child = str(r["execution_id"])
+                if len(children) == MAX_LINEAGE:
+                    truncated = True
+                    break
+                level.append(child)
+                children.append(
+                    {
+                        "execution_id": child,
+                        "parent_execution_id": str(r["parent_execution_id"]),
+                        "parent_job_id": str(r["parent_job_id"]),
+                        "pipeline": str(r["target"]),
+                        "status": str(r["status"]),
+                        "state": _blank_none(r["state"]),
+                        "records": int(r["records"]),
+                        "depth": int(r["depth"]),
+                        "error": mask_error_text(_blank_none(r["error"])),
+                    }
+                )
+            if truncated or not level:
+                break
+            parents = level
+        return {"execution_id": execution_id, "children": children, "truncated": truncated}
+
+    # ----- one job ------------------------------------------------------------------
+
+    def job(self, job_id: str, execution: Optional[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+        """Every finished attempt of ``job_id``, newest first, each with its steps. With
+        its run (``execution``) the read uses the tables' keys; without, it scans the
+        history for the id."""
+        where = "job_id = {job_id:String}"
+        params: Dict[str, Any] = {"job_id": job_id}
+        if execution is not None:
+            where += (
+                " AND pipeline_name = {pipeline:String}" " AND execution_id = {execution_id:String}"
+            )
+            params.update(
+                pipeline=execution["pipeline_name"], execution_id=execution["execution_id"]
+            )
+        attempts = self.rows(
+            "job",
+            f"""SELECT {_JOB_FIELDS}, error_traceback, error_history, step_retries,
+       started_pipelines, trace_id, trace_kept, error_trace_ids
+FROM {{db}}.job_outcomes
+WHERE {where}
+ORDER BY completed_at DESC
+LIMIT 20""",
+            params,
+        )
+        if not attempts:
+            return []
+        # The attempts name the job's run and when they ended: the steps are read by the
+        # table's keys, whichever way the job was found.
+        ended = [a["completed_at"] for a in attempts]
+        steps = self.rows(
+            "job_steps",
+            """SELECT completed_at, step_index, step_name, mode, concurrency, duration_ms,
+       records_in, records_out, records_skipped, skip_reasons
+FROM {db}.job_steps
+WHERE pipeline_name = {pipeline:String}
+  AND completed_at >= {first:DateTime64(3, 'UTC')}
+  AND completed_at <= {last:DateTime64(3, 'UTC')}
+  AND execution_id = {execution_id:String}
+  AND job_id = {job_id:String}
+ORDER BY completed_at DESC, step_index""",
+            {
+                "job_id": job_id,
+                "pipeline": attempts[0]["pipeline_name"],
+                "execution_id": attempts[0]["execution_id"],
+                "first": at(min(ended)),
+                "last": at(max(ended)),
+            },
+        )
+        by_attempt: Dict[str, List[Dict[str, Any]]] = {}
+        for s in steps:
+            by_attempt.setdefault(iso(s["completed_at"]), []).append(
+                {
+                    "index": int(s["step_index"]),
+                    "name": str(s["step_name"]),
+                    "mode": str(s["mode"]),
+                    "concurrency": None if s["concurrency"] is None else int(s["concurrency"]),
+                    "duration_ms": float(s["duration_ms"]),
+                    "records_in": int(s["records_in"]),
+                    "records_out": int(s["records_out"]),
+                    "records_skipped": int(s["records_skipped"]),
+                    "skip_reasons": {
+                        str(k): int(v)
+                        for k, v in cast(Mapping[Any, Any], s["skip_reasons"]).items()
+                    },
+                }
+            )
+        found: List[Dict[str, Any]] = []
+        for r in attempts:
+            attempt = history_job(r)
+            attempt.update(
+                error_traceback=mask_error_text(_blank_none(r["error_traceback"])),
+                error_history=[
+                    {**_error_entry(entry), "trace_id": _blank_none(trace_id)}
+                    # Rows copied before the column was added have no trace ids.
+                    for entry, trace_id in zip_longest(r["error_history"], r["error_trace_ids"])
+                ],
+                trace_id=_blank_none(r["trace_id"]),
+                trace_kept=bool(r["trace_kept"]),
+                step_retries=_counts(r["step_retries"]),
+                started_pipelines=_counts(r["started_pipelines"]),
+                steps=by_attempt.get(attempt["completed_at"], []),
+            )
+            found.append(attempt)
+        return found
+
+
+_JOB_FIELDS = """job_id, execution_id, pipeline_name, outcome, error_type, error_message,
+       attempts, retry_count, records_input, records_output, records_skipped,
+       records_deduplicated, destination_type, duration_ms, skip_reason, created_at,
+       completed_at"""
+
+
+def _error_entry(entry: Any) -> Dict[str, Any]:
+    """One ``error_history`` element: clickhouse-connect reads a named tuple as a dict
+    (``{type, message, at}``), a plain one as a tuple."""
+    if isinstance(entry, Mapping):
+        item = cast(Mapping[str, Any], entry)
+        kind, message, at = item.get("type"), item.get("message"), item.get("at")
+    else:
+        kind, message, at = cast(Sequence[Any], entry)
+    return {
+        "type": str(kind),
+        "message": mask_error_text(str(message)) or "",
+        "at": _maybe_iso(at),
+    }
+
+
+def _counts(value: Any) -> Dict[str, int]:
+    return {str(k): int(v) for k, v in cast(Mapping[Any, Any], value).items()}
+
+
+def history_execution(row: Mapping[str, Any]) -> Dict[str, Any]:
+    """A copied run under the names of ``GET /executions``, counted as that list counts.
+
+    The table keeps the jobs by history outcome, where a job dropped by ``SkipJob`` is
+    ``skipped`` and a deduplicated one is neither completed; the execution row's
+    ``jobs_completed`` (``execution.count_columns``) holds all three, so they are added
+    back: a run's numbers must not change when it moves from Postgres to the history.
+    """
+    deduplicated = int(row["jobs_deduplicated"])
+    return {
+        "execution_id": str(row["execution_id"]),
+        "pipeline_name": str(row["pipeline_name"]),
+        "state": str(row["state"]),
+        "source": "history",
+        "triggered_by": _blank_none(row["triggered_by"]),
+        "mode": _blank_none(row["mode"]),
+        "parent_execution_id": _blank_none(row["parent_execution_id"]),
+        "depth": int(row["depth"]),
+        "total_jobs": int(row["total_jobs"]),
+        "jobs_completed": int(row["jobs_completed"]) + int(row["jobs_skipped"]) + deduplicated,
+        "jobs_failed": int(row["jobs_failed"]),
+        "deduplicated_jobs": deduplicated,
+        "records_in": int(row["records_in"]),
+        "records_out": int(row["records_out"]),
+        "records_skipped": int(row["records_skipped"]),
+        "records_deduplicated": int(row["records_deduplicated"]),
+        "error_message": mask_error_text(_blank_none(row["error_message"])),
+        "created_at": iso(row["created_at"]),
+        "started_at": _maybe_iso(row["started_at"]),
+        "completed_at": _maybe_iso(row["completed_at"]),
+    }
+
+
+def history_job(row: Mapping[str, Any]) -> Dict[str, Any]:
+    return {
+        "job_id": str(row["job_id"]),
+        "execution_id": str(row["execution_id"]),
+        "pipeline_name": str(row["pipeline_name"]),
+        "outcome": str(row["outcome"]),
+        "error_type": _blank_none(row["error_type"]),
+        "error_message": mask_error_text(_blank_none(row["error_message"])),
+        "attempts": int(row["attempts"]),
+        "retry_count": int(row["retry_count"]),
+        "records_input": int(row["records_input"]),
+        "records_output": int(row["records_output"]),
+        "records_skipped": int(row["records_skipped"]),
+        "records_deduplicated": int(row["records_deduplicated"]),
+        "destination_type": _blank_none(row["destination_type"]),
+        "duration_ms": float(row["duration_ms"]),
+        "skip_reason": _blank_none(row["skip_reason"]),
+        "created_at": iso(row["created_at"]),
+        "completed_at": iso(row["completed_at"]),
+    }
+
+
+# ----- cursors ----------------------------------------------------------------------
+
+
+def encode_cursor(at: str, key: str) -> str:
+    """The position after a row (its time, ISO, and its id) as an opaque string."""
+    return base64.urlsafe_b64encode(f"{at}|{key}".encode()).decode().rstrip("=")
+
+
+def decode_cursor(cursor: str) -> Tuple[datetime, str]:
+    try:
+        text = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        at, _, key = text.partition("|")
+        return _asked(datetime.fromisoformat(at)), key
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        raise QueryError("cursor is not one an answer gave") from None

@@ -15,5 +15,8 @@ include Dockerfile.*
 include docker-compose.yml
 include docker-compose.*.yml
 
+# The built web console (scripts/build_ui.sh), served by the API at /ui
+recursive-include reflowfy/ui_dist *
+
 # PEP 561 marker
 include reflowfy/py.typed

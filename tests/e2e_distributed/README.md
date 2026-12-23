@@ -47,6 +47,7 @@ Pipelines: `dist_abstract`, `dist_abstract_es`, `dist_async`, `dist_per_record`,
 3. Run:
    ```bash
    export E2E_DIST_MANAGER_URL=http://localhost:8001 E2E_DIST_SINK_URL=http://localhost:8090
+   export E2E_DIST_API_URL=http://localhost:8000                      # default: the local Docker stack's, :8003
    uv run pytest tests/e2e_distributed -m "not chaos"                 # everything that is safe
    uv run pytest tests/e2e_distributed/test_abstract_pipelines.py &   # the two modules are independent:
    uv run pytest tests/e2e_distributed/test_push_pipelines.py     # run them side by side
@@ -61,6 +62,7 @@ Pipelines: `dist_abstract`, `dist_abstract_es`, `dist_async`, `dist_per_record`,
 ```bash
 export E2E_DIST_KILL_WORKER_CMD='oc delete pod -l app.kubernetes.io/component=worker --grace-period=0 --force --wait=false | head -1'
 export E2E_DIST_RESTART_MANAGER_CMD='oc delete pod -l app.kubernetes.io/component=reflow-manager --grace-period=0 --force'
+export E2E_DIST_SIGTERM_MANAGER_CMD='oc delete pod -l app.kubernetes.io/component=reflow-manager'  # SIGTERM, as a rollout
 uv run pytest tests/e2e_distributed -m chaos
 ```
 

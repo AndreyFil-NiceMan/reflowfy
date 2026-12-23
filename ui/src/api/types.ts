@@ -1,0 +1,284 @@
+// Shapes mirror the ReflowManager / API JSON (reflowfy/reflow_manager/app.py, stats_routes.py,
+// schedule_routes.py, dlq_routes.py). Fields the real API does not return yet are marked PLANNED.
+
+export type ExecutionState = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled'
+
+export type JobState =
+  | 'pending'
+  | 'dispatched'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'deduplicated'
+  | 'cancelled'
+
+export const JOB_STATES: JobState[] = [
+  'completed',
+  'deduplicated',
+  'running',
+  'dispatched',
+  'pending',
+  'failed',
+  'cancelled',
+]
+
+export type ExecutionMode = 'local' | 'distributed'
+
+export type ParamType = 'str' | 'int' | 'float' | 'bool' | 'date' | 'list' | 'dict'
+
+export interface PipelineParameter {
+  name: string
+  type: ParamType
+  required: boolean
+  description: string
+  default?: unknown
+  choices?: string[]
+}
+
+export interface JobRetryConfig {
+  max_retries: number
+  backoff_seconds: number
+  multiplier: number
+  max_backoff_seconds: number
+}
+
+export interface Schedule {
+  pipeline_name: string
+  schedule_name: string
+  cron: string
+  description: string
+  enabled: boolean
+  paused: boolean
+  paused_at: string | null
+  paused_reason: string | null
+  next_run_at: string
+  last_run_at: string | null
+  last_execution_id: string | null
+  last_state: ExecutionState | null
+  params: Record<string, unknown>
+  /** The next fire times, next_run_at first (`GET /schedules?upcoming=`); [] while paused. */
+  upcoming_runs?: string[]
+}
+
+export interface Pipeline {
+  name: string
+  folder: string
+  kind: 'pull' | 'push'
+  description: string
+  source: { type: string; summary: string }
+  destination: { type: string; summary: string }
+  transformations: { name: string; mode: 'batch' | 'per_record' | 'async' }[]
+  parameters: PipelineParameter[]
+  rate_limit: number | null
+  enable_duplicate_records: boolean
+  dedup_key: string | null
+  job_retry: JobRetryConfig | null
+  records_per_job: number | null
+  has_end_hook: boolean
+  schedules: Schedule[]
+  /** The API's typed run route (POST), e.g. /pipelines/billing/orders/run. */
+  run_path: string
+}
+
+export interface ChildRun {
+  execution_id: string
+  pipeline_name: string
+  status: 'pending' | 'started' | 'failed'
+  state: ExecutionState | null
+  records: number
+  depth: number
+}
+
+export interface Execution {
+  execution_id: string
+  pipeline_name: string
+  state: ExecutionState
+  /** null: the manager does not record it yet (BACKEND_GAPS P1). */
+  mode: ExecutionMode | null
+  /** null: not known (a live run with no parent, schedule or DLQ entry pointing at it). */
+  triggered_by: Trigger | null
+  created_at: string
+  started_at: string | null
+  completed_at: string | null
+  plan_complete: boolean
+  total_jobs: number
+  jobs: Record<JobState, number>
+  jobs_retry_scheduled: number
+  /** False for a live execution from before the manager kept record totals. */
+  records_known: boolean
+  records_in: number
+  records_out: number
+  records_skipped: number
+  records_deduplicated: number
+  rate_limit: number | null
+  in_flight: number
+  max_in_flight: number
+  checkpoints_total: number
+  checkpoints_done: number
+  depth: number
+  parent_execution_id: string | null
+  children: ChildRun[]
+  hooks: { fired_at: string | null; finished_at: string | null; error: string | null } | null
+  error_message: string | null
+  runtime_params: Record<string, unknown>
+  /** Jobs finished per minute, oldest first: `/stats` jobs_per_minute when live (the last 30
+   * minutes); until /stats answers, what the list polls saw. */
+  rate_history: number[]
+  /** The manager's `/stats` has been read: what is in flight and `rate_history` are known. A row of
+   * a list says neither. */
+  stats_read: boolean
+}
+
+/** What started a run: the manager's ExecutionTrigger values (executions.triggered_by). */
+export type Trigger = 'api' | 'schedule' | 'dlq' | 'pipeline_start' | 'run_pipeline'
+
+export interface StepStat {
+  name: string
+  /** The worker's StepMode (sync, async, per_record, …); 'batch' is the demo data's. */
+  mode: 'batch' | 'sync' | 'per_record' | 'async' | 'skipped' | 'route' | 'validate'
+  records_in: number
+  records_out: number
+  duration_ms: number
+  concurrency: number | null
+  skip_reasons: Record<string, number>
+}
+
+export interface ErrorHistoryEntry {
+  type: string
+  message: string
+  at: string
+}
+
+export interface Job {
+  job_id: string
+  execution_id: string
+  state: JobState
+  /** null: read from history, which does not keep it (nor the source slice). */
+  batch_number: number | null
+  attempts: number
+  created_at: string
+  updated_at: string
+  duration_ms: number | null
+  error_type: string | null
+  error_message: string | null
+  /** Where it was raised, cut and masked. */
+  error_traceback: string | null
+  source: { type: string; slice: string } | null
+  /** The job row's `job_payload` as the manager shows it; null where it is not kept. */
+  payload: Record<string, unknown> | null
+  /** Lists the job view was sent cut short (`/jobs?compact=true`): path → full length. */
+  payload_truncated: Record<string, number>
+  stats: {
+    records_fetched: number
+    records_sent: number
+    records_skipped: number
+    records_deduplicated: number
+    record_skip_reasons: Record<string, number>
+    steps: StepStat[]
+    step_retries: Record<string, number>
+    retry_count: number
+    /** The last run's trace, kept or not; null without tracing. */
+    trace_id: string | null
+    error_history: ErrorHistoryEntry[]
+    retry_scheduled: boolean
+    retry_in_seconds: number | null
+    skip_reason: string | null
+    started_pipelines: Record<string, { runs: number; records: number | null }>
+    destinations: number | null
+    /** The destination class the job sent to (several, comma-separated, for a fan-out). */
+    destination_type: string | null
+  }
+}
+
+export interface ErrorGroup {
+  error_type: string
+  /** What `/retry-failed?error_type=` calls the group: the type as stored, empty for the jobs
+   * without one (`error_type` is then read off a message). Null until the groups are read. */
+  retry_type: string | null
+  message: string
+  count: number
+  first_seen: string
+  last_seen: string
+  sample_job_id: string
+}
+
+export interface DlqJob {
+  job_id: string
+  pipeline_name: string
+  status: 'pending' | 'completed' | 'cancelled'
+  scheduled_for: string
+  created_at: string
+  reason: string
+  job_payload: Record<string, unknown>
+  execution_id: string | null
+}
+
+export interface ArchivedDlqJob {
+  job_id: string
+  pipeline_name: string
+  archived_at: string
+  outcome: 'completed' | 'cancelled' | 'failed'
+  reason: string
+  execution_id: string | null
+  job_payload: Record<string, unknown>
+}
+
+export type ServiceStatus = 'ok' | 'degraded' | 'down'
+
+export interface ServiceHealth {
+  name: string
+  status: ServiceStatus
+  detail: string
+}
+
+export interface ThroughputBucket {
+  at: string
+  completed: number
+  failed: number
+}
+
+export interface Overview {
+  services: ServiceHealth[]
+  workers: { online: number; busy: number; partitions: number }
+  jobs_last_24h: { completed: number; failed: number; deduplicated: number }
+  /** Null: not counted for this time by the deployment. */
+  records_last_24h: { in: number; out: number; skipped: number | null; deduplicated: number | null }
+  throughput: ThroughputBucket[]
+  incident: { at: string; label: string } | null
+  failures_by_type: { error_type: string; count: number; pipelines: string[] }[]
+}
+
+/** One part of GET /system/health: manager, postgres, kafka (distributed) or workers. */
+export interface HealthComponent {
+  name: string
+  status: ServiceStatus
+  detail: string
+}
+
+/** A worker process's row (distributed mode), as the manager judges it. */
+export interface WorkerProcess {
+  worker_id: string
+  hostname: string
+  version: string
+  status: 'online' | 'stale' | 'stopped'
+  started_at: string | null
+  heartbeat_at: string | null
+  partitions: number[]
+  current_job_id: string | null
+  current_execution_id: string | null
+  /** Deliveries by outcome (completed, failed, redelivered, superseded, ...). */
+  job_outcomes: Record<string, number>
+}
+
+/** GET /system/health. */
+export interface SystemHealth {
+  status: ServiceStatus
+  checked_at: string | null
+  mode: ExecutionMode
+  components: HealthComponent[]
+  workers: WorkerProcess[]
+  /** The workers component's counts; zero in local mode. */
+  online: number
+  busy: number
+  partitions: number
+}
