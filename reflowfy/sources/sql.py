@@ -450,21 +450,22 @@ def _int_id(id_column: str, value: Any) -> int:
 #: How long to wait for a database to accept a connection, unless the source says.
 CONNECT_TIMEOUT_SECONDS = 10
 
+# libpq: no connect timeout, and the system's keepalives (two hours idle on Linux). A host
+# that vanishes is noticed in about a minute with these.
+_LIBPQ_DEFAULTS: Dict[str, Any] = {
+    "connect_timeout": CONNECT_TIMEOUT_SECONDS,
+    "keepalives": 1,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+}
+# No keepalive settings in either driver.
+_MYSQL_DEFAULTS: Dict[str, Any] = {"connect_timeout": CONNECT_TIMEOUT_SECONDS}
 _CONNECT_DEFAULTS: Dict[str, Dict[str, Any]] = {
-    # libpq: no connect timeout, and the system's keepalives (two hours idle on Linux). A
-    # host that vanishes is noticed in about a minute with these.
-    **dict.fromkeys(
-        ("psycopg2", "psycopg"),
-        {
-            "connect_timeout": CONNECT_TIMEOUT_SECONDS,
-            "keepalives": 1,
-            "keepalives_idle": 30,
-            "keepalives_interval": 10,
-            "keepalives_count": 3,
-        },
-    ),
-    # Neither takes keepalive settings.
-    **dict.fromkeys(("mysqldb", "pymysql"), {"connect_timeout": CONNECT_TIMEOUT_SECONDS}),
+    "psycopg2": _LIBPQ_DEFAULTS,
+    "psycopg": _LIBPQ_DEFAULTS,
+    "mysqldb": _MYSQL_DEFAULTS,
+    "pymysql": _MYSQL_DEFAULTS,
 }
 
 

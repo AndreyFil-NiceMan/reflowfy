@@ -133,8 +133,11 @@ async def open_runs(count: int) -> List[str]:
 
 
 async def restart(http: httpx.AsyncClient, runs: List[str]) -> None:
-    subprocess.run(["docker", "kill", CONTAINER], capture_output=True)
-    subprocess.run(["docker", "start", CONTAINER], capture_output=True)
+    for command in ("kill", "start"):
+        docker = await asyncio.create_subprocess_exec(
+            "docker", command, CONTAINER, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        await docker.wait()
     while (await timed(http, "GET", "/health"))["status"] != 200:
         await asyncio.sleep(1)
     await asyncio.sleep(40)

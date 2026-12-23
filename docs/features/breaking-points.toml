@@ -579,7 +579,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_sources_lossless.py::test_fractional_ids_below_zero_are_all_read",
 ]
-e2e_exempt = { "reflowfy/sources/sql.py:479" = "PGCONNECT_TIMEOUT is not set in the stack's containers; unit-tested (test_libpqs_own_connect_timeout_variable_is_left_alone)" }
+e2e_exempt = { "reflowfy/sources/sql.py:480" = "PGCONNECT_TIMEOUT is not set in the stack's containers; unit-tested (test_libpqs_own_connect_timeout_variable_is_left_alone)" }
 [cover.observability]
 none = "A database that never answers is now an ordinary SourceError on the job; refused ids fail planning with a message naming the column."
 
