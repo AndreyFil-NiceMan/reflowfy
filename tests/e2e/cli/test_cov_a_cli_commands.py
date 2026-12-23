@@ -561,7 +561,9 @@ def test_deploy_keeps_the_disk_of_an_existing_database(project, tmp_path):
     kept, ran = run_with("old", kubectl=asks)
     assert f"{size}=1Gi" in ran and "Keeping the database's 1Gi disk" in flat(kept), str(kept)
     new, ran = run_with("new", kubectl="exit 0")
-    assert size not in ran and "existing database" not in flat(new), str(new)
+    assert (
+        size not in ran and "Keeping" not in flat(new) and "Could not check" not in flat(new)
+    ), str(new)
     for name, body, reason in (
         ("denied", "echo forbidden >&2; exit 1", "(forbidden)"),
         ("odd", "echo pods", "(unexpected answer: pods)"),

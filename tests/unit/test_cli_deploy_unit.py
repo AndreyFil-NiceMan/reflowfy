@@ -79,6 +79,7 @@ def calls(monkeypatch, tmp_path) -> List[Dict[str, Any]]:
 
     monkeypatch.setattr(deploy_mod.subprocess, "run", fake_run)
     monkeypatch.delenv("HELM_KUBECONTEXT", raising=False)
+    monkeypatch.setattr(deploy_mod, "ask_cluster", utils.ask_cluster)
     cluster_answers(monkeypatch)  # no database in the namespace yet
     return recorded
 
@@ -725,7 +726,7 @@ class TestExistingDatabase:
     def test_a_new_database_gets_the_charts_default(self, calls):
         result = deploy(*BASE)
         assert result.exit_code == 0 and self.SIZE not in set_map(calls[0]["cmd"])
-        assert "disk" not in result.output
+        assert "Keeping" not in result.output
 
     def test_the_cluster_helm_changes_is_asked(self, calls, monkeypatch):
         asked = cluster_answers(monkeypatch, stdout="1Gi")

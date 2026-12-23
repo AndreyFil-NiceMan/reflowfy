@@ -11,6 +11,7 @@ unit = [
     "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_a_new_database_gets_the_charts_default",
     "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_the_cluster_helm_changes_is_asked",
     "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_an_external_database_is_not_looked_for",
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_when_it_cannot_be_read_the_deploy_goes_on_with_a_warning",
     "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_without_kubectl_oc_is_asked",
     "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_no_client_or_one_that_hangs",
 ]

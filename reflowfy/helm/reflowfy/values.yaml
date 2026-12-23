@@ -66,7 +66,8 @@ postgresql:
         memory: 4Gi
     persistence:
       enabled: true
-      # Existing StatefulSet claims require a separate volume migration or resize.
+      # Kubernetes refuses another size on an existing database. `reflowfy deploy` keeps the size
+      # it has; with a plain `helm upgrade`, set the size yourself.
       size: 10Gi
     # OpenShift compatible
     podSecurityContext:

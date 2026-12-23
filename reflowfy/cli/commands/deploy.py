@@ -70,6 +70,7 @@ def existing_database_disk(namespace: str) -> Optional[str]:
     (1Gi until 1.1.16, 10Gi since) made the upgrade fail half way. Read from the cluster, not
     from Helm: after such a failure Helm's last release names the size that was refused.
     """
+    console.print("🔎 Looking for an existing database...", style="dim")
     answer, problem = ask_cluster(
         ["get", "statefulset", f"{RELEASE}-postgresql", "-n", namespace, "--ignore-not-found"]
         + ["-o", "jsonpath={.spec.volumeClaimTemplates[0].spec.resources.requests.storage}"]
@@ -82,7 +83,7 @@ def existing_database_disk(namespace: str) -> Optional[str]:
         problem = f"unexpected answer: {answer[:80]}"
     console.print(
         f"⚠️  Could not check for an existing database ({problem}). If this release has one with "
-        "another disk size than the chart's, Helm will refuse the upgrade.",
+        "another disk size than the chart's, the upgrade fails half way.",
         style="yellow",
         markup=False,
     )
@@ -495,10 +496,6 @@ def register(app: typer.Typer) -> None:
         # PostgreSQL configuration
         if deploy_postgres:
             cmd.extend(["--set", "postgresql.enabled=true"])
-            disk = existing_database_disk(namespace)
-            if disk:
-                console.print(f"💾 Keeping the database's {disk} disk", style="blue")
-                cmd.extend(["--set", f"postgresql.primary.persistence.size={disk}"])
             if postgres_image:
                 # Parse image string into repo and tag
                 if ":" in postgres_image:
@@ -548,6 +545,11 @@ def register(app: typer.Typer) -> None:
                 # default so the Postgres pod has no copy-certs init container; turn
                 # it on only here.
                 cmd.extend(["--set", "postgresql.tls.enabled=true"])
+
+            disk = existing_database_disk(namespace)
+            if disk:
+                console.print(f"💾 Keeping the database's {disk} disk", style="blue")
+                cmd.extend(["--set", f"postgresql.primary.persistence.size={disk}"])
         else:
             db_url = os.getenv("DATABASE_URL")
             if not db_url:
