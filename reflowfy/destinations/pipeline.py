@@ -40,7 +40,7 @@ class PipelineDestination(BaseDestination):
     ):
         self.owner = f"pipeline_destination({pipeline!r})"
         # Checked here, inside define_destination, so a wrong target fails the job there
-        # and not after the transformations ran. records=[] stands for "will be pushed".
+        # and not at the send. records=[] stands for "will be pushed": check_records.
         check_rate_limit(self.owner, rate_limit)
         given = check_target(pipeline, records=[], params=params, owner=self.owner)
         super().__init__(
@@ -50,11 +50,15 @@ class PipelineDestination(BaseDestination):
         self.params = given
         self.rate_limit = rate_limit
 
+    def check_records(self, records: List[Any]) -> None:
+        """The target's own validation, which may read the records, as ``/run`` does it."""
+        check_target(self.pipeline, records=records, params=self.params, owner=self.owner)
+
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         if not records:
             return
-        # The records are known now: the target's own validate_parameters sees them.
-        check_target(self.pipeline, records=records, params=self.params, owner=self.owner)
+        # Again: an optional one is checked only here, and dedup may have dropped records.
+        self.check_records(records)
         request_start(
             StartRequest(
                 pipeline=self.pipeline,

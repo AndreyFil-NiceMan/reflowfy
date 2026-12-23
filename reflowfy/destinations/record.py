@@ -527,6 +527,12 @@ class RecordDestination(BaseDestination):
         for index, batch in self._buckets(routed):
             self._groups[index].check_messages(batch)
 
+    def check_records(self, records: List[Any]) -> None:
+        """Each required group's; an optional one that refuses fails alone, in its send."""
+        for index, batch in self._buckets(records):
+            if self._group_required[index]:
+                self._groups[index].check_records(batch)
+
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         """Send each record to its destination, ``concurrency`` destinations at a time."""
         records = await self._ensure_routed(records, metadata)

@@ -61,6 +61,7 @@ from reflowfy.core.start_buffer import (
 )
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.destinations.fan_out import as_destination
+from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.transformation_runner import (
     AppliedStep,
@@ -382,6 +383,8 @@ async def resolve_destination_async(
                 "a destination such as kafka_destination(...), or a list of them",
             )
     if not isinstance(destination, RecordDestination) or not records:
+        if records and isinstance(destination, BaseDestination):
+            await run_in_thread(destination.check_records, records)
         return records, destination, None
     start = time.time()
     with open_step(f"route {destination.name}", records_in=len(records)) as routing:
@@ -401,6 +404,7 @@ async def resolve_destination_async(
         concurrency=_route_concurrency(destination),
         skip_reasons=routed.skip_reasons or None,
     )
+    await run_in_thread(destination.check_records, routed.records)
     return routed.records, destination, step
 
 

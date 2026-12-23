@@ -556,11 +556,11 @@ def run_pipeline(
         given = [name for name in given if name != "records"]
     _refuse_undeclared(fork, params or {})
     user_params = dict(fork.apply_defaults(dict(params or {})))
-    checked = user_params
-    if given and pushed and RECORDS_PARAM not in user_params:
+    if given and isinstance(fork, PushPipeline) and RECORDS_PARAM not in user_params:
         # The test supplies the jobs, so there are no pushed records to plan them from.
-        checked = {**user_params, RECORDS_PARAM: ["<supplied by the test>"]}
-    errors = fork.validate_parameters(checked)
+        errors = fork.validate_params_alone(user_params)
+    else:
+        errors = fork.validate_parameters(user_params)
     if errors:
         raise ValueError(f"Invalid parameters: {'; '.join(errors)}")
     flat = preview_runtime_params(fork.name, literal_params(fork, user_params))

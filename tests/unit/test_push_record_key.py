@@ -6,6 +6,8 @@ source asked for ``/users/{'data': ...}``, a 404 that is skipped, and Elasticsea
 every key and value in a record as a term.
 """
 
+import json
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
@@ -17,6 +19,7 @@ from reflowfy import (
     RuntimeParams,
     console_destination,
     elastic_source,
+    fan_out,
     id_based_api_source,
     job,
     mock_source,
@@ -26,9 +29,11 @@ from reflowfy import (
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.start_buffer import collect_starts
 from reflowfy.execution.content_dedup import compute_record_hash
-from reflowfy.execution.job_runner import plan_slices
+from reflowfy.execution.job_runner import plan_slices, resolve_destination_async
 from reflowfy.sources.base import SourceContractError
 from reflowfy.testing import run_pipeline
+from reflowfy.testing.diff import REDACTED
+from reflowfy.testing.fixtures import record_fixture
 
 WHOLE = [{"data": {"id": "a", "friend": "b"}}, {"data": {"id": "c"}}]
 API = "https://api.test"
@@ -163,6 +168,45 @@ class TestStarting:
                 await destination.send([5])
         assert [r.records for r in buffer.requests] == [[{"id": 1}]]
 
+    @pytest.mark.parametrize("alone", [True, False])
+    async def test_refused_records_reach_no_other_destination(self, alone: bool) -> None:
+        def define_destination(records: Any, runtime_params: Any) -> Any:
+            child = pipeline_destination(_Keyed.name)
+            return child if alone else [console_destination(), child]
+
+        pipeline = SimpleNamespace(name="p", define_destination=define_destination)
+        with pytest.raises(PipelineStartError, match="record 1 of 1: its record_key"):
+            await resolve_destination_async(pipeline, [{"id": 1}], {})
+
+    async def test_an_optional_one_that_refuses_does_not_fail_the_job(self) -> None:
+        def define_destination(records: Any, runtime_params: Any) -> Any:
+            child = pipeline_destination(_Keyed.name)
+            return fan_out(console_destination(), child, optional=[child])
+
+        pipeline = SimpleNamespace(name="p", define_destination=define_destination)
+        records, destination, _ = await resolve_destination_async(pipeline, [{"id": 1}], {})
+        with collect_starts() as buffer:
+            await destination.send_with_retry(records, {})
+        assert destination.failed_optional and buffer.requests == []
+
+    def test_a_test_that_supplies_the_jobs_is_not_refused_for_a_placeholder(self) -> None:
+        assert run_pipeline(_Checked.name, jobs=[[{"id": 1}]]).ok
+
+
+class TestFixtures:
+    @pytest.mark.parametrize("field", ["data.id", "data"])
+    def test_a_redacted_key_is_masked_in_the_keys_too(self, field: str) -> None:
+        fixture = record_fixture(
+            _Keyed.name, params={"records": [{"data": {"id": "a@b.c"}}]}, redact_fields=[field]
+        )
+        assert fixture.job_params[0]["pushed_keys"] == [REDACTED]
+        assert "a@b.c" not in json.dumps([fixture.job_params, fixture.params])
+
+    def test_other_keys_are_saved_as_they_are(self) -> None:
+        records = [{"data": {"id": 7, "email": "a@b.c"}}]
+        fixture = record_fixture(_Keyed.name, params={"records": records}, redact_fields=["email"])
+        assert fixture.job_params[0]["pushed_keys"] == [7]
+
 
 class TestPlanning:
     def test_a_source_is_split_with_its_jobs_own_params(self) -> None:
@@ -187,6 +231,7 @@ class TestWholeRecordsWhereAValueBelongs:
         [
             lambda terms: terms,
             lambda terms: {"bool": {"filter": [{"term": {"x": 1}}, terms]}},
+            lambda terms: {"match_all": {}, "aggs": {"c": {"filter": terms}}},
         ],
     )
     def test_elasticsearch_terms_refuse_one(self, wrap: Any) -> None:
@@ -200,6 +245,7 @@ class TestWholeRecordsWhereAValueBelongs:
             {"query": {"terms": {"id": ["a", 1], "boost": 2.0}}},
             {"query": {"terms": {"id": {"index": "users", "id": "2", "path": "ids"}}}},
             {"aggs": {"by": {"terms": {"field": "customer"}}}},
+            {"aggs": {"by": {"terms": {"script": "1", "order": [{"_count": "desc"}]}}}},
             {"aggs": {"by": {"terms": {"field": "c", "order": [{"_count": "desc"}]}}}},
         ],
     )

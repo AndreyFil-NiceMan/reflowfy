@@ -27,13 +27,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import reflowfy
 from reflowfy.core.authoring_checks import refuse_unplannable
+from reflowfy.core.push_pipeline import PUSHED_KEYS, PUSHED_RECORDS
 from reflowfy.core.literal import literal_params
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.secrets import is_sensitive_key, redact_config
 from reflowfy.execution.content_dedup import destination_identity
 from reflowfy.execution.job_runner import job, preview_runtime_params
 from reflowfy.testing.cassette import FixtureError, Session, UnmockedCallError, activate
-from reflowfy.testing.diff import diff_values, redact, summarize, without_fields
+from reflowfy.testing.diff import REDACTED, diff_values, redact, summarize, without_fields
 from reflowfy.testing.result import PipelineResult
 from reflowfy.testing.runner import (
     PipelineRef,
@@ -158,6 +159,20 @@ def load_fixture(path: Union[str, Path]) -> PipelineFixture:
         reflowfy_version=str(data.get("reflowfy_version") or ""),
         path=source,
     )
+
+
+def _saved_job_params(
+    pipeline: Any, params: Dict[str, Any], redact_fields: Sequence[str]
+) -> Dict[str, Any]:
+    """A job's own params, redacted. ``pushed_keys`` are bare values copied out of the
+    records, which no field name masks: they are taken again from the redacted ones."""
+    saved: Dict[str, Any] = redact(to_json_safe(params), redact_fields)
+    if redact_fields and getattr(pipeline, "record_key", None) and PUSHED_KEYS in saved:
+        try:
+            saved[PUSHED_KEYS] = pipeline.keys_of(saved.get(PUSHED_RECORDS) or [])
+        except ValueError:  # the object that holds the key is masked whole
+            saved[PUSHED_KEYS] = [REDACTED] * len(saved[PUSHED_KEYS])
+    return saved
 
 
 def expected_from(result: PipelineResult) -> Dict[str, Any]:
@@ -418,14 +433,13 @@ def record_fixture(
         context={key: flat[key] for key in _CONTEXT_KEYS},
         jobs=[redact(recorded.fetched, redact_fields) for recorded in kept],
         job_params=[
-            redact(
-                to_json_safe(
-                    {
-                        key: value
-                        for key, value in recorded.job_params.items()
-                        if key not in _RESERVED_PARAMS and flat.get(key, _RESERVED_PARAMS) != value
-                    }
-                ),
+            _saved_job_params(
+                fork,
+                {
+                    key: value
+                    for key, value in recorded.job_params.items()
+                    if key not in _RESERVED_PARAMS and flat.get(key, _RESERVED_PARAMS) != value
+                },
                 redact_fields,
             )
             for recorded in kept

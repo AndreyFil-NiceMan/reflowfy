@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import uuid
-from typing import Any, Dict, Iterable, List, Mapping, Optional, cast
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, cast
 
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.start_buffer import (
@@ -27,6 +27,9 @@ from reflowfy.core.start_buffer import (
     current_origin,
     timed_follow,
 )
+
+if TYPE_CHECKING:
+    from reflowfy.core.abstract_pipeline import AbstractPipeline
 
 #: Records one job may hand to one child run (one target + params), by default.
 DEFAULT_MAX_RECORDS = 10_000
@@ -113,7 +116,6 @@ def check_target(
             (or the reverse), or its params fail its own validation or are not
             declared by it.
     """
-    from reflowfy.core.abstract_pipeline import AbstractPipeline
     from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
     from reflowfy.core.registry import pipeline_registry
 
@@ -146,10 +148,10 @@ def check_target(
     applied: Dict[str, Any] = dict(target.apply_defaults(dict(given)))
     # Validated as /run validates them, on the real records: the target's own
     # validate_parameters got a placeholder ([None]), so one that checks the records
-    # refused every start. Not known yet, a placeholder passes the declared checks.
-    checked = cast(AbstractPipeline[Any], target)
+    # refused every start.
+    checked = cast("AbstractPipeline[Any]", target)
     if pushes and not records:
-        errors = AbstractPipeline.validate_parameters(checked, {**applied, RECORDS_PARAM: [None]})
+        errors = cast(PushPipeline[Any], checked).validate_params_alone(applied)
     else:
         errors = checked.validate_parameters(
             {**applied, RECORDS_PARAM: records} if pushes else applied

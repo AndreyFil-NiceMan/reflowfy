@@ -209,6 +209,14 @@ class PushPipeline(AbstractPipeline[P]):
                     errors.append(str(exc))
         return errors
 
+    def validate_params_alone(self, runtime_params: Dict[str, Any]) -> List[str]:
+        """The declared params' errors while the records are not known.
+
+        A placeholder stands in for ``records``, so a ``validate_parameters`` of the
+        pipeline's own, which may read them, is not called.
+        """
+        return super().validate_parameters(cast(P, {**runtime_params, RECORDS_PARAM: [None]}))
+
     def keys_of(self, records: List[Any]) -> List[Any]:
         """The ``record_key`` of each record; a record that is a plain value is its key.
 

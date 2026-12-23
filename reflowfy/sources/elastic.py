@@ -395,7 +395,8 @@ def _refuse_objects_in_terms(query: Any) -> None:
 
     Elasticsearch accepts it and reads every key and value inside as a term, so the query
     returned the documents of any other id the record holds. Names the field, the position
-    and the record's keys, never a value.
+    and the record's keys, never a value. A ``terms`` aggregation (it names its ``field``
+    or ``script``) is another thing: its ``order`` is a list of objects.
     """
     if isinstance(query, list):
         for item in cast(List[Any], query):
@@ -405,6 +406,8 @@ def _refuse_objects_in_terms(query: Any) -> None:
     for name, inner in cast(Dict[str, Any], query).items():
         _refuse_objects_in_terms(inner)
         if name != "terms" or not isinstance(inner, dict):
+            continue
+        if isinstance(cast(Dict[str, Any], inner).get("field"), str) or "script" in inner:
             continue
         for field, values in cast(Dict[str, Any], inner).items():
             for index, value in enumerate(
@@ -481,9 +484,7 @@ class ElasticSource(BaseSource):
             **kwargs,
         }
         _check_window_mode(config.get("window_mode", WINDOW_SNAPSHOT))
-        # Not the aggs: their "terms" take objects (an order).
-        for part in ("query", "post_filter"):
-            _refuse_objects_in_terms(base_query.get(part))
+        _refuse_objects_in_terms(base_query)
         for name in ("docs_per_job", "max_slices", "size"):
             _check_positive_int(name, config.get(name))
         super().__init__(config)

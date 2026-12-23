@@ -6,6 +6,7 @@
   ``define_source`` fetches with the keys: ``elastic`` (a ``terms`` query), ``template``
   (a query template naming a pushed key), ``api`` (one request per key, ids left out);
   ``whole_elastic`` / ``whole_api`` hand the source the whole records, a mistake.
+- ``e2e_key_fixture``: the child with a source that needs no service.
 - ``e2e_key_checked``: its own ``validate_parameters`` reads the pushed records.
 """
 
@@ -42,6 +43,7 @@ class KeyParams(RuntimeParams, total=False):
 
 class KeyParentParams(KeyParams, total=False):
     child: Annotated[NotRequired[str], Param(default="e2e_key_child")]
+    also: Annotated[NotRequired[bool], Param("Send to the mock too", default=False)]
     rows: Annotated[NotRequired[List[Dict[str, Any]]], Param("Rows to send", default=[])]
 
 
@@ -60,9 +62,10 @@ class E2EKeyParent(AbstractPipeline[KeyParentParams]):
 
     def define_destination(self, records: List[Any], runtime_params: KeyParentParams) -> Any:
         given: Dict[str, Any] = dict(runtime_params)
-        return pipeline_destination(
+        child = pipeline_destination(
             given["child"], params={key: given[key] for key in ("run", "index", "reader")}
         )
+        return [_sent(runtime_params), child] if runtime_params.get("also") else child
 
 
 class E2EKeyChild(PushPipeline[KeyParams]):
@@ -99,6 +102,20 @@ class E2EKeyChecked(PushPipeline[KeyParams]):
         records = runtime_params.get("records") or []
         bad = [i for i, r in enumerate(records, 1) if not isinstance(r, dict) or "data" not in r]
         return errors + [f"record {i}: no data" for i in bad]
+
+    def define_transformations(self, records: List[Any], runtime_params: KeyParams) -> Any:
+        return []
+
+    def define_destination(self, records: List[Any], runtime_params: KeyParams) -> Any:
+        return _sent(runtime_params)
+
+
+class E2EKeyFixture(PushPipeline[KeyParams]):
+    name = "e2e_key_fixture"
+    record_key = "data.id"
+
+    def define_source(self, runtime_params: KeyParams) -> BaseSource:
+        return mock_source([{"found": True} for _ in runtime_params.get("pushed_keys", [])])
 
     def define_transformations(self, records: List[Any], runtime_params: KeyParams) -> Any:
         return []

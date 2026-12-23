@@ -148,6 +148,36 @@ def test_records_without_the_key_are_refused_where_they_are_sent(
     assert parent["child_pipelines"]["runs"] == []
 
 
+def test_refused_records_reach_no_other_destination_of_the_job(manager: httpx.Client) -> None:
+    run = _key()
+    parent = _run(manager, "e2e_key_parent", run=run, also=True, rows=[{"id": "1"}, {"x": 2}])
+    assert parent["state"] == "failed", parent
+    assert _arrived(run) == []
+
+    run = _key()
+    parent = _run(manager, "e2e_key_parent", run=run, also=True, reader="api", rows=ROWS)
+    assert parent["state"] == "completed", parent
+    assert _child(manager, parent)["state"] == "completed"
+    assert _arrived(run) == ["1", "1", "3", "3"]
+
+
+def test_a_saved_fixture_masks_a_redacted_key() -> None:
+    from reflowfy.testing.fixtures import record_fixture
+    from tests.e2e.test_pipelines import record_key_pipelines  # registers them
+
+    fixture = record_fixture(
+        record_key_pipelines.E2EKeyFixture.name,
+        params={"records": [{"data": {"id": "a@b.c"}}, {"data": {"id": 2}}]},
+        redact_fields=["data.id"],
+    )
+    masked = record_fixture(
+        record_key_pipelines.E2EKeyFixture.name,
+        params={"records": [{"data": {"id": "a@b.c"}}]},
+        redact_fields=["data"],
+    )
+    assert "a@b.c" not in str([fixture.job_params, fixture.params, masked.job_params])
+
+
 def test_a_target_that_checks_its_records_can_be_a_destination(manager: httpx.Client) -> None:
     """Its check was given a placeholder, not the records, so it refused every start."""
     run = _key()
