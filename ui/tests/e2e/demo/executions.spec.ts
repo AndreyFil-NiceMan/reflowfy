@@ -52,7 +52,7 @@ test('opens a job and shows its steps, message and log', async ({ page }) => {
   await page.getByRole('group', { name: 'Job state' }).getByRole('button', { name: /Failed/ }).click()
   await page.getByRole('tabpanel').getByRole('row').nth(1).click()
   const drawer = page.getByRole('dialog')
-  await expect(drawer).toContainText('Message on reflow.jobs')
+  await expect(drawer).toContainText('Job message')
   await expect(drawer).toContainText('"schema_version": 2')
   await expect(drawer).toContainText('job_failed')
   await drawer.getByRole('button', { name: 'Close' }).click()

@@ -321,6 +321,20 @@ class TestApiSourceResponseKey:
         assert stats["state"] == "completed", stats
         assert sorted(r["body"]["data"]["id"] for r in _gaps(run, "src")) == [1, 2, 3]
 
+    def test_a_limited_and_an_unlimited_run_deliver_the_same_records(
+        self, manager: httpx.Client
+    ) -> None:
+        for label, options, rate in (("lim", {"rate_limit": 600}, 600), ("unl", {}, None)):
+            run = _run_key(label)
+
+            execution_id = _start(manager, "e2e_r2_api_source", {"run": run}, **options)
+            stats = _wait(manager, execution_id)
+
+            assert stats["state"] == "completed", stats
+            assert stats["rate_limit"] == rate, stats
+            # The body names the ids, and is sent once: each record arrives once.
+            assert sorted(r["body"]["data"]["id"] for r in _gaps(run, "src")) == [1, 2, 3]
+
     @pytest.mark.parametrize(
         "scenario,expected",
         [

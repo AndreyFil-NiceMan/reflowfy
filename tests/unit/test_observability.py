@@ -94,6 +94,28 @@ def test_unknown_destination_falls_back_to_stdout(monkeypatch):
     assert any(isinstance(h, logging.StreamHandler) for h in logger.handlers)
 
 
+def test_unknown_level_warns_and_logs_at_info(monkeypatch, capsys):
+    """LOG_LEVEL=VERBOSE ran at INFO without a word."""
+    monkeypatch.setenv("LOG_DESTINATION", "stdout")
+    monkeypatch.setenv("LOG_JSON", "false")
+    monkeypatch.setenv("LOG_LEVEL", "VERBOSE")
+    assert setup_logging(service_name="api").level == logging.INFO
+    assert "Unrecognized LOG_LEVEL='VERBOSE'" in capsys.readouterr().out
+    for value, level in ((" debug ", logging.DEBUG), ("", logging.INFO)):
+        monkeypatch.setenv("LOG_LEVEL", value)
+        assert setup_logging(service_name="api").level == level
+        assert "Unrecognized" not in capsys.readouterr().out
+
+
+def test_a_blank_environment_is_local(monkeypatch, capsys):
+    """The scaffolded .env leaves ENVIRONMENT blank."""
+    monkeypatch.setenv("LOG_DESTINATION", "stdout")
+    monkeypatch.setenv("LOG_JSON", "true")
+    monkeypatch.setenv("ENVIRONMENT", "")
+    setup_logging(service_name="api").warning("hi")
+    assert json.loads(capsys.readouterr().out)["service.environment"] == "local"
+
+
 # --- ElasticLogHandler ---
 
 
@@ -513,6 +535,18 @@ def test_text_formatter_shows_context():
     rec.event = "x"
     assert TextFormatter().format(rec).endswith("[execution_id=e1 event=x]")
     assert "[" not in TextFormatter().format(_record("plain"))
+
+
+def test_text_format_leaves_out_what_is_the_same_for_the_whole_run():
+    from reflowfy.observability.logging import TextFormatter
+
+    text = TextFormatter()
+    text.leave_out = {"execution_id": None, "pipeline_name": "orders"}
+    rec = _record("hello")
+    rec.execution_id, rec.pipeline_name, rec.event = "e1", "orders", "x"
+    assert text.format(rec).endswith("hello [event=x]")
+    rec.pipeline_name = "started_by_orders"
+    assert text.format(rec).endswith("[pipeline_name=started_by_orders event=x]")
 
 
 def test_bind_log_context_sync_async_and_kwargs():

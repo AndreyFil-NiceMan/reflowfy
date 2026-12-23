@@ -84,11 +84,17 @@ SHARED_GROUPS = {
         "test_stats_routes.py",
     ),
 }
-# Tests that restart a service: anything running beside them would fail.
+# Tests that restart a service, or load it so that the timing of anything running beside
+# them would fail.
 SERIAL = (
     "test_reflow_manager.py::TestCrashRecovery::",
     "test_observability.py::test_the_api_restarts_quickly",
     "test_api_start.py::",
+    "test_manager_never_locks_up.py::test_open_runs_leave_every_route_answering",
+    "test_manager_never_locks_up.py::test_many_reads_at_once_leave_health_answering",
+    "test_database_trouble.py::test_more_slow_plans_than_pooled_connections_leave_the_manager_answering",
+    "test_database_trouble.py::test_a_manager_stopped_during_a_job_leaves_it_to_the_next_one",
+    "test_database_trouble.py::test_runs_outlive_a_database_outage",
     "test_kafka_down_at_start.py::",
     "test_live_updates.py::TestServicesStop::",
     "test_live_updates.py::test_the_end_of_a_run_older",  # 200 rows in the list for a moment

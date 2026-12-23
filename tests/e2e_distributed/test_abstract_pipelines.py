@@ -125,18 +125,17 @@ class TestDelivery:
         assert stats["state"] == "completed", stats
         assert_exactly_once(sink, channel, ids(50))
 
-    def test_a_job_over_the_kafka_message_limit_never_completes_with_data_missing(
+    def test_a_job_over_the_kafka_message_limit_arrives_whole(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        """Records ride inside the job message (1 MB default). A job that cannot fit must
-        fail loudly — it must not end 'completed' with its records dropped."""
+        """Records ride inside the job message (1 MB default). A job that cannot fit is sent
+        as a reference to its row; it used to fail for good."""
         execution = manager.run(PIPELINE, params(total=10, per_job=5, pad_kb=300))
 
-        stats = manager.wait(execution, timeout=120)  # used to stay 'running' for ever
+        stats = manager.wait(execution, timeout=120)
 
-        assert stats["state"] == "failed" and stats["jobs_failed"] == 2, stats
-        assert "too large" in str(manager.errors(execution))
-        assert sink.report(channel)["records"] == 0
+        assert stats["state"] == "completed", stats
+        assert_exactly_once(sink, channel, ids(10))
 
 
 class TestJobOutcomes:

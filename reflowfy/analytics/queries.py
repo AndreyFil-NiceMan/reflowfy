@@ -96,9 +96,9 @@ class TimeRange:
         now: Optional[datetime] = None,
     ) -> "TimeRange":
         """``end`` defaults to now, ``start`` to a day before it. A range that is empty or
-        wider than ``max_days`` is a :class:`QueryError`."""
-        end = _aware(end) if end is not None else (now or datetime.now(timezone.utc))
-        start = _aware(start) if start is not None else end - timedelta(days=1)
+        wider than ``max_days``, or a time no history can hold, is a :class:`QueryError`."""
+        end = _asked(end) if end is not None else (now or datetime.now(timezone.utc))
+        start = _asked(start) if start is not None else end - timedelta(days=1)
         if start >= end:
             raise QueryError("from must be before to")
         if end - start > timedelta(days=max_days):
@@ -124,6 +124,18 @@ def _aware(moment: datetime) -> datetime:
     if moment.tzinfo is None:
         return moment.replace(tzinfo=timezone.utc)
     return moment.astimezone(timezone.utc)
+
+
+#: The years a request may name: what ``DateTime64(3)`` holds, from the epoch on.
+YEARS = range(1970, 2299)
+
+
+def _asked(moment: datetime) -> datetime:
+    """A time of a request in UTC; a :class:`QueryError` for one out of ``YEARS`` (at the
+    ends of the calendar the conversion itself overflows)."""
+    if moment.year not in YEARS:
+        raise QueryError(f"times are from {YEARS.start} to {YEARS.stop - 1}")
+    return _aware(moment)
 
 
 def to_ms(moment: datetime) -> datetime:
@@ -896,6 +908,6 @@ def decode_cursor(cursor: str) -> Tuple[datetime, str]:
     try:
         text = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
         at, _, key = text.partition("|")
-        return _aware(datetime.fromisoformat(at)), key
+        return _asked(datetime.fromisoformat(at)), key
     except (binascii.Error, UnicodeDecodeError, ValueError):
         raise QueryError("cursor is not one an answer gave") from None

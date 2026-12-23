@@ -13,7 +13,10 @@ describe('A pipeline on the mock', () => {
     await onSource('mock')
     await titled('orders_to_kafka')
     expect(section('What a job does')).toHaveTextContent('elastic')
-    expect(screen.getByLabelText('Source of orders_to_kafka')).toHaveTextContent('class OrdersToKafkaPipeline')
+    expect(screen.getByText('reflowfy test orders_to_kafka')).toBeInTheDocument()
+    // The API does not send a pipeline's code, so the page must not show any as if it did.
+    expect(screen.queryByText('Pipeline class')).not.toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent('class OrdersToKafkaPipeline')
     expect(section('Settings')).toHaveTextContent('600 jobs/min')
     expect(section('Settings')).toHaveTextContent('On, by order_id')
     expect(section('Settings')).toHaveTextContent('2 retries')

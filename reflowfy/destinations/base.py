@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from typing import (
+    TYPE_CHECKING,
     Any,
     Awaitable,
     Callable,
@@ -16,6 +17,7 @@ from typing import (
     cast,
 )
 
+from reflowfy.core.async_utils import await_user_code
 from reflowfy.core.record_rate import (
     RecordRateNotSupported,
     current_pacer,
@@ -28,14 +30,19 @@ from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
 from reflowfy.destinations.delivered import one_send
 from reflowfy.destinations.pool import ConnectionPool, loop_pool
-from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
+
+# Re-exported: pipelines written before these moved to core.exceptions import them from here.
+from reflowfy.core.exceptions import DestinationError as DestinationError
+from reflowfy.core.exceptions import PermanentDestinationError as PermanentDestinationError
+
+if TYPE_CHECKING:
+    from reflowfy.core.push_pipeline import PushPipeline
 
 __all__ = [
     "BaseDestination",
     "ConnectionPool",
     "RetryConfig",
     "check_concurrency",
-    "is_retryable",
 ]
 
 T = TypeVar("T")
@@ -217,7 +224,7 @@ class BaseDestination(ABC):
                 and self.record_pacing != "none"
                 and observing_sends()
             ):
-                await report_sent(type(self).__name__, records, metadata)
+                await report_sent(self, records, metadata)
             return
         if self.record_pacing == "refuse":
             raise RecordRateNotSupported(
@@ -243,7 +250,7 @@ class BaseDestination(ABC):
             part = records[start : start + size]
             await self._send_retrying(part, metadata)
             if not self.reports_acks and observing_sends():
-                await report_sent(type(self).__name__, part, metadata)
+                await report_sent(self, part, metadata)
             start += len(part)
 
     async def _send_retrying(self, records: List[Any], metadata: Optional[Dict[str, Any]]) -> None:
@@ -251,10 +258,12 @@ class BaseDestination(ABC):
         # failed attempt already wrote (reflowfy.destinations.delivered).
         with one_send(self):
             await retry_async(
-                lambda: self.send(records, metadata),
+                lambda: await_user_code(self.send(records, metadata)),
                 self.retry_config,
                 step=f"destination:{type(self).__name__}",
                 defaults=destination_defaults,
+                # A per-record API send retries each request itself.
+                final=lambda e: isinstance(e, DestinationError) and e.retried_by is self,
             )
 
     def __repr__(self) -> str:
@@ -274,18 +283,15 @@ def check_concurrency(destination_type: str, concurrency: object) -> int:
     return concurrency
 
 
-def is_retryable(error: BaseException) -> bool:
-    """What ``send_with_retry`` retries: a DestinationError that is not permanent."""
-    return isinstance(error, DestinationError) and not isinstance(error, PermanentDestinationError)
-
-
 Destinations = Union[
     BaseDestination,
     Type[BaseDestination],
-    Sequence[Union[BaseDestination, Type[BaseDestination]]],
+    Type["PushPipeline[Any]"],
+    Sequence[Union[BaseDestination, Type[BaseDestination], Type["PushPipeline[Any]"]]],
 ]
 """What ``define_destination`` returns: one destination, or a list sent every record.
 
 A ``@destination(per_record=True)`` that takes no options may be the class itself
 (``by_region``); a list may mix it with others: ``[by_region, pipeline_destination("x")]``.
+A bare ``PushPipeline`` class stands for ``pipeline_destination`` of its name.
 """

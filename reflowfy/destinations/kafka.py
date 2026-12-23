@@ -5,6 +5,7 @@
 
 import asyncio
 import contextlib
+import difflib
 import functools
 import inspect
 import json
@@ -14,12 +15,14 @@ import ssl
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Union, cast
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError
+from aiokafka.record.legacy_records import LegacyRecordBatchBuilder
 from reflowfy.core.kafka_settings import connection_kwargs
 from reflowfy.core.record_rate import observing_sends, report_sent
-from reflowfy.core.record_templates import fill
+from reflowfy.core.record_templates import fill, fill_value
+from reflowfy.core.record_templates import json_problem as _json_problem
 from reflowfy.destinations.delivered import mark_written, still_to_send
 from reflowfy.destinations.base import BaseDestination, RetryConfig
-from reflowfy.core.exceptions import DestinationError
+from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy, note_unhealthy
 
 logger = logging.getLogger(__name__)
@@ -53,6 +56,18 @@ def _producer_parameters() -> frozenset[str]:
     return frozenset(params) - {"self"} - _MANAGED_PRODUCER_PARAMS
 
 
+@functools.lru_cache(maxsize=1)
+def _default_max_request_size() -> int:
+    import aiokafka
+
+    params = inspect.signature(aiokafka.AIOKafkaProducer.__init__).parameters
+    return int(params["max_request_size"].default)
+
+
+# What aiokafka adds to key + value when it checks a message's size (brokers from 0.10 on).
+_RECORD_OVERHEAD = LegacyRecordBatchBuilder.record_overhead(1)
+
+
 # AIOKafkaProducer parameters KafkaDestination sets itself: send() hands the producer
 # bytes already, so a configured serializer would encode them a second time.
 _MANAGED_PRODUCER_PARAMS = frozenset({"value_serializer", "key_serializer"})
@@ -66,6 +81,24 @@ def _named_config_keys() -> frozenset[str]:
     """Config keys KafkaDestination.__init__ names; anything else is **producer_config."""
     params = inspect.signature(KafkaDestination.__init__).parameters
     return frozenset(params) - {"self", "retry_config", "producer_config"}
+
+
+def _warn_unknown_settings(producer_config: Mapping[str, Any]) -> None:
+    """Say once per process that a setting is ignored, when the destination is built: a
+    test sees it, and ``vaule_field=`` is not first noticed as a wrong payload."""
+    accepted = _producer_parameters()
+    for key in producer_config:
+        if key in accepted or key in _warned_producer_keys:
+            continue
+        _warned_producer_keys.add(key)
+        close = difflib.get_close_matches(key, sorted(accepted | _named_config_keys()), n=1)
+        logger.warning(
+            "Kafka destination: ignoring producer setting %r "
+            "(not an AIOKafkaProducer parameter, or one it sets itself)%s",
+            key,
+            f"; did you mean {close[0]!r}?" if close else "",
+            extra={"event": "producer_setting_ignored"},
+        )
 
 
 class KafkaDestination(BaseDestination):
@@ -142,6 +175,7 @@ class KafkaDestination(BaseDestination):
         """
         _check_topic(topic)
         _check_compression(compression_type)
+        _warn_unknown_settings(producer_config)
         headers_fn, static_headers = _check_headers(headers)
         key_fn, static_key = _check_key(key)
         config = {
@@ -206,23 +240,13 @@ class KafkaDestination(BaseDestination):
         # **producer_config (acks, linger_ms, ...) — everything the constructor
         # did not name. Explicit producer settings win over the defaults above.
         # A key AIOKafkaProducer does not take (e.g. the Java client's batch_size,
-        # which aiokafka calls max_batch_size) was always ignored; keep ignoring
-        # it, loudly, rather than failing every job with a TypeError.
+        # which aiokafka calls max_batch_size) is ignored, with a warning when the
+        # destination is built (_warn_unknown_settings).
         accepted = _producer_parameters()
         named = _named_config_keys()
         for key, value in self.config.items():
-            if key in named:
-                continue
-            if key in accepted:
+            if key not in named and key in accepted:
                 producer_kwargs[key] = value
-            elif key not in _warned_producer_keys:
-                _warned_producer_keys.add(key)
-                logger.warning(
-                    "Kafka destination: ignoring producer setting %r "
-                    "(not an AIOKafkaProducer parameter, or one it sets itself)",
-                    key,
-                    extra={"event": "producer_setting_ignored"},
-                )
         return producer_kwargs
 
     def _connection_key(self) -> str:
@@ -292,7 +316,10 @@ class KafkaDestination(BaseDestination):
 
         # Built for every record before the first send: a record that cannot get its
         # headers or key fails the job (a ValueError, not retried) with nothing written.
-        per_record, keys, values = self._build_messages(records, base_headers)
+        # In a thread: a large job takes seconds, and the loop must keep heartbeating.
+        per_record, keys, values = await asyncio.to_thread(
+            self._build_messages, records, base_headers
+        )
 
         try:
             producer = await self._get_producer()
@@ -341,7 +368,7 @@ class KafkaDestination(BaseDestination):
                         if not isinstance(result, BaseException)
                     ]
                     if acknowledged:
-                        await report_sent(type(self).__name__, acknowledged, metadata)
+                        await report_sent(self, acknowledged, metadata)
             for index, result in zip(pending, results):
                 if isinstance(result, BaseException):
                     await self._evict(producer)
@@ -365,6 +392,7 @@ class KafkaDestination(BaseDestination):
     async def _evict(self, producer: AIOKafkaProducer) -> None:
         """A pooled producer that failed is replaced: the retry gets a fresh one."""
         if self._used_pool is not None:
+            self._used_pool.forget_health(self.health_key())
             await self._used_pool.evict(self._connection_key(), producer)
 
     def _payload(self, record: Any) -> Any:
@@ -392,7 +420,28 @@ class KafkaDestination(BaseDestination):
                     f"kafka_destination: record {index + 1} of {len(records)} is not JSON "
                     f"serializable: {_json_problem(e)}"
                 ) from e
+            self._check_size(
+                keys[index] if keys is not None else None, values[-1], index, len(records)
+            )
         return per_record, keys, values
+
+    def _check_size(self, key: Optional[bytes], value: bytes, index: int, total: int) -> None:
+        """Refuse a message aiokafka would (``AIOKafkaProducer._serialize``), before any is sent.
+
+        Its rule: key + value + the record overhead over ``max_request_size``, before
+        compression, headers not counted. It applied it message by message, with the ones
+        before already on their way, on every attempt.
+        """
+        limit = int(self.config.get("max_request_size", _default_max_request_size()))
+        size = _RECORD_OVERHEAD + len(key or b"") + len(value)
+        if size > limit:
+            raise PermanentDestinationError(
+                "kafka",
+                f"record {index + 1} of {total} is {size} bytes as a message for topic "
+                f"'{self.config['topic']}', over max_request_size ({limit}): not sent, nor "
+                "retried (split or shrink it, or raise max_request_size and the topic's "
+                "max.message.bytes)",
+            )
 
     def _build_keys(self, records: List[Any]) -> Optional[List[Optional[bytes]]]:
         """Each record's message key, or None when messages have no key."""
@@ -412,7 +461,7 @@ class KafkaDestination(BaseDestination):
                     ) from e
             else:
                 assert static is not None
-                produced = fill(
+                produced = fill_value(
                     static,
                     record,
                     owner="kafka_destination",
@@ -420,6 +469,8 @@ class KafkaDestination(BaseDestination):
                     index=index,
                     total=total,
                 )
+                # "{customer_id}" of None is no key, not the key "None" (one partition).
+                produced = None if produced is None else str(produced)
             if produced is None or isinstance(produced, bytes):
                 keys.append(produced)
             elif isinstance(produced, str):
@@ -582,17 +633,6 @@ def _check_topic(topic: object) -> None:
             f"kafka_destination: topic {topic!r} is not a valid Kafka topic name "
             "(1-249 characters of letters, digits, '.', '_' and '-'; not '.' or '..')"
         )
-
-
-_JSON_TYPE = re.compile(r"Object of type (\w+) is not JSON serializable")
-
-
-def _json_problem(exc: Exception) -> str:
-    """What json.dumps refused, by type name only (its other messages quote no value)."""
-    found = _JSON_TYPE.search(str(exc))
-    if found:
-        return f"a {found.group(1)} value (convert it to a str, number, list or dict)"
-    return type(exc).__name__
 
 
 def _check_headers(headers: object) -> Tuple[Optional[HeadersFn], Optional[Dict[str, str]]]:

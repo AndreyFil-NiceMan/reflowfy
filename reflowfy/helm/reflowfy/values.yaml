@@ -3,6 +3,11 @@
 # Combined with image.pullPolicy=Always this guarantees pods pull the latest image.
 deployTimestamp: ""
 
+# Environment of every service, for what your pipelines read: secret("ORDERS_DB_URL").
+# `reflowfy deploy --env-from-secret NAME` sets extraEnvFrom to that Secret.
+extraEnv: []                   # [{name: ORDERS_TABLE, value: orders}, ...]
+extraEnvFrom: []               # [{secretRef: {name: reflowfy-pipelines}}, ...]
+
 #####################################
 # INFRASTRUCTURE - POSTGRESQL
 #####################################
@@ -170,6 +175,9 @@ reflowManager:
 worker:
   # Persist partially delivered chunks so other workers can use the allocation.
   parkChunks: false
+  # Fail a job that runs longer than this many seconds (0: no limit). Waiting for a rate limit
+  # does not count. When its code is stuck in a thread the worker exits and is started again.
+  jobTimeoutSeconds: 0
   dbPool:
     size: 2
     maxOverflow: 1
@@ -234,13 +242,18 @@ busybox:
 observability:
   environment: production      # ECS service.environment tag on every log (filter in Kibana)
   logDestination: both         # stdout | elastic | both
+  logLevel: ''                 # every service's: DEBUG | INFO | WARNING | ERROR (blank: INFO, the
+                               # manager's from reflowManager.logLevel)
   logJson: true
   kibanaUrl: ''                # e.g. https://kibana.internal — the console's "View logs" links (blank: none)
   elasticLog:
     url: ''                    # e.g. https://es:9200 — blank keeps logs on stdout only
     index: reflowfy-logs       # daily index reflowfy-logs-YYYY.MM.DD
     verifyCerts: false         # TLS verify off by default (ES8 self-signed); true to enforce
-    caCerts: ''                # path to CA bundle when verifyCerts is true
+    caCerts: ''                # path to a CA bundle in the containers, when verifyCerts is true
+    flushDocs: 2000            # bulk flush trigger (docs)
+    flushSeconds: 1            # bulk flush trigger (seconds)
+    queueMax: 50000            # bounded queue; the oldest lines are dropped when it is full
     username: ''               # e.g. elastic
     password: ''               # stored in a chart-managed Secret (<release>-elastic-log)
     existingSecret: ''         # optional: reference a pre-created Secret instead of password
@@ -308,6 +321,19 @@ telemetry:
     resources:
       requests: {cpu: 50m, memory: 128Mi}
       limits: {cpu: 500m, memory: 512Mi}
+
+# Ingress for clusters without OpenShift Routes (Rancher, any Kubernetes):
+# `reflowfy deploy --platform kubernetes --api-host ... --manager-host ...`.
+# A service without a host is not exposed; with neither, no Ingress is created.
+ingress:
+  apiHost: ''                  # e.g. reflowfy.apps.example.com
+  managerHost: ''              # e.g. reflowfy-manager.apps.example.com
+  className: ''                # nginx, traefik, ...; blank uses the cluster's default class
+  tlsSecret: ''                # existing kubernetes.io/tls Secret covering the hosts
+  annotations:
+    # ingress-nginx (RKE2's default) refuses bodies over 1 MB, and a /run body holds
+    # every record pushed to a PushPipeline. Other controllers ignore it.
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
 
 # API authentication. When a token is set, the API and the reflow-manager require
 # "Authorization: Bearer <token>" on every route except /health and /metrics (probes

@@ -48,6 +48,10 @@ def only(bin_dir, **extra):
     return {"PATH": str(bin_dir), **extra}
 
 
+#: The scaffolded .env names no Kafka: a deploy says which.
+DEPLOY = ["deploy", "--registry", "r.local", "--namespace", "ns", "--kafka", "k:9092"]
+
+
 def lock(project):
     (project.path / "uv.lock").write_text("version = 1\n")
 
@@ -59,7 +63,7 @@ def lock(project):
         (["run", "--build"], "docker"),
         (["build", "--registry", "r.local"], "docker"),
         (["check"], "kubectl"),
-        (["deploy", "--registry", "r.local", "--namespace", "ns"], "helm"),
+        (DEPLOY, "helm"),
     ],
 )
 def test_a_missing_tool_is_named_not_a_traceback(project, bin_dir, args, tool):
@@ -70,11 +74,17 @@ def test_a_missing_tool_is_named_not_a_traceback(project, bin_dir, args, tool):
     assert "Traceback" not in result.text
 
 
+PORTS = [  # asked for the addresses it prints
+    ["docker", "compose", "port", "api", "8000"],
+    ["docker", "compose", "port", "reflow-manager", "8001"],
+]
+
+
 def test_run_calls_docker_compose(project, bin_dir):
     fake(bin_dir, "docker")
     result = project.cli("run", "-d", env=only(bin_dir))
     assert result.code == 0, str(result)
-    assert calls(project) == [["docker", "compose", "up", "-d"]]
+    assert calls(project) == [["docker", "compose", "up", "-d"], *PORTS]
 
 
 def test_run_build_rebuilds_first(project, bin_dir):
@@ -84,8 +94,9 @@ def test_run_build_rebuilds_first(project, bin_dir):
     assert result.code == 0, str(result)
     assert calls(project) == [
         ["docker", "image", "inspect", "reflowfy-base:latest"],
-        ["docker", "compose", "build", "--no-cache"],
+        ["docker", "compose", "build"],
         ["docker", "compose", "up", "-d"],
+        *PORTS,
     ]
 
 
@@ -108,8 +119,9 @@ def test_check_lists_the_pods_and_passes_kubectls_exit_code_on(project, bin_dir)
     fake(bin_dir, "kubectl")
     ok = project.cli("check", env=only(bin_dir))
     assert ok.code == 0, str(ok)
+    # In the namespace `deploy` installs into: NAMESPACE of the scaffolded .env.
     assert calls(project) == [
-        ["kubectl", "get", "pods", "-l", "app.kubernetes.io/instance=reflowfy"]
+        ["kubectl", "get", "pods", "-l", "app.kubernetes.io/instance=reflowfy", "-n", "reflowfy"]
     ]
     failed = project.cli("check", env=only(bin_dir, FAKE_EXIT="1"))
     assert failed.code == 1, str(failed)
@@ -169,11 +181,7 @@ def test_deploy_turns_flags_into_helm_values_and_masks_secrets(project, bin_dir)
 def test_deploy_with_keda(project, bin_dir):
     fake(bin_dir, "helm", "oc")
     result = project.cli(
-        "deploy",
-        "--registry",
-        "r.local",
-        "--namespace",
-        "ns",
+        *DEPLOY,
         "--keda",
         "--keda-min",
         "1",
@@ -192,16 +200,14 @@ def test_deploy_with_keda(project, bin_dir):
 
 def test_deploy_fails_when_helm_does(project, bin_dir):
     fake(bin_dir, "helm")
-    result = project.cli(
-        "deploy", "--registry", "r.local", "--namespace", "ns", env=only(bin_dir, FAKE_EXIT="1")
-    )
+    result = project.cli(*DEPLOY, env=only(bin_dir, FAKE_EXIT="1"))
     assert result.code == 1, str(result)
     assert "Deployment failed" in result.out
 
 
 def test_deploy_without_oc_still_deploys(project, bin_dir):
     fake(bin_dir, "helm")
-    result = project.cli("deploy", "--registry", "r.local", "--namespace", "ns", env=only(bin_dir))
+    result = project.cli(*DEPLOY, env=only(bin_dir))
     assert result.code == 0, str(result)
     assert "'oc' command not found" in result.out
 
@@ -213,6 +219,14 @@ def test_deploy_needs_a_registry(project, bin_dir):
     result = project.cli("deploy", env=env)
     assert result.code == 1, str(result)
     assert "Registry is required" in result.out
+    assert calls(project) == []
+
+
+def test_deploy_needs_a_kafka_the_cluster_reaches(project, bin_dir):
+    """The scaffolded .env used to say localhost:9092, which was deployed as it was."""
+    fake(bin_dir, "helm")
+    result = project.cli("deploy", "--registry", "r.local", env=only(bin_dir))
+    assert result.code == 1 and "Kafka is required" in result.out, str(result)
     assert calls(project) == []
 
 

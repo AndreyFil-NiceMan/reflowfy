@@ -18,7 +18,7 @@ from contextvars import ContextVar
 from typing import Any, AsyncGenerator, Callable, Generator, List, Optional, Protocol, Set
 
 from reflowfy.core.async_utils import call_hook
-from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.exceptions import PipelineError, UserCodeError, error_name
 
 logger = logging.getLogger(__name__)
 
@@ -66,12 +66,34 @@ _progress: ContextVar[Optional[Progress]] = ContextVar("reflowfy_record_progress
 _sent_hook: ContextVar[Optional[Callable[..., Any]]] = ContextVar("record_sent_hook", default=None)
 
 
+#: Told which destination (the instance) acknowledged which records.
+Acknowledged = Callable[[Any, List[Any]], None]
+_acknowledged: ContextVar[Optional[Acknowledged]] = ContextVar(
+    "reflowfy_records_acknowledged", default=None
+)
+
+
+@contextmanager
+def acknowledged_scope(callback: Optional[Acknowledged]) -> Generator[None, None, None]:
+    """Tell ``callback`` of every record a destination acknowledges inside this block."""
+    token = _acknowledged.set(callback)
+    try:
+        yield
+    finally:
+        _acknowledged.reset(token)
+
+
 def observing_sends() -> bool:
-    return _sent_hook.get() is not None or _progress.get() is not None
+    return any(seen.get() is not None for seen in (_sent_hook, _progress, _acknowledged))
 
 
-async def report_sent(destination: str, records: List[Any], params: Any) -> None:
-    """A successful destination call, independent of token acquisition and retries."""
+async def report_sent(sender: Any, records: List[Any], params: Any) -> None:
+    """A successful call of the destination ``sender``, independent of token acquisition
+    and retries."""
+    acknowledged = _acknowledged.get()
+    if acknowledged is not None:
+        acknowledged(sender, records)
+    destination = type(sender).__name__
     progress = _progress.get()
     if progress is not None:
         progress(destination, records)
@@ -140,14 +162,16 @@ async def delivery_scope(
                         continue
                     try:
                         await asyncio.wait_for(call_hook(hook, *item), HOOK_TIMEOUT_SECONDS)
-                    except asyncio.CancelledError:
+                    except (asyncio.CancelledError, UserCodeError) as exc:
                         # A callback can cancel itself. Never strand the producer on
                         # a full queue when the callback exits in this way.
-                        if shutting_down.is_set():
+                        if shutting_down.is_set() and not isinstance(exc, UserCodeError):
                             raise
                         disabled = True
                         logger.warning(
-                            "on_record_sent cancelled itself",
+                            "on_record_sent ended itself (%s), skipping remaining callbacks "
+                            "for this delivery",
+                            error_name(exc),
                             extra={"event": "record_sent_hook_cancelled"},
                         )
                     except asyncio.TimeoutError:

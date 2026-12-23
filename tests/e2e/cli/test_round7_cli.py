@@ -48,9 +48,9 @@ def test_the_scaffold_compose_reaches_services_on_the_host(project: Project) -> 
     # A source or destination on the developer's machine failed with a DNS error on Linux.
     for name in ("reflow-manager", "api"):
         assert services[name].get("extra_hosts") == ["host.docker.internal:host-gateway"], name
-    starters = " ".join(p.read_text() for p in (project.path / "src" / "pipelines").glob("*.py"))
-    assert "/test endpoint" not in starters
-    assert re.search(r"POST /pipelines/\w+/run", starters), starters
+    starter = (project.path / "src" / "pipelines" / "my_pipeline.py").read_text()
+    assert "/test endpoint" not in starter
+    assert "reflowfy test my_pipeline" in starter, starter
 
 
 # ---------------------------------------------------------------------------

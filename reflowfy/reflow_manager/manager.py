@@ -84,7 +84,7 @@ class ReflowManager:
                 extra={"event": "manager_init"},
             )
             self.dispatcher: Union[LocalDispatcher, KafkaDispatcher] = LocalDispatcher(
-                self.rate_limiter, db_session
+                self.rate_limiter
             )
         else:
             logger.debug(
@@ -132,11 +132,6 @@ class ReflowManager:
 
     def get_execution(self, execution_id: str) -> Optional[Execution]:
         return self.execution_manager.get_execution(execution_id)
-
-    def update_execution_state(
-        self, execution_id: str, state: str, error_message: Optional[str] = None
-    ) -> Optional[Execution]:
-        return self.execution_manager.update_execution_state(execution_id, state, error_message)
 
     def pause_execution(self, execution_id: str) -> Optional[Execution]:
         return self.execution_manager.pause_execution(execution_id)
@@ -331,6 +326,9 @@ class ReflowManager:
                 func.count(Job.job_id).label("total_jobs"),
                 func.sum(case((Job.state == JobState.PENDING, 1), else_=0)).label("pending"),
                 func.sum(case((Job.state == JobState.COMPLETED, 1), else_=0)).label("completed"),
+                func.sum(case((Job.state == JobState.DEDUPLICATED, 1), else_=0)).label(
+                    "deduplicated"
+                ),
                 func.sum(case((Job.state == JobState.FAILED, 1), else_=0)).label("failed"),
             )
             .filter(Job.execution_id == execution_id, Job.batch_number.isnot(None))
@@ -341,12 +339,14 @@ class ReflowManager:
 
         batches: List[Dict[str, Any]] = []
         for row in results:
-            # Determine batch state
+            # Determine batch state. A deduplicated job is finished too: its records were
+            # already sent.
+            done = (row.completed or 0) + (row.deduplicated or 0)
             if row.failed and row.failed > 0:
                 state = "failed"
-            elif row.completed == row.total_jobs:
+            elif done == row.total_jobs:
                 state = "completed"
-            elif row.completed and row.completed > 0:
+            elif done > 0:
                 state = "in_progress"
             else:
                 state = "pending"

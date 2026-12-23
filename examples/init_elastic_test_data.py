@@ -266,8 +266,7 @@ def init_elasticsearch_test_data(
     print()
     print("🎯 Next steps:")
     print("  1. View data in Kibana: http://localhost:5601")
-    print("  2. Run test pipeline: python examples/run_simple_test.py")
-    print("  3. Or import elastic_test_pipeline and test via API")
+    print("  2. Run the test pipeline: reflowfy test elastic_test_pipeline")
     print()
     
     return True

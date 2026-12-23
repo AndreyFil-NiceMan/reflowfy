@@ -4,7 +4,7 @@ An operations console for Reflowfy: what is running now, what runs next, what fa
 and (with ClickHouse) the history behind it. The plan for the real thing, combining the
 UI ground work with the ClickHouse analytics design, is in [`PLAN.md`](PLAN.md). It talks to
 the Reflowfy API, which serves it at `/ui` (see Shipping) and is its only backend
-(`src/api/live.ts`). When no API answers, it runs on demo data instead: every pipeline, number
+(`src/api/live.ts`). When the server has no `/config` (`REFLOWFY_API_URL=none npm run dev`), it runs on demo data instead: every pipeline, number
 and error then comes from `src/api/mockData.ts`, and a 2-second ticker in `src/api/store.ts`
 advances running executions. The rail says which one you are looking at.
 
@@ -32,16 +32,22 @@ run it before `python -m build`. A wheel built without it has no `/ui`, and the 
 | `#/executions` | Every run: state filter with counts, search, pipeline, trigger and time range filters, sortable columns, paging |
 | `#/executions/:id` | Kibana link, "synced Ns ago" once finished; job flow, checkpoints, in-flight capacity, rate limit, job_retry; tabs for jobs, errors (grouped, retry by error text), child pipelines (lineage), params, lifecycle hooks; job drawer (trace waterfall when kept, v2 job message, worker log, Kibana link); pause, resume, retry failed, cancel, force fail |
 | `#/pipelines` | The registry by folder, each with its station plate, last run and schedule |
-| `#/pipelines/:name` | What a job does, **history** (slowest steps, jobs per day, top errors), the pipeline class, parameters, settings, schedules with pause and resume, recent runs |
+| `#/pipelines/:name` | What a job does, **history** (slowest steps, jobs per day, top errors), parameters, settings, schedules with pause and resume, recent runs |
 | `#/pipelines/:name/run` | Typed parameter form, pushed records for a PushPipeline, mode, rate-limit override, "run later" into the DLQ, the request it would send |
 | `#/schedules` | Next scheduled runs with countdowns; pause and resume per schedule or per pipeline, with a reason |
 | `#/dlq` | Runs queued for later, and the archive; run now, cancel, queue a run |
 | `#/errors` | Error types across pipelines: failed jobs vs failures, trend, first/last seen, a failing job to open (`/analytics/…/errors`) |
 | `#/system` | Service health, history sync lag per stream, each process's CPU, memory and dropped log lines (`/analytics/status`, `/analytics/system`) |
 | `#/sign-in` | The one API token, kept in session storage |
-| `#/settings` | Session, the deployment's **data level** (mock switch: live only / history / telemetry), display, about |
+| `#/settings` | Session, the deployment's **data level** (on demo data, a switch: live only / history / telemetry), about |
 
 <kbd>Ctrl</kbd>/<kbd>⌘</kbd> <kbd>K</kbd> or <kbd>/</kbd> opens the command palette.
+
+**Guide** (in the sidebar, offered once on the Overview) holds short lessons: find your way around,
+find out why a run failed, run a pipeline, pause or plan runs. Each step points at the real control
+and moves on when the reader does it; it never starts, retries or stops anything itself. The lessons
+are data in `src/lib/guide.ts`: a step names the element it points at by its `data-guide` attribute,
+so keep the attribute when you rework a page (`tests/e2e/demo/guide.spec.ts` walks every step).
 
 ## Mock actions → manager routes
 
@@ -53,7 +59,7 @@ Each store action mirrors the manager route a real client would call, so swappin
 | `runPipeline` | `POST /pipelines/{folder}/{name}/run` |
 | `pauseExecution` / `resumeExecution` | `POST /executions/{id}/pause` / `resume` |
 | `cancelExecution` | `POST /executions/{id}/cancel` |
-| `retryFailed` | `POST /executions/{id}/retry-failed?error_contains=…` |
+| `retryFailed` | `POST /executions/{id}/retry-failed?error_type=…` |
 | `forceFail` | `PATCH /executions/{id}/state` (`failed`) |
 | `pauseSchedules` / `resumeSchedules` | `POST /schedules/{pipeline}[/{schedule}]/pause` / `resume` |
 | `scheduleDlq` / `cancelDlq` / `dispatchDlq` | `POST /dlq/schedule`, `DELETE /dlq/jobs/{id}`, `POST /dlq/pipelines/{name}/dispatch` |

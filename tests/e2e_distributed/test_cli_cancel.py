@@ -114,6 +114,40 @@ def test_reflowfy_test_on_a_source_with_no_data_says_so_and_sends_nothing(
     assert sink.ids(channel) == []
 
 
+FOUR_JOBS = """
+from typing import Annotated
+
+from typing_extensions import Required
+
+from reflowfy import AbstractPipeline, Param, RuntimeParams, api_destination, job, transformation
+
+
+class JobsParams(RuntimeParams, total=False):
+    url: Annotated[Required[str], Param("Where to send")]
+
+
+@transformation(per_record=True)
+def tag(record, params):
+    return {**record, "tagged": True}
+
+
+class DistCliJobs(AbstractPipeline[JobsParams]):
+    name = "dist_cli_jobs"
+
+    def define_jobs(self, params):
+        for first in range(1, 41, 10):
+            yield job([{"id": i} for i in range(first, first + 10)])
+
+    def define_source(self, params):
+        raise AssertionError("define_jobs plans this pipeline")
+
+    def define_transformations(self, records, params):
+        return [tag]
+
+    def define_destination(self, records, params):
+        return api_destination(url=params["url"], body={"records": records})
+"""
+
 LOCAL = {"NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost"}
 
 
@@ -186,3 +220,53 @@ def test_scaffolding_in_the_distributed_project(project: Any) -> None:
     out = " ".join(again.out.split())
     assert "✔ Exists src/pipelines/" in out and "Created src/pipelines/" not in out
     assert "Coding agents: none set up" in out
+    # The first step it prints runs, beside the distributed pipelines.
+    assert "1. reflowfy test my_pipeline --dry-run" in out
+    sample = project.cli("test", "my_pipeline", "--dry-run", "--no-input", env=LOCAL)
+    assert sample.code == 0, str(sample)
+    assert "✓ my_pipeline_filter_active_users" in sample.out, str(sample)
+    assert "✓ my_pipeline_uppercase_names" in sample.out, str(sample)
+    # The scaffolded project has the test tools its starter tests need.
+    assert 'dev = [\n    "reflowfy[test]",\n]' in (project.path / "pyproject.toml").read_text()
+
+
+def test_the_preview_of_a_distributed_pipeline_adds_its_jobs_up(
+    project: Any, sink: Sink, channel: str
+) -> None:
+    """`reflowfy test` on a pipeline of four jobs prints one line per step, and the sink got
+    every record of every job; -v prints each job's own line."""
+    project.write_pipeline("dist_jobs", FOUR_JOBS)
+    args = ["test", "dist_cli_jobs", "--no-input", "-p", f"url={SINK_URL}/ingest/{channel}"]
+    short = project.cli(*args, env=LOCAL)
+    assert short.code == 0, str(short)
+    assert short.out.count("✓ tag  40 → 40 records") == 1, str(short)
+    assert "execution_id=" not in short.out
+    assert_exactly_once(sink, channel, range(1, 41))
+
+    each = project.cli(*args, "-v", "--dry-run", env=LOCAL)
+    assert each.out.count("✓ tag  10 → 10 records") == 4 and "Job 4/4" in each.out, str(each)
+
+
+def test_run_reuses_the_build_cache_and_says_where_the_stack_is(project: Any) -> None:
+    from tests.e2e.cli.test_run_stack import check_run_build_and_addresses
+
+    check_run_build_and_addresses(project)
+
+
+def test_finding_the_way_in_the_distributed_project(project: Any) -> None:
+    """In the project holding the distributed pipelines: a mistyped name gets the closest one,
+    no name lists them, and outside its root nothing is written and the way back is said."""
+    _dist_project(project)
+    listed = project.cli("test")
+    assert listed.code == 2, str(listed)
+    names = [line.strip() for line in listed.out.splitlines() if line.startswith("  ")]
+    assert "dist_start_parent" in names and names == sorted(names), str(listed)
+
+    typo = project.cli("test", "dist_start_parnt", "--no-input")
+    assert typo.code == 1, str(typo)
+    assert "did you mean 'dist_start_parent'?" in " ".join(typo.out.split())
+
+    before = sorted(project.path.rglob("*.py"))
+    lost = project.cli("new", "pipeline", "lost", cwd=project.path / "src")
+    assert lost.code == 1 and "not the root of a Reflowfy project" in lost.out, str(lost)
+    assert sorted(project.path.rglob("*.py")) == before

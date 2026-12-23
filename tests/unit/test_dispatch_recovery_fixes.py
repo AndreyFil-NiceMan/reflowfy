@@ -354,10 +354,18 @@ class _CancellingDest:
         return True
 
     async def send_with_retry(self, records, params):
-        raise asyncio.CancelledError  # pod terminated mid-write
+        await asyncio.sleep(30)  # the pod is terminated mid-write
 
     async def close(self):
         pass
+
+
+async def _cancelled_in(work: Any, seconds: float) -> None:
+    """Cancel ``work`` from outside after ``seconds``, as a worker's shutdown does."""
+    task = asyncio.ensure_future(work)
+    await asyncio.sleep(seconds)
+    task.cancel()
+    await task
 
 
 def _register(monkeypatch, destination: Any) -> None:
@@ -386,7 +394,7 @@ async def test_claim_released_when_job_cancelled(monkeypatch):
     monkeypatch.setattr(ex, "_update_job_in_db", AsyncMock())
 
     with pytest.raises(asyncio.CancelledError):
-        await ex.execute_job(_payload(dedup=True))
+        await asyncio.wait_for(_cancelled_in(ex.execute_job(_payload(dedup=True)), 0.2), 5)
 
     released.assert_awaited_once()
 
@@ -668,9 +676,20 @@ async def test_heartbeat_refreshes_updated_at_only_while_running(tmp_path, monke
     await engine.dispose()
 
     ex = WorkerExecutor(database_url=url)
+    begun = {"run": 0, "done": 0}
+    both_beat = asyncio.Event()
+    owned = ex._owned
+
+    def counted(job_id, claim_token):
+        begun[job_id] += 1
+        if min(begun.values()) >= 2:  # a job's second beat begins once its first is over
+            both_beat.set()
+        return owned(job_id, claim_token)
+
+    monkeypatch.setattr(ex, "_owned", counted)
     try:
         beats = [asyncio.create_task(ex._heartbeat_job(j)) for j in ("run", "done")]
-        await asyncio.sleep(0.4)
+        await asyncio.wait_for(both_beat.wait(), timeout=60)
         for beat in beats:
             beat.cancel()
         # Let them actually stop before the engine is disposed: a beat cancelled

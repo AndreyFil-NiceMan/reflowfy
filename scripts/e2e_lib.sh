@@ -386,6 +386,9 @@ configure_workspace() {
     printf 'CLICKHOUSE_PASSWORD=%s\nANALYTICS_SYNC_INTERVAL_SECONDS=1\n' "$E2E_CLICKHOUSE_PASSWORD" >> .env
     printf 'CLICKHOUSE_QUERY_USER=reflowfy_reader\nCLICKHOUSE_QUERY_PASSWORD=%s\n' "$E2E_CLICKHOUSE_PASSWORD" >> .env
 
+    # What the test pipelines read with secret(): compose gives it to the services
+    printf 'E2E_PIPELINE_TOKEN=e2e-own-token\n' > .env.pipelines
+
     # Point Kafka to the internal e2e-kafka container
     sed -i "s|KAFKA_BOOTSTRAP_SERVERS: 'ignored:9092'|KAFKA_BOOTSTRAP_SERVERS: 'reflofy-e2e-kafka:29092'|g" docker-compose.yml
 

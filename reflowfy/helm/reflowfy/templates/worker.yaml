@@ -79,6 +79,8 @@ spec:
           env:
             - name: REFLOWFY_PARK_CHUNKS
               value: {{ .Values.worker.parkChunks | quote }}
+            - name: JOB_TIMEOUT_SECONDS
+              value: {{ .Values.worker.jobTimeoutSeconds | default 0 | quote }}
             - name: DB_POOL_SIZE
               value: {{ .Values.worker.dbPool.size | quote }}
             - name: DB_MAX_OVERFLOW
@@ -111,6 +113,12 @@ spec:
               value: {{ include "reflowfy.databaseUrl" . | quote }}
             - name: PIPELINE_MODULE
               value: {{ .Values.reflowManager.pipelineModule | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.observability.logLevel | default "INFO" | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- include "reflowfy.extraEnvFrom" . | nindent 10 }}
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}
       {{- with .Values.global.imagePullSecrets }}

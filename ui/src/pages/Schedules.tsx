@@ -5,7 +5,7 @@ import { failure, pauseSchedules, resumeSchedules, useStore } from '../api/store
 import { Crumbs } from '../components/Crumbs'
 import { Flap, stateLabel, useNow } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
-import { ago, clock, countdown, cronText } from '../lib/format'
+import { ago, clock, countdown, cronText, dayWord } from '../lib/format'
 
 export function Schedules() {
   const schedules = useStore((s) => s.schedules)
@@ -13,6 +13,10 @@ export function Schedules() {
   const toast = useToast()
   const [target, setTarget] = useState<{ pipeline: string; schedule: string | null } | null>(null)
   const [reason, setReason] = useState('')
+  const ask = (pipeline: string, schedule: string | null) => {
+    setReason('')
+    setTarget({ pipeline, schedule })
+  }
   const [filter, setFilter] = useState<'all' | 'active' | 'paused'>('all')
 
   const rows = [...schedules]
@@ -47,12 +51,12 @@ export function Schedules() {
         </div>
       </div>
 
-      <section className="board" aria-labelledby="h-next">
+      <section className="board" aria-labelledby="h-next" data-guide="schedules">
         <div className="board-head">
           <h2 className="board-title" id="h-next">
             Next scheduled runs
           </h2>
-          <span className="board-title-sub">times local · {new Date(now).toLocaleTimeString('en-GB')}</span>
+          <span className="board-title-sub">times local, cron in UTC · {new Date(now).toLocaleTimeString('en-GB')}</span>
         </div>
         {rows.length === 0 ? (
           <p className="board-empty">{filter === 'paused' ? 'No schedule is paused.' : 'No schedules declared.'}</p>
@@ -78,6 +82,7 @@ export function Schedules() {
                       <span className="time num" style={s.paused ? { color: 'var(--board-dim)', textDecoration: 'line-through' } : undefined}>
                         {clock(s.next_run_at)}
                       </span>
+                      {dayWord(s.next_run_at) && <span className="via">{dayWord(s.next_run_at)}</span>}
                     </td>
                     <td>
                       <Link className="dest" to={`/pipelines/${s.pipeline_name}`}>
@@ -117,7 +122,7 @@ export function Schedules() {
                             <Flap value={countdown(s.next_run_at, now)} />
                           </span>
                           {(s.upcoming_runs?.length ?? 0) > 1 && (
-                            <span className="via num">then {s.upcoming_runs!.slice(1).map(clock).join(', ')}</span>
+                            <span className="via num">then {s.upcoming_runs!.slice(1).map((at) => `${dayWord(at)} ${clock(at)}`.trim()).join(', ')}</span>
                           )}
                         </div>
                       )}
@@ -137,7 +142,7 @@ export function Schedules() {
                           <Play size={12} /> Resume
                         </button>
                       ) : (
-                        <button className="btn btn-sm" style={{ background: 'transparent', color: 'var(--board-ink)', borderColor: 'var(--board-line)' }} onClick={() => setTarget({ pipeline: s.pipeline_name, schedule: s.schedule_name })}>
+                        <button className="btn btn-sm" style={{ background: 'transparent', color: 'var(--board-ink)', borderColor: 'var(--board-line)' }} onClick={() => ask(s.pipeline_name, s.schedule_name)}>
                           <Pause size={12} /> Pause
                         </button>
                       )}
@@ -184,7 +189,7 @@ export function Schedules() {
                     {own.length} · {p === 0 ? 'all active' : p === own.length ? 'all paused' : `${p} paused`}
                   </td>
                   <td className="r" style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                    <button className="btn btn-sm" disabled={p === own.length} onClick={() => setTarget({ pipeline: name, schedule: null })}>
+                    <button className="btn btn-sm" disabled={p === own.length} onClick={() => ask(name, null)}>
                       <Pause size={12} /> Pause all
                     </button>
                     <button
@@ -225,7 +230,6 @@ export function Schedules() {
                   (err: unknown) => toast('fail', failure(err)),
                 )
                 setTarget(null)
-                setReason('')
               }}
             >
               <Pause size={14} /> Pause

@@ -20,6 +20,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, cast
 
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.start_buffer import (
+    ORIGIN_DEFINE_TRANSFORMATIONS,
     StartRequest,
     current_buffer,
     current_follower,
@@ -166,6 +167,12 @@ def request_start(request: StartRequest, owner: str) -> None:
         raise PipelineStartError(
             f"{owner}: can only be called while a job runs (in a transformation or "
             "define_destination)"
+        )
+    if request.origin == ORIGIN_DEFINE_TRANSFORMATIONS:
+        raise PipelineStartError(
+            f"{owner}: called from define_transformations, which runs again before every "
+            "step and would ask each time; call it in a transformation or in "
+            "define_destination"
         )
     limit = max_depth()
     if buffer.depth + 1 > limit:

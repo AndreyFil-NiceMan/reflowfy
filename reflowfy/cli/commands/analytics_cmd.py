@@ -1,7 +1,9 @@
 """``reflowfy analytics``: create and check the ClickHouse history schema."""
 
+import os
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Generator
+from urllib.parse import urlsplit
 
 import typer
 from rich.markup import escape
@@ -14,6 +16,12 @@ if TYPE_CHECKING:
     from reflowfy.analytics.settings import AnalyticsSettings
 
 logger = get_logger(__name__)
+
+#: The compose stack's ClickHouse has an address (http://clickhouse:8123) only in there.
+_IN_COMPOSE = (
+    "With the ClickHouse of `docker compose --profile analytics`, leave CLICKHOUSE_URL blank "
+    "and run it in the manager: docker compose exec reflow-manager reflowfy analytics init"
+)
 
 analytics_app = typer.Typer(
     help="The ClickHouse history: create its tables, or check that they are ready.",
@@ -33,12 +41,15 @@ def _settings() -> "AnalyticsSettings":
         settings = AnalyticsSettings.from_env()
     except ValueError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
+        if not os.getenv("CLICKHOUSE_URL", "").strip():
+            console.print(_IN_COMPOSE, style="yellow", soft_wrap=True)
         raise typer.Exit(2)
     return settings
 
 
-def _unreachable(what: str, exc: BaseException) -> "typer.Exit":
-    console.print(f"[red]{what}: {type(exc).__name__}[/red]")
+def _unreachable(what: str, exc: BaseException, url: str) -> "typer.Exit":
+    server = urlsplit(url).netloc.rpartition("@")[2]  # never the address's credentials
+    console.print(f"[red]{what}: {type(exc).__name__} ({escape(server)})[/red]")
     logger.warning(
         "ClickHouse unreachable: %s",
         type(exc).__name__,
@@ -55,15 +66,16 @@ def _session(settings: "AnalyticsSettings") -> Generator["HistoryClient", None, 
 
     if not settings.url:
         console.print("[red]Set CLICKHOUSE_URL (and CLICKHOUSE_USER/PASSWORD) first[/red]")
+        console.print(_IN_COMPOSE, style="yellow", soft_wrap=True)
         raise typer.Exit(2)
     try:
         client = connect(settings)
     except Exception as exc:
-        raise _unreachable("Cannot reach ClickHouse", exc) from None
+        raise _unreachable("Cannot reach ClickHouse", exc, settings.url) from None
     try:
         yield client
     except Exception as exc:
-        raise _unreachable("ClickHouse failed", exc) from None
+        raise _unreachable("ClickHouse failed", exc, settings.url) from None
     finally:
         client.close()
 

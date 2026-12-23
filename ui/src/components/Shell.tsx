@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   Activity,
   CalendarClock,
   CircleAlert,
+  CircleHelp,
   LogOut,
   Inbox,
   LayoutGrid,
@@ -17,7 +18,10 @@ import {
 } from 'lucide-react'
 import { useStore } from '../api/store'
 import { CommandPalette } from './overlays'
-import { useNow } from './bits'
+import { GuideLesson, GuideMenu } from './Guide'
+import { guideMarks, markGuide, type Lesson } from '../lib/guide'
+import { TOKEN_KEY } from '../api/client'
+import { Empty, Skeleton, useNow } from './bits'
 
 function Clock() {
   const now = useNow(1000)
@@ -41,10 +45,34 @@ function Clock() {
   )
 }
 
+/** Is the page ready to show? Every list has been read, or the page says for itself what is loading:
+ * settings always, the runs (shown while the catalog is slow) once it is known where they are read. */
+const showsItself = (path: string, source: string) =>
+  /^\/settings(\/|$)/.test(path) || (source !== 'probing' && /^\/executions(\/|$)/.test(path))
+
+/** In place of a page until its lists have been read: an empty one would say there is nothing here. */
+function Connecting({ error }: { error: string | null }) {
+  if (!error) return <Skeleton rows={8} />
+  return (
+    <Empty title="The console cannot reach Reflowfy yet">
+      <strong role="alert">{error}</strong>
+      <br />
+      Trying again every few seconds.
+    </Empty>
+  )
+}
+
 export function Shell() {
   const navigate = useNavigate()
   const [palette, setPalette] = useState(false)
   const [navOpen, setNavOpen] = useState(false)
+  const [guide, setGuide] = useState<'menu' | Lesson | null>(null)
+  const [marks, setMarks] = useState(guideMarks)
+  const openGuide = () => {
+    setMarks(markGuide('seen'))
+    setGuide('menu')
+  }
+  const closeGuide = useCallback(() => setGuide(null), [])
   const location = useLocation()
   const running = useStore((s) => s.executions.filter((e) => e.state === 'running' || e.state === 'pending').length)
   const failing = useStore((s) => s.executions.filter((e) => e.state === 'failed' && Date.parse(e.created_at) > Date.now() - 6 * 3600_000).length)
@@ -53,6 +81,9 @@ export function Shell() {
   const source = useStore((s) => s.source)
   const version = useStore((s) => s.config?.version)
   const pollError = useStore((s) => s.poll_error)
+  const read = useStore((s) => s.loaded)
+  // Unknown (the demo, or a token still to be given): offered, as the way to the sign-in page.
+  const auth = useStore((s) => s.config?.auth)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -82,7 +113,7 @@ export function Shell() {
     <div className="shell" data-nav={navOpen ? 'open' : 'closed'}>
       <aside className="rail" aria-label="Main">
         <Link to="/" className="rail-brand" aria-label="Reflowfy overview">
-          <span className="wordmark-mark" aria-hidden="true" />
+          <img className="wordmark-mark" src="./logo.svg" alt="" />
           <span className="wordmark">Reflowfy</span>
         </Link>
         <div className="rail-env">
@@ -93,6 +124,10 @@ export function Shell() {
               </span>
               <span>reflowfy 1.1.14 (mock)</span>
             </>
+          ) : source === 'probing' ? (
+            <span>
+              <strong>Connecting</strong>
+            </span>
           ) : (
             <>
               <span>
@@ -102,7 +137,7 @@ export function Shell() {
             </>
           )}
         </div>
-        <nav>
+        <nav data-guide="nav">
           {link('/', <LayoutGrid size={17} />, 'Overview')}
           {link(
             '/executions',
@@ -126,9 +161,14 @@ export function Shell() {
           <div className="rail-section">Admin</div>
           {link('/system', <Activity size={17} />, 'System')}
           {link('/settings', <Settings size={17} />, 'Settings')}
-          <Link to="/sign-in" className="nav-link" onClick={() => sessionStorage.removeItem('reflowfy.token')}>
-            <LogOut size={17} /> Sign out
-          </Link>
+          <button type="button" className="nav-link" onClick={openGuide}>
+            <CircleHelp size={17} /> Guide
+          </button>
+          {auth !== false && (
+            <Link to="/sign-in" className="nav-link" onClick={() => sessionStorage.removeItem(TOKEN_KEY)}>
+              <LogOut size={17} /> Sign out
+            </Link>
+          )}
         </nav>
         <div className="rail-foot">
           <Clock />
@@ -139,10 +179,10 @@ export function Shell() {
           )}
           {source === 'mock' && (
             <p className="mock-flag">
-              <b>Mock data.</b> No API answered, so every pipeline, number and error here is synthetic.
+              <b>Mock data.</b> There is no API behind this page, so every pipeline, number and error here is synthetic.
             </p>
           )}
-          {source === 'live' && pollError && (
+          {read && pollError && (
             <p className="mock-flag" role="status">
               <b>Not updating.</b> {pollError}. Showing the last answer.
             </p>
@@ -156,21 +196,49 @@ export function Shell() {
           </button>
           <div id="crumbs-slot" className="crumbs" />
           <div className="topbar-actions">
-            <button className="search-trigger" onClick={() => setPalette(true)} aria-label="Search (Ctrl K)">
+            <button className="search-trigger" data-guide="search" onClick={() => setPalette(true)} aria-label="Search (Ctrl K)">
               <Search size={15} />
               <span className="label">Search pipelines, runs…</span>
               <kbd>Ctrl K</kbd>
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => navigate('/pipelines?run=1')}>
+            <button type="button" className="btn btn-primary" data-guide="run-pipeline" onClick={() => navigate('/pipelines?run=1')}>
               <Play size={14} /> Run pipeline
             </button>
           </div>
         </header>
         <main className="page" id="main">
-          <Outlet />
+          {location.pathname === '/' && !marks.includes('seen') && (
+            <div className="callout callout-info" role="note">
+              <CircleHelp size={16} />
+              <div>
+                <strong>New here?</strong> The guide shows you around on the real pages, one minute at a time.
+              </div>
+              <div className="actions">
+                <button className="btn btn-sm btn-ghost" onClick={() => setMarks(markGuide('seen'))}>
+                  No thanks
+                </button>
+                <button className="btn btn-sm" onClick={openGuide}>
+                  Open the guide
+                </button>
+              </div>
+            </div>
+          )}
+          {read || showsItself(location.pathname, source) ? <Outlet /> : <Connecting error={pollError} />}
         </main>
       </div>
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
+      <GuideMenu open={guide === 'menu'} done={marks} onClose={() => setGuide((g) => (g === 'menu' ? null : g))} onPick={setGuide} />
+      {guide !== null && guide !== 'menu' && (
+        <GuideLesson
+          key={guide.id}
+          lesson={guide}
+          onClose={closeGuide}
+          onDone={() => {
+            setMarks(markGuide(guide.id))
+            setGuide('menu')
+          }}
+        />
+      )}
     </div>
   )
 }

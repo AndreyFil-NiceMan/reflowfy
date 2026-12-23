@@ -5,6 +5,7 @@ a consumer's type checker ignoring the package (no ``py.typed``) or as
 ``reflowfy deploy`` finding no chart, after the release is out.
 """
 
+import asyncio
 import re
 import shutil
 import subprocess
@@ -12,7 +13,9 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import httpx
 import pytest
+import uvicorn
 import yaml
 from typer.testing import CliRunner
 
@@ -213,10 +216,168 @@ def _check_telemetry(chart: Path) -> None:
     assert set(found) == {"api", "reflow-manager", "worker"}
 
 
+def _objects(*values: str, chart: Path = HELM_DIR / "reflowfy") -> list[dict[str, Any]]:
+    """The objects the umbrella chart renders with these ``--set`` values."""
+    rendered = _render(chart, "kafka.sasl.password=smoke", *values)
+    assert rendered.returncode == 0, rendered.stderr
+    return [d for d in yaml.safe_load_all(rendered.stdout) if d]
+
+
+def _ingress(*values: str) -> list[dict[str, Any]]:
+    return [d for d in _objects(*values) if d["kind"] == "Ingress"]
+
+
+def _check_the_ingress_renders_only_for_the_hosts_given() -> None:
+    assert _ingress() == []
+
+    (both,) = _ingress(
+        "ingress.apiHost=api.lab",
+        "ingress.managerHost=manager.lab",
+        "ingress.className=nginx",
+        "ingress.tlsSecret=lab-tls",
+    )
+    spec = both["spec"]
+    assert spec["ingressClassName"] == "nginx"
+    assert spec["tls"] == [{"secretName": "lab-tls", "hosts": ["api.lab", "manager.lab"]}]
+    backends = {r["host"]: r["http"]["paths"][0]["backend"]["service"] for r in spec["rules"]}
+    assert backends == {  # both Services name their port "http"
+        "api.lab": {"name": "smoke-api", "port": {"name": "http"}},
+        "manager.lab": {"name": "smoke-reflow-manager", "port": {"name": "http"}},
+    }
+    # A pushed /run body is larger than ingress-nginx's 1 MB default.
+    assert both["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-body-size"] == "0"
+
+    (api_only,) = _ingress("ingress.apiHost=api.lab")
+    assert [r["host"] for r in api_only["spec"]["rules"]] == ["api.lab"]
+    assert "ingressClassName" not in api_only["spec"] and "tls" not in api_only["spec"]
+
+
+def _check_the_notes_give_the_addresses_and_warn_about_a_missing_secret(tmp_path: Path) -> None:
+    """helm prints NOTES.txt only when it installs, so a copy of the chart renders it into a
+    ConfigMap. Without a cluster every Secret is missing."""
+    chart = tmp_path / "chart"
+    shutil.copytree(HELM_DIR / "reflowfy", chart)
+    notes = (chart / "templates" / "NOTES.txt").read_text()
+    (chart / "templates" / "notes.yaml").write_text(
+        '{{- define "notes" }}' + notes + "{{ end -}}\n"
+        "kind: ConfigMap\nmetadata: {name: notes}\n"
+        'data: {text: {{ include "notes" . | quote }}}\n'
+    )
+
+    def text(*values: str) -> str:
+        docs = _objects(*values, chart=chart)
+        return next(d["data"]["text"] for d in docs if d["metadata"]["name"] == "notes")
+
+    plain = text()
+    assert "kubectl port-forward svc/smoke-api 8000:8000" in plain
+    assert "kubectl port-forward svc/smoke-reflow-manager 8001:8001" in plain
+    assert "WARNING" not in plain
+
+    api_only = text("ingress.apiHost=api.lab")
+    assert "http://api.lab" in api_only and "port-forward svc/smoke-api " not in api_only
+    assert "kubectl port-forward svc/smoke-reflow-manager 8001:8001" in api_only
+    assert "WARNING" not in api_only
+
+    assert "WARNING" not in text("ingress.tlsSecret=lab-tls")  # no host: no Ingress
+
+    tls = text("ingress.managerHost=manager.lab", "ingress.tlsSecret=lab-tls")
+    assert "https://manager.lab" in tls
+    assert 'WARNING: there is no Secret "lab-tls"' in tls
+    assert "kubectl create secret tls lab-tls -n " in tls
+
+
+def _service_pods() -> dict[str, dict[str, Any]]:
+    """The pod specs of the two Deployments an Ingress or a Route sends requests to."""
+    specs = {
+        d["metadata"]["name"]: d["spec"]["template"]["spec"]
+        for d in _objects()
+        if d["kind"] == "Deployment"
+    }
+    return {name: specs[name] for name in ("smoke-api", "smoke-reflow-manager")}
+
+
+def _check_the_users_variables_reach_every_service() -> None:
+    """``deploy --env-from-secret`` (extraEnvFrom) and extraEnv, in each service's container."""
+    services = {"smoke-api", "smoke-reflow-manager", "smoke-worker"}
+
+    def containers(*values: str) -> dict[str, dict[str, Any]]:
+        deployments = [d for d in _objects(*values) if d["kind"] == "Deployment"]
+        pods = {d["metadata"]["name"]: d["spec"]["template"]["spec"] for d in deployments}
+        assert services <= set(pods)
+        return {name: pods[name]["containers"][0] for name in services}
+
+    given = containers(
+        "extraEnvFrom[0].secretRef.name=reflowfy-pipelines",
+        "extraEnv[0].name=ORDERS_TABLE",
+        "extraEnv[0].value=orders",
+        "observability.logLevel=DEBUG",
+    )
+    for name, container in given.items():
+        assert container["envFrom"] == [{"secretRef": {"name": "reflowfy-pipelines"}}], name
+        env = [(e["name"], e.get("value")) for e in container["env"]]
+        assert env.count(("ORDERS_TABLE", "orders")) == 1, name
+        assert [value for key, value in env if key == "LOG_LEVEL"] == ["DEBUG"], name
+    for name, container in containers().items():
+        assert "envFrom" not in container, name
+
+
+def _redirect_location(app: Any, path: str) -> str:
+    """Where uvicorn, as the environment configures it, redirects an https client to when
+    TLS ended at a proxy in front of it."""
+
+    async def ask() -> httpx.Response:
+        config = uvicorn.Config(app, log_config=None)
+        config.load()
+        transport = httpx.ASGITransport(app=config.loaded_app, client=("10.42.0.7", 1234))
+        async with httpx.AsyncClient(transport=transport, base_url="http://api.lab") as client:
+            return await client.get(path, headers={"X-Forwarded-Proto": "https"})
+
+    answer = asyncio.run(ask())
+    assert answer.status_code == 307, answer.text
+    return answer.headers["location"]
+
+
+def _check_redirects_keep_https_behind_a_tls_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A redirect to http:// made clients drop the token and get a 401."""
+    from reflowfy.api.app import create_app
+    from reflowfy.reflow_manager.app import app as manager
+
+    monkeypatch.delenv("REFLOWFY_API_TOKEN", raising=False)
+    pods = _service_pods()
+    for name, app, path in (
+        ("smoke-api", create_app(), "/pipelines/"),
+        ("smoke-reflow-manager", manager, "/schedules/"),
+    ):
+        monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+        assert _redirect_location(app, path).startswith("http://api.lab/")  # uvicorn's default
+        env = {e["name"]: e.get("value") for e in pods[name]["containers"][0]["env"]}
+        monkeypatch.setenv("FORWARDED_ALLOW_IPS", env["FORWARDED_ALLOW_IPS"])
+        assert _redirect_location(app, path).startswith("https://api.lab/"), name
+
+
+def _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go() -> None:
+    """Without the wait every deploy answered 502 for a second or two. The pod then has the
+    time its service needs to stop: uvicorn's for the API; for the manager, handing its runs
+    over (RUN_STOP_TIMEOUT_SECONDS) and its hooks (HOOK_TIMEOUT_SECONDS + 5)."""
+    grace = {"smoke-api": 35, "smoke-reflow-manager": 120}
+    stopping = {"smoke-api": 30, "smoke-reflow-manager": 20 + 60 + 5}
+    for name, pod in _service_pods().items():
+        command = pod["containers"][0]["lifecycle"]["preStop"]["exec"]["command"]
+        assert command[0] == "sleep", name
+        assert pod["terminationGracePeriodSeconds"] == grace[name], name
+        assert grace[name] >= int(command[1]) + stopping[name], name
+
+
 @pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
 @pytest.mark.parametrize("chart", CHART_DIRS, ids=lambda p: p.name)
 @pytest.mark.parametrize("jobs, env", TRACE_SETTINGS, ids=["zeros", "blank-ratio"])
-def test_helm_lint_and_template(chart: Path, jobs: Dict[str, str], env: Dict[str, str]):
+def test_helm_lint_and_template(
+    chart: Path,
+    jobs: Dict[str, str],
+    env: Dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
     assert _helm is not None
     lint = subprocess.run([_helm, "lint", str(chart)], capture_output=True, text=True, timeout=120)
     assert lint.returncode == 0, lint.stdout + lint.stderr
@@ -228,6 +389,7 @@ def test_helm_lint_and_template(chart: Path, jobs: Dict[str, str], env: Dict[str
     assert re.search(r"^kind: ", rendered.stdout, re.MULTILINE)
     found = re.findall(r"- name: REFLOWFY_TRACE_(\w+)\n\s+value: \"(.*)\"", rendered.stdout)
     if chart.name == "reflowfy":
+        _check_the_ingress_renders_only_for_the_hosts_given()
         assert dict(found) == env and len(set(found)) == len(env)
         # The console's log links: only the API, and only when set.
         assert "KIBANA_URL" not in rendered.stdout
@@ -235,6 +397,10 @@ def test_helm_lint_and_template(chart: Path, jobs: Dict[str, str], env: Dict[str
         assert linked.stdout.count("- name: KIBANA_URL") == 1
         assert re.search(r"KIBANA_URL\n\s+value: \"https://kibana.example\"", linked.stdout)
         _check_telemetry(chart)
+        _check_redirects_keep_https_behind_a_tls_proxy(monkeypatch)
+        _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go()
+        _check_the_users_variables_reach_every_service()
+        _check_the_notes_give_the_addresses_and_warn_about_a_missing_secret(tmp_path)
 
 
 # --- CLI -------------------------------------------------------------------------

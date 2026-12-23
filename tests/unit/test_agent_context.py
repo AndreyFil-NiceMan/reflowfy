@@ -104,6 +104,38 @@ class TestDocsUrl:
         assert agent.mcp_entries(base)["claude"]["url"] == "https://a.example/docs/mcp?x=1"
         assert agent.resolve_docs_url("   ") is None
 
+    @pytest.mark.parametrize("url", ["docs.internal", "docs.internal:8080/mcp", "/mcp", "https://"])
+    @pytest.mark.parametrize("command", ["init", "install"])
+    @pytest.mark.parametrize("how", ["option", "env"])
+    def test_an_address_no_agent_can_open_is_refused_with_nothing_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str, command: str, how: str
+    ) -> None:
+        from typer.testing import CliRunner
+
+        from reflowfy.cli.main import app
+
+        args = ["init", str(tmp_path), "--no-lock"]
+        if command == "install":
+            args = ["skill", "install", str(tmp_path)]
+        if how == "option":
+            args += ["--docs-url", url]
+        else:
+            monkeypatch.setenv(agent.ENV_URL, url)
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == 2 and "must be a full URL" in result.output, result.output
+        assert list(tmp_path.iterdir()) == []
+
+    def test_init_without_agents_does_not_ask_for_an_address(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from typer.testing import CliRunner
+
+        from reflowfy.cli.main import app
+
+        monkeypatch.setenv(agent.ENV_URL, "docs.internal")
+        args = ["init", str(tmp_path), "--no-lock", "--agent", "none"]
+        assert CliRunner().invoke(app, args).exit_code == 0
+
     def test_the_cli_masks_a_credential_in_the_address_and_warns(self, tmp_path: Path) -> None:
         from typer.testing import CliRunner
 

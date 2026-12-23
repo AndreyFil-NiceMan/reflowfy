@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from reflowfy.execution.job_runner import (
     log_skipped_records,
 )
-from reflowfy.execution.transformation_runner import AppliedStep
+from reflowfy.execution.transformation_runner import AppliedStep, add_pass
 from reflowfy.observability import metrics
 from reflowfy.observability.metrics import JobOutcome
 from reflowfy.observability.logging import get_logger
@@ -19,6 +19,7 @@ from reflowfy.core.exceptions import DestinationError
 from reflowfy.core.spans import OpenSpan
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.destinations.record import RecordDestination
+from reflowfy.sources.step_fetch import add_fetches
 from reflowfy.store.states import JobState
 
 logger = get_logger("worker.executor")
@@ -46,6 +47,13 @@ class JobStats:
         self.deduplicated = False
         # Records dropped before the send because another job already sent them.
         self.records_deduplicated = 0
+        # Times the job went back to the queue because a job still running held some of its
+        # records (enable_duplicate_records=False), and whether this delivery did.
+        self.dedup_waits = 0
+        self.dedup_waiting = False
+        # The dedup claims of a slice this delivery sent of a job it cannot complete: settled
+        # when it parks, or is cancelled because its execution ended.
+        self.sent_hashes: List[bytes] = []
         self.skip_reason: Optional[str] = None
         # Records dropped with SkipRecord, and why (reason -> count, bounded).
         self.records_skipped = 0
@@ -67,6 +75,10 @@ class JobStats:
         # Step retries made inside this job (RetryConfig on a source, a transformation
         # or a destination): step name -> retries. Filled live by core.retry.count_retries.
         self.step_retries: Dict[str, int] = {}
+        # Sources the pipeline's own code read (a lookup in a transformation or in
+        # define_transformations): class -> calls, records, seconds. Filled live by
+        # sources.step_fetch.count_fetches.
+        self.source_fetches: Dict[str, Dict[str, Any]] = {}
         # job_retry (only for a pipeline that sets it): retries scheduled so far, and the
         # failures that led to them (type + short message, the last ERROR_HISTORY_MAX).
         self.retry_count: Optional[int] = None
@@ -85,6 +97,10 @@ class JobStats:
         # expired and another delivery claimed it, or it was cancelled / failed by the
         # lease sweep): the row is not ours to write.
         self.claim_lost = False
+        # The outcome is on the job row: a timeout after it changes nothing.
+        self.outcome_saved = False
+        # The job could not be claimed (ClaimAbandoned): it did not run, nothing is counted.
+        self.not_run = False
         # start_pipeline / pipeline_destination: the child runs to save with the job's
         # outcome (not stored here: the pipeline_starts rows are), the depth of this job's
         # execution, and {target: {"runs", "records"}} for the stats JSON.
@@ -123,6 +139,10 @@ class JobStats:
         # the sample (observability/tracing.py). None without tracing.
         self.trace_id: Optional[str] = None
         self.trace_kept: Optional[bool] = None
+        # The job is transformed one slice at a time, as it is sent (``JobSlices``).
+        self.transformed_per_slice = False
+        # What the job row's saved plan becomes when this delivery parks (None: unchanged).
+        self.parked_plan: Optional[Dict[str, Any]] = None
         # The row's stats before this delivery of a parked job (merged into what it saves).
         self.previous_stats: Optional[Dict[str, Any]] = None
 
@@ -142,6 +162,8 @@ class JobStats:
             return JobOutcome.PAUSED
         if self.claim_lost:
             return JobOutcome.SUPERSEDED
+        if self.dedup_waiting:
+            return JobOutcome.DEDUP_WAITING
         if self.parked:
             return JobOutcome.PARKED
         if self.retry_scheduled:
@@ -193,6 +215,8 @@ class JobStats:
             **({"error_type": self.error_type} if self.error_type else {}),
             # Only once the job had a destination (one that failed before it has none).
             **({"destination_type": self.destination_type} if self.destination_type else {}),
+            # Only for a job that waited for another one's outcome.
+            **({"dedup_waits": self.dedup_waits} if self.dedup_waits else {}),
             # Only for a @destination(per_record=True), so other jobs' stats keep their shape.
             **({"destinations": self.destinations} if self.destinations is not None else {}),
             **(
@@ -203,6 +227,8 @@ class JobStats:
             # Only when a step retried, so other jobs' stats keep their shape: a job that
             # succeeded after retries must not look like a first-time success.
             **({"step_retries": dict(self.step_retries)} if self.step_retries else {}),
+            # Only when the pipeline's own code read a source.
+            **({"source_fetches": dict(self.source_fetches)} if self.source_fetches else {}),
             # Only with job_retry, so other jobs' stats keep their shape.
             **({"retry_count": self.retry_count} if self.retry_count is not None else {}),
             **({"error_history": self.error_history} if self.error_history is not None else {}),
@@ -235,6 +261,7 @@ class JobStats:
             **({"record_rate_stopped": True} if self.record_rate_stopped else {}),
             # Only for a job that was parked, so other jobs' stats keep their shape.
             **({"record_rate_parks": self.record_rate_parks} if self.record_rate_parks else {}),
+            **({"transformed_per_slice": True} if self.transformed_per_slice else {}),
             **(
                 {
                     "parked": True,
@@ -287,7 +314,8 @@ def describe_outcome(span: OpenSpan, stats: JobStats) -> None:
 def report_steps(applied: List[AppliedStep], stats: "JobStats", pipeline_name: str) -> None:
     """Time, log and count each applied step; its skipped records go on ``stats``."""
     for step in applied:
-        stats.transformation_times[step.name] = round(step.duration, 3)
+        spent = stats.transformation_times.get(step.name, 0) + step.duration
+        stats.transformation_times[step.name] = round(spent, 3)
         stats.steps.append(step_entry(step))
         logger.debug(
             "Applied transformation %s (%s, %.3fs, %d -> %d records)",
@@ -313,6 +341,25 @@ def report_steps(applied: List[AppliedStep], stats: "JobStats", pipeline_name: s
             metrics.records_skipped_total.labels(
                 pipeline=pipeline_name, transformation=step.name
             ).inc(step.records_skipped)
+
+
+def add_steps(previous: List[Dict[str, Any]], now: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Two deliveries' ``stats["steps"]`` as one job's: ``add_pass`` on what the row keeps."""
+    total = add_pass([_applied(entry) for entry in previous], [_applied(entry) for entry in now])
+    return [step_entry(step) for step in total]
+
+
+def _applied(entry: Dict[str, Any]) -> AppliedStep:
+    """The step :func:`step_entry` kept."""
+    return AppliedStep(
+        name=entry["name"],
+        duration=entry["duration_ms"] / 1000,
+        records_in=entry["records_in"],
+        records_out=entry["records_out"],
+        mode=entry["mode"],
+        concurrency=entry.get("concurrency"),
+        skip_reasons=entry.get("skip_reasons"),
+    )
 
 
 def step_entry(step: AppliedStep) -> Dict[str, Any]:
@@ -371,9 +418,18 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
 
     ``previous`` is what the row held before this delivery (None or not a dict: this is
     the first). Counts are summed, the first delivery's fetch and transformation figures
-    and steps kept (later ones neither fetch nor transform), skip reasons and step retries
-    added up, and the duration and throughput recomputed over the whole job.
+    and steps kept (later ones neither fetch nor transform, unless the job is transformed
+    per slice: then the times and steps add up), skip reasons and step retries added
+    up, and the duration and throughput recomputed over the whole job.
     """
+    if not now.get("success", True) and now.get("transformed_per_slice"):
+        # The retry transforms and sends the failed slice again: count it then.
+        now = {
+            **now,
+            **dict.fromkeys(("records_output", "records_skipped", "records_deduplicated"), 0),
+            "record_skip_reasons": {},
+            "steps": [],
+        }
     if not isinstance(previous, dict):
         return now
     merged = dict(now)
@@ -385,18 +441,29 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
             total = (previous.get(key) or 0) + (now.get(key) or 0)
             merged[key] = round(total, 3) if isinstance(total, float) else total
     for key in _FIRST:
-        if key in previous:
+        if previous.get(key) is not None:
             merged[key] = previous[key]
     if previous.get("trace_kept") and not now.get("trace_kept"):
         # Each delivery is a trace of its own: point at one that can be opened.
         merged.update(trace_id=previous.get("trace_id"), trace_kept=True)
-    for key in ("record_skip_reasons", "step_retries"):
-        summed: Dict[str, int] = dict(previous.get(key) or {})
-        current: Dict[str, int] = now.get(key) or {}
-        for name, times in current.items():
-            summed[name] = summed.get(name, 0) + times
+    added = ["record_skip_reasons", "step_retries"]
+    if now.get("transformed_per_slice"):
+        # Every delivery transformed its own slice.
+        added.append("transformation_times")
+        steps = add_steps(previous.get("steps") or [], now.get("steps") or [])
+        if steps:
+            merged["steps"] = steps
+    for key in added:
+        summed: Dict[str, float] = dict(previous.get(key) or {})
+        current: Dict[str, float] = now.get(key) or {}
+        for name, value in current.items():
+            total = summed.get(name, 0) + value
+            summed[name] = round(total, 3) if isinstance(total, float) else total
         if summed:
             merged[key] = summed
+    fetches = add_fetches(previous.get("source_fetches") or {}, now.get("source_fetches") or {})
+    if fetches:
+        merged["source_fetches"] = fetches
     end = merged.get("end_time") or merged.get("start_time") or 0
     duration = max(0.0, end - (merged.get("start_time") or end))
     merged["duration_seconds"] = round(duration, 3)

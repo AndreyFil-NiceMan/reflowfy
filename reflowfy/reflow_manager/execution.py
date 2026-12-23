@@ -5,9 +5,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Sequence, Tuple, cast
 from reflowfy.store.db_clock import utc_now
-from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy import and_, exists, func, null, or_, select, update
 from sqlalchemy.orm import Session
-from reflowfy.store.models import Execution, Job
+from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
 logger = logging.getLogger(__name__)
@@ -372,6 +373,10 @@ class ExecutionManager:
             return None
 
         if notify and state in self.TERMINAL_STATES:
+            if state != ExecutionState.COMPLETED:
+                # Nothing will send the jobs no worker has started: left pending, neither
+                # /retry-failed nor /cancel reached them. Before the hooks, which count them.
+                JobManager(self.db).cancel_unstarted_jobs(execution_id)
             self.notify_terminal(execution_id, state)
 
         return execution
@@ -409,6 +414,12 @@ class ExecutionManager:
             or_(Execution.rate_limit_changed_at.is_(None), current.is_(None)),
         ).update({column: rate}, synchronize_session=False)
         self.db.commit()
+
+    def lock(self, execution_id: str) -> None:
+        """Lock the execution's row until the transaction ends."""
+        self.db.query(Execution.execution_id).filter(
+            Execution.execution_id == execution_id
+        ).with_for_update().first()
 
     def changed_rate_limit(self, execution_id: str) -> Tuple[bool, Optional[float]]:
         """Whether the job rate was changed mid-run, and the rate (jobs/min; None: none)."""
@@ -493,10 +504,17 @@ class ExecutionManager:
         )
 
     def mark_plan_complete(self, execution_id: str, *, distributed: Optional[bool] = None) -> None:
-        """Record that every job of the execution is saved (planning finished)."""
+        """Record that every job of the execution is saved (planning finished).
+
+        A run another pipeline's job started drops its copy of the pushed records with it
+        (``pipeline_starts.records``): the saved jobs carry them now.
+        """
         self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
             {"plan_complete": True, "distributed_plan": distributed}, synchronize_session=False
         )
+        self.db.query(PipelineStart).filter(
+            PipelineStart.execution_id == execution_id, PipelineStart.records_count.isnot(None)
+        ).update({"records": null()}, synchronize_session=False)
         self.db.commit()
 
     def reopen_execution(self, execution_id: str) -> Optional[Execution]:

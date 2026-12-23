@@ -67,9 +67,14 @@ class TestAliasesAndReexportsAreGone:
         assert "Checkpoint" not in reflow_manager.__all__
         assert reflow_manager.Job is models.Job
 
-    def test_destinations_base_no_longer_reexports_the_errors(self) -> None:
+    def test_the_errors_are_not_in_destinations_base_all(self) -> None:
         assert "DestinationError" not in destinations_base.__all__
         assert "PermanentDestinationError" not in destinations_base.__all__
+
+    def test_the_errors_still_import_from_destinations_base(self) -> None:
+        """Older pipelines (and our own e2e ones) import them from there."""
+        assert destinations_base.DestinationError is exceptions.DestinationError
+        assert destinations_base.PermanentDestinationError is exceptions.PermanentDestinationError
 
     @pytest.mark.parametrize(
         "name, home",
@@ -96,8 +101,10 @@ def test_kafka_concurrency_is_dropped_like_any_unknown_producer_setting() -> Non
     from reflowfy.destinations import kafka
 
     kafka._warned_producer_keys.discard("concurrency")
-    destination = reflowfy.kafka_destination(bootstrap_servers="k:9092", topic="t", concurrency=4)
     with capture_logs(kafka.logger.name) as messages:
+        destination = reflowfy.kafka_destination(
+            bootstrap_servers="k:9092", topic="t", concurrency=4
+        )
         kwargs = destination._producer_kwargs()
     assert "concurrency" not in kwargs
     assert any("ignoring producer setting 'concurrency'" in m for m in messages)

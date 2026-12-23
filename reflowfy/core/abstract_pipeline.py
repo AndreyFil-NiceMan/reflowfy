@@ -63,12 +63,19 @@ from datetime import datetime
 from croniter import croniter
 
 from reflowfy.core.async_utils import call_hook_sync
+from reflowfy.core.authoring_checks import (
+    check_signatures,
+    missing_hooks_error,
+    refuse_unplannable,
+    takes,
+)
 from reflowfy.core.exceptions import pipeline_step
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.planning import PlannedJob, ResolvedPlan
+from reflowfy.core.literal import literal_params
 from reflowfy.core.query_loader import QueryLoaderMixin
-from reflowfy.core.runtime_params import P, Param, RuntimeParams
+from reflowfy.core.runtime_params import FRAMEWORK_KEYS, P, Param, RuntimeParams
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.secrets import redact_config
 
@@ -200,8 +207,12 @@ class PipelineMeta(ABCMeta):
             # Check if this is a concrete pipeline with a name
             if "name" in namespace and namespace["name"]:
                 pipeline_name = namespace["name"]
+                unfinished = None
 
                 try:
+                    unfinished = missing_hooks_error(cls)
+                    if unfinished is not None:
+                        raise unfinished
                     instance = cls()
                     pipeline_registry.register(instance)
                 except Exception as exc:
@@ -212,12 +223,33 @@ class PipelineMeta(ABCMeta):
                         "Pipeline '%s' failed to register and will not be available: %s",
                         pipeline_name,
                         exc,
-                        exc_info=True,
+                        # A missing hook is said in full by the message; a traceback of
+                        # this metaclass adds nothing.
+                        exc_info=exc is not unfinished,
                         extra={"event": "pipeline_register_failed", "pipeline_name": pipeline_name},
                     )
                     pipeline_registry.record_failure(pipeline_name, exc)
 
         return cls
+
+
+def reserved_parameter(name: str) -> str:
+    """The refusal of a hand-declared parameter whose value would never reach a job."""
+    return (
+        f"Parameter '{name}' is a key reflowfy sets on every job, over the value a caller "
+        "passes; give it another name"
+    )
+
+
+def rate_value(value: object, owner: str, unit: str = "jobs") -> Optional[float]:
+    """A rate per minute as a float, None (or 0) for no limit; raises for anything else."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{owner} must be a number of {unit} per minute or None, got {value!r}")
+    if value < 0:
+        raise ValueError(f"{owner} must be positive or 0 ({unit} per minute), got {value}")
+    return float(value) if value else None
 
 
 def parse_object_list(value: str) -> Optional[List[Any]]:
@@ -518,23 +550,13 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
 
     params: List[PipelineParameter] = []
     for key, hint in hints.items():
+        if key in FRAMEWORK_KEYS:
+            _check_framework_key(params_type, key, hint)
         if key in reserved:
             continue
 
-        # Peel the wrappers off, in any nesting order: Annotated carries the
-        # Param() marker, Required/NotRequired only restate __required_keys__.
-        # Each pass strips one layer, so this terminates.
-        marker = Param()
-        while True:
-            origin = get_origin(hint)
-            if origin is Annotated:
-                args = get_args(hint)
-                hint = args[0]
-                marker = next((a for a in args[1:] if isinstance(a, Param)), marker)
-            elif origin in _REQUIREDNESS_MARKERS:
-                hint = get_args(hint)[0]
-            else:
-                break
+        hint, found = _unwrap(hint)
+        marker = found or Param()
 
         # Enrichment keys type the dict but are not caller-supplied parameters.
         if marker.internal:
@@ -571,7 +593,9 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
         param = PipelineParameter(
             name=key,
             description=marker.description,
-            required=key in required,
+            # A default is applied to a missing one, so nothing is left to require (the
+            # run route answered 422 where `reflowfy test` used the default).
+            required=key in required and marker.default is None,
             param_type=param_type,
             default=marker.default,
             choices=choices,
@@ -583,6 +607,35 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
             raise ValueError(f"{params_type.__name__}.{key} has a default that fails: {problem}")
         params.append(param)
     return params
+
+
+def _unwrap(hint: Any) -> Tuple[Any, Optional[Param]]:
+    """A key's own type and its ``Param()`` marker, out of any nesting of ``Annotated``
+    and ``Required``/``NotRequired`` (which only restate ``__required_keys__``)."""
+    marker: Optional[Param] = None
+    while True:
+        origin = get_origin(hint)
+        if origin is Annotated:
+            args = get_args(hint)
+            hint = args[0]
+            marker = next((a for a in args[1:] if isinstance(a, Param)), marker)
+        elif origin in _REQUIREDNESS_MARKERS:
+            hint = get_args(hint)[0]
+        else:
+            return hint, marker
+
+
+def _check_framework_key(params_type: type, key: str, hint: Any) -> None:
+    """``ValueError`` for a key the framework writes, declared with another type: the
+    author means a parameter of their own, and the framework's value replaced the one
+    passed. The same type restated is allowed.
+    """
+    if _unwrap(hint)[0] == RuntimeParams.__annotations__[key]:
+        return
+    raise ValueError(
+        f"{params_type.__name__}.{key}: {key!r} is a key reflowfy sets on every job, over "
+        "the value a caller passes; give the parameter another name"
+    )
 
 
 def _hint_name(hint: Any) -> str:
@@ -644,6 +697,13 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     record_rate_limit: Optional[float] = None
     # Opt in only when routing can work independently on each delivery window.
     record_rate_windowed_routing: bool = False
+    # A job its record rate limit holds back for long is sent in slices. Whether each slice's
+    # records are transformed only when that slice is sent, so the job saves its records as
+    # they were fetched, never as transformed:
+    #   None  = when every transformation is per record (default)
+    #   True  = always: a batch transformation then sees one slice's records per call
+    #   False = never: the whole job is transformed first and its output saved
+    transform_per_slice: Optional[bool] = None
 
     # Additional configuration
     config: Dict[str, Any] = {}
@@ -739,6 +799,12 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                     f"{self.__class__.__name__}.dedup_key must be a field name or a "
                     f"function of (record, runtime_params), got {self.dedup_key!r}"
                 )
+            if callable(self.dedup_key) and not takes(self.dedup_key, 2):
+                raise TypeError(
+                    f"{self.__class__.__name__}.dedup_key must take (record, runtime_params); "
+                    "a function set in the class body must be wrapped: "
+                    "dedup_key = staticmethod(...)"
+                )
             if self.enable_duplicate_records:
                 raise ValueError(
                     f"{self.__class__.__name__} sets dedup_key but enable_duplicate_records "
@@ -760,6 +826,12 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                 f"Pipeline name '{self.name}' must contain only alphanumeric "
                 "characters, underscores, or hyphens"
             )
+
+        check_signatures(self, AbstractPipeline)
+        # As planning does: `rate_limit = "100"` failed each run while it was planned.
+        owner = type(self).__name__
+        rate_value(self.rate_limit, f"{owner}.rate_limit")
+        rate_value(self.record_rate_limit, f"{owner}.record_rate_limit", "records")
 
         # A parameter no value can satisfy, or a default its own type refuses, is a
         # declaration error: raised here, the pipeline is reported as failing to
@@ -840,6 +912,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             ...         yield job(rows_for(tenant), tenant=tenant)
         """
         source = self.define_source(runtime_params)
+        refuse_unplannable(self.define_source, source)
         if isinstance(source, list):
             # Read as a plan, each element one job: a list of record dicts used to fail
             # with an error naming define_jobs, which the author never wrote.
@@ -1103,6 +1176,9 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         errors: List[str] = []
 
         for param in self.get_all_parameters():
+            if param.name in FRAMEWORK_KEYS:
+                errors.append(reserved_parameter(param.name))
+                continue
             value = runtime_params.get(param.name)
             error = param.validate(value)
             if error:
@@ -1124,7 +1200,9 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
 
         for param in self.get_all_parameters():
             if param.name not in result and param.default is not None:
-                result[param.name] = param.default
+                # A copy: a hook that changed its list in place changed the declared
+                # default, and with it every later run of the process.
+                result[param.name] = copy.deepcopy(param.default)
 
         return cast(P, result)
 
@@ -1245,13 +1323,14 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         Raises:
             ValueError: the params are invalid.
         """
-        params = self.apply_defaults(runtime_params)
+        # The caller's values are data: one a hook puts into a query is not a template.
+        params = cast(P, literal_params(self, cast(Any, self.apply_defaults(runtime_params))))
         errors = self.validate_parameters(params)
         if errors:
             raise ValueError(f"Invalid parameters: {'; '.join(errors)}")
 
         with pipeline_step("define_jobs", self.name):
-            jobs = self.define_jobs(params)
+            jobs = refuse_unplannable(self.define_jobs, self.define_jobs(params))
         return ResolvedPlan(
             params=cast(Dict[str, Any], params),
             jobs=jobs,

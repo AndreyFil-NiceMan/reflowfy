@@ -15,6 +15,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.rate_limiter as rl_mod
+from reflowfy.store import token_bucket
 from reflowfy.store.models import Base, RateLimitState
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
 
@@ -43,7 +44,7 @@ class _Clock:
 @pytest.fixture
 def clock(monkeypatch) -> _Clock:
     c = _Clock()
-    monkeypatch.setattr(rl_mod, "utc_now", lambda: c.now)
+    monkeypatch.setattr(token_bucket, "utc_now", lambda: c.now)
     monkeypatch.setattr(rl_mod, "time", SimpleNamespace(time=c.time, sleep=c.sleep))
     return c
 
@@ -87,11 +88,6 @@ def test_a_slow_rate_still_holds_one_whole_token(db, clock):
     state = _state(db)
     assert state.refill_rate == pytest.approx(0.1)
     assert state.max_tokens == 1.0  # never below one job, or nothing could ever pass
-
-
-def test_the_default_rate_applies_without_an_override(db, clock):
-    RateLimiter(db, default_rate=300).consume_tokens("p", count=0)
-    assert _state(db).refill_rate == 5.0
 
 
 def test_tokens_refill_with_elapsed_time(db, clock):

@@ -9,6 +9,7 @@ import pydantic
 import json
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 
 from reflowfy.contracts import PipelineRunResponse
 from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS
@@ -312,7 +313,10 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
             runtime_params.update({k: v for k, v in defaults.items() if v is not None})
         elif body is not None:
             runtime_params.update(body.model_dump())
-        return _run_body(
+        # A thread: the client waits for the manager (up to its timeout), and on the event
+        # loop one slow answer stopped every other request, /health included.
+        return await run_in_threadpool(
+            _run_body,
             pipeline=pipeline,
             client=client,
             runtime_params_dict=runtime_params,

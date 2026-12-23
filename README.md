@@ -74,7 +74,7 @@ my_project/
 ├── uv.lock             # Locked versions — commit it
 ├── Dockerfile.api / Dockerfile.reflow-manager / Dockerfile.worker
 ├── .dockerignore
-├── .env
+├── .env                # Reflowfy's settings (.env.pipelines: what your pipelines read)
 └── docker-compose.yml
 ```
 
@@ -108,8 +108,8 @@ reflowfy test my_pipeline --dry-run
 
 ```
 ✓ Fetched 5 records
-  ✓ filter_active_users  5 → 2 records  (-3)
-  ✓ uppercase_names      2 → 2 records  (±0)
+  ✓ my_pipeline_filter_active_users  5 → 2 records  (-3)
+  ✓ my_pipeline_uppercase_names      2 → 2 records  (±0)
 ```
 
 When a transformation raises, it tells you which one, what it received, and the
@@ -130,7 +130,7 @@ record that caused it — instead of a framework traceback:
 | ---- | ------------ |
 | `--dry-run` | Print records instead of writing to the destination |
 | `-l, --limit N` | Cap records fetched (default 100) |
-| `-v`, `-vv` | Add step timings, `runtime_params` and full tracebacks; `-vv` shows every record |
+| `-v`, `-vv` | Add each job's steps, step timings, `runtime_params` and full tracebacks; `-vv` shows every record |
 | `-p, --param k=v` | Set a parameter without being prompted (repeatable) |
 | `--no-input` | Never prompt; fail if a required parameter is missing |
 | `--json` | Machine-readable report, for CI |
@@ -696,7 +696,9 @@ A pause stops only the scheduler: a manual run still works, and the pause surviv
 - **S3** (`s3_source`, needs `boto3`): splits a bucket by prefix.
 
 Keep credentials out of job messages with `secret("ENV_VAR")`: the worker reads the variable
-from its own environment.
+from its own environment. Put the variable in `.env.pipelines` beside `.env`, one `KEY=value`
+per line without quotes: `reflowfy test` and `docker compose` (2.24 or newer) read it, and on a
+cluster it becomes a Secret (see [Kubernetes Deployment](#-kubernetes-deployment)).
 
 A source of your own subclasses `BaseSource` (`fetch` may return a list or `yield`
 its records) or `AsyncSource` (`async def fetch_async`, awaited on the worker):
@@ -745,6 +747,7 @@ Services are configured with environment variables. The ones you are most likely
 | `PIPELINE_START_MAX_RECORDS`, `PIPELINE_START_MAX_DEPTH` | worker | `10000`, `10` | `start_pipeline` limits: records per child run per job, chain depth |
 | `PIPELINE_START_POLL_SECONDS` | manager | `2` | how often child runs asked for by jobs are started |
 | `JOB_HEARTBEAT_SECONDS`, `JOB_RUNNING_LEASE_SECONDS`, `JOB_MAX_ATTEMPTS` | worker, manager | `30`, `300`, `3` | when a job whose worker disappeared is re-run |
+| `JOB_TIMEOUT_SECONDS` | worker | `0` (off) | fail a job that runs longer (waiting for a rate limit does not count); a worker whose code is stuck in a thread exits to be restarted (chart: `worker.jobTimeoutSeconds`) |
 | `LOG_LEVEL`, `LOG_JSON`, `LOG_DESTINATION` | all | `INFO`, `true`, `stdout` | logging (`elastic` / `both` ship to Elasticsearch) |
 | `API_HOST`, `API_PORT` | API | `0.0.0.0`, `8000` | where the API listens |
 
@@ -755,10 +758,17 @@ Reflowfy natively supports OpenShift/Kubernetes via `reflowfy deploy`.
 1. **Configure environment**: Define connection strings in your `.env`:
    ```bash
    REGISTRY=ghcr.io/myname
-   dataset=my-project
+   PROJECT=my-project
    KAFKA_BOOTSTRAP_SERVERS=prod-kafka:9092
    ```
-2. **Deploy**:
+   Every setting in the scaffolded `.env` is sent on each deploy, except those it marks as local.
+2. **Give your pipelines their variables** (`secret("ORDERS_DB_URL")`): make a Secret of
+   `.env.pipelines` and name it. `deploy` lists the names it did not send, never the values.
+   ```bash
+   kubectl create secret generic reflowfy-pipelines -n NAMESPACE --from-env-file=.env.pipelines
+   echo 'PIPELINE_ENV_SECRET=reflowfy-pipelines' >> .env   # or --env-from-secret
+   ```
+3. **Deploy**:
    ```bash
    reflowfy deploy
    ```

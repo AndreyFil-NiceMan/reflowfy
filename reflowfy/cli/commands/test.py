@@ -28,7 +28,8 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
     from reflowfy.core.push_pipeline import PushPipeline
-from reflowfy.cli.utils import console, masked
+from reflowfy.cli.utils import console, masked, quiet_loading
+from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.async_utils import run_coroutine_sync
@@ -38,7 +39,7 @@ from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import JobPacer, LocalBucket, tokens_for
 from reflowfy.sources.static import StaticSource
-from reflowfy.observability.logging import get_logger, setup_logging
+from reflowfy.observability.logging import TextFormatter, get_logger, setup_logging
 from reflowfy.core.exceptions import TransformationError
 from reflowfy.core.record_steps import top_skip_reasons
 from reflowfy.core.start_buffer import (
@@ -52,6 +53,8 @@ from reflowfy.cli.commands.preview_inputs import (
     build_flat_params,
     collect_params,
     parse_param_flags,
+    refuse_misspelled,
+    refuse_no_name,
     resolve_pipeline,
     split_fields,
 )
@@ -325,6 +328,7 @@ def run_batch(
         report.jobs = len(result.jobs)
         report.transformed = result.records
         report.applied = result.steps
+        report.job_steps = [job.steps for job in result.jobs]
         report.jobs_dropped = result.jobs_dropped
         report.started_pipelines = result.started_pipelines
         report.error = result.error
@@ -515,9 +519,11 @@ def register(app: typer.Typer) -> None:
     @app.command()
     def test(
         ctx: typer.Context,
-        pipeline: str = typer.Argument(
-            ...,
-            help="Pipeline name (e.g. my_pipeline) or file path (src/pipelines/my_pipeline.py)",
+        pipeline: Optional[str] = typer.Argument(
+            None,
+            show_default=False,
+            help="Pipeline name (e.g. my_pipeline) or file path "
+            "(src/pipelines/my_pipeline.py). Left out: lists the project's pipelines.",
         ),
         limit: int = typer.Option(
             100,
@@ -534,7 +540,8 @@ def register(app: typer.Typer) -> None:
             "--verbose",
             "-v",
             count=True,
-            help="Show more: -v adds timings, params and full tracebacks; -vv adds all records",
+            help="Show more: -v adds each job's steps, timings, params and full tracebacks; "
+            "-vv adds all records",
         ),
         param: List[str] = typer.Option(
             [], "--param", "-p", help="Set a parameter: -p key=value (repeatable)"
@@ -603,13 +610,15 @@ def register(app: typer.Typer) -> None:
         ),
     ) -> None:
         """
-        Test a pipeline locally without Docker.
+        Run one pipeline here, without Docker, and show what each step did.
 
         Resolves the pipeline by name (or file path), fetches a capped sample
         through the same execution core the worker uses, applies the
         transformations, and reports what each step did.
 
-        Exits non-zero if any batch fails, so it can gate CI.
+        Exits non-zero when the run fails, so it can gate CI. One exception: when only
+        some of a PushPipeline's jobs fail, they are reported (`"ok": false` in --json)
+        and the exit code is 0. In CI pass --fail-fast, which fails on any.
         """
         from rich.panel import Panel
 
@@ -633,12 +642,7 @@ def register(app: typer.Typer) -> None:
             os.environ["LOG_LEVEL"] = "DEBUG"
         setup_logging(service_name="cli")
         if opts.verbose == 0:
-            # Discovery's progress lines are for the services' startup logs; a file that
-            # fails to load is a warning, still shown (and fails the command).
-            discovery_log = logging.getLogger("reflowfy.core.pipeline_discovery")
-            previous_level = discovery_log.level
-            discovery_log.setLevel(logging.WARNING)
-            ctx.call_on_close(lambda: discovery_log.setLevel(previous_level))
+            quiet_loading(ctx)  # -v shows the log, tracebacks included
 
         # --json is a data channel; rich output would corrupt it, and so would log
         # lines on stdout (skips are logged), so those move to stderr.
@@ -661,7 +665,15 @@ def register(app: typer.Typer) -> None:
         if cwd not in sys.path:
             sys.path.insert(0, cwd)
 
+        if pipeline is None:
+            refuse_no_name()
         resolved = resolve_pipeline(pipeline, no_input=no_input)
+        refuse_misspelled(resolved)
+        # The ids mean nothing after a preview, and the tested pipeline's name is on the
+        # panel above; a pipeline it starts still shows its name.
+        for handler in logging.getLogger("reflowfy").handlers:
+            if isinstance(handler.formatter, TextFormatter):
+                handler.formatter.leave_out = {"execution_id": None, "pipeline_name": resolved.name}
         console.print(Panel(f"🧪 Testing [bold]{resolved.name}[/bold]", style="cyan"))
 
         if update_fixture and fixture is None:
@@ -936,7 +948,7 @@ def run_single(
     flat = build_flat_params(pipeline, dict(params))
 
     try:
-        source = pipeline.define_jobs(flat)
+        source = refuse_unplannable(pipeline.define_jobs, pipeline.define_jobs(flat))
     except Exception as exc:  # noqa: BLE001 — reported, not swallowed
         report = BatchReport(error=exc)
         render_failure(exc, opts, indent)

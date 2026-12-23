@@ -28,7 +28,7 @@ describe('Errors on the mock', () => {
 
   it('widens the range and filters by pipeline', async () => {
     noApi()
-    const { user } = await renderAt('/errors')
+    const { user, router } = await renderAt('/errors')
     await onSource('mock')
     await waitFor(() => expect(rows().length).toBeGreaterThan(1))
     const types = rows().length
@@ -37,10 +37,12 @@ describe('Errors on the mock', () => {
     expect(range('7 days')).toHaveAttribute('aria-pressed', 'true')
     await waitFor(() => expect(screen.getByRole('columnheader', { name: 'Per day' })).toBeInTheDocument())
     await user.click(range('30 days'))
+    expect(router.state.location.search).toBe('?range=30d')
 
     await user.selectOptions(screen.getByRole('combobox', { name: 'Pipeline' }), 'invoice_export')
     await waitFor(() => expect(rows().length).toBeLessThan(types))
     for (const r of rows()) expect(r).toHaveTextContent('invoice_export')
+    expect(router.state.location.search).toBe('?range=30d&pipeline=invoice_export')
 
     await user.selectOptions(screen.getByRole('combobox', { name: 'Pipeline' }), 'catalog_snapshot')
     await screen.findByText('No errors in this range')

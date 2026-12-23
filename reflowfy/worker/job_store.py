@@ -7,19 +7,22 @@ worker's writes"). ``WorkerExecutor`` (``executor``) runs the job on top of this
 """
 
 import asyncio
+import json
 import random
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum, auto
 from typing import (
     Any,
     Awaitable,
     Callable,
+    Collection,
     Dict,
     List,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
     TypeVar,
@@ -30,13 +33,18 @@ from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
+from reflowfy.core.async_utils import run_in_thread
 from reflowfy.core.exceptions import failure_type
 from reflowfy.core.job_retry import ERROR_HISTORY_MAX, JobRetryConfig, describe_error
 from reflowfy.core.pipeline_starts import child_execution_id
 from reflowfy.execution.content_dedup import (
+    RecordsInFlight,
+    any_sent_by_job,
     claim_record_hashes,
     compute_record_hash,
     destination_identity,
+    keep_sent_hashes,
+    mark_record_hashes_sent,
     record_identity,
     release_record_hashes,
 )
@@ -51,13 +59,20 @@ from reflowfy.store.rate_budget import version
 from reflowfy.store.models import Execution, Job, JobRecordChunk, PipelineStart
 from reflowfy.store.leases import JobLeases
 from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
+from reflowfy.store.storable import storable
 
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
+from reflowfy.worker.job_timeout import not_counted
 
 logger = get_logger("worker.executor")
 
 # What _claim_job returns for a job of a paused execution (it is no job state).
 PAUSED_EXECUTION = "execution_paused"
+
+# The longest wait between two looks at another job's records (_wait_for_other_job).
+DEDUP_WAIT_MAX_SECONDS = 30.0
+
+DEADLOCK = "40P01"  # PostgreSQL's deadlock_detected
 
 
 # Job states that end a parked job's plan (failed and pending ones send on from it).
@@ -76,7 +91,8 @@ class JobWrite(Enum):
 
 def _connection_error(error: Exception) -> bool:
     """Disconnect, pool timeout or PostgreSQL refusing connections during restart."""
-    if isinstance(error, (OSError, PoolTimeout)):
+    # asyncio.TimeoutError: the driver's connect timeout (an OSError only since Python 3.11).
+    if isinstance(error, (OSError, asyncio.TimeoutError, PoolTimeout)):
         return True
     driver = getattr(error, "orig", error)
     code = getattr(driver, "sqlstate", None) or getattr(driver, "pgcode", "") or ""
@@ -88,12 +104,83 @@ def _connection_error(error: Exception) -> bool:
     )
 
 
+#: The content-dedup hashes a job claimed: by destination, then by record (``id()`` of each).
+ClaimedFor = Dict[int, Dict[int, bytes]]
+
+
+# A JSON column longer than this is read as text (EncodedJson): only a saved plan is.
+LARGE_JSON_CHARS = 4 * 1024 * 1024
+
+
+class EncodedJson(str):
+    """The text of a JSON column, for a thread to encode and decode (:func:`encode_json`,
+    :func:`decode_json`) and not the database driver, which does it on the event loop."""
+
+
+def _write_json(value: Any) -> str:
+    return value if isinstance(value, EncodedJson) else json.dumps(value)
+
+
+def _read_json(text: str) -> Any:
+    return EncodedJson(text) if len(text) > LARGE_JSON_CHARS else json.loads(text)
+
+
+def encode_json(value: Dict[str, Any]) -> Tuple[EncodedJson, Dict[str, Any]]:
+    """``value`` as JSON text and as that text reads back (a tuple comes back a list).
+
+    For a thread. Lists are encoded an item at a time: one ``json`` call holds the GIL until
+    it returns, so for hundreds of MB of records the event loop would stand still anyway.
+    """
+    write = json.JSONEncoder(allow_nan=False).encode
+    fields: List[str] = []
+    back: Dict[str, Any] = {}
+    for key, item in value.items():
+        if isinstance(item, list):
+            texts = [write(i) for i in cast(List[Any], item)]
+            back[key] = [json.loads(text) for text in texts]
+            fields.append(f"{json.dumps(key)}: [{', '.join(texts)}]")
+        else:
+            text = write(item)
+            back[key] = json.loads(text)
+            fields.append(f"{json.dumps(key)}: {text}")
+    return EncodedJson(f"{{{', '.join(fields)}}}"), back
+
+
+def decode_json(text: str) -> Dict[str, Any]:
+    """What :func:`encode_json` (or ``json.dumps``) wrote, an item at a time like it."""
+    read = json.JSONDecoder().raw_decode
+    value: Dict[str, Any] = {}
+    at = 1
+    while text[at] != "}":
+        key, at = read(text, at + 2 * (text[at] == ","))
+        at += 2  # ": "
+        if text[at] != "[":
+            value[key], at = read(text, at)
+            continue
+        items: List[Any] = []
+        at += 1
+        while text[at] != "]":
+            item, at = read(text, at + 2 * (text[at] == ","))
+            items.append(item)
+        value[key], at = items, at + 1
+    return value
+
+
+class ClaimAbandoned(Exception):
+    """The worker is stopping and could not claim the job: it did not run, and its message
+    must not be committed, so another worker takes it."""
+
+
 class JobStore:
     """A worker's database session factory and every write it makes about a job."""
 
     #: Waits between attempts at saving a job's outcome. A brief Postgres outage
     #: (restart, failover) should not make a finished job run again.
     _save_retry_delays: Tuple[float, ...] = (1.0, 2.0, 4.0)
+    #: How long a worker asked to stop still waits for PostgreSQL to come back.
+    _stop_db_wait_seconds = 10.0
+    #: Set by the consumer when the worker is asked to stop (a drain).
+    stopping = False
 
     def __init__(self, database_url: Optional[str] = None):
         """
@@ -117,6 +204,8 @@ class JobStore:
             **pool_settings(2, 1),
             pool_pre_ping=True,
             echo=False,
+            json_serializer=_write_json,
+            json_deserializer=_read_json,
             connect_args=async_connect_args(self.database_url),
         )
         self._async_session = async_sessionmaker(
@@ -131,13 +220,21 @@ class JobStore:
         return self._async_session
 
     async def _retry_db_operation(self, operation: Callable[[], Awaitable[T]], name: str) -> T:
-        """Repeat only a fenced or read-only DB operation, with a fresh session per attempt."""
+        """Repeat only a fenced or read-only DB operation, with a fresh session per attempt.
+
+        For as long as PostgreSQL is away: without it no job can be claimed or recorded, so
+        there is nothing better to do. Past ``KAFKA_MAX_POLL_INTERVAL_MS`` the broker hands
+        the message to another worker, which the claim makes harmless. A worker asked to
+        stop gives up after ``_stop_db_wait_seconds`` and raises the error.
+        """
         attempt = 0
         backoff = 1.0
         started = time.monotonic()
+        stop_seen: Optional[float] = None
         while True:
             try:
-                value = await operation()
+                with not_counted():
+                    value = await operation()
             except Exception as error:
                 if not _connection_error(error):
                     raise
@@ -149,7 +246,14 @@ class JobStore:
                     delay,
                     extra={"event": "worker_db_wait", "operation": name, "attempt": attempt},
                 )
-                await asyncio.sleep(delay)
+                retry_at = time.monotonic() + delay
+                while (now := time.monotonic()) < retry_at:
+                    if self.stopping:
+                        stop_seen = stop_seen or now
+                        if now - stop_seen >= self._stop_db_wait_seconds:
+                            raise
+                    with not_counted():
+                        await asyncio.sleep(min(retry_at - now, 0.5))
                 backoff = min(backoff * 2, 30.0)
             else:
                 if attempt:
@@ -169,6 +273,36 @@ class JobStore:
         if self._engine:
             await self._engine.dispose()
 
+    async def load_payload(self, execution_id: str, job_id: str) -> Optional[Dict[str, Any]]:
+        """The job's saved message (its Kafka one only refers to it), or None with no row.
+
+        Waits while PostgreSQL is unreachable, like :meth:`_claim_job`, and like it raises
+        :class:`ClaimAbandoned` when the worker is asked to stop meanwhile.
+        """
+        from sqlalchemy import select
+
+        async def read() -> Any:
+            async with self._async_session() as db:
+                return (
+                    await db.execute(
+                        select(Job.job_payload).where(
+                            Job.job_id == job_id, Job.execution_id == execution_id
+                        )
+                    )
+                ).scalar_one_or_none()
+
+        try:
+            payload = await self._retry_db_operation(read, "load_job_payload")
+        except Exception as error:
+            if _connection_error(error):
+                raise ClaimAbandoned("PostgreSQL is unreachable and the worker is stopping") from (
+                    error
+                )
+            raise
+        if isinstance(payload, EncodedJson):  # large: decoded off the event loop
+            payload = await asyncio.to_thread(json.loads, payload)
+        return cast(Optional[Dict[str, Any]], payload)
+
     async def _claim_job(self, job_id: str, stats: Optional["JobStats"] = None) -> Optional[str]:
         """Claim a job for this delivery: pending/dispatched -> running, attempts + 1,
         and a fresh ``claimed_by`` token (kept on ``stats.claim_token``) that fences this
@@ -179,15 +313,23 @@ class JobStore:
         blocks it (running elsewhere, or already finished), or ``PAUSED_EXECUTION``
         when its execution is paused: the job was put back to ``pending`` unstarted.
 
-        Rate-limited deliveries reconnect before sending. Legacy untracked jobs
-        retain the fail-open behavior when their claim cannot be established.
+        Waits while PostgreSQL is unreachable. It used to run the job unclaimed: sent, its
+        outcome was then refused (the row was not ``running``) and it was sent again when
+        the dispatch lease expired. Raises :class:`ClaimAbandoned` when the worker is asked
+        to stop meanwhile. Any other database error still runs the job unclaimed, unless
+        its run has a record rate limit.
         """
         token = uuid.uuid4().hex
-        if stats is not None and (stats.scheduler_url or stats.record_rate_limit):
+        try:
             return await self._retry_db_operation(
-                lambda: self._claim_job_once(job_id, stats, token), "claim_limited_job"
+                lambda: self._claim_job_once(job_id, stats, token), "claim_job"
             )
-        return await self._claim_job_once(job_id, stats, token)
+        except Exception as error:
+            if _connection_error(error):
+                raise ClaimAbandoned("PostgreSQL is unreachable and the worker is stopping") from (
+                    error
+                )
+            raise
 
     async def _claim_job_once(
         self, job_id: str, stats: Optional["JobStats"], token: str
@@ -289,7 +431,9 @@ class JobStore:
                         state = None
                 await db.commit()
                 return state
-        except Exception:
+        except Exception as error:
+            if _connection_error(error):
+                raise
             if stats is not None and (stats.scheduler_url or stats.record_rate_limit):
                 raise
             logger.warning(
@@ -438,11 +582,11 @@ class JobStore:
 
         for attempt, delay in enumerate((*self._save_retry_delays, None), start=1):
             try:
-                if stats.parked_sent is not None:
-                    return await self._retry_db_operation(write, "persist_checkpoint")
-                return await write()
+                written = await self._retry_db_operation(write, "save_job_outcome")
+                stats.outcome_saved = written is JobWrite.SAVED
+                return written
             except Exception as e:
-                if delay is None:
+                if delay is None or _connection_error(e):  # given up on: the worker stops
                     # Left `running`: once its heartbeat stops, the lease sweep puts it
                     # back to pending after JOB_RUNNING_LEASE_SECONDS and it runs again.
                     logger.error(
@@ -475,8 +619,6 @@ class JobStore:
         """Write with the delivery claim. A lost commit response is safe to retry."""
         async with self._async_session() as db:
             try:
-                from datetime import timedelta
-
                 from sqlalchemy import delete, null, select, update
 
                 state = stats.stored_state
@@ -493,7 +635,7 @@ class JobStore:
                     "updated_at": now,
                     "completed_at": utc_now(),  # the database's clock, not this worker's
                     "processed_records": stats_dict.get("records_output", stats.records_output),
-                    "stats": stats_dict,
+                    "stats": storable(stats_dict),
                 }
                 if stats.parked:
                     # Back in the queue with the position it reached; the next delivery
@@ -504,6 +646,10 @@ class JobStore:
                         parked_sent=stats.parked_sent,
                         next_attempt_at=now + timedelta(seconds=stats.resume_in_seconds),
                     )
+                    if stats.parked_plan is not None:
+                        update_data["parked_records"], _ = await asyncio.to_thread(
+                            encode_json, stats.parked_plan
+                        )
                 elif stats.parked_sent is not None and state in _PLAN_DONE:
                     # Done with its saved records. A failed one keeps them, and so does one
                     # job_retry sends again (pending): run again, it sends on from its position.
@@ -567,6 +713,13 @@ class JobStore:
                         # COMMIT succeeded before the connection failed. Its cursor
                         # and claim identify this exact checkpoint.
                         return JobWrite.SAVED
+                    if (
+                        stats.claim_token is not None
+                        and current[1] == stats.claim_token
+                        and current[0] == state
+                        and state not in JobState.UNSTARTED
+                    ):
+                        return JobWrite.SAVED  # by the attempt whose answer was lost
                     if current[0] != JobState.RUNNING or (
                         stats.claim_token is not None and current[1] != stats.claim_token
                     ):
@@ -576,11 +729,15 @@ class JobStore:
                         return JobWrite.EXECUTION_ENDED
                     return JobWrite.UNSAVED
 
-                if "parked_records" in update_data:
+                if "parked_records" in update_data and not stats.parked:
                     await db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id == job_id))
 
                 if retry_in is None and state in (JobState.COMPLETED, JobState.DEDUPLICATED):
                     await self._add_record_counts(db, execution_id, stats_dict)
+
+                if stats.sent_hashes:
+                    # Sent for good, whatever becomes of the rest of the job.
+                    await mark_record_hashes_sent(db, stats.sent_hashes)
 
                 if stats.pipeline_starts and retry_in is None and stats.success:
                     # The child runs the job asked for, in the transaction that marks it
@@ -674,9 +831,9 @@ class JobStore:
         """
         from sqlalchemy import select
 
-        try:
+        async def read() -> Tuple[datetime, Any]:
             async with self._async_session() as db:
-                read = (
+                now, saved = (
                     await db.execute(
                         select(
                             utc_now(),
@@ -684,8 +841,10 @@ class JobStore:
                         )
                     )
                 ).one()
-                now: datetime = read[0]
-                previous: Any = read[1]
+                return now, saved
+
+        try:
+            read_at, previous = await self._retry_db_operation(read, "read_job_retries")
         except Exception:
             logger.warning(
                 "Could not read the job's earlier retries",
@@ -693,7 +852,7 @@ class JobStore:
                 extra={"event": "job_retry_read_error"},
             )
             return None
-        at = now.isoformat()
+        at = read_at.isoformat()
         if not isinstance(previous, dict):
             return PreviousRetries(0, [], at)
         stats_dict = cast(Dict[str, Any], previous)
@@ -808,15 +967,16 @@ class JobStore:
         job_params: Optional[Dict[str, Any]],
         destination: Any,
         runtime_params: Any,
-        claimed_for: Optional[Dict[int, List[bytes]]] = None,
-    ) -> Tuple[List[Any], List[bytes]]:
+        claimed_for: Optional["ClaimedFor"] = None,
+    ) -> Tuple[List[Any], List[bytes], bool]:
         """Claim a hash per (record, destination) about to be sent.
 
         ``claimed_for``, when given, is filled with the hashes won per destination
-        (``id()`` of what ``destinations_for`` returned), so the claims of one that
-        then fails can be given back alone.
+        (``id()`` of what ``destinations_for`` returned) and record, so the claims of one
+        that then fails can be given back alone, less those of the records it wrote.
 
-        Returns (records to send, claimed). A pair whose hash another job holds was
+        Returns (records to send, claimed, whether nothing is left to send because an
+        earlier run of this very job sent some of it). A pair whose hash another job holds was
         already written there and is dropped, as is a second record with the same
         identity within this job. A record destination (``@destination(per_record=True)``,
         ``fan_out``) writes each record somewhere of its own, maybe several places:
@@ -837,31 +997,25 @@ class JobStore:
                 return list(destination.destinations_for(record))
             return [destination]
 
-        hashed: List[Tuple[Any, List[Tuple[Any, bytes]]]] = []
-        for record in transformed_records:
+        def hash_of(record: Any) -> List[Tuple[Any, bytes]]:
             identity = record_identity(record, dedup_key, runtime_params)
-            hashed.append(
+            return [
                 (
-                    record,
-                    [
-                        (
-                            target,
-                            compute_record_hash(
-                                pipeline_name, identity, identity_of(target), job_params
-                            ),
-                        )
-                        for target in targets_of(record)
-                    ],
+                    target,
+                    compute_record_hash(pipeline_name, identity, identity_of(target), job_params),
                 )
-            )
-        won = await claim_record_hashes(
-            self._async_session, [h for _, pairs in hashed for _, h in pairs], job_id
-        )
+                for target in targets_of(record)
+            ]
+
+        # Off the loop: large records take seconds, and the Kafka heartbeat runs on it.
+        hashed = await run_in_thread(lambda: [(r, hash_of(r)) for r in transformed_records])
+        hashes = [h for _, pairs in hashed for _, h in pairs]
+        won = await claim_record_hashes(self._async_session, hashes, job_id)
         if claimed_for is not None:
-            for _, pairs in hashed:
+            for record, pairs in hashed:
                 for target, h in pairs:
                     if h in won:
-                        claimed_for.setdefault(id(target), []).append(h)
+                        claimed_for.setdefault(id(target), {})[id(record)] = h
         kept: List[Any] = []
         seen: Set[bytes] = set()
         for record, pairs in hashed:
@@ -872,21 +1026,160 @@ class JobStore:
             if isinstance(destination, RecordDestination) and len(new_targets) < len(pairs):
                 destination.keep_only(record, new_targets)
             kept.append(record)
-        return kept, list(won)
+        sent_before = not kept and await any_sent_by_job(self._async_session, hashes, job_id)
+        return kept, list(won), sent_before
+
+    async def _claim_or_wait(
+        self,
+        stats: JobStats,
+        pipeline: Any,
+        pipeline_name: str,
+        job_id: str,
+        *claim: Any,
+    ) -> Optional[Tuple[List[Any], List[bytes], bool]]:
+        """What :meth:`_claim_records` claimed, or None once the job went back to the queue
+        because another running job holds some of its records."""
+        stats.dedup_waits = await self._read_dedup_waits(job_id)
+        try:
+            return await self._claim_records(pipeline, pipeline_name, job_id, *claim)
+        except RecordsInFlight as busy:
+            await self._wait_for_other_job(job_id, stats, busy)
+        except DBAPIError as error:
+            # Two jobs taking over abandoned claims can still meet in opposite orders, and
+            # PostgreSQL ends one of them. Nothing was claimed: look again later.
+            if getattr(error.orig, "sqlstate", None) != DEADLOCK:
+                raise
+            await self._wait_for_other_job(job_id, stats, RecordsInFlight(0, []))
+        return None
+
+    async def _read_dedup_waits(self, job_id: str) -> int:
+        """How often this job already waited for another job's records (from its row).
+
+        Only a count: unreadable, it starts over and the job goes on.
+        """
+        from sqlalchemy import select
+
+        try:
+            async with self._async_session() as db:
+                saved: Any = (
+                    await db.execute(select(Job.stats).where(Job.job_id == job_id))
+                ).scalar_one_or_none()
+        except Exception:
+            logger.warning(
+                "Could not read how often the job waited",
+                exc_info=True,
+                extra={"event": "dedup_waits_read_error"},
+            )
+            return 0
+        if not isinstance(saved, dict):
+            return 0
+        return int(cast(Dict[str, Any], saved).get("dedup_waits") or 0)
+
+    async def _wait_for_other_job(
+        self, job_id: str, stats: JobStats, busy: RecordsInFlight
+    ) -> None:
+        """Put the job back in the queue: a job still running holds some of its records.
+
+        It sent and claimed nothing. When it runs again the other job has ended (its records
+        are dropped here as sent, or are this job's to send) or it waits again, a little
+        longer each time. In an execution that ended meanwhile it ends ``cancelled``.
+        """
+        from sqlalchemy import delete, null, select, update
+
+        delay = min(2.0**stats.dedup_waits, DEDUP_WAIT_MAX_SECONDS) * random.uniform(0.5, 1.0)
+        stats.dedup_waits += 1
+        stats.success = True
+        stats.records_output = 0
+        stats.end_time = time.time()
+
+        async def write() -> Optional[str]:
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            async with self._async_session() as db:
+                row = (
+                    await db.execute(
+                        select(Job.stats, Execution.state)
+                        .join(Execution, Execution.execution_id == Job.execution_id)
+                        .where(*self._owned(job_id, stats.claim_token))
+                        # A /cancel waits for this commit, then finds the job pending.
+                        .with_for_update(read=True, of=Execution)
+                    )
+                ).first()
+                if row is None:
+                    return None
+                ended = row[1] in ExecutionState.TERMINAL
+                # What earlier deliveries stored stays: this one sent nothing.
+                saved: Dict[str, Any] = dict(row[0] or {})
+                if stats.parked_sent is not None:
+                    # Its plan is saved, so later deliveries do not fetch (or, transformed
+                    # whole, transform) again: keep this one's figures, as a slice not sent.
+                    unsent = {**stats.to_dict(), "success": False}
+                    saved = {**saved, **merge_parked_stats(row[0], unsent), "success": True}
+                values: Dict[str, Any] = {
+                    "state": JobState.PENDING,
+                    "attempts": 0,
+                    "updated_at": now,
+                    "next_attempt_at": now + timedelta(seconds=delay),
+                    "stats": storable({**saved, "dedup_waits": stats.dedup_waits}),
+                }
+                if ended:
+                    values.update(
+                        state=JobState.CANCELLED,
+                        completed_at=now,
+                        next_attempt_at=None,
+                        parked_records=null(),
+                        parked_sent=None,
+                    )
+                    await db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id == job_id))
+                result = await db.execute(
+                    update(Job).where(*self._owned(job_id, stats.claim_token)).values(**values)
+                )
+                await db.commit()
+                return values["state"] if getattr(result, "rowcount", 0) else None
+
+        state = await self._retry_db_operation(write, "wait_for_other_job")
+        if state is None:
+            self._claim_lost(stats, None)
+            return
+        stats.outcome_saved = True
+        if state == JobState.CANCELLED:
+            stats.cancelled = True
+            logger.info(
+                "Execution ended while another job was sending some of the job's records; "
+                "nothing was sent",
+                extra={"event": "job_cancelled"},
+            )
+            return
+        stats.dedup_waiting = True
+        logger.info(
+            "At least %d of the job's records are being sent by another job: waiting %.1fs for "
+            "its outcome",
+            busy.records,
+            delay,
+            extra={
+                "event": "dedup_waiting",
+                "records_in_flight": busy.records,
+                "held_by": busy.job_ids[:5],
+                "dedup_waits": stats.dedup_waits,
+                "resume_in_seconds": round(delay, 3),
+            },
+        )
 
     async def _release_failed_optional(
         self,
         destination: Any,
-        claimed_for: Dict[int, List[bytes]],
+        claimed_for: "ClaimedFor",
         claimed: List[bytes],
         job_id: str,
+        sent: Set[bytes],
     ) -> None:
         """Give back the claims of the optional destinations that failed (or were not
         sent to as unhealthy): held, they made the next run drop those records as
-        already written there, so a destination that recovered never got them."""
+        already written there, so a destination that recovered never got them. Not the
+        claims in ``sent``: those records it did write before it failed."""
         released: List[bytes] = []
         for failed in getattr(destination, "failed_optional_destinations", []):
-            released.extend(claimed_for.pop(id(failed), []))
+            held = claimed_for.pop(id(failed), {}).values()
+            released.extend(h for h in held if h not in sent)
         if not released:
             return
         gone = set(released)
@@ -898,14 +1191,28 @@ class JobStore:
             extra={"event": "dedup_optional_released", "claims": len(released)},
         )
 
-    async def _release_claims(self, record_hashes: Any, job_id: str) -> None:
+    async def _release_claims(
+        self, record_hashes: Sequence[bytes], job_id: str, sent: Collection[bytes] = ()
+    ) -> None:
         """Give back this job's content-dedup claims; a failure is logged, not raised.
+
+        Those in ``sent`` (records a destination acknowledged before the job failed) stay
+        held, under :func:`~reflowfy.execution.content_dedup.sent_holder`: a retry of the
+        job, or another job, does not send them again.
 
         Left held, the claims make a re-run of this job drop its records as already
         written until CONTENT_DEDUP_RETENTION_HOURS purges them.
         """
         try:
-            await release_record_hashes(self._async_session, record_hashes, job_id)
+            if sent:
+                await keep_sent_hashes(self._async_session, list(sent), job_id)
+                logger.info(
+                    "%d records were sent before the job stopped; a retry leaves them out",
+                    len(sent),
+                    extra={"event": "dedup_sent_kept", "claims": len(sent)},
+                )
+            unsent = [h for h in record_hashes if h not in sent]
+            await release_record_hashes(self._async_session, unsent, job_id)
         except Exception:
             logger.warning(
                 "Could not release %d content-dedup claims",

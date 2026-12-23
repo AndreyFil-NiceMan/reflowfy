@@ -581,3 +581,12 @@ class TestNearMisses:
             session.http_lookup("POST", "http://h/orders?tenant=acme&page=1", b"{}")
         assert "with another request body" in str(body.value)
         assert "acme" not in str(body.value)
+
+
+def test_an_api_source_without_ids_keeps_the_key_of_older_fixtures():
+    from types import SimpleNamespace
+
+    from reflowfy.testing.cassette import source_key
+
+    now, before = (SimpleNamespace(config={"url": "u", "ids": ids}) for ids in (None, []))
+    assert source_key(now) == source_key(before)

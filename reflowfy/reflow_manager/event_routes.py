@@ -6,10 +6,10 @@ from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
 
 from reflowfy.core.serving import until_exit
-from reflowfy.reflow_manager.database import SessionLocal
+from reflowfy.reflow_manager.database import DBRoute, SessionLocal
 from reflowfy.reflow_manager.live_feed import LiveFeed
 
-router = APIRouter(tags=["events"])
+router = APIRouter(tags=["events"], route_class=DBRoute)
 
 #: One per process: every console on this manager is told from the same reads.
 feed = LiveFeed(lambda: SessionLocal())

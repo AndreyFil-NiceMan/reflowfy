@@ -38,7 +38,8 @@ with initdb and pg_ctl on PATH; it creates and crashes its own private PostgreSQ
 cluster during a parking update. Both the short outage and a five-minute
 outage can be exercised using --downtime.
 
-A memory-constrained two-hour load test is still required to establish whether
+See [PostgreSQL memory](perf/postgres-memory.md) for what planning and resuming parked
+jobs cost one connection. A memory-constrained two-hour load test is still required to establish whether
 the production OOM is resolved. Transactional incremental statistics, streaming
 planning beyond the existing batch flushes and further payload/diagnostic
 separation are follow-up profiling work. The existing full-statistics API is

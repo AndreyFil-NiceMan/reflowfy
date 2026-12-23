@@ -115,7 +115,7 @@ export function Executions() {
 
       <section className="panel">
         <div className="filters" role="search">
-          <div className="segmented" role="group" aria-label="State">
+          <div className="segmented" role="group" aria-label="State" data-guide="run-states">
             {STATE_FILTERS.map((f) => (
               <button key={f.value} aria-pressed={state === f.value} onClick={() => set('state', f.value === 'all' ? '' : f.value)}>
                 {f.label}
@@ -186,7 +186,7 @@ export function Executions() {
           </Empty>
         ) : (
           <div className="table-wrap">
-            <table className="table stack-sm">
+            <table className="table stack-sm" data-guide="runs">
               <thead>
                 <tr>
                   <th scope="col" aria-sort={sort.key === 'started' ? (sort.dir === -1 ? 'descending' : 'ascending') : 'none'}>
@@ -264,9 +264,7 @@ export function Executions() {
                 ? `${num(first)}–${num(first + page.rows.length - 1)}${page.more ? '' : ` of ${num(first + page.rows.length - 1)}`}`
                 : `${num(page.rows.length)} older runs`}
           </span>
-          <span className="hide-sm">
-            {sort.key === 'started' ? 'Record volume dots grow by order of magnitude.' : 'Sorted within this page; pages go newest first.'}
-          </span>
+          {sort.key !== 'started' && <span className="hide-sm">Sorted within this page; pages go newest first.</span>}
           <div className="right">
             <button className="btn btn-sm btn-icon" aria-label="Previous page" disabled={!before} onClick={newer}>
               <ChevronLeft size={15} />

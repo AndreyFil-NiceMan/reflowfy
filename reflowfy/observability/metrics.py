@@ -29,6 +29,9 @@ class JobOutcome(str, Enum):
     # It sent a slice under a record rate limit and handed its worker back: the rest of
     # its records wait in the job row, and a later delivery sends on from there.
     PARKED = "parked"
+    # Another running job holds some of its records (enable_duplicate_records=False): it sent
+    # nothing, went back to pending and runs again once that job may have ended.
+    DEDUP_WAITING = "dedup_waiting"
     RETRY_SCHEDULED = "retry_scheduled"  # failed; job_retry runs it again later
     LEASE_EXPIRED = "lease_expired"  # its worker vanished too often (manager side)
     INVALID = "invalid"  # a Kafka message that is not a job
@@ -82,6 +85,14 @@ step_retries_total = Counter(
     "reflowfy_step_retries_total",
     "Retries a step made inside a job after a failed call (RetryConfig)",
     ["pipeline", "step"],
+)
+
+# Sources read by the pipeline's own code in a job (source.fetch in a transformation or
+# hook), not the job's main source. source: the class name.
+source_fetches_total = Counter(
+    "reflowfy_source_fetches_total",
+    "Sources read by a pipeline's own code (source.fetch in a transformation or hook)",
+    ["pipeline", "source"],
 )
 
 # Seconds a job's sends waited for its pipeline's record rate limit (record_rate_limit):

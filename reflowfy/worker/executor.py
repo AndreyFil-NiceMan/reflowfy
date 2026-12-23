@@ -8,25 +8,33 @@ deduplicates and sends, then records the outcome. The row writes and dedup claim
 import asyncio
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import traceback
 from functools import cached_property
-from typing import Any, Callable, Dict, List, Optional, cast
+from typing import Any, Callable, Coroutine, Dict, List, Optional, Set, cast
 
 
 import httpx
 
 from reflowfy.worker.rate_budget import BudgetClient
-from reflowfy.core.async_utils import call_hook
-from reflowfy.core.exceptions import failure_type, pipeline_step
+from reflowfy.core.async_utils import await_user_code, call_hook
+from reflowfy.core.exceptions import (
+    ForcedExit,
+    JobTimeoutError,
+    UserCodeError,
+    failure_type,
+    pipeline_step,
+)
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
-from reflowfy.core.record_rate import RecordRateStopped, delivery_scope
+from reflowfy.core.record_rate import RecordRateStopped, acknowledged_scope, delivery_scope
 from reflowfy.core.registry import pipeline_registry
+from reflowfy.core.literal import literal, literal_params, unmark_records
 from reflowfy.core.retry import count_retries
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.spans import JOB_KIND, open_root, open_step
 from reflowfy.core.start_buffer import (
+    ORIGIN_CALL,
     ORIGIN_DEFINE_DESTINATION,
     collect_starts,
     drop_current,
@@ -41,6 +49,7 @@ from reflowfy.execution.record_rate import (
     HeldTokens,
     JobPacer,
     RateOf,
+    Take,
     cached_rate_of,
     database_error_fields,
     database_give_back,
@@ -50,8 +59,10 @@ from reflowfy.execution.record_rate import (
     tokens_for,
 )
 from reflowfy.execution.job_runner import (
+    JobSlices,
     log_job_dropped,
     resolve_destination_async,
+    resume_job_slice_async,
     run_job_records_async,
 )
 from reflowfy.factories.source_factory import SourceFactory
@@ -59,8 +70,9 @@ from reflowfy.observability import metrics
 from reflowfy.observability.context import log_context
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import linked_span
+from reflowfy.sources.step_fetch import count_fetches, job_fetches
 from reflowfy.store.states import JobState
-from reflowfy.store.token_bucket import record_bucket_key
+from reflowfy.store.token_bucket import Grant, record_bucket_key
 
 from reflowfy.worker.job_stats import (
     JobStats,
@@ -68,12 +80,15 @@ from reflowfy.worker.job_stats import (
     destination_type,
     report_steps,
 )
-from reflowfy.worker.job_store import PAUSED_EXECUTION, JobWrite
+from reflowfy.worker import job_timeout
+from reflowfy.worker.job_store import PAUSED_EXECUTION, ClaimAbandoned, ClaimedFor, JobWrite
 from reflowfy.worker.parking import (
     JobParking,
     ParkPlan,
+    can_save_untransformed,
     park_seconds,
     resume_delay,
+    shrinks,
     slice_size,
     why_not_parked,
     window_size,
@@ -122,6 +137,7 @@ class _Park:
     sent: int  # the job's records sent once this slice is
     total: int  # the job's records in all
     resume_in: float  # seconds until it is sent again
+    plan: Optional[ParkPlan] = None  # a job transformed per slice: its saved plan
 
 
 class WorkerExecutor(JobParking):
@@ -138,6 +154,14 @@ class WorkerExecutor(JobParking):
 
     #: Told each delivery's outcome once it ends (the worker's presence row counts them).
     on_outcome: Optional[Callable[[metrics.JobOutcome], None]] = None
+
+    #: The event loop's threads, when JOB_TIMEOUT_SECONDS is set.
+    _job_threads: Optional[job_timeout.JobThreads] = None
+
+    @cached_property
+    def _left_behind(self) -> List[Callable[[], bool]]:
+        """Whether each thing a timed-out job left behind still runs."""
+        return []
 
     @staticmethod
     def record_job_metrics(pipeline: str, stats: JobStats) -> None:
@@ -162,6 +186,10 @@ class WorkerExecutor(JobParking):
         if stats.record_rate_wait_seconds:
             metrics.record_rate_wait_seconds_total.labels(pipeline=pipeline).inc(
                 stats.record_rate_wait_seconds
+            )
+        for source, fetched in stats.source_fetches.items():
+            metrics.source_fetches_total.labels(pipeline=pipeline, source=source).inc(
+                fetched["calls"]
             )
         for step, retries in stats.step_retries.items():
             metrics.step_retries_total.labels(pipeline=pipeline, step=step).inc(retries)
@@ -260,17 +288,25 @@ class WorkerExecutor(JobParking):
                     # Step retries made during the job land on its stats as they happen;
                     # pipelines the job asks to start are collected, saved with its outcome.
                     stats.start_depth = _depth_of(metadata)
-                    with count_retries(stats.step_retries), collect_starts(stats.start_depth):
+                    with (
+                        count_retries(stats.step_retries),
+                        count_fetches(stats.source_fetches),
+                        collect_starts(stats.start_depth),
+                    ):
                         try:
                             return await self._execute_job_inner(
                                 job_payload, stats, execution_id, job_id, pipeline_name
                             )
+                        except ClaimAbandoned:
+                            stats.not_run = True
+                            raise
                         finally:
                             describe_outcome(job_span, stats)
         finally:
-            self.record_job_metrics(pipeline_name, stats)
-            if self.on_outcome is not None:
-                self.on_outcome(stats.outcome)
+            if not stats.not_run:
+                self.record_job_metrics(pipeline_name, stats)
+                if self.on_outcome is not None:
+                    self.on_outcome(stats.outcome)
 
     @cached_property
     def _record_rates(self) -> RateOf:
@@ -347,16 +383,27 @@ class WorkerExecutor(JobParking):
         if per_minute is None:
             return None
         wanted = tokens()
+        take: Take = (
+            BudgetClient(self._budget_client, stats)
+            if stats.scheduler_url
+            else database_take(self._async_session)
+        )
+
+        async def uncounted_take(key: str, want: int) -> Optional[Grant]:
+            with job_timeout.not_counted():  # it may queue for its turn
+                return await take(key, want)
+
+        async def uncounted_sleep(seconds: float) -> None:
+            with job_timeout.not_counted():
+                await asyncio.sleep(seconds)
+
         pacer = JobPacer(
             key,
             stats.record_rate_limit or 0.0,
-            (
-                BudgetClient(self._budget_client, stats)
-                if stats.scheduler_url
-                else database_take(self._async_session)
-            ),
+            uncounted_take,
             wanted,
             held=None if stats.scheduler_url else self._held_tokens,
+            sleep=uncounted_sleep,
         )
         expected, limit = pacer.expected_seconds(), max_poll_seconds()
         if expected > 0.8 * limit:
@@ -490,9 +537,14 @@ class WorkerExecutor(JobParking):
                 "record_rate_parks": stats.record_rate_parks,
             },
         )
-        routed, destination, route = await resolve_destination_async(
-            pipeline, upcoming, plan.runtime_params
-        )
+        # Data, not templates: the saved plan is JSON, which does not keep the marks.
+        upcoming = await asyncio.to_thread(literal, upcoming)
+        plan.runtime_params.update(literal_params(pipeline, plan.runtime_params))
+        with job_fetches():
+            routed, destination, route = await resolve_destination_async(
+                pipeline, upcoming, plan.runtime_params
+            )
+        unmark_records(routed)
         drop_current(ORIGIN_DEFINE_DESTINATION)
         starts = current_buffer()
         if starts is not None:
@@ -534,6 +586,111 @@ class WorkerExecutor(JobParking):
             sent=sent + consumed,
             total=plan.total,
             resume_in=resume_delay(resume.rate or 0.0),
+        )
+
+    @staticmethod
+    def _slices(rate: float, seconds: float, *, first: bool = False) -> JobSlices:
+        """How a job held back by ``rate`` is transformed slice by slice, if it can be."""
+
+        def whole_job(destination: Any, transformed: List[Any], window: List[Any]) -> bool:
+            # Records a step multiplied (one order, a thousand items) take longer than a
+            # delivery may: saved as transformed, they are parked between too.
+            return (
+                why_not_parked(destination) is not None
+                or bool(transformed and not tokens_for(destination, transformed))
+                or (
+                    len(transformed) > len(window)
+                    and slice_size(destination, transformed, rate, seconds) < len(transformed)
+                )
+                or (first and shrinks(window, transformed))
+            )
+
+        return JobSlices(
+            size=window_size(rate, seconds), whole_job=whole_job, can_save=can_save_untransformed
+        )
+
+    async def _resume_untransformed(
+        self,
+        job_id: str,
+        plan: ParkPlan,
+        stats: JobStats,
+        pipeline: Any,
+        runtime_params: Dict[str, Any],
+        resume: "_Resume",
+    ) -> "tuple[List[Any], List[Any], List[Any], Any, JobSlices]":
+        """The next slice of a job transformed per slice, and its destination."""
+        sent = stats.parked_sent or 0
+        slices = self._slices(resume.rate or 0.0, resume.seconds)
+
+        async def read(start: int, stop: int) -> List[Any]:
+            first, last = start - plan.offset, stop - plan.offset
+            if last <= len(plan.records):
+                return await asyncio.to_thread(literal, plan.records[first:last])
+            # A chunked plan loads one slice at a time.
+            more = await self._load_park_plan(job_id, start, stop - start)
+            if more is None:
+                raise ValueError("The parked job's saved records are gone")
+            return await asyncio.to_thread(literal, more.records)
+
+        slices.active, slices.read, slices.size = True, read, resume.window
+        slices.total, slices.taken, slices.params = plan.total, sent, plan.runtime_params
+        slices.steps = plan.steps
+        logger.info(
+            "Resuming a job parked by its record rate limit: %d of %d records sent, %d left",
+            sent,
+            plan.total,
+            plan.total - sent,
+            extra={
+                "event": "job_resumed",
+                "records_sent": sent,
+                "records_left": plan.total - sent,
+                "record_rate_parks": stats.record_rate_parks,
+                "transformed_per_slice": True,
+            },
+        )
+        starts = current_buffer()
+        if starts is not None:
+            # What the earlier slices asked for. Settled: define_destination called again
+            # for this slice (dedup) replaces only what it asked for this slice.
+            starts.extend([replace(s, origin=ORIGIN_CALL) for s in plan.starts])
+        taken, routed, applied, destination = await resume_job_slice_async(
+            pipeline, slices, runtime_params
+        )
+        return taken, routed, applied, destination, slices
+
+    async def _park_untransformed(
+        self,
+        job_id: str,
+        stats: JobStats,
+        slices: JobSlices,
+        plan: Optional[ParkPlan],
+        rate: Optional[float],
+    ) -> "Optional[_Park]":
+        """Where a job transformed per slice parks after this one (None: it was the last).
+
+        The first delivery saves the plan, the records as fetched, before it sends.
+        """
+        if slices.taken >= slices.total:
+            return None
+        if plan is None:
+            plan = ParkPlan(
+                records=slices.records,
+                records_input=stats.records_input,
+                runtime_params=slices.params,
+                starts=[],
+                untransformed=True,
+                steps=slices.steps,
+            )
+            if not await self._save_park_plan(job_id, stats.claim_token, plan):
+                raise RuntimeError(
+                    "Cannot send part of a job without saving the records it has left"
+                )
+            stats.parked_sent = 0
+        return _Park(
+            sent=slices.taken,
+            total=slices.total,
+            resume_in=resume_delay(rate or 0.0),
+            plan=plan,
         )
 
     async def _park_slice(
@@ -604,6 +761,9 @@ class WorkerExecutor(JobParking):
         stats.records_left = park.total - park.sent
         stats.resume_in_seconds = park.resume_in
         stats.record_rate_parks += 1
+        starts = current_buffer()
+        if park.plan is not None and starts is not None:
+            stats.parked_plan = park.plan.with_starts(starts.requests)
         stats.success = True
         stats.end_time = time.time()
         outcome = await self._persist_job(execution_id, job_id, stats)
@@ -660,12 +820,9 @@ class WorkerExecutor(JobParking):
         job_id: str,
         pipeline_name: str,
     ) -> bool:
-        """Fetch the slice, transform, write to destination, report to Postgres."""
+        """Claim the job, run it, and report to Postgres."""
         # job_id/execution_id/pipeline_name are bound onto every record here by the
         # log_context() the caller entered — no need to pass them per call.
-        claimed_record_hashes: List[bytes] = []
-        claimed_for: Dict[int, List[bytes]] = {}  # per destination group, for optional ones
-        destination: Any = None
         heartbeat: Optional["asyncio.Task[None]"] = None
 
         try:
@@ -700,7 +857,128 @@ class WorkerExecutor(JobParking):
             # short (a dead worker is noticed in minutes) without re-running a job that
             # is merely long.
             heartbeat = asyncio.create_task(self._heartbeat_job(job_id, stats.claim_token))
+            return await self._run_job(
+                self._run_claimed_job(job_payload, stats, execution_id, job_id, pipeline_name),
+                stats,
+            )
+        except ClaimAbandoned:
+            raise
+        except Exception as e:
+            # The claim failed, or the job's code cancelled it: _run_claimed_job records
+            # every other failure itself.
+            return await self._record_failure(
+                job_payload, stats, execution_id, job_id, pipeline_name, e
+            )
+        finally:
+            if heartbeat is not None:
+                heartbeat.cancel()
+                # Let it actually stop: cancelled mid-write, it still held a database
+                # connection while the job (and close()) went on. asyncio.wait never
+                # raises the task's CancelledError, and an outer cancel still propagates.
+                await asyncio.wait({heartbeat})
 
+    async def _run_job(self, work: Coroutine[Any, Any, bool], stats: JobStats) -> bool:
+        """Run a claimed job in a task of its own, and tell who cancelled it.
+
+        This task cancelled: the worker is stopping, and the job stops with it, its row left
+        for another delivery. Only the job's task cancelled: the pipeline's code did it (a
+        future it had cancelled, say). That used to look like a stop: it ended the worker,
+        and then every worker that took the job after it.
+
+        A job past ``JOB_TIMEOUT_SECONDS`` is cancelled too, and raises ``JobTimeoutError``.
+        """
+        limit = self._job_timeout
+        clock = job_timeout.JobClock() if limit else None
+        if limit and self._job_threads is None:
+            self._new_job_threads()
+        in_job = job_timeout.job_clock.set(clock)
+        job = asyncio.ensure_future(work)
+        job_timeout.job_clock.reset(in_job)
+        try:
+            while not job.done():
+                left = limit - clock.elapsed() if clock is not None else None
+                if left is not None and left <= 0:
+                    await self._stop_overdue(job, limit)
+                    if stats.outcome_saved:  # only its cleanup hung
+                        return stats.success
+                    raise JobTimeoutError(
+                        f"The job ran for more than {limit:g}s (JOB_TIMEOUT_SECONDS) and was stopped"
+                    )
+                await asyncio.wait({job}, timeout=None if left is None else max(left, 0.05))
+        except asyncio.CancelledError:
+            # asyncio.run ending cancels every task, this one's job too: once is enough (a
+            # second cancel cut its cleanup short). Python 3.10 cannot tell.
+            if not getattr(job, "cancelling", int)():
+                job.cancel()
+            await asyncio.wait({job})  # it gives back its dedup claims and closes
+            raise
+        try:
+            return job.result()
+        except asyncio.CancelledError as exc:
+            raise UserCodeError(exc) from exc
+
+    @cached_property
+    def _job_timeout(self) -> float:
+        return job_timeout.job_timeout_seconds()
+
+    def _new_job_threads(self) -> None:
+        self._job_threads = job_timeout.JobThreads()
+        asyncio.get_running_loop().set_default_executor(self._job_threads)
+
+    async def _stop_overdue(self, job: "asyncio.Future[bool]", limit: float) -> None:
+        """Cancel a job past its time limit. What it leaves running is in ``_left_behind``."""
+        threads = self._job_threads
+        assert threads is not None
+        logger.error(
+            "Job timed out after %gs (JOB_TIMEOUT_SECONDS); stopping it (%d threads busy)",
+            limit,
+            threads.busy,
+            extra={
+                "event": "job_timed_out",
+                "timeout_seconds": limit,
+                "busy_threads": threads.busy,
+                "stuck_at": threads.where(),
+            },
+        )
+        # Its threads may all be taken for good: what is left to do gets new ones.
+        self._new_job_threads()
+        self._left_behind.append(lambda: threads.busy > 0)
+        job.add_done_callback(lambda done: done.cancelled() or done.exception())  # retrieved
+        job.cancel()
+        await asyncio.wait({job}, timeout=job_timeout.CANCEL_GRACE_SECONDS)
+        if not job.done():
+            self._left_behind.append(lambda: not job.done())
+
+    async def is_stuck(self) -> bool:
+        """Whether code of a job that timed out still runs: only a new process is rid of it."""
+        give_up = time.monotonic() + job_timeout.THREAD_GRACE_SECONDS
+        while any(running() for running in self._left_behind):
+            if time.monotonic() >= give_up:
+                return True
+            await asyncio.sleep(0.05)
+        self._left_behind = []
+        return False
+
+    async def _run_claimed_job(
+        self,
+        job_payload: Dict[str, Any],
+        stats: "JobStats",
+        execution_id: str,
+        job_id: str,
+        pipeline_name: str,
+    ) -> bool:
+        """Fetch the slice, transform, write to destination, record the outcome."""
+        claimed_record_hashes: List[bytes] = []
+        claimed_for: ClaimedFor = {}
+        sent_hashes: Set[bytes] = set()  # claims of the records a destination acknowledged
+
+        def acknowledged(target: Any, records: List[Any]) -> None:
+            held = claimed_for.get(id(target), {})
+            sent_hashes.update(held[id(r)] for r in records if id(r) in held)
+
+        destination: Any = None
+
+        try:
             metadata = job_payload.get("metadata", {})
             source_descriptor: Dict[str, Any] = job_payload.get("source") or {}
 
@@ -720,14 +998,30 @@ class WorkerExecutor(JobParking):
                     window_limit = window_size(rate, seconds)
             plan = await self._park_plan_of(job_id, stats, window_limit)
             resume: Optional[_Resume] = None
+            slices: Optional[JobSlices] = None
             if plan is not None:
                 pipeline = self._pipeline_of(pipeline_name)
                 runtime_params = plan.runtime_params
                 await self._set_retry_params(job_id, stats, runtime_params)
                 resume = _Resume(window=window_limit or plan.total, rate=rate, seconds=seconds)
-                records, transformed_records, applied, destination = await self._resume(
-                    plan, stats, pipeline, resume.window
-                )
+                if plan.untransformed:
+                    # The plan is kept as it is: every slice starts from these params.
+                    runtime_params = dict(runtime_params)
+                    (
+                        records,
+                        transformed_records,
+                        applied,
+                        destination,
+                        slices,
+                    ) = await self._resume_untransformed(
+                        job_id, plan, stats, pipeline, runtime_params, resume
+                    )
+                    if not slices.active:
+                        plan = resume = None  # transformed whole after all: parks as such
+                else:
+                    records, transformed_records, applied, destination = await self._resume(
+                        plan, stats, pipeline, resume.window
+                    )
             else:
                 runtime_params = build_flat_runtime_params_from_metadata(metadata)
                 await self._set_retry_params(job_id, stats, runtime_params)
@@ -745,21 +1039,21 @@ class WorkerExecutor(JobParking):
                 # heartbeat so the broker evicts the worker and the later commit fails
                 # with CommitFailedError.
                 window_args: Dict[str, Any] = {}
-                if (
-                    stats.claim_token
-                    and seconds > 0
-                    and getattr(pipeline, "record_rate_windowed_routing", False) is True
-                ):
+                if stats.claim_token and seconds > 0:
                     rate = await self._record_rate_now(
                         record_bucket_key(pipeline_name, execution_id), metadata, stats=stats
                     )
                     if rate:
-                        window_args["routing_window"] = (window_size(rate, seconds), remainder)
+                        slices = self._slices(rate, seconds, first=True)
+                        window_args["slices"] = slices
+                        if getattr(pipeline, "record_rate_windowed_routing", False) is True:
+                            window_args["routing_window"] = (window_size(rate, seconds), remainder)
                 records, transformed_records, applied, destination = await run_job_records_async(
                     source, pipeline, runtime_params, **window_args
                 )
                 stats.records_input = len(records)
 
+            stats.transformed_per_slice = slices is not None and slices.active
             if not records:
                 # SkipJob leaves its reason on runtime_params; without one this is
                 # just an empty slice. Steps that ran before a SkipJob (and the
@@ -773,8 +1067,13 @@ class WorkerExecutor(JobParking):
                 stats.success = True
                 stats.records_output = 0
                 stats.end_time = time.time()
-                self._drop_starts(pipeline_name, "the job was dropped")
-                await self._update_job_in_db(execution_id, job_id, stats)
+                if self._sent_before(stats):
+                    # Dropped after some of its slices were sent: what they asked for stays.
+                    self._take_starts(stats)
+                else:
+                    self._drop_starts(pipeline_name, "the job was dropped")
+                if await self._update_job_in_db(execution_id, job_id, stats):
+                    self._report_starts(pipeline_name, stats)
                 return True
 
             logger.info(
@@ -788,7 +1087,10 @@ class WorkerExecutor(JobParking):
                 plan.total if plan is not None else len(transformed_records) + len(remainder)
             )
             # Too long to send at the run's record rate limit: send a slice, park the rest.
-            if resume is None or plan is None:
+            if slices is not None and slices.active:
+                plan_total = slices.total
+                more = await self._park_untransformed(job_id, stats, slices, plan, rate)
+            elif resume is None or plan is None:
                 if rate is None and stats.claim_token and seconds > 0 and transformed_records:
                     rate = await self._record_rate_now(
                         record_bucket_key(pipeline_name, execution_id), metadata, stats=stats
@@ -810,13 +1112,14 @@ class WorkerExecutor(JobParking):
 
             # Keep the original positions even if dedup or routing drops some records.
             offset = stats.parked_sent or 0
-            window = records if plan is not None else transformed_records
+            window = records if plan is not None and not plan.untransformed else transformed_records
             # Worker-side per-record deduplication (enable_duplicate_records=False).
             # Nothing to send (transformations filtered everything) is not a duplicate.
             if job_payload.get("dedup_check", False) and transformed_records:
                 job_params: Optional[Dict[str, Any]] = job_payload.get("job_params") or None
                 with open_step("dedup", records_in=len(transformed_records)) as dedup:
-                    kept, claimed_record_hashes = await self._claim_records(
+                    claimed = await self._claim_or_wait(
+                        stats,
                         pipeline,
                         pipeline_name,
                         job_id,
@@ -826,6 +1129,11 @@ class WorkerExecutor(JobParking):
                         runtime_params,
                         claimed_for,
                     )
+                    if claimed is None:
+                        # Back in the queue: a running job holds some of its records.
+                        dedup.set(waiting=True)
+                        return True
+                    kept, claimed_record_hashes, sent_before = claimed
                     stats.records_deduplicated = len(transformed_records) - len(kept)
                     dedup.set(
                         records_out=len(kept), records_deduplicated=stats.records_deduplicated
@@ -834,7 +1142,7 @@ class WorkerExecutor(JobParking):
                     # This slice was sent by other jobs; the rest of the job still waits.
                     stats.records_output = 0
                     return await self._park(execution_id, job_id, stats, more, pipeline_name)
-                if not kept and not self._sent_before(stats):
+                if not kept and not sent_before and not self._sent_before(stats):
                     logger.info(
                         "Content already processed — deduplicated",
                         extra={"event": "job_deduplicated"},
@@ -863,18 +1171,23 @@ class WorkerExecutor(JobParking):
                     # it again against what is actually being sent. Not a record
                     # destination: each record's destination was built from that record
                     # alone, and routing again would report its skips twice.
-                    if not isinstance(destination, RecordDestination):
+                    if kept and not isinstance(destination, RecordDestination):
+                        held = claimed_for.pop(id(destination), {})
                         await destination.close()
                         # Starts the first call asked for are replaced by this call's.
                         drop_current(ORIGIN_DEFINE_DESTINATION)
                         with (
                             pipeline_step("define_destination", pipeline_name),
                             origin_scope(ORIGIN_DEFINE_DESTINATION),
+                            job_fetches(),
                         ):
                             # User code: off the loop, like the first call (job_runner).
                             destination = as_destination(
-                                await call_hook(pipeline.define_destination, kept, runtime_params)
+                                await call_hook(
+                                    pipeline.define_destination, literal(kept), runtime_params
+                                )
                             )
+                        claimed_for[id(destination)] = held
                 transformed_records = kept
                 stats.records_output = len(kept)
 
@@ -887,9 +1200,10 @@ class WorkerExecutor(JobParking):
                 # nothing is sent, as reflowfy test and the docs say. A batch
                 # api_destination used to POST its body built from no records.
                 if stats.records_deduplicated:
-                    # A parked job's last slice: other jobs sent it; its earlier ones were sent.
+                    # A parked job's last slice that other jobs sent, or a job run again
+                    # after it had sent everything: its work is done, its starts are its own.
                     logger.info(
-                        "Nothing to send: every record of the job's last slice was already sent",
+                        "Nothing to send: every record left of the job was already sent",
                         extra={"event": "job_sent_nothing", "records_in": stats.records_input},
                     )
                 else:
@@ -947,8 +1261,12 @@ class WorkerExecutor(JobParking):
                         destination=stats.destination_type,
                         records=len(transformed_records),
                     ):
-                        async with delivery_scope(pacer, progress, pipeline=pipeline):
-                            await destination.send_with_retry(transformed_records, runtime_params)
+                        observer = acknowledged if claimed_record_hashes else None
+                        with acknowledged_scope(observer):
+                            async with delivery_scope(pacer, progress, pipeline=pipeline):
+                                await destination.send_with_retry(
+                                    transformed_records, runtime_params
+                                )
                 finally:
                     if pacer is not None:
                         self._report_pacing(stats, pacer, time.time() - dest_start)
@@ -957,10 +1275,11 @@ class WorkerExecutor(JobParking):
                     # Logged by the destination as each failed; kept on the job here.
                     stats.destinations_failed_optional = len(destination.failed_optional)
                     await self._release_failed_optional(
-                        destination, claimed_for, claimed_record_hashes, job_id
+                        destination, claimed_for, claimed_record_hashes, job_id, sent_hashes
                     )
 
             if more:
+                stats.sent_hashes = claimed_record_hashes
                 return await self._park(execution_id, job_id, stats, more, pipeline_name)
 
             stats.success = True
@@ -998,74 +1317,89 @@ class WorkerExecutor(JobParking):
             stats.error = mask_error_text(str(e))
             stats.end_time = time.time()
             if claimed_record_hashes:
-                await self._release_claims(claimed_record_hashes, job_id)
+                await self._release_claims(claimed_record_hashes, job_id, sent_hashes)
             self._drop_starts(pipeline_name, "its execution ended")
             await self._update_job_in_db(execution_id, job_id, stats)
             return True
 
-        except Exception as e:
-            # Stored on the job and served by the API: a database error's traceback
-            # repeats the statement's bound values, which error_message leaves out.
-            tb_str = mask_error_text(traceback.format_exc())
-            # Served by /executions/{id}/jobs as stats.error and shipped with the log: an
-            # error quoting a database URL carried its password in clear in both.
-            error_text = mask_error_text(str(e))
-            logger.error(
-                "Job failed: %s",
-                error_text,
-                exc_info=True,
-                extra={"event": "job_failed", "error_type": failure_type(e)},
-            )
-
-            # Both the summary and the full traceback are kept on the job.
-            stats.success = False
-            stats.error = error_text
-            stats.error_type = failure_type(e)
-            stats.error_traceback = tb_str
-            stats.end_time = time.time()
-
-            if claimed_record_hashes:
-                await self._release_claims(claimed_record_hashes, job_id)
-            self._drop_starts(pipeline_name, "the job failed")
-
-            if (stats.scheduler_url or stats.record_rate_limit) and stats.claim_token is None:
-                # No ownership proof. Leave the row for lease recovery.
-                return False
-            # Failed, or back to pending when the pipeline's job_retry retries this error.
-            await self._finish_failed_job(job_payload, execution_id, job_id, stats, e)
-
-            return False
-
-        except BaseException:
-            # Shutdown mid-job (SIGTERM's SystemExit, or the task cancelled on a
-            # scale-down/rollout) bypasses `except Exception`. Release the claim so the
+        except (asyncio.CancelledError, GeneratorExit, ForcedExit):
+            # The worker is stopping mid-job (a second SIGTERM, or its task cancelled), or
+            # the job's code cancelled it (_run_job tells which). Release the claim so the
             # redelivered message runs again; left held, the redelivery was marked
-            # deduplicated and the unwritten rest of the job was silently lost.
+            # deduplicated and the unwritten rest of the job was silently lost. (Not the
+            # claims of what a destination acknowledged.)
             if claimed_record_hashes:
                 # Shielded: a second cancel must not stop the release half way, and
                 # must not replace the shutdown being re-raised below.
                 try:
-                    await asyncio.shield(self._release_claims(claimed_record_hashes, job_id))
+                    await asyncio.shield(
+                        self._release_claims(claimed_record_hashes, job_id, sent_hashes)
+                    )
                 except BaseException:
                     pass  # the original shutdown below is what matters
             raise
 
+        except BaseException as e:
+            # Any other BaseException too: raised by the pipeline's code, it must not take
+            # the worker down.
+            if claimed_record_hashes:
+                await self._release_claims(claimed_record_hashes, job_id, sent_hashes)
+            if not isinstance(e, Exception):
+                e = UserCodeError(e)
+            return await self._record_failure(
+                job_payload, stats, execution_id, job_id, pipeline_name, e
+            )
+
         finally:
-            if heartbeat is not None:
-                heartbeat.cancel()
-                # Let it actually stop: cancelled mid-write, it still held a database
-                # connection while the job (and close()) went on. asyncio.wait never
-                # raises the task's CancelledError, and an outer cancel still propagates.
-                await asyncio.wait({heartbeat})
             # Always release the per-job destination's resources (e.g. the
             # Kafka producer started during health_check/send). Without this,
             # every job leaks a broker connection and a background sender task.
             if destination is not None:
                 try:
-                    await destination.close()
+                    await await_user_code(destination.close())
                 except Exception as close_err:
                     logger.warning(
                         "Failed to close destination: %s",
                         close_err,
                         extra={"event": "destination_close_error"},
                     )
+
+    async def _record_failure(
+        self,
+        job_payload: Dict[str, Any],
+        stats: "JobStats",
+        execution_id: str,
+        job_id: str,
+        pipeline_name: str,
+        e: Exception,
+    ) -> bool:
+        """Record why the job failed: ``failed``, or ``pending`` when job_retry retries it."""
+        # Stored on the job and served by the API: a database error's traceback
+        # repeats the statement's bound values, which error_message leaves out.
+        tb_str = mask_error_text(traceback.format_exc())
+        # Served by /executions/{id}/jobs as stats.error and shipped with the log: an
+        # error quoting a database URL carried its password in clear in both.
+        error_text = mask_error_text(str(e))
+        logger.error(
+            "Job failed: %s",
+            error_text,
+            exc_info=True,
+            extra={"event": "job_failed", "error_type": failure_type(e)},
+        )
+
+        # Both the summary and the full traceback are kept on the job.
+        stats.success = False
+        stats.error = error_text
+        stats.error_type = failure_type(e)
+        stats.error_traceback = tb_str
+        stats.end_time = time.time()
+
+        self._drop_starts(pipeline_name, "the job failed")
+
+        if (stats.scheduler_url or stats.record_rate_limit) and stats.claim_token is None:
+            # No ownership proof. Leave the row for lease recovery.
+            return False
+        # Failed, or back to pending when the pipeline's job_retry retries this error.
+        await self._finish_failed_job(job_payload, execution_id, job_id, stats, e)
+
+        return False

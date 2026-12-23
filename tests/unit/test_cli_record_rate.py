@@ -74,7 +74,9 @@ class _FromHook(_Limited):
 
 class _BadLimit(_Limited):
     name = "cli_rr_bad"
-    record_rate_limit = -1
+
+    def define_record_rate_limit(self, runtime_params: Any) -> float:
+        return -1
 
 
 class _TwoTokens(_Limited):

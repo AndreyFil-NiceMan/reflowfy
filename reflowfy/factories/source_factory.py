@@ -6,6 +6,7 @@ user project is rebuilt on the worker the same way a built-in one is: discovery 
 the module on every service, and the worker looks the job's ``source.type`` up here.
 """
 
+import inspect
 import json
 import logging
 import threading
@@ -154,6 +155,7 @@ class SourceFactory:
                 f"Source {name} does not round-trip: rebuilt from its config, it has a "
                 f"different config (keys {', '.join(changed)}). {fix}."
             )
+        _warn_left_out(source, wire)
         with cls._lock:
             cls._checked.add(shape)
 
@@ -209,3 +211,35 @@ def _register_builtin_sources() -> None:
 
 # Auto-register on import
 _register_builtin_sources()
+
+
+def _warn_left_out(source: BaseSource, config: Dict[str, Any]) -> None:
+    """Warn about a constructor argument the worker rebuilds the source without.
+
+    ``S(n=5)`` whose ``config`` holds no ``n`` is rebuilt as ``S()``: it read other data on
+    the worker than in a test, with no error. Once per type and config keys (the caller's
+    cache). A warning: the argument may not matter to the worker (an injected client).
+    """
+    name = type(source).__name__
+    if (
+        getattr(type(source).from_config, "__func__")
+        is not vars(BaseSource)["from_config"].__func__
+    ):
+        return  # it rebuilds itself its own way
+    parameters = list(inspect.signature(type(source).__init__).parameters.values())[1:]
+    if [p.name for p in parameters] == ["config"]:
+        return
+    left_out = [
+        p.name
+        for p in parameters
+        if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.name not in config
+    ]
+    if left_out:
+        logger.warning(
+            "Source %s: constructor argument(s) %s are not in its config, so every worker "
+            "rebuilds it with their defaults; put them in the dict given to "
+            "super().__init__(), or override from_config(cls, config)",
+            name,
+            ", ".join(left_out),
+            extra={"event": "source_config_incomplete", "source_type": name},
+        )

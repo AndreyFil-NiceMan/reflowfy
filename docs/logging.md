@@ -58,7 +58,7 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `reflow_manager/app.py`: `config_ignored`, `db_init`, `db_ready`, `driver_leases_released`, `hooks_abandoned`, `recovery_check`, `recovery_found`, `recovery_none`, `recovery_resume_scheduled`, `recovery_scheduled`, `resume_failed`, `run_accepted`, `run_failed`, `run_undeclared_params`, `scheduler_init_failed`, `scheduler_ready`, `service_config`, `service_listen`, `service_start`, `service_stop`, `service_stopped`, `stats_error`
 - `reflow_manager/content_dedup_scheduler.py`: `dedup_hashes_purged`, `executions_purged`, `sweeper_start`
 - `reflow_manager/database.py`: `db_connect_retry`, `migration_skipped`
-- `reflow_manager/dispatcher.py`: `job_unsendable`, `kafka_send_error`, `producer_reset`, `rate_limit_wait`
+- `reflow_manager/dispatcher.py`: `job_payload_by_reference`, `job_unsendable`, `kafka_send_error`, `producer_reset`, `rate_limit_wait`
 - `reflow_manager/dlq_routes.py`: `dlq_cancel_rejected`, `dlq_cancelled`, `dlq_dispatch_empty`, `dlq_dispatch_error`, `dlq_dispatch_rejected`, `dlq_dispatch_requested`, `dlq_schedule_rejected`, `dlq_scheduled`
 - `reflow_manager/dlq_scheduler.py`: `dlq_archived`, `dlq_dispatch_error`, `dlq_dispatched`, `dlq_due`, `dlq_job_due`, `dlq_poll_error`, `dlq_process`, `dlq_rescheduled`
 - `reflow_manager/execution.py`: `terminal_listener_error`
@@ -68,14 +68,17 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `reflow_manager/local_dispatcher.py`: `local_dispatch_error`, `rate_limit_wait`
 - `reflow_manager/manager.py`: `manager_init`
 - `reflow_manager/periodic.py`: `scheduler_already_running`, `scheduler_start`, `scheduler_stopped`, `scheduler_stopping`
-- `reflow_manager/pipeline_runner.py`: `dispatch_db_error`, `dispatch_skipped`, `dispatch_stalled`, `dispatch_stopped`, `dispatcher_close_error`, `driver_claim_db_error`, `driver_release_error`, `driver_replaced`, `driver_standby`, `execution_drive_end`, `execution_finished`, `execution_resume`, `jobs_missing`, `lease_expired`, `orphaned_jobs_requeued`, `plan_abandoned`, `plan_aborted`, `plan_complete`, `plan_heartbeat_error`, `plan_lease_error`, `plan_save`, `plan_split`, `plan_start`, `plan_waiting`, `rate_bucket_cleanup_error`, `resume_nothing_to_do`, `resume_pipeline_missing`, `resume_skipped`, `sync_counts_error`
+- `reflow_manager/pipeline_runner.py`: `dispatch_db_error`, `dispatch_skipped`, `dispatch_stalled`, `dispatch_stopped`, `dispatcher_close_error`, `driver_claim_db_error`, `driver_release_error`, `driver_replaced`, `driver_standby`, `execution_drive_end`, `execution_finished`, `execution_resume`, `jobs_missing`, `lease_expired`, `mark_sent_error`, `orphaned_jobs_requeued`, `plan_abandoned`, `plan_aborted`, `plan_complete`, `plan_heartbeat_error`, `plan_lease_error`, `plan_save`, `plan_split`, `plan_start`, `plan_waiting`, `rate_bucket_cleanup_error`, `resume_db_error`, `resume_nothing_to_do`, `resume_pipeline_missing`, `rollback_error`, `sent_jobs_unmarked`, `resume_skipped`, `sync_counts_error`
 - `reflow_manager/pipeline_scheduler.py`: `schedule_disabled`, `schedule_dispatched`, `schedule_due`, `schedule_registered`, `schedule_trigger`, `schedule_trigger_error`, `schedule_updated`, `scheduler_poll_error`
-- `reflow_manager/start.py`: `db_close_error`, `dispatch_failed`, `execution_mark_failed_error`
+- `reflow_manager/start.py`: `db_close_error`, `dispatch_failed`, `execution_mark_failed_error`, `execution_mark_failed_retry`, `jobs_failed_with_run`
+- `reflow_manager/content_dedup_scheduler.py`: `run_requests_purged`
+- `reflow_manager/lease_keeper.py`: `driver_heartbeat_error`, `plan_heartbeat_error`
+- `reflow_manager/supervisor.py`: `plan_recovery_error`
 - `sources/base.py`: `source_type_replaced`
 - `sources/decorators.py`: `source_registered`
 - `sources/elastic.py`: `pit_close_error`, `source_aggs_ignored`, `source_option_ignored`, `source_page`, `source_planned`
 - `store/leases.py`: `job_lease_too_short`
 - `transformations/registry.py`: `transformation_registered`
-- `worker/consumer.py`: `commit_failed_rebalance`, `consumer_connected`, `consumer_start_failed`, `consumer_start_retry`, `consumer_stopped`, `job_failed_recorded`, `job_received`, `message_bad_schema`, `message_empty`, `message_error`, `message_invalid`
-- `worker/executor.py`: `db_update_error`, `dedup_release_failed`, `destination_close_error`, `destination_send`, `destination_unhealthy`, `heartbeat_error`, `job_cancelled`, `job_claim_error`, `job_completed`, `job_deduplicated`, `job_empty`, `job_failed`, `job_outcome_not_saved`, `job_processing`, `job_redelivered`, `job_retry_config_error`, `job_retry_exhausted`, `job_retry_read_error`, `job_retry_scheduled`, `job_row_missing`, `job_status_saved`, `records_deduplicated`, `transform_applied`
+- `worker/consumer.py`: `commit_failed_rebalance`, `consumer_connected`, `consumer_start_failed`, `consumer_start_retry`, `consumer_stopped`, `job_failed_recorded`, `job_payload_missing`, `job_received`, `message_bad_schema`, `message_empty`, `message_error`, `message_invalid`
+- `worker/executor.py`: `db_update_error`, `dedup_release_failed`, `dedup_waiting`, `dedup_waits_read_error`, `destination_close_error`, `destination_send`, `destination_unhealthy`, `heartbeat_error`, `job_cancelled`, `job_claim_error`, `job_completed`, `job_deduplicated`, `job_empty`, `job_failed`, `job_outcome_not_saved`, `job_processing`, `job_redelivered`, `job_retry_config_error`, `job_retry_exhausted`, `job_retry_read_error`, `job_retry_scheduled`, `job_row_missing`, `job_status_saved`, `records_deduplicated`, `transform_applied`
 - `worker/main.py`: `service_config`, `service_start`, `service_stop`, `shutdown_drain`, `shutdown_forced`, `worker_crashed`, `worker_ready`

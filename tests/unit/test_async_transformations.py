@@ -23,6 +23,7 @@ from reflowfy import (
     transformation,
 )
 from reflowfy.core.async_utils import run_coroutine_sync
+from reflowfy.destinations.console import console_destination
 from reflowfy.execution.job_runner import run_job_records, run_job_records_async
 from reflowfy.execution.transformation_runner import (
     apply_transformations_iteratively_async,
@@ -39,6 +40,8 @@ from reflowfy.core.record_steps import (
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats
 
+DESTINATION = console_destination()
+
 
 def apply_transformations_iteratively(*args, **kwargs):
     return run_coroutine_sync(apply_transformations_iteratively_async(*args, **kwargs))
@@ -49,9 +52,9 @@ class _Pipeline:
 
     name = "ut_async_pipeline"
 
-    def __init__(self, steps: Any, destination: Any = None):
+    def __init__(self, steps: Any, destination: Any = DESTINATION):
         self._steps = steps
-        self._destination = destination
+        self._destination = destination or console_destination()
 
     def define_transformations(self, records: List[Any], params: Dict[str, Any]) -> List[Any]:
         return self._steps(params) if callable(self._steps) else self._steps
@@ -578,10 +581,10 @@ async def test_a_blocking_fetch_does_not_stall_the_loop():
 
 def test_the_sync_job_runner_runs_async_steps():
     records, transformed, applied, destination = run_job_records(
-        StaticSource(_records(2)), _Pipeline([double()], destination="dest"), {}
+        StaticSource(_records(2)), _Pipeline([double()], destination=DESTINATION), {}
     )
     assert [r["v"] for r in transformed] == [0, 2]
-    assert len(records) == 2 and destination == "dest"
+    assert len(records) == 2 and destination is DESTINATION
     assert applied[0].mode == "async"
 
 

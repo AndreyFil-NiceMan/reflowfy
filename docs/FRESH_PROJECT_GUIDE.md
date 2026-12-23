@@ -123,6 +123,13 @@ reflowfy deploy \
   --kafka kafka.lab.local:9092
 ```
 
+If your pipelines read variables of their own (`secret("ORDERS_DB_URL")`), keep them in
+`.env.pipelines`, make a Secret of it and add `--env-from-secret reflowfy-pipelines`:
+
+```bash
+oc create secret generic reflowfy-pipelines -n reflowfy --from-env-file=.env.pipelines
+```
+
 Get access URLs:
 
 ```bash
@@ -150,7 +157,7 @@ reflowfy check
 | `reflowfy test`   | Run one pipeline locally, no Docker           |
 | `reflowfy run`    | Run locally with Docker Compose               |
 | `reflowfy build`  | Build & push images to registry               |
-| `reflowfy deploy` | Deploy to OpenShift with Helm                 |
+| `reflowfy deploy` | Deploy to OpenShift or Rancher with Helm      |
 | `reflowfy check`  | Verify deployment health (`kubectl get pods`) |
 
 `reflowfy test <pipeline>` is the one to reach for while writing a pipeline — it

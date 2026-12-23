@@ -9,18 +9,25 @@ it is spliced in with ``{{ name | ident }}``, which only accepts
 """
 
 import inspect
+import math
+import os
 import re
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple, Union, cast
 
-from jinja2 import BaseLoader, Environment, TemplateSyntaxError, Undefined, UndefinedError
+from jinja2 import BaseLoader, TemplateSyntaxError, Undefined, UndefinedError
+from jinja2.exceptions import SecurityError
+from jinja2.sandbox import SandboxedEnvironment
 from sqlalchemy import bindparam, create_engine, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.pool import QueuePool
 from sqlalchemy.sql.elements import BindParameter, TextClause
 
 from reflowfy.core.execution_context import parameter_resolver
+from reflowfy.core.literal import unmarked
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.sources.base import BaseSource
+from reflowfy.sources.step_fetch import MAX_THREADS, shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
@@ -381,12 +388,14 @@ def render_sql_template(
 
     # Autoescape on: every value is a bind placeholder or a validated identifier, neither
     # of which contains a character HTML-escaping would touch, so it changes nothing here.
-    env = Environment(loader=BaseLoader(), finalize=finalize, autoescape=True)
+    env = SandboxedEnvironment(loader=BaseLoader(), finalize=finalize, autoescape=True)
     env.filters["ident"] = _ident_filter
     try:
         rendered = env.from_string(template).render(**runtime_params)
     except TemplateSyntaxError as e:
         raise SqlTemplateError(f"Invalid template syntax in query: {e}") from e
+    except SecurityError as e:
+        raise SqlTemplateError(f"Not allowed in a query template: {e}") from None
     except UndefinedError as e:
         raise SqlTemplateError(f"Missing required parameter in query: {e}") from e
     return _BindPlacer(rendered, values).place()
@@ -421,14 +430,63 @@ def _check_batch_size(value: object) -> int:
 
 
 def _int_id(id_column: str, value: Any) -> int:
-    """An ``id_column`` value as an int, or an error naming the column (not the value)."""
+    """An ``id_column`` value rounded down, or an error naming the column (not the value).
+
+    Down, not towards zero: ``-499.5`` read as ``-499`` was below the first window. Text is
+    refused also when it holds digits: a database compares it with a number as text, or
+    not at all.
+    """
     try:
-        return int(value)
-    except (TypeError, ValueError):
+        floored: int = math.floor(value)
+        return floored
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(
             f"sql_source: id_column {id_column!r} must hold integers to be split into "
-            f"ranges; it holds {type(value).__name__}. Leave id_column off for one job."
+            f"ranges; it holds {type(value).__name__}. Cast it to a number in the query, or "
+            "leave id_column off for one job."
         ) from None
+
+
+#: How long to wait for a database to accept a connection, unless the source says.
+CONNECT_TIMEOUT_SECONDS = 10
+
+# libpq: no connect timeout, and the system's keepalives (two hours idle on Linux). A host
+# that vanishes is noticed in about a minute with these.
+_LIBPQ_DEFAULTS: Dict[str, Any] = {
+    "connect_timeout": CONNECT_TIMEOUT_SECONDS,
+    "keepalives": 1,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+}
+# No keepalive settings in either driver.
+_MYSQL_DEFAULTS: Dict[str, Any] = {"connect_timeout": CONNECT_TIMEOUT_SECONDS}
+_CONNECT_DEFAULTS: Dict[str, Dict[str, Any]] = {
+    "psycopg2": _LIBPQ_DEFAULTS,
+    "psycopg": _LIBPQ_DEFAULTS,
+    "mysqldb": _MYSQL_DEFAULTS,
+    "pymysql": _MYSQL_DEFAULTS,
+}
+
+
+def _connect_args(url: URL, given: Dict[str, Any]) -> Dict[str, Any]:
+    """``connect_args`` with defaults for what neither it nor the URL sets.
+
+    Without them a database that accepts the connection and never answers held the job
+    (and its worker) for ever.
+    """
+    defaults = dict(_CONNECT_DEFAULTS.get(url.get_driver_name(), {}))
+    if os.environ.get("PGCONNECT_TIMEOUT") and "keepalives" in defaults:
+        del defaults["connect_timeout"]  # libpq reads it itself
+    return {**{k: v for k, v in defaults.items() if k not in url.query}, **given}
+
+
+def _in_memory(url: URL) -> bool:
+    """A database that lives in its engine: another engine's, or a disposed one's, is empty."""
+    return url.database in (None, "", ":memory:") and url.get_backend_name() in (
+        "sqlite",
+        "duckdb",
+    )
 
 
 def _windows(
@@ -554,7 +612,30 @@ class SqlSource(BaseSource):
             # round-trips through SourceFactory); hand only those to SQLAlchemy.
             engine_kwargs = self._engine_kwargs()
             engine_kwargs.setdefault("pool_pre_ping", True)
-            self._engine = create_engine(self.config["connection_url"], **engine_kwargs)
+            url = make_url(self.config["connection_url"])
+            connect_args = _connect_args(url, engine_kwargs.get("connect_args") or {})
+            if connect_args:
+                engine_kwargs["connect_args"] = connect_args
+
+            def create_shared() -> Engine:
+                extra: Dict[str, Any] = {}
+                own_pool = {"pool", "poolclass", "max_overflow"} & set(engine_kwargs)
+                if not own_pool and issubclass(
+                    cast(Any, url.get_dialect()).get_pool_class(url), QueuePool
+                ):
+                    # A step's concurrent fetches each get a connection: at the default 15
+                    # the others would wait, and fail after 30 s behind slow queries.
+                    extra["max_overflow"] = MAX_THREADS
+                return create_engine(url, **engine_kwargs, **extra)
+
+            if not _in_memory(url):
+                settings = [url.render_as_string(hide_password=False), engine_kwargs]
+                shared = shared_client(
+                    self, settings, create_shared, lambda engine: engine.dispose()
+                )
+                if shared is not None:
+                    return shared
+            self._engine = create_engine(url, **engine_kwargs)
         return self._engine
 
     def resolve_parameters(self, runtime_params: Dict[str, Any]) -> Dict[str, Any]:
@@ -578,7 +659,7 @@ class SqlSource(BaseSource):
                 )
             binds.update(rendered_binds)
         resolved["query"] = strip_trailing_semicolon(query)
-        resolved["params"] = binds
+        resolved["params"] = {k: unmarked(v) for k, v in binds.items()}
         if resolved.get("id_column"):
             id_column = validate_identifier(resolved["id_column"], "id_column")
             if "." in id_column:
@@ -592,7 +673,7 @@ class SqlSource(BaseSource):
         self._resolved_config = resolved
         return resolved
 
-    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> Records:
+    def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """
         Fetch data from SQL database (local mode).
 
@@ -626,6 +707,11 @@ class SqlSource(BaseSource):
             yield from self._plan(runtime_params)
         except SQLAlchemyError as e:
             raise SourceError("sql", f"Failed to plan jobs: {db_error_text(e)}", e) from e
+        finally:
+            # The source is planned once and dropped, but its engine held a connection until
+            # the garbage collector came by. It connects again if it is fetched here.
+            if self._engine is not None and not _in_memory(self._engine.url):
+                self._engine.dispose()
 
     def _plan(self, runtime_params: Dict[str, Any]) -> Iterator["SqlSource"]:
         """Plan id-range windows using MIN/MAX only — no row fetch.

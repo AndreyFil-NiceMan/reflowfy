@@ -108,3 +108,10 @@ class FailedJob(Answer):
     error_message: Optional[str]
     error_traceback: Optional[str]
     failed_at: Timestamp
+
+
+class FailedJobPage(Answer):
+    """``GET /executions/{id}/errors/page``."""
+
+    items: List[FailedJob]
+    next_cursor: Optional[str]  # None on the last page

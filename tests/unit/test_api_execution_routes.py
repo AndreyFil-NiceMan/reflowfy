@@ -252,8 +252,22 @@ def test_errors_are_forwarded(client, monkeypatch, sent):
 
     assert (response.status_code, response.json()) == (200, rows)
     (request,) = sent
-    assert (request.method, request.url.raw_path) == ("GET", b"/executions/e%201/errors")
+    assert request.method == "GET"
+    assert request.url.raw_path == b"/executions/e%201/errors?limit=1000&offset=0"
     assert request.headers["authorization"] == "Bearer tok"
+    assert client.get("/executions/e/errors?limit=1001").status_code == 422
+
+
+def test_pages_of_errors_are_forwarded(client, monkeypatch, sent):
+    page: Any = {"items": [], "next_cursor": None}
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=page))
+
+    assert client.get("/executions/e%201/errors/page").json() == page
+    assert client.get("/executions/e/errors/page?limit=5&cursor=abc").json() == page
+
+    first, second = sent
+    assert first.url.raw_path == b"/executions/e%201/errors/page?limit=100"
+    assert dict(second.url.params) == {"limit": "5", "cursor": "abc"}
 
 
 def test_errors_grouping_is_forwarded(client, monkeypatch, sent):
@@ -280,6 +294,17 @@ def test_retry_failed_is_forwarded_with_its_filter(client, monkeypatch, sent):
     assert (first.method, first.url.path) == ("POST", "/executions/e/retry-failed")
     assert first.url.params["error_contains"] == "Time out"
     assert "error_contains" not in second.url.params
+
+
+@pytest.mark.parametrize("error_type", ["KeyError", ""])  # "": the group without a type
+def test_retry_failed_forwards_the_error_type(client, monkeypatch, sent, error_type):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json={"requeued": 1}))
+
+    response = client.post("/executions/e/retry-failed", params={"error_type": error_type})
+
+    assert response.status_code == 200
+    (request,) = sent
+    assert dict(request.url.params.multi_items()) == {"error_type": error_type}
 
 
 def test_retry_failed_forwards_force_only_when_asked(client, monkeypatch, sent):

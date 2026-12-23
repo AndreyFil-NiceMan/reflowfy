@@ -5,7 +5,14 @@ from typing import Optional
 
 import typer
 
-from reflowfy.agent import AGENT_CHOICES, ENV_URL, InstallResult, install, mcp_url
+from reflowfy.agent import (
+    AGENT_CHOICES,
+    ENV_URL,
+    InstallResult,
+    install,
+    mcp_url,
+    resolve_docs_url,
+)
 from reflowfy.core.secrets import mask_url_password
 from reflowfy.cli.utils import console
 
@@ -15,10 +22,21 @@ DOCS_URL_HELP = (
 )
 
 
+def check_docs_url(docs_url: Optional[str]) -> None:
+    """Exit 2, with nothing written, for a docs address no agent could open."""
+    try:
+        resolve_docs_url(docs_url)
+    except ValueError as exc:
+        console.print(f"❌ {exc}", style="red", markup=False, soft_wrap=True)
+        raise typer.Exit(code=2) from None
+
+
 def register(app: typer.Typer) -> None:
     """Register the skill command group."""
 
-    skill_app = typer.Typer(help="The Reflowfy skill for coding agents (Claude Code, OpenCode).")
+    skill_app = typer.Typer(
+        help="Set up coding agents (Claude Code, OpenCode) for a project.", no_args_is_help=True
+    )
     app.add_typer(skill_app, name="skill")
 
     @skill_app.command("install")
@@ -59,6 +77,7 @@ def register(app: typer.Typer) -> None:
                 f"❌ {target} is not a directory", style="red", markup=False, soft_wrap=True
             )
             raise typer.Exit(code=2)
+        check_docs_url(docs_url)
         report_install(target, agent, force, docs_url)
 
 

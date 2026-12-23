@@ -42,6 +42,7 @@ services:
       # Prometheus metrics (worker/main.py METRICS_PORT): tests read job outcomes
       # counted in the worker, e.g. test_skip_job's status="skipped".
       - "9102:9100"
+    env_file: [.env.pipelines]  # as the scaffold's services (e2e_lib.sh writes it)
     depends_on:
       postgres:
         condition: service_healthy
@@ -77,6 +78,9 @@ services:
       # A rate-limited job parks after 10 s of records instead of 30 (tests/e2e_distributed
       # test_record_rate_parking.py): the tests see several parks in seconds.
       RECORD_RATE_PARK_SECONDS: "10"
+      # A job whose code never returns fails after a minute, and its worker restarts
+      # (tests/e2e_distributed/test_worker_never_stuck.py, a chaos test).
+      JOB_TIMEOUT_SECONDS: "60"
       REFLOWFY_RATE_SCHEDULER_URL: http://reflow-manager:8001
     networks:
       - reflowfy-network

@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from typing import Any, List, Optional, Union
 
 from aiokafka import AIOKafkaConsumer
@@ -15,8 +16,11 @@ from reflowfy import __version__
 from reflowfy.core.kafka_settings import connection_kwargs
 from reflowfy.destinations.pool import close_loop_pool, open_loop_pool
 from reflowfy.observability import metrics
+from reflowfy.store.job_reference import REFERENCE_SCHEMA_VERSION, resolve_reference
+from reflowfy.worker import job_timeout
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.presence import WorkerPresence
+from reflowfy.worker.job_store import ClaimAbandoned
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +87,7 @@ class KafkaJobConsumer:
         self.executor.on_outcome = self.presence.count
         self._running = False
         self._stop_requested = False
+        self._stuck = False
 
     async def start(self) -> None:
         """Start consuming and processing jobs asynchronously."""
@@ -167,13 +172,21 @@ class KafkaJobConsumer:
         finally:
             beating.cancel()
             await asyncio.gather(beating, return_exceptions=True)
-            # Leaves the group cleanly, so the partitions move to another worker
-            # right away instead of after the session timeout.
-            await self.consumer.stop()
-            await self.presence.stop()
-            await self.executor.close()
-            # Drained: no job is sending any more, so every pooled connection closes.
-            await close_loop_pool()
+            if self._stuck:
+                closing = asyncio.ensure_future(self._close(self.consumer))
+                await asyncio.wait({closing}, timeout=job_timeout.CANCEL_GRACE_SECONDS)
+                job_timeout.exit_process()
+            else:
+                await self._close(self.consumer)
+
+    async def _close(self, consumer: AIOKafkaConsumer) -> None:
+        # Leaves the group cleanly, so the partitions move to another worker
+        # right away instead of after the session timeout.
+        await consumer.stop()
+        await self.presence.stop()
+        await self.executor.close()
+        # Drained: no job is sending any more, so every pooled connection closes.
+        await close_loop_pool()
 
     async def _consume_until_stopped(self) -> None:
         """Process messages one at a time until :meth:`request_stop`.
@@ -187,10 +200,19 @@ class KafkaJobConsumer:
             for messages in batch.values():
                 for msg in messages:
                     await self._process_message(msg)
+                    if await self.executor.is_stuck():
+                        logger.error(
+                            "Code of a job that timed out is still running and cannot be "
+                            "stopped; restarting this worker",
+                            extra={"event": "worker_stuck_exit"},
+                        )
+                        self._stuck = True
+                        self.request_stop()
 
     async def _process_message(self, msg: Any) -> None:
         """Decode, execute, and commit a single Kafka message."""
         assert self.consumer is not None  # only called from start() after connect
+        log_ctx: dict[str, Any] = {}
         try:
             if msg.value is None:
                 # Null-value record (e.g. tombstone) carries no job; skip it.
@@ -221,6 +243,28 @@ class KafkaJobConsumer:
                 "pipeline_name": job_payload.get("pipeline_name"),
             }
 
+            load_ms: Optional[int] = None
+            if job_payload.get("schema_version") == REFERENCE_SCHEMA_VERSION:
+                # Too large for Kafka: the message only refers to the job's row.
+                execution_id = job_payload.get("execution_id")
+                if not isinstance(job_id, str) or not isinstance(execution_id, str):
+                    raise _InvalidPayload("a job reference without its job_id or execution_id")
+                started = time.monotonic()
+                saved = await self.executor.load_payload(execution_id, job_id)
+                if saved is None:
+                    # The run was deleted: nothing to run, and no row to fail.
+                    logger.error(
+                        "Job has no row to read its data from; skipping",
+                        extra={**log_ctx, "event": "job_payload_missing"},
+                    )
+                    metrics.count_job(
+                        job_payload.get("pipeline_name") or "unknown", metrics.JobOutcome.INVALID
+                    )
+                    await self.consumer.commit()
+                    return
+                job_payload = resolve_reference(job_payload, saved)
+                load_ms = round((time.monotonic() - started) * 1000)
+
             version = job_payload.get("schema_version")
             if version != 2:
                 logger.error(
@@ -242,6 +286,7 @@ class KafkaJobConsumer:
                     "event": "job_received",
                     "kafka_partition": getattr(msg, "partition", None),
                     "kafka_offset": getattr(msg, "offset", None),
+                    **({} if load_ms is None else {"payload_load_ms": load_ms}),
                 },
             )
 
@@ -284,6 +329,14 @@ class KafkaJobConsumer:
             # Commit anyway to skip bad message
             await self.consumer.commit()
 
+        except ClaimAbandoned as e:
+            # Not committed: the worker leaves the group next, and another one gets it.
+            logger.warning(
+                "Job not started (%s); its message is left for another worker",
+                e,
+                extra={**log_ctx, "event": "job_claim_abandoned"},
+            )
+
         except CommitFailedError:
             # Group rebalanced mid-job. The outcome is already in Postgres; the message
             # will be redelivered, so a duplicate run is possible (enable_duplicate_records=False
@@ -294,7 +347,7 @@ class KafkaJobConsumer:
             )
 
         except Exception:
-            logger.exception("Job processing error", extra={"event": "message_error"})
+            logger.exception("Job processing error", extra={**log_ctx, "event": "message_error"})
             # Not committed, but not retried either: the next message's commit()
             # advances the whole partition past it (see above). Only a restart before
             # that redelivers it.
@@ -309,6 +362,7 @@ class KafkaJobConsumer:
         """Ask the loop to exit after the current job (safe from a signal handler)."""
         self._stop_requested = True
         self._running = False
+        self.executor.stopping = True
 
     @property
     def stop_requested(self) -> bool:

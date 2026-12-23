@@ -3,7 +3,7 @@
 // every action calls the real route; without one it is an in-memory stand-in for the manager:
 // the mock data, the actions the real routes take, and a ticker that moves runs forward.
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { ApiError, api, isConfig, type ApiConfig } from './client'
+import { ApiError, TOKEN_KEY, api, isConfig, type ApiConfig } from './client'
 import { followEvents, type LiveEvent } from './events'
 import * as live from './live'
 import type * as A from './schema'
@@ -49,8 +49,10 @@ export interface State {
   /** 'probing' until GET /config answers (or does not): then the API, or the mock. */
   source: 'probing' | 'live' | 'mock'
   config: ApiConfig | null
-  /** The last poll that failed, shown until one succeeds. */
+  /** The last read that failed (`/config` while probing), shown until it succeeds. */
   poll_error: string | null
+  /** The lists have been read once. Until then an empty one says nothing about the deployment. */
+  loaded: boolean
   /** The executions are being pushed (GET /events); false: they are polled. */
   pushed: boolean
   /** The manager's last 24 hours (/stats/overview?since=, /stats/errors?since=); null in the
@@ -68,16 +70,17 @@ export interface State {
 export type DataLevel = 'live' | 'history' | 'telemetry'
 
 let state: State = {
-  executions: EXECUTIONS,
-  pipelines: PIPELINES,
-  schedules: SCHEDULES,
-  dlq: DLQ,
-  archive: ARCHIVE,
-  level: 'telemetry',
+  executions: [],
+  pipelines: [],
+  schedules: [],
+  dlq: [],
+  archive: [],
+  level: 'live',
   synced_at: Date.now(),
   source: 'probing',
   config: null,
   poll_error: null,
+  loaded: false,
   pushed: false,
   day: null,
   health: null,
@@ -153,13 +156,11 @@ function mock_resumeExecution(id: string) {
   patchExecution(id, (x) => ({ ...x, state: 'running' }))
 }
 
-function mock_retryFailed(id: string, errorContains?: string): { requeued: number } {
+function mock_retryFailed(id: string, errorType: string | null): { requeued: number } {
   const e = find(id)
   if (e.state === 'paused') throw new ActionError('Execution is paused: resume it first (409)')
   const groups = mockErrorsFor(e)
-  const matched = errorContains
-    ? groups.filter((g) => `${g.error_type}: ${g.message}`.toLowerCase().includes(errorContains.toLowerCase()))
-    : groups
+  const matched = groups.filter((g) => errorType === null || g.retry_type === errorType)
   const n = Math.min(e.jobs.failed, matched.reduce((a, g) => a + g.count, 0))
   if (n === 0) throw new ActionError('No failed jobs match')
   patchExecution(id, (x) => ({
@@ -186,7 +187,7 @@ let runSeq = 0
 function mock_runPipeline(
   name: string,
   params: Record<string, unknown>,
-  opts: { mode: ExecutionMode; rate_limit: number | null },
+  opts: { mode: ExecutionMode | null; rate_limit: number | null },
 ): string {
   const p = state.pipelines.find((x) => x.name === name)
   if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
@@ -201,7 +202,7 @@ function mock_runPipeline(
     execution_id: id,
     pipeline_name: name,
     state: 'pending',
-    mode: opts.mode,
+    mode: opts.mode ?? 'distributed',
     triggered_by: 'api',
     created_at: nowIso(),
     started_at: null,
@@ -227,6 +228,7 @@ function mock_runPipeline(
     error_message: null,
     runtime_params: shownParams,
     rate_history: Array(30).fill(0),
+    stats_read: true,
   }
   commit({ executions: [e, ...state.executions] })
   return id
@@ -341,7 +343,7 @@ function mockJobs(e: Execution, filter: JobState | 'all', offset: number, limit:
   return { jobs: out, total }
 }
 
-function mockFindJob(e: Execution, jobId: string): Job | null {
+export function mockFindJob(e: Execution, jobId: string): Job | null {
   for (let i = 0; i < Math.min(e.total_jobs, 20000); i++) {
     const j = jobAt(e, i)
     if (j.job_id === jobId) return j
@@ -387,10 +389,9 @@ function mockOverview(s: { executions: Execution[] }): Overview {
     ],
     workers: { online: 6, busy: 4, partitions: 6 },
     jobs_last_24h: {
-      completed: sum((e) => e.jobs.completed),
+      completed: sum((e) => e.jobs.completed + e.jobs.deduplicated),
       failed: sum((e) => e.jobs.failed),
       deduplicated: sum((e) => e.jobs.deduplicated),
-      retried: 61,
     },
     records_last_24h: {
       in: sum((e) => e.records_in),
@@ -495,6 +496,10 @@ async function call<T>(fn: () => Promise<T>): Promise<T> {
 /** Execution ids a schedule or the DLQ started, so the list can say how a run began. */
 let startedBy = { schedule: new Set<string>(), dlq: new Set<string>() }
 
+/** Why each read last failed: the runs' next answer does not mean the catalog came too. */
+const failed: { executions: string | null; catalog: string | null } = { executions: null, catalog: null }
+const pollError = () => failed.executions ?? failed.catalog
+
 async function pollExecutions() {
   const asked = pushes
   const rows = await live.read.executions()
@@ -511,7 +516,8 @@ async function pollExecutions() {
       !ids.has(e.execution_id) &&
       (e.execution_id === onScreen || pushedSince(e.execution_id, asked) || (followed.has(e.execution_id) && live.isOpen(e.state))),
   )
-  commit({ executions: beside.length ? [...listed, ...beside].sort(newestFirst) : listed, poll_error: null })
+  failed.executions = null
+  commit({ executions: beside.length ? [...listed, ...beside].sort(newestFirst) : listed, poll_error: pollError() })
 }
 
 // ---- Live updates: GET /events -----------------------------------------------------------------
@@ -540,7 +546,8 @@ function onEvent(event: LiveEvent) {
     followed.add(row.execution_id)
     all.set(row.execution_id, live.toExecution(row, all.get(row.execution_id), startedBy.schedule, startedBy.dlq))
   }
-  commit({ executions: [...all.values()].sort(newestFirst), poll_error: null })
+  failed.executions = null
+  commit({ executions: [...all.values()].sort(newestFirst), poll_error: pollError() })
 }
 
 /** An execution's `/stats`, onto its row (or as a row of its own: a run older than the list). */
@@ -622,7 +629,6 @@ async function pollCatalog() {
       ...archive.map(live.toArchived),
     ].sort((a, b) => b.archived_at.localeCompare(a.archived_at)),
     day,
-    poll_error: null,
   })
 }
 
@@ -676,12 +682,36 @@ export function useMaxRangeDays(): number {
 }
 
 async function refresh(what: 'executions' | 'all' = 'executions') {
-  try {
-    if (what === 'all') await Promise.all([pollCatalog(), pollHealth(), pollHistory()])
-    await pollExecutions()
-  } catch (err) {
-    commit({ poll_error: message(err) })
+  const read = async (name: keyof typeof failed, poll: () => Promise<void>) => {
+    try {
+      await poll()
+      failed[name] = null
+    } catch (err) {
+      failed[name] = message(err)
+    }
   }
+  // The catalog first: a run is told apart by what a schedule or the DLQ started.
+  if (what === 'all') await Promise.all([read('catalog', pollCatalog), pollHealth(), pollHistory()])
+  await read('executions', pollExecutions)
+  const error = pollError()
+  commit({ poll_error: error, loaded: state.loaded || (what === 'all' && error === null) })
+}
+
+/** The mock data and its ticker, for a page with no API behind it. */
+function showDemo() {
+  commit({
+    source: 'mock',
+    executions: EXECUTIONS,
+    pipelines: PIPELINES,
+    schedules: SCHEDULES,
+    dlq: DLQ,
+    archive: ARCHIVE,
+    level: 'telemetry',
+    synced_at: Date.now(),
+    poll_error: null,
+    loaded: true,
+  })
+  startTicker()
 }
 
 let started = false
@@ -696,25 +726,39 @@ export function start(): () => void {
     openStream()
     if (!document.hidden) void refresh()
   }
-  void api<unknown>('/config')
-    .then((cfg) => {
-      if (!isConfig(cfg)) throw new Error('not the API')
-      commit({ source: 'live', config: cfg, level: 'live', executions: [], pipelines: [], schedules: [], dlq: [], archive: [] })
-    })
-    .catch((err: unknown) => {
-      // 401 is the API with a token missing or revoked: live, after sign-in.
-      if (err instanceof ApiError && err.status === 401) commit({ source: 'live', level: 'live', executions: [], pipelines: [], schedules: [], dlq: [], archive: [] })
-      else commit({ source: 'mock' })
-    })
-    .then(() => {
-      if (!isLive()) return startTicker()
+  const goLive = (config: ApiConfig | null) => {
+    commit({ source: 'live', config, poll_error: null })
+    void refresh('all')
+    openStream()
+    document.addEventListener('visibilitychange', seen)
+    fast = window.setInterval(() => !document.hidden && !state.pushed && void refresh(), 3000)
+    // Until the lists have been read once there is nothing to show, so they are asked for sooner.
+    let waited = 0
+    slow = window.setInterval(() => {
+      waited += 1
+      if (document.hidden || (state.loaded && waited < 5)) return
+      waited = 0
       void refresh('all')
-      openStream()
-      document.addEventListener('visibilitychange', seen)
-      fast = window.setInterval(() => !document.hidden && !state.pushed && void refresh(), 3000)
-      slow = window.setInterval(() => !document.hidden && void refresh('all'), 15000)
-    })
+    }, 3000)
+  }
+  let again: number | undefined
+  const connect = () =>
+    api<unknown>('/config').then(
+      (cfg) => (isConfig(cfg) ? goLive(cfg) : showDemo()),
+      (err: unknown) => {
+        const status = err instanceof ApiError ? err.status : 0
+        // 401 is the API with a token missing or revoked: live, after sign-in.
+        if (status === 401) return goLive(null)
+        // Something answered that has no such route: the page is served without an API.
+        if (status === 404) return showDemo()
+        // No answer, or one that failed, says nothing about what is there: never invented data.
+        commit({ poll_error: message(err) })
+        again = window.setTimeout(connect, 3000)
+      },
+    )
+  void connect()
   return () => {
+    window.clearTimeout(again)
     window.clearInterval(fast)
     window.clearInterval(slow)
     document.removeEventListener('visibilitychange', seen)
@@ -724,7 +768,29 @@ export function start(): () => void {
   }
 }
 
-/** Sign-in calls this once the token is stored, so the first screen does not wait a poll. */
+/** Ask the API who it is with this token (null: the one this tab holds, if any). Throws what it
+ * answered instead. */
+export async function checkApi(token: string | null): Promise<ApiConfig> {
+  const cfg = await api<unknown>('/config', { token: token ?? sessionStorage.getItem(TOKEN_KEY) ?? '' })
+  if (!isConfig(cfg)) throw new ApiError(0, 'Something else answered. Is this the Reflowfy API?')
+  return cfg
+}
+
+/** Keep `token` for this tab once the API takes it, and read everything again with it. */
+export async function signIn(token: string): Promise<ApiConfig> {
+  const cfg = await checkApi(token)
+  sessionStorage.setItem(TOKEN_KEY, token)
+  reloadLive()
+  return cfg
+}
+
+/** Why `checkApi` failed, for the person who typed the token. */
+export function refusal(err: unknown): string {
+  if (err instanceof ApiError && err.status === 401) return 'The API refused this token. Check REFLOWFY_API_TOKEN on the api.'
+  return message(err)
+}
+
+/** So the first screen after signing in does not wait a poll. */
 export function reloadLive() {
   if (isLive()) {
     void api<unknown>('/config').then((cfg) => isConfig(cfg) && commit({ config: cfg }), () => undefined)
@@ -755,9 +821,9 @@ export async function resumeExecution(id: string) {
   await refresh()
 }
 
-export async function retryFailed(id: string, errorContains?: string): Promise<{ requeued: number }> {
-  if (!isLive()) return mock_retryFailed(id, errorContains)
-  const r = await call(() => live.write.retryFailed(id, errorContains))
+export async function retryFailed(id: string, errorType: string | null = null): Promise<{ requeued: number }> {
+  if (!isLive()) return mock_retryFailed(id, errorType)
+  const r = await call(() => live.write.retryFailed(id, errorType))
   if (r.requeued === 0) throw new ActionError('No failed jobs match')
   await refresh()
   return r
@@ -772,7 +838,7 @@ export async function forceFail(id: string, msg: string) {
 export async function runPipeline(
   name: string,
   params: Record<string, unknown>,
-  opts: { mode: ExecutionMode; rate_limit: number | null },
+  opts: { mode: ExecutionMode | null; rate_limit: number | null },
 ): Promise<string> {
   if (!isLive()) return mock_runPipeline(name, params, opts)
   const p = state.pipelines.find((x) => x.name === name)
@@ -830,7 +896,7 @@ export function errorsFor(e: Execution): ErrorGroup[] {
   if (e.jobs.failed === 0 && !e.error_message) return []
   const { type, message: msg } = live.splitError(e.error_message)
   const at = e.completed_at ?? e.created_at
-  return [{ error_type: type, message: msg, count: e.jobs.failed, first_seen: at, last_seen: at, sample_job_id: '' }]
+  return [{ error_type: type, retry_type: null, message: msg, count: e.jobs.failed, first_seen: at, last_seen: at, sample_job_id: '' }]
 }
 
 export function useErrors(e: Execution | undefined): ErrorGroup[] {
@@ -990,8 +1056,13 @@ export function useJobs(e: Execution | undefined, filter: JobState | 'all', offs
   const liveMode = useStore((s) => s.source === 'live')
   const total = e ? (filter === 'all' ? e.total_jobs : e.jobs[filter]) : 0
   const mock = useMemo(() => (!liveMode && e ? mockJobs(e, filter, offset, limit) : null), [liveMode, e, filter, offset, limit])
-  const [fetched, setFetched] = useState<{ key: string; jobs: Job[] } | null>(null)
+  const [fetched, setFetched] = useState<{ key: string; jobs: Job[]; error: string | null } | null>(null)
   const id = e?.execution_id
+  const [asked, setAsked] = useState(0)
+  const again = () => {
+    setFetched(null)
+    setAsked((n) => n + 1)
+  }
   // Refetch when the counts move, not on every poll.
   const signal = e ? JSON.stringify(e.jobs) : ''
   const key = `${id}|${filter}|${offset}|${limit}`
@@ -999,19 +1070,16 @@ export function useJobs(e: Execution | undefined, filter: JobState | 'all', offs
     if (!liveMode || !id) return
     let alive = true
     live.read.jobs(id, filter, offset, limit).then(
-      (rows) => alive && setFetched({ key, jobs: rows.map(live.toJob) }),
-      () => alive && setFetched({ key, jobs: [] }),
+      (rows) => alive && setFetched({ key, jobs: rows.map(live.toJob), error: null }),
+      (err: unknown) => alive && setFetched({ key, jobs: [], error: message(err) }),
     )
     return () => {
       alive = false
     }
-  }, [liveMode, id, filter, offset, limit, key, signal])
-  if (mock) return { jobs: mock.jobs, total: mock.total, loading: false }
-  return { jobs: fetched?.key === key ? fetched.jobs : [], total, loading: fetched?.key !== key }
-}
-
-export function findJob(e: Execution, jobId: string, page: Job[]): Job | null {
-  return page.find((j) => j.job_id === jobId) ?? (isLive() ? null : mockFindJob(e, jobId))
+  }, [liveMode, id, filter, offset, limit, key, signal, asked])
+  if (mock) return { jobs: mock.jobs, total: mock.total, loading: false, error: null, again }
+  const read = fetched?.key === key ? fetched : null
+  return { jobs: read?.jobs ?? [], total, loading: !read, error: read?.error ?? null, again }
 }
 
 /** Keep an open execution current: its stats pushed, or `/stats` every 2 s while they are not.
@@ -1025,17 +1093,10 @@ export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' {
     if (!liveMode || !id) return
     let alive = true
     putOnScreen(id)
-    const tick = () => {
-      const asked = pushes
-      return live.read.stats(id).then(
-        (s) => {
-          if (alive && !pushedSince(id, asked)) applyStats(s)
-        },
-        (err: unknown) => {
-          if (alive && err instanceof ApiError && err.status === 404) setMissing(id)
-        },
-      )
-    }
+    const tick = () =>
+      readStats(id).catch((err: unknown) => {
+        if (alive && err instanceof ApiError && err.status === 404) setMissing(id)
+      })
     void tick()
     const t = window.setInterval(() => !document.hidden && !state.pushed && void tick(), 2000)
     return () => {
@@ -1048,6 +1109,31 @@ export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' {
   if (!liveMode) return present ? 'ready' : 'missing'
   if (missing === id) return 'missing'
   return present ? 'ready' : 'loading'
+}
+
+const BOARD_RUNS = 8
+/** Read `/stats` of the first open runs of a board, every 10 s: a row of the list does not say how
+ * much of a run is in flight, nor how fast it goes. */
+export function useStatsOf(rows: Execution[]) {
+  const liveMode = useStore((s) => s.source === 'live')
+  const ids = rows.filter((e) => live.isOpen(e.state)).slice(0, BOARD_RUNS).map((e) => e.execution_id).join(',')
+  useEffect(() => {
+    if (!liveMode || !ids) return
+    const tick = () => {
+      if (document.hidden) return
+      for (const id of ids.split(',')) void readStats(id).catch(() => undefined)
+    }
+    tick()
+    const t = window.setInterval(tick, 10_000)
+    return () => window.clearInterval(t)
+  }, [liveMode, ids])
+}
+
+/** `/stats` of one run onto its row, unless an event said something newer meanwhile. */
+async function readStats(id: string) {
+  const asked = pushes
+  const s = await live.read.stats(id)
+  if (!pushedSince(id, asked)) applyStats(s)
 }
 
 /** The overview: the mock's; when live, the manager's last 24 hours (`state.day`) where it
@@ -1114,16 +1200,16 @@ export function overview(s: { executions: Execution[]; day?: live.Day | null; he
     services,
     workers: health ? { online: health.online, busy: health.busy, partitions: health.partitions } : { online: 0, busy: 0, partitions: 0 },
     jobs_last_24h: {
-      completed: fromManager ? hourSum('completed') : sum((e) => e.jobs.completed),
+      completed: fromManager ? hourSum('completed') + hourSum('deduplicated') : sum((e) => e.jobs.completed + e.jobs.deduplicated),
       failed: fromManager ? hourSum('failed') : sum((e) => e.jobs.failed),
       deduplicated: fromManager ? hourSum('deduplicated') : sum((e) => e.jobs.deduplicated),
-      retried: sum((e) => e.jobs_retry_scheduled),
     },
     records_last_24h: {
       in: fromManager ? hourSum('records_in') : sum((e) => e.records_in),
       out: fromManager ? hourSum('records_out') : sum((e) => e.records_out),
-      skipped: sum((e) => e.records_skipped),
-      deduplicated: sum((e) => e.records_deduplicated),
+      // The hours do not count these, and the runs in hand are not the last 24 hours' jobs.
+      skipped: fromManager ? null : sum((e) => e.records_skipped),
+      deduplicated: fromManager ? null : sum((e) => e.records_deduplicated),
     },
     throughput,
     incident: null,

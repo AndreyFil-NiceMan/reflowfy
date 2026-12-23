@@ -1,6 +1,8 @@
 """Unit tests for ApiDestination."""
 
 import base64
+import json
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -8,6 +10,12 @@ import pytest
 
 from reflowfy.destinations.api import ApiDestination, api_destination
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
+
+
+def json_sent(content, headers):
+    """The JSON a request carries, or None: bodies are encoded before httpx sees them."""
+    is_json = (headers or {}).get(b"Content-Type") == b"application/json"
+    return json.loads(content) if is_json else None
 
 
 class TestApiDestinationFactory:
@@ -52,9 +60,15 @@ class TestSendVerbatim:
     async def _capture(self, dest, mock_response):
         calls = []
 
-        async def fake_request(method, url, *, json=None, content=None, params=None):
+        async def fake_request(method, url, *, content=None, params=None, headers=None):
             calls.append(
-                {"method": method, "url": url, "json": json, "content": content, "params": params}
+                {
+                    "method": method,
+                    "url": url,
+                    "json": json_sent(content, headers),
+                    "content": content,
+                    "params": params,
+                }
             )
             return mock_response
 
@@ -98,7 +112,7 @@ class TestSendVerbatim:
         calls = await self._capture(dest, mock_response)
         await dest.send([{"id": 1}])
         assert len(calls) == 1
-        assert calls[0]["content"] == "<events><id>1</id></events>"
+        assert calls[0]["content"] == b"<events><id>1</id></events>"
         assert calls[0]["json"] is None
 
 
@@ -205,9 +219,15 @@ class TestPerRecord:
     async def _capture(self, dest, mock_response):
         calls = []
 
-        async def fake_request(method, url, *, json=None, content=None, params=None):
+        async def fake_request(method, url, *, content=None, params=None, headers=None):
             calls.append(
-                {"method": method, "url": url, "json": json, "content": content, "params": params}
+                {
+                    "method": method,
+                    "url": url,
+                    "json": json_sent(content, headers),
+                    "content": content,
+                    "params": params,
+                }
             )
             return mock_response
 
@@ -256,7 +276,7 @@ class TestPerRecord:
         dest = api_destination(url="https://api.example.com", per_record=True, body_field="xml")
         calls = await self._capture(dest, mock_response)
         await dest.send([{"xml": "<a/>"}])
-        assert calls[0]["content"] == "<a/>"
+        assert calls[0]["content"] == b"<a/>"
         assert calls[0]["json"] is None
 
     async def test_empty_records_send_nothing(self, mock_response):
@@ -307,13 +327,9 @@ class TestPerRecord:
         assert await dest.health_check() is True
         assert dest._client.head.await_args.args[0] == "https://api.example.com/users/"
 
-    async def test_placeholders_untouched_without_per_record(self, mock_response):
-        dest = api_destination(url="https://api.example.com/{id}", body={"a": 1})
-        calls = await self._capture(dest, mock_response)
-        await dest.send([{"id": 1}, {"id": 2}])
-        assert len(calls) == 1
-        assert calls[0]["url"] == "https://api.example.com/{id}"
-        assert calls[0]["json"] == {"a": 1}
+    def test_placeholders_refused_without_per_record(self):
+        with pytest.raises(ValueError, match=r"url has the placeholder \{id\}.*per_record=True"):
+            api_destination(url="https://api.example.com/{id}", body={"a": 1})
 
     async def test_param_placeholders_filled_from_each_record(self, mock_response):
         dest = api_destination(
@@ -348,11 +364,32 @@ class TestPerRecord:
             await dest.send([{"version": 1}, {"id": 2}])
         assert calls == []
 
-    async def test_param_placeholders_untouched_without_per_record(self, mock_response):
-        dest = api_destination(url="https://api.example.com", params={"v": "{version}"})
-        calls = await self._capture(dest, mock_response)
-        await dest.send([{"version": 1}])
-        assert calls[0]["params"] == {"v": "{version}"}
+    def test_param_placeholders_refused_without_per_record(self):
+        with pytest.raises(ValueError, match=r"params\['v'\] has the placeholder \{version\}"):
+            api_destination(url="https://api.example.com", params={"n": 1, "v": "{version}"})
+
+    @pytest.mark.parametrize("method, warned", [("POST", 1), ("PATCH", 1), ("DELETE", 0)])
+    async def test_a_request_without_the_records_warns_once(
+        self, mock_response, caplog, monkeypatch, method, warned
+    ):
+        monkeypatch.setattr("reflowfy.destinations.api._warned_no_body", set())
+        with caplog.at_level(logging.WARNING, logger="reflowfy.destinations.api"):
+            for _ in range(2):  # a destination is built per job
+                dest = api_destination(url="https://u:PW@api.example.com/x?t=T", method=method)
+                await self._capture(dest, mock_response)
+                await dest.send([{"id": 1}])
+            await dest.send([])
+        assert caplog.text.count("has no body, so the job's 1 record(s) are not sent") == warned
+        assert "PW" not in caplog.text and "?t=" not in caplog.text
+
+    async def test_a_body_or_no_records_does_not_warn(self, mock_response, caplog, monkeypatch):
+        monkeypatch.setattr("reflowfy.destinations.api._warned_no_body", set())
+        with caplog.at_level(logging.WARNING, logger="reflowfy.destinations.api"):
+            for body, records in (({"a": 1}, [{"id": 1}]), (None, [])):
+                dest = api_destination(url="https://api.example.com", body=body)
+                await self._capture(dest, mock_response)
+                await dest.send(records)
+        assert "has no body" not in caplog.text
 
     async def test_params_field_merged_over_params_and_left_out_of_body(self, mock_response):
         dest = api_destination(
@@ -388,7 +425,7 @@ class TestPerRecord:
         calls = await self._capture(dest, mock_response)
         await dest.send([{"id": 1, "q": {"a": 1}}, {"id": 2}, "raw line"])
         assert [c["params"] for c in calls] == [{"a": 1}, None, None]
-        assert calls[2]["content"] == "raw line"
+        assert calls[2]["content"] == b"raw line"
 
     async def test_params_field_with_body_field(self, mock_response):
         dest = api_destination(
@@ -437,9 +474,10 @@ class TestPerRecordRetryResumes:
         calls: list = []
         failed: set = set()
 
-        async def fake_request(method, url, *, json=None, content=None, params=None):
-            calls.append(json["id"])
-            if json["id"] == 3 and 3 not in failed:
+        async def fake_request(method, url, *, content=None, params=None, headers=None):
+            record_id = json.loads(content)["id"]
+            calls.append(record_id)
+            if record_id == 3 and 3 not in failed:
                 failed.add(3)
                 raise httpx.ConnectError("reset")
             resp = MagicMock()
@@ -469,8 +507,8 @@ class TestPerRecordRetryResumes:
         calls: Dict[str, list] = {"first": [], "second": []}
 
         def fake(name: str) -> Any:
-            async def request(method, url, *, json=None, content=None, params=None):
-                calls[name].append(json["id"])
+            async def request(method, url, *, content=None, params=None, headers=None):
+                calls[name].append(json.loads(content)["id"])
                 resp = MagicMock()
                 resp.raise_for_status = MagicMock()
                 return resp

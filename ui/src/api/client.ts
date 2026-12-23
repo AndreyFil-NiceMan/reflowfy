@@ -29,14 +29,16 @@ export function path(template: string, values: Record<string, string>): string {
   return template.replace(/\{(\w+)\}/g, (_, k: string) => encodeURIComponent(values[k] ?? ''))
 }
 
-function url(route: string, query?: Query): string {
+/** `route?query`, without the values that are not set. */
+export function url(route: string, query?: Query): string {
   const qs = new URLSearchParams()
-  for (const [k, v] of Object.entries(query ?? {})) if (v !== null && v !== undefined && v !== '') qs.set(k, String(v))
+  for (const [k, v] of Object.entries(query ?? {})) if (v !== null && v !== undefined) qs.set(k, String(v))
   const s = qs.toString()
   return s ? `${route}?${s}` : route
 }
 
-/** FastAPI answers `{"detail": "..."}` (or a list of validation errors); the proxy `{"error": "..."}`. */
+/** FastAPI answers `{"detail": "..."}` (or a list of validation errors), the run routes
+ * `{"detail": {"error": "..."}}`, the proxy `{"error": "..."}`. */
 function messageOf(status: number, body: unknown): string {
   if (body && typeof body === 'object') {
     const b = body as { detail?: unknown; error?: unknown }
@@ -46,6 +48,7 @@ function messageOf(status: number, body: unknown): string {
       const where = Array.isArray(first.loc) ? first.loc.filter((x) => x !== 'body' && x !== 'query').join('.') : ''
       return where ? `${where}: ${first.msg ?? 'invalid'}` : (first.msg ?? 'Invalid request')
     }
+    if (b.detail && typeof b.detail === 'object' && 'error' in b.detail && typeof b.detail.error === 'string') return b.detail.error
     if (typeof b.error === 'string') return b.error
   }
   return status === 502 ? 'The manager is unavailable' : `HTTP ${status}`

@@ -194,3 +194,22 @@ class TestDedupIdentity:
             config = {"topic": "t"}
 
         assert destination_identity(Plain()) == {"type": "Plain", "config": {"topic": "t"}}
+
+
+async def test_a_cancellation_lost_by_an_item_still_stops_its_worker():
+    """Before Python 3.12 ``asyncio.wait_for`` swallows one that lands with its result."""
+    started: List[int] = []
+
+    async def swallows(_: int, item: int) -> None:
+        started.append(item)
+        try:
+            await asyncio.sleep(0.01)
+        except asyncio.CancelledError:
+            pass
+
+    task = asyncio.ensure_future(for_each_concurrently(list(range(200)), 2, swallows))
+    await asyncio.sleep(0.005)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert started == [0, 1]

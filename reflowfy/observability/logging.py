@@ -115,7 +115,17 @@ class ECSJSONFormatter(logging.Formatter):
                 self.formatException(record.exc_info)
             )
         # default=str: a stray non-serializable extra must not lose the whole line.
-        return json.dumps(data, default=str)
+        line = json.dumps(data, default=str)
+        if "\\ud" not in line:  # no character past the basic plane, whole or cut
+            return line
+        # Whole pairs become characters again here, so only a cut one is replaced.
+        return json.dumps(json.loads(_encodable(json.dumps(json.loads(line), ensure_ascii=False))))
+
+
+def _encodable(text: str) -> str:
+    """``text`` with ``?`` for half a surrogate pair (a message cut inside an emoji): it has
+    no UTF-8 form, so stdout and Elasticsearch refuse the whole line."""
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 class TextFormatter(logging.Formatter):
@@ -123,20 +133,29 @@ class TextFormatter(logging.Formatter):
 
     def __init__(self) -> None:
         super().__init__("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+        self.leave_out: Dict[str, Optional[str]] = {}
+        """Context fields not to show: with this value, or (None) with any."""
 
     def formatException(self, ei: Any) -> str:
         # As in the JSON line: an exception quoting a database URL carries its password.
         return mask_url_passwords_in_text(super().formatException(ei)) or ""
 
+    def _left_out(self, key: str, value: object) -> bool:
+        return key in self.leave_out and self.leave_out[key] in (None, value)
+
     def format(self, record: logging.LogRecord) -> str:
         line = super().format(record)
-        tags = [f"{k}={getattr(record, k)}" for k in _TEXT_CONTEXT if getattr(record, k, None)]
+        tags = [
+            f"{k}={getattr(record, k)}"
+            for k in _TEXT_CONTEXT
+            if getattr(record, k, None) and not self._left_out(k, getattr(record, k))
+        ]
         # Fields a line asks to show (a SkipRecord/SkipJob's extra=): only in JSON before.
         shown: object = getattr(record, "_text_fields", ())
         if isinstance(shown, tuple):
             for key in cast(Tuple[object, ...], shown):
                 tags.append(f"{key}={getattr(record, str(key), None)}")
-        return f"{line} [{' '.join(tags)}]" if tags else line
+        return _encodable(f"{line} [{' '.join(tags)}]" if tags else line)
 
 
 def setup_logging(service_name: str = "reflowfy") -> logging.Logger:
@@ -148,8 +167,10 @@ def setup_logging(service_name: str = "reflowfy") -> logging.Logger:
     # log_context fields and the current span's trace.id / span.id on every record,
     # not only once something has called log_context.
     install_context_filter()
-    level = getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO)
-    logger.setLevel(level)
+    log_level = os.getenv("LOG_LEVEL") or "INFO"
+    level = getattr(logging, log_level.strip().upper(), None)
+    unknown_level = not isinstance(level, int)
+    logger.setLevel(level if isinstance(level, int) else logging.INFO)
 
     # Idempotent: drop our previously-installed handlers before re-adding.
     for h in list(logger.handlers):
@@ -158,7 +179,7 @@ def setup_logging(service_name: str = "reflowfy") -> logging.Logger:
 
     destination = os.getenv("LOG_DESTINATION", "stdout").lower()
     json_logs = os.getenv("LOG_JSON", "true").lower() == "true"
-    environment = os.getenv("ENVIRONMENT", "local")
+    environment = os.getenv("ENVIRONMENT") or "local"
 
     want_stdout = destination in ("stdout", "both")
     want_elastic = destination in ("elastic", "both")
@@ -205,6 +226,11 @@ def setup_logging(service_name: str = "reflowfy") -> logging.Logger:
             "Unrecognized LOG_DESTINATION=%r (expected stdout|elastic|both); "
             "defaulting to stdout.",
             destination,
+        )
+    if unknown_level:
+        logger.warning(
+            "Unrecognized LOG_LEVEL=%r (expected DEBUG|INFO|WARNING|ERROR); defaulting to INFO.",
+            log_level,
         )
     return logger
 

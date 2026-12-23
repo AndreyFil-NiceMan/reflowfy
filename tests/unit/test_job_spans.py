@@ -444,7 +444,7 @@ class TestAJobsTrace:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         async def claim(self: Any, pipeline: Any, name: str, job: str, records: Any, *_: Any):
-            return records[:1], []
+            return records[:1], [], False
 
         monkeypatch.setattr(WorkerExecutor, "_claim_records", claim)
         await run_job(tmp_path, Pipe("spans_dedup", Sink("eu")), register, dedup_check=True)
@@ -808,7 +808,9 @@ class TestWhichTracesAreKept:
 
 def test_where_a_destination_writes_never_holds_a_credential() -> None:
     url = "https://user:pw@{region}.crm.internal/items/{id}?token=t"
-    assert api_destination(url=url).span_target() == {"host": "{region}.crm.internal"}
+    assert api_destination(url=url, per_record=True).span_target() == {
+        "host": "{region}.crm.internal"
+    }
     kafka = kafka_destination(bootstrap_servers="b:9092", topic="orders")
     assert kafka.span_target() == {"topic": "orders"}
     pipeline = PipelineDestination.__new__(PipelineDestination)

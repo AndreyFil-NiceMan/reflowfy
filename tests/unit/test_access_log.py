@@ -119,6 +119,8 @@ def test_the_manager_serves_with_the_redacting_log_config(monkeypatch, served) -
 
     monkeypatch.setenv("HOST", "127.0.0.1")
     monkeypatch.setenv("PORT", "9102")
+    monkeypatch.setattr(manager_app.logging, "shutdown", lambda: None)
+    monkeypatch.setattr(manager_app.os, "_exit", lambda code: None)
 
     manager_app.main()
 

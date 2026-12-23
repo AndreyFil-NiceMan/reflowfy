@@ -242,8 +242,21 @@ class PipelineScheduler(PeriodicTask):
                     )
 
                 else:
-                    # Re-enable if it was previously disabled
-                    existing.enabled = ScheduleEnabled.TRUE
+                    if existing.enabled != ScheduleEnabled.TRUE:
+                        # Declared again: count from now. A cron time that passed while it
+                        # was not declared would fire at once.
+                        existing.enabled = ScheduleEnabled.TRUE
+                        existing.next_run_at = self._compute_next_run(run.cron, now)
+                        logger.info(
+                            "Schedule '%s' for '%s' is declared again",
+                            run.name,
+                            pipeline.name,
+                            extra={
+                                "event": "schedule_reenabled",
+                                "schedule_name": run.name,
+                                "pipeline_name": pipeline.name,
+                            },
+                        )
 
                     if existing.cron_expression != run.cron:
                         # Cron expression changed — recalculate next fire time
@@ -309,7 +322,8 @@ class PipelineScheduler(PeriodicTask):
         A manual trigger isn't tied to one particular named schedule, so this
         pushes out every schedule belonging to the pipeline — preventing the
         scheduler from immediately re-running any of them right after a
-        manual run via the API.
+        manual run via the API. One already due is left for the poll: its cron run
+        has not started yet, and pushing it out here lost it without a trace.
         The caller is responsible for committing the session.
         """
         schedules = (
@@ -317,6 +331,7 @@ class PipelineScheduler(PeriodicTask):
             .filter(
                 PipelineSchedule.pipeline_name == pipeline_name,
                 PipelineSchedule.enabled == ScheduleEnabled.TRUE,
+                PipelineSchedule.next_run_at > triggered_at,
             )
             .all()
         )

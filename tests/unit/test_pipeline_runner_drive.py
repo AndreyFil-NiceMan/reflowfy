@@ -14,6 +14,7 @@ Everything runs on SQLite with fake dispatchers; no clock sleeps longer than a f
 """
 
 import asyncio
+import json
 import logging
 import socket
 import sys
@@ -28,6 +29,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
+import reflowfy.reflow_manager.lease_keeper as lease_keeper
 import reflowfy.reflow_manager.drive_loop as loop_mod
 import reflowfy.reflow_manager.pipeline_runner as runner_mod
 from reflowfy.core.abstract_pipeline import AbstractPipeline
@@ -38,6 +40,7 @@ from reflowfy.observability import metrics
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
+from reflowfy.store import token_bucket
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner, _PlanLease
 
@@ -226,7 +229,7 @@ def test_resume_fails_an_execution_whose_pipeline_is_no_longer_registered(db, mo
     assert "Pipeline 'p' not found in registry during recovery" in execution.error_message
     assert execution.completed_at is not None
     assert dispatcher.calls == 0
-    assert set(_states(db).values()) == {"pending"}
+    assert set(_states(db).values()) == {"cancelled"}  # nothing would ever send them
 
 
 def test_resume_with_nothing_unfinished_settles_the_state_from_the_jobs(db, registry):
@@ -367,24 +370,101 @@ def test_resume_rate_limit_precedence(
     assert seen == {"rate": expected}
 
 
-def test_resume_in_local_mode_requeues_jobs_that_died_with_the_process(db, registry, monkeypatch):
+def test_resume_in_local_mode_requeues_jobs_that_died_with_the_process(db, registry):
     _execution(db)
     dispatched = _add_jobs(db, 1, state="dispatched", dispatched_at=_now())
     running = _add_jobs(db, 1, state="running", updated_at=_now())
     done = _add_jobs(db, 1, state="completed")
-    runner = _runner(db, _LocalDispatcher(db))
-    seen: Dict[str, str] = {}
+    dispatcher = _LocalDispatcher(db)
 
-    def fake_drive(*_args):
-        seen.update(_states(db))
-        return 0, 0, 0
+    _runner(db, dispatcher).resume_execution("e")
 
-    monkeypatch.setattr(runner, "_drive_execution", fake_drive)
+    assert sorted(dispatcher.sent) == sorted(dispatched + running)  # sent again, once
+    assert done[0] not in dispatcher.sent
+    assert set(_states(db).values()) == {"completed"}
+    assert _exec(db).state == "completed"
+
+
+class _SlowLocal(_LocalDispatcher):
+    """One job that outlasts the lease; ``during`` looks at the row meanwhile."""
+
+    def __init__(self, db: Session, during: Any) -> None:
+        super().__init__(db)
+        self.during = during
+
+    async def dispatch_jobs_batch(self, jobs, *args: Any, **kwargs: Any) -> int:
+        await self.during()
+        return await _Dispatcher.dispatch_jobs_batch(self, jobs, *args, **kwargs)
+
+
+def test_a_local_job_longer_than_the_lease_keeps_it(db, engine, registry, monkeypatch):
+    monkeypatch.setattr(loop_mod, "DRIVER_LEASE_SECONDS", 0.06)
+    _execution(db)
+    _add_jobs(db, 1)
+    beats: List[Any] = []
+
+    async def during() -> None:
+        for _ in range(100):
+            with Session(engine) as other:
+                beats.append(other.query(Execution.driver_heartbeat_at).scalar())
+            if len(set(beats)) >= 3:
+                return
+            await asyncio.sleep(0.02)
+
+    _runner(db, _SlowLocal(db, during)).resume_execution("e")
+
+    assert len(set(beats)) >= 3  # renewed while the job ran
+    assert _exec(db).state == "completed"
+
+
+def test_a_failed_lease_renewal_is_logged_and_tried_again(db, registry, monkeypatch, caplog):
+    monkeypatch.setattr(loop_mod, "DRIVER_LEASE_SECONDS", 0.03)
+    _execution(db)
+    _add_jobs(db, 1)
+    renewed = asyncio.Event()
+    tries: List[int] = []
+
+    class _Flaky(ExecutionManager):
+        def heartbeat_driver(self, execution_id: str, driver_id: str) -> bool:
+            tries.append(1)
+            if len(tries) == 1:
+                raise _db_error()
+            loop.call_soon_threadsafe(renewed.set)
+            return True
+
+    monkeypatch.setattr(lease_keeper, "ExecutionManager", _Flaky)
+
+    async def during() -> None:
+        nonlocal loop
+        loop = asyncio.get_running_loop()
+        await asyncio.wait_for(renewed.wait(), 5)
+
+    loop: Any = None
+    with caplog.at_level(logging.WARNING, logger="reflowfy"):
+        _runner(db, _SlowLocal(db, during)).resume_execution("e")
+
+    assert len(tries) >= 2
+    assert [r for r in caplog.records if getattr(r, "event", "") == "driver_heartbeat_error"]
+
+
+@pytest.mark.parametrize("saved, expected", [(None, None), (30.0, 30.0)])
+def test_a_planned_run_resumes_at_the_rate_its_plan_saved(
+    db, registry, monkeypatch, saved, expected
+):
+    """define_rate_limit read a param the stored row does not hold: a KeyError on resume."""
+    registry.rate_limit = 12.0
+    registry.define_rate_limit = lambda params: params["added_by_define_source"]
+    _execution(db, mode="distributed", rate_limit=saved)
+    _add_jobs(db, 1)
+    runner = _runner(db)
+    seen: List[Any] = []
+    monkeypatch.setattr(
+        runner, "_drive_execution", lambda e, p, rate: seen.append(rate) or (0, 0, 0)
+    )
+
     runner.resume_execution("e")
 
-    assert seen[dispatched[0]] == "pending"
-    assert seen[running[0]] == "pending"
-    assert seen[done[0]] == "completed"
+    assert seen == [expected]
 
 
 def test_resume_in_distributed_mode_leaves_in_flight_jobs_to_their_leases(
@@ -971,6 +1051,50 @@ def test_planning_flushes_one_checkpoint_batch_at_a_time(db, monkeypatch):
     assert seen == {"rate": 30.0}  # the class rate_limit, no /run override
 
 
+def test_planning_splits_a_batch_of_large_jobs_into_bounded_inserts(db, monkeypatch, caplog):
+    """One INSERT of 1000 jobs that carry their records took PostgreSQL three times its size
+    in memory (1.2 GB for 200k records of 2 KB). The bytes bound it now, and the batches
+    ("checkpoints") a run reports stay counted in jobs."""
+
+    class _LargeJobs(_BatchedPlan):
+        name = "runner_large_jobs_plan"
+
+        def define_jobs(self, runtime_params: Any):
+            for i, size in enumerate([10, 4000, 4000, 9000, 10, 10, 4000]):
+                yield job([{"pad": "x" * size}], slice_id=i)
+
+    monkeypatch.setattr(runner_mod, "CHECKPOINT_BATCH_SIZE", 6)
+    monkeypatch.setattr(runner_mod, "PLAN_FLUSH_BYTES", 8000)
+    db.add(Execution(execution_id="e", pipeline_name=_LargeJobs.name, state="pending"))
+    db.commit()
+    runner = _runner(db)
+    inserts: List[List[int]] = []
+    real_create = runner.job_manager.create_jobs
+
+    def spy_create(rows):
+        inserts.append([row["job_payload"]["job_params"]["slice_id"] for row in rows])
+        real_create(rows)
+
+    monkeypatch.setattr(runner.job_manager, "create_jobs", spy_create)
+    monkeypatch.setattr(runner, "_drive_execution", lambda eid, name, rate: (0, 0, 0))
+
+    with caplog.at_level("INFO"):
+        runner.run_pipeline_jobs("e", _LargeJobs.name, {})
+
+    # Under 8000 bytes each; the 9000-byte job is written alone. The sixth job ends batch 1.
+    assert inserts == [[0, 1], [2], [3], [4, 5], [6]]
+    db.expire_all()
+    jobs = db.query(Job).all()
+    assert sorted((j.job_payload["job_params"]["slice_id"], j.batch_number) for j in jobs) == [
+        *((i, 1) for i in range(6)),
+        (6, 2),
+    ]
+    assert runner._total_batches == {"e": 2}
+    assert _exec(db).total_jobs == 7
+    (planned,) = [r for r in caplog.records if getattr(r, "event", "") == "plan_complete"]
+    assert planned.plan_bytes == sum(len(json.dumps(j.job_payload)) for j in jobs)
+
+
 class _CountedPlan(AbstractPipeline[RuntimeParams]):
     name = "phase3_runner_counted_plan"
 
@@ -1548,7 +1672,7 @@ def test_scheduled_dispatch_wakes_at_refill_without_polling_extra_columns(db, mo
     _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=5.0)
     _add_jobs(db, 1)
     clock = _now()
-    monkeypatch.setattr(loop_mod, "utc_now", lambda: clock)
+    monkeypatch.setattr(token_bucket, "utc_now", lambda: clock)
     db.add(
         RateLimitState(
             pipeline_name="p:e:records",
@@ -1616,7 +1740,7 @@ def test_one_rpm_checks_controls_without_scanning_jobs_between_tokens(db, monkey
     utc_start = _now()
     start = clock.now
     monkeypatch.setattr(
-        loop_mod, "utc_now", lambda: utc_start + timedelta(seconds=clock.now - start)
+        token_bucket, "utc_now", lambda: utc_start + timedelta(seconds=clock.now - start)
     )
     _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=1)
     _add_jobs(db, 1)

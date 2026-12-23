@@ -35,12 +35,14 @@ loss, not job loss).
 ## Filtering by environment (production vs local)
 
 Every log line carries `service.environment`, set from the `ENVIRONMENT` env var:
-- **local** (`docker compose` / `reflowfy run`) defaults to `local`.
+- **local** (`docker compose` / `reflowfy run`) defaults to `local` (blank in `.env`).
 - **production** (Helm deploy) defaults to `production` (`observability.environment` in the chart's `values.yaml`).
 
 In Kibana, filter `service.environment: production` (or `local`). Override per
-deploy by setting `ENVIRONMENT` in `.env`, or `--set observability.environment=staging`
-with Helm.
+deploy by setting `ENVIRONMENT=staging` in `.env`: `reflowfy deploy` sends it, as it does
+`LOG_LEVEL`, `LOG_JSON` and the other settings here (`local` is never sent). With helm alone,
+`--set observability.environment=staging`. An unknown `LOG_LEVEL` logs a warning and means
+`INFO`.
 
 ## Metrics → Prometheus / Grafana
 

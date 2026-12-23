@@ -8,14 +8,14 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, case, desc
 
 from reflowfy.contracts import ErrorReport, Overview
-from reflowfy.reflow_manager.database import get_db
+from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.store.models import Execution, Job, DLQJob, DLQJobArchive
 from reflowfy.store.states import DLQStatus, ExecutionState, JobState
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.job_history import error_groups, hourly, naive_utc
 from reflowfy.store.db_clock import database_now
 
-router = APIRouter(prefix="/stats", tags=["Stats"])
+router = APIRouter(prefix="/stats", tags=["Stats"], route_class=DBRoute)
 
 
 # ===== 1. Global Overview =====

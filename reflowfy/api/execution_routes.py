@@ -2,7 +2,7 @@
 errors and retrying its failed jobs.
 
 The manager owns executions; this forwards to its ``GET /executions``,
-``PATCH /executions/{id}/rate-limit``, ``GET /executions/{id}/errors`` and
+``PATCH /executions/{id}/rate-limit``, ``GET /executions/{id}/errors[/page]`` and
 ``POST /executions/{id}/retry-failed`` with the API token, as the schedule routes do. The
 manager's 404, 409 or 422 is passed on (per route); anything else that is not a success
 (or no answer) is a 502.
@@ -20,7 +20,13 @@ from fastapi import Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from reflowfy.contracts import ErrorGroup, ExecutionSummary, FailedJob, RetryFailedAnswer
+from reflowfy.contracts import (
+    ErrorGroup,
+    ExecutionSummary,
+    FailedJob,
+    FailedJobPage,
+    RetryFailedAnswer,
+)
 from reflowfy.core.api_auth import auth_headers
 
 logger = logging.getLogger("reflowfy.api.execution_routes")
@@ -157,15 +163,39 @@ _ERRORS_ROUTE = "/executions/{execution_id}/errors"
     response_model=List[ErrorGroup] | List[FailedJob],
     response_model_exclude_unset=True,
 )
-async def execution_errors(execution_id: str, group: Optional[Literal["error_type"]] = None) -> Any:
-    """The execution's failed jobs, with their error messages, or with
-    ``group=error_type`` one row per error type.
+async def execution_errors(
+    execution_id: str,
+    group: Optional[Literal["error_type"]] = None,
+    limit: int = Query(1000, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+) -> Any:
+    """The execution's failed jobs with their error messages, oldest first, at most 1000, or
+    with ``group=error_type`` one row per error type.
 
-    A failed run's ``error_message`` points here; it was served by the manager only.
+    A failed run's ``error_message`` points here. ``limit``/``offset`` page through the
+    rest; ``/errors/page`` also says whether there is more.
     """
     path = f"/executions/{quote(execution_id, safe='')}/errors"
-    params = {"group": group} if group else None
-    return await _forward("GET", path, _ERRORS_ROUTE, {404}, params=params)
+    query: Dict[str, Any] = {"group": group} if group else {"limit": limit, "offset": offset}
+    return await _forward("GET", path, _ERRORS_ROUTE, {404}, params=query)
+
+
+_ERRORS_PAGE_ROUTE = "/executions/{execution_id}/errors/page"
+
+
+@router.get(_ERRORS_PAGE_ROUTE, response_model=FailedJobPage, response_model_exclude_unset=True)
+async def execution_errors_page(
+    execution_id: str,
+    limit: int = Query(100, ge=1, le=1000),
+    cursor: Optional[str] = Query(None, max_length=4096),
+) -> Any:
+    """One page of the failed jobs: ``items``, and the ``next_cursor`` that gets the next
+    page (null on the last one)."""
+    path = f"/executions/{quote(execution_id, safe='')}/errors/page"
+    query: Dict[str, Any] = {"limit": limit}
+    if cursor is not None:
+        query["cursor"] = cursor
+    return await _forward("GET", path, _ERRORS_PAGE_ROUTE, {404, 422}, params=query)
 
 
 _RETRY_ROUTE = "/executions/{execution_id}/retry-failed"
@@ -175,10 +205,15 @@ _RETRY_ROUTE = "/executions/{execution_id}/retry-failed"
 async def retry_failed(
     execution_id: str,
     error_contains: Optional[str] = None,
+    error_type: Optional[str] = Query(
+        None,
+        description="Only the jobs GET /executions/{id}/errors?group=error_type counts under "
+        "this type; empty (error_type=) for its group without a type",
+    ),
     force: bool = Query(False, description="Retry even while history is not synced yet"),
 ) -> Any:
     """Requeue the execution's failed jobs (only those whose error contains
-    ``error_contains``, if given), reopen it and restart its dispatch.
+    ``error_contains``, or of ``error_type``, if given), reopen it and restart its dispatch.
 
     A retried job runs from the start, so it sends again what it had written. With run
     history in ClickHouse on, it answers 409 while those failures are not copied yet;
@@ -188,6 +223,8 @@ async def retry_failed(
     query: Dict[str, Any] = {}
     if error_contains is not None:
         query["error_contains"] = error_contains
+    if error_type is not None:
+        query["error_type"] = error_type
     if force:
         query["force"] = "true"
     return await _forward("POST", path, _RETRY_ROUTE, _PASSED_ON, params=query or None)

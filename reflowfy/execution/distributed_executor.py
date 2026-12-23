@@ -7,6 +7,7 @@ its in-process dispatcher), so one client serves every route.
 
 import json
 import logging
+import threading
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, cast
@@ -75,7 +76,6 @@ class DistributedExecutor:
         self,
         reflow_manager_url: str = "http://localhost:8001",
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
-        mode: Optional[str] = None,
     ):
         """
         Initialize distributed executor.
@@ -83,20 +83,19 @@ class DistributedExecutor:
         Args:
             reflow_manager_url: ReflowManager service URL
             timeout: HTTP request timeout
-            mode: Default execution mode ('local' or 'distributed'), when a call
-                does not name one; None leaves it to the manager's EXECUTION_MODE
         """
         self.reflow_manager_url = reflow_manager_url.rstrip("/")
         self.timeout = timeout
-        self.mode = mode
         self._client: Optional[httpx.Client] = None
+        self._client_lock = threading.Lock()  # runs are forwarded from several threads
 
     def _get_client(self) -> httpx.Client:
         """Get or create HTTP client."""
-        if self._client is None:
-            # REFLOWFY_API_TOKEN, when set, guards the manager too.
-            self._client = httpx.Client(timeout=self.timeout, headers=auth_headers())
-        return self._client
+        with self._client_lock:
+            if self._client is None:
+                # REFLOWFY_API_TOKEN, when set, guards the manager too.
+                self._client = httpx.Client(timeout=self.timeout, headers=auth_headers())
+            return self._client
 
     def execute(
         self,
@@ -160,7 +159,7 @@ class DistributedExecutor:
                 "execution_id": execution_id,
                 "rate_limit": rate_limit,
                 "record_rate_limit": record_rate_limit_override,
-                "mode": mode or self.mode,
+                "mode": mode,
             }
             run_response = client.post(f"{self.reflow_manager_url}/run", json=run_request)
 

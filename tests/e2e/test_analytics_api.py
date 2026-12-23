@@ -507,6 +507,7 @@ print(json.dumps([client.get(f"/analytics/{path}").json() for path in paths]))
                 {"from": "2026-01-02T00:00:00", "to": "2026-01-01T00:00:00"},
                 "from must be before to",
             ),
+            ("/analytics/overview", {"to": "0001-01-01T05:00:00"}, "times are from"),
             (f"/analytics/pipelines/{PIPELINE}/timeseries", {"metric": "rows"}, "metric is one of"),
             (
                 f"/analytics/pipelines/{PIPELINE}/timeseries",

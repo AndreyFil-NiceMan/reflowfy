@@ -20,7 +20,7 @@ Reflowfy moves and transforms data at scale: a pipeline pulls records from a **s
 
 **Two execution modes.** `local` runs everything in the manager process (the default docker-compose stack). `distributed` uses Kafka and real workers. The same pipeline code runs in both, and `/run` can pick the mode per call.
 
-**Everything importable from `reflowfy`.** Pipelines and params: `AbstractPipeline`, `PushPipeline`, `PipelineParameter`, `ScheduledRun`, `RuntimeParams`, `Param`. Records: `Record`, `Records`, `TypedRecord`, `Transformations`, `Destinations`. Sources: `elastic_source`, `sql_source`, `s3_source`, `id_based_api_source`, `mock_source`, `BaseSource`, `AsyncSource`. Destinations: `kafka_destination`, `api_destination`, `console_destination`, `fan_out`, `pipeline_destination`, `BaseDestination`, `RecordDestination`, `PipelineDestination`. Decorators and classes: `transformation`, `destination`, `BaseTransformation`, `AsyncTransformation`, `RecordTransformation`, `SyncRecordTransformation`. Planning: `job`, `chunk`. Chaining: `start_pipeline`, `run_pipeline`. Config and secrets: `secret`, `RetryConfig`, `JobRetryConfig`, `load_query`, `load_query_text`. Support: `ExecutionSummary`, `pipeline_registry`, `get_logger`. Errors: `PipelineError`, `SkipJob`, `SkipRecord`, `RecordValidationError`, `SourceError`, `DestinationError`, `PermanentDestinationError`, `RecordDestinationError`, `TransformationError`, `StepOutputError`, `SecretError`, `SourceRoundTripError`, `SourceContractError`, `SqlTemplateError`, `PipelineStartError`.
+**Everything importable from `reflowfy`.** Pipelines and params: `AbstractPipeline`, `PushPipeline`, `PipelineParameter`, `ScheduledRun`, `RuntimeParams`, `Param`. Records: `Record`, `Records`, `TypedRecord`, `Transformations`, `Destinations`. Sources: `elastic_source`, `sql_source`, `s3_source`, `id_based_api_source`, `mock_source`, `BaseSource`, `AsyncSource`. Destinations: `kafka_destination`, `api_destination`, `console_destination`, `fan_out`, `pipeline_destination`, `BaseDestination`, `RecordDestination`, `PipelineDestination`. Decorators and classes: `transformation`, `destination`, `BaseTransformation`, `AsyncTransformation`, `RecordTransformation`, `SyncRecordTransformation`. Planning: `job`, `chunk`. Chaining: `start_pipeline`, `run_pipeline`. Config and secrets: `secret`, `RetryConfig`, `JobRetryConfig`, `load_query`, `load_query_text`, `literal`. Support: `ExecutionSummary`, `pipeline_registry`, `get_logger`. Errors: `PipelineError`, `SkipJob`, `SkipRecord`, `RecordValidationError`, `SourceError`, `DestinationError`, `PermanentDestinationError`, `RecordDestinationError`, `TransformationError`, `StepOutputError`, `SecretError`, `SourceRoundTripError`, `SourceContractError`, `SqlTemplateError`, `PipelineStartError`.
 
 ## 2. Defining a pipeline
 
@@ -61,7 +61,9 @@ Only `define_transformations`, `define_destination` and `should_apply_transforma
 
 ### Helper methods on every pipeline
 
-- `self.load_query("file.sql")` and `self.load_query_text(...)`: read a template from the project's `queries/` folder (found by walking up, subfolders searched). `.json` is parsed to a dict. Also module-level `reflowfy.load_query` / `load_query_text` for plain functions.
+- `self.load_query("file.sql")` and `self.load_query_text(...)`: read a template from the project's `queries/` folder (found by walking up, subfolders searched). `.json` is parsed to a dict. Also module-level `reflowfy.load_query` / `load_query_text` for plain and decorated functions: the `queries/` folder above the calling file, then `./queries` and `./src/queries`.
+- Any source can be read inside a transformation or `define_transformations`: `source.fetch(runtime_params)` in a `def`, `await source.fetch_async(runtime_params)` in an `async def`. It honours the source's `retry=`, the job's fetches share connections, and a fetch in `define_transformations` is made once per job.
+- `literal(value)`: a value from outside put into a source's query as data, never rendered as a template. Records, pushed records and runtime params are marked already.
 - `get_all_parameters()`, `validate_parameters(params)`, `apply_defaults(params)`, `resolve(params)`, `get_transformation_names()`, `get_runtime_parameters()`, `is_scheduled`, `to_dict()`.
 - `resolve(params)` returns a `ResolvedPlan` value and stores nothing on the pipeline instance. Never keep per-execution state on the instance: the registered instance is shared by concurrent runs.
 
@@ -113,8 +115,8 @@ class MyPipeline(AbstractPipeline[MyParams]):
 - **Override `define_jobs`** to own the cut. Each element you return or `yield` is one job: a list of records, a `BaseSource`, or `job(records, **params)`. Yielding keeps memory constant for millions of jobs.
 - `chunk(rows, size=N)` slices a list into job-sized lists.
 - `job(records, **params)` gives one job its own params (tenant, shard, id). They merge into that job's `runtime_params` only.
-- Jobs are written to Postgres in checkpoint groups of `CHECKPOINT_BATCH_SIZE`; `plan_complete` is set only after the last job is saved.
-- Records returned from `define_jobs` travel inside the Kafka message, so keep them under about 1 MB. Return re-fetching sources for bigger payloads.
+- Jobs are written to Postgres in checkpoint groups of `CHECKPOINT_BATCH_SIZE`, in inserts of at most about 4 MiB (`PLAN_FLUSH_BYTES`); `plan_complete` is set only after the last job is saved.
+- Records returned from `define_jobs` are saved in PostgreSQL with the job and travel inside its Kafka message. A job too large for a Kafka message (1 MiB by default) is sent as a reference, and the worker reads its records from PostgreSQL. Return re-fetching sources for large payloads all the same: they keep the database small. Upgrade the workers before the manager: an older worker skips such a message, and the job is sent again after `JOB_DISPATCH_LEASE_SECONDS`.
 
 ### Writing your own source
 
@@ -134,7 +136,7 @@ Planning proves the config round-trips (`SourceRoundTripError` if not). Reusable
 
 ### Secrets
 
-`secret("ENV_NAME")` holds the value of an environment variable but serializes as `{"$secret": "ENV_NAME"}`, so the credential never travels in a job message. Each worker reads it from its own environment. A literal credential in a source config logs `literal_secret_serialized`.
+`secret("ENV_NAME")` holds the value of an environment variable but serializes as `{"$secret": "ENV_NAME"}`, so the credential never travels in a job message. Each worker reads it from its own environment: locally from `.env.pipelines` (`reflowfy test` and docker compose), on a cluster from the Secret named by `reflowfy deploy --env-from-secret`. A literal credential in a source config logs `literal_secret_serialized`.
 
 ## 4. Transformations
 
@@ -426,13 +428,13 @@ These follow from the destinations above rather than from a dedicated feature: a
 
 ### `reflowfy test`
 
-Fetches a capped sample through the same execution core the worker uses, applies the steps, and reports what each did (`5 -> 2 records (-3)`). A failing step names itself, the failing record index and the line. Exit code is non-zero on failure, so it works as a CI gate.
+Fetches a capped sample through the same execution core the worker uses, applies the steps, and reports what each did (`5 -> 2 records (-3)`). A failing step names itself, the failing record index and the line. Exit code is non-zero on failure, so it works as a CI gate. The exception: when only some jobs of a `PushPipeline` fail, the exit code is 0 (`"ok": false` in `--json`); pass `--fail-fast` in CI.
 
 | Flag | Effect |
 | --- | --- |
 | `--dry-run` | Print records instead of sending them. |
 | `-l, --limit N` | Cap records fetched (default 100). |
-| `-v`, `-vv` | Step timings and `runtime_params`; `-vv` shows every record and full tracebacks. |
+| `-v`, `-vv` | Each job's steps, step timings and `runtime_params`; `-vv` shows every record and full tracebacks. |
 | `-p, --param k=v` | Set a parameter without a prompt (repeatable). |
 | `--no-input` | Never prompt; fail on a missing required parameter. |
 | `--json` | Machine-readable report on stdout; pipeline prints go to stderr. |
@@ -474,18 +476,18 @@ Install with `pip install "reflowfy[test]"`. Everything runs through the worker'
 
 - **Logs:** `get_logger(__name__)` from `reflowfy`. Inside a worker job the execution, job and pipeline names are already bound. Never log record contents or credentials. `LOG_DESTINATION=elastic` ships logs to Elasticsearch, including from `reflowfy test` (`service.name: cli`).
 - **Job stats** (JSON on the job row): records in, out, skipped (with reasons), deduplicated; `skip_reason`; per-step `transformation_times`; `step_retries`; `retry_count` and `error_history`; `destinations`; `destinations_failed_optional`; `started_pipelines`.
-- **Metrics** (Prometheus at `/metrics`): `reflowfy_jobs_processed_total` with status values such as `completed`, `skipped`, `deduplicated`, `redelivered`, `superseded`, `cancelled`, `record_rate_stopped`, `retry_scheduled`, `lease_expired`; `reflowfy_jobs_failed_total` (by `error_type`); `reflowfy_records_processed_total`; `reflowfy_records_skipped_total`; `reflowfy_records_deduplicated_total`; `reflowfy_step_retries_total`; `reflowfy_pipeline_starts_total`.
+- **Metrics** (Prometheus at `/metrics`): `reflowfy_jobs_processed_total` with status values such as `completed`, `skipped`, `deduplicated`, `redelivered`, `superseded`, `cancelled`, `record_rate_stopped`, `dedup_waiting`, `retry_scheduled`, `lease_expired`; `reflowfy_jobs_failed_total` (by `error_type`); `reflowfy_records_processed_total`; `reflowfy_records_skipped_total`; `reflowfy_records_deduplicated_total`; `reflowfy_step_retries_total`; `reflowfy_pipeline_starts_total`.
 - **Execution stats:** `/executions/{id}/stats` reports checkpoints, `jobs_cancelled`, `jobs_retry_scheduled`, hooks, `parent_execution_id`, `depth`, `child_pipelines`.
 
 ### Deployment
 
 - **Local:** `reflowfy run` starts API, manager, Postgres and mock services through Docker Compose in `local` mode.
 - **Distributed:** the same images with `EXECUTION_MODE=distributed`, Kafka, and a worker service from `Dockerfile.worker`.
-- **Kubernetes and OpenShift:** `reflowfy deploy` installs packaged Helm charts for API, manager and worker, with options for registry, project, Kafka (and SASL, username, password or existing secret), namespace, image pull secret, in-cluster Postgres (image, route, password), worker count, tag, topic and group id, log destination and Elasticsearch log credentials.
+- **Kubernetes and OpenShift:** `reflowfy deploy` installs packaged Helm charts for API, manager and worker (`--platform openshift` creates Routes; `--platform kubernetes`, for Rancher or any other cluster, an Ingress), with options for registry, project, Kafka (and SASL, username, password or existing secret), namespace, image pull secret, in-cluster Postgres (image, route, password), worker count, tag, topic and group id, log destination and Elasticsearch log credentials. The other settings of `.env` (log level and format, SASL protocol and mechanism, tracing, run history) are sent too. `--env-from-secret NAME` gives every service the keys of a Secret, for the variables your pipelines read; in the chart, `extraEnv` and `extraEnvFrom`.
 - **KEDA:** autoscale workers from Kafka lag (`--keda`, `--keda-min`, `--keda-max`, `--keda-lag-threshold`).
 - **Worker pod:** 120 s termination grace for draining.
 - **Images:** a base image holds the framework; service images install your project from `uv.lock`, run as user 10001 for OpenShift.
 
 ### Tunables (environment variables)
 
-`EXECUTION_MODE`, `PIPELINE_MODULE`, `MAX_IN_FLIGHT_JOBS` (1000), `CHECKPOINT_BATCH_SIZE`, `DRIVER_LEASE_SECONDS` (60), `JOB_HEARTBEAT_SECONDS` (30), `JOB_RUNNING_LEASE_SECONDS` (300), `JOB_DISPATCH_LEASE_SECONDS` (3600), `JOB_MAX_ATTEMPTS` (3), `TRANSFORM_CONCURRENCY` (16), `DESTINATION_POOL_IDLE_SECONDS` (300), `CONTENT_DEDUP_RETENTION_HOURS` (24), `CONTENT_DEDUP_PURGE_CHUNK_SIZE` (10,000), `HOOK_TIMEOUT_SECONDS` (60), `HOOK_SWEEP_INTERVAL_SECONDS` (300), `HOOK_SWEEP_WINDOW_HOURS` (24), `PIPELINE_START_POLL_SECONDS` (2), `PIPELINE_START_MAX_RECORDS` (10,000), `PIPELINE_START_MAX_DEPTH` (10), `REFLOWFY_API_TOKEN`, `DB_SESSION_KEEPALIVES`, `LOG_DESTINATION`, `REFLOWFY_NO_MENU`.
+`EXECUTION_MODE`, `PIPELINE_MODULE`, `MAX_IN_FLIGHT_JOBS` (1000), `CHECKPOINT_BATCH_SIZE`, `DRIVER_LEASE_SECONDS` (60), `JOB_HEARTBEAT_SECONDS` (30), `JOB_RUNNING_LEASE_SECONDS` (300), `JOB_DISPATCH_LEASE_SECONDS` (3600), `JOB_MAX_ATTEMPTS` (3), `JOB_TIMEOUT_SECONDS` (0: off), `TRANSFORM_CONCURRENCY` (16), `DESTINATION_POOL_IDLE_SECONDS` (300), `CONTENT_DEDUP_RETENTION_HOURS` (24), `CONTENT_DEDUP_PURGE_CHUNK_SIZE` (10,000), `EXECUTION_RETENTION_HOURS` (24), `DLQ_ARCHIVE_RETENTION_HOURS` (720), `HOOK_TIMEOUT_SECONDS` (60), `HOOK_SWEEP_INTERVAL_SECONDS` (300), `HOOK_SWEEP_WINDOW_HOURS` (24), `PIPELINE_START_POLL_SECONDS` (2), `PIPELINE_START_MAX_RECORDS` (10,000), `PIPELINE_START_MAX_DEPTH` (10), `REFLOWFY_API_TOKEN`, `DB_SESSION_KEEPALIVES`, `LOG_DESTINATION`, `REFLOWFY_NO_MENU`.

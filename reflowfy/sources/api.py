@@ -1,6 +1,7 @@
 """REST API sources."""
 
 from typing import Any, Dict, Iterator, List, Optional, Union, cast
+from urllib.parse import quote
 
 import httpx
 
@@ -9,6 +10,7 @@ from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.http_auth import build_auth_headers, check_auth_type
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.base import BaseSource, SourceContractError
+from reflowfy.sources.step_fetch import shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
@@ -23,13 +25,24 @@ def _key_names(mapping: Dict[str, Any], limit: int = 10) -> str:
     return (", ".join(names) or "none") + more
 
 
+def _url_id(id_value: Any) -> Any:
+    """An id as one piece of a URL: percent-encoded, so ``A1#red`` or ``A1?x=2`` does not
+    ask for ``A1``, nor ``../B9`` for another path."""
+    if not isinstance(id_value, str):
+        return id_value  # a number: also keeps a format spec such as {id:05d} working
+    if id_value in (".", ".."):
+        return id_value.replace(".", "%2E")  # quote() leaves dots, httpx resolves them
+    return quote(id_value, safe="")
+
+
 class IDBasedAPISource(BaseSource):
     """
     ID-based REST API source with full HTTP method and body control.
 
     Behaviour is auto-detected from the endpoint template:
     - ``{id}`` in ``endpoint_template`` → **per-ID mode**: one request per ID,
-      ID substituted into the URL (and into string values of ``body``).
+      ID substituted into the URL, percent-encoded (and, as it is, into string values
+      of ``body``).
     - No ``{id}`` in template → **batch mode**: one request whose body is the
       ``body`` you built (e.g. ``{"ids": params["pushed_records"]}``).
 
@@ -72,8 +85,8 @@ class IDBasedAPISource(BaseSource):
             base_url: Base API URL (e.g. ``"https://api.example.com"``).
             endpoint_template: Endpoint path. Include ``{id}`` for per-ID mode
                 (e.g. ``"/users/{id}"``); omit it for batch mode.
-            ids: Static list of IDs. May also arrive via runtime params
-                (``pushed_records`` on a PushPipeline job, else ``ids``).
+            ids: Static list of IDs (``[]``: none). Left out, they come from the runtime
+                params (``pushed_records`` on a PushPipeline job, else ``ids``).
             method: HTTP method.
             headers: Custom request headers.
             auth_type: ``"bearer"``, ``"apikey"``, or ``"basic"``.
@@ -96,7 +109,7 @@ class IDBasedAPISource(BaseSource):
         config = {
             "base_url": base_url,
             "endpoint_template": endpoint_template,
-            "ids": ids or [],
+            "ids": ids,
             "method": method.upper(),
             "headers": headers or {},
             "auth_type": auth_type,
@@ -122,16 +135,23 @@ class IDBasedAPISource(BaseSource):
     def _get_client(self) -> httpx.Client:
         """Get or create HTTP client."""
         if self._client is None:
-            headers = build_auth_headers(
-                self.config["headers"],
-                self.config.get("auth_type"),
-                self.config.get("auth_token"),
-            )
-            self._client = httpx.Client(
-                base_url=self.config["base_url"],
-                headers=headers,
-                timeout=self.config["timeout"],
-            )
+            settings: Dict[str, Any] = {
+                "base_url": self.config["base_url"],
+                "headers": build_auth_headers(
+                    self.config["headers"],
+                    self.config.get("auth_type"),
+                    self.config.get("auth_token"),
+                ),
+                "timeout": self.config["timeout"],
+            }
+
+            def create() -> httpx.Client:
+                return httpx.Client(**settings)
+
+            shared = shared_client(self, settings, create, lambda client: client.close())
+            if shared is not None:
+                return shared
+            self._client = create()
         return self._client
 
     def _get_all_ids(self, runtime_params: Dict[str, Any]) -> List[Union[str, int]]:
@@ -140,7 +160,7 @@ class IDBasedAPISource(BaseSource):
         ``pushed_records`` is a PushPipeline job's share of its pushed records; ``ids``
         is what a plain AbstractPipeline names its own list (see api_example_pipeline).
         """
-        if self.config["ids"]:
+        if self.config["ids"] is not None:  # [] is no ids, not "take the pushed ones"
             return cast(List[Union[str, int]], self.config["ids"])
         ids = runtime_params.get("pushed_records") or runtime_params.get("ids", [])
         return cast(List[Union[str, int]], ids)
@@ -190,7 +210,7 @@ class IDBasedAPISource(BaseSource):
         with that ID silently missing.
         """
         client = self._get_client()
-        endpoint = self.config["endpoint_template"].format(id=id_value)
+        endpoint = self.config["endpoint_template"].format(id=_url_id(id_value))
         method = self.config["method"]
 
         body = self.config.get("body")
@@ -224,12 +244,11 @@ class IDBasedAPISource(BaseSource):
             error = SourceError("id_based_api", f"Request failed for id {id_value}: {_what(e)}", e)
             raise error from (None if _withheld(e) else e)
 
-    def _fetch_batch(self, ids_batch: List[Union[str, int]]) -> Records:
+    def _fetch_batch(self) -> Records:
         """Send the batch request and return the extracted records.
 
         The request body is ``config["body"]`` verbatim — the caller is
-        expected to have placed any IDs into it. ``ids_batch`` is retained for
-        the public signature/metadata only.
+        expected to have placed any IDs into it.
         """
         client = self._get_client()
         method = self.config["method"]
@@ -257,15 +276,15 @@ class IDBasedAPISource(BaseSource):
     # Public interface
     # ------------------------------------------------------------------
 
-    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> Records:
+    def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """Fetch resources by ID (local/preview mode)."""
         self.resolve_parameters(runtime_params)
+        if not self._is_per_id_mode():
+            return self._fetch_batch()
+
         ids = self._get_all_ids(runtime_params)
         if limit:
             ids = ids[:limit]
-
-        if not self._is_per_id_mode():
-            return self._fetch_batch(ids)
 
         records: Records = []
         not_found = 0

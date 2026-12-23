@@ -35,10 +35,12 @@ describe('Schedules on the mock', () => {
     await onSource('mock')
     await user.click(within(rowOf('nightly')).getByRole('button', { name: /Pause/ }))
     expect(dialog()).toHaveTextContent('Pause orders_to_kafka / nightly?')
+    await user.type(screen.getByLabelText(/Reason/), 'for another one')
     await user.click(within(dialog()).getByRole('button', { name: 'Back' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
     await user.click(within(rowOf('nightly')).getByRole('button', { name: /Pause/ }))
+    expect(screen.getByLabelText(/Reason/)).toHaveValue('')
     await user.type(screen.getByLabelText(/Reason/), 'Kafka upgrade')
     await user.click(within(dialog()).getByRole('button', { name: /Pause/ }))
     await toastSays('1 schedule paused. Manual runs still work.')
@@ -101,7 +103,7 @@ describe('Schedules on the API', () => {
     fakeApi()
     await renderAt('/schedules')
     await onSource('live')
-    await waitFor(() => expect(rowOf('nightly')).toHaveTextContent(/then \d\d:\d\d, \d\d:\d\d/))
+    await waitFor(() => expect(rowOf('nightly')).toHaveTextContent(/then (\w+ )*\d\d:\d\d, (\w+ )*\d\d:\d\d/))
   })
 
   it('links the last run of a schedule', async () => {

@@ -4,7 +4,7 @@ themselves run on a real ClickHouse in ``tests/e2e/test_analytics_api.py``."""
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 
@@ -121,8 +121,26 @@ class TestTimeRange:
         with pytest.raises(QueryError, match="at most 7 days"):
             TimeRange.of(T0 - timedelta(days=8), T0, 7)
 
+    @pytest.mark.parametrize(
+        ("start", "end"),
+        [
+            (None, datetime(1, 1, 1, 5)),  # a day before it is before the calendar
+            (datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=5))), None),
+            (None, datetime(9999, 12, 31, 23, tzinfo=timezone(timedelta(hours=-5)))),
+        ],
+    )
+    def test_a_time_no_history_can_hold_is_refused(
+        self, start: Optional[datetime], end: Optional[datetime]
+    ) -> None:
+        with pytest.raises(QueryError, match="times are from 1970 to 2298"):
+            TimeRange.of(start, end, 30, now=T0)
+
 
 class TestCursors:
+    def test_a_cursor_of_a_time_no_history_can_hold_is_refused(self) -> None:
+        with pytest.raises(QueryError, match="times are from"):
+            decode_cursor(encode_cursor("0001-01-01T00:00:00+05:00", "e1"))
+
     def test_a_cursor_round_trips(self) -> None:
         at = (T0 - timedelta(hours=2)).isoformat()
         assert decode_cursor(encode_cursor(at, "e|1")) == (T0 - timedelta(hours=2), "e|1")
@@ -188,7 +206,6 @@ class TestAsking:
 
     def test_a_query_is_timed_and_logged_at_debug(self, caplog: Any) -> None:
         queries, _ = asking([])
-        timed = metrics.analytics_query_seconds.labels(query="pipeline_errors")
 
         def count() -> float:
             [sample] = [

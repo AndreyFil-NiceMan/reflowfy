@@ -308,12 +308,16 @@ class TestPerRecordHeaders:
             headers={"X-Static": "s", "X-Tenant": "{tenant}", "X-Region": "{data.region}"},
         )
         await dest.send(
-            [{"id": 1, "tenant": "acme", "data": {"region": "eu"}},
-             {"id": 2, "tenant": "zeta", "data": {"region": "us"}}]
+            [
+                {"id": 1, "tenant": "acme", "data": {"region": "eu"}},
+                {"id": 2, "tenant": "zeta", "data": {"region": "us"}},
+            ]
         )
         await dest.close()
-        got = [(r.headers["X-Static"], r.headers["X-Tenant"], r.headers["X-Region"])
-               for r in http.requests]
+        got = [
+            (r.headers["X-Static"], r.headers["X-Tenant"], r.headers["X-Region"])
+            for r in http.requests
+        ]
         assert got == [("s", "acme", "eu"), ("s", "zeta", "us")]
         # The static one rides on the client; the templated ones are per request.
         assert "X-Tenant" not in http.clients[0].headers
@@ -361,11 +365,9 @@ class TestPerRecordHeaders:
         with pytest.raises(ValueError, match="headers function needs per_record=True"):
             api_destination(url="https://api.example.com/u", headers=lambda r: {})
 
-    async def test_without_per_record_a_template_header_is_sent_as_written(self, http):
-        dest = api_destination(url="https://api.example.com/u", headers={"X-T": "{tenant}"})
-        await dest.send([{"tenant": "a"}])
-        await dest.close()
-        assert http.requests[0].headers["X-T"] == "{tenant}"
+    def test_without_per_record_a_template_header_is_refused(self):
+        with pytest.raises(ValueError, match=r"headers\['X-T'\] has the placeholder \{tenant\}"):
+            api_destination(url="https://api.example.com/u", headers={"X-T": "{tenant}"})
 
 
 # ---------------------------------------------------------------- advice

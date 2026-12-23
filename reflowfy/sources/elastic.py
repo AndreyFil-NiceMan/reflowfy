@@ -1,17 +1,20 @@
 """Elasticsearch source with scroll-based pagination."""
 
+import inspect
 import time
 from copy import deepcopy
 from math import ceil
-from typing import Any, Dict, Iterator, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, cast
 
 from elasticsearch import Elasticsearch
 from elasticsearch.exceptions import ApiError
 from elastic_transport import TransportError
 
+from reflowfy.core.literal import literal
 from reflowfy.core.types import Record, Records, wrap_as_record
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.base import BaseSource
+from reflowfy.sources.step_fetch import MAX_THREADS, is_lookup, shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
@@ -52,6 +55,33 @@ HISTOGRAM_BUCKETS = 50_000
 # e.g. most documents in the last day of a year). One request per round.
 HISTOGRAM_REFINE_ROUNDS = 3
 
+# Keyword arguments of the Elasticsearch client a source passes on. The address and the
+# (user, password) have parameters of their own.
+CLIENT_SETTINGS = frozenset(inspect.signature(Elasticsearch.__init__).parameters) - {
+    "self",
+    "hosts",
+    "cloud_id",
+    "basic_auth",
+    "http_auth",
+    "maxsize",  # the old name of connections_per_node
+    "verify_certs",
+    "_transport",
+}
+
+# What else a config may hold: how to plan, and what split() gives one job.
+PLAN_SETTINGS = frozenset(
+    {
+        "docs_per_job",
+        "max_slices",
+        "window_mode",
+        "num_slices",
+        "pit_id",
+        "slice",
+        "window",
+        "composite_page",
+    }
+)
+
 logger = get_logger(__name__)
 
 
@@ -59,6 +89,43 @@ def _body(response: Any) -> Dict[str, Any]:
     """The JSON body of an Elasticsearch response: elasticsearch-py 8 wraps it in an
     ``ObjectApiResponse`` (``.body``); 7, and test fakes, return the dict itself."""
     return cast(Dict[str, Any], getattr(response, "body", response))
+
+
+def _complete(response: Any) -> Dict[str, Any]:
+    """The body of a search, scroll or count that every shard answered in full.
+
+    Elasticsearch answers 200 with the other shards' documents when one fails or runs out
+    of time: read as complete, that lost records. Shards it ``skipped`` (they cannot
+    match) are not failures.
+    """
+    page = _body(response)
+    shards = cast(Dict[str, Any], page.get("_shards") or {})
+    failed = int(shards.get("failed") or 0)
+    if not failed and not page.get("timed_out"):
+        return page
+    why = f"{failed} of {shards.get('total')} shards failed" if failed else "it timed out"
+    for failure in cast(List[Dict[str, Any]], shards.get("failures") or [])[:1]:
+        reason = cast(Dict[str, Any], failure.get("reason") or {})
+        why += f" ({reason.get('type')}: {reason.get('reason')})"
+    raise SourceError("elasticsearch", f"Incomplete results: {why}", None)
+
+
+def _search(client: Any, **request: Any) -> Dict[str, Any]:
+    """One search, answered by every shard or an error (:func:`_complete`)."""
+    return _complete(client.search(allow_partial_search_results=False, **request))
+
+
+def _close_pit(client: Any, pit_id: str, what: str) -> None:
+    """Close a PIT no job needs. Best effort: it expires on its own."""
+    try:
+        client.close_point_in_time(id=pit_id)
+    except Exception:
+        logger.debug("Could not close %s", what, exc_info=True, extra={"event": "pit_close_error"})
+
+
+def _client_settings(config: Dict[str, Any]) -> Dict[str, Any]:
+    """The Elasticsearch client's own keyword arguments among a source's config."""
+    return {k: v for k, v in config.items() if k in CLIENT_SETTINGS}
 
 
 def _pit_keep_alive(config: Dict[str, Any]) -> str:
@@ -332,8 +399,8 @@ class ElasticSource(BaseSource):
     - Job splitting per scroll page
     """
 
-    # (username, password): the password is hidden in API responses.
-    secret_fields = ("auth",)
+    # Hidden in API responses; of (username, password) only the password.
+    secret_fields = ("auth", "api_key", "bearer_auth", "headers")
 
     def __init__(
         self,
@@ -362,8 +429,16 @@ class ElasticSource(BaseSource):
                 Must outlive the gap between two consecutive worker fetches
                 against it, not the whole execution — every search on a PIT
                 extends its keep_alive. See :data:`DEFAULT_PIT_KEEP_ALIVE`.
-            **kwargs: Additional Elasticsearch client params
+            **kwargs: Additional Elasticsearch client params (``request_timeout``,
+                ``api_key``, ``ca_certs``…); a name the client does not take raises
         """
+        unknown = sorted(set(kwargs) - CLIENT_SETTINGS - PLAN_SETTINGS)
+        if unknown:
+            raise TypeError(
+                f"elastic_source: unknown setting {', '.join(unknown)}; it takes its own "
+                "parameters and those of the Elasticsearch client (request_timeout, api_key, "
+                "ca_certs, …), with url= for hosts and auth=(user, password) for basic_auth"
+            )
         config = {
             "url": url,
             "index": index,
@@ -393,16 +468,28 @@ class ElasticSource(BaseSource):
                 "hosts": [url],
                 "basic_auth": auth,
                 "verify_certs": verify_certs,
+                **_client_settings(self.config),
             }
+            if isinstance(kwargs.get("api_key"), list):  # (id, key), as JSON brought it
+                kwargs["api_key"] = tuple(kwargs["api_key"])
             # Silence elastic_transport's "verify_certs=False is insecure"
             # SecurityWarning when cert verification is deliberately disabled on
             # an https cluster (ssl_show_warn is only valid on https URLs).
             if url.lower().startswith("https://") and not verify_certs:
-                kwargs["ssl_show_warn"] = False
+                kwargs.setdefault("ssl_show_warn", False)
+
+            def create_shared() -> Elasticsearch:
+                # The client's default is 10: a step's other concurrent fetches would wait.
+                pooled: Dict[str, Any] = {"connections_per_node": MAX_THREADS, **kwargs}
+                return Elasticsearch(**pooled)
+
+            shared = shared_client(self, kwargs, create_shared, lambda client: client.close())
+            if shared is not None:
+                return shared
             self._client = Elasticsearch(**kwargs)
         return self._client
 
-    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> Records:
+    def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """
         Fetch data from Elasticsearch (local mode).
 
@@ -448,10 +535,9 @@ class ElasticSource(BaseSource):
                     if search_after is not None:
                         page_body["search_after"] = search_after
                     remaining = target - len(out)
-                    raw = client.search(
-                        body=page_body, size=min(resolved_config["size"], remaining)
+                    page = _search(
+                        client, body=page_body, size=min(resolved_config["size"], remaining)
                     )
-                    page = _body(raw)
                     hits = page["hits"]["hits"]
                     if not hits:
                         break
@@ -476,7 +562,7 @@ class ElasticSource(BaseSource):
                     if search_after is not None:
                         page_body["search_after"] = search_after
                     page_body.setdefault("sort", ["_shard_doc"])
-                    resp = _body(client.search(body=page_body, size=resolved_config["size"]))
+                    resp = _search(client, body=page_body, size=resolved_config["size"])
                     hits = resp["hits"]["hits"]
                     if not hits:
                         break
@@ -495,13 +581,26 @@ class ElasticSource(BaseSource):
             page_size = min(limit, resolved_config["size"]) if limit else resolved_config["size"]
             scroll = resolved_config["scroll"]
 
-            raw = client.search(
+            if is_lookup(self):
+                # A lookup from the pipeline's own code: usually one page, so ask without
+                # a scroll (two requests more, and a cluster allows 500 open ones).
+                page = _search(
+                    client,
+                    index=resolved_config["index"],
+                    body=dict(resolved_config["base_query"]),
+                    size=page_size,
+                )
+                hits = page["hits"]["hits"]
+                if len(hits) < page_size or limit == page_size:
+                    return [_hit_record(hit) for hit in hits]
+
+            page = _search(
+                client,
                 index=resolved_config["index"],
                 body=resolved_config["base_query"],
                 scroll=scroll,
                 size=page_size,
             )
-            page = _body(raw)
             scroll_id = page["_scroll_id"]
             hits = page["hits"]["hits"]
 
@@ -511,8 +610,7 @@ class ElasticSource(BaseSource):
                 if limit and len(records) >= limit:
                     records = records[:limit]
                     break
-                raw = client.scroll(scroll_id=scroll_id, scroll=scroll)
-                page = _body(raw)
+                page = _complete(client.scroll(scroll_id=scroll_id, scroll=scroll))
                 scroll_id = page["_scroll_id"]
                 hits = page["hits"]["hits"]
 
@@ -545,8 +643,7 @@ class ElasticSource(BaseSource):
         records: Records = []
         try:
             while True:
-                raw = client.search(index=resolved["index"], body=body)
-                page = _body(raw)
+                page = _search(client, index=resolved["index"], body=body)
                 hits = page["hits"]["hits"]
                 if not hits:
                     return records
@@ -570,6 +667,8 @@ class ElasticSource(BaseSource):
         # In the body, not as ``size=``: the 8.x client copies kwargs into the
         # body dict we reuse across pages, so page 2 would send ``size`` twice.
         body["size"] = 0
+        if resolved.get("pit_id"):
+            body["pit"] = {"id": resolved["pit_id"], "keep_alive": _pit_keep_alive(resolved)}
         aggs = _sub_aggs(body)
         dropped = _prune_to_path(aggs, path)
         if dropped:
@@ -593,11 +692,12 @@ class ElasticSource(BaseSource):
         client: Any, resolved: Dict[str, Any], body: Dict[str, Any], path: Tuple[str, ...]
     ) -> Tuple[List[Any], Any]:
         """Run one composite request; return ``(buckets, after_key)``."""
+        # A search on a PIT must not name the index: the PIT holds it.
+        target = {} if "pit" in body else {"index": resolved["index"]}
         try:
-            raw = client.search(index=resolved["index"], body=body)
+            resp = _search(client, body=body, **target)
         except ApiError as e:
             raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
-        resp = _body(raw)
         agg: Any = resp.get("aggregations", {})
         for name in path:
             if not isinstance(agg, dict) or name not in agg:
@@ -668,6 +768,11 @@ class ElasticSource(BaseSource):
     ) -> Iterator["ElasticSource"]:
         """Yield one sub-source per composite page of ``page_size`` buckets.
 
+        ``resolved`` holds the ``pit_id`` every page is planned and read on: a page is
+        "the next ``page_size`` buckets after this key", so on the live index a bucket
+        that appeared in between pushed one off the end of its page, read by no job.
+        A single page needs no such position: that job is ``self``.
+
         The scan keeps only each page's ``after_key`` — sub-aggregations are
         stripped so it stays cheap — and workers re-read their own page. Jobs
         are yielded as the scan advances, so neither side holds all buckets.
@@ -685,11 +790,16 @@ class ElasticSource(BaseSource):
             buckets, after_key = self._composite_page(client, resolved, body, path)
             if not buckets:
                 break
+            last = len(buckets) < page_size or not after_key
+            if last and not pages:
+                pages = 1
+                yield self
+                break
             sub = self._sub_source(resolved)
-            sub.config["composite_page"] = {"after": cursor, "size": page_size}
+            sub.config["composite_page"] = {"after": literal(cursor), "size": page_size}
             pages += 1
             yield sub
-            if len(buckets) < page_size or not after_key:
+            if last:
                 break
             cursor = composite["after"] = after_key
         logger.info(
@@ -706,9 +816,7 @@ class ElasticSource(BaseSource):
             cast(Dict[str, Any], base_query).get("query") if isinstance(base_query, dict) else None
         )
         body = {"query": query} if query is not None else None
-        resp = client.count(index=resolved["index"], body=body)
-        resp = _body(resp)
-        return int(resp.get("count", 0))
+        return int(_complete(client.count(index=resolved["index"], body=body)).get("count", 0))
 
     def _fetch_range_window(
         self,
@@ -747,8 +855,7 @@ class ElasticSource(BaseSource):
                 page_body = dict(base)
                 if search_after is not None:
                     page_body["search_after"] = search_after
-                raw = client.search(body=page_body, size=page_size)
-                page = _body(raw)
+                page = _search(client, body=page_body, size=page_size)
                 hits = page["hits"]["hits"]
                 if not hits:
                     return out
@@ -760,14 +867,7 @@ class ElasticSource(BaseSource):
             raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
         finally:
             if pit_id:
-                try:
-                    client.close_point_in_time(id=pit_id)
-                except Exception:  # best effort: it expires on its own
-                    logger.debug(
-                        "Could not close PIT for a range window",
-                        exc_info=True,
-                        extra={"event": "pit_close_error"},
-                    )
+                _close_pit(client, pit_id, "PIT for a range window")
 
     def _split_range_windows(
         self, client: Elasticsearch, resolved: Dict[str, Any], count: int
@@ -849,8 +949,8 @@ class ElasticSource(BaseSource):
                 "mode": WINDOW_RANGE,
                 "field": field,
                 "order": order,
-                "after": after,
-                "upto": upto,
+                "after": literal(after),
+                "upto": literal(upto),
             }
             yield sub
         if missing:
@@ -881,14 +981,14 @@ class ElasticSource(BaseSource):
         user_query: Dict[str, Any] = resolved["base_query"].get("query") or {"match_all": {}}
         query = {"bool": {"filter": [user_query, _range_clause(field, order, after, None)]}}
         return int(
-            _body(client.count(index=resolved["index"], body={"query": query})).get("count", 0)
+            _complete(client.count(index=resolved["index"], body={"query": query})).get("count", 0)
         )
 
     def _count_missing(self, client: Elasticsearch, resolved: Dict[str, Any], field: str) -> int:
         """How many of the query's documents have no value for ``field``."""
         user_query: Dict[str, Any] = resolved["base_query"].get("query") or {"match_all": {}}
         body = {"query": _missing_query(user_query, field)}
-        return int(_body(client.count(index=resolved["index"], body=body)).get("count", 0))
+        return int(_complete(client.count(index=resolved["index"], body=body)).get("count", 0))
 
     def _scan_boundaries(
         self,
@@ -914,14 +1014,7 @@ class ElasticSource(BaseSource):
         try:
             cursors = self._scan_window_cursors(client, resolved, pit_id, window_size, num_windows)
         finally:
-            try:
-                client.close_point_in_time(id=pit_id)
-            except Exception:
-                logger.debug(
-                    "Could not close the planning PIT",
-                    exc_info=True,
-                    extra={"event": "pit_close_error"},
-                )
+            _close_pit(client, pit_id, "the planning PIT")
         boundaries: List[Any] = []
         for cursor in cursors[1:]:  # cursors[0] is None: window 0 starts at the beginning
             value = cursor[0]
@@ -964,9 +1057,7 @@ class ElasticSource(BaseSource):
             def aggregate(aggs: Dict[str, Any]) -> Dict[str, Any]:
                 planned.requests += 1
                 body = {"size": 0, "track_total_hits": False, "query": query, "aggs": aggs}
-                return cast(
-                    Dict[str, Any], _body(client.search(index=index, body=body))["aggregations"]
-                )
+                return cast(Dict[str, Any], _search(client, index=index, body=body)["aggregations"])
 
             bounds = aggregate({"lo": {"min": {"field": field}}, "hi": {"max": {"field": field}}})
             lo, hi = bounds["lo"]["value"], bounds["hi"]["value"]
@@ -1044,7 +1135,12 @@ class ElasticSource(BaseSource):
                 )
             docs_per_job = int(resolved.get("docs_per_job") or 0)
             if docs_per_job:
-                yield from self._split_composite(self._get_client(), resolved, path, docs_per_job)
+                client = self._get_client()
+                yield from self._split_on_pit(
+                    client,
+                    resolved,
+                    lambda on_pit: self._split_composite(client, on_pit, path, docs_per_job),
+                )
             else:
                 yield self  # one job pages the whole aggregation into memory
             return
@@ -1061,23 +1157,15 @@ class ElasticSource(BaseSource):
             yield from self._split_range_windows(client, resolved, count)
             return
         if docs_per_job:
-            num_windows, window_size = _windows(
-                count, docs_per_job, int(resolved.get("max_slices", 1024))
-            )
-            if num_windows <= 1:
+            max_slices = int(resolved.get("max_slices", 1024))
+            if min(ceil(count / docs_per_job), max_slices) <= 1:
                 yield self
                 return
-            pit = client.open_point_in_time(
-                index=resolved["index"], keep_alive=_pit_keep_alive(resolved)
+            yield from self._split_on_pit(
+                client,
+                resolved,
+                lambda on_pit: self._split_snapshot(client, on_pit, docs_per_job, max_slices),
             )
-            pit_id = pit["id"]
-            for start in self._scan_window_cursors(
-                client, resolved, pit_id, window_size, num_windows
-            ):
-                sub = self._sub_source(resolved)
-                sub.config["pit_id"] = pit_id
-                sub.config["window"] = {"search_after": start, "size": window_size}
-                yield sub
             return
 
         num_slices = int(resolved.get("num_slices", 1))
@@ -1085,14 +1173,66 @@ class ElasticSource(BaseSource):
             yield self
             return
 
-        pit = client.open_point_in_time(
+        def slices(on_pit: Dict[str, Any]) -> Iterator["ElasticSource"]:
+            for i in range(num_slices):
+                sub = self._sub_source(on_pit)
+                sub.config["slice"] = {"id": i, "max": num_slices}
+                yield sub
+
+        yield from self._split_on_pit(client, resolved, slices)
+
+    def _split_on_pit(
+        self,
+        client: Elasticsearch,
+        resolved: Dict[str, Any],
+        plan: Callable[[Dict[str, Any]], Iterator["ElasticSource"]],
+    ) -> Iterator["ElasticSource"]:
+        """Jobs that all read one new PIT; ``plan`` gets ``resolved`` with its ``pit_id``.
+
+        The jobs share the PIT and nothing knows which one is the last to read it, so it is
+        left to expire. When no job got it (no documents, one job, a failed plan) it is
+        closed here instead of holding its segments for ``pit_keep_alive``.
+        """
+        pit_id = client.open_point_in_time(
             index=resolved["index"], keep_alive=_pit_keep_alive(resolved)
+        )["id"]
+        used = False
+        try:
+            for sub in plan({**resolved, "pit_id": pit_id}):
+                if sub is not self:
+                    sub.config["pit_id"] = pit_id
+                    used = True
+                yield sub
+        finally:
+            if not used:
+                _close_pit(client, pit_id, "a PIT no job was given")
+
+    def _split_snapshot(
+        self, client: Any, resolved: Dict[str, Any], docs_per_job: int, max_slices: int
+    ) -> Iterator["ElasticSource"]:
+        """Windows of ``docs_per_job`` documents, by position in the PIT.
+
+        Sized by a count on the PIT itself: documents that became visible between a count
+        of the index and the PIT were past the last window, so others were read by no job.
+        """
+        body: Dict[str, Any] = {
+            "query": resolved["base_query"].get("query") or {"match_all": {}},
+            "pit": {"id": resolved["pit_id"], "keep_alive": _pit_keep_alive(resolved)},
+            "track_total_hits": True,
+        }
+        count = int(_search(client, body=body, size=0)["hits"]["total"]["value"])
+        if not count:
+            return
+        num_windows, window_size = _windows(count, docs_per_job, max_slices)
+        if num_windows <= 1:
+            yield self
+            return
+        cursors = self._scan_window_cursors(
+            client, resolved, resolved["pit_id"], window_size, num_windows
         )
-        pit_id = pit["id"]
-        for i in range(num_slices):
+        for start in cursors:
             sub = self._sub_source(resolved)
-            sub.config["pit_id"] = pit_id
-            sub.config["slice"] = {"id": i, "max": num_slices}
+            sub.config["window"] = {"search_after": literal(start), "size": window_size}
             yield sub
 
     def _sub_source(self, resolved: Dict[str, Any]) -> "ElasticSource":
@@ -1106,6 +1246,7 @@ class ElasticSource(BaseSource):
             auth=resolved.get("auth"),
             verify_certs=resolved["verify_certs"],
             pit_keep_alive=_pit_keep_alive(resolved),
+            **_client_settings(resolved),
         )
 
     def _scan_window_cursors(
@@ -1137,9 +1278,7 @@ class ElasticSource(BaseSource):
             page = dict(base)
             if search_after is not None:
                 page["search_after"] = search_after
-            raw = client.search(body=page, size=page_size)
-            page_resp = _body(raw)
-            hits = page_resp["hits"]["hits"]
+            hits = _search(client, body=page, size=page_size)["hits"]["hits"]
             if not hits:
                 break
             for h in hits:
@@ -1210,6 +1349,9 @@ def elastic_source(
         ...     docs_per_job=1000,
         ... )
 
+    A composite aggregation is split by ``docs_per_job`` too, one page of buckets per
+    job, all read from one point-in-time (see ``pit_keep_alive`` below).
+
     Window modes (``docs_per_job`` only):
 
         ``window_mode="snapshot"`` (default) reads every job from one point-in-time
@@ -1254,7 +1396,8 @@ def elastic_source(
         message, DB row, and ES query) — use a larger ``docs_per_job`` unless
         per-document isolation is truly required.
 
-    ``retry`` (a :class:`RetryConfig`) retries a failed fetch inside the job.
+    ``retry`` (a :class:`RetryConfig`) retries a failed fetch inside the job. Other
+    keyword arguments go to the Elasticsearch client (``request_timeout``, ``api_key``…).
     """
     return ElasticSource(
         url=url,

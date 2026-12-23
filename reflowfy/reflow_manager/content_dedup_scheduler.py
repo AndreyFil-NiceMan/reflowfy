@@ -1,4 +1,5 @@
-"""Background sweeper that purges expired dedup claims (processed_records).
+"""Background sweeper that purges expired dedup claims (processed_records), ended
+executions with their jobs, and what started them (pipeline_starts, DLQ jobs).
 
 Mirrors pipeline_scheduler.py: a daemon thread polling at an interval.
 Retention defaults to 24h; the same window bounds the rare case of a
@@ -8,14 +9,22 @@ worker that crashed between claiming a hash and finishing the send.
 import logging
 import os
 from datetime import datetime, timezone, timedelta
-from typing import Any, NamedTuple, Optional
+from typing import Any, Dict, NamedTuple, Optional
 
 from sqlalchemy import ColumnElement, delete, exists, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from reflowfy.store.db_clock import database_now
-from reflowfy.store.models import Base, Execution, Job, PipelineStart, ProcessedRecord
-from reflowfy.store.states import JobState, PipelineStartStatus
+from reflowfy.store.models import (
+    Base,
+    DLQJob,
+    DLQJobArchive,
+    Execution,
+    Job,
+    PipelineStart,
+    ProcessedRecord,
+)
+from reflowfy.store.states import DLQStatus, JobState, PipelineStartStatus
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager import analytics_sync
 from reflowfy.reflow_manager.database import SessionLocal
@@ -29,6 +38,9 @@ EXECUTION_RETENTION_HOURS = int(os.getenv("EXECUTION_RETENTION_HOURS", "24"))
 # An execution with failed jobs is kept this long instead (default 7 days), so
 # /executions/{id}/retry-failed still has its jobs to requeue; 0 = keep them forever.
 FAILED_EXECUTION_RETENTION_HOURS = int(os.getenv("FAILED_EXECUTION_RETENTION_HOURS", "168"))
+# Jobs the DLQ gave up on: the only trace of a run that never started, so kept longer.
+# 0 = keep forever, as with EXECUTION_RETENTION_HOURS=0.
+DLQ_ARCHIVE_RETENTION_HOURS = int(os.getenv("DLQ_ARCHIVE_RETENTION_HOURS", "720"))
 CONTENT_DEDUP_SWEEP_INTERVAL = int(os.getenv("CONTENT_DEDUP_SWEEP_INTERVAL_SECONDS", "3600"))
 
 
@@ -37,13 +49,16 @@ CONTENT_DEDUP_SWEEP_INTERVAL = int(os.getenv("CONTENT_DEDUP_SWEEP_INTERVAL_SECON
 PURGE_CHUNK_SIZE = int(os.getenv("CONTENT_DEDUP_PURGE_CHUNK_SIZE", "10000"))
 EXECUTION_PURGE_BATCH_SIZE = 100
 JOB_PURGE_BATCH_SIZE = 10000
+# These rows can hold a whole push of records each.
+START_PURGE_BATCH_SIZE = 1000
 
 
-def _purge_in_chunks(db: Session, key: Any, created_at: Any, cutoff: datetime, chunk: int) -> int:
+def _purge_in_chunks(db: Session, key: Any, chunk: int, *expired_when: Any) -> int:
+    """Delete the rows matching ``expired_when``, ``chunk`` per transaction."""
     table = key.table
     total = 0
     while True:
-        expired = select(key).where(created_at < cutoff).limit(chunk)
+        expired = select(key).where(*expired_when).limit(chunk)
         result = db.execute(delete(table).where(key.in_(expired)))
         db.commit()
         deleted = getattr(result, "rowcount", 0) or 0
@@ -64,7 +79,7 @@ def purge_expired_content(
     cutoff = now - timedelta(hours=retention_hours)
     chunk = chunk_size or PURGE_CHUNK_SIZE
     return _purge_in_chunks(
-        db, ProcessedRecord.record_hash, ProcessedRecord.created_at, cutoff, chunk
+        db, ProcessedRecord.record_hash, chunk, ProcessedRecord.created_at < cutoff
     )
 
 
@@ -190,6 +205,50 @@ def _count(db: Session, *where: ColumnElement[bool]) -> int:
     return int(db.execute(select(func.count()).select_from(Execution).where(*where)).scalar_one())
 
 
+def purge_expired_starts(
+    db: Session,
+    retention_hours: int,
+    archive_retention_hours: int = DLQ_ARCHIVE_RETENTION_HOURS,
+    now: Optional[datetime] = None,
+) -> Dict[str, int]:
+    """Purge what started runs, once settled for ``retention_hours``: ``pipeline_starts``
+    rows and DLQ jobs. Those the DLQ gave up on go after ``archive_retention_hours``.
+    Returns the rows deleted per table (tables with none left out).
+
+    A start still pending is never deleted, nor one whose parent execution is still there:
+    the parent's stats list it, and its key stops the child from being started twice.
+    """
+    if retention_hours <= 0:
+        return {}
+    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    cutoff = now - timedelta(hours=retention_hours)
+    purged = {
+        "pipeline_starts": _purge_in_chunks(
+            db,
+            PipelineStart.execution_id,
+            START_PURGE_BATCH_SIZE,
+            PipelineStart.status != PipelineStartStatus.PENDING,
+            PipelineStart.created_at < cutoff,
+            ~exists().where(Execution.execution_id == PipelineStart.parent_execution_id),
+        ),
+        "dlq_jobs": _purge_in_chunks(
+            db,
+            DLQJob.id,
+            START_PURGE_BATCH_SIZE,
+            DLQJob.status != DLQStatus.PENDING,
+            DLQJob.updated_at < cutoff,
+        ),
+    }
+    if archive_retention_hours > 0:
+        purged["dlq_jobs_archive"] = _purge_in_chunks(
+            db,
+            DLQJobArchive.id,
+            START_PURGE_BATCH_SIZE,
+            DLQJobArchive.archived_at < now - timedelta(hours=archive_retention_hours),
+        )
+    return {table: rows for table, rows in purged.items() if rows}
+
+
 class ContentDedupScheduler(PeriodicTask):
     """Daemon thread that periodically purges expired content hashes."""
 
@@ -244,6 +303,7 @@ class ContentDedupScheduler(PeriodicTask):
                 failed_retention_hours=self.failed_execution_retention_hours,
                 hold=_analytics_hold(db),
             )
+            starts = purge_expired_starts(db, self.execution_retention_hours)
             if deleted:
                 logger.info(
                     "Content Dedup Sweeper purged %d expired hash(es)",
@@ -278,6 +338,12 @@ class ContentDedupScheduler(PeriodicTask):
                     },
                 )
             _log_analytics_hold(purged)
+            if starts:
+                logger.info(
+                    "Retention sweeper purged settled run requests: %s",
+                    ", ".join(f"{rows} {table}" for table, rows in starts.items()),
+                    extra={"event": "run_requests_purged", "rows_purged": sum(starts.values())},
+                )
         except Exception:
             db.rollback()
             raise  # logged as sweeper_error by the loop

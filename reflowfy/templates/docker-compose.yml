@@ -55,6 +55,11 @@ services:
         condition: service_healthy
     ports:
       - '8001:8001'
+    # What your pipelines read, e.g. secret('ORDERS_DB_URL'): KEY=value lines, in a file
+    # that may be absent (needs Docker Compose 2.24). `environment` below wins.
+    env_file:
+      - path: .env.pipelines
+        required: false
     environment:
       DATABASE_URL: postgresql://reflowfy:reflowfy@postgres:5432/reflowfy
       # Kafka settings are ignored in local mode
@@ -78,6 +83,9 @@ services:
       ELASTIC_LOG_PASSWORD: ${ELASTIC_LOG_PASSWORD:-}
       ELASTIC_LOG_VERIFY_CERTS: ${ELASTIC_LOG_VERIFY_CERTS:-false}
       ELASTIC_LOG_CA_CERTS: ${ELASTIC_LOG_CA_CERTS:-}
+      ELASTIC_LOG_FLUSH_DOCS: ${ELASTIC_LOG_FLUSH_DOCS:-2000}
+      ELASTIC_LOG_FLUSH_SECONDS: ${ELASTIC_LOG_FLUSH_SECONDS:-1}
+      ELASTIC_LOG_QUEUE_MAX: ${ELASTIC_LOG_QUEUE_MAX:-50000}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-${OTLP_TOKEN:+authorization=Bearer%20${OTLP_TOKEN}}}
       OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-traceidratio}
@@ -90,7 +98,8 @@ services:
       REFLOWFY_TRACE_MAX_BUFFERED_SPANS: ${REFLOWFY_TRACE_MAX_BUFFERED_SPANS:-500}
       # Run history in ClickHouse, kept after Postgres purges it. Off unless .env sets
       # ANALYTICS_ENABLED=true; `docker compose --profile analytics up -d` runs the
-      # ClickHouse below, then `reflowfy analytics init` makes its tables.
+      # ClickHouse below, then
+      # `docker compose exec reflow-manager reflowfy analytics init` makes its tables.
       ANALYTICS_ENABLED: ${ANALYTICS_ENABLED:-false}
       CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
@@ -108,7 +117,7 @@ services:
       # settings: TELEMETRY_ENABLED=true, an OTLP_TOKEN of your choice and
       # OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318; then
       # `docker compose --profile analytics --profile telemetry up -d` and
-      # `reflowfy analytics init`.
+      # `docker compose exec reflow-manager reflowfy analytics init`.
       TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-false}
       TELEMETRY_DATABASE: ${TELEMETRY_DATABASE:-otel}
       TELEMETRY_RETENTION_DAYS: ${TELEMETRY_RETENTION_DAYS:-30}
@@ -186,6 +195,11 @@ services:
         condition: service_healthy
     ports:
       - '8000:8000'
+    # What your pipelines read, e.g. secret('ORDERS_DB_URL'): KEY=value lines, in a file
+    # that may be absent (needs Docker Compose 2.24). `environment` below wins.
+    env_file:
+      - path: .env.pipelines
+        required: false
     environment:
       API_HOST: 0.0.0.0
       API_PORT: 8000
@@ -206,6 +220,9 @@ services:
       ELASTIC_LOG_PASSWORD: ${ELASTIC_LOG_PASSWORD:-}
       ELASTIC_LOG_VERIFY_CERTS: ${ELASTIC_LOG_VERIFY_CERTS:-false}
       ELASTIC_LOG_CA_CERTS: ${ELASTIC_LOG_CA_CERTS:-}
+      ELASTIC_LOG_FLUSH_DOCS: ${ELASTIC_LOG_FLUSH_DOCS:-2000}
+      ELASTIC_LOG_FLUSH_SECONDS: ${ELASTIC_LOG_FLUSH_SECONDS:-1}
+      ELASTIC_LOG_QUEUE_MAX: ${ELASTIC_LOG_QUEUE_MAX:-50000}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-${OTLP_TOKEN:+authorization=Bearer%20${OTLP_TOKEN}}}
       OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-traceidratio}

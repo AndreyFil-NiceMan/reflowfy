@@ -1,6 +1,7 @@
 """Base transformation class with automatic registration."""
 
 import asyncio
+import inspect
 import logging
 from abc import ABCMeta, abstractmethod
 from typing import (
@@ -19,9 +20,15 @@ from typing import (
     get_origin,
 )
 
-from reflowfy.core.exceptions import SkipJob, SkipRecord
+from reflowfy.core.authoring_checks import HookResultError, refuse_none, refuse_unusable
+from reflowfy.core.exceptions import SkipJob, SkipRecord, error_name
 from reflowfy.core.query_loader import QueryLoaderMixin
-from reflowfy.core.async_utils import wait_for
+from reflowfy.core.async_utils import (
+    await_user_code,
+    call_user_code,
+    run_in_thread,
+    wait_for,
+)
 from reflowfy.core.retry import RetryConfig, retry_async, retry_sync
 from reflowfy.core.spans import add_event
 from reflowfy.core.record_steps import (
@@ -171,12 +178,36 @@ def as_transformation(step: Any) -> Any:
     if isinstance(step, type) and issubclass(step, BaseTransformation):
         built: BaseTransformation = step()
         return built
-    return cast(Any, step)
+    given = cast(Any, step)  # not a step class: `Any` again for the type checker
+    if inspect.isroutine(given):
+        # It has no `apply`: the job failed on `<unknown>` with an AttributeError.
+        name = getattr(given, "__name__", repr(given))
+        raise HookResultError(
+            f"define_transformations returned the plain function {name}; a step is a "
+            "function decorated with @transformation (or @transformation(per_record=True))",
+            given,
+        )
+    return given
 
 
-def as_transformations(steps: Any) -> List[Any]:
-    """Every step of a ``define_transformations`` result, classes built (:func:`as_transformation`)."""
-    return [as_transformation(step) for step in steps]
+def as_transformations(steps: Any, hook: Any = None) -> List[Any]:
+    """Every step of a ``define_transformations`` result, classes built (:func:`as_transformation`).
+
+    ``hook`` is the pipeline's method, named in the error when it returned None.
+    """
+    steps = refuse_none(hook, steps, " return [] for no steps")
+    refuse_unusable(
+        hook, steps, hasattr(steps, "__iter__"), "a list of steps: put a single one in a list"
+    )
+    built = [as_transformation(step) for step in steps]
+    for step in built:
+        refuse_unusable(
+            hook,
+            step,
+            callable(getattr(step, "apply", None)),
+            "steps: functions decorated with @transformation, or BaseTransformation objects",
+        )
+    return built
 
 
 class AsyncTransformation(BaseTransformation):
@@ -365,9 +396,11 @@ class RecordTransformation(AsyncTransformation):
 
     async def _call_one(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
         if self.timeout is None:
-            return await self.apply_record(record, runtime_params)
+            return await await_user_code(self.apply_record(record, runtime_params))
         try:
-            return await wait_for(lambda: self.apply_record(record, runtime_params), self.timeout)
+            return await wait_for(
+                lambda: await_user_code(self.apply_record(record, runtime_params)), self.timeout
+            )
         except asyncio.TimeoutError as exc:
             # The bare asyncio.TimeoutError says nothing on its own.
             raise TimeoutError(f"timed out after {self.timeout}s") from exc
@@ -395,7 +428,7 @@ class RecordTransformation(AsyncTransformation):
             return _Skipped(str(exc))
         add_event("record_failed", record_index=index, error_type=type(exc).__name__)
         if self.on_error == "skip":
-            return _Skipped(type(exc).__name__)
+            return _Skipped(error_name(exc))
         raise RecordFailure(index, record, exc) from exc
 
     @staticmethod
@@ -500,14 +533,14 @@ class SyncRecordTransformation(RecordTransformation):
         return 1
 
     async def _apply_all(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
-        return await asyncio.to_thread(self._apply_all_sync, records, runtime_params)
+        return await run_in_thread(self._apply_all_sync, records, runtime_params)
 
     def _apply_all_sync(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
         results: List[Any] = []
         for index, record in enumerate(records):
             try:
                 result = retry_sync(
-                    lambda: self.apply_record_sync(record, runtime_params),
+                    lambda: call_user_code(self.apply_record_sync, record, runtime_params),
                     self.retry,
                     step=self.name,
                     log_level=logging.DEBUG,

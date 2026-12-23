@@ -67,14 +67,14 @@ from reflowfy.contracts.analytics import (
 )
 from reflowfy.core.pipeline_starts import max_depth
 from reflowfy.core.secrets import mask_error_text
-from reflowfy.reflow_manager.database import get_db
+from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.execution import with_live_counts
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.redaction import public_row, redact_row
 from reflowfy.store.models import Execution
 from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
 
-router = APIRouter(prefix="/analytics", tags=["Analytics"])
+router = APIRouter(prefix="/analytics", tags=["Analytics"], route_class=DBRoute)
 logger = logging.getLogger(__name__)
 
 #: What a finished job attempt is called in history (``facts.outcome_of``).
@@ -609,20 +609,23 @@ def analytics_job_trace(
     # The row holds the job's last run only: /retry-failed clears it, the retention sweep
     # deletes it. The history has every finished one.
     run: Optional[Dict[str, Any]] = None
+    live_traced, finished = False, True
+    live: List[Dict[str, Any]] = []
     if row is not None:
         name = select(Execution.pipeline_name).where(Execution.execution_id == row.execution_id)
         run = {"pipeline_name": db.scalar(name), "execution_id": row.execution_id}
+        live_traced, live = _live_traces(public_row(row))
+        finished = row.state in OUTCOMES
+    db.commit()  # ClickHouse may take seconds: no Postgres connection waits with it
     attempts = _ask(lambda: queries.job(job_id, run))
-    if row is None and not attempts:
+    if run is None and not attempts:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
     traced, traces = _history_traces(attempts)
-    if row is not None:
-        live_traced, live = _live_traces(public_row(row))
-        traced, traces = traced or live_traced, _distinct([*live, *traces])
+    traced, traces = traced or live_traced, _distinct([*live, *traces])
     if trace_id is not None and trace_id not in {t["trace_id"] for t in traces}:
         raise HTTPException(status_code=422, detail="trace_id is one of the job's traces")
     if not traces:
-        if row is not None and row.state not in OUTCOMES:
+        if not finished:
             reason = "the job has not finished"
         elif traced:
             reason = "this job's trace was not kept (sampling)"

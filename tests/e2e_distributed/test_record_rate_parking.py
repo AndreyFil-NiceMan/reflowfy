@@ -110,6 +110,42 @@ class TestSlicesKeepTheRate:
         assert steps == [("dist_record_rate_pass", 60, 60)], job["stats"]
         assert stats["record_rate"]["parks"] == 2, stats["record_rate"]
 
+    def test_a_job_of_large_records_resumes_at_its_position(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        # 60 records of 10 KB in one job, parked twice: every resume reads the saved 600 KB.
+        execution = manager.run(
+            PIPELINE, params(total=60, per_job=60, pad=10_000), record_rate_limit=120
+        )
+
+        stats = manager.wait(execution, timeout=180)
+
+        assert stats["state"] == "completed", stats
+        assert_exactly_once(sink, channel, range(1, 61))
+        job = _job(manager, execution)
+        assert job["stats"]["record_rate_parks"] == 2, job["stats"]
+        assert job["processed_records"] == 60
+
+    def test_a_transformation_that_grows_the_records_runs_as_each_slice_is_sent(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        # 60 ids in one job, 300 KB each once transformed (18 MB), over any workers.
+        execution = manager.run(
+            PIPELINE, params(total=60, per_job=60, grow=300_000), record_rate_limit=120
+        )
+
+        stats = manager.wait(execution, timeout=180)
+
+        assert stats["state"] == "completed", stats
+        assert_exactly_once(sink, channel, range(1, 61))
+        job = _job(manager, execution)
+        assert job["stats"]["transformed_per_slice"] is True, job["stats"]
+        assert job["stats"]["record_rate_parks"] == 2, job["stats"]
+        assert job["stats"]["records_input"] == job["stats"]["records_output"] == 60
+        # Three deliveries, one entry a step: what they did added up.
+        (step,) = [s for s in job["stats"]["steps"] if s["name"] == "dist_record_rate_grow"]
+        assert (step["records_in"], step["records_out"]) == (60, 60), job["stats"]["steps"]
+
 
 @pytest.mark.chaos
 class TestChaos:

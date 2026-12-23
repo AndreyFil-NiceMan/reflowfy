@@ -16,7 +16,13 @@ Endpoints
                                   open at once per job. Rules: ``record_slow_ms``,
                                   ``record_fail_ids`` (answer 503 while the run's flag is
                                   not "fixed"), ``record_fail_once_ids`` (answer 503 to
-                                  the first request for each of those ids, then accept)
+                                  the first request for each of those ids, then accept),
+                                  ``record_retry_after`` (the Retry-After header of that
+                                  503), ``record_set_cookie`` (accept with a session cookie
+                                  naming the id), ``record_answer`` ("cut": accept, then
+                                  close before the end of the body; "trickle": accept, then
+                                  a byte of body every 0.2 s for a minute). The ledger's
+                                  ``meta`` holds the request's ``cookie``
     GET  /report/{channel}        counts, duplicates, batch timing
     GET  /ids/{channel}           every received id (repeats kept), in arrival order
     POST /config/{channel}        injection rules, see ``Rules`` (``fail_next``, ``fail_status``,
@@ -256,7 +262,12 @@ class Handler(BaseHTTPRequestHandler):
                 if fail_now:
                     ch.failed_once.add(rid)
             if fail_now:
-                return self._send(503, {"error": f"injected one-time failure for {rid}"})
+                wait = rules.get("record_retry_after")
+                return self._send(
+                    503,
+                    {"error": f"injected one-time failure for {rid}"},
+                    None if wait is None else {"Retry-After": str(wait)},
+                )
             with LOCK:
                 # The body is the record (or the part body_field selected): its id must
                 # be the one in the URL, or the placeholder was filled from another record.
@@ -269,13 +280,35 @@ class Handler(BaseHTTPRequestHandler):
                     "headers": {
                         k.lower(): v for k, v in self.headers.items() if k.lower().startswith("x-")
                     },
+                    "cookie": self.headers.get("Cookie"),
                 }
                 ch.batches.append({"size": 1, "at": time.time(), "job_index": job, "meta": meta})
         finally:
             with LOCK:
                 for key in keys:
                     ch.in_flight[key] -= 1
-        self._send(200, {"accepted": 1})
+        if rules.get("record_answer"):
+            return self._broken_answer(str(rules["record_answer"]))
+        cookie = (
+            {"Set-Cookie": f"session=id-{rid}; Path=/"} if rules.get("record_set_cookie") else {}
+        )
+        self._send(200, {"accepted": 1}, cookie)
+
+    def _broken_answer(self, how: str) -> None:
+        """A 200 whose body never arrives whole: ``cut`` or ``trickle``."""
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Length", "1000")
+        self.end_headers()
+        self.wfile.write(b"{")
+        end = time.time() + 60
+        try:
+            while how == "trickle" and time.time() < end:
+                self.wfile.write(b" ")
+                self.wfile.flush()
+                time.sleep(0.2)
+        except OSError:  # the client gave up, as it should
+            pass
 
     def _record_stats(self, name: str) -> None:
         ch = channel(name)

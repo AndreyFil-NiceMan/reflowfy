@@ -55,6 +55,9 @@ def test_the_scaffolded_context_is_there_and_its_example_pipeline_runs(project):
     assert not (project.path / ".mcp.json").exists()
     # The .env init writes holds the Kafka password: the project's .gitignore keeps it out.
     assert ".env" in (project.path / ".gitignore").read_text().splitlines()
+    refused = project.cli("skill", "install", "--docs-url", "docs.example.com", env=live_env())
+    assert refused.code == 2 and "must be a full URL" in refused.text, str(refused)
+    assert not (project.path / ".mcp.json").exists()
     added = project.cli(
         "skill", "install", "--docs-url", "https://docs.example.com", env=live_env()
     )

@@ -12,16 +12,26 @@ runs in a thread, so it never stalls that loop (and with it the Kafka heartbeat)
 """
 
 import asyncio
+import copy
 import time
+from datetime import date, timedelta
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
-from reflowfy.core.async_utils import call_hook
+from reflowfy.core.async_utils import await_user_code, call_hook, run_in_thread
+from reflowfy.core.authoring_checks import refuse_none
 from reflowfy.core.exceptions import SkipJob, SkipRecord
+from reflowfy.core.record_steps import count_skip_reason, wrapped_key_hint
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import RetryConfig, retry_async
 from reflowfy.core.spans import open_step
+from reflowfy.core.start_buffer import (
+    ORIGIN_DEFINE_TRANSFORMATIONS,
+    collect_starts,
+    origin_scope,
+)
 from reflowfy.observability.logging import get_logger
+from reflowfy.sources.step_fetch import asking, remembering
 from reflowfy.transformations.output_type import step_output_type
 from reflowfy.transformations.base import (
     AsyncTransformation,
@@ -93,6 +103,36 @@ class AppliedStep(NamedTuple):
     def delta(self) -> int:
         """Records added (positive) or dropped (negative) by this step."""
         return self.records_out - self.records_in
+
+
+def add_pass(total: List[AppliedStep], ran: List[AppliedStep]) -> List[AppliedStep]:
+    """``total`` with another pass of the same chain over more records added: one entry per
+    step. A step listed twice in the chain stays two; one the other pass did not have (or
+    declined, or ran another way) is an entry of its own, after the step it followed."""
+    merged = list(total)
+    place = 0
+    for step in ran:
+        same = (
+            i
+            for i, known in enumerate(merged[place:], place)
+            if (known.name, known.mode) == (step.name, step.mode)
+        )
+        at = next(same, None)
+        if at is None:
+            merged.insert(place, step)
+        else:
+            place, known = at, merged[at]
+            reasons = dict(known.skip_reasons or {})
+            for reason, times in (step.skip_reasons or {}).items():
+                count_skip_reason(reasons, reason, times)
+            merged[place] = known._replace(
+                duration=known.duration + step.duration,
+                records_in=known.records_in + step.records_in,
+                records_out=known.records_out + step.records_out,
+                skip_reasons=reasons or None,
+            )
+        place += 1
+    return merged
 
 
 def find_culprit_record(
@@ -186,6 +226,79 @@ def _decides_steps(pipeline: Any) -> bool:
     return hook is not AbstractPipeline.should_apply_transformation
 
 
+def _keeps_nothing(step: Any) -> bool:
+    """Whether ``step`` surely treats each record on its own: a per-record function whose
+    options are plain values. A subclass may keep state across the records it is given
+    (``setup``, ``self.seen``), and so may an option that can change (a set, a client).
+    """
+    if not isinstance(step, RecordTransformation) or "_transform_fn" not in vars(type(step)):
+        return False
+    options: Dict[str, Any] = getattr(step, "options", {})
+    return all(
+        value is None or isinstance(value, (str, bytes, int, float, date, timedelta))
+        for option in options.values()
+        for value in (cast(Tuple[Any, ...], option) if isinstance(option, tuple) else (option,))
+    )
+
+
+async def per_record_steps(
+    pipeline: Any, records: List[Any], runtime_params: Dict[str, Any], size: int
+) -> Optional[List[str]]:
+    """The names of the steps ``pipeline`` runs on ``records``, if the job may be
+    transformed ``size`` records at a time with the same result; else None.
+
+    So: every step is a per-record function that keeps nothing between records, and
+    ``define_transformations`` answers the same for each part as for the whole job, the
+    params it writes included (it may look at the records). No steps, or a pipeline that
+    decides on the batch which steps apply: None.
+    """
+    if _decides_steps(pipeline):
+        return None
+
+    # Every question starts from the params as they are, as every slice will: what one
+    # answer writes must not reach the next. Only a PushPipeline's records are copied
+    # once for them all (copied per slice, a large job took minutes).
+    pushed: Dict[str, Any] = {}
+    known: Dict[bytes, bytes] = {}  # what they fetched: once for them all
+
+    async def resolve(part: List[Any]) -> Tuple[List[Any], Dict[str, Any]]:
+        params = {
+            key: pushed[key] if key in pushed else copy.deepcopy(value)
+            for key, value in runtime_params.items()
+        }
+        given = await asyncio.to_thread(copy.deepcopy, part)
+        with remembering(), asking(known):
+            steps = as_transformations(
+                await call_hook(pipeline.define_transformations, given, params)
+            )
+        if given != part:
+            raise ValueError("define_transformations changed the records")  # answers: None
+        # What the answer wrote for its steps to read (a total of the batch) counts too.
+        written = {k: v for k, v in params.items() if k not in pushed or v is not pushed[k]}
+        return steps, written
+
+    try:
+        for key in ("records", "pushed_records"):
+            if key in runtime_params:
+                pushed[key] = copy.deepcopy(runtime_params[key])
+        # Questions, not runs: starts they ask for are dropped with this buffer.
+        with collect_starts():
+            steps, written = await resolve(records)
+            if not steps or not all(map(_keeps_nothing, steps)):
+                return None
+            for start in range(0, len(records), size):
+                part, part_written = await resolve(records[start : start + size])
+                if part_written != written or [(type(s), vars(s)) for s in part] != [
+                    (type(s), vars(s)) for s in steps
+                ]:
+                    return None
+            if any(runtime_params[key] != copied for key, copied in pushed.items()):
+                return None  # an answer changed them: the next ones built on it
+    except Exception:
+        return None  # the run itself raises it, with its context
+    return [step_name(step) for step in steps]
+
+
 async def _should_apply(
     pipeline: Any,
     transformation: Any,
@@ -197,10 +310,11 @@ async def _should_apply(
     """Ask the pipeline whether to run this step; its failure fails the job, naming the step."""
     try:
         # User code: in a thread like a sync apply, or awaited if it is an async def.
-        return bool(
+        answer = refuse_none(  # read as "no", it turned every step off
+            pipeline.should_apply_transformation,
             await call_hook(
                 pipeline.should_apply_transformation, transformation, runtime_params, records
-            )
+            ),
         )
     except SkipJob:
         raise
@@ -213,6 +327,7 @@ async def _should_apply(
             records_in=len(records),
             applied_steps=list(applied),
         ) from exc
+    return bool(answer)
 
 
 async def apply_transformations_iteratively_async(
@@ -319,9 +434,13 @@ async def _apply_steps(
     decides_steps = _decides_steps(pipeline)
 
     async def resolve() -> List[Any]:
-        return as_transformations(
-            await call_hook(pipeline.define_transformations, original_records, runtime_params)
-        )
+        # Called before every step: it fetches a source once, and a start asked for here,
+        # which was asked for once per step, is refused by its origin (request_start).
+        with remembering(), origin_scope(ORIGIN_DEFINE_TRANSFORMATIONS):
+            return as_transformations(
+                await call_hook(pipeline.define_transformations, original_records, runtime_params),
+                pipeline.define_transformations,
+            )
 
     while True:
         current = await resolve()
@@ -398,7 +517,9 @@ async def _apply_steps(
             if isinstance(transformation, AsyncTransformation):
                 async_step = transformation
                 result = await retry_async(
-                    lambda: _run_async_step(async_step, step_input, runtime_params),
+                    lambda: await_user_code(
+                        _run_async_step(async_step, step_input, runtime_params)
+                    ),
                     retry,
                     step=step_name(transformation),
                 )
@@ -408,9 +529,7 @@ async def _apply_steps(
             else:
                 sync_step = transformation
                 transformed = await retry_async(
-                    lambda: asyncio.to_thread(
-                        _run_sync_step, sync_step, step_input, runtime_params
-                    ),
+                    lambda: run_in_thread(_run_sync_step, sync_step, step_input, runtime_params),
                     retry,
                     step=step_name(transformation),
                 )
@@ -426,7 +545,7 @@ async def _apply_steps(
                     applied_steps=list(applied),
                 )
             if getattr(pipeline, "validate_steps", False):
-                await asyncio.to_thread(
+                await run_in_thread(
                     _check_step_output, transformation, transformed, applied_count, applied
                 )
             skipped = sum(skip_reasons.values()) if skip_reasons else None
@@ -467,7 +586,7 @@ async def _apply_steps(
             # A per-record step knows exactly which record broke; no guessing.
             raise TransformationError(
                 transformation_name=step_name(transformation),
-                message=str(exc),
+                message=f"{exc}{wrapped_key_hint(exc.error, exc.record)}",
                 original_error=exc.error,
                 step_index=applied_count,
                 records_in=records_in,
@@ -481,7 +600,7 @@ async def _apply_steps(
                 transformation_name=step_name(transformation),
                 # Name the type: bare str(KeyError) is just "'user_id'", which
                 # tells the reader nothing about what went wrong.
-                message=f"{type(exc).__name__}: {exc}",
+                message=f"{type(exc).__name__}: {exc}{wrapped_key_hint(exc, culprit)}",
                 original_error=exc,
                 step_index=applied_count,
                 records_in=records_in,

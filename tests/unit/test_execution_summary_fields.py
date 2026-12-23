@@ -224,10 +224,11 @@ async def test_a_delivery_that_lost_its_job_adds_nothing(db: Session, db_file: s
     _claimed(db, "j1", "someone-else")
     assert await _write(db_file, "j1", _finished("t1")) is JobWrite.SUPERSEDED
 
-    # And a job already finished by its owner is not counted again by a late delivery.
+    # And a job already finished is not counted again when its write is repeated (the
+    # answer to the first was lost).
     _claimed(db, "j2", "t2")
     assert await _write(db_file, "j2", _finished("t2")) is JobWrite.SAVED
-    assert await _write(db_file, "j2", _finished("t2")) is JobWrite.SUPERSEDED
+    assert await _write(db_file, "j2", _finished("t2")) is JobWrite.SAVED
 
     assert _counts(db) == {
         "records_in": 10,
