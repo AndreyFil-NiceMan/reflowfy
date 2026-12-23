@@ -79,6 +79,7 @@ describe('The DLQ on the mock', () => {
     expect(rowOf('orders_to_kafka')).toHaveTextContent('No limit on jobs30,000 records / min')
     await user.click(tab(/Archive/))
     expect(rowOf('legacy_price_feed')).toHaveTextContent('Prices for the EMEA autumn catalogueDid not start: Pipeline')
+    expect(rowOf('catalog_snapshot')).not.toHaveTextContent('Did not start')
   })
 
   it('checks the form before it queues a run', async () => {

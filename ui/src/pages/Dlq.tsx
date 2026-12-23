@@ -30,7 +30,7 @@ function Reason({ of }: { of: DlqJob | ArchivedDlqJob }) {
   return (
     <>
       {of.reason ?? <span className="dim">None given</span>}
-      {of.error && <span className="sub">Did not start: {of.error}</span>}
+      {of.error && !of.execution_id && <span className="sub">Did not start: {of.error}</span>}
     </>
   )
 }

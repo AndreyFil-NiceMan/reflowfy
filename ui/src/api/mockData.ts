@@ -787,7 +787,8 @@ export const ARCHIVE: ArchivedDlqJob[] = [
     rate_limit: null,
     record_rate_limit: null,
     reason: 'Swiss market snapshot for the 04:00 import',
-    error: null,
+    // From its first try; the second one started the run.
+    error: 'Pipeline \'catalog_snapshot\' is not registered',
     execution_id: EXECUTIONS[19].execution_id,
     job_payload: { market: 'ch' },
   },

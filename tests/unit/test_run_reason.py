@@ -23,6 +23,15 @@ def test_a_reason_is_trimmed_and_a_blank_one_is_none(given, kept):
     assert _ADAPTER.validate_python(given) == kept
 
 
+def test_a_reason_kept_is_accepted_again_as_it_is():
+    """The API checks it, then the manager does: a mask longer than the password must fit."""
+    start = "https://a:p@h/"
+    kept = _ADAPTER.validate_python(start + "x" * (MAX_REASON_LENGTH - len(start)))
+    assert kept is not None and kept.startswith("https://a:***@h/")
+    assert len(kept) == MAX_REASON_LENGTH
+    assert _ADAPTER.validate_python(kept) == kept
+
+
 def test_a_reason_past_the_limit_or_not_text_is_refused():
     for bad in ("x" * (MAX_REASON_LENGTH + 1), 5):
         with pytest.raises(ValidationError):

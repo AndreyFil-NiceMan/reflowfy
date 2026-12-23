@@ -15,9 +15,14 @@ MAX_REASON_LENGTH = 500
 RUN_REASON_PARAM = "run_reason"
 
 
+def _cut(text: str) -> str:
+    return text if len(text) <= MAX_REASON_LENGTH else text[: MAX_REASON_LENGTH - 1] + "…"
+
+
 def _as_kept(reason: Optional[str]) -> Optional[str]:
     # Masked before it is stored: cut or joined later, half a password could show.
-    return mask_url_passwords_in_text(reason) or None
+    # Cut because the mask can be longer than the password, and the manager checks it again.
+    return _cut(mask_url_passwords_in_text(reason) or "") or None
 
 
 #: A reason in a request: trimmed, None when blank, refused past MAX_REASON_LENGTH, and
@@ -32,7 +37,4 @@ RunReason = Annotated[
 
 def merge_reasons(reasons: Iterable[Optional[str]]) -> Optional[str]:
     """The distinct reasons of requests that became one run, cut to MAX_REASON_LENGTH."""
-    merged = "; ".join(dict.fromkeys(reason for reason in reasons if reason))
-    if len(merged) > MAX_REASON_LENGTH:
-        merged = merged[: MAX_REASON_LENGTH - 1] + "…"
-    return merged or None
+    return _cut("; ".join(dict.fromkeys(reason for reason in reasons if reason))) or None
