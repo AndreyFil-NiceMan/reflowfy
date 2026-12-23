@@ -23,7 +23,7 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 
 import reflowfy
 from reflowfy.core.authoring_checks import refuse_unplannable
@@ -160,6 +160,14 @@ def load_fixture(path: Union[str, Path]) -> PipelineFixture:
     )
 
 
+def _destination_shown(destination: Any) -> Dict[str, Any]:
+    """Where the records went, without the credential's hash: a fixture is committed, and
+    replays the same after a credential changed."""
+    identity = destination_identity(destination)
+    identity.pop("credential", None)
+    return cast(Dict[str, Any], redact_config(identity))
+
+
 def expected_from(result: PipelineResult) -> Dict[str, Any]:
     """The part of a run a fixture pins down, in JSON form."""
     return {
@@ -172,11 +180,7 @@ def expected_from(result: PipelineResult) -> Dict[str, Any]:
         # ?apikey= value (it drops by key name only), and a fixture is committed.
         "destinations": to_json_safe(
             [
-                (
-                    redact_config(destination_identity(job.destination))
-                    if job.destination is not None
-                    else None
-                )
+                (_destination_shown(job.destination) if job.destination is not None else None)
                 for job in result.jobs
             ]
         ),

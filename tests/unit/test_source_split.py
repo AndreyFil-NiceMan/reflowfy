@@ -1,3 +1,5 @@
+from sqlalchemy import make_url
+
 from reflowfy.sources.static import StaticSource
 from reflowfy.sources.mock import MockSource
 
@@ -63,7 +65,9 @@ def test_sql_split_id_range(monkeypatch):
             return _Result()
 
     monkeypatch.setattr(
-        src, "_get_engine", lambda: type("E", (), {"connect": lambda self: _Conn()})()
+        src,
+        "_get_engine",
+        lambda: type("E", (), {"connect": lambda self: _Conn(), "url": make_url("sqlite://")})(),
     )
 
     subs = list(src.split({}))
@@ -92,7 +96,9 @@ def test_sql_split_no_id_column_empty_yields_nothing(monkeypatch):
             return _Result()
 
     monkeypatch.setattr(
-        src, "_get_engine", lambda: type("E", (), {"connect": lambda self: _Conn()})()
+        src,
+        "_get_engine",
+        lambda: type("E", (), {"connect": lambda self: _Conn(), "url": make_url("sqlite://")})(),
     )
     assert list(src.split({})) == []
 
@@ -117,7 +123,9 @@ def test_sql_split_no_id_column_nonempty_yields_self(monkeypatch):
             return _Result()
 
     monkeypatch.setattr(
-        src, "_get_engine", lambda: type("E", (), {"connect": lambda self: _Conn()})()
+        src,
+        "_get_engine",
+        lambda: type("E", (), {"connect": lambda self: _Conn(), "url": make_url("sqlite://")})(),
     )
     subs = list(src.split({}))
     assert len(subs) == 1

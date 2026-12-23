@@ -15,6 +15,7 @@ import importlib
 import logging
 import os
 import sys
+from os.path import exists
 from pathlib import Path
 from typing import Dict, List, Optional, cast
 
@@ -30,6 +31,29 @@ logger = logging.getLogger(__name__)
 # module that raised at import time): file -> "Type: message". Kept so the CLI can
 # fail on them; the services only log them.
 _load_failures: Dict[str, str] = {}
+
+
+def _load_failed(where: str, label: str, display: str, exc: BaseException) -> None:
+    """Keep and log a component file that raised when it was imported."""
+    _load_failures[where] = failure_reason(exc, where)
+    logger.warning(
+        "Failed to load %s %s",
+        label,
+        display,
+        exc_info=exc,
+        extra={"event": "component_load_failed"},
+    )
+
+
+def _package_failed(module_name: str, label: str, exc: BaseException) -> int:
+    """A component folder whose ``__init__.py`` raised: none of its files can be imported.
+
+    It was taken for a folder that does not exist, and the project had no pipelines.
+    """
+    where = module_name.replace(".", os.sep) + f"{os.sep}__init__.py"
+    found = [path for path in (os.path.join(root, where) for root in sys.path) if exists(path)]
+    _load_failed(found[0] if found else where, label, where, exc)
+    return 0
 
 
 def _scan_directory(module_name: str, label: str) -> int:
@@ -53,9 +77,12 @@ def _scan_directory(module_name: str, label: str) -> int:
 
     try:
         package = importlib.import_module(module_name)
-    except ImportError:
-        # Directory doesn't exist or isn't importable — that's fine
-        return 0
+    except ModuleNotFoundError as exc:
+        if exc.name and f"{module_name}.".startswith(f"{exc.name}."):
+            return 0  # the project has no such directory
+        return _package_failed(module_name, label, exc)
+    except (Exception, SystemExit) as exc:
+        return _package_failed(module_name, label, exc)
 
     # __path__ exists for both regular and namespace packages (unlike __file__,
     # which is None for namespace packages).
@@ -80,15 +107,9 @@ def _scan_directory(module_name: str, label: str) -> int:
                     )
                     loaded_count += 1
                     _load_failures.pop(where, None)
-                except Exception as exc:
-                    _load_failures[where] = failure_reason(exc, where)
-                    logger.warning(
-                        "Failed to load %s %s",
-                        label,
-                        display,
-                        exc_info=True,
-                        extra={"event": "component_load_failed"},
-                    )
+                except (Exception, SystemExit) as exc:
+                    # sys.exit() in a script without a __main__ guard stopped the service.
+                    _load_failed(where, label, str(display), exc)
 
     return loaded_count
 

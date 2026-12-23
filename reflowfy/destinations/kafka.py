@@ -414,7 +414,7 @@ class KafkaDestination(BaseDestination):
         values: List[bytes] = []
         for index, record in enumerate(records):
             try:
-                values.append(json.dumps(self._payload(record)).encode("utf-8"))
+                values.append(json.dumps(self._payload(record), allow_nan=False).encode("utf-8"))
             except (TypeError, ValueError) as e:
                 raise ValueError(
                     f"kafka_destination: record {index + 1} of {len(records)} is not JSON "
@@ -520,11 +520,14 @@ class KafkaDestination(BaseDestination):
         return result
 
     def identity_config(self) -> Dict[str, Any]:
-        """``config`` without ``headers`` or ``key``: they describe a message, not where it goes.
+        """``config`` without what does not say where a record goes: ``headers`` and ``key``
+        describe a message, the producer's own settings how it is sent.
 
-        So adding or changing them does not turn records already written into new work.
+        So changing them does not turn records already written into new work. A function
+        among the settings (``partitioner``) did in every process: its repr is an address.
         """
-        return {k: v for k, v in self.config.items() if k not in ("headers", "key")}
+        place = _named_config_keys() - {"headers", "key"}
+        return {k: v for k, v in self.config.items() if k in place}
 
     def span_target(self) -> Dict[str, Any]:
         return {"topic": self.config["topic"]}

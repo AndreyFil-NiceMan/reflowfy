@@ -29,6 +29,7 @@ engine = create_engine(
     **pool_settings(5, 5),
     pool_pre_ping=True,  # Verify connections before using
     echo=False,  # Set to True for SQL query logging
+    hide_parameters=True,  # an error quotes no run's params (credentials among them)
     # Make the server drop this process's sessions soon after it dies (see db_settings).
     connect_args=sync_connect_args(DATABASE_URL),
 )
@@ -46,6 +47,7 @@ def init_db(max_retries: int = 10, retry_delay: float = 2.0) -> None:
     last_err: Exception = RuntimeError("no attempts made")
     for attempt in range(1, max_retries + 1):
         try:
+            _drop_old_schedules()
             Base.metadata.create_all(bind=engine)
             _apply_column_migrations()
             start_index_builder()
@@ -65,6 +67,29 @@ def init_db(max_retries: int = 10, retry_delay: float = 2.0) -> None:
     raise RuntimeError(
         f"Database init failed after {max_retries} attempts: {last_err}"
     ) from last_err
+
+
+def _drop_old_schedules() -> None:
+    """Drop a ``pipeline_schedules`` table of 1.0.33 or older, for ``create_all`` to make.
+
+    Its key was the pipeline alone; now it is (pipeline, schedule). Every schedule query
+    failed on it. Its rows come from the pipelines' code, which the scheduler's start reads.
+    """
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    if not inspector.has_table("pipeline_schedules"):
+        return
+    if any(c["name"] == "schedule_name" for c in inspector.get_columns("pipeline_schedules")):
+        return
+    with engine.begin() as conn:
+        conn.execute(text(f"SET LOCAL lock_timeout = '{MIGRATION_LOCK_TIMEOUT}'"))
+        conn.execute(text("DROP TABLE pipeline_schedules"))
+    logger.warning(
+        "Replaced the pipeline_schedules table of an older version; the schedules are "
+        "read again from the pipelines",
+        extra={"event": "schedules_table_replaced"},
+    )
 
 
 # How long one migration statement may wait for a table lock before giving up.
@@ -179,6 +204,12 @@ def _apply_column_migrations() -> None:
         ("executions", "hooks_finished_at"): (
             "UPDATE executions SET hooks_finished_at = hooks_fired_at "
             "WHERE hooks_fired_at IS NOT NULL"
+        ),
+        # An older version's plan was whole once it had saved the number of jobs: read as
+        # cut short, a run in flight was failed and its remaining jobs cancelled.
+        ("executions", "plan_complete"): (
+            "UPDATE executions SET plan_complete = TRUE WHERE total_jobs > 0 AND EXISTS "
+            "(SELECT 1 FROM jobs WHERE jobs.execution_id = executions.execution_id)"
         ),
         # The ADD COLUMN gave every older row the time of the migration: their last
         # change is when they were started or failed, else when they were asked for.

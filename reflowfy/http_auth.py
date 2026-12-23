@@ -7,7 +7,9 @@ Used by both the API source (sync ``httpx.Client``) and the API destination
 from __future__ import annotations
 
 import base64
-from typing import Dict, Optional
+from typing import Any, Dict, Mapping, Optional
+
+import httpx
 
 
 def build_auth_headers(
@@ -68,3 +70,19 @@ def check_auth_type(auth_type: Optional[str]) -> None:
     """
     if auth_type is not None and auth_type.lower() not in AUTH_TYPES:
         raise ValueError(unknown_auth_type(auth_type))
+
+
+def with_query(url: str, params: Optional[Mapping[str, Any]]) -> str:
+    """``url`` with ``params`` added to the query it already has; a name in both takes the
+    value in ``params``.
+
+    Handed to httpx as ``params=``, they *replace* the URL's own query, an empty mapping
+    included: ``/items?key={id}`` with ``params={"v": 1}`` was sent as ``/items?v=1``.
+    A URL httpx cannot read raises ``ValueError``, without the value (httpx quotes it).
+    """
+    if not params:
+        return url
+    try:
+        return str(httpx.URL(url).copy_merge_params(dict(params)))
+    except httpx.InvalidURL:
+        raise ValueError("the request's URL is not a valid one") from None

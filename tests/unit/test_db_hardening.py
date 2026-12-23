@@ -183,8 +183,10 @@ def test_a_missing_column_is_added_with_a_lock_timeout(monkeypatch):
     database._apply_column_migrations()
 
     adds = [i for i, s in enumerate(engine.statements) if "plan_complete" in s]
-    assert len(adds) == 1
+    assert len(adds) == 2
     assert "lock_timeout" in engine.statements[adds[0] - 1]  # set in the same transaction
+    # Runs an older version had planned are not taken for cut short (total_jobs says so).
+    assert "SET plan_complete = TRUE WHERE total_jobs > 0" in engine.statements[adds[1]]
 
 
 def test_the_sync_states_missing_error_column_is_added(monkeypatch):

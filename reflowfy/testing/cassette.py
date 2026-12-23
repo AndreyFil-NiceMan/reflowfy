@@ -35,6 +35,9 @@ from urllib.parse import urlsplit
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from uuid import UUID
 from typing import (
     Any,
     Awaitable,
@@ -73,6 +76,68 @@ class UnmockedCallError(Exception):
 
 class FixtureError(Exception):
     """A fixture could not be recorded, read or replayed."""
+
+
+# A value a source gives a step that JSON has no form for, as a fixture holds it:
+# ``{"$python": ["Decimal", "19.99"]}``. A step used to be given its text while recording
+# and replaying, so the saved result was not the one of a real run.
+_PYTHON = "$python"
+_FROM_TEXT: Dict[str, Tuple[type, Callable[[Any], str], Callable[[str], Any]]] = {
+    "Decimal": (Decimal, str, Decimal),
+    "datetime": (datetime, datetime.isoformat, datetime.fromisoformat),
+    "date": (date, date.isoformat, date.fromisoformat),
+    "time": (time, time.isoformat, time.fromisoformat),
+    "timedelta": (
+        timedelta,
+        lambda v: str(v // timedelta(microseconds=1)),
+        lambda s: timedelta(microseconds=int(s)),
+    ),
+    "UUID": (UUID, str, UUID),
+    "bytes": (
+        bytes,
+        lambda v: base64.b64encode(v).decode("ascii"),
+        base64.b64decode,
+    ),
+}
+
+
+def to_stored(value: Any, source: str) -> Any:
+    """What a step's own fetch gave it, as JSON :func:`from_stored` reads back as it was."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        mapping = cast(Dict[Any, Any], value)
+        return {key: to_stored(item, source) for key, item in mapping.items()}
+    if isinstance(value, (list, tuple)):
+        return [to_stored(item, source) for item in cast(Sequence[Any], value)]
+    if isinstance(value, (memoryview, bytearray)):
+        value = bytes(cast(bytearray, value))
+    for name, (kind, text, _) in _FROM_TEXT.items():
+        if isinstance(value, kind):
+            return {_PYTHON: [name, text(value)]}
+    raise FixtureError(
+        f"{source}, read by a step, gives a {type(value).__name__}, which a fixture cannot "
+        "hold as it is. Cast the column to text, or freeze the step that reads it "
+        "(--freeze-step)."
+    )
+
+
+def from_stored(value: Any) -> Any:
+    """Inverse of :func:`to_stored`."""
+    if isinstance(value, list):
+        return [from_stored(item) for item in cast(List[Any], value)]
+    if not isinstance(value, dict):
+        return value
+    mapping = cast(Dict[str, Any], value)
+    if mapping.keys() == {_PYTHON}:
+        name, text = mapping[_PYTHON]
+        return _FROM_TEXT[name][2](text)
+    return {key: from_stored(item) for key, item in mapping.items()}
+
+
+def _read(records: Any) -> Any:
+    """A generator's records, read once: the step and the fixture both need them."""
+    return list(cast(Iterator[Any], records)) if isinstance(records, Iterator) else records
 
 
 class RawResponse(NamedTuple):
@@ -531,7 +596,7 @@ class Session:
             queue = self._source_queue.get(key)
             stored = copy.deepcopy(self._next(queue)) if queue else None
         if stored is not None:
-            return literal(stored)
+            return literal(from_stored(stored))
         if self.mode == "replay" and self.strict_sources and self.in_job:
             raise self.refuse(
                 f"a fetch on {key[0]}",
@@ -546,10 +611,10 @@ class Session:
                 {
                     "step": self.current_step,
                     "source": {"type": key[0], "config_hash": key[1]},
-                    "records": records,
+                    "records": to_stored(records, key[0]),
                 }
             )
-        return copy.deepcopy(records)
+        return records
 
     def source_fetch(self, source: Any, fetch: Callable[[], Any]) -> Any:
         """Answer a ``fetch()`` made from inside a step, or let it through."""
@@ -561,7 +626,7 @@ class Session:
         # Its HTTP is part of this call: storing both would only double the file.
         token = _in_source_call.set(True)
         try:
-            records = to_json_safe(fetch())
+            records = _read(fetch())
         finally:
             _in_source_call.reset(token)
         return self._keep_source_records(source, records)
@@ -575,7 +640,7 @@ class Session:
             return await fetch()
         token = _in_source_call.set(True)
         try:
-            records = to_json_safe(await fetch())
+            records = _read(await fetch())
         finally:
             _in_source_call.reset(token)
         return self._keep_source_records(source, records)

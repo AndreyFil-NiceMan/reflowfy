@@ -25,6 +25,7 @@ Every retry is logged (``step_retry``) and counted per step for the job being ru
 """
 
 import asyncio
+import copy
 import logging
 import threading
 import time
@@ -274,6 +275,50 @@ def _next_wait(
         },
     )
     return wait
+
+
+def input_per_attempt(value: T, config: Optional[RetryConfig]) -> Callable[[], T]:
+    """What to call for each attempt's input: ``value``, then a copy of it as it was.
+
+    A step may change its input in place: retried on what the failed attempt had already
+    changed, it applied the change twice.
+    """
+    if config is None or config.max_attempts <= 1:
+        return lambda: value
+    untouched = _copied(value)
+    first = [value]
+    return lambda: first.pop() if first else _copied(untouched)
+
+
+def _copied(value: T) -> T:
+    """A deep copy, in which a value that cannot be copied (a lock, an open client) is the
+    same object: it must not fail a step whose first attempt may well succeed."""
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return cast(T, _copied_around(value, {}))
+
+
+def _copied_around(value: Any, copies: Dict[int, Any]) -> Any:
+    """``copies``: what was copied, by address, for a value that is in it twice or holds itself."""
+    address = id(value)
+    if address in copies:
+        return copies[address]
+    if type(value) is dict:
+        mapping: Dict[Any, Any] = {}
+        copies[address] = mapping
+        for key, item in cast(Dict[Any, Any], value).items():
+            mapping[key] = _copied_around(item, copies)
+        return mapping
+    if type(value) is list:
+        items: List[Any] = []
+        copies[address] = items
+        items.extend(_copied_around(item, copies) for item in cast(List[Any], value))
+        return items
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
 
 
 async def retry_async(

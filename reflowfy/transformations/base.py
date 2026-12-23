@@ -29,7 +29,7 @@ from reflowfy.core.async_utils import (
     run_in_thread,
     wait_for,
 )
-from reflowfy.core.retry import RetryConfig, retry_async, retry_sync
+from reflowfy.core.retry import RetryConfig, input_per_attempt, retry_async, retry_sync
 from reflowfy.core.spans import add_event
 from reflowfy.core.record_steps import (
     count_skip_reason,
@@ -407,10 +407,11 @@ class RecordTransformation(AsyncTransformation):
 
     async def _apply_one(self, index: int, record: Any, runtime_params: Dict[str, Any]) -> Any:
         try:
+            given = input_per_attempt(record, self.retry)
             # Each attempt gets the full timeout. Debug: a line per record is volume;
             # the job's step_retries counts them.
             result = await retry_async(
-                lambda: self._call_one(record, runtime_params),
+                lambda: self._call_one(given(), runtime_params),
                 self.retry,
                 step=self.name,
                 log_level=logging.DEBUG,
@@ -539,8 +540,9 @@ class SyncRecordTransformation(RecordTransformation):
         results: List[Any] = []
         for index, record in enumerate(records):
             try:
+                given = input_per_attempt(record, self.retry)
                 result = retry_sync(
-                    lambda: call_user_code(self.apply_record_sync, record, runtime_params),
+                    lambda: call_user_code(self.apply_record_sync, given(), runtime_params),
                     self.retry,
                     step=self.name,
                     log_level=logging.DEBUG,

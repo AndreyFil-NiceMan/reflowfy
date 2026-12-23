@@ -629,6 +629,77 @@ async def test_dedup_claims_each_slice_as_it_goes(db, db_file, monkeypatch) -> N
     assert db.query(ProcessedRecord).count() == 12
 
 
+async def test_a_parked_job_with_a_duplicate_in_its_last_slice_keeps_every_start(
+    db, db_file, monkeypatch
+) -> None:
+    """define_destination runs again when dedup drops records; what it asked for in the
+    earlier slices was dropped with the call being replaced."""
+    db.add(Job(job_id="other", execution_id="e", job_payload={}, batch_number=1, state="pending"))
+    db.commit()
+    destination = _Sent()
+    _register(monkeypatch, destination)
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0")
+    other = _payload(dedup_check=True)
+    other["source"]["config"]["records"] = [{"id": 11}]
+    assert await _run(db_file, other, job_id="other") is True
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0.05")
+
+    def define_destination(records: Any, params: Any) -> Any:
+        start_pipeline(_PushChild.name, records=[r["id"] for r in records])
+        return destination
+
+    pipeline_registry.get(PIPE).define_destination = define_destination
+    for _ in range(3):
+        assert await _run(db_file, _payload(dedup_check=True)) is True
+    assert _job(db).state == "completed"
+    [row] = db.query(PipelineStart).all()
+    assert sorted(row.records) == list(range(12))  # each once: the saved request has them all
+
+
+@pytest.mark.parametrize("seconds", ["0", "0.05"])
+@pytest.mark.parametrize("per_slice", [False, True])
+async def test_a_retry_after_part_of_a_send_asks_for_the_child_with_every_record(
+    db, db_file, monkeypatch, seconds: str, per_slice: bool
+) -> None:
+    """The records its failed run had sent were left out of the child run's as well."""
+    from reflowfy.core.record_rate import report_sent
+
+    class Partly(_Sent):
+        broken = True
+
+        async def _send_retrying(self, records: Any, metadata: Any) -> None:
+            if self.broken and records[-1]["id"] == 11:
+                self.sent.extend(records[:-1])
+                await report_sent(self, records[:-1], metadata)
+                raise ValueError("the last one")
+            await super()._send_retrying(records, metadata)
+
+    destination = Partly()
+    _register(monkeypatch, destination)
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", seconds)
+
+    def define_destination(records: Any, params: Any) -> Any:
+        start_pipeline(_PushChild.name, records=[r["id"] for r in records])
+        return destination
+
+    pipeline = pipeline_registry.get(PIPE)
+    pipeline.define_destination = define_destination
+    pipeline.transform_per_slice = per_slice
+    for _ in range(4):
+        if _job(db).state != "failed":
+            await _run(db_file, _payload(dedup_check=True))
+            db.expire_all()
+    assert _job(db).state == "failed"
+    destination.broken = False
+    assert JobManager(db).requeue_failed("e")
+    assert await _run(db_file, _payload(dedup_check=True)) is True
+
+    assert _job(db).state == "completed"
+    assert sorted(r["id"] for r in destination.sent) == list(range(12))
+    [row] = db.query(PipelineStart).all()
+    assert sorted(row.records) == list(range(12))
+
+
 async def test_a_wholly_duplicate_last_slice_ends_deduplicated(db, db_file, monkeypatch) -> None:
     db.add(Job(job_id="other", execution_id="e", job_payload={}, batch_number=1, state="pending"))
     db.commit()
@@ -981,7 +1052,8 @@ def test_rate_raise_wakes_parked_work_without_cutting_short_job_retry(db):
     )
     db.commit()
     change_rate_limits(db, "e", {"record_rate_limit": 600})
-    assert _job(db).next_attempt_at is None
+    # Due now, not NULL: its last send may not be marked yet.
+    assert _job(db).next_attempt_at < future - timedelta(minutes=4)
     assert _job(db, "retry").next_attempt_at == future
 
 

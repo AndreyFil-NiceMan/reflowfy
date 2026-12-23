@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, cast
 import httpx
 
 from reflowfy.core.api_auth import auth_headers
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.store.states import ExecutionState
 
 logger = logging.getLogger(__name__)
@@ -175,7 +176,7 @@ class DistributedExecutor:
                     "Run failed for %s with status %d: %s",
                     execution_id,
                     run_response.status_code,
-                    _detail(run_response) or run_response.reason_phrase,
+                    mask_error_text(_detail(run_response) or run_response.reason_phrase),
                     extra={
                         "event": "execution_submit_rejected",
                         "execution_id": execution_id,

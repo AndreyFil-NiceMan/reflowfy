@@ -1174,11 +1174,17 @@ class WorkerExecutor(JobParking):
                     if kept and not isinstance(destination, RecordDestination):
                         held = claimed_for.pop(id(destination), {})
                         await destination.close()
-                        # Starts the first call asked for are replaced by this call's.
-                        drop_current(ORIGIN_DEFINE_DESTINATION)
+                        # Its starts replace the first call's: whoever sent the dropped
+                        # records asked for theirs. Not when that was a failed run of this
+                        # job (its starts were dropped with it), nor for a job parked whole
+                        # (the saved ones cover all its records): the first call's stay.
+                        keep = sent_before or (plan is not None and not plan.untransformed)
+                        if not keep:
+                            drop_current(ORIGIN_DEFINE_DESTINATION)
                         with (
                             pipeline_step("define_destination", pipeline_name),
                             origin_scope(ORIGIN_DEFINE_DESTINATION),
+                            collect_starts(stats.start_depth, None if keep else current_buffer()),
                             job_fetches(),
                         ):
                             # User code: off the loop, like the first call (job_runner).
@@ -1283,6 +1289,7 @@ class WorkerExecutor(JobParking):
                 return await self._park(execution_id, job_id, stats, more, pipeline_name)
 
             stats.success = True
+            stats.delivered_hashes = list(sent_hashes)
             stats.end_time = time.time()
             self._take_starts(stats)
 
@@ -1301,8 +1308,10 @@ class WorkerExecutor(JobParking):
 
             if await self._update_job_in_db(execution_id, job_id, stats):
                 self._report_starts(pipeline_name, stats)
+            if not stats.success:
+                self._drop_starts(pipeline_name, "the job's outcome could not be saved")
 
-            return True
+            return stats.success
 
         except RecordRateStopped as e:
             # /cancel (or a force-fail) ended the execution while this job waited for

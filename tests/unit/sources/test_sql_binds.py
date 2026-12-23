@@ -347,4 +347,4 @@ class TestRound7:
 def test_a_bytea_value_is_its_bytes_not_an_address() -> None:
     from reflowfy.core.serialization import to_json_safe
 
-    assert to_json_safe({"b": memoryview(b"\xde\xad")}) == {"b": str(b"\xde\xad")}
+    assert to_json_safe({"b": memoryview(b"\xde\xad")}) == {"b": "3q0="}  # base64

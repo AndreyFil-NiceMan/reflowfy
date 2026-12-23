@@ -11,6 +11,7 @@ aiokafka rejects, while the destination handled both.
 import os
 import ssl
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Dict, Optional
 
 DEFAULT_BOOTSTRAP_SERVERS = "localhost:9092"
@@ -19,6 +20,14 @@ DEFAULT_WORKER_GROUP = "reflowfy-workers"
 DEFAULT_SASL_PROTOCOL = "SASL_PLAINTEXT"
 DEFAULT_SASL_MECHANISM = "SCRAM-SHA-256"
 TLS_PROTOCOLS = ("SSL", "SASL_SSL")
+
+
+@lru_cache(maxsize=8)
+def _default_ssl_context(cert_file: Optional[str], cert_dir: Optional[str]) -> ssl.SSLContext:
+    """The system CAs, loaded once per process and CA setting (what OpenSSL reads from the
+    environment). Clients are pooled by their arguments, a context being itself: a new one
+    per client meant two new producers for every job, each open until it was idle."""
+    return ssl.create_default_context()
 
 
 def connection_kwargs(
@@ -49,7 +58,9 @@ def connection_kwargs(
     elif security_protocol:
         kwargs["security_protocol"] = security_protocol
     if kwargs.get("security_protocol") in TLS_PROTOCOLS:
-        kwargs["ssl_context"] = ssl_context or ssl.create_default_context()
+        kwargs["ssl_context"] = ssl_context or _default_ssl_context(
+            os.getenv("SSL_CERT_FILE"), os.getenv("SSL_CERT_DIR")
+        )
     return kwargs
 
 

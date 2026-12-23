@@ -11,7 +11,7 @@ import json
 import random
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from enum import Enum, auto
 from typing import (
     Any,
@@ -35,6 +35,7 @@ from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from reflowfy.core.async_utils import run_in_thread
 from reflowfy.core.exceptions import failure_type
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.job_retry import ERROR_HISTORY_MAX, JobRetryConfig, describe_error
 from reflowfy.core.pipeline_starts import child_execution_id
 from reflowfy.execution.content_dedup import (
@@ -51,7 +52,7 @@ from reflowfy.execution.content_dedup import (
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import inject_trace_context
-from reflowfy.store.db_clock import utc_now
+from reflowfy.store.db_clock import utc_in, utc_now
 from reflowfy.store.db_settings import async_connect_args
 from reflowfy.store.db_settings import database_url as env_database_url
 from reflowfy.store.pool_settings import pool_settings
@@ -204,6 +205,7 @@ class JobStore:
             **pool_settings(2, 1),
             pool_pre_ping=True,
             echo=False,
+            hide_parameters=True,
             json_serializer=_write_json,
             json_deserializer=_read_json,
             connect_args=async_connect_args(self.database_url),
@@ -336,7 +338,7 @@ class JobStore:
     ) -> Optional[str]:
         from sqlalchemy import exists, or_, select, update
 
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        now = utc_now()
         paused = exists().where(
             Execution.execution_id == Job.execution_id,
             Execution.state == ExecutionState.PAUSED,
@@ -462,7 +464,7 @@ class JobStore:
                     await db.execute(
                         update(Job)
                         .where(*self._owned(job_id, claim_token))
-                        .values(updated_at=datetime.now(timezone.utc).replace(tzinfo=None))
+                        .values(updated_at=utc_now())
                     )
                     await db.commit()
             except Exception:
@@ -596,6 +598,8 @@ class JobStore:
                         exc_info=True,
                         extra={"event": "job_outcome_not_saved", "attempts": attempt},
                     )
+                    if stats.success and not (stats.parked or _connection_error(e)):
+                        return await self._save_refused_outcome(execution_id, job_id, stats, e)
                     return JobWrite.UNSAVED
                 logger.warning(
                     "Failed to update database (attempt %d), retrying in %.0fs: %s",
@@ -606,6 +610,39 @@ class JobStore:
                 )
                 await asyncio.sleep(delay)
         return JobWrite.UNSAVED  # unreachable: the last attempt returns or logs and returns
+
+    async def _save_refused_outcome(
+        self, execution_id: str, job_id: str, stats: JobStats, error: Exception
+    ) -> JobWrite:
+        """Fail a job whose success PostgreSQL would not store, saying why.
+
+        Left ``running``, it was taken for a dead worker's: sent again JOB_MAX_ATTEMPTS
+        times, then failed as "Worker lost". Not retried: what was refused is refused again.
+        """
+        cause = getattr(error, "orig", None) or error
+        did = "had nothing new to send" if stats.deduplicated else "sent its records"
+        stats.success = stats.deduplicated = False
+        stats.pipeline_starts, stats.started_pipelines = [], {}
+        stats.error_type = failure_type(error)
+        stats.error = mask_error_text(
+            f"The job ran and {did}, but its outcome could not be saved: {cause}"
+        )
+        if stats.delivered_hashes:
+            # As for any failure after the send: when the job runs again it does not send
+            # them again. (The rest, a child run's records, went nowhere: the job's own
+            # claims win them back.)
+            await self._release_claims(stats.delivered_hashes, job_id, stats.delivered_hashes)
+        try:
+            written = await self._write_job_row(execution_id, job_id, stats, None)
+        except Exception:
+            logger.error(
+                "Job not marked failed either",
+                exc_info=True,
+                extra={"event": "job_outcome_not_saved"},
+            )
+            return JobWrite.UNSAVED
+        stats.outcome_saved = written is JobWrite.SAVED
+        return written
 
     async def _write_job_row(
         self,
@@ -622,7 +659,7 @@ class JobStore:
                 from sqlalchemy import delete, null, select, update
 
                 state = stats.stored_state
-                now = datetime.now(timezone.utc).replace(tzinfo=None)
+                now = utc_now()
 
                 # Update job state
                 stats.decide_trace()
@@ -633,7 +670,7 @@ class JobStore:
                 update_data: Dict[str, Any] = {
                     "state": state,
                     "updated_at": now,
-                    "completed_at": utc_now(),  # the database's clock, not this worker's
+                    "completed_at": now,
                     "processed_records": stats_dict.get("records_output", stats.records_output),
                     "stats": storable(stats_dict),
                 }
@@ -644,7 +681,7 @@ class JobStore:
                         completed_at=None,
                         attempts=0,
                         parked_sent=stats.parked_sent,
-                        next_attempt_at=now + timedelta(seconds=stats.resume_in_seconds),
+                        next_attempt_at=utc_in(stats.resume_in_seconds),
                     )
                     if stats.parked_plan is not None:
                         update_data["parked_records"], _ = await asyncio.to_thread(
@@ -658,7 +695,7 @@ class JobStore:
                     update_data.update(
                         completed_at=None,
                         attempts=0,
-                        next_attempt_at=now + timedelta(seconds=retry_in),
+                        next_attempt_at=utc_in(retry_in),
                     )
 
                 if stats.error:
@@ -742,7 +779,7 @@ class JobStore:
                 if stats.pipeline_starts and retry_in is None and stats.success:
                     # The child runs the job asked for, in the transaction that marks it
                     # completed: a job either finished and asked, or did neither.
-                    await self._insert_pipeline_starts(db, execution_id, job_id, stats, now)
+                    await self._insert_pipeline_starts(db, execution_id, job_id, stats)
 
                 await db.commit()
                 logger.debug("Status updated in database", extra={"event": "job_status_saved"})
@@ -784,7 +821,7 @@ class JobStore:
 
     @staticmethod
     async def _insert_pipeline_starts(
-        db: AsyncSession, execution_id: str, job_id: str, stats: JobStats, now: datetime
+        db: AsyncSession, execution_id: str, job_id: str, stats: JobStats
     ) -> None:
         """Add the job's start requests as ``pipeline_starts`` rows (in ``db``'s transaction).
 
@@ -808,7 +845,7 @@ class JobStore:
                 "rate_limit": request.rate_limit,
                 "depth": stats.start_depth + 1,
                 "status": PipelineStartStatus.PENDING,
-                "created_at": now,
+                "created_at": utc_now(),
                 # Named only when there is one: an untraced worker's insert must not need
                 # a column that the manager adds, which may start after it.
                 **carrier,
@@ -975,8 +1012,8 @@ class JobStore:
         (``id()`` of what ``destinations_for`` returned) and record, so the claims of one
         that then fails can be given back alone, less those of the records it wrote.
 
-        Returns (records to send, claimed, whether nothing is left to send because an
-        earlier run of this very job sent some of it). A pair whose hash another job holds was
+        Returns (records to send, claimed, whether an earlier run of this very job sent
+        some of what is left out). A pair whose hash another job holds was
         already written there and is dropped, as is a second record with the same
         identity within this job. A record destination (``@destination(per_record=True)``,
         ``fan_out``) writes each record somewhere of its own, maybe several places:
@@ -1026,7 +1063,8 @@ class JobStore:
             if isinstance(destination, RecordDestination) and len(new_targets) < len(pairs):
                 destination.keep_only(record, new_targets)
             kept.append(record)
-        sent_before = not kept and await any_sent_by_job(self._async_session, hashes, job_id)
+        dropped = len(won) < len(seen)
+        sent_before = dropped and await any_sent_by_job(self._async_session, hashes, job_id)
         return kept, list(won), sent_before
 
     async def _claim_or_wait(
@@ -1093,7 +1131,7 @@ class JobStore:
         stats.end_time = time.time()
 
         async def write() -> Optional[str]:
-            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            now = utc_now()
             async with self._async_session() as db:
                 row = (
                     await db.execute(
@@ -1118,7 +1156,7 @@ class JobStore:
                     "state": JobState.PENDING,
                     "attempts": 0,
                     "updated_at": now,
-                    "next_attempt_at": now + timedelta(seconds=delay),
+                    "next_attempt_at": utc_in(delay),
                     "stats": storable({**saved, "dedup_waits": stats.dedup_waits}),
                 }
                 if ended:

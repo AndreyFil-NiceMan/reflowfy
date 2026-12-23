@@ -1,6 +1,6 @@
 """Job management for ReflowManager."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import (
@@ -20,7 +20,7 @@ from sqlalchemy import (
 )
 from reflowfy.observability.logging import get_logger
 from reflowfy.reflow_manager.job_history import ERROR_TYPE
-from reflowfy.store.db_clock import utc_now
+from reflowfy.store.db_clock import utc_in, utc_now
 from reflowfy.store.models import Execution, Job, JobRecordChunk
 from reflowfy.store.states import ExecutionState, JobState
 
@@ -57,7 +57,7 @@ def retried_jobs(
         Job.state == JobState.FAILED,
     ]
     if error_contains:
-        where.append(Job.error_message.contains(error_contains))
+        where.append(Job.error_message.contains(error_contains, autoescape=True))
     if error_type is not None:
         # "" names no type, and a query string cannot carry a null.
         where.append(ERROR_TYPE == error_type if error_type else ERROR_TYPE.is_(None))
@@ -110,7 +110,7 @@ class JobManager:
         (always at least one): 20 pushed jobs of 20 MB, loaded together, took the manager
         939 MB.
         """
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        now = utc_now()
         postgres = self.db.get_bind().dialect.name == "postgresql"
         # pg_column_size reads the size alone, not the (TOASTed) payload.
         size = (
@@ -158,7 +158,7 @@ class JobManager:
 
     def count_scheduled_retries(self, execution_id: str) -> int:
         """Pending jobs waiting for a ``job_retry`` backoff to pass (not parked ones)."""
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        now = utc_now()
         count: int = (
             self.db.query(func.count())
             .select_from(Job)
@@ -255,7 +255,7 @@ class JobManager:
         claimed it (running) or finished it. dispatched_at is the send time of the
         latest dispatch, which the dispatch lease is measured from.
 
-        ``sent_after``: when the sends began. A worker that ran one of these very
+        ``sent_after``: when the sends began, by the database's clock. A worker that ran one of these very
         messages and failed it may already have scheduled a ``job_retry`` retry (pending
         again, with a ``next_attempt_at`` after that); such a job stays pending — marked
         dispatched it would wait out the dispatch lease instead of its backoff. A due
@@ -265,7 +265,7 @@ class JobManager:
         # or once a second) instead of one commit per job, which was three round trips
         # per job and most of the manager's statements on a large run.
         """
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        now = utc_now()
         self.db.query(Job).filter(Job.job_id.in_(job_ids)).update(
             {"dispatched_at": now}, synchronize_session=False
         )
@@ -401,7 +401,7 @@ class JobManager:
 
     def _cancel_unstarted(self, job_ids: List[str]) -> int:
         """Cancel those of these jobs still unstarted, in one commit."""
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        now = utc_now()
         cancelled = (
             self.db.query(Job)
             .filter(Job.job_id.in_(job_ids), Job.state.in_(JobState.UNSTARTED))
@@ -485,13 +485,15 @@ class JobManager:
                 {
                     "state": JobState.PENDING,
                     "attempts": 0,
-                    "next_attempt_at": None,
+                    # Not NULL: a send of the failed attempt not marked yet
+                    # (mark_jobs_dispatched) would mark this one, which nothing has sent.
+                    "next_attempt_at": utc_now(),
                     "error_message": None,
                     "error_traceback": None,
                     "completed_at": None,
                     # A parked job sends on from its position: its stats so far stay with it.
                     "stats": case((Job.parked_sent.isnot(None), Job.stats), else_=null()),
-                    "updated_at": datetime.now(timezone.utc).replace(tzinfo=None),
+                    "updated_at": utc_now(),
                 },
                 synchronize_session=False,
             )
@@ -520,9 +522,9 @@ class JobManager:
         Returns:
             Counts of jobs ``failed``, ``requeued_running`` and ``requeued_dispatched``.
         """
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        running_cutoff = now - timedelta(seconds=running_lease_seconds)
-        dispatch_cutoff = now - timedelta(seconds=dispatch_lease_seconds)
+        now = utc_now()
+        running_cutoff = utc_in(-running_lease_seconds)
+        dispatch_cutoff = utc_in(-dispatch_lease_seconds)
         stale_running = (
             Job.execution_id == execution_id,
             Job.state == JobState.RUNNING,
@@ -579,7 +581,7 @@ class JobManager:
         """
         update_data: Dict[Any, Any] = {
             "state": state,
-            "updated_at": datetime.now(timezone.utc).replace(tzinfo=None),
+            "updated_at": utc_now(),
         }
 
         if state in JobState.FINISHED:  # deduplicated is finished too
