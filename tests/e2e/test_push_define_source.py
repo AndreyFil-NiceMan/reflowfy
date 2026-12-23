@@ -1,7 +1,7 @@
-"""E2E: a pipeline sends whole records to a push pipeline that fetches by their key.
+"""E2E: a pipeline sends whole records to a push pipeline that fetches by the id in each.
 
-Pipelines: ``test_pipelines/record_key_pipelines.py``, against a real Elasticsearch index
-of this module's own and the mock users API; what arrived is in the mock's
+Pipelines: ``test_pipelines/push_define_source_pipelines.py``, against a real Elasticsearch
+index of this module's own and the mock users API; what arrived is in the mock's
 ``/gaps/{run}/dest`` log.
 """
 
@@ -14,7 +14,7 @@ import httpx
 import pytest
 from elasticsearch import Elasticsearch
 
-from reflowfy import PushPipeline, RuntimeParams, api_destination, console_destination
+from reflowfy import PushPipeline, RuntimeParams, console_destination
 from reflowfy.testing import run_pipeline
 from tests.e2e.conftest import API_URL
 from tests.e2e.polling import POLL_INTERVAL
@@ -37,7 +37,7 @@ def manager() -> Iterator[httpx.Client]:
 
 @pytest.fixture(scope="module")
 def index() -> Iterator[str]:
-    name = f"e2e-record-key-{uuid.uuid4().hex[:8]}"
+    name = f"e2e-push-source-{uuid.uuid4().hex[:8]}"
     es = Elasticsearch(hosts=[ES_URL])
     es.indices.create(index=name, mappings={"properties": {"id": {"type": "keyword"}}})
     for key in "1234":
@@ -89,7 +89,7 @@ def _key() -> str:
 @pytest.mark.parametrize(
     ("reader", "ids"), [("elastic", ["1", "3"]), ("api", ["1", "3"]), ("template", ["1"])]
 )
-def test_the_child_fetches_by_the_key_of_each_record(
+def test_define_source_takes_the_ids_out_of_the_records_it_gets(
     manager: httpx.Client, index: str, reader: str, ids: List[str]
 ) -> None:
     run = _key()
@@ -102,11 +102,19 @@ def test_the_child_fetches_by_the_key_of_each_record(
     assert _arrived(run) == ids
 
 
-def test_the_same_pipeline_runs_with_plain_ids(manager: httpx.Client, index: str) -> None:
+def test_one_record_per_job_is_one_source_per_record(manager: httpx.Client, index: str) -> None:
     run = _key()
-    result = _run(manager, "e2e_key_child", run=run, index=index, records=["2", "4"])
+    records = [{"data": row} for row in ROWS]
+    result = _run(manager, "e2e_key_each", run=run, index=index, records=records)
+    assert result["state"] == "completed" and result["total_jobs"] == 2, result
+    assert _arrived(run) == ["1", "3"]
+
+
+def test_the_form_up_to_1_2_0_still_runs(manager: httpx.Client) -> None:
+    run = _key()
+    result = _run(manager, "e2e_key_old", run=run, records=[{"data": row} for row in ROWS])
     assert result["state"] == "completed", result
-    assert _arrived(run) == ["2", "4"]
+    assert _arrived(run) == ["1", "3"]
 
 
 @pytest.mark.parametrize(
@@ -130,30 +138,29 @@ def test_a_whole_record_where_an_id_belongs_fails_the_run(
     assert _arrived(run) == []
 
 
-def test_records_without_the_key_are_refused_where_they_are_sent(
-    manager: httpx.Client, index: str
-) -> None:
+def test_records_the_target_refuses_are_refused_where_they_are_sent(manager: httpx.Client) -> None:
     run = _key()
     refused = manager.post(
         "/run",
         json={
-            "pipeline_name": "e2e_key_child",
+            "pipeline_name": "e2e_key_checked",
             "runtime_params": {"run": run, "records": [{"data": {"id": 1}}, {"id": 2}]},
         },
     )
     assert refused.status_code in (400, 422), refused.text
-    assert "record 2 of 2: its record_key 'data.id' is missing" in refused.text
+    assert "record 2: no id" in refused.text
 
-    parent = _run(manager, "e2e_key_parent", run=run, index=index, rows=[{"id": None}])
+    parent = _run(manager, "e2e_key_parent", run=run, child="e2e_key_checked", rows=[{"x": 1}])
     assert parent["state"] == "failed", parent
     shown = manager.get(f"/executions/{parent['execution_id']}/errors").text
-    assert "record 1 of 1: its record_key 'data.id' is NoneType" in shown
+    assert "record 1: no id" in shown
     assert parent["child_pipelines"]["runs"] == []
 
 
 def test_refused_records_reach_no_other_destination_of_the_job(manager: httpx.Client) -> None:
     run = _key()
-    parent = _run(manager, "e2e_key_parent", run=run, also=True, rows=[{"id": "1"}, {"x": 2}])
+    sent: Dict[str, Any] = {"child": "e2e_key_checked", "also": True}
+    parent = _run(manager, "e2e_key_parent", run=run, rows=[{"id": "1"}, {"x": 2}], **sent)
     assert parent["state"] == "failed", parent
     assert _arrived(run) == []
 
@@ -162,23 +169,6 @@ def test_refused_records_reach_no_other_destination_of_the_job(manager: httpx.Cl
     assert parent["state"] == "completed", parent
     assert _child(manager, parent)["state"] == "completed"
     assert _arrived(run) == ["1", "1", "3", "3"]
-
-
-def test_a_saved_fixture_masks_a_redacted_key() -> None:
-    from reflowfy.testing.fixtures import record_fixture
-    from tests.e2e.test_pipelines import record_key_pipelines  # registers them
-
-    fixture = record_fixture(
-        record_key_pipelines.E2EKeyFixture.name,
-        params={"records": [{"data": {"id": "a@b.c"}}, {"data": {"id": 2}}]},
-        redact_fields=["data.id"],
-    )
-    masked = record_fixture(
-        record_key_pipelines.E2EKeyFixture.name,
-        params={"records": [{"data": {"id": "a@b.c"}}]},
-        redact_fields=["data"],
-    )
-    assert "a@b.c" not in str([fixture.job_params, fixture.params, masked.job_params])
 
 
 def test_a_target_that_checks_its_records_can_be_a_destination(manager: httpx.Client) -> None:
@@ -193,15 +183,18 @@ def test_a_target_that_checks_its_records_can_be_a_destination(manager: httpx.Cl
 def test_the_pipeline_is_described_without_any_pushed_record() -> None:
     shown = httpx.get(f"{API_URL}/pipelines", timeout=30).json()["pipelines"]
     (child,) = [p for p in shown if p["name"] == "e2e_key_child"]
-    source = child["source"]  # what define_source built, for no keys
+    source = child["source"]  # what define_source built, for no records
     assert source["config"]["base_query"] == {"query": {"terms": {"id": []}}}, child
 
 
-def test_a_record_key_nothing_would_read_is_refused() -> None:
-    with pytest.raises(ValueError, match="sets record_key but no define_source"):
+def test_a_define_source_the_framework_cannot_call_is_refused() -> None:
+    with pytest.raises(
+        TypeError, match=r"must be def define_source\(self, records, runtime_params"
+    ):
 
-        class _Unused(PushPipeline[RuntimeParams]):
-            record_key = "id"
+        class _TooMany(PushPipeline[RuntimeParams]):
+            def define_source(self, records: Any, runtime_params: Any, more: Any) -> Any:
+                return records
 
             def define_transformations(self, records: List[Any], runtime_params: Any) -> Any:
                 return []
@@ -209,29 +202,16 @@ def test_a_record_key_nothing_would_read_is_refused() -> None:
             def define_destination(self, records: List[Any], runtime_params: Any) -> Any:
                 return console_destination()
 
-        _Unused()
-    with pytest.raises(TypeError, match="record_key must be the name of a field"):
-        type("_NoField", (PushPipeline,), {"record_key": ""})
-
-
-@pytest.mark.parametrize("record", [{"data": {}}, "plain"])
-def test_a_template_and_a_missing_field_of_a_pushed_record(record: Any) -> None:
-    """``record_key`` finds a record's field as the destinations' templates do."""
-    in_url = api_destination(f"{MOCK_URL}/x/{{data.id}}", per_record=True)
-    in_query = api_destination(f"{MOCK_URL}/x", per_record=True, params={"id": "{data.id}"})
-    for destination in (in_url, in_query):
-        with pytest.raises(ValueError, match="placeholder {data.id} has no matching field"):
-            destination.check_messages([record])
+        _TooMany()
 
 
 def test_the_test_toolkit_runs_the_jobs_it_is_given() -> None:
-    from tests.e2e.test_pipelines import record_key_pipelines  # registers them
+    from tests.e2e.test_pipelines import push_define_source_pipelines as pipelines
 
-    name = record_key_pipelines.E2EKeyFixture.name
-    assert run_pipeline(name, jobs=[[{"id": 1}]], send=False).ok
-    with pytest.raises(ValueError, match="record 1 of 1: its record_key"):
+    name = pipelines.E2EKeyChecked.name
+    assert run_pipeline(name, jobs=[[{"data": {"id": 1}}]], send=False).ok
+    with pytest.raises(ValueError, match="record 1: no id"):
         run_pipeline(name, records=[{"id": 1}], send=False)
-
     sending: Dict[str, Any] = {"child": name, "rows": [{"id": "7"}]}
-    dry = run_pipeline(record_key_pipelines.E2EKeyParent.name, params=sending, send=False)
+    dry = run_pipeline(pipelines.E2EKeyParent.name, params=sending, send=False)
     assert [start.records for start in dry.started_pipelines] == [[{"data": {"id": "7"}}]]

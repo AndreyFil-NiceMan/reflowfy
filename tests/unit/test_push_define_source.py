@@ -1,4 +1,4 @@
-"""``record_key``: which field of a pushed record is the key ``define_source`` fetches with.
+"""``define_source(records, runtime_params)`` of a PushPipeline: it gets the pushed records.
 
 A pipeline that sends to another one (``pipeline_destination``) pushes whole records,
 ``{"data": {"id": ...}}``. They reached the child's source as if they were ids: the API
@@ -6,7 +6,6 @@ source asked for ``/users/{'data': ...}``, a 404 that is skipped, and Elasticsea
 every key and value in a record as a term.
 """
 
-import json
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
@@ -30,7 +29,6 @@ from reflowfy import (
 )
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.start_buffer import collect_starts
-from reflowfy.execution.content_dedup import compute_record_hash
 from reflowfy.execution.job_runner import (
     plan_slices,
     resolve_destination_async,
@@ -39,8 +37,6 @@ from reflowfy.execution.job_runner import (
 from reflowfy.sources.base import SourceContractError
 from reflowfy.sources.static import StaticSource
 from reflowfy.testing import run_pipeline
-from reflowfy.testing.diff import REDACTED
-from reflowfy.testing.fixtures import record_fixture
 from reflowfy.worker.executor import WorkerExecutor
 
 WHOLE = [{"data": {"id": "a", "friend": "b"}}, {"data": {"id": "c"}}]
@@ -48,12 +44,11 @@ API = "https://api.test"
 
 
 class _Keyed(PushPipeline[RuntimeParams]):
-    name = "ut_record_key"
+    name = "ut_push_source"
     records_per_job = 1
-    record_key = "data.id"
 
-    def define_source(self, runtime_params: Any) -> Any:
-        return mock_source([{"key": k} for k in runtime_params["pushed_keys"]])
+    def define_source(self, records: List[Any], runtime_params: Any) -> Any:
+        return mock_source([{"key": r["data"]["id"]} for r in records])
 
     def define_transformations(self, records: Any, runtime_params: Any) -> Any:
         return []
@@ -63,7 +58,7 @@ class _Keyed(PushPipeline[RuntimeParams]):
 
 
 class _Sender(AbstractPipeline[RuntimeParams]):
-    name = "ut_record_key_sender"
+    name = "ut_push_source_sender"
 
     def define_source(self, runtime_params: Any) -> Any:
         return mock_source([{"id": "a"}, {"id": "c"}])
@@ -78,11 +73,10 @@ class _Sender(AbstractPipeline[RuntimeParams]):
 class _Checked(_Keyed):
     """Reads the pushed records in its own ``validate_parameters``."""
 
-    name = "ut_record_key_checked"
-    record_key = None
+    name = "ut_push_source_checked"
 
-    def define_source(self, runtime_params: Any) -> Any:
-        return mock_source(runtime_params["pushed_records"])
+    def define_source(self, records: List[Any], runtime_params: Any) -> Any:
+        return mock_source(records)
 
     def validate_parameters(self, runtime_params: Any) -> List[str]:
         errors = super().validate_parameters(runtime_params)
@@ -94,7 +88,7 @@ class _Checked(_Keyed):
 class _WithHeader(_Checked):
     """Its check is about the pushed records together: one of them must be the header."""
 
-    name = "ut_record_key_header"
+    name = "ut_push_source_header"
 
     def validate_parameters(self, runtime_params: Any) -> List[str]:
         errors = super().validate_parameters(runtime_params)
@@ -116,7 +110,7 @@ class _Written(BaseDestination):
         return True
 
 
-@transformation("ut_record_key_as_is", per_record=True)
+@transformation("ut_push_source_as_is", per_record=True)
 def _as_is(record: Any, runtime_params: Any) -> Any:
     return record
 
@@ -126,69 +120,57 @@ async def _resolved(chosen: Any, records: List[Any]) -> Any:
     return (await resolve_destination_async(pipeline, records, {}))[1]
 
 
-def _keyed() -> Any:
-    return pipeline_registry.get(_Keyed.name)
+def _with(define_source: Any, **attributes: Any) -> Any:
+    """A push pipeline with this ``define_source``, not registered (its name is the base's)."""
+    return type("Pushed", (_Keyed,), {"define_source": define_source, **attributes})
 
 
-class TestKeys:
-    def test_what_another_pipeline_sends_reaches_define_source_as_plain_keys(self) -> None:
+class TestTheRecordsArriveAsAnArgument:
+    def test_what_another_pipeline_sends_arrives_whole(self) -> None:
         (request,) = run_pipeline(_Sender.name).started_pipelines
         assert request.records == [{"data": {"id": "a"}}, {"data": {"id": "c"}}]
 
         child = run_pipeline(_Keyed.name, records=request.records)
 
-        assert [j.params["pushed_keys"] for j in child.jobs] == [["a"], ["c"]]
+        # records_per_job = 1: define_source is called once per record.
         assert [j.params["pushed_records"] for j in child.jobs] == [[r] for r in request.records]
         assert [r["data"]["key"] for r in child.records] == ["a", "c"]
 
-    def test_a_plain_value_is_its_own_key(self) -> None:
-        assert _keyed().keys_of([7, "x", {"data": {"id": 8}}]) == [7, "x", 8]
-
     @pytest.mark.parametrize(
-        ("records", "message"),
+        "old",
         [
-            ([{"data": {"id": 1}}, {"id": "s3cret"}], r"2 of 2.*'data.id' is missing \(keys: id\)"),
-            ([{"data": {"id": None}}], "1 of 1: its record_key 'data.id' is NoneType"),
-            ([{"data": {"id": {"x": 1}}}], "is dict"),
-            ([[1, 2]], r"is list$"),
+            lambda self, runtime_params: [runtime_params["pushed_records"]],
+            lambda self, runtime_params, extra=None: [runtime_params["pushed_records"]],
+            lambda self, *args: [args[0]["pushed_records"]] if len(args) == 1 else None,
         ],
     )
-    def test_a_record_without_a_key_is_refused_before_the_run(
-        self, records: List[Any], message: str
-    ) -> None:
-        with pytest.raises(ValueError, match=message) as refused:
-            run_pipeline(_Keyed.name, records=records)
-        assert "s3cret" not in str(refused.value)
+    def test_the_form_up_to_1_2_0_gets_the_params(self, old: Any) -> None:
+        assert _with(old)().resolve_source({"pushed_records": [1, 2]}) == [[1, 2]]
 
-    def test_a_description_has_the_empty_keys(self) -> None:
-        assert _keyed().describe_params()["pushed_keys"] == []
-        assert "pushed_keys" not in pipeline_registry.get(_Checked.name).describe_params()
+    def test_the_params_are_the_jobs_own(self) -> None:
+        def define_source(self: Any, records: List[Any], runtime_params: Any) -> Any:
+            runtime_params["seen"] = list(records)
+            records.clear()  # its own list: the job's records stay
+            return mock_source([{"id": 1}])
 
-    def test_the_keys_only_say_which_slice_a_job_is(self) -> None:
-        def hashed(params: Dict[str, Any]) -> Any:
-            return compute_record_hash("p", {"id": 1}, console_destination(), params)
+        planned = _with(define_source, records_per_job=2)().plan_batch({"env": "x"}, [1, 2])
+        assert planned.params == {"env": "x", "pushed_records": [1, 2], "seen": [1, 2]}
 
-        assert hashed({"pushed_keys": [1]}) == hashed({"pushed_keys": [1, 2]})
+    @pytest.mark.parametrize(
+        "wrong", [lambda self: [], lambda self, records, runtime_params, more: []]
+    )
+    def test_one_that_cannot_be_called_is_refused(self, wrong: Any) -> None:
+        with pytest.raises(TypeError, match=r"define_source\(self, records, runtime_params\)"):
+            _with(wrong)()
 
+    def test_a_pipeline_that_is_not_pushed_to_has_no_records_to_give(self) -> None:
+        source = {"define_source": lambda self, records, runtime_params: []}
+        with pytest.raises(TypeError, match=r"must be def define_source\(self, runtime_params\)"):
+            type("NotPushed", (_Sender,), source)()
 
-class TestDeclaration:
-    @pytest.mark.parametrize("key", ["", 5])
-    def test_a_record_key_must_name_a_field(self, key: Any) -> None:
-        with pytest.raises(TypeError, match="record_key must be the name of a field"):
-            type("Bad", (_Keyed,), {"record_key": key})
-
-    def test_a_record_key_without_define_source_is_refused(self) -> None:
-        class _Unused(PushPipeline[RuntimeParams]):
-            record_key = "id"
-
-            def define_transformations(self, records: Any, runtime_params: Any) -> Any:
-                return []
-
-            def define_destination(self, records: Any, runtime_params: Any) -> Any:
-                return console_destination()
-
-        with pytest.raises(ValueError, match="sets record_key but no define_source"):
-            _Unused()
+    def test_a_description_is_of_no_records(self) -> None:
+        described = pipeline_registry.get(_Checked.name).describe_source()
+        assert described is not None and described["config"]["data"] == "0 items"
 
 
 class TestStarting:
@@ -199,8 +181,6 @@ class TestStarting:
             start_pipeline(_Checked.name, records=[{"id": 1}])  # was refused: [None]
             with pytest.raises(PipelineStartError, match="record 2: not an object"):
                 start_pipeline(_Checked.name, records=[{"id": 1}, 5])
-            with pytest.raises(PipelineStartError, match="its record_key 'data.id' is missing"):
-                start_pipeline(_Keyed.name, records=[{"id": 1}])
         assert len(buffer.requests) == 1
 
     async def test_pipeline_destination_validates_them_when_it_sends(self) -> None:
@@ -214,9 +194,11 @@ class TestStarting:
     @pytest.mark.parametrize("retry", [True, False])
     async def test_refused_records_reach_no_other_destination(self, retry: bool) -> None:
         written = _Written({})
-        destination = await _resolved([written, pipeline_destination(_Keyed.name)], [{"id": 1}])
+        destination = await _resolved(
+            [written, pipeline_destination(_WithHeader.name)], [{"id": 1}]
+        )
         send = destination.send_with_retry if retry else destination.send
-        with pytest.raises(PipelineStartError, match="record 1 of 1: its record_key"):
+        with pytest.raises(PipelineStartError, match="no header record"):
             await send([{"id": 1}], {})
         assert written.records == []
 
@@ -227,7 +209,7 @@ class TestStarting:
         written = _Written({})
 
         class _Pipe(_Sender):
-            name = "ut_record_key_limited"
+            name = "ut_push_source_limited"
 
             def define_transformations(self, records: Any, runtime_params: Any) -> Any:
                 return [_as_is]
@@ -252,7 +234,7 @@ class TestStarting:
         assert written.records == []
 
     async def test_an_optional_one_that_refuses_does_not_fail_the_job(self) -> None:
-        child = pipeline_destination(_Keyed.name)
+        child = pipeline_destination(_WithHeader.name)
         records = [{"id": 1}]
         destination = await _resolved(
             fan_out(console_destination(), child, optional=[child]), records
@@ -265,37 +247,10 @@ class TestStarting:
         assert run_pipeline(_Checked.name, jobs=[[{"id": 1}]]).ok
 
 
-class TestFixtures:
-    @pytest.mark.parametrize("field", ["data.id", "data"])
-    def test_a_redacted_key_is_masked_in_the_keys_too(self, field: str) -> None:
-        fixture = record_fixture(
-            _Keyed.name, params={"records": [{"data": {"id": "a@b.c"}}]}, redact_fields=[field]
-        )
-        assert fixture.job_params[0]["pushed_keys"] == [REDACTED]
-        assert "a@b.c" not in json.dumps([fixture.job_params, fixture.params])
-
-    def test_other_keys_are_saved_as_they_are(self) -> None:
-        records = [{"data": {"id": 7, "email": "a@b.c"}}]
-        fixture = record_fixture(_Keyed.name, params={"records": records}, redact_fields=["email"])
-        assert fixture.job_params[0]["pushed_keys"] == [7]
-
-    def test_keys_attached_without_their_records_are_masked(self) -> None:
-        class _Own(_Keyed):
-            name = "ut_record_key_own_jobs"
-
-            def define_jobs(self, runtime_params: Any) -> Any:
-                yield job([{"id": 1}], pushed_keys=["a@b.c"])
-
-        fixture = record_fixture(
-            _Own.name, params={"records": [{"data": {"id": "a@b.c"}}]}, redact_fields=["data.id"]
-        )
-        assert fixture.job_params[0]["pushed_keys"] == [REDACTED]
-
-
 class TestPlanning:
     def test_a_source_is_split_with_its_jobs_own_params(self) -> None:
         source = id_based_api_source(API, "/{{ tenant }}/{id}")
-        planned = list(plan_slices(job(source, pushed_keys=["a", "b"]), {"tenant": "t"}))
+        planned = list(plan_slices(job(source, ids=["a", "b"]), {"tenant": "t"}))
         assert [p.source.config["ids"] for p in planned] == [["a", "b"]]  # was no job at all
 
 
@@ -303,12 +258,9 @@ class TestWholeRecordsWhereAValueBelongs:
     def test_the_api_source_refuses_one(self) -> None:
         with pytest.raises(SourceContractError, match=r"id 2 of 3 .*keys: data") as refused:
             list(id_based_api_source(API, "/users/{id}", ids=["x", *WHOLE]).split({}))
-        assert "record_key" in str(refused.value) and "friend" not in str(refused.value)
-
-    def test_the_api_source_takes_the_keys_by_itself(self) -> None:
-        source = id_based_api_source(API, "/users/{id}")
-        (planned,) = source.split({"pushed_records": WHOLE, "pushed_keys": ["a", "c"]})
-        assert planned.config["ids"] == ["a", "c"]
+        assert "[r['data']['id'] for r in records]" in str(refused.value) and "friend" not in str(
+            refused.value
+        )
 
     @pytest.mark.parametrize(
         "wrap",

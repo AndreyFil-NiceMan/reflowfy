@@ -121,7 +121,7 @@ def takes(function: Callable[..., Any], count: int) -> bool:
     return True
 
 
-def check_signatures(pipeline: object, base: type) -> None:
+def check_signatures(pipeline: object) -> None:
     """Raise ``TypeError`` for a hook the framework could not call.
 
     It used to surface at the first call: every job failed, and an end-of-run hook's
@@ -129,11 +129,15 @@ def check_signatures(pipeline: object, base: type) -> None:
     """
     cls = type(pipeline)
     for hook, count in HOOK_ARGUMENTS.items():
-        if getattr(cls, hook) is getattr(base, hook) or takes(getattr(pipeline, hook), count):
-            continue
+        base = next(
+            c for c in cls.__mro__ if c.__module__.startswith("reflowfy.") and hook in vars(c)
+        )
         names = list(inspect.signature(getattr(base, hook)).parameters)
+        own = len(names) - 1  # a PushPipeline's define_source takes the pushed records too
+        if any(takes(getattr(pipeline, hook), n) for n in {own, count}):
+            continue
         raise TypeError(
-            f"{cls.__name__}.{hook} cannot be called with {count} argument(s): it must be "
+            f"{cls.__name__}.{hook} cannot be called with {own} argument(s): it must be "
             f"def {hook}({', '.join(names)})"
         )
 

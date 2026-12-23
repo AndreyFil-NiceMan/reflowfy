@@ -104,8 +104,7 @@ class IDBasedAPISource(BaseSource):
             endpoint_template: Endpoint path. Include ``{id}`` for per-ID mode
                 (e.g. ``"/users/{id}"``); omit it for batch mode.
             ids: Static list of IDs (``[]``: none). Left out, they come from the runtime
-                params (``pushed_keys`` or ``pushed_records`` on a PushPipeline job, else
-                ``ids``).
+                params (``pushed_records`` on a PushPipeline job, else ``ids``).
             method: HTTP method.
             headers: Custom request headers.
             auth_type: ``"bearer"``, ``"apikey"``, or ``"basic"``.
@@ -185,18 +184,13 @@ class IDBasedAPISource(BaseSource):
     ) -> List[Union[str, int]]:
         """Get all IDs from config or runtime params.
 
-        ``pushed_records`` is a PushPipeline job's share of its pushed records and
-        ``pushed_keys`` their keys (``record_key``); ``ids`` is what a plain AbstractPipeline names its own
-        list (see api_example_pipeline).
+        ``pushed_records`` is a PushPipeline job's share of its pushed records; ``ids``
+        is what a plain AbstractPipeline names its own list (see api_example_pipeline).
         """
         if config["ids"] is not None:  # [] is no ids, not "take the pushed ones"
             ids = config["ids"]
         else:
-            ids = (
-                runtime_params.get("pushed_keys")
-                or runtime_params.get("pushed_records")
-                or runtime_params.get("ids", [])
-            )
+            ids = runtime_params.get("pushed_records") or runtime_params.get("ids", [])
         _refuse_objects(cast(List[Any], ids))
         return cast(List[Union[str, int]], ids)
 

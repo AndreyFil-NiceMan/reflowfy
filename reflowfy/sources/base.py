@@ -305,9 +305,8 @@ class SourceContractError(TypeError):
 
 #: What to do about a whole record where a source takes a value.
 WHOLE_RECORD_HINT = (
-    'In a PushPipeline, set record_key (e.g. record_key = "data.id" for the records of '
-    'another pipeline) and use runtime_params["pushed_keys"]; elsewhere, take the value '
-    "out of the record"
+    "Take the value out of each record, e.g. [r['data']['id'] for r in records] "
+    "for those another pipeline sends"
 )
 
 

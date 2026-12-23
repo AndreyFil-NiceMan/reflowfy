@@ -1,8 +1,9 @@
-"""Distributed E2E pipelines for ``record_key`` (``test_record_key.py``).
+"""Distributed E2E pipelines for ``define_source`` in a PushPipeline
+(``test_push_define_source.py``).
 
 ``dist_key_parent`` generates ``total`` records in jobs of ``per_job`` and sends each job's,
 whole, to a run of ``dist_key_child`` (``pipeline_destination``). The child fetches them
-back by key from the sink's mock users API and
+back by the id in each from the sink's mock users API and
 delivers what it got to the sink channel ``run``.
 """
 
@@ -62,11 +63,14 @@ class DistKeyParent(AbstractPipeline[DistKeyParentParams]):
 class DistKeyChild(PushPipeline[DistKeyParams]):
     name = "dist_key_child"
     records_per_job = 7
-    record_key = "data.id"
 
-    def define_source(self, runtime_params: DistKeyParams) -> BaseSource:
+    def define_source(self, records: List[Any], runtime_params: DistKeyParams) -> BaseSource:
         sink = runtime_params.get("sink_url", SINK)
-        return id_based_api_source(f"{sink}/api/{runtime_params.get('run', 'x')}", "/users/{id}")
+        return id_based_api_source(
+            f"{sink}/api/{runtime_params.get('run', 'x')}",
+            "/users/{id}",
+            ids=[r["data"]["id"] for r in records],
+        )
 
     def define_transformations(self, records: List[Any], runtime_params: DistKeyParams) -> Any:
         return []
@@ -74,7 +78,7 @@ class DistKeyChild(PushPipeline[DistKeyParams]):
     def define_destination(self, records: List[Any], runtime_params: DistKeyParams) -> Any:
         body = {
             "records": [{"id": r["data"]["id"]} for r in records],
-            "pushed_keys": runtime_params.get("pushed_keys"),
+            "pushed": [r["data"]["id"] for r in runtime_params.get("pushed_records", [])],
         }
         sink = runtime_params.get("sink_url", SINK)
         return api_destination(url=f"{sink}/ingest/{runtime_params.get('run', '')}", body=body)

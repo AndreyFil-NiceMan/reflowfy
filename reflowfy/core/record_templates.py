@@ -19,8 +19,7 @@ from typing import Any, Callable, Dict, Optional, cast
 
 PLACEHOLDER = re.compile(r"\{(\w+(?:\.\w+)*)\}")
 
-#: What :func:`lookup` answers for a field the record does not have.
-MISSING = object()
+_MISSING = object()
 
 
 class TemplateError(ValueError):
@@ -44,16 +43,16 @@ def has_placeholders(template: object) -> bool:
 
 
 def lookup(record: Any, path: str) -> Any:
-    """``record[path]``, walking dots through nested dicts; ``MISSING`` when absent."""
+    """``record[path]``, walking dots through nested dicts; ``_MISSING`` when absent."""
     if not isinstance(record, dict):
-        return MISSING
+        return _MISSING
     fields = cast(Dict[str, Any], record)
     if path in fields:
         return fields[path]
     value: Any = fields
     for part in path.split("."):
         if not isinstance(value, dict) or part not in value:
-            return MISSING
+            return _MISSING
         value = cast(Dict[str, Any], value)[part]
     return value
 
@@ -93,7 +92,7 @@ def fill(
 
     def substitute(match: "re.Match[str]") -> str:
         value = lookup(record, match.group(1))
-        if value is MISSING:
+        if value is _MISSING:
             raise _missing(owner, what, match.group(1), index, total)
         if encode is None:
             return str(value)
@@ -121,7 +120,7 @@ def fill_value(value: Any, record: Any, *, owner: str, what: str, index: int, to
     whole = PLACEHOLDER.fullmatch(value)
     if whole:
         found = lookup(record, whole.group(1))
-        if found is MISSING:
+        if found is _MISSING:
             raise _missing(owner, what, whole.group(1), index, total)
         return found
     return fill(value, record, owner=owner, what=what, index=index, total=total)

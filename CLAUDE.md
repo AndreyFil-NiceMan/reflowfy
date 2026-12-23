@@ -308,23 +308,25 @@ Notes:
   (`job_runner._set_pushed_records`) still sets `runtime_params["pushed_records"]` to a deep copy
   of the fetched records, so transformations and `define_destination` read the job's share in
   both modes (the copy stays as pushed while steps change the records). Not when `define_jobs` is overridden: those jobs' records are what it built; it attaches `pushed_records` itself if it wants.
-- **`define_source` implemented:** the pushed records are keys. It is called once per job with a
-  copy of the params holding `pushed_records` (that job's share); the job carries that copy minus
-  `records`. Keys it adds stay with that job. `id_based_api_source` reads `pushed_records` (else
-  its own `ids`).
-- **`record_key = "data.id"`** (with `define_source`) names the field that holds a record's key:
-  `plan_batch` sets `runtime_params["pushed_keys"]`, plain values, so no source has to guess the
-  shape of what was pushed (`pipeline_destination` pushes whole records, `{"data": {...}}`; a
-  plain value is its own key). `validate_parameters` refuses a record without one, at `/run`,
-  `start_pipeline` and `pipeline_destination`: `check_target` validates the target on the real
-  records (while they are unknown, `validate_params_alone`: without the target's own
-  `validate_parameters`), and `RecordDestination._send_groups` asks every required group's
-  `BaseDestination.check_records` before it sends to any: on exactly the records about to go,
-  not when the destination is resolved (a rate-limited job resolves it for a trial slice, and
-  dedup drops records later). A source refuses a whole record where it takes a value
-  (`WHOLE_RECORD_HINT`): API ids, and Elasticsearch `terms`, which reads every key and value
-  inside one as a term. `plan_slices` splits a source with its job's own params. Map:
-  `docs/features/push-record-key.toml`.
+- **`define_source(self, records, runtime_params)` implemented:** the pushed records say what to
+  fetch. It is called once per job with that job's share (`records_per_job = 1`: once per record)
+  and a copy of the params holding it as `pushed_records` too; the job carries that copy minus
+  `records`. Keys it adds stay with that job. `id_based_api_source` without `ids` reads
+  `pushed_records`. Only a PushPipeline's takes the records: every call goes through
+  `_build_source`, which still calls the form up to 1.2.0, `define_source(self, runtime_params)`,
+  when the hook takes one argument (`authoring_checks.check_signatures` accepts both). Type
+  checkers accept only the new form.
+- **Pushed records are passed as they were pushed**; nothing guesses their shape.
+  `pipeline_destination` pushes whole ones, `{"data": {...}}`, so an id is `r["data"]["id"]`. A
+  source refuses a whole record where it takes a value (`WHOLE_RECORD_HINT`): API ids, and
+  Elasticsearch `terms`, which reads every key and value inside one as a term. `check_target`
+  validates the target of a start on the real records (while they are unknown,
+  `validate_params_alone`: without the target's own `validate_parameters`), and
+  `RecordDestination._send_groups` asks every required group's `BaseDestination.check_records`
+  before it sends to any: on exactly the records about to go, not when the destination is
+  resolved (a rate-limited job resolves it for a trial slice, and dedup drops records later).
+  `plan_slices` splits a source with its job's own params. Map:
+  `docs/features/push-define-source.toml`.
 - `define_jobs` overridden: owns the planning, reads `params["records"]`; `define_source` is then
   optional.
 - `records` is validated as a non-empty list; declaring it in `define_parameters()` raises.

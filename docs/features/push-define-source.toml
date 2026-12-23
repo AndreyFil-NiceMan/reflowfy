@@ -1,0 +1,103 @@
+feature = "define_source of a push pipeline gets the pushed records"
+
+[[cover]]
+what = """define_source of a PushPipeline gets the job's pushed records as an argument, like
+define_transformations and define_destination: define_source(self, records, runtime_params). They
+are as they were pushed: whole from another pipeline (pipeline_destination), so the pipeline takes
+the id out of each, where every source used to guess they were ids. records_per_job = 1 calls it
+once per record. The form up to 1.2.0, define_source(self, runtime_params), still runs; one that
+takes neither is refused when the class is built, with the right form in the message."""
+source = [
+    "reflowfy/core/push_pipeline.py",
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/authoring_checks.py",
+    "reflowfy/cli/commands/new_cmd.py",
+]
+unit = [
+    "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_what_another_pipeline_sends_arrives_whole",
+    "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_the_form_up_to_1_2_0_gets_the_params",
+    "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_the_params_are_the_jobs_own",
+    "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_one_that_cannot_be_called_is_refused",
+    "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_a_pipeline_that_is_not_pushed_to_has_no_records_to_give",
+    "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_a_description_is_of_no_records",
+]
+e2e = [
+    "tests/e2e/test_push_define_source.py::test_define_source_takes_the_ids_out_of_the_records_it_gets",
+    "tests/e2e/test_push_define_source.py::test_one_record_per_job_is_one_source_per_record",
+    "tests/e2e/test_push_define_source.py::test_the_form_up_to_1_2_0_still_runs",
+    "tests/e2e/test_push_define_source.py::test_the_pipeline_is_described_without_any_pushed_record",
+    "tests/e2e/test_push_define_source.py::test_a_define_source_the_framework_cannot_call_is_refused",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_push_define_source.py::test_every_worker_fetches_by_the_ids_of_the_records_it_was_sent",
+    "tests/e2e_distributed/test_push_define_source.py::test_records_without_the_id_fail_the_run_that_reads_it",
+]
+
+[cover.observability]
+none = "no new outcome: how a hook is called; an error in it fails the run as before"
+
+[[cover]]
+what = """A whole record where a source takes a value is refused, naming the position and the
+record's keys: in the ids of id_based_api_source (it was put in the URL, a 404 that is skipped)
+and in a terms query of elastic_source (Elasticsearch read every key and value inside as a term
+and returned other documents). A source is split with its job's own params, so a template naming
+one works."""
+source = [
+    "reflowfy/core/record_templates.py",
+    "reflowfy/sources/base.py",
+    "reflowfy/sources/api.py",
+    "reflowfy/sources/elastic.py",
+    "reflowfy/execution/job_runner.py",
+]
+unit = [
+    "tests/unit/test_push_define_source.py::TestPlanning::test_a_source_is_split_with_its_jobs_own_params",
+    "tests/unit/test_push_define_source.py::TestWholeRecordsWhereAValueBelongs::test_the_api_source_refuses_one",
+    "tests/unit/test_push_define_source.py::TestWholeRecordsWhereAValueBelongs::test_elasticsearch_terms_refuse_one",
+    "tests/unit/test_push_define_source.py::TestWholeRecordsWhereAValueBelongs::test_other_terms_are_left_alone",
+]
+e2e = [
+    "tests/e2e/test_push_define_source.py::test_define_source_takes_the_ids_out_of_the_records_it_gets",
+    "tests/e2e/test_push_define_source.py::test_a_whole_record_where_an_id_belongs_fails_the_run",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_push_define_source.py::test_every_worker_fetches_by_the_ids_of_the_records_it_was_sent",
+]
+
+[cover.observability]
+none = "no new outcome: the run or the job fails as for any error in define_source, with the reason in its message"
+
+[[cover]]
+what = """start_pipeline and pipeline_destination check the target on the real records. Its
+validate_parameters got a placeholder ([None]), so one that reads the records refused every
+start; pipeline_destination, built before they are known, checks exactly the
+records it is about to get, before any of the job's destinations is sent to (an optional one:
+in its own send). Not earlier: a rate-limited job resolves its destination on a trial slice."""
+source = [
+    "reflowfy/destinations/base.py",
+    "reflowfy/destinations/record.py",
+    "reflowfy/testing/runner.py",
+    "reflowfy/core/pipeline_starts.py",
+    "reflowfy/destinations/pipeline.py",
+]
+unit = [
+    "tests/unit/test_push_define_source.py::TestStarting::test_start_pipeline_validates_the_real_records",
+    "tests/unit/test_push_define_source.py::TestStarting::test_pipeline_destination_validates_them_when_it_sends",
+    "tests/unit/test_push_define_source.py::TestStarting::test_refused_records_reach_no_other_destination",
+    "tests/unit/test_push_define_source.py::TestStarting::test_a_trial_slice_of_a_limited_job_is_not_what_is_checked",
+    "tests/unit/test_push_define_source.py::TestStarting::test_records_dedup_left_are_checked_before_any_send",
+    "tests/unit/test_push_define_source.py::TestStarting::test_an_optional_one_that_refuses_does_not_fail_the_job",
+    "tests/unit/test_push_define_source.py::TestStarting::test_a_test_that_supplies_the_jobs_is_not_refused_for_a_placeholder",
+]
+e2e = [
+    "tests/e2e/test_push_define_source.py::test_the_test_toolkit_runs_the_jobs_it_is_given",
+    "tests/e2e/test_transform_per_slice.py::test_a_job_sending_to_a_pipeline_is_not_sliced",
+    "tests/e2e/test_push_define_source.py::test_a_target_that_checks_its_records_can_be_a_destination",
+    "tests/e2e/test_push_define_source.py::test_refused_records_reach_no_other_destination_of_the_job",
+    "tests/e2e/test_push_define_source.py::test_records_the_target_refuses_are_refused_where_they_are_sent",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_push_define_source.py::test_every_worker_fetches_by_the_ids_of_the_records_it_was_sent",
+]
+
+[cover.observability]
+none = "no new outcome: a refused start is the existing PipelineStartError that fails the job"

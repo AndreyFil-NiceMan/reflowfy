@@ -1,12 +1,13 @@
-"""E2E pipelines for ``record_key`` (``tests/e2e/test_record_key.py``).
+"""E2E pipelines for ``define_source`` in a PushPipeline (``tests/e2e/test_push_define_source.py``).
 
 - ``e2e_key_parent``: sends ``rows`` to ``e2e_key_child`` with ``pipeline_destination``,
   so whole records, ``{"data": {...}}``.
-- ``e2e_key_child``: a PushPipeline with ``record_key = "data.id"``. ``reader`` says what
-  ``define_source`` fetches with the keys: ``elastic`` (a ``terms`` query), ``template``
-  (a query template naming a pushed key, scored by a script), ``api`` (one request per key, ids left out);
+- ``e2e_key_child``: takes the ids out of the records ``define_source`` gets. ``reader``
+  says what it fetches with them: ``elastic`` (a ``terms`` query), ``template`` (a query
+  template naming a pushed record, scored by a script), ``api`` (one request per id);
   ``whole_elastic`` / ``whole_api`` hand the source the whole records, a mistake.
-- ``e2e_key_fixture``: the child with a source that needs no service.
+- ``e2e_key_each``: the same, one record and so one ``define_source`` call per job.
+- ``e2e_key_old``: ``define_source(self, runtime_params)``, the form up to 1.2.0.
 - ``e2e_key_checked``: its own ``validate_parameters`` reads the pushed records.
 """
 
@@ -37,7 +38,7 @@ MOCK_BASE = os.getenv("MOCK_HTTP_URL", "http://reflofy-e2e-mock-http:8091/webhoo
 
 class KeyParams(RuntimeParams, total=False):
     run: Annotated[NotRequired[str], Param(default="x")]
-    index: Annotated[NotRequired[str], Param(default="e2e-record-key")]
+    index: Annotated[NotRequired[str], Param(default="e2e-push-source")]
     reader: Annotated[NotRequired[str], Param(default="elastic")]
 
 
@@ -70,31 +71,31 @@ class E2EKeyParent(AbstractPipeline[KeyParentParams]):
 
 class E2EKeyChild(PushPipeline[KeyParams]):
     name = "e2e_key_child"
-    record_key = "data.id"
 
-    def define_source(self, runtime_params: KeyParams) -> BaseSource:
+    def define_source(self, records: List[Any], runtime_params: KeyParams) -> BaseSource:
         reader = runtime_params.get("reader", "elastic")
-        whole = runtime_params.get("pushed_records", [])
-        if reader == "api":
-            return id_based_api_source(API_URL, "/users/{id}")
         if reader == "whole_api":
-            return id_based_api_source(API_URL, "/users/{id}", ids=whole)
-        query: Dict[str, Any] = {"terms": {"id": runtime_params.get("pushed_keys", [])}}
+            return id_based_api_source(API_URL, "/users/{id}", ids=records)
         if reader == "whole_elastic":
-            query = {"bool": {"filter": [{"terms": {"id": whole}}]}}
+            query: Dict[str, Any] = {"bool": {"filter": [{"terms": {"id": records}}]}}
+        else:
+            ids = [r["data"]["id"] for r in records]
+            if reader == "api":
+                return id_based_api_source(API_URL, "/users/{id}", ids=ids)
+            query = {"terms": {"id": ids}}
         if reader == "template":
             # A script's params and an aggregation may hold lists of objects of their own.
             params = {"terms": {"weights": [{"times": 2}]}}
             script = {"source": "params.terms.weights[0].times", "params": params}
-            found = {"term": {"id": "{{ pushed_keys[0] }}"}}
+            found = {"term": {"id": "{{ pushed_records[0].data.id }}"}}
             query = {"script_score": {"query": found, "script": script}}
             by_id = {"terms": {"field": "id", "order": [{"_count": "desc"}]}}
             return elastic_source(
                 url=ES_URL,
-                index=runtime_params.get("index", "e2e-record-key"),
+                index=runtime_params.get("index", "e2e-push-source"),
                 base_query={"query": query, "aggs": {"by_id": by_id}},
             )
-        index = runtime_params.get("index", "e2e-record-key")
+        index = runtime_params.get("index", "e2e-push-source")
         return elastic_source(url=ES_URL, index=index, base_query={"query": query})
 
     def define_transformations(self, records: List[Any], runtime_params: KeyParams) -> Any:
@@ -104,14 +105,19 @@ class E2EKeyChild(PushPipeline[KeyParams]):
         return _sent(runtime_params)
 
 
+class E2EKeyEach(E2EKeyChild):
+    name = "e2e_key_each"
+    records_per_job = 1
+
+
 class E2EKeyChecked(PushPipeline[KeyParams]):
     name = "e2e_key_checked"
 
     def validate_parameters(self, runtime_params: KeyParams) -> List[str]:
         errors = super().validate_parameters(runtime_params)
         records = runtime_params.get("records") or []
-        bad = [i for i, r in enumerate(records, 1) if not isinstance(r, dict) or "data" not in r]
-        return errors + [f"record {i}: no data" for i in bad]
+        bad = [i for i, r in enumerate(records, 1) if not r.get("data", {}).get("id")]
+        return errors + [f"record {i}: no id" for i in bad]
 
     def define_transformations(self, records: List[Any], runtime_params: KeyParams) -> Any:
         return []
@@ -120,12 +126,13 @@ class E2EKeyChecked(PushPipeline[KeyParams]):
         return _sent(runtime_params)
 
 
-class E2EKeyFixture(PushPipeline[KeyParams]):
-    name = "e2e_key_fixture"
-    record_key = "data.id"
+class E2EKeyOld(PushPipeline[KeyParams]):
+    name = "e2e_key_old"
 
-    def define_source(self, runtime_params: KeyParams) -> BaseSource:
-        return mock_source([{"found": True} for _ in runtime_params.get("pushed_keys", [])])
+    def define_source(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, runtime_params: KeyParams
+    ) -> BaseSource:
+        return mock_source([r["data"] for r in runtime_params.get("pushed_records", [])])
 
     def define_transformations(self, records: List[Any], runtime_params: KeyParams) -> Any:
         return []

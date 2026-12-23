@@ -6,10 +6,13 @@ from the mock API's POST /users/batch endpoint. Every 10 IDs are grouped
 into a single POST request so define_source is called once per batch.
 """
 
+from typing import Any, List
+
 from typing_extensions import Annotated, NotRequired
 
 from reflowfy import (
     BaseDestination,
+    BaseSource,
     PushPipeline,
     Param,
     Records,
@@ -46,14 +49,13 @@ class E2EPushAPIBatchPipelineTest(PushPipeline[PushApiBatchParams]):
     rate_limit = 1200  # jobs per minute
     records_per_job = 10
 
-    def define_source(self, runtime_params):
-        pushed_records = runtime_params.get("pushed_records", [])
+    def define_source(self, records: List[Any], runtime_params: PushApiBatchParams) -> BaseSource:
         return e2e_id_based_api(
             endpoint_template="/users/batch",
-            ids=pushed_records,
+            ids=records,
             method="POST",
             batch_size=runtime_params.get("batch_size", 5),
-            body={"ids": pushed_records},
+            body={"ids": records},
             response_key="users",
         )
 

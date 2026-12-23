@@ -10,6 +10,7 @@ from typing_extensions import Annotated, NotRequired
 
 from reflowfy import (
     BaseDestination,
+    BaseSource,
     PushPipeline,
     Param,
     Records,
@@ -44,8 +45,7 @@ class E2EPushPipelineTest(PushPipeline[PushTestParams]):
     rate_limit = 3000  # jobs per minute
     records_per_job = 1  # one job per pushed ID
 
-    def define_source(self, runtime_params):
-        pushed_records = runtime_params.get("pushed_records", [])
+    def define_source(self, records: Records, runtime_params: PushTestParams) -> BaseSource:
         records_per_id = runtime_params.get("records_per_id", 10)
         data = [
             {
@@ -54,7 +54,7 @@ class E2EPushPipelineTest(PushPipeline[PushTestParams]):
                 "value": f"data_for_{key}_{i}",
                 "index": i,
             }
-            for key in pushed_records
+            for key in records
             for i in range(records_per_id)
         ]
         return e2e_mock(data=data, batch_size=5)
@@ -92,16 +92,15 @@ class E2EPushBatchPipelineTest(PushPipeline[PushBatchTestParams]):
     rate_limit = 3000  # jobs per minute
     records_per_job = 2
 
-    def define_source(self, runtime_params):
-        pushed_records = runtime_params.get("pushed_records", [])
+    def define_source(self, records: Records, runtime_params: PushBatchTestParams) -> BaseSource:
         records_per_id = runtime_params.get("records_per_id", 5)
         data = [
             {
                 "id": f"{key}_record_{i}",
                 "entity_id": key,
-                "batch_ids": pushed_records,
+                "batch_ids": records,
             }
-            for key in pushed_records
+            for key in records
             for i in range(records_per_id)
         ]
         return e2e_mock(data=data, batch_size=5)

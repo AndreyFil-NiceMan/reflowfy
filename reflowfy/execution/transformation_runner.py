@@ -281,7 +281,7 @@ async def per_record_steps(
         return steps, written
 
     try:
-        for key in ("records", "pushed_records", "pushed_keys"):
+        for key in ("records", "pushed_records"):
             if key in runtime_params:
                 pushed[key] = copy.deepcopy(runtime_params[key])
         # Questions, not runs: starts they ask for are dropped with this buffer.

@@ -109,9 +109,8 @@ class PushedKeys(PushPipeline[RuntimeParams]):
     name = "pushed_keys"
     records_per_job = 2
 
-    def define_source(self, runtime_params: RuntimeParams) -> Any:
-        keys = runtime_params.get("pushed_records") or []
-        return mock_source([{"key": k, "looked_up": True} for k in keys])
+    def define_source(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        return mock_source([{"key": k, "looked_up": True} for k in records])
 
     def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
         return [record_seen]
