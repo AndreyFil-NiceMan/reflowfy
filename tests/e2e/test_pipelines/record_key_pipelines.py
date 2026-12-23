@@ -4,7 +4,7 @@
   so whole records, ``{"data": {...}}``.
 - ``e2e_key_child``: a PushPipeline with ``record_key = "data.id"``. ``reader`` says what
   ``define_source`` fetches with the keys: ``elastic`` (a ``terms`` query), ``template``
-  (a query template naming a pushed key), ``api`` (one request per key, ids left out);
+  (a query template naming a pushed key, scored by a script), ``api`` (one request per key, ids left out);
   ``whole_elastic`` / ``whole_api`` hand the source the whole records, a mistake.
 - ``e2e_key_fixture``: the child with a source that needs no service.
 - ``e2e_key_checked``: its own ``validate_parameters`` reads the pushed records.
@@ -83,7 +83,17 @@ class E2EKeyChild(PushPipeline[KeyParams]):
         if reader == "whole_elastic":
             query = {"bool": {"filter": [{"terms": {"id": whole}}]}}
         if reader == "template":
-            query = {"term": {"id": "{{ pushed_keys[0] }}"}}
+            # A script's params and an aggregation may hold lists of objects of their own.
+            params = {"terms": {"weights": [{"times": 2}]}}
+            script = {"source": "params.terms.weights[0].times", "params": params}
+            found = {"term": {"id": "{{ pushed_keys[0] }}"}}
+            query = {"script_score": {"query": found, "script": script}}
+            by_id = {"terms": {"field": "id", "order": [{"_count": "desc"}]}}
+            return elastic_source(
+                url=ES_URL,
+                index=runtime_params.get("index", "e2e-record-key"),
+                base_query={"query": query, "aggs": {"by_id": by_id}},
+            )
         index = runtime_params.get("index", "e2e-record-key")
         return elastic_source(url=ES_URL, index=index, base_query={"query": query})
 

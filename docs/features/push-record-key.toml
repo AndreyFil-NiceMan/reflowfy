@@ -28,6 +28,10 @@ unit = [
     "tests/unit/test_push_record_key.py::TestDeclaration::test_a_record_key_without_define_source_is_refused",
 ]
 e2e = [
+    "tests/e2e/test_record_key.py::test_the_pipeline_is_described_without_any_pushed_record",
+    "tests/e2e/test_record_key.py::test_a_record_key_nothing_would_read_is_refused",
+    "tests/e2e/test_record_key.py::test_a_template_and_a_missing_field_of_a_pushed_record",
+    "tests/e2e/test_transform_per_slice.py::test_a_job_sending_to_a_pipeline_is_not_sliced",
     "tests/e2e/test_record_key.py::test_the_child_fetches_by_the_key_of_each_record",
     "tests/e2e/test_record_key.py::test_the_same_pipeline_runs_with_plain_ids",
     "tests/e2e/test_record_key.py::test_a_saved_fixture_masks_a_redacted_key",
@@ -94,6 +98,8 @@ unit = [
     "tests/unit/test_push_record_key.py::TestStarting::test_a_test_that_supplies_the_jobs_is_not_refused_for_a_placeholder",
 ]
 e2e = [
+    "tests/e2e/test_record_key.py::test_the_test_toolkit_runs_the_jobs_it_is_given",
+    "tests/e2e/test_transform_per_slice.py::test_a_job_sending_to_a_pipeline_is_not_sliced",
     "tests/e2e/test_record_key.py::test_a_target_that_checks_its_records_can_be_a_destination",
     "tests/e2e/test_record_key.py::test_refused_records_reach_no_other_destination_of_the_job",
     "tests/e2e/test_record_key.py::test_records_without_the_key_are_refused_where_they_are_sent",

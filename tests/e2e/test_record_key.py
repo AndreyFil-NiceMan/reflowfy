@@ -14,6 +14,9 @@ import httpx
 import pytest
 from elasticsearch import Elasticsearch
 
+from reflowfy import PushPipeline, RuntimeParams, api_destination, console_destination
+from reflowfy.testing import run_pipeline
+from tests.e2e.conftest import API_URL
 from tests.e2e.polling import POLL_INTERVAL
 
 MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
@@ -185,3 +188,50 @@ def test_a_target_that_checks_its_records_can_be_a_destination(manager: httpx.Cl
     assert parent["state"] == "completed", parent
     assert _child(manager, parent)["state"] == "completed"
     assert _arrived(run) == ["1", "3"]
+
+
+def test_the_pipeline_is_described_without_any_pushed_record() -> None:
+    shown = httpx.get(f"{API_URL}/pipelines", timeout=30).json()["pipelines"]
+    (child,) = [p for p in shown if p["name"] == "e2e_key_child"]
+    source = child["source"]  # what define_source built, for no keys
+    assert source["config"]["base_query"] == {"query": {"terms": {"id": []}}}, child
+
+
+def test_a_record_key_nothing_would_read_is_refused() -> None:
+    with pytest.raises(ValueError, match="sets record_key but no define_source"):
+
+        class _Unused(PushPipeline[RuntimeParams]):
+            record_key = "id"
+
+            def define_transformations(self, records: List[Any], runtime_params: Any) -> Any:
+                return []
+
+            def define_destination(self, records: List[Any], runtime_params: Any) -> Any:
+                return console_destination()
+
+        _Unused()
+    with pytest.raises(TypeError, match="record_key must be the name of a field"):
+        type("_NoField", (PushPipeline,), {"record_key": ""})
+
+
+@pytest.mark.parametrize("record", [{"data": {}}, "plain"])
+def test_a_template_and_a_missing_field_of_a_pushed_record(record: Any) -> None:
+    """``record_key`` finds a record's field as the destinations' templates do."""
+    in_url = api_destination(f"{MOCK_URL}/x/{{data.id}}", per_record=True)
+    in_query = api_destination(f"{MOCK_URL}/x", per_record=True, params={"id": "{data.id}"})
+    for destination in (in_url, in_query):
+        with pytest.raises(ValueError, match="placeholder {data.id} has no matching field"):
+            destination.check_messages([record])
+
+
+def test_the_test_toolkit_runs_the_jobs_it_is_given() -> None:
+    from tests.e2e.test_pipelines import record_key_pipelines  # registers them
+
+    name = record_key_pipelines.E2EKeyFixture.name
+    assert run_pipeline(name, jobs=[[{"id": 1}]], send=False).ok
+    with pytest.raises(ValueError, match="record 1 of 1: its record_key"):
+        run_pipeline(name, records=[{"id": 1}], send=False)
+
+    sending: Dict[str, Any] = {"child": name, "rows": [{"id": "7"}]}
+    dry = run_pipeline(record_key_pipelines.E2EKeyParent.name, params=sending, send=False)
+    assert [start.records for start in dry.started_pipelines] == [[{"data": {"id": "7"}}]]
