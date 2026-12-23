@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.exc import OperationalError, PendingRollbackError
+from sqlalchemy.exc import DataError, OperationalError, PendingRollbackError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -311,6 +311,21 @@ def test_a_resume_waits_the_database_out(db, registry, monkeypatch, waits, caplo
     assert _row(db).state == "completed"
     assert waits[:2] == [5, 10]
     assert _events(caplog).count("resume_db_error") == 2
+
+
+def test_a_value_postgres_refuses_is_not_waited_out(db, registry, monkeypatch, waits) -> None:
+    """The same statement is refused every time: the run was tried again for ever."""
+    refused = DataError("UPDATE …", {}, Exception("value out of range"))
+    _execution(db)
+    _jobs(db, "pending")
+    with monkeypatch.context() as patched:
+        _failing_first(patched, ExecutionManager, "get_execution", refused)
+        with pytest.raises(DataError):
+            _runner(db).resume_execution("e")
+    _failing_first(monkeypatch, PipelineRunner, "_drive_step", refused)
+    with pytest.raises(DataError):
+        asyncio.run(_runner(db)._drive_async("e", "p", None, "me"))
+    assert waits == []
 
 
 def test_a_resume_with_nothing_left_settles_on_the_counts_it_read(db, registry, monkeypatch):

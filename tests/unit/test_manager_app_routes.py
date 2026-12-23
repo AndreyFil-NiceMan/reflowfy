@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Literal, Optional
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import Annotated, NotRequired, Required
 
@@ -27,7 +28,6 @@ from reflowfy.reflow_manager.database import get_db
 from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.store.models import Base, Execution, Job, PipelineSchedule
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
-from reflowfy.reflow_manager.pipeline_scheduler import PipelineScheduler
 from reflowfy.sources.static import StaticSource
 
 _REAL_ON_THREAD_OF_ITS_OWN = start_module.on_thread_of_its_own
@@ -136,7 +136,6 @@ def background(monkeypatch) -> Dict[str, List[Any]]:
 def client(factory, monkeypatch, background):
     monkeypatch.setenv("EXECUTION_MODE", "local")
     monkeypatch.setattr(app_module, "SessionLocal", factory)
-    monkeypatch.setattr(app_module, "get_pipeline_scheduler", lambda: None)
 
     def db_override():
         session = factory()
@@ -537,48 +536,26 @@ def test_run_unexpected_error_is_500(client, monkeypatch):
     assert "kafka config exploded" in response.json()["detail"]
 
 
-def test_run_resets_the_schedule_of_a_scheduled_pipeline(client, db, monkeypatch):
-    scheduler = PipelineScheduler(pipeline_runner_factory=lambda: None)  # never started
-    monkeypatch.setattr(app_module, "get_pipeline_scheduler", lambda: scheduler)
-    before = _now()
-    due = before - timedelta(seconds=1)
-    for name, next_run_at in (("hourly", before + timedelta(days=1)), ("due", due)):
-        db.add(
-            PipelineSchedule(
-                pipeline_name=SCHEDULED,
-                schedule_name=name,
-                cron_expression="0 * * * *",
-                runtime_params={},
-                next_run_at=next_run_at,
-            )
+def test_a_manual_run_leaves_the_schedules_as_they_are(client, db):
+    """The next cron time after a manual run is the one already stored: writing it again
+    only claimed that the schedule had fired."""
+    due = _now() - timedelta(seconds=1)
+    db.add(
+        PipelineSchedule(
+            pipeline_name=SCHEDULED,
+            schedule_name="due",
+            cron_expression="0 * * * *",
+            runtime_params={},
+            next_run_at=due,
         )
+    )
     db.commit()
 
     assert client.post("/run", json={"pipeline_name": SCHEDULED}).status_code == 202
 
     db.expire_all()
-    row = db.query(PipelineSchedule).filter_by(schedule_name="hourly").one()
-    assert row.last_triggered_at is not None and row.last_triggered_at >= before
-    assert row.next_run_at > before  # pushed to the next hour after the manual run
-    assert row.next_run_at <= before + timedelta(hours=1, minutes=1)
-    # The one already due stays due: its cron run has not started, and used to be lost.
-    waiting = db.query(PipelineSchedule).filter_by(schedule_name="due").one()
-    assert (waiting.next_run_at, waiting.last_triggered_at) == (due, None)
-
-
-def test_run_does_not_touch_schedules_of_an_unscheduled_pipeline(client, monkeypatch):
-    class _Recorder:
-        def __init__(self) -> None:
-            self.calls: List[Any] = []
-
-        def reset_schedule(self, *args: Any, **kwargs: Any) -> None:
-            self.calls.append(args)
-
-    recorder = _Recorder()
-    monkeypatch.setattr(app_module, "get_pipeline_scheduler", lambda: recorder)
-    response = client.post("/run", json={"pipeline_name": PIPE, "runtime_params": {"env": "dev"}})
-    assert response.status_code == 202
-    assert recorder.calls == []
+    row = db.query(PipelineSchedule).filter_by(schedule_name="due").one()
+    assert (row.next_run_at, row.last_triggered_at) == (due, None)
 
 
 @pytest.mark.parametrize(
@@ -1364,3 +1341,56 @@ def test_listing_more_executions_takes_no_more_queries(client, listed):
     finally:
         event.remove(engine, "before_cursor_execute", seen)
     assert taken[4] == taken[1], statements
+
+
+# ----- low faults of the 2026-12-23 bug hunt ------------------------------------------
+
+
+def test_an_execution_id_too_long_for_its_rate_bucket_is_422(client):
+    """The run waited for ever: its bucket's name was refused at every start."""
+    longest = 255 - len(f"{PIPE}::records")
+    body = {"pipeline_name": PIPE, "runtime_params": {"env": "dev"}}
+    refused = client.post("/run", json={**body, "execution_id": "x" * (longest + 1)})
+    assert refused.status_code == 422
+    assert f"at most {longest} fit" in refused.text
+    assert client.post("/run", json={**body, "execution_id": "x" * longest}).status_code == 202
+    assert client.post("/run", json={**body, "execution_id": "a\x00b"}).status_code == 422
+
+
+def test_a_run_the_database_cannot_hold_is_422(client, monkeypatch):
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise DataError("INSERT …", {}, Exception("invalid input syntax for type json\nDETAIL: x"))
+
+    monkeypatch.setattr(ReflowManager, "create_execution", refuse)
+    answer = client.post("/run", json={"pipeline_name": PIPE, "runtime_params": {"env": "dev"}})
+    assert answer.status_code == 422
+    assert answer.json()["detail"] == (
+        "The run cannot be stored: invalid input syntax for type json"
+    )
+
+
+def test_a_run_opened_again_keeps_its_requeued_jobs(db):
+    """The end of a run cancelled its unstarted jobs after /retry-failed had requeued them."""
+    db.add(Execution(execution_id="e", pipeline_name=PIPE, state="failed"))
+    db.add(Job(job_id="j", execution_id="e", state="failed", job_payload={}))
+    db.commit()
+    manager = ReflowManager(db, execution_mode="local")
+
+    assert manager.retry_failed("e", None, None) == (1, True)
+    assert manager.job_manager.cancel_unstarted_jobs("e", only_if_ended=True) == 0
+    assert db.query(Job).one().state == "pending"
+    assert manager.retry_failed("e", None, None) == (0, False)  # nothing failed any more
+    assert manager.job_manager.cancel_unstarted_jobs("e") == 1
+
+
+def test_a_value_refused_for_good_ends_the_resumed_run(factory, db, monkeypatch):
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise DataError("INSERT …", {}, Exception("value too long"))
+
+    db.add(Execution(execution_id="e", pipeline_name=PIPE, state="running", plan_complete=True))
+    db.commit()
+    monkeypatch.setattr(app_module, "SessionLocal", factory)
+    monkeypatch.setattr(PipelineRunner, "resume_execution", refuse)
+    app_module._resume_execution_sync("e")
+    db.expire_all()
+    assert db.query(Execution).one().state == "failed"

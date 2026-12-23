@@ -175,7 +175,7 @@ class TestKafka:
 
         monkeypatch.setattr(kafka_lag, "partition_lags", lags)
 
-        component = await sh.kafka_component({"bootstrap_servers": "k"}, "reflow.jobs", "g")
+        component = await sh.kafka_component(lambda: {"bootstrap_servers": "k"}, "reflow.jobs", "g")
 
         assert component["lag"] == 1205
         assert component["partitions"] == [
@@ -194,7 +194,7 @@ class TestKafka:
 
         monkeypatch.setattr(kafka_lag, "partition_lags", lags)
 
-        component = await sh.kafka_component({}, "t", "g")
+        component = await sh.kafka_component(dict, "t", "g")
 
         assert (component["status"], component["detail"]) == (
             sh.DEGRADED,
@@ -236,7 +236,7 @@ class TestCollect:
             mode="distributed",
             manager=_manager(),
             session_factory=factory,
-            kafka={"conn_kwargs": {}, "topic": "reflow.jobs", "group_id": "g"},
+            kafka={"connect": dict, "topic": "reflow.jobs", "group_id": "g"},
         )
 
         by_name = {c["name"]: c for c in report["components"]}
@@ -282,7 +282,7 @@ class TestCollect:
             mode="distributed",
             manager=_manager(),
             session_factory=factory,
-            kafka={"conn_kwargs": {}, "topic": "t", "group_id": "g"},
+            kafka={"connect": dict, "topic": "t", "group_id": "g"},
         )
 
         by_name = {c["name"]: c for c in report["components"]}
@@ -389,7 +389,26 @@ class TestTheRoute:
         assert seen["mode"] == "distributed"
         assert seen["kafka"]["topic"] == "jobs-topic"
         assert seen["kafka"]["group_id"] == "the-workers"
-        assert seen["kafka"]["conn_kwargs"]["bootstrap_servers"] == "kafka:9092"
+        assert seen["kafka"]["connect"]()["bootstrap_servers"] == "kafka:9092"
+
+
+async def test_half_a_kafka_credential_is_kafkas_fault_not_a_500(
+    factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reflowfy.reflow_manager import app as app_mod
+
+    monkeypatch.setattr(app_mod, "SessionLocal", factory)
+    monkeypatch.setattr(app_mod, "_db_ready", True)
+    monkeypatch.setenv("EXECUTION_MODE", "distributed")
+    monkeypatch.setenv("KAFKA_SECURITY_PROTOCOL", "SASL_PLAINTEXT")
+    monkeypatch.setenv("KAFKA_SASL_MECHANISM", "PLAIN")
+    monkeypatch.setenv("KAFKA_SASL_USERNAME", "u")
+    monkeypatch.delenv("KAFKA_SASL_PASSWORD", raising=False)
+
+    report = await app_mod.system_health()
+
+    [kafka] = [c for c in report["components"] if c["name"] == "kafka"]
+    assert kafka["status"] == sh.DOWN and "probe failed" in kafka["detail"]
 
 
 async def test_partition_lags_per_partition(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -10,6 +10,7 @@ in flight.
 
 import threading
 import time
+from contextlib import nullcontext
 from datetime import datetime
 
 import reflowfy.reflow_manager.pipeline_scheduler as ps_mod
@@ -107,6 +108,9 @@ class _FakeSchedule:
 
 
 class _FakeScheduleDB:
+    def begin_nested(self):
+        return nullcontext()
+
     def flush(self):
         pass
 

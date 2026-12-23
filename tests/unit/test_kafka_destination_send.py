@@ -143,10 +143,9 @@ class TestConnectionKwargs:
         assert kwargs["security_protocol"] == "SASL_SSL"
         assert kwargs["sasl_mechanism"] == "SCRAM-SHA-512"
 
-    def test_username_without_password_does_not_enable_sasl(self):
-        assert _dest(sasl_username="u")._build_connection_kwargs() == {
-            "bootstrap_servers": "k:9092"
-        }
+    def test_username_without_password_is_refused_when_built(self):
+        with pytest.raises(ValueError, match="password is empty"):
+            _dest(sasl_username="u", sasl_password="")
 
     def test_ssl_without_sasl_keeps_the_security_protocol(self):
         kwargs = _dest(security_protocol="SSL")._build_connection_kwargs()
@@ -521,8 +520,14 @@ class TestHealthCheck:
         assert "Kafka lag 110 exceeds threshold 109 for group 'downstream'" in logs
 
     async def test_group_without_commits_counts_the_whole_topic(self, fake_lag):
-        FakeAdmin.error = RuntimeError("GroupIdNotFound")
+        FakeAdmin.committed = {}  # Kafka's answer for a group it does not know, too
         assert await _lag_dest()._get_consumer_lag("downstream") == 150
+        assert FakeAdmin.closed
+
+    async def test_offsets_that_cannot_be_read_are_not_a_lag(self, fake_lag):
+        """The whole topic counted as the lag, and the job failed."""
+        FakeAdmin.error = RuntimeError("GroupAuthorizationFailed")
+        assert await _lag_dest(threshold=10).health_check() is True
         assert FakeAdmin.closed
 
     async def test_committed_ahead_of_end_never_goes_negative(self, fake_lag):

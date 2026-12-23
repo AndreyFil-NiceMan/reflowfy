@@ -212,6 +212,7 @@ class KafkaDestination(BaseDestination):
         self._ssl_context = cast(Optional[ssl.SSLContext], config.pop("ssl_context", None))
 
         super().__init__(config, retry_config)
+        self._build_connection_kwargs()  # refuses half a credential now, not at every send
         self._headers_fn = headers_fn
         self._key_fn = key_fn
         self._producer: Optional[AIOKafkaProducer] = None

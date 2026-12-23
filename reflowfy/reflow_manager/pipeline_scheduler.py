@@ -6,13 +6,18 @@ when a pipeline's next_run_at has elapsed.
 
 import logging
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from croniter import croniter
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError, StatementError
 from sqlalchemy.orm import Session
 
+from reflowfy.core.abstract_pipeline import ScheduledRun
+from reflowfy.store.db_errors import PERMANENT_DB_ERRORS
+from reflowfy.store.insert_missing import insert_missing
 from reflowfy.store.models import PipelineSchedule
 from reflowfy.store.states import ExecutionTrigger, ScheduleEnabled
 from reflowfy.reflow_manager.database import SessionLocal
@@ -49,13 +54,31 @@ class PipelineScheduler(PeriodicTask):
         super().__init__()
         self.poll_interval = poll_interval
         self.pipeline_runner_factory = pipeline_runner_factory
+        self._sync_first = False
+        self._refused: Set[Tuple[str, str]] = set()
+
+    @property
+    def up_to_date(self) -> bool:
+        """Whether the scheduler runs every schedule the code declares."""
+        return not self._sync_first and not self._refused
 
     @property
     def interval_seconds(self) -> float:
         return self.poll_interval
 
     def tick(self) -> None:
+        if self._sync_first:
+            self.sync()
         self._poll_and_trigger()
+
+    def sync(self) -> None:
+        """Bring the schedule rows up to date with the code. Until it worked nothing is
+        polled: the rows are what the previous version declared."""
+        self._sync_first = True
+        with SessionLocal() as db:
+            self.sync_schedules_from_registry(db)
+            db.commit()
+        self._sync_first = False
 
     def _poll_and_trigger(self) -> None:
         """Poll for due scheduled pipelines and trigger executions."""
@@ -124,7 +147,9 @@ class PipelineScheduler(PeriodicTask):
         pipeline_name = schedule.pipeline_name
         schedule_name = schedule.schedule_name
         runtime_params = schedule.runtime_params
-        execution_id = f"sched-{schedule_name}-{uuid.uuid4().hex[:8]}"
+        # The name is free text, and the id goes in the path of every route of the run.
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", schedule_name)[:200]
+        execution_id = f"sched-{slug}-{uuid.uuid4().hex[:8]}"
 
         log_ctx = {
             "execution_id": execution_id,
@@ -145,13 +170,15 @@ class PipelineScheduler(PeriodicTask):
                 raise RuntimeError("Pipeline runner factory not configured")
 
             # What can never run is refused here, as /run does, not left to fail later.
-            stage_execution(
-                db,
-                execution_id,
-                pipeline_name,
-                runtime_params,
-                triggered_by=ExecutionTrigger.SCHEDULE,
-            )
+            # In a savepoint: a row the database refuses must not undo the other schedules'.
+            with db.begin_nested():
+                stage_execution(
+                    db,
+                    execution_id,
+                    pipeline_name,
+                    runtime_params,
+                    triggered_by=ExecutionTrigger.SCHEDULE,
+                )
             run = (execution_id, pipeline_name, runtime_params)
 
             schedule.last_execution_id = execution_id
@@ -205,94 +232,31 @@ class PipelineScheduler(PeriodicTask):
         all_pipelines = pipeline_registry.list_all()
         scheduled_keys: Set[Tuple[str, str]] = set()
 
+        self._refused = set()
         for pipeline in all_pipelines:
             for run in getattr(pipeline, "schedules", []):
-                scheduled_keys.add((pipeline.name, run.name))
-
-                existing = (
-                    db.query(PipelineSchedule)
-                    .filter(
-                        PipelineSchedule.pipeline_name == pipeline.name,
-                        PipelineSchedule.schedule_name == run.name,
-                    )
-                    .first()
-                )
-
-                if existing is None:
-                    row = PipelineSchedule(
-                        pipeline_name=pipeline.name,
-                        schedule_name=run.name,
-                        cron_expression=run.cron,
-                        runtime_params=run.params,
-                        next_run_at=self._compute_next_run(run.cron, now),
-                        enabled=ScheduleEnabled.TRUE,
-                    )
-                    db.add(row)
-                    logger.info(
-                        "Registered schedule '%s' for '%s' (%s)",
+                try:
+                    with db.begin_nested():
+                        self._sync_schedule(db, pipeline.name, run, now)
+                except StatementError as exc:
+                    if isinstance(exc, DBAPIError) and not isinstance(exc, PERMANENT_DB_ERRORS):
+                        raise  # the database is away: all of it is tried again
+                    # Left at that, this one schedule stopped every other. Its row is
+                    # disabled below: it holds what an earlier version declared.
+                    self._refused.add((pipeline.name, run.name))
+                    logger.error(
+                        "Schedule '%s' for '%s' cannot be saved (%s): it will not fire",
                         run.name,
                         pipeline.name,
-                        run.cron,
+                        type(exc.orig or exc).__name__,
                         extra={
-                            "event": "schedule_registered",
+                            "event": "schedule_refused",
                             "schedule_name": run.name,
                             "pipeline_name": pipeline.name,
-                            "cron": run.cron,
                         },
                     )
-
                 else:
-                    if existing.enabled != ScheduleEnabled.TRUE:
-                        # Declared again: count from now. A cron time that passed while it
-                        # was not declared would fire at once.
-                        existing.enabled = ScheduleEnabled.TRUE
-                        existing.next_run_at = self._compute_next_run(run.cron, now)
-                        logger.info(
-                            "Schedule '%s' for '%s' is declared again",
-                            run.name,
-                            pipeline.name,
-                            extra={
-                                "event": "schedule_reenabled",
-                                "schedule_name": run.name,
-                                "pipeline_name": pipeline.name,
-                            },
-                        )
-
-                    if existing.cron_expression != run.cron:
-                        # Cron expression changed — recalculate next fire time
-                        existing.cron_expression = run.cron
-                        existing.next_run_at = self._compute_next_run(run.cron, now)
-                        logger.info(
-                            "Updated schedule '%s' for '%s' (%s)",
-                            run.name,
-                            pipeline.name,
-                            run.cron,
-                            extra={
-                                "event": "schedule_updated",
-                                "schedule_name": run.name,
-                                "pipeline_name": pipeline.name,
-                                "cron": run.cron,
-                            },
-                        )
-                    # Else: leave next_run_at unchanged (mid-interval restart case)
-
-                    if existing.runtime_params != run.params:
-                        existing.runtime_params = run.params
-
-                    if existing.paused:
-                        logger.info(
-                            "Schedule '%s' for '%s' is paused (since %s): it will not fire "
-                            "until resumed",
-                            run.name,
-                            pipeline.name,
-                            existing.paused_at.isoformat() if existing.paused_at else "?",
-                            extra={
-                                "event": "schedule_still_paused",
-                                "schedule_name": run.name,
-                                "pipeline_name": pipeline.name,
-                                "paused_reason": existing.paused_reason,
-                            },
-                        )
+                    scheduled_keys.add((pipeline.name, run.name))
 
         # Soft-disable schedules that are no longer declared by any pipeline
         all_schedule_rows = (
@@ -315,30 +279,102 @@ class PipelineScheduler(PeriodicTask):
                     },
                 )
 
-    def reset_schedule(self, db: Session, pipeline_name: str, triggered_at: datetime) -> None:
-        """
-        Recalculate next_run_at from triggered_at after a manual trigger.
-
-        A manual trigger isn't tied to one particular named schedule, so this
-        pushes out every schedule belonging to the pipeline — preventing the
-        scheduler from immediately re-running any of them right after a
-        manual run via the API. One already due is left for the poll: its cron run
-        has not started yet, and pushing it out here lost it without a trace.
-        The caller is responsible for committing the session.
-        """
-        schedules = (
+    def _sync_schedule(
+        self, db: Session, pipeline_name: str, run: ScheduledRun, now: datetime
+    ) -> None:
+        """Insert or update the row of one declared schedule."""
+        existing = (
             db.query(PipelineSchedule)
             .filter(
                 PipelineSchedule.pipeline_name == pipeline_name,
-                PipelineSchedule.enabled == ScheduleEnabled.TRUE,
-                PipelineSchedule.next_run_at > triggered_at,
+                PipelineSchedule.schedule_name == run.name,
             )
-            .all()
+            .first()
         )
 
-        for schedule in schedules:
-            schedule.last_triggered_at = triggered_at
-            schedule.next_run_at = self._compute_next_run(schedule.cron_expression, triggered_at)
+        if existing is None:
+            # Two managers starting together both find it missing.
+            added = insert_missing(
+                db,
+                PipelineSchedule,
+                {
+                    "pipeline_name": pipeline_name,
+                    "schedule_name": run.name,
+                    "cron_expression": run.cron,
+                    "runtime_params": run.params,
+                    "next_run_at": self._compute_next_run(run.cron, now),
+                    "enabled": ScheduleEnabled.TRUE,
+                },
+                "pipeline_name",
+                "schedule_name",
+            )
+            if not added:
+                return  # the other one's, declared by the same code
+            logger.info(
+                "Registered schedule '%s' for '%s' (%s)",
+                run.name,
+                pipeline_name,
+                run.cron,
+                extra={
+                    "event": "schedule_registered",
+                    "schedule_name": run.name,
+                    "pipeline_name": pipeline_name,
+                    "cron": run.cron,
+                },
+            )
+
+        else:
+            if existing.enabled != ScheduleEnabled.TRUE:
+                # Declared again: count from now. A cron time that passed while it
+                # was not declared would fire at once.
+                existing.enabled = ScheduleEnabled.TRUE
+                existing.next_run_at = self._compute_next_run(run.cron, now)
+                logger.info(
+                    "Schedule '%s' for '%s' is declared again",
+                    run.name,
+                    pipeline_name,
+                    extra={
+                        "event": "schedule_reenabled",
+                        "schedule_name": run.name,
+                        "pipeline_name": pipeline_name,
+                    },
+                )
+
+            if existing.cron_expression != run.cron:
+                # Cron expression changed — recalculate next fire time
+                existing.cron_expression = run.cron
+                existing.next_run_at = self._compute_next_run(run.cron, now)
+                logger.info(
+                    "Updated schedule '%s' for '%s' (%s)",
+                    run.name,
+                    pipeline_name,
+                    run.cron,
+                    extra={
+                        "event": "schedule_updated",
+                        "schedule_name": run.name,
+                        "pipeline_name": pipeline_name,
+                        "cron": run.cron,
+                    },
+                )
+            # Else: leave next_run_at unchanged (mid-interval restart case)
+
+            if existing.runtime_params != run.params:
+                existing.runtime_params = run.params
+
+            if existing.paused:
+                logger.info(
+                    "Schedule '%s' for '%s' is paused (since %s): it will not fire "
+                    "until resumed",
+                    run.name,
+                    pipeline_name,
+                    existing.paused_at.isoformat() if existing.paused_at else "?",
+                    extra={
+                        "event": "schedule_still_paused",
+                        "schedule_name": run.name,
+                        "pipeline_name": pipeline_name,
+                        "paused_reason": existing.paused_reason,
+                    },
+                )
 
 
 # Module-level singleton (mirrors dlq_scheduler.py pattern)
@@ -351,9 +387,21 @@ def get_pipeline_scheduler() -> Optional[PipelineScheduler]:
 
 
 def init_pipeline_scheduler(pipeline_runner_factory: Callable[..., Any]) -> PipelineScheduler:
-    """Initialize and start the global PipelineScheduler."""
+    """Bring the schedule rows up to date with the code, then start the global scheduler.
+
+    In this order: the first poll is at once, and ran what the previous version declared.
+    """
     global _scheduler
-    _scheduler = PipelineScheduler(pipeline_runner_factory=pipeline_runner_factory)
+    scheduler = PipelineScheduler(pipeline_runner_factory=pipeline_runner_factory)
+    try:
+        scheduler.sync()
+    except SQLAlchemyError:
+        # Each tick tries again: left at that, no schedule ran until the next restart.
+        logger.exception(
+            "The schedules could not be read at startup; trying again",
+            extra={"event": "schedule_sync_failed"},
+        )
+    _scheduler = scheduler
     _scheduler.start()
     return _scheduler
 

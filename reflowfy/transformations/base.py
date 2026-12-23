@@ -322,6 +322,13 @@ class RecordResults(NamedTuple):
     """``SkipRecord`` reason -> records skipped for it (bounded, see ``MAX_SKIP_REASONS``)."""
 
 
+def _report_skips(drop: SkipJob, results: List[Any]) -> None:
+    """Records already skipped in this step are still reported beside the job's drop."""
+    for result in results:
+        if isinstance(result, _Skipped):
+            count_skip_reason(drop.step_skip_reasons, result.reason)
+
+
 class RecordTransformation(AsyncTransformation):
     """Awaits :meth:`apply_record` once per record, ``concurrency`` records at a time.
 
@@ -397,13 +404,9 @@ class RecordTransformation(AsyncTransformation):
     async def _call_one(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
         if self.timeout is None:
             return await await_user_code(self.apply_record(record, runtime_params))
-        try:
-            return await wait_for(
-                lambda: await_user_code(self.apply_record(record, runtime_params)), self.timeout
-            )
-        except asyncio.TimeoutError as exc:
-            # The bare asyncio.TimeoutError says nothing on its own.
-            raise TimeoutError(f"timed out after {self.timeout}s") from exc
+        return await wait_for(
+            lambda: await_user_code(self.apply_record(record, runtime_params)), self.timeout
+        )
 
     async def _apply_one(self, index: int, record: Any, runtime_params: Dict[str, Any]) -> Any:
         try:
@@ -489,10 +492,7 @@ class RecordTransformation(AsyncTransformation):
                 task.cancel()
             await asyncio.gather(*workers, return_exceptions=True)
             if isinstance(exc, SkipJob):
-                # Records already skipped in this step are still reported beside the drop.
-                for result in results:
-                    if isinstance(result, _Skipped):
-                        count_skip_reason(exc.step_skip_reasons, result.reason)
+                _report_skips(exc, results)
             raise
         return results
 
@@ -547,7 +547,8 @@ class SyncRecordTransformation(RecordTransformation):
                     step=self.name,
                     log_level=logging.DEBUG,
                 )
-            except SkipJob:
+            except SkipJob as exc:
+                _report_skips(exc, results)
                 raise
             except Exception as exc:
                 results.append(self._raised(index, record, exc))

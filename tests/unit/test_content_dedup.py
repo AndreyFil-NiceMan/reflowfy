@@ -291,7 +291,7 @@ async def test_release_frees_only_own_claims(session_factory):
     mine, theirs = _h({"id": 1}), _h({"id": 2})
     await claim_record_hashes(session_factory, [mine], "job1")
     await claim_record_hashes(session_factory, [theirs], "job2")
-    await release_record_hashes(session_factory, [mine, theirs], "job1")
+    await release_record_hashes(session_factory, [mine, theirs], "job1", None)
     assert await claim_record_hashes(session_factory, [mine, theirs], "job3") == {mine}
 
 
@@ -302,6 +302,6 @@ async def test_claims_are_chunked(session_factory, monkeypatch):
     hashes = [_h({"id": i}) for i in range(30)]
     assert await claim_record_hashes(session_factory, hashes + hashes[:3], "j") == set(hashes)
     assert await claim_record_hashes(session_factory, hashes, "other") == set()
-    await release_record_hashes(session_factory, hashes, "j")
+    await release_record_hashes(session_factory, hashes, "j", None)
     assert await claim_record_hashes(session_factory, hashes, "other") == set(hashes)
     assert await claim_record_hashes(session_factory, [], "j") == set()

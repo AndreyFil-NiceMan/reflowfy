@@ -191,3 +191,38 @@ def test_a_server_failing_after_the_connect_exits_1_and_closes_the_client(
 def test_no_subcommand_shows_help() -> None:
     result = run()
     assert "init" in result.output and "status" in result.output
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (
+            ModuleNotFoundError("No module named 'clickhouse_connect'"),
+            "pip install 'reflowfy[clickhouse]'",
+        ),
+        (
+            type("DatabaseError", (Exception,), {})("Code: 516. Authentication failed\nstack"),
+            "ClickHouse refused: DatabaseError: Code: 516. Authentication failed (ch:8123)",
+        ),
+    ],
+)
+def test_a_missing_package_and_a_refusal_say_what_to_fix(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, said: str
+) -> None:
+    def refuse(_settings: Any) -> Any:
+        raise error
+
+    monkeypatch.setenv("CLICKHOUSE_URL", "http://ch:8123")
+    monkeypatch.setattr(client_mod, "connect", refuse)
+    monkeypatch.setattr(console, "_width", 250)
+    result = run("init")
+    assert result.exit_code == 1
+    text = " ".join(result.output.split())
+    assert said in text and "Cannot reach" not in text and "stack" not in text
+
+
+def test_a_bad_address_is_quoted_without_its_password(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLICKHOUSE_URL", "clickhouse://admin:s3cretpw@ch:9000")
+    result = run("init")
+    assert result.exit_code == 2
+    assert "admin:***@ch" in result.output and "s3cretpw" not in result.output

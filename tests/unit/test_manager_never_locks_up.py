@@ -124,7 +124,6 @@ def test_the_connection_is_back_before_the_handlers_thread_is(wrapped: bool, fai
 def manager(factory: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("EXECUTION_MODE", "local")
     monkeypatch.setattr(app_module, "SessionLocal", factory)
-    monkeypatch.setattr(app_module, "get_pipeline_scheduler", lambda: None)
 
     def session() -> Iterator[Session]:
         with factory() as opened:

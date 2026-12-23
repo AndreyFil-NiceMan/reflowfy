@@ -194,7 +194,7 @@ async def test_a_resumed_jobs_records_are_data_in_define_destination():
     sent: List[Any] = []
     plan = ParkPlan(records=[{"id": EVIL}], runtime_params={"who": EVIL}, starts=[])
     worker = WorkerExecutor(database_url="postgresql://x/y")
-    _, routed, _, _ = await worker._resume(plan, JobStats(), Resumed(), 1)
+    _, routed, _, _ = await worker._resume("j", plan, JobStats(), Resumed(), 1)
     assert sent == [EVIL, EVIL] and type(routed[0]["id"]) is str
 
 

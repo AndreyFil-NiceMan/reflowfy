@@ -1,6 +1,7 @@
 """core/kafka_settings: the one place Kafka connection arguments are built."""
 
 import ssl
+from typing import Dict
 
 import pytest
 
@@ -21,8 +22,15 @@ def test_sasl_defaults() -> None:
     }
 
 
-def test_a_username_without_a_password_is_not_sasl() -> None:
-    assert connection_kwargs("k:9092", sasl_username="u") == {"bootstrap_servers": "k:9092"}
+@pytest.mark.parametrize(
+    ("given", "missing"),
+    [({"sasl_username": "u"}, "password"), ({"sasl_password": "hunter2"}, "name")],
+)
+def test_half_a_credential_is_refused(given: Dict[str, str], missing: str) -> None:
+    """An unset variable: it connected without credentials."""
+    with pytest.raises(ValueError, match=f"the {missing} is empty") as error:
+        connection_kwargs("k:9092", **given)
+    assert "hunter2" not in str(error.value)
 
 
 @pytest.mark.parametrize("protocol", ["SSL", "SASL_SSL"])

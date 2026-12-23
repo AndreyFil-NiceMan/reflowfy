@@ -54,6 +54,12 @@ class LocalServer:
                     headers["Content-Encoding"] = "gzip"
                 elif path.startswith("/big"):
                     body, headers["Content-Type"] = b"x" * 4096, "text/plain"
+                elif path.startswith("/ndjson"):
+                    rows = [{"id": 1, "email": "nd@b.c"}, {"id": 2, "email": "nd2@b.c"}]
+                    body = "".join(json.dumps(row) + "\n" for row in rows).encode()
+                    headers["Content-Type"], headers["X-Owner"] = "text/plain", "owner@b.c"
+                elif path.startswith("/csv"):
+                    body, headers["Content-Type"] = b"id,email\n1,csv@b.c\n", "text/csv"
                 elif path.startswith("/empty"):
                     body = b""
                 else:
@@ -70,7 +76,9 @@ class LocalServer:
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
-        self._thread = threading.Thread(target=lambda: self._server.serve_forever(poll_interval=0.01), daemon=True)
+        self._thread = threading.Thread(
+            target=lambda: self._server.serve_forever(poll_interval=0.01), daemon=True
+        )
         self._thread.start()
 
     def close(self) -> None:

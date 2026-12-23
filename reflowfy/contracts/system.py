@@ -48,7 +48,7 @@ class WorkerRow(Answer):
     hostname: str
     pid: Optional[int] = None
     version: Optional[str] = None
-    heartbeat_seconds: Optional[int] = None
+    heartbeat_seconds: Optional[float] = None
     started_at: Timestamp
     heartbeat_at: Timestamp
     stopped_at: Timestamp = None

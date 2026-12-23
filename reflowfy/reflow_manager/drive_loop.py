@@ -25,7 +25,7 @@ from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.rate_scheduler import RateScheduler
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, renew_every
-from reflowfy.store.db_errors import TRANSIENT_DB_ERRORS, next_backoff
+from reflowfy.store.db_errors import PERMANENT_DB_ERRORS, TRANSIENT_DB_ERRORS, next_backoff
 from reflowfy.store.models import Job, RateLimitState
 from reflowfy.reflow_manager.rate_limiter import execution_bucket_key
 from reflowfy.store.leases import JobLeases
@@ -385,6 +385,8 @@ class DriveLoop:
                         driver_id,
                         track,
                     )
+                except PERMANENT_DB_ERRORS:
+                    raise  # ends the run, with the reason
                 except TRANSIENT_DB_ERRORS:
                     # Postgres went away (restart, failover, idled namespace), or had no
                     # connection free for the whole pool timeout. The jobs and
