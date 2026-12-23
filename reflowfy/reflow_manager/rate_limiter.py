@@ -442,7 +442,7 @@ def change_rate_limits(
                 Job.parked_sent.isnot(None),
                 Job.stats["parked"].as_boolean().is_(True),
                 Job.next_attempt_at.isnot(None),
-            ).update({"next_attempt_at": None}, synchronize_session=False)
+            ).update({"next_attempt_at": utc_now()}, synchronize_session=False)
     db.commit()
     for field in sorted(changes):
         logger.info(

@@ -588,3 +588,115 @@ async def test_records_routed_per_record_become_one_run_per_target_and_params(
         ({"region": "even"}, [{"id": 2}]),
         ({"region": "odd"}, [{"id": 1}]),
     ]
+
+
+# ----- the request as it was made, and an outcome PostgreSQL refuses ------------------------
+
+
+async def test_a_child_gets_the_records_as_they_were_when_it_was_asked_for(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def ask(records: List[Any]) -> None:
+        start_pipeline(PUSH, records=records, params={"region": "eu"})
+        records[0]["id"] = "changed later"
+
+    _register(monkeypatch, ask, _Destination())
+    assert await _run(db_file, _payload())
+    [row] = _starts(db)
+    assert row.records == [{"id": 1}, {"id": 2}]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+async def test_a_number_postgres_cannot_store_is_refused_at_the_call(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch, value: float
+) -> None:
+    destination = _Destination()
+    _register(
+        monkeypatch,
+        lambda records: start_pipeline(
+            PUSH, records=[{"v": 1}, {"v": value}], params={"region": "eu"}
+        ),
+        destination,
+    )
+    assert await _run(db_file, _payload()) is False
+    job = _job(db)
+    assert job.state == "failed" and "finite" in job.error_message
+    assert destination.sent == [] and _starts(db) == []  # failed before anything was sent
+
+
+@pytest.mark.parametrize("refuse_failure_too", [False, True])
+async def test_a_job_whose_success_cannot_be_stored_is_failed_not_run_again(
+    db: Session,
+    db_file: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: Any,
+    refuse_failure_too: bool,
+) -> None:
+    """It stayed `running`, was taken for a dead worker's and sent its records three times."""
+    write = WorkerExecutor._write_job_row
+
+    async def refused(self: Any, execution_id: str, job_id: str, stats: Any, *a: Any, **k: Any):
+        if stats.success or refuse_failure_too:
+            raise ValueError("invalid input syntax for type json")
+        return await write(self, execution_id, job_id, stats, *a, **k)
+
+    monkeypatch.setattr(WorkerExecutor, "_write_job_row", refused)
+    monkeypatch.setattr(WorkerExecutor, "_save_retry_delays", ())
+    destination = _Destination()
+    _register(monkeypatch, _ask_both, destination)
+
+    assert await _run(db_file, _payload()) is False
+
+    job = _job(db)
+    assert len(destination.sent) == 2 and _starts(db) == []
+    if refuse_failure_too:
+        assert job.state == "running"
+        assert any(getattr(r, "event", "") == "job_outcome_not_saved" for r in caplog.records)
+    else:
+        assert job.state == "failed"
+        assert "its outcome could not be saved: invalid input syntax" in job.error_message
+
+
+@pytest.mark.parametrize("to_a_pipeline", [False, True])
+async def test_a_retry_after_a_refused_success_sends_only_what_went_nowhere(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch, to_a_pipeline: bool
+) -> None:
+    """What was sent is not sent again, but the child runs, refused with the outcome, start:
+    for a ``pipeline_destination`` they are the only delivery there is."""
+    from reflowfy import pipeline_destination
+    from reflowfy.core.record_rate import report_sent
+
+    class Reporting(_Destination):
+        async def send_with_retry(self, records: List[Any], params: Any) -> None:
+            await super().send_with_retry(records, params)
+            await report_sent(self, records, params)
+
+    sent = Reporting()
+    if to_a_pipeline:
+        _register_destination(monkeypatch, pipeline_destination(PUSH, params={"region": "eu"}))
+    else:
+        _register(monkeypatch, _ask_both, sent)
+    insert = WorkerExecutor._insert_pipeline_starts
+
+    async def refused(*args: Any, **kwargs: Any) -> None:
+        raise ValueError("column does not exist")
+
+    monkeypatch.setattr(WorkerExecutor, "_save_retry_delays", ())
+    monkeypatch.setattr(WorkerExecutor, "_insert_pipeline_starts", refused)
+    payload = {**_payload(), "dedup_check": True}
+    assert await _run(db_file, payload) is False
+    job = _job(db)
+    assert job.state == "failed" and _starts(db) == []
+
+    job.state = "pending"  # as /retry-failed does
+    db.commit()
+    monkeypatch.setattr(WorkerExecutor, "_insert_pipeline_starts", staticmethod(insert))
+    assert await _run(db_file, payload) is True
+
+    assert _job(db).state == "completed"
+    assert len(sent.sent) == (0 if to_a_pipeline else 2)
+    started = {row.pipeline_name: row.records for row in _starts(db)}
+    if to_a_pipeline:
+        assert started == {PUSH: [{"id": 1}, {"id": 2}]}
+    else:
+        assert started == {PUSH: [1, 2, 3], PLAIN: None}

@@ -33,8 +33,9 @@ def test_destination_changes_hash():
     assert compute_record_hash("p", {"id": 1}, destination_identity(same)) == ha
 
 
-def test_destination_identity_ignores_credentials():
-    """Rotating a password/token must not make written content look new."""
+def test_two_tokens_on_one_url_are_two_destinations():
+    """One API, one account per tenant: the second tenant's records used to be dropped as
+    already sent. A rotated token looks the same, so its records are sent again."""
     from reflowfy.destinations.api import api_destination
     from reflowfy.execution.content_dedup import destination_identity
 
@@ -50,10 +51,108 @@ def test_destination_identity_ignores_credentials():
         auth_token="new",
         headers={"Authorization": "Bearer new", "X-Tenant": "t1"},
     )
-    assert destination_identity(a) == destination_identity(b)
+    assert destination_identity(a) != destination_identity(b)
     ident = destination_identity(a)
     assert "auth_token" not in ident["config"]
     assert ident["config"]["headers"] == {"X-Tenant": "t1"}
+    assert "old" not in str(ident)  # only a hash of it
+
+
+def test_a_rotated_credential_of_a_named_account_is_the_same_destination(monkeypatch):
+    from reflowfy import kafka_destination, secret
+    from reflowfy.destinations.api import api_destination
+    from reflowfy.execution.content_dedup import destination_identity
+
+    def kafka(user, password):
+        return destination_identity(
+            kafka_destination("b:9092", "t", sasl_username=user, sasl_password=password)
+        )
+
+    def basic(token):
+        return destination_identity(
+            api_destination("http://x/y", auth_type="basic", auth_token=token)
+        )
+
+    def named(value):
+        monkeypatch.setenv("HOOK_TOKEN", value)
+        return destination_identity(
+            api_destination("http://x/y", auth_type="bearer", auth_token=secret("HOOK_TOKEN"))
+        )
+
+    assert kafka("ann", "old") == kafka("ann", "new") != kafka("bob", "new")
+    assert basic("ann:old") == basic("ann:new") != basic("bob:new")
+    assert named("old") == named("new")
+
+
+def test_a_setting_that_only_contains_auth_counts():
+    """``author`` was taken for a credential: the run for author 6 sent nothing after 5's."""
+    from reflowfy.execution.content_dedup import destination_identity
+
+    five, six = (destination_identity(_api([], params={"author_id": n})) for n in (5, 6))
+    assert five != six
+    assert five["config"]["params"] == {"author_id": 5}
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "Authentication",
+        "X-Authentication",
+        "X-OAuth",
+        "oauth2",
+        "httpauth",
+        "AUTH",
+        "authorisation",
+    ],
+)
+def test_every_name_of_a_credential_is_kept_out(key):
+    from reflowfy.execution.content_dedup import without_secrets
+
+    assert without_secrets({"headers": {key: "x", "author": 1, "AUTHOR_ID": 2}}) == {
+        "headers": {"author": 1, "AUTHOR_ID": 2}
+    }
+
+
+def test_a_credential_that_is_an_object_is_not_hashed_by_its_address(caplog):
+    from reflowfy.execution import content_dedup
+
+    class Provider:
+        pass
+
+    class Named:
+        def __str__(self):
+            return "tenant-a"
+
+    def identity(credential):
+        made = _api([])
+        made.config["token_provider"] = credential
+        return content_dedup.destination_identity(made)
+
+    content_dedup._REMARKED.clear()
+    caplog.set_level("INFO", logger=content_dedup.logger.name)
+    assert identity(Provider()) == identity(Provider()) != identity(Named())
+    # once per process each, not per record
+    assert [r.event for r in caplog.records] == [
+        "dedup_account_unknown",
+        "dedup_literal_credential",
+    ]
+
+
+def test_credentials_in_a_list_count_too():
+    from reflowfy.execution.content_dedup import destination_identity
+
+    a, b = (destination_identity(_api([{"token": t}, 1])) for t in ("a", "b"))
+    assert a != b and a["config"] == b["config"]
+
+
+def test_kafka_producer_settings_do_not_change_the_identity():
+    """A partitioner function hashed as its address: another hash in every process."""
+    from reflowfy import kafka_destination
+    from reflowfy.execution.content_dedup import destination_identity
+
+    plain = destination_identity(kafka_destination("b:9092", "t"))
+    tuned = kafka_destination("b:9092", "t", partitioner=lambda *a: 0, linger_ms=5)
+    assert destination_identity(tuned) == plain
 
 
 def _api(body, identity=None, url="http://s/in", params=None):
@@ -83,12 +182,12 @@ def test_a_declared_dedup_identity_replaces_the_whole_config():
     assert "ts" not in str(a)
 
 
-def test_a_declared_identity_is_still_scrubbed_of_credentials():
+def test_a_declared_identity_is_taken_as_written():
     from reflowfy.execution.content_dedup import destination_identity
 
-    one = destination_identity(_api({}, identity={"url": "u", "auth_token": "old"}))
-    two = destination_identity(_api({}, identity={"url": "u", "auth_token": "new"}))
-    assert one == two
+    one = destination_identity(_api({}, identity={"url": "u", "author": "ann"}))
+    two = destination_identity(_api({}, identity={"url": "u", "author": "bob"}))
+    assert one != two
 
 
 # --- per-record dedup -------------------------------------------------------
@@ -113,16 +212,16 @@ def test_record_hash_is_a_stable_raw_digest():
     assert _h({"id": 1}, pipeline="a") != _h({"id": 1}, pipeline="b")
 
 
-def test_record_hash_changes_with_destination_not_credentials():
+def test_record_hash_changes_with_destination_and_account():
     from reflowfy.destinations.api import api_destination
     from reflowfy.execution.content_dedup import destination_identity
 
     a = destination_identity(api_destination(url="http://x/a", auth_type="bearer", auth_token="1"))
-    rotated = destination_identity(
+    account = destination_identity(
         api_destination(url="http://x/a", auth_type="bearer", auth_token="2")
     )
     other = destination_identity(api_destination(url="http://x/b"))
-    assert _h({"id": 1}, destination=a) == _h({"id": 1}, destination=rotated)
+    assert _h({"id": 1}, destination=a) != _h({"id": 1}, destination=account)
     assert _h({"id": 1}, destination=a) != _h({"id": 1}, destination=other)
 
 

@@ -14,7 +14,6 @@ import socket
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from reflowfy.execution.record_rate import LEASE_MAX, SINGLE_SLOT_RPM
@@ -799,7 +798,7 @@ class DriveLoop:
         started = time.time()
         # Before every send of this call: a retry a worker schedules after one of them
         # has a later next_attempt_at, so mark_jobs_dispatched leaves it pending.
-        sent_after = datetime.now(timezone.utc).replace(tzinfo=None)
+        sent_after = database_now(self.job_manager.db)
         last_check = 0.0
         stop = False
         rate_changed = False

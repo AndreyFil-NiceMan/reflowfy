@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from reflowfy.core import pipeline_discovery
 from reflowfy.core.pipeline_discovery import _scan_directory, discover_and_load_pipelines
 
 
@@ -19,6 +20,8 @@ def project_on_path(tmp_path, monkeypatch):
     """Put a throwaway project dir on sys.path and clean up imported modules."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
+    # A broken file is remembered process-wide: `reflowfy test` in a later test refused.
+    monkeypatch.setattr(pipeline_discovery, "_load_failures", {})
     # Drop any pre-cached copies of the component package roots (e.g. the test
     # suite's own ``tests/unit/sources`` package, which pytest imports as
     # ``sources``) so _scan_directory resolves fresh against tmp_path.

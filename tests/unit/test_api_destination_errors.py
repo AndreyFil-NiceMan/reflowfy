@@ -466,3 +466,16 @@ class TestQueryValuesAndGetBodies:
         with pytest.raises(ValueError, match=f"method={method.upper()} sends no body"):
             api_destination(url="http://h", method=method, body={"n": 1})
         api_destination(url="http://h", method=method, params={"n": 1})
+
+
+@pytest.mark.parametrize("per_record", [True, False])
+async def test_a_url_that_is_none_is_refused_without_its_value(per_record: bool) -> None:
+    made = api_destination(
+        url="http://h/x\x01SECRET",
+        params={"v": 1},
+        body=None if per_record else {},
+        per_record=per_record,
+    )
+    with pytest.raises(PermanentDestinationError, match="not a valid one") as raised:
+        await made.send([{"id": 1}])
+    assert "SECRET" not in str(raised.value)

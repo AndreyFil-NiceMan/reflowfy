@@ -28,7 +28,7 @@ import os
 import subprocess
 import time
 import uuid
-from typing import Any, Callable, Dict, Iterator
+from typing import Any, Callable, Dict, Iterator, Optional
 
 import httpx
 import pytest
@@ -133,17 +133,20 @@ class Chaos:
     """Kill things on demand. The commands come from the environment, so the same tests
     run against a cluster (``oc delete pod``) or a local stack (``docker kill``)."""
 
-    def _run(self, cmd: str, what: str) -> None:
+    def _run(self, cmd: str, what: str, first: Optional[Callable[[], None]] = None) -> None:
         if not cmd:
             pytest.skip(f"set E2E_DIST_{what}_CMD to run chaos tests")
+        if first is not None:
+            first()
         result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=120)
         assert result.returncode == 0, f"{cmd!r} failed: {result.stderr or result.stdout}"
 
     def kill_worker(self) -> None:
         self._run(KILL_WORKER_CMD, "KILL_WORKER")
 
-    def restart_manager(self) -> None:
-        self._run(RESTART_MANAGER_CMD, "RESTART_MANAGER")
+    def restart_manager(self, first: Optional[Callable[[], None]] = None) -> None:
+        """``first``: what the test does right before, only when the command is set."""
+        self._run(RESTART_MANAGER_CMD, "RESTART_MANAGER", first)
         self._wait_for_manager()
 
     def sigterm_manager(self) -> float:

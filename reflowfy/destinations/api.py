@@ -48,7 +48,7 @@ from reflowfy.core.record_templates import (
 )
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
-from reflowfy.http_auth import build_auth_headers, check_auth_type
+from reflowfy.http_auth import build_auth_headers, check_auth_type, with_query
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.record_steps import default_record_concurrency
 from reflowfy.core.health import log_unhealthy, note_unhealthy
@@ -129,12 +129,19 @@ def _encode_body(body: Any) -> _Body:
     return _Body(text.encode("utf-8"), True)
 
 
+def _full_url(url: str, params: Optional[Dict[str, Any]]) -> str:
+    """:func:`with_query`, a URL that is not valid being a request never worth a retry."""
+    try:
+        return with_query(url, params)
+    except ValueError as e:
+        raise PermanentDestinationError("api", f"Invalid request: {e}", e) from None
+
+
 class _Request(NamedTuple):
     """One request, fully built before anything is sent."""
 
-    url: str
+    url: str  # with the query parameters
     body: _Body
-    params: Optional[Dict[str, Any]]
     headers: Optional[Dict[str, str]]
 
 
@@ -449,7 +456,9 @@ class ApiDestination(BaseDestination):
         except (TypeError, ValueError) as e:
             # The type only: the message can hold record values.
             raise PermanentDestinationError("api", f"Invalid request: {type(e).__name__}", e)
-        await self._request(_Request(self.config["url"], body, self.config.get("params"), None))
+        await self._request(
+            _Request(_full_url(self.config["url"], self.config.get("params")), body, None)
+        )
 
     def _warn_no_body(self, count: int) -> None:
         """Say once that the job's records are not in the request: a forgotten ``body=`` or
@@ -612,9 +621,11 @@ class ApiDestination(BaseDestination):
                 body = _Body(None, body.is_json, payload)
             requests.append(
                 _Request(
-                    url=self._record_url(record, index, total),
+                    url=_full_url(
+                        self._record_url(record, index, total),
+                        self._record_params(record, index, total),
+                    ),
                     body=body,
-                    params=self._record_params(record, index, total),
                     headers=self._record_headers(record, index, total),
                 )
             )
@@ -770,7 +781,6 @@ class ApiDestination(BaseDestination):
                     self.config["method"],
                     request.url,
                     content=content,
-                    params=request.params,
                     **extra,
                 ),
                 None if timeout is None else timeout * TOTAL_TIMEOUT_FACTOR,

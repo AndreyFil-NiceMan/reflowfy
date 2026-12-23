@@ -30,6 +30,22 @@ CLIENT_SETTINGS = frozenset(inspect.signature(cast(Any, boto3).Session.client).p
 }
 
 
+CONTENT_TYPES = ("json", "csv", "text", "binary")
+
+
+def _check_content_type(content_type: Any) -> None:
+    """Refuse a type that is not one of :data:`CONTENT_TYPES` (or a template of one).
+
+    ``"JSON"`` and ``"jsonl"`` used to be read as binary, and each file arrived as one
+    record holding its text.
+    """
+    if content_type in CONTENT_TYPES or "{" in str(content_type):
+        return
+    raise ValueError(
+        f"s3_source: content_type {content_type!r} is not one of {', '.join(CONTENT_TYPES)}"
+    )
+
+
 class S3ContentError(SourceError, ValueError):
     """An object whose content cannot be read as its ``content_type``. Names the key,
     never the content. A ``ValueError`` too: bad data fails the same way every time,
@@ -79,7 +95,8 @@ class S3Source(BaseSource):
             file_pattern: Optional glob pattern for filtering (e.g., "*.json")
             page_size: Number of objects to list per page
             read_content: Whether to read object content or just metadata
-            content_type: Content type (json, csv, text, binary)
+            content_type: How to read an object: ``json``, ``csv``, ``text`` (UTF-8, a byte order
+                mark is dropped) or ``binary`` (bytes; a job's record holds them as base64 text)
             aws_access_key_id: AWS access key (uses env if not provided)
             aws_secret_access_key: AWS secret key (uses env if not provided)
             region_name: AWS region
@@ -93,6 +110,7 @@ class S3Source(BaseSource):
                 f"s3_source: unknown setting {', '.join(unknown)}; it takes its own parameters "
                 f"and those of boto3.client ({', '.join(sorted(CLIENT_SETTINGS))})"
             )
+        _check_content_type(content_type)
         config = {
             "bucket": bucket,
             "prefix": prefix,
@@ -109,19 +127,24 @@ class S3Source(BaseSource):
         super().__init__(config)
         self._client: "Optional[S3Client]" = None
 
+    def connection_settings(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        """The arguments of ``boto3.client``."""
+        key_id = config.get("aws_access_key_id") or None
+        return {
+            **{k: v for k, v in config.items() if k in CLIENT_SETTINGS},
+            "region_name": config["region_name"],
+            "aws_access_key_id": key_id,
+            "aws_secret_access_key": config["aws_secret_access_key"] if key_id else None,
+            "endpoint_url": config.get("endpoint_url") or None,
+        }
+
+    def disconnect(self) -> None:
+        self._client = None
+
     def _get_client(self) -> "S3Client":
         """Get or create S3 client."""
         if self._client is None:
-            key_id = self.config.get("aws_access_key_id") or None
-            key = self.config["aws_secret_access_key"] if key_id else None
-            region = self.config["region_name"]
-            settings: Dict[str, Any] = {
-                **{k: v for k, v in self.config.items() if k in CLIENT_SETTINGS},
-                "region_name": region,
-                "aws_access_key_id": key_id,
-                "aws_secret_access_key": key,
-                "endpoint_url": self.config.get("endpoint_url") or None,
-            }
+            settings = self.connection_settings(self.config)
 
             def create() -> "S3Client":
                 client: "S3Client" = cast(Any, boto3).client("s3", **settings)
@@ -133,9 +156,9 @@ class S3Source(BaseSource):
             self._client = create()
         return self._client
 
-    def _matches_pattern(self, key: str) -> bool:
+    @staticmethod
+    def _matches_pattern(key: str, pattern: Optional[str]) -> bool:
         """Check if key matches file pattern."""
-        pattern = self.config.get("file_pattern")
         if not pattern:
             return True
 
@@ -143,11 +166,12 @@ class S3Source(BaseSource):
 
         return fnmatch.fnmatch(key.split("/")[-1], pattern)
 
-    def _read_object_content(self, key: str) -> Any:
+    @staticmethod
+    def _read_object_content(client: "S3Client", resolved: Dict[str, Any], key: str) -> Any:
         """Read and parse object content."""
-        client = self._get_client()
-        bucket = self.config["bucket"]
-        content_type = self.config["content_type"]
+        bucket = resolved["bucket"]
+        content_type = resolved["content_type"]
+        _check_content_type(content_type)  # a template, resolved
 
         try:
             response = client.get_object(Bucket=bucket, Key=key)
@@ -167,15 +191,15 @@ class S3Source(BaseSource):
             if content_type == "json":
                 import json
 
-                return json.loads(body.decode("utf-8"))
+                return json.loads(body.decode("utf-8-sig"))
             elif content_type == "csv":
                 import csv
                 import io
 
-                reader = csv.DictReader(io.StringIO(body.decode("utf-8")))
+                reader = csv.DictReader(io.StringIO(body.decode("utf-8-sig")))
                 return list(reader)
             elif content_type == "text":
-                return body.decode("utf-8")
+                return body.decode("utf-8-sig")
             else:
                 return body
         except ValueError as e:
@@ -201,12 +225,13 @@ class S3Source(BaseSource):
         if resolved_config is None:
             raise SourceError("s3", "No valid configuration resolved", None)
 
+        client = self.filled(resolved_config)._get_client()
         explicit_keys = resolved_config.get("keys")
         if explicit_keys:
             records: Records = []
             for key in explicit_keys:
                 if resolved_config["read_content"]:
-                    content = self._read_object_content(key)
+                    content = self._read_object_content(client, resolved_config, key)
                     if isinstance(content, list):
                         records.extend(wrap_as_record(item) for item in cast(List[Any], content))
                     else:
@@ -217,9 +242,8 @@ class S3Source(BaseSource):
                     return records[:limit]
             return records
 
-        client = self._get_client()
-
         bucket = resolved_config["bucket"]
+        pattern = resolved_config.get("file_pattern")
         prefix = resolved_config["prefix"]
         read_content = resolved_config["read_content"]
 
@@ -235,11 +259,11 @@ class S3Source(BaseSource):
 
             for page in page_iterator:
                 for obj in page.get("Contents", []):
-                    if not self._matches_pattern(obj["Key"]):
+                    if not self._matches_pattern(obj["Key"], pattern):
                         continue
 
                     if read_content:
-                        content = self._read_object_content(obj["Key"])
+                        content = self._read_object_content(client, resolved_config, obj["Key"])
                         if isinstance(content, list):
                             records.extend(
                                 wrap_as_record(item) for item in cast(List[Any], content)
@@ -269,7 +293,8 @@ class S3Source(BaseSource):
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["S3Source"]:
         """List object keys (metadata-only) and yield page_size key batches."""
         resolved = self.resolve_parameters(runtime_params) or self.config
-        client = self._get_client()
+        client = self.filled(resolved)._get_client()
+        pattern = resolved.get("file_pattern")
         page_size = resolved.get("page_size", 1000)
         paginator = client.get_paginator("list_objects_v2")
         pages = paginator.paginate(
@@ -278,7 +303,11 @@ class S3Source(BaseSource):
             PaginationConfig={"PageSize": page_size},
         )
         for page in pages:
-            keys = [o["Key"] for o in page.get("Contents", []) if self._matches_pattern(o["Key"])]
+            keys = [
+                o["Key"]
+                for o in page.get("Contents", [])
+                if self._matches_pattern(o["Key"], pattern)
+            ]
             if not keys:
                 continue
             # The whole config, so nothing (extra boto3 kwargs included) is lost.

@@ -270,7 +270,6 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
         ],
     )
     sig_params = [mode_param, rate_limit_param, record_rate_limit_param, reason_param]
-    body_model: Optional[type[pydantic.BaseModel]] = None
 
     if body_params:
         fields: Dict[str, Any] = {}
@@ -288,7 +287,6 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
             __config__=pydantic.ConfigDict(extra="forbid"),
             **fields,
         )
-        body_model = BodyModel
         sig_params.insert(
             0,
             Parameter(
@@ -317,15 +315,11 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
     ) -> PipelineRunResponse:
         """Execute pipeline. List/dict params come from the JSON body; scalars from the query string."""
         await _refuse_undeclared(request, known_query, declared, has_body=bool(body_params))
-        runtime_params = dict(kwargs)
-        if body is None and body_model is not None:
-            # No body at all: the defaults its parameters declare, as the query string's
-            # apply. A list default (Param(default=["a"])) was dropped, while reflowfy test
-            # used it. One with no default stays out, as before.
-            defaults = body_model().model_dump()
-            runtime_params.update({k: v for k, v in defaults.items() if v is not None})
-        elif body is not None:
-            runtime_params.update(body.model_dump())
+        # Only what the caller sent: the manager applies the defaults. A parameter left out
+        # went on as None, which `params.get("top", 5)` and a SQL `{{ kind }}` take as given.
+        runtime_params = {k: v for k, v in kwargs.items() if k in request.query_params}
+        if body is not None:
+            runtime_params.update(body.model_dump(exclude_unset=True))
         # A thread: the client waits for the manager (up to its timeout), and on the event
         # loop one slow answer stopped every other request, /health included.
         return await run_in_threadpool(

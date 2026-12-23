@@ -201,14 +201,15 @@ def test_identity_strips_nested_credentials_and_keeps_the_target() -> None:
     assert config["body"] == {"tenant": "t1", "nested": {"k": 1}}
 
 
-def test_explicit_dedup_identity_wins_and_is_stripped_too() -> None:
-    dest = api_destination(
-        url="https://sink.test/in", dedup_identity={"url": "u", "api_key": "secret"}
-    )
-    assert destination_identity(dest) == {"type": "ApiDestination", "identity": {"url": "u"}}
+def test_explicit_dedup_identity_wins() -> None:
+    dest = api_destination(url="https://sink.test/in", dedup_identity={"url": "u", "author": "ann"})
+    assert destination_identity(dest) == {
+        "type": "ApiDestination",
+        "identity": {"url": "u", "author": "ann"},
+    }
 
 
-def test_identity_ignores_a_rotated_api_key_header() -> None:
+def test_identity_tells_two_api_keys_apart() -> None:
     old = api_destination(url="https://sink.test/in", headers={"X-API-Key": "old"})
     new = api_destination(url="https://sink.test/in", headers={"X-API-Key": "new"})
-    assert destination_identity(old) == destination_identity(new)
+    assert destination_identity(old) != destination_identity(new)

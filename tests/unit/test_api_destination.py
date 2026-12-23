@@ -18,6 +18,14 @@ def json_sent(content, headers):
     return json.loads(content) if is_json else None
 
 
+def _query(url):
+    """The query a request is sent with (part of its URL), or None."""
+    params = httpx.URL(url).params
+    if not params:
+        return None
+    return {k: v[0] if len(v := params.get_list(k)) == 1 else v for k in params}
+
+
 class TestApiDestinationFactory:
     def test_factory_returns_instance(self):
         dest = api_destination(url="https://api.example.com/webhook")
@@ -64,10 +72,10 @@ class TestSendVerbatim:
             calls.append(
                 {
                     "method": method,
-                    "url": url,
+                    "url": url.partition("?")[0],
                     "json": json_sent(content, headers),
                     "content": content,
-                    "params": params,
+                    "params": _query(url),
                 }
             )
             return mock_response
@@ -223,10 +231,10 @@ class TestPerRecord:
             calls.append(
                 {
                     "method": method,
-                    "url": url,
+                    "url": url.partition("?")[0],
                     "json": json_sent(content, headers),
                     "content": content,
-                    "params": params,
+                    "params": _query(url),
                 }
             )
             return mock_response
@@ -340,7 +348,7 @@ class TestPerRecord:
         calls = await self._capture(dest, mock_response)
         await dest.send([{"id": 1, "version": 3, "tags": ["a", "b"]}])
         # "{field}" alone keeps the value's type; mixed text is formatted.
-        assert calls[0]["params"] == {"tenant": "acme", "v": 3, "q": "id:1", "tags": ["a", "b"]}
+        assert calls[0]["params"] == {"tenant": "acme", "v": "3", "q": "id:1", "tags": ["a", "b"]}
         # The record is still the body, unchanged.
         assert calls[0]["json"] == {"id": 1, "version": 3, "tags": ["a", "b"]}
 
@@ -354,6 +362,33 @@ class TestPerRecord:
         await dest.send([{"q": "a b&c", "t": ["1", "2"]}])
         await dest.close()
         assert str(seen[0]) == "https://api.example.com/x?q=a+b%26c&t=1&t=2"
+
+    async def test_params_are_added_to_the_urls_own_query(self):
+        """httpx's ``params=`` replaces it: the key written in the URL was lost."""
+        seen = []
+        transport = httpx.MockTransport(
+            lambda req: (seen.append(str(req.url)), httpx.Response(200))[1]
+        )
+        url = "https://api.example.com/upsert?key={id}&v=1"
+        records = [{"id": 1}, {"id": 2, "query": {"v": "2"}}, {"id": 3, "query": {"dry": None}}]
+        for params in ({"dry": "no"}, {}):
+            dest = api_destination(url=url, per_record=True, params=params, params_field="query")
+            dest._client = httpx.AsyncClient(transport=transport)
+            await dest.send(records)
+            await dest.close()
+        batch = api_destination(url="https://api.example.com/in?v=1", body={}, params={"dry": 1})
+        batch._client = httpx.AsyncClient(transport=transport)
+        await batch.send(records)
+        await batch.close()
+        assert sorted(u.partition("?")[2] for u in seen) == [
+            "key=1&v=1",
+            "key=1&v=1&dry=no",
+            "key=2&v=2",
+            "key=2&v=2&dry=no",
+            "key=3&v=1",
+            "key=3&v=1",
+            "v=1&dry=1",
+        ]
 
     async def test_missing_param_placeholder_field_fails_without_request(self, mock_response):
         dest = api_destination(
@@ -424,7 +459,7 @@ class TestPerRecord:
         dest = api_destination(url="https://api.example.com", per_record=True, params_field="q")
         calls = await self._capture(dest, mock_response)
         await dest.send([{"id": 1, "q": {"a": 1}}, {"id": 2}, "raw line"])
-        assert [c["params"] for c in calls] == [{"a": 1}, None, None]
+        assert [c["params"] for c in calls] == [{"a": "1"}, None, None]
         assert calls[2]["content"] == b"raw line"
 
     async def test_params_field_with_body_field(self, mock_response):

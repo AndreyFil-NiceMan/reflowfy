@@ -274,7 +274,11 @@ def test_a_planning_pit_that_cannot_be_closed_does_not_fail_planning(logs: List[
     # all docs, docs without v, docs after the last scanned edge
     client.count.side_effect = [{"count": 2}, {"count": 0}, {"count": 1}]
     client.open_point_in_time.return_value = {"id": "plan-pit"}
-    client.search.side_effect = [{"hits": {"hits": [_hit(1), _hit(2)]}}]
+    client.search.side_effect = [
+        # one value of v in each document
+        {"hits": {"total": {"value": 2}, "hits": []}, "aggregations": {"values": {"value": 2}}},
+        {"hits": {"hits": [_hit(1), _hit(2)]}},
+    ]
     client.close_point_in_time.side_effect = TransportConnectionError("gone")
 
     windows = [j.config["window"] for j in src.split({})]

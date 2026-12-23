@@ -76,15 +76,15 @@ class TestS3Source:
     def test_matches_pattern_no_pattern(self):
         """Test pattern matching when no pattern is set."""
         source = S3Source(bucket="test", prefix="")
-        assert source._matches_pattern("any/file.json") is True
-        assert source._matches_pattern("file.csv") is True
+        assert source._matches_pattern("any/file.json", source.config["file_pattern"]) is True
+        assert source._matches_pattern("file.csv", source.config["file_pattern"]) is True
 
     def test_matches_pattern_with_pattern(self):
         """Test pattern matching with glob pattern."""
         source = S3Source(bucket="test", prefix="", file_pattern="*.json")
-        assert source._matches_pattern("data/file.json") is True
-        assert source._matches_pattern("file.csv") is False
-        assert source._matches_pattern("file.json") is True
+        assert source._matches_pattern("data/file.json", source.config["file_pattern"]) is True
+        assert source._matches_pattern("file.csv", source.config["file_pattern"]) is False
+        assert source._matches_pattern("file.json", source.config["file_pattern"]) is True
 
     def test_health_check_success(self, mock_s3_client):
         """Test health check when bucket is accessible."""

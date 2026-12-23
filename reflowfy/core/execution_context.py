@@ -16,6 +16,7 @@ from jinja2.exceptions import SecurityError
 from jinja2.sandbox import SandboxedEnvironment
 
 from reflowfy.core.literal import LiteralStr, literal
+from reflowfy.core.secrets import SecretRef
 
 
 def _empty_params() -> Dict[str, Any]:
@@ -200,7 +201,9 @@ class ParameterResolver:
             items = cast(List[Any], obj)
             return [self.resolve(item, params) for item in items]
 
-        elif isinstance(obj, LiteralStr):
+        elif isinstance(obj, (LiteralStr, SecretRef)):
+            # A credential is a value too: rendered, one holding ``{{`` was changed, and it
+            # lost its reference, so the job carried it in clear.
             return obj
 
         elif isinstance(obj, str):

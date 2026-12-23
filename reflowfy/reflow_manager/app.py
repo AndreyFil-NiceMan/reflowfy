@@ -685,6 +685,13 @@ def _require_execution(manager: ReflowManager, execution_id: str) -> None:
 MAX_ERRORS = 1000
 
 
+def _masked(error: object) -> str:
+    """An error's text without the passwords and the data it quotes."""
+    from reflowfy.core.secrets import mask_error_text
+
+    return mask_error_text(str(error)) or ""
+
+
 def _job_error_row(job: Any) -> Dict[str, Any]:
     from reflowfy.core.secrets import mask_error_text
 
@@ -921,6 +928,11 @@ def run_pipeline(
 
         from reflowfy.store.states import ExecutionTrigger
 
+        # Reset cron schedule timer if this pipeline is scheduled, so the next auto-run is
+        # one interval after this manual trigger. In the commit that creates the execution:
+        # failing after it left a pending run nobody started.
+        _reset_pipeline_schedule_if_needed(db, request.pipeline_name)
+
         # Create initial execution record (pending state)
         manager.create_execution(
             execution_id=execution_id,
@@ -931,11 +943,6 @@ def run_pipeline(
             triggered_by=ExecutionTrigger.API,
             reason=request.reason,
         )
-
-        # Reset cron schedule timer if this pipeline is scheduled,
-        # so the next auto-run is one interval after this manual trigger.
-        _reset_pipeline_schedule_if_needed(db, request.pipeline_name)
-        db.commit()
 
         logger.info(
             "Run accepted",
@@ -1000,7 +1007,7 @@ def run_pipeline(
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to start pipeline: {str(e)}",
+            detail=f"Failed to start pipeline: {_masked(e)}",
         )
 
 
@@ -1073,7 +1080,7 @@ def get_execution_stats(
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error fetching execution stats: {str(e)}",
+            detail=f"Error fetching execution stats: {_masked(e)}",
         )
 
 

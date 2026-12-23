@@ -600,17 +600,25 @@ class SqlSource(BaseSource):
         super().__init__(config)
         self._engine: Optional[Engine] = None
 
-    def _engine_kwargs(self) -> Dict[str, Any]:
+    @staticmethod
+    def _engine_kwargs(config: Dict[str, Any]) -> Dict[str, Any]:
         """**engine_kwargs: config minus the named parameters and split()'s window."""
         named = set(inspect.signature(SqlSource.__init__).parameters) | {"slice"}
-        return {k: v for k, v in self.config.items() if k not in named}
+        return {k: v for k, v in config.items() if k not in named}
+
+    def connection_settings(self, config: Dict[str, Any]) -> Any:
+        """The database URL and the engine's own arguments."""
+        return config["connection_url"], self._engine_kwargs(config)
+
+    def disconnect(self) -> None:
+        self._engine = None
 
     def _get_engine(self) -> Engine:
         """Get or create SQLAlchemy engine."""
         if self._engine is None:
             # **engine_kwargs live in config beside the named settings (so the source
             # round-trips through SourceFactory); hand only those to SQLAlchemy.
-            engine_kwargs = self._engine_kwargs()
+            engine_kwargs = self._engine_kwargs(self.config)
             engine_kwargs.setdefault("pool_pre_ping", True)
             url = make_url(self.config["connection_url"])
             connect_args = _connect_args(url, engine_kwargs.get("connect_args") or {})
@@ -686,7 +694,7 @@ class SqlSource(BaseSource):
             List of records as dictionaries
         """
         resolved = self.resolve_parameters(runtime_params)
-        engine = self._get_engine()
+        engine = self.filled(resolved)._get_engine()
         try:
             with engine.connect() as conn:
                 result = conn.execute(
@@ -703,17 +711,20 @@ class SqlSource(BaseSource):
         It used to escape as SQLAlchemy's own ``ProgrammingError``/``OperationalError``
         (a missing table, a wrong password), unlike the same error in ``fetch``.
         """
+        engine: Optional[Engine] = None
         try:
-            yield from self._plan(runtime_params)
+            resolved = self.resolve_parameters(runtime_params)
+            engine = self.filled(resolved)._get_engine()
+            yield from self._plan(resolved, engine)
         except SQLAlchemyError as e:
             raise SourceError("sql", f"Failed to plan jobs: {db_error_text(e)}", e) from e
         finally:
             # The source is planned once and dropped, but its engine held a connection until
             # the garbage collector came by. It connects again if it is fetched here.
-            if self._engine is not None and not _in_memory(self._engine.url):
-                self._engine.dispose()
+            if engine is not None and not _in_memory(engine.url):
+                engine.dispose()
 
-    def _plan(self, runtime_params: Dict[str, Any]) -> Iterator["SqlSource"]:
+    def _plan(self, resolved: Dict[str, Any], engine: Engine) -> Iterator["SqlSource"]:
         """Plan id-range windows using MIN/MAX only — no row fetch.
 
         Falls back to a single job (yield self) when no id_column is set,
@@ -724,11 +735,9 @@ class SqlSource(BaseSource):
         Each window is the rendered query wrapped in ``WHERE id >= :lo AND id < :hi``;
         the slice carries that SQL and every bound value, with ``template=False``.
         """
-        resolved = self.resolve_parameters(runtime_params)
         id_column = resolved.get("id_column")
         base_query: str = resolved["query"]
         binds: Dict[str, Any] = resolved["params"]
-        engine = self._get_engine()
         if not id_column:
             probe = f"SELECT 1 FROM ({base_query}\n) AS sub LIMIT 1"
             with engine.connect() as conn:
@@ -757,7 +766,7 @@ class SqlSource(BaseSource):
                 batch_size=batch_size,
                 params={**binds, **extra},
                 template=False,
-                **self._engine_kwargs(),
+                **self._engine_kwargs(resolved),
             )
             sub.config["slice"] = slice_
             return sub

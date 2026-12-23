@@ -42,7 +42,7 @@ class TestIDBasedAPISource:
             ids=[1, 2, 3],
         )
 
-        ids = source._get_all_ids({})
+        ids = source._get_all_ids(source.config, {})
         assert ids == [1, 2, 3]
 
     def test_get_all_ids_from_runtime_params(self):
@@ -52,7 +52,7 @@ class TestIDBasedAPISource:
             endpoint_template="/users/{id}",
         )
 
-        ids = source._get_all_ids({"ids": [4, 5, 6]})
+        ids = source._get_all_ids(source.config, {"ids": [4, 5, 6]})
         assert ids == [4, 5, 6]
 
     @patch("httpx.Client")
@@ -72,7 +72,7 @@ class TestIDBasedAPISource:
             ids=[1],
         )
 
-        record = source._fetch_by_id(1)
+        record = source._fetch_by_id(source._get_client(), source.config, 1)
         assert record["id"] == 1
         assert record["name"] == "Test"
 
@@ -91,7 +91,7 @@ class TestIDBasedAPISource:
             endpoint_template="/users/{id}",
         )
 
-        record = source._fetch_by_id(999)
+        record = source._fetch_by_id(source._get_client(), source.config, 999)
         assert record is None
 
     @patch("httpx.Client")
@@ -173,7 +173,7 @@ class TestIDBasedAPISource:
             body="<query><id>1</id></query>",
             response_key="users",
         )
-        records = source._fetch_batch()
+        records = source._fetch_batch(source._get_client(), source.config)
 
         assert records == [{"data": {"id": 1}}]
         _, kwargs = mock_client.request.call_args
@@ -194,7 +194,7 @@ class TestIDBasedAPISource:
             endpoint_template="/users/batch",
             method="POST",
         )
-        source._fetch_batch()
+        source._fetch_batch(source._get_client(), source.config)
 
         _, kwargs = mock_client.request.call_args
         assert kwargs.get("json") is None
