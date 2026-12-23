@@ -370,8 +370,9 @@ class TestGroups:
         def headers(token: str) -> Any:
             return lambda record: {"Authorization": token}
 
-        assert self._api(headers("a")) != self._api(headers("b"))
-        assert self._api(headers("a")) == self._api(headers("a"))  # a new function each record
+        first, other, again = (self._api(headers(token)) for token in ("a", "b", "a"))
+        assert first != other
+        assert first == again  # a new function each record
 
     def test_defaults_and_containers_of_a_function(self) -> None:
         table = {"a": 1}
@@ -379,11 +380,12 @@ class TestGroups:
         def reads(source: Any) -> Any:
             return lambda record, *, k="x", t=source: {"k": str(t)}
 
-        assert self._api(reads(table)) == self._api(reads(table))
-        assert self._api(reads(table)) == self._api(reads(dict(table)))  # built per record
+        first, again = self._api(reads(table)), self._api(reads(table))
+        assert first == again == self._api(reads(dict(table)))  # built per record
         assert self._api(reads(table)) != self._api(reads({"a": 2}))
         large = {str(n): n for n in range(1000)}  # not read through for every record
-        assert self._api(reads(large)) == self._api(reads(large)) != self._api(reads(dict(large)))
+        first, again = self._api(reads(large)), self._api(reads(large))
+        assert first == again != self._api(reads(dict(large)))
 
     def test_what_a_custom_destination_may_hold(self) -> None:
         def key(*held: Any) -> str:
@@ -399,7 +401,8 @@ class TestGroups:
                 *(signer, signer.sign, functools.partial(signer.sign, "k"), OrderedDict(a=1)),
             ]
 
-        assert key(*held("a")) == key(*held("a"))
+        first, again = key(*held("a")), key(*held("a"))
+        assert first == again
         for one, other in zip(held("a")[6:8], held("b")[6:8]):
             assert key(one) != key(other)
         for one, other in zip(held("a")[9:12], held("b")[9:12]):
@@ -469,7 +472,8 @@ class TestGroups:
 
     def test_an_attribute_of_a_custom_destination(self) -> None:
         assert _group_key(_Table("orders")) != _group_key(_Table("audit"))
-        assert _group_key(_Table("orders")) == _group_key(_Table("orders"))
+        first, again = _group_key(_Table("orders")), _group_key(_Table("orders"))
+        assert first == again
 
     def test_a_certificate(self) -> None:
         def kafka(context: ssl.SSLContext) -> str:

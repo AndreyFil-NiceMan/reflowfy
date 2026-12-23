@@ -219,7 +219,7 @@ _NOW = re.compile(r"\bnow\b")
 _NOW_MATH = re.compile(r"now($|[-+/])")
 #: What a date field reads unless its mapping names a format, and ``now`` once fixed.
 _DATE_FORMAT = "strict_date_optional_time||epoch_millis"
-_DEFAULT_FORMAT_DATE = re.compile(r"\d{4}(-\d\d(-\d\d(T.*)?)?)?(\|\|.*)?")
+_DEFAULT_FORMAT_DATE = re.compile(r"\d{4}(-\d\d(-\d\d(T.*)?)?)?")
 
 
 def _fixed_now(value: Any, now: str) -> Any:
@@ -254,7 +254,7 @@ def _fixed_range(field: str, spec: Dict[str, Any], now: str) -> Dict[str, Any]:
         return {"range": {field: {**spec, **fixed, "format": f"{spec['format']}||{_DATE_FORMAT}"}}}
     others = {k: v for k, v in spec.items() if k in _BOUNDS and k not in fixed and v is not None}
     if all(
-        isinstance(bound, str) and _DEFAULT_FORMAT_DATE.fullmatch(bound)
+        isinstance(bound, str) and _DEFAULT_FORMAT_DATE.fullmatch(bound.partition("||")[0])
         for bound in others.values()
     ):
         return {"range": {field: {**spec, **fixed, "format": _DATE_FORMAT}}}
