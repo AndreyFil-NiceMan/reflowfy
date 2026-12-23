@@ -11,10 +11,11 @@ Pipelines: ``tests/e2e/test_pipelines/run_lifecycle_pipelines.py``.
 3. a run that failed while planning leaves no job pending;
 4. a run whose jobs were all deduplicated shows its checkpoint as completed;
 5. a skip reason or an error holding text Postgres cannot store breaks no later read;
-6. an ``api_destination`` without a body warns that the records are not sent, once.
-
-A schedule declared again after a manager restart is unit tested only
-(``test_pipeline_scheduler_loop.py``): it needs two versions of the project's code.
+6. an ``api_destination`` without a body warns that the records are not sent, once;
+7. a run whose resume raises ends ``failed``;
+8. a schedule that was gone from the code and is declared again counts from now;
+9. a cancel in the last moment of planning leaves no job behind, a database error in a
+   dispatch loop is waited out, and a loop standing by does not hold a manager's stop.
 """
 
 import asyncio
@@ -22,11 +23,14 @@ import json
 import re
 import time
 import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List
 
 import httpx
 import pytest
 from aiokafka import AIOKafkaConsumer, TopicPartition
+from sqlalchemy import create_engine, text
 
 from tests.e2e.conftest import (
     API_URL,
@@ -36,6 +40,8 @@ from tests.e2e.conftest import (
     REFLOW_MANAGER_URL,
 )
 from tests.e2e.polling import POLL_INTERVAL
+from tests.e2e.test_history_housekeeping import _line_since, _restart_manager
+from tests.e2e.test_reflow_manager import DATABASE_URL
 from tests.e2e.test_round2_fixes import _log_line
 
 TERMINAL = ("completed", "failed", "cancelled")
@@ -180,23 +186,174 @@ def test_a_retry_with_nothing_left_to_send_is_completed(api: httpx.Client, run: 
     assert [_answers(run, i) for i in range(1, 6)] == sent
 
 
-def test_a_run_resumed_while_its_job_runs_sends_each_record_once(
-    api: httpx.Client, run: str
-) -> None:
-    execution_id = _start(api, "e2e_run_slow", run=run, jobs=3, seconds=4)
+def _wait_for_a_running_job(api: httpx.Client, execution_id: str) -> None:
     deadline = time.time() + 60
     while _stats(api, execution_id)["jobs_running"] == 0:
         assert time.time() < deadline, "no job started"
         time.sleep(0.2)
 
+
+def test_a_run_resumed_while_its_job_runs_sends_each_record_once(
+    api: httpx.Client, run: str
+) -> None:
+    execution_id = _start(api, "e2e_run_slow", run=run, jobs=3, seconds=4)
+    _wait_for_a_running_job(api, execution_id)
+
     assert api.post(f"/executions/{execution_id}/pause").status_code == 200
     assert api.post(f"/executions/{execution_id}/resume").status_code == 200
 
-    # define_rate_limit cannot be asked again: the resume failed on its KeyError.
+    # define_rate_limit cannot be asked again: the resume failed on it.
     stats = _wait(api, execution_id)
     assert stats["state"] == "completed", stats
     assert stats["rate_limit"] == 6000, stats
     assert [_answers(run, i) for i in range(1, 4)] == [[200], [200], [200]]
+
+
+def _on_database(statement: str, **values: Any) -> int:
+    """Run one statement; how many rows it changed."""
+    engine = create_engine(DATABASE_URL)
+    try:
+        with engine.begin() as connection:
+            return connection.execute(text(statement), values).rowcount
+    finally:
+        engine.dispose()
+
+
+@contextmanager
+def _lease_writes_refused(execution_id: str) -> Iterator[None]:
+    """PostgreSQL refuses every write of this run's dispatch lease, and nothing else."""
+    name = f"e2e_refuse_{uuid.uuid4().hex[:8]}"
+    _on_database(
+        f"CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS "
+        "$$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$"
+    )
+    try:
+        _on_database(
+            f"CREATE TRIGGER {name} BEFORE UPDATE OF driver_id, driver_heartbeat_at ON executions "
+            f"FOR EACH ROW WHEN (NEW.execution_id = '{execution_id}') EXECUTE FUNCTION {name}()"
+        )
+        yield
+    finally:
+        _on_database(f"DROP FUNCTION {name}() CASCADE")
+
+
+def _paused_with_a_resume_that_raises(api: httpx.Client, run: str) -> str:
+    """A paused run made to look planned before its rate was saved, so the resume asks
+    define_rate_limit, which cannot answer then."""
+    execution_id = _start(api, "e2e_run_slow", run=run, jobs=3, seconds=4)
+    _wait_for_a_running_job(api, execution_id)
+    assert api.post(f"/executions/{execution_id}/pause").status_code == 200
+    deadline = time.time() + 60
+    while _stats(api, execution_id)["jobs_running"]:  # the job in hand finishes
+        assert time.time() < deadline, "the job did not finish"
+        time.sleep(0.2)
+    old = "UPDATE executions SET rate_limit = NULL, mode = NULL, records_count = NULL"
+    assert _on_database(f"{old} WHERE execution_id = :id", id=execution_id) == 1
+    return execution_id
+
+
+def test_a_run_whose_resume_raises_ends_failed(api: httpx.Client, run: str) -> None:
+    """It stayed ``running`` with nothing driving it."""
+    execution_id = _paused_with_a_resume_that_raises(api, run)
+
+    assert api.post(f"/executions/{execution_id}/resume").status_code == 200
+
+    stats = _wait(api, execution_id)
+    assert stats["state"] == "failed", stats
+    assert "define_rate_limit of pipeline 'e2e_run_slow' raised" in stats["error_message"], stats
+    assert stats["jobs_pending"] == 0, stats
+    _log_line("resume_failed", execution_id)
+
+
+def test_a_failed_resume_that_cannot_be_recorded_is_logged(api: httpx.Client, run: str) -> None:
+    """Its lease cannot be taken, so whether another loop drives it is not known: the run is
+    left open, not failed, and the log says so."""
+    execution_id = _paused_with_a_resume_that_raises(api, run)
+    with _lease_writes_refused(execution_id):
+        assert api.post(f"/executions/{execution_id}/resume").status_code == 200
+        _log_line("execution_mark_failed_error", execution_id)
+        assert _stats(api, execution_id)["state"] == "running"
+    assert api.post(f"/executions/{execution_id}/cancel").status_code == 200
+
+
+def test_a_database_error_in_the_dispatch_loop_is_waited_out(api: httpx.Client, run: str) -> None:
+    execution_id = _start(api, "e2e_run_slow", run=run, jobs=3, seconds=3)
+    _wait_for_a_running_job(api, execution_id)
+    with _lease_writes_refused(execution_id):
+        _log_line("dispatch_db_error", execution_id)
+
+    stats = _wait(api, execution_id)
+
+    assert (stats["state"], stats["jobs_completed"]) == ("completed", 3), stats
+    assert [_answers(run, i) for i in range(1, 4)] == [[200], [200], [200]]
+
+
+def test_a_cancel_after_the_last_job_was_planned_cancels_them_all(
+    api: httpx.Client, run: str
+) -> None:
+    """The jobs saved after the planner's last look at the run stayed ``pending``."""
+    execution_id = _start(api, "e2e_run_slow_plan_end", run=run, jobs=2, seconds=4)
+    deadline = time.time() + 60
+    while not _answers(run, "planned"):
+        assert time.time() < deadline, "define_jobs did not get to its end"
+        time.sleep(0.1)
+    assert api.post(f"/executions/{execution_id}/cancel").status_code == 200
+
+    assert _log_line("plan_aborted", execution_id)["jobs_cancelled"] == 2
+    stats = _stats(api, execution_id)
+    assert (stats["state"], stats["jobs_pending"], stats["jobs_cancelled"]) == ("cancelled", 0, 2)
+    assert [_answers(run, i) for i in (1, 2)] == [[], []]
+
+
+@pytest.mark.serial
+def test_a_loop_standing_by_does_not_hold_a_managers_stop(api: httpx.Client, run: str) -> None:
+    """It waits for the lease of another manager, which this one's stop need not wait for.
+    The other manager is its lease, written here. Restarts the manager: serial."""
+    execution_id = _start(api, "e2e_run_slow", run=run, jobs=3, seconds=3)
+    _wait_for_a_running_job(api, execution_id)
+    assert api.post(f"/executions/{execution_id}/pause").status_code == 200
+    deadline = time.time() + 60
+    free = "SELECT 1 FROM executions WHERE execution_id = :id AND driver_id IS NULL"
+    while not _on_database(free, id=execution_id):
+        assert time.time() < deadline, "the paused loop kept its lease"
+        time.sleep(0.2)
+    held = (
+        "UPDATE executions SET driver_id = :driver, "
+        "driver_heartbeat_at = timezone('UTC', now()) + interval '1 hour' WHERE execution_id = :id"
+    )
+    assert _on_database(held, driver="another-manager:e2e", id=execution_id) == 1
+    assert api.post(f"/executions/{execution_id}/resume").status_code == 200
+    _log_line("driver_standby", execution_id)
+
+    try:
+        _restart_manager()
+        _log_line("dispatch_handed_over", execution_id)
+        assert _on_database(f"{free[:-7]}= 'another-manager:e2e'", id=execution_id) == 1
+    finally:
+        assert api.post(f"/executions/{execution_id}/cancel").status_code == 200
+
+
+@pytest.mark.serial
+def test_a_schedule_declared_again_counts_from_now(api: httpx.Client) -> None:
+    """Its cron time that passed while the code did not declare it fired at once. The row is
+    left as a manager without the declaration leaves it. Restarts the manager: serial."""
+    pipeline = "e2e_scheduled_slow_test"
+    (before,) = api.get(f"/schedules/{pipeline}").json()["schedules"]
+    gone = (
+        "UPDATE pipeline_schedules SET enabled = 'false', "
+        "next_run_at = timezone('UTC', now()) - interval '1 day' WHERE pipeline_name = :name"
+    )
+    assert _on_database(gone, name=pipeline) == 1
+    restarted = datetime.now(timezone.utc)
+
+    _restart_manager()
+
+    line = _line_since("schedule_reenabled", restarted)
+    assert line["pipeline_name"] == pipeline, line
+    (after,) = api.get(f"/schedules/{pipeline}").json()["schedules"]
+    assert after["enabled"] is True, after
+    assert datetime.fromisoformat(after["next_run_at"]).replace(tzinfo=timezone.utc) > restarted
+    assert after["last_execution_id"] == before["last_execution_id"], after
 
 
 def test_a_run_that_fails_while_planning_leaves_no_job_pending(api: httpx.Client, run: str) -> None:

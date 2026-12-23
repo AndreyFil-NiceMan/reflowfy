@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.cli import test_init as init_cases
+from tests.cli.authoring_mistakes import pipeline
 
 WORKSPACE = Path(__file__).resolve().parents[3] / "e2e_workspace"
 
@@ -112,6 +113,25 @@ def test_a_step_that_ran_in_some_jobs_only_says_so(project):
     ][0]["steps"]
     # The report keeps every job's step.
     assert [s["name"] for s in steps].count("keep_even_jobs") == 3
+
+
+def test_the_jobs_of_a_preview_do_not_share_a_parameters_list(project):
+    """What one job added to it, the next one saw; a worker's job never does."""
+    shared = pipeline(
+        "shared_list",
+        settings="def define_parameters(self): from reflowfy import PipelineParameter; "
+        "return [PipelineParameter(name='tags', param_type=list, default=['a'])]",
+        define_source="raise AssertionError('define_jobs is used')",
+        define_jobs="from reflowfy import job; return [job([{'id': 1}]), job([{'id': 2}])]",
+        define_transformations="runtime_params['tags'].append('b'); "
+        "print('tags:', runtime_params['tags']); return []",
+    )
+    shared = shared.replace("def define_jobs(self, records: Any,", "def define_jobs(self,")
+    project.write_pipeline("shared_list", shared)
+    result = project.cli("test", "shared_list", "--no-input", "--dry-run")
+    assert result.code == 0, str(result)
+    said = [line for line in result.text.splitlines() if "tags:" in line]
+    assert len(said) == 2 and len(set(said)) == 1, str(result)
 
 
 def test_a_step_that_fails_in_the_last_job_is_shown_after_the_totals(project):

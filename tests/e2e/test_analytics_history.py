@@ -860,3 +860,82 @@ def test_a_manager_that_stalled_past_its_lease_sends_nothing_more(client: httpx.
     wait_until_copied(jobs, "job_outcomes", "job_id")
     assert _copied_jobs([stalled, while_held]) == dict.fromkeys(jobs, 1)
     assert client.get("/analytics/status").json()["sync_owner"] != OTHER_MANAGER
+
+
+@pytest.mark.serial
+def test_more_late_rows_than_one_batch_are_each_sent_once(client: httpx.Client) -> None:
+    """10,001 jobs whose transactions committed after a later one was copied: one more than
+    a batch holds. The rest of them waited for the next round, which began with the same
+    ones. Serial: every round reads them until they are deleted."""
+    execution_id = _run_and_end(client)
+    wait_until_copied([j["job_id"] for j in _postgres_jobs(execution_id)], "job_outcomes", "job_id")
+    engine = create_engine(DATABASE_URL)
+    late = f"late-{uuid.uuid4().hex[:8]}"
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO jobs (job_id, execution_id, job_payload, batch_number, state,"
+                    " processed_records, created_at, updated_at, completed_at)"
+                    " SELECT :late || '-' || n, :run, '{}', 1, 'completed', 0, t, t, t"
+                    " FROM generate_series(1, 10001) n, (SELECT watermark_ts"
+                    " - interval '1 second' AS t FROM analytics_sync_state"
+                    " WHERE stream = 'jobs') w"
+                ),
+                {"late": late, "run": execution_id},
+            )
+        copied = (
+            f"SELECT count() AS n, uniqExact(job_id) AS jobs FROM {DATABASE}.job_outcomes "
+            "WHERE startsWith(job_id, {late:String})"
+        )
+        deadline = time.time() + 60
+        while int(query(copied, late=late)[0]["jobs"]) < 10_001:
+            assert time.time() < deadline, query(copied, late=late)
+            time.sleep(POLL_INTERVAL)
+        assert int(query(copied, late=late)[0]["n"]) == 10_001
+    finally:
+        with engine.begin() as connection:
+            connection.execute(
+                text("DELETE FROM jobs WHERE starts_with(job_id, :late)"), {"late": late}
+            )
+        engine.dispose()
+
+
+@pytest.mark.serial
+def test_a_batch_another_manager_confirmed_is_not_confirmed_again(client: httpx.Client) -> None:
+    """Between this manager's insert and its confirmation another one, which took a stalled
+    lease over, has finished the batch: this one stops its round there. The other manager is
+    a statement that confirms a pending batch as soon as there is one. Serial: it would
+    confirm the other tests' batches too."""
+    since = datetime.now(timezone.utc).isoformat()
+    engine = create_engine(DATABASE_URL)
+    confirm = text(
+        "UPDATE analytics_sync_state SET watermark_ts = pending_to_ts, "
+        "watermark_id = pending_to_id, pending_ids = NULL, pending_to_ts = NULL, "
+        "pending_to_id = NULL, pending_token = NULL "
+        "WHERE stream = 'jobs' AND pending_token IS NOT NULL"
+    )
+    runs: List[str] = []
+    try:
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as other:
+            deadline = time.time() + 60
+            confirmed = False
+            while not confirmed:
+                assert time.time() < deadline, "no batch was seen on its way"
+                started = client.post("/run", json={"pipeline_name": "e2e_start_plain_child"})
+                assert started.status_code == 202, started.text
+                runs.append(str(started.json()["execution_id"]))
+                look_until = time.time() + 3
+                while not confirmed and time.time() < look_until:
+                    confirmed = other.execute(confirm).rowcount == 1
+    finally:
+        engine.dispose()
+
+    line = _shipped("analytics_sync_lease", since)
+    assert line["holding"] is False, line
+    for execution_id in runs:
+        assert _ended(client, execution_id)["state"] == "completed"
+    runs.append(_run_and_end(client))  # and it goes on: the lease is its own again
+    jobs = [j["job_id"] for i in runs for j in _postgres_jobs(i)]
+    wait_until_copied(jobs, "job_outcomes", "job_id")
+    assert _copied_jobs(runs) == dict.fromkeys(jobs, 1)

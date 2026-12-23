@@ -10,6 +10,8 @@ They send to the mock HTTP server's ``/gaps/{run}/{id}``, one key per record.
 - ``e2e_run_slow``: ``jobs`` jobs of one record, each taking ``seconds``.
   ``define_rate_limit`` reads a key only ``define_jobs`` adds, which the stored params do
   not hold.
+- ``e2e_run_slow_plan_end``: ``jobs`` jobs; ``define_jobs`` tells the mock (``planned``) after
+  the last one and ends ``seconds`` later.
 - ``e2e_run_broken_plan``: ``define_jobs`` raises after 1001 jobs (one saved batch and one).
 - ``e2e_run_odd_text``: one job dropped and one failed, each with a reason holding a lone
   surrogate and a NUL, which Postgres cannot store.
@@ -19,6 +21,7 @@ import os
 import time
 from typing import Any, List, Literal, cast
 
+import httpx
 from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
@@ -140,6 +143,19 @@ class E2eRunSlow(AbstractPipeline[E2eRunParams]):
 
     def define_destination(self, records: List[Any], runtime_params: E2eRunParams) -> Any:
         return _per_record(runtime_params)
+
+
+class E2eRunSlowPlanEnd(E2eRunSlow):
+    name = "e2e_run_slow_plan_end"
+
+    def define_jobs(self, runtime_params: E2eRunParams) -> Any:
+        for i in range(1, runtime_params.get("jobs", 3) + 1):
+            yield job([{"id": i}])
+        httpx.post(gap_url(runtime_params["run"], "planned"), json={}, timeout=10)
+        time.sleep(runtime_params.get("seconds", 0.0))
+
+    def define_rate_limit(self, runtime_params: E2eRunParams) -> float:
+        return 6000.0
 
 
 class E2eRunBrokenPlan(AbstractPipeline[E2eRunParams]):

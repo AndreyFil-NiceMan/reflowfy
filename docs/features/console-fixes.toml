@@ -166,6 +166,8 @@ e2e = [
     "tests/e2e/test_analytics_history.py::test_a_cancelled_runs_row_counts_the_job_that_finished_after_it",
     "tests/e2e/test_analytics_history.py::test_a_number_its_column_cannot_hold_does_not_stop_the_copy",
     "tests/e2e/test_analytics_history.py::test_a_manager_that_stalled_past_its_lease_sends_nothing_more",
+    "tests/e2e/test_analytics_history.py::test_a_batch_another_manager_confirmed_is_not_confirmed_again",
+    "tests/e2e/test_analytics_history.py::test_more_late_rows_than_one_batch_are_each_sent_once",
     "tests/e2e/test_analytics_api.py::TestStatusAndLimits::test_a_request_that_cannot_be_answered_as_asked_is_a_422",
 ]
 e2e_dist = [
@@ -185,9 +187,8 @@ runs no longer runs that job twice, keeps the mode and rate it was planned with,
 the resume raises; a run that ends early leaves no job `pending`; with content dedup on, a retry leaves
 out the records a destination had acknowledged; a schedule declared again counts from now; text Postgres
 cannot store no longer breaks a run's row; a rate limit lifted or changed as a dispatch loop starts
-neither fails the run nor is undone. (Unit tests only: the schedule, which needs two versions of the
-project's code; a resume that raises, which needs one that breaks between two starts; and a rate changed in
-the instant a loop starts, whose lock order they check. The e2e tests change one mid-run.)
+neither fails the run nor is undone. (Unit tests only: a rate changed in the instant a loop starts, whose
+lock order they check. The e2e tests change one mid-run.)
 `/retry-failed` takes the `error_type` of an error group, and `GET /executions/{id}/jobs/{job_id}`
 answers one job, which the console's retry dialog and job drawer use.
 
@@ -280,6 +281,16 @@ e2e = [
     "tests/e2e/test_run_lifecycle.py::test_text_postgres_cannot_store_breaks_no_later_read",
     "tests/e2e/test_run_lifecycle.py::test_a_retry_leaves_out_what_each_destination_acknowledged",
     "tests/e2e/test_run_lifecycle.py::test_a_retry_with_nothing_left_to_send_is_completed",
+    "tests/e2e/test_run_lifecycle.py::test_a_run_whose_resume_raises_ends_failed",
+    "tests/e2e/test_run_lifecycle.py::test_a_failed_resume_that_cannot_be_recorded_is_logged",
+    "tests/e2e/test_run_lifecycle.py::test_a_database_error_in_the_dispatch_loop_is_waited_out",
+    "tests/e2e/test_run_lifecycle.py::test_a_cancel_after_the_last_job_was_planned_cancels_them_all",
+    "tests/e2e/test_run_lifecycle.py::test_a_loop_standing_by_does_not_hold_a_managers_stop",
+    "tests/e2e/test_run_lifecycle.py::test_a_schedule_declared_again_counts_from_now",
+    "tests/e2e/test_dedup_overlap.py::test_a_run_waits_for_the_one_that_holds_its_records",
+    "tests/e2e/test_round10_fixes.py::TestOptionalDestinationDedup::test_a_failed_optional_destination_gets_the_records_on_the_next_run",
+    "tests/e2e/test_worker_never_stuck.py::test_a_stopping_worker_leaves_a_job_it_cannot_claim",
+    "tests/e2e/test_ui_gateway.py::TestUiGatewayHistory::test_a_run_reports_its_window_rate_errors_and_trimmed_jobs",
     "tests/e2e/test_record_rate_limit.py::TestChangingTheRateMidRun::test_a_rate_change_while_another_writer_makes_the_bucket_lands",
     "tests/e2e/test_record_rate_limit.py::TestChangingTheRateMidRun::test_lifting_the_job_rate_through_the_public_api",
 ]
@@ -291,6 +302,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_run_lifecycle.py::test_a_deduplicated_run_shows_its_checkpoint_completed",
     "tests/e2e_distributed/test_run_lifecycle.py::test_text_postgres_cannot_store_breaks_no_later_read",
 ]
+e2e_exempt = { "reflowfy/reflow_manager/app.py:1225-1225" = "PostgreSQL gone at the one read before resume_execution, whose own retries cover every later statement: which statement an outage meets is chance", "reflowfy/worker/executor.py:1335-1337" = "a second SIGTERM or a cancelled task in the middle of a job ends the process that is measured; unit-tested (test_worker_never_stuck.py::test_the_second_sigterm_ends_the_process)" }
 
 [cover.observability]
 logs = ["schedule_reenabled", "dedup_sent_kept", "unstarted_jobs_cancelled"]
@@ -357,11 +369,13 @@ e2e = [
     "tests/e2e/cli/test_finding_your_way.py::test_a_broken_file_is_said_beside_the_names",
     "tests/e2e/cli/test_declaration_checks.py::test_a_log_level_that_does_not_exist_is_said",
     "tests/e2e/cli/test_run_stack.py::test_run_reuses_the_build_cache_and_says_where_the_stack_is",
+    "tests/e2e/cli/test_run_stack.py::test_the_jobs_of_a_preview_do_not_share_a_parameters_list",
     "tests/e2e/test_custom_source.py::test_a_secret_of_env_pipelines_reaches_the_services",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_framework_gaps.py::TestCustomSourceOnWorkers::test_a_secret_of_env_pipelines_is_read_by_the_workers",
 ]
+e2e_exempt = { "reflowfy/templates/pipeline_template.py:33-39" = "reflowfy init copies this file into the project, and the copy is what runs, not this path (test_the_scaffolded_context_is_there_and_its_example_pipeline_runs runs it)" }
 
 [cover.observability]
 none = "commands, chart values and scaffolded files: each prints what it does not pass on; a service adds no outcome, only one warning at its start for a LOG_LEVEL it does not know (test_unknown_level_warns_and_logs_at_info)"
