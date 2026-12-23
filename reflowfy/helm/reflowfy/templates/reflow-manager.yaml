@@ -1,3 +1,49 @@
+{{/* The variables the chart itself gives the container; `extraEnv` can replace any of them. */}}
+{{- define "reflowfy.reflow-manager.env" }}
+            {{- if not (or (kindIs "invalid" .Values.reflowManager.dbPool.size) (eq (toString .Values.reflowManager.dbPool.size) "")) }}
+            - name: DB_POOL_SIZE
+              value: {{ .Values.reflowManager.dbPool.size | quote }}
+            {{- end }}
+            {{- if not (or (kindIs "invalid" .Values.reflowManager.dbPool.maxOverflow) (eq (toString .Values.reflowManager.dbPool.maxOverflow) "")) }}
+            - name: DB_MAX_OVERFLOW
+              value: {{ .Values.reflowManager.dbPool.maxOverflow | quote }}
+            {{- end }}
+            {{- include "reflowfy.observability.env" . | nindent 12 }}
+            {{- include "reflowfy.auth.env" . | nindent 12 }}
+            {{- include "reflowfy.proxy.env" . | nindent 12 }}
+            {{- if .Values.reflowManager.rateScheduler }}
+            - name: REFLOWFY_RATE_SCHEDULER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.reflowManager.rateSchedulerSecret | default (printf "%s-rate-scheduler" .Release.Name) | quote }}
+                  key: token
+            - name: REFLOWFY_RATE_SCHEDULER
+              value: "1"
+            {{- end }}
+            - name: HOST
+              value: "0.0.0.0"
+            - name: PORT
+              value: "8001"
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "reflowfy.postgresql.secretName" . }}
+                  key: {{ include "reflowfy.postgresql.secretKey" . }}
+            - name: DATABASE_URL
+              value: {{ include "reflowfy.databaseUrl" . | quote }}
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
+            - name: KAFKA_TOPIC
+              value: {{ include "reflowfy.kafka.topic" . | quote }}
+            {{- if .Values.kafka.sasl.enabled }}
+            {{- include "reflowfy.kafka.saslEnv" . | nindent 12 }}
+            {{- end }}
+            - name: PIPELINE_MODULE
+              value: {{ .Values.reflowManager.pipelineModule | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.reflowManager.logLevel | default .Values.observability.logLevel | default "INFO" | quote }}
+            {{- include "reflowfy.analytics.env" . | nindent 12 }}
+{{- end -}}
 {{- if .Values.reflowManager.enabled }}
 apiVersion: apps/v1
 kind: Deployment
@@ -14,15 +60,30 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
-      {{- if .Values.deployTimestamp }}
+      {{- if or .Values.deployTimestamp .Values.reflowManager.podAnnotations }}
       annotations:
+        {{- if .Values.deployTimestamp }}
         reflowfy.io/restartedAt: {{ .Values.deployTimestamp | quote }}
+        {{- end }}
+        {{- with .Values.reflowManager.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
       labels:
         app: reflowfy-reflow-manager
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: reflow-manager
+        {{- with omit (.Values.reflowManager.podLabels | default dict) "app" "app.kubernetes.io/instance" "app.kubernetes.io/component" }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
+      {{- $volumes := .Values.reflowManager.extraVolumes | default list }}
+      {{- $mounts := .Values.reflowManager.extraVolumeMounts | default list }}
+      {{- if and .Values.analytics.enabled .Values.clickhouse.caSecret }}
+      {{- $volumes = prepend $volumes (dict "name" "clickhouse-ca" "secret" (dict "secretName" .Values.clickhouse.caSecret)) }}
+      {{- $mounts = prepend $mounts (dict "name" "clickhouse-ca" "mountPath" "/etc/reflowfy/clickhouse-ca" "readOnly" true) }}
+      {{- end }}
+      {{- include "reflowfy.placement" (merge (dict "extraVolumes" $volumes) .Values.reflowManager) | nindent 6 }}
       {{- include "reflowfy.drain.podSpec" . | nindent 6 }}
       {{- with .Values.hostAliases }}
       hostAliases:
@@ -67,7 +128,7 @@ spec:
               value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
       containers:
         - name: reflow-manager
-          image: "{{ .Values.reflowManager.image.repository }}:{{ .Values.reflowManager.image.tag }}"
+          image: "{{ .Values.reflowManager.image.repository }}:{{ include "reflowfy.text" .Values.reflowManager.image.tag }}"
           imagePullPolicy: {{ .Values.reflowManager.image.pullPolicy }}
           {{- with .Values.securityContext }}
           securityContext:
@@ -78,54 +139,11 @@ spec:
               containerPort: 8001
               protocol: TCP
           env:
-            - name: DB_POOL_SIZE
-              value: {{ .Values.reflowManager.dbPool.size | quote }}
-            - name: DB_MAX_OVERFLOW
-              value: {{ .Values.reflowManager.dbPool.maxOverflow | quote }}
-            {{- include "reflowfy.observability.env" . | nindent 12 }}
-            {{- include "reflowfy.auth.env" . | nindent 12 }}
-            {{- include "reflowfy.proxy.env" . | nindent 12 }}
-            {{- if .Values.reflowManager.rateScheduler }}
-            - name: REFLOWFY_RATE_SCHEDULER_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.reflowManager.rateSchedulerSecret | default (printf "%s-rate-scheduler" .Release.Name) | quote }}
-                  key: token
-            - name: REFLOWFY_RATE_SCHEDULER
-              value: "1"
-            {{- end }}
-            - name: HOST
-              value: "0.0.0.0"
-            - name: PORT
-              value: "8001"
-            - name: DATABASE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "reflowfy.postgresql.secretName" . }}
-                  key: {{ include "reflowfy.postgresql.secretKey" . }}
-            - name: DATABASE_URL
-              value: {{ include "reflowfy.databaseUrl" . | quote }}
-            - name: KAFKA_BOOTSTRAP_SERVERS
-              value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
-            - name: KAFKA_TOPIC
-              value: {{ include "reflowfy.kafka.topic" . | quote }}
-            {{- if .Values.kafka.sasl.enabled }}
-            {{- include "reflowfy.kafka.saslEnv" . | nindent 12 }}
-            {{- end }}
-            - name: PIPELINE_MODULE
-              value: {{ .Values.reflowManager.pipelineModule | quote }}
-            - name: LOG_LEVEL
-              value: {{ .Values.observability.logLevel | default .Values.reflowManager.logLevel | quote }}
-            {{- include "reflowfy.analytics.env" . | nindent 12 }}
-            {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-          {{- include "reflowfy.extraEnvFrom" . | nindent 10 }}
-          {{- if and .Values.analytics.enabled .Values.clickhouse.caSecret }}
+            {{- include "reflowfy.env" (dict "root" . "service" .Values.reflowManager "chart" (include "reflowfy.reflow-manager.env" .)) | nindent 12 }}
+          {{- include "reflowfy.envFrom" (dict "root" . "service" .Values.reflowManager) | nindent 10 }}
+          {{- with $mounts }}
           volumeMounts:
-            - name: clickhouse-ca
-              mountPath: /etc/reflowfy/clickhouse-ca
-              readOnly: true
+            {{- toYaml . | nindent 12 }}
           {{- end }}
           {{- include "reflowfy.drain.lifecycle" . | nindent 10 }}
           livenessProbe:
@@ -146,12 +164,6 @@ spec:
             failureThreshold: 3
           resources:
             {{- toYaml .Values.reflowManager.resources | nindent 12 }}
-      {{- if and .Values.analytics.enabled .Values.clickhouse.caSecret }}
-      volumes:
-        - name: clickhouse-ca
-          secret:
-            secretName: {{ .Values.clickhouse.caSecret }}
-      {{- end }}
       {{- with .Values.global.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -169,6 +181,10 @@ spec:
   ports:
     - port: {{ .Values.reflowManager.service.port }}
       targetPort: http
+      {{- /* Kubernetes refuses one on a ClusterIP Service. */}}
+      {{- if and .Values.reflowManager.service.nodePort (ne .Values.reflowManager.service.type "ClusterIP") }}
+      nodePort: {{ int .Values.reflowManager.service.nodePort }}
+      {{- end }}
       protocol: TCP
       name: http
   selector:

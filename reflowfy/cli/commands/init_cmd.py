@@ -18,6 +18,7 @@ from reflowfy.cli.commands.skill_cmd import (
     report_install,
     shown_mcp_url,
 )
+from reflowfy.cli.helm_values import VALUES_FILE
 from reflowfy.cli.project import cd
 from reflowfy.cli.project import template_path as project_template
 from reflowfy.cli.utils import console, get_dockerfiles_path, get_package_path
@@ -290,6 +291,17 @@ class {class_name}(AbstractPipeline):
         except Exception as e:
             console.print(f"  ⚠️ Could not create .env: {e}", style="yellow")
 
+        # Chart settings for `reflowfy deploy`, all commented out: the chart's defaults.
+        try:
+            chart_values = target_dir / VALUES_FILE
+            if not chart_values.exists():
+                content = project_template("deploy_values.yaml.template").read_text()
+                chart_values.parent.mkdir(parents=True, exist_ok=True)
+                chart_values.write_text(content)
+                console.print(f"  ✅ Created {VALUES_FILE.as_posix()}", style="green")
+        except Exception as e:
+            console.print(f"  ⚠️ Could not create {VALUES_FILE.as_posix()}: {e}", style="yellow")
+
         # Say what was really written: with --agent none nothing, and without a docs
         # address no MCP entry (the panel used to claim both regardless).
         if agent == "none":
@@ -341,7 +353,8 @@ Later:
   reflowfy new pipeline <name>   — add a pipeline (or source, destination, transformation)
   uv add <package>               — add a dependency; commit pyproject.toml and uv.lock
   What your pipelines read (secret("ORDERS_DB_URL")) goes in .env.pipelines.
-  Before a deploy, fill in .env (Kafka, registry, database). Then run
+  Before a deploy, fill in .env (Kafka, registry, database), and deploy/values.yaml for
+  disk, memory, CPU and KEDA. Then run
   reflowfy build and reflowfy deploy (--platform kubernetes for Rancher).
 
 {agents_note}

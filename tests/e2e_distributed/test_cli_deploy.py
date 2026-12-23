@@ -53,3 +53,65 @@ def test_a_rancher_deploy_installs_the_version_that_is_running(
 
     check = project.cli("check", cwd=tmp_path, env={**env, "NAMESPACE": "team"})
     assert check.code == 0 and "-n team" in check.out, str(check)
+
+
+def test_upgrading_to_the_running_version_keeps_the_databases_disk(
+    project: Any, manager: Manager, tmp_path: Path
+) -> None:
+    """A release made by 1.1.16 has a 1Gi database; the chart's default is larger since."""
+    called = tmp_path / "called"
+    env = _tools(tmp_path, helm=f'echo "$@" >> {called}', kubectl="echo 1Gi")
+    options = "--registry reg.local --kafka k:9092 --no-kafka-sasl --platform kubernetes"
+    result = project.cli("deploy", *options.split(), cwd=tmp_path, env=env)
+    assert result.code == 0, str(result)
+    ran = called.read_text()
+    assert "postgresql.primary.persistence.size=1Gi" in ran, ran
+    assert f"worker.image.tag={manager.http.get('/health').json()['version']}" in ran, ran
+    chart = yaml.safe_load((CHART / "values.yaml").read_text())
+    assert chart["postgresql"]["primary"]["persistence"]["size"] != "1Gi"
+
+
+def test_the_projects_values_file_reaches_a_deploy_of_the_running_version(
+    project: Any, manager: Manager, tmp_path: Path
+) -> None:
+    """What the file sets is left to it; the images are still this stack's version."""
+    called = tmp_path / "called"
+    env = _tools(tmp_path, helm=f'echo "$@" >> {called}', kubectl="exit 0")
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "deploy/values.yaml").write_text(
+        "worker: {keda: {enabled: true, minReplicaCount: 6}}"
+    )
+    options = "--registry reg.local --kafka k:9092 --no-kafka-sasl --platform kubernetes"
+    result = project.cli(
+        "deploy", *options.split(), cwd=tmp_path, env={**env, "KEDA_MAX_REPLICAS": "6"}
+    )
+    assert result.code == 0, str(result)
+    ran = called.read_text()
+    assert "-f deploy/values.yaml" in ran and "worker.keda.maxReplicaCount=6" in ran, ran
+    assert "minReplicaCount=" not in ran and "worker.keda.enabled=" not in ran, ran
+    assert f"worker.image.tag={manager.http.get('/health').json()['version']}" in ran, ran
+
+
+def test_the_services_variables_reach_a_deploy_of_the_running_version(
+    project: Any, manager: Manager, tmp_path: Path
+) -> None:
+    """The settings a pipeline needs around it, and the database's own Secret."""
+    called = tmp_path / "called"
+    env = _tools(tmp_path, helm=f'echo "$@" >> {called}', kubectl="exit 0")
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "deploy/values.yaml").write_text(
+        "extraEnv: [{name: ORDERS_DB, valueFrom: {secretKeyRef: {name: orders, key: url}}}]\n"
+        "worker: {nodeSelector: {disk: ssd}, keda: {enabled: true, idleReplicaCount: 0}}\n"
+        "postgresql: {auth: {existingSecret: pg}}\n"
+    )
+    options = "--registry reg.local --kafka k:9092 --no-kafka-sasl --platform kubernetes --dry-run"
+    result = project.cli(
+        "deploy", *options.split(), cwd=tmp_path, env={**env, "POSTGRES_PASSWORD": "pw-dist"}
+    )
+    assert result.code == 0, str(result)
+    shown = " ".join(result.text.split())
+    assert "ORDERS_DB" in shown and "worker.nodeSelector.disk = ssd" in shown, shown
+    assert "postgresql.auth.existingSecret = pg" in shown and "pw-dist" not in shown, shown
+    ran = called.read_text()
+    assert "postgresql.auth.password" not in ran, ran
+    assert f"worker.image.tag={manager.http.get('/health').json()['version']}" in ran, ran

@@ -89,7 +89,7 @@ PostgreSQL password secret name
 */}}
 {{- define "reflowfy.postgresql.secretName" -}}
 {{- if .Values.postgresql.enabled }}
-{{- printf "%s-postgresql" .Release.Name }}
+{{- tpl (.Values.postgresql.auth.existingSecret | default (printf "%s-postgresql" .Release.Name)) . }}
 {{- else if .Values.postgresql.external.existingSecret }}
 {{- .Values.postgresql.external.existingSecret }}
 {{- else }}
@@ -101,7 +101,9 @@ PostgreSQL password secret name
 PostgreSQL password secret key
 */}}
 {{- define "reflowfy.postgresql.secretKey" -}}
-{{- if .Values.postgresql.enabled -}}
+{{- if and .Values.postgresql.enabled .Values.postgresql.auth.existingSecret -}}
+{{- tpl ((.Values.postgresql.auth.secretKeys | default dict).userPasswordKey | default "password") . -}}
+{{- else if .Values.postgresql.enabled -}}
 password
 {{- else if .Values.postgresql.external.existingSecret -}}
 {{- .Values.postgresql.external.existingSecretPasswordKey | default "password" -}}
@@ -244,19 +246,25 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
   value: {{ .index | default "reflowfy-logs" | quote }}
 - name: ELASTIC_LOG_VERIFY_CERTS
   value: {{ .verifyCerts | default false | quote }}
+{{- if not (or (kindIs "invalid" .flushDocs) (eq (toString .flushDocs) "")) }}
 - name: ELASTIC_LOG_FLUSH_DOCS
-  value: {{ .flushDocs | quote }}
+  value: {{ include "reflowfy.number" .flushDocs | quote }}
+{{- end }}
+{{- if not (or (kindIs "invalid" .flushSeconds) (eq (toString .flushSeconds) "")) }}
 - name: ELASTIC_LOG_FLUSH_SECONDS
   value: {{ .flushSeconds | quote }}
+{{- end }}
+{{- if not (or (kindIs "invalid" .queueMax) (eq (toString .queueMax) "")) }}
 - name: ELASTIC_LOG_QUEUE_MAX
-  value: {{ .queueMax | quote }}
+  value: {{ include "reflowfy.number" .queueMax | quote }}
+{{- end }}
 {{- if .caCerts }}
 - name: ELASTIC_LOG_CA_CERTS
   value: {{ .caCerts | quote }}
 {{- end }}
 {{- if .username }}
 - name: ELASTIC_LOG_USERNAME
-  value: {{ .username | quote }}
+  value: {{ include "reflowfy.text" .username | quote }}
 {{- end }}
 {{- if or .password .existingSecret }}
 - name: ELASTIC_LOG_PASSWORD
@@ -304,20 +312,9 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
 - name: REFLOWFY_TRACE_STEPS
   value: {{ .steps | quote }}
 - name: REFLOWFY_TRACE_MAX_BUFFERED_SPANS
-  value: {{ .maxBufferedSpans | quote }}
+  value: {{ include "reflowfy.number" .maxBufferedSpans | quote }}
 {{- end }}
 {{- end }}
-{{- end }}
-{{- end -}}
-
-{{/*
-What the user's pipelines read (extraEnv, extraEnvFrom), in every service: the manager plans
-with their sources and the api describes them. An `env` entry wins over an envFrom key.
-*/}}
-{{- define "reflowfy.extraEnvFrom" -}}
-{{- with .Values.extraEnvFrom }}
-envFrom:
-  {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- end -}}
 
@@ -383,25 +380,25 @@ for /analytics/*) from the same Secret, key reader-password.
 {{- end }}
 {{- with .Values.analytics }}
 - name: ANALYTICS_RETENTION_DAYS
-  value: {{ .retentionDays | quote }}
+  value: {{ include "reflowfy.number" .retentionDays | quote }}
 - name: ANALYTICS_SYNC_INTERVAL_SECONDS
-  value: {{ .syncIntervalSeconds | quote }}
+  value: {{ include "reflowfy.number" .syncIntervalSeconds | quote }}
 - name: ANALYTICS_SYNC_BATCH
-  value: {{ .syncBatch | quote }}
+  value: {{ include "reflowfy.number" .syncBatch | quote }}
 - name: ANALYTICS_SYNC_OVERLAP_SECONDS
-  value: {{ .syncOverlapSeconds | quote }}
+  value: {{ include "reflowfy.number" .syncOverlapSeconds | quote }}
 - name: ANALYTICS_SYNC_LEASE_SECONDS
-  value: {{ .syncLeaseSeconds | quote }}
+  value: {{ include "reflowfy.number" .syncLeaseSeconds | quote }}
 - name: ANALYTICS_MAX_HOLD_HOURS
-  value: {{ .maxHoldHours | quote }}
+  value: {{ include "reflowfy.number" .maxHoldHours | quote }}
 - name: ANALYTICS_TRACEBACK_MAX_CHARS
-  value: {{ .tracebackMaxChars | quote }}
+  value: {{ include "reflowfy.number" .tracebackMaxChars | quote }}
 - name: ANALYTICS_MAX_RANGE_DAYS
-  value: {{ .maxRangeDays | quote }}
+  value: {{ include "reflowfy.number" .maxRangeDays | quote }}
 - name: ANALYTICS_QUERY_TIMEOUT_SECONDS
-  value: {{ .queryTimeoutSeconds | quote }}
+  value: {{ include "reflowfy.number" .queryTimeoutSeconds | quote }}
 - name: ANALYTICS_MAX_RESULT_ROWS
-  value: {{ .maxResultRows | quote }}
+  value: {{ include "reflowfy.number" .maxResultRows | quote }}
 {{- end }}
 {{- with .Values.telemetry }}
 - name: TELEMETRY_ENABLED
@@ -409,7 +406,7 @@ for /analytics/*) from the same Secret, key reader-password.
 - name: TELEMETRY_DATABASE
   value: {{ .database | quote }}
 - name: TELEMETRY_RETENTION_DAYS
-  value: {{ .retentionDays | quote }}
+  value: {{ include "reflowfy.number" .retentionDays | quote }}
 {{- end }}
 {{- end }}
 {{- end -}}
@@ -446,4 +443,86 @@ lifecycle:
   preStop:
     exec:
       command: ["sleep", "5"]
+{{- end -}}
+
+{{/*
+A text that may be written as a number, such as the image tag 20261223: a values file's numbers are
+floats, written 2.0261223e+07 as they are.
+*/}}
+{{- define "reflowfy.text" -}}
+{{- if and (kindIs "float64" .) (eq . (floor .)) }}{{ printf "%.0f" . }}{{ else }}{{ toString . }}{{ end -}}
+{{- end -}}
+
+{{/*
+A whole number as a variable takes it: 2000000 from a values file is a float, written 2e+06 as it
+is. One left blank stays blank, which history's settings read as their default, not as 0.
+*/}}
+{{- define "reflowfy.number" -}}
+{{- if not (or (kindIs "invalid" .) (eq (toString .) "")) }}{{ int64 . }}{{ end -}}
+{{- end -}}
+
+{{/*
+A container's variables: the chart's own (`chart`, a YAML list), then `extraEnv` and
+`<service>.extraEnv`.
+A name of the chart's own is replaced where it stands, since DATABASE_URL reads the
+DATABASE_PASSWORD before it, and a name twice in one container makes an upgrade lose one of them.
+*/}}
+{{- define "reflowfy.env" -}}
+{{- $given := dict -}}
+{{- $names := list -}}
+{{- range concat (.root.Values.extraEnv | default list) (.service.extraEnv | default list) -}}
+{{- $_ := set $given .name . -}}
+{{- $names = append $names .name -}}
+{{- end -}}
+{{- $env := list -}}
+{{- $done := list -}}
+{{- range fromYamlArray .chart -}}
+{{- if kindIs "string" . -}}
+{{- fail (printf "a setting makes the variables of a service unreadable: %s" .) -}}
+{{- end -}}
+{{- $env = append $env (get $given .name | default .) -}}
+{{- $done = append $done .name -}}
+{{- end -}}
+{{- range uniq $names -}}
+{{- if not (has . $done) -}}
+{{- $env = append $env (get $given .) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $env -}}
+{{- end -}}
+
+{{/*
+Whole Secrets and ConfigMaps as variables (`extraEnvFrom`, `<service>.extraEnvFrom`). A name in
+`reflowfy.env` wins over the same name here.
+*/}}
+{{- define "reflowfy.envFrom" -}}
+{{- with concat (.root.Values.extraEnvFrom | default list) (.service.extraEnvFrom | default list) }}
+envFrom:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Where a service's pods run, as whom, and the volumes they get.
+*/}}
+{{- define "reflowfy.placement" -}}
+{{- with .serviceAccountName }}
+serviceAccountName: {{ . | quote }}
+{{- end }}
+{{- with .nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .affinity }}
+affinity:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .extraVolumes }}
+volumes:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
 {{- end -}}

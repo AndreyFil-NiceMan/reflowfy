@@ -1,0 +1,54 @@
+# Settings of the Helm chart for this project. `reflowfy deploy` reads this file on every run.
+#
+# It beats .env; an option typed on the command line beats both. Each setting below shows the
+# chart's default: uncomment it, with the lines above it that it belongs to, to change it.
+# `reflowfy deploy --dry-run` shows the result and changes nothing.
+#
+# Commit this file. Passwords belong in .env or in an existing Secret, not here.
+# Every setting: https://github.com/AndreyFil-NiceMan/reflowfy/blob/main/reflowfy/helm/reflowfy/values.yaml
+
+# Environment variables of every service: what your pipelines read with secret("ORDERS_DB") or
+# os.environ. Two items, one plain and one from a Secret of yours:
+# - {name: ORDERS_REGION, value: eu}
+# - {name: ORDERS_DB, valueFrom: {secretKeyRef: {name: orders, key: url}}}
+#extraEnv: []
+#extraEnvFrom: []             # a whole Secret at once: - {secretRef: {name: pipelines}}
+
+# The bundled PostgreSQL
+#postgresql:
+#  primary:
+#    persistence:
+#      size: 10Gi              # the disk; it cannot shrink once the database exists
+#      storageClass: ""        # blank: the cluster's default
+#    resources:
+#      requests: {cpu: 500m, memory: 2Gi}
+#      limits: {cpu: "2", memory: 4Gi}
+
+#worker:
+#  replicaCount: 1             # without KEDA
+#  resources:
+#    requests: {cpu: 250m, memory: 256Mi}
+#    limits: {cpu: "2", memory: 2Gi}
+#  keda:                       # start and stop workers by how many jobs wait in Kafka
+#    enabled: false
+#    minReplicaCount: 0
+#    maxReplicaCount: 100
+#    lagThreshold: 10          # waiting jobs per worker
+#    pollingInterval: 10       # seconds between checks
+#    cooldownPeriod: 60        # seconds without work before going to zero workers
+#    activationLagThreshold: 0 # waiting jobs before the first worker starts
+#    fallback: {}              # when Kafka cannot be asked: {failureThreshold: 3, replicas: 5}
+#    behavior: {}              # how fast to scale: {scaleDown: {stabilizationWindowSeconds: 600}}
+#  nodeSelector: {}            # the same settings exist for api and reflowManager
+#  tolerations: []
+
+#reflowManager:
+#  resources:
+#    requests: {cpu: 250m, memory: 256Mi}
+#    limits: {cpu: "1", memory: 1Gi}
+
+#api:
+#  replicaCount: 1
+#  resources:
+#    requests: {cpu: 250m, memory: 256Mi}
+#    limits: {cpu: "1", memory: 1Gi}

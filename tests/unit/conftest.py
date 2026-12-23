@@ -107,7 +107,10 @@ def _cli_tools_on_path(request, monkeypatch):
     if request.node.get_closest_marker("real_tools"):
         return
     from reflowfy.cli import utils
+    from reflowfy.cli.commands import deploy
 
+    # Never ask the developer's own cluster; test_cli_deploy_unit.py puts the real one back.
+    monkeypatch.setattr(deploy, "ask_cluster", lambda args: ("", ""))
     real = utils._which
     monkeypatch.setattr(
         utils, "_which", lambda name: f"/usr/bin/{name}" if name in utils.TOOL_HINTS else real(name)

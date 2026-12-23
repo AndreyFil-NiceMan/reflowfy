@@ -19,4 +19,4 @@ data:
   # ReflowManager settings
   REFLOW_MANAGER_URL: "http://{{ .Release.Name }}-reflow-manager:{{ .Values.reflowManager.service.port }}"
   PIPELINE_MODULE: {{ .Values.reflowManager.pipelineModule | quote }}
-  LOG_LEVEL: {{ .Values.reflowManager.logLevel | quote }}
+  LOG_LEVEL: {{ .Values.reflowManager.logLevel | default .Values.observability.logLevel | default "INFO" | quote }}

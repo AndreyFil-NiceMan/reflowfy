@@ -9,7 +9,7 @@ is one the cluster never sees: each name in ``.env.template`` is an option of ``
 import os
 import re
 from pathlib import Path
-from typing import Dict, FrozenSet, List, Optional, Tuple
+from typing import AbstractSet, Dict, FrozenSet, List, Optional, Tuple
 
 from dotenv import dotenv_values
 
@@ -96,13 +96,17 @@ def own_variables(root: Path) -> Tuple[List[str], List[str]]:
     return in_env, _names(root / PIPELINES_ENV)
 
 
-def pipelines_env_note(root: Path, secret: Optional[str]) -> Optional[str]:
-    """What this deploy does about the user's own variables: names, never a value."""
+def pipelines_env_note(
+    root: Path, whole: Optional[str], sent: AbstractSet[str] = frozenset()
+) -> Optional[str]:
+    """What this deploy does about the user's own variables: names, never a value. ``whole``: the
+    Secrets and ConfigMaps the services take whole; ``sent``: the
+    ones that deploy/values.yaml gives the services by name (``extraEnv``)."""
     in_env, in_file = own_variables(root)
-    names = ", ".join(dict.fromkeys(in_file + in_env))
-    if secret:
+    names = ", ".join(name for name in dict.fromkeys(in_file + in_env) if name not in sent)
+    if whole:
         holds = f"; it must hold {names}" if names else ""
-        return f"The pipelines' variables come from the Secret {secret}{holds}."
+        return f"The pipelines' variables come from {whole}{holds}."
     if not names:
         return None
     return (

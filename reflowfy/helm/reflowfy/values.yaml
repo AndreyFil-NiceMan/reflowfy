@@ -4,8 +4,11 @@
 deployTimestamp: ""
 
 # Environment of every service, for what your pipelines read: secret("ORDERS_DB_URL").
-# `reflowfy deploy --env-from-secret NAME` sets extraEnvFrom to that Secret.
-extraEnv: []                   # [{name: ORDERS_TABLE, value: orders}, ...]
+# `reflowfy deploy --env-from-secret NAME` sets extraEnvFrom to that Secret. A variable the chart
+# sets itself is replaced by one of extraEnv, not by extraEnvFrom.
+# extraEnv: [{name: ORDERS_TABLE, value: orders},
+#            {name: ORDERS_DB, valueFrom: {secretKeyRef: {name: orders, key: url}}}]
+extraEnv: []
 extraEnvFrom: []               # [{secretRef: {name: reflowfy-pipelines}}, ...]
 
 #####################################
@@ -59,6 +62,9 @@ postgresql:
     username: 'reflowfy'
     password: 'reflowfy'
     database: 'reflowfy'
+    # A Secret you made, used instead of the passwords above; its keys are `password` and
+    # `postgres-password`. An existing database keeps the password it was created with.
+    existingSecret: ''
   primary:
     # Explicit resources replace the Bitnami nano preset.
     resourcesPreset: "none"
@@ -71,7 +77,8 @@ postgresql:
         memory: 4Gi
     persistence:
       enabled: true
-      # Existing StatefulSet claims require a separate volume migration or resize.
+      # Kubernetes refuses another size on an existing database. `reflowfy deploy` keeps the size
+      # it has; with a plain `helm upgrade`, set the size yourself.
       size: 10Gi
     # OpenShift compatible
     podSecurityContext:
@@ -130,7 +137,7 @@ api:
   service:
     type: NodePort
     port: 8000
-    # nodePort: 30000  # Optional: fix the port
+    nodePort: ''               # with type NodePort: fix the port, e.g. 30000
   resources:
     limits:
       cpu: 1000m
@@ -138,6 +145,17 @@ api:
     requests:
       cpu: 250m
       memory: 256Mi
+  # Variables of this service only, and where its pods run. See extraEnv above.
+  extraEnv: []
+  extraEnvFrom: []
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  serviceAccountName: ''       # an existing one; blank: the namespace's default
+  extraVolumes: []
+  extraVolumeMounts: []
 
 # ReflowManager Service
 reflowManager:
@@ -160,9 +178,9 @@ reflowManager:
   service:
     type: NodePort
     port: 8001
-    # nodePort: 30001  # Optional: fix the port
+    nodePort: ''               # with type NodePort: fix the port, e.g. 30001
   pipelineModule: 'pipelines'
-  logLevel: 'INFO'
+  logLevel: ''                 # another level for this service than observability.logLevel
   resources:
     limits:
       cpu: 1000m
@@ -170,6 +188,17 @@ reflowManager:
     requests:
       cpu: 250m
       memory: 256Mi
+  # Variables of this service only, and where its pods run. See extraEnv above.
+  extraEnv: []
+  extraEnvFrom: []
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  serviceAccountName: ''       # an existing one; blank: the namespace's default
+  extraVolumes: []
+  extraVolumeMounts: []
 
 # Worker
 worker:
@@ -197,6 +226,17 @@ worker:
     requests:
       cpu: 250m
       memory: 256Mi
+  # Variables of this service only, and where its pods run. See extraEnv above.
+  extraEnv: []
+  extraEnvFrom: []
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  serviceAccountName: ''       # an existing one; blank: the namespace's default
+  extraVolumes: []
+  extraVolumeMounts: []
   # KEDA autoscaling (disabled by default for local testing)
   keda:
     enabled: false
@@ -205,10 +245,29 @@ worker:
     pollingInterval: 10
     cooldownPeriod: 60
     lagThreshold: 10
+    # Lag above which the first worker is started (KEDA's default 0: any waiting job).
+    activationLagThreshold: 0
+    # Seconds after the ScaledObject is created before it may go to zero workers.
+    initialCooldownPeriod: 0
+    # Workers while there is nothing to do, when that is fewer than minReplicaCount. KEDA takes 0 only.
+    idleReplicaCount: ''
+    # Workers to run when KEDA cannot read the lag: {failureThreshold: 3, replicas: 5}
+    fallback: {}
+    # Speed of scaling between 1 and maxReplicaCount: the `behavior` of a HorizontalPodAutoscaler.
+    behavior: {}
+    # On the ScaledObject, e.g. autoscaling.keda.sh/paused-replicas: "0"
+    annotations: {}
+    # More settings of KEDA's Kafka trigger, or other values for the chart's own.
+    triggerMetadata: {}
+    # More triggers beside the Kafka one, as KEDA writes them (a cron, for example).
+    extraTriggers: []
 
 #####################################
 # GLOBAL SETTINGS
 #####################################
+# Extra lines in /etc/hosts of every pod: [{ip: 10.0.0.5, hostnames: [kafka-1.lab]}]
+hostAliases: []
+
 global:
   # Image pull secrets (if using private registry)
   imagePullSecrets: []
@@ -242,8 +301,7 @@ busybox:
 observability:
   environment: production      # ECS service.environment tag on every log (filter in Kibana)
   logDestination: both         # stdout | elastic | both
-  logLevel: ''                 # every service's: DEBUG | INFO | WARNING | ERROR (blank: INFO, the
-                               # manager's from reflowManager.logLevel)
+  logLevel: ''                 # every service's: DEBUG | INFO | WARNING | ERROR (blank: INFO)
   logJson: true
   kibanaUrl: ''                # e.g. https://kibana.internal — the console's "View logs" links (blank: none)
   elasticLog:
@@ -321,6 +379,9 @@ telemetry:
     resources:
       requests: {cpu: 50m, memory: 128Mi}
       limits: {cpu: 500m, memory: 512Mi}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
 
 # Ingress for clusters without OpenShift Routes (Rancher, any Kubernetes):
 # `reflowfy deploy --platform kubernetes --api-host ... --manager-host ...`.

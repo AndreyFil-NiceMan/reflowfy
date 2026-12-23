@@ -107,6 +107,7 @@ spec:
         app.kubernetes.io/component: otel-collector
     spec:
       serviceAccountName: {{ $name }}
+      {{- include "reflowfy.placement" (pick $collector "nodeSelector" "tolerations" "affinity") | nindent 6 }}
       {{- with .Values.hostAliases }}
       hostAliases:
         {{- toYaml . | nindent 8 }}

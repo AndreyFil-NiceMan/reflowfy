@@ -223,7 +223,33 @@ HTTP POST /run → API (FastAPI) ──┐
   `did_you_mean` is the one "closest name" hint. A new command needs a place in `main._BY_USE` (the
   order of `--help`) and a first docstring line that fits one row. Map:
   `docs/features/finding-your-way.toml`.
-  `reflowfy deploy --platform openshift|kubernetes` (`DEPLOY_PLATFORM`, default `openshift`): both run the same `helm upgrade --install`; `openshift` then runs `oc expose` for the two Routes, `kubernetes` (Rancher, any cluster) never calls `oc`, passes `--api-host`/`--manager-host`/`--ingress-class`/`--ingress-tls-secret` to the chart's `ingress.*` (`templates/ingress.yaml`, rendered only for the hosts given) and turns on `postgresql.primary.podSecurityContext` (fsGroup): without it the Bitnami image cannot create its data directory on a root-owned volume (seen on k3s; OpenShift's SCC supplies the group). Only the pod context: the container one makes the root filesystem read-only, untested with the official `postgres` image `.env` names. Helm stays the installer rather than `helm template | kubectl apply`: the chart's `lookup` keeps the rate-scheduler token across upgrades. Behind the Ingress, the chart sets `FORWARDED_ALLOW_IPS=*` on the API and the manager (uvicorn otherwise ignores `X-Forwarded-Proto` and redirects https clients to http, which costs them the token: 401) and a 5 s `preStop` sleep (without it a redeploy answered 502 for 1-2 s); `NOTES.txt` warns when the TLS secret does not exist. Tried on k3s with nginx and Traefik. Maps: `docs/features/deploy-kubernetes.toml`, `deploy-kubernetes-tls.toml`.
+  **Who decides a chart setting** (`cli/helm_values.py` `HelmValues`), weakest first: chart defaults,
+  deploy's own and `.env`, `deploy/values.yaml` (read when present; `reflowfy init` writes it, all
+  commented out), `--values/-f` files, an option typed on the command line, `--set`. Helm ranks every
+  `--set` above every `-f`, so `put` leaves a weaker setting out of `--set` when a file has it, and
+  prints which one is not used. A check in `deploy.py` (Kafka, SASL, KEDA, token) must ask
+  `values.get`/`is_on`/`flag`, never the option alone, or it ignores the file. The chart prefers an
+  `existingSecret` over the plain value, so such a pair goes through `put_credential`, which leaves the
+  weaker one out. `.env` settings without
+  an option are in `CHART_VALUES` (`cli/deploy_values.py`), run history in `cli/history_values.py`; both are
+  sent with `put` like the rest (`put_history`), never with a bare `--set`.
+  Credentials (`is_secret_key`) go in a 0600 file passed last, never in `--set`. `--dry-run` runs
+  `helm template` and prints each setting with its source; Secret data and variables named like a
+  credential are hidden. No message quotes a value or a line of the file: it can hold a password. Another disk size or
+  storage class for an existing database is refused before Helm runs. Map:
+  `docs/features/helm-control.toml`.
+  **Chart settings.** `api`, `reflowManager` and `worker` each take `extraEnv`, `extraEnvFrom`, node placement,
+  labels, annotations, a service account and volumes; top-level `extraEnv`/`extraEnvFrom` reach all three. A
+  service's own variables are a named template (`reflowfy.<service>.env`) that `reflowfy.env` merges
+  with the user's: a name of the chart's own is replaced in place (a name twice in one container
+  loses one of them on an upgrade, and `$(DATABASE_PASSWORD)` needs the variable before it). So a new variable goes
+  in that template, never after it. A new setting goes in `values.yaml` **and** `values.schema.json`,
+  which refuses unknown names (`postgresql` and `global` are open: Bitnami's);
+  `test_the_schema_knows_every_setting_of_the_chart` compares them with the templates. Large numbers
+  go through `int64`, else 1000000 from a values file is written `1e+06`. Try KEDA without a cluster:
+  `k3s server --disable-agent`, KEDA's CRDs and its operator image on the host network do
+  0 to 1 and back. Map: `docs/features/helm-control.toml`.
+  `reflowfy deploy --platform openshift|kubernetes` (`DEPLOY_PLATFORM`, default `openshift`): both run the same `helm upgrade --install`; `openshift` then runs `oc expose` for the two Routes, `kubernetes` (Rancher, any cluster) never calls `oc expose`, passes `--api-host`/`--manager-host`/`--ingress-class`/`--ingress-tls-secret` to the chart's `ingress.*` (`templates/ingress.yaml`, rendered only for the hosts given) and turns on `postgresql.primary.podSecurityContext` (fsGroup): without it the Bitnami image cannot create its data directory on a root-owned volume (seen on k3s; OpenShift's SCC supplies the group). Only the pod context: the container one makes the root filesystem read-only, untested with the official `postgres` image `.env` names. Helm stays the installer rather than `helm template | kubectl apply`: the chart's `lookup` keeps the rate-scheduler token across upgrades. Behind the Ingress, the chart sets `FORWARDED_ALLOW_IPS=*` on the API and the manager (uvicorn otherwise ignores `X-Forwarded-Proto` and redirects https clients to http, which costs them the token: 401) and a 5 s `preStop` sleep (without it a redeploy answered 502 for 1-2 s); `NOTES.txt` warns when the TLS secret does not exist. Tried on k3s with nginx and Traefik. Maps: `docs/features/deploy-kubernetes.toml`, `deploy-kubernetes-tls.toml`. The bundled PostgreSQL's disk size cannot change on an existing StatefulSet (the chart's default went 1Gi → 10Gi in 1.1.17 and broke every upgrade half way), so `existing_database_disk` reads it (and its storage class) from the cluster (`cli/utils.ask_cluster`: kubectl, else oc) and passes it on. **Never change a default under `volumeClaimTemplates` or another immutable field without that.** Map: `helm-control.toml`. An API server without pods is enough to try upgrades: `k3s server --disable-agent`.
 - **`reflowfy/sources/`, `destinations/`, `transformations/`** — built-in connectors plus the `@transformation` and `@destination(per_record=True)` decorators (see "Decorators" below). `factories/` builds connector instances from serialized config.
 - **`reflowfy/execution/`** — the per-job core shared by the worker and `reflowfy test` (`job_runner.py`, `transformation_runner.py`), content dedup, and `DistributedExecutor` (the API's one client for the manager's `/run`: every route shares it and each call names its `mode`; `local` makes the manager use `LocalDispatcher`; its result is an `ExecutionStatus` with `store.states` string states).
 - **`reflowfy/helm/`** — packaged Helm charts (api / reflow-manager / worker) used by `reflowfy deploy` for OpenShift/Kubernetes (KEDA-autoscaled workers).

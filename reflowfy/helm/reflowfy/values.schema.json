@@ -1,0 +1,796 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Settings of the Reflowfy chart",
+  "definitions": {
+    "text": {
+      "type": [
+        "string",
+        "number",
+        "boolean"
+      ]
+    },
+    "switch": {
+      "type": "boolean"
+    },
+    "count": {
+      "type": [
+        "integer",
+        "string"
+      ],
+      "minimum": 0,
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "texts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "list": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "env": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "value": {
+            "type": "string"
+          },
+          "valueFrom": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {
+          "type": "object"
+        },
+        "limits": {
+          "type": "object"
+        },
+        "claims": {
+          "$ref": "#/definitions/list"
+        }
+      }
+    },
+    "blankCount": {
+      "type": [
+        "integer",
+        "string"
+      ],
+      "minimum": 0,
+      "pattern": "^(0|[1-9][0-9]*)?$"
+    },
+    "positive": {
+      "type": [
+        "integer",
+        "string"
+      ],
+      "minimum": 1,
+      "pattern": "^[1-9][0-9]*$"
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "deployTimestamp": {
+      "$ref": "#/definitions/text"
+    },
+    "nameOverride": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fullnameOverride": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "postgresql": {
+      "type": "object"
+    },
+    "global": {
+      "type": "object"
+    },
+    "kafka": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "$ref": "#/definitions/switch"
+        },
+        "topic": {
+          "$ref": "#/definitions/text"
+        },
+        "groupId": {
+          "$ref": "#/definitions/text"
+        },
+        "external": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bootstrapServers": {
+              "$ref": "#/definitions/text"
+            }
+          }
+        },
+        "sasl": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "$ref": "#/definitions/switch"
+            },
+            "mechanism": {
+              "$ref": "#/definitions/text"
+            },
+            "securityProtocol": {
+              "$ref": "#/definitions/text"
+            },
+            "username": {
+              "$ref": "#/definitions/text"
+            },
+            "password": {
+              "$ref": "#/definitions/text"
+            },
+            "existingSecret": {
+              "$ref": "#/definitions/text"
+            },
+            "existingSecretUsernameKey": {
+              "$ref": "#/definitions/text"
+            },
+            "existingSecretPasswordKey": {
+              "$ref": "#/definitions/text"
+            }
+          }
+        }
+      }
+    },
+    "api": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "$ref": "#/definitions/switch"
+        },
+        "replicaCount": {
+          "$ref": "#/definitions/count"
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repository": {
+              "$ref": "#/definitions/text"
+            },
+            "tag": {
+              "$ref": "#/definitions/text"
+            },
+            "pullPolicy": {
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          }
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        },
+        "extraEnv": {
+          "$ref": "#/definitions/env"
+        },
+        "extraEnvFrom": {
+          "$ref": "#/definitions/list"
+        },
+        "podAnnotations": {
+          "$ref": "#/definitions/texts"
+        },
+        "podLabels": {
+          "$ref": "#/definitions/texts"
+        },
+        "nodeSelector": {
+          "$ref": "#/definitions/texts"
+        },
+        "tolerations": {
+          "$ref": "#/definitions/list"
+        },
+        "affinity": {
+          "type": "object"
+        },
+        "serviceAccountName": {
+          "$ref": "#/definitions/text"
+        },
+        "extraVolumes": {
+          "$ref": "#/definitions/list"
+        },
+        "extraVolumeMounts": {
+          "$ref": "#/definitions/list"
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "enum": [
+                "ClusterIP",
+                "NodePort",
+                "LoadBalancer"
+              ]
+            },
+            "port": {
+              "$ref": "#/definitions/count"
+            },
+            "nodePort": {
+              "$ref": "#/definitions/blankCount"
+            }
+          }
+        }
+      }
+    },
+    "reflowManager": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "$ref": "#/definitions/switch"
+        },
+        "replicaCount": {
+          "$ref": "#/definitions/count"
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repository": {
+              "$ref": "#/definitions/text"
+            },
+            "tag": {
+              "$ref": "#/definitions/text"
+            },
+            "pullPolicy": {
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          }
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        },
+        "extraEnv": {
+          "$ref": "#/definitions/env"
+        },
+        "extraEnvFrom": {
+          "$ref": "#/definitions/list"
+        },
+        "podAnnotations": {
+          "$ref": "#/definitions/texts"
+        },
+        "podLabels": {
+          "$ref": "#/definitions/texts"
+        },
+        "nodeSelector": {
+          "$ref": "#/definitions/texts"
+        },
+        "tolerations": {
+          "$ref": "#/definitions/list"
+        },
+        "affinity": {
+          "type": "object"
+        },
+        "serviceAccountName": {
+          "$ref": "#/definitions/text"
+        },
+        "extraVolumes": {
+          "$ref": "#/definitions/list"
+        },
+        "extraVolumeMounts": {
+          "$ref": "#/definitions/list"
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "enum": [
+                "ClusterIP",
+                "NodePort",
+                "LoadBalancer"
+              ]
+            },
+            "port": {
+              "$ref": "#/definitions/count"
+            },
+            "nodePort": {
+              "$ref": "#/definitions/blankCount"
+            }
+          }
+        },
+        "dbPool": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "size": {
+              "$ref": "#/definitions/positive"
+            },
+            "maxOverflow": {
+              "$ref": "#/definitions/count"
+            }
+          }
+        },
+        "rateScheduler": {
+          "$ref": "#/definitions/switch"
+        },
+        "rateSchedulerSecret": {
+          "$ref": "#/definitions/text"
+        },
+        "pipelineModule": {
+          "$ref": "#/definitions/text"
+        },
+        "logLevel": {
+          "$ref": "#/definitions/text"
+        },
+        "terminationGracePeriodSeconds": {
+          "$ref": "#/definitions/count"
+        }
+      }
+    },
+    "worker": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "$ref": "#/definitions/switch"
+        },
+        "replicaCount": {
+          "$ref": "#/definitions/count"
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repository": {
+              "$ref": "#/definitions/text"
+            },
+            "tag": {
+              "$ref": "#/definitions/text"
+            },
+            "pullPolicy": {
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          }
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        },
+        "extraEnv": {
+          "$ref": "#/definitions/env"
+        },
+        "extraEnvFrom": {
+          "$ref": "#/definitions/list"
+        },
+        "podAnnotations": {
+          "$ref": "#/definitions/texts"
+        },
+        "podLabels": {
+          "$ref": "#/definitions/texts"
+        },
+        "nodeSelector": {
+          "$ref": "#/definitions/texts"
+        },
+        "tolerations": {
+          "$ref": "#/definitions/list"
+        },
+        "affinity": {
+          "type": "object"
+        },
+        "serviceAccountName": {
+          "$ref": "#/definitions/text"
+        },
+        "extraVolumes": {
+          "$ref": "#/definitions/list"
+        },
+        "extraVolumeMounts": {
+          "$ref": "#/definitions/list"
+        },
+        "dbPool": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "size": {
+              "$ref": "#/definitions/positive"
+            },
+            "maxOverflow": {
+              "$ref": "#/definitions/count"
+            }
+          }
+        },
+        "parkChunks": {
+          "$ref": "#/definitions/switch"
+        },
+        "jobTimeoutSeconds": {
+          "type": [
+            "number",
+            "string"
+          ],
+          "minimum": 0,
+          "pattern": "^([0-9]+([.][0-9]+)?)?$"
+        },
+        "terminationGracePeriodSeconds": {
+          "$ref": "#/definitions/count"
+        },
+        "keda": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "$ref": "#/definitions/switch"
+            },
+            "minReplicaCount": {
+              "$ref": "#/definitions/count"
+            },
+            "maxReplicaCount": {
+              "$ref": "#/definitions/count"
+            },
+            "pollingInterval": {
+              "$ref": "#/definitions/count"
+            },
+            "cooldownPeriod": {
+              "$ref": "#/definitions/count"
+            },
+            "lagThreshold": {
+              "$ref": "#/definitions/positive"
+            },
+            "activationLagThreshold": {
+              "$ref": "#/definitions/count"
+            },
+            "initialCooldownPeriod": {
+              "$ref": "#/definitions/count"
+            },
+            "idleReplicaCount": {
+              "$ref": "#/definitions/blankCount"
+            },
+            "fallback": {
+              "type": "object"
+            },
+            "behavior": {
+              "type": "object"
+            },
+            "annotations": {
+              "$ref": "#/definitions/texts"
+            },
+            "triggerMetadata": {
+              "$ref": "#/definitions/texts"
+            },
+            "extraTriggers": {
+              "$ref": "#/definitions/list"
+            }
+          }
+        }
+      }
+    },
+    "extraEnv": {
+      "$ref": "#/definitions/env"
+    },
+    "extraEnvFrom": {
+      "$ref": "#/definitions/list"
+    },
+    "hostAliases": {
+      "$ref": "#/definitions/list"
+    },
+    "podSecurityContext": {
+      "type": "object"
+    },
+    "securityContext": {
+      "type": "object"
+    },
+    "busybox": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "$ref": "#/definitions/text"
+        }
+      }
+    },
+    "observability": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "environment": {
+          "$ref": "#/definitions/text"
+        },
+        "logDestination": {
+          "$ref": "#/definitions/text"
+        },
+        "logJson": {
+          "$ref": "#/definitions/text"
+        },
+        "elasticLog": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": {
+              "$ref": "#/definitions/text"
+            },
+            "index": {
+              "$ref": "#/definitions/text"
+            },
+            "verifyCerts": {
+              "$ref": "#/definitions/text"
+            },
+            "caCerts": {
+              "$ref": "#/definitions/text"
+            },
+            "username": {
+              "$ref": "#/definitions/text"
+            },
+            "password": {
+              "$ref": "#/definitions/text"
+            },
+            "existingSecret": {
+              "$ref": "#/definitions/text"
+            },
+            "existingSecretPasswordKey": {
+              "$ref": "#/definitions/text"
+            },
+            "flushDocs": {
+              "$ref": "#/definitions/count"
+            },
+            "flushSeconds": {
+              "type": [
+                "number",
+                "string"
+              ],
+              "minimum": 0,
+              "pattern": "^([0-9]+([.][0-9]+)?)?$"
+            },
+            "queueMax": {
+              "$ref": "#/definitions/count"
+            }
+          }
+        },
+        "otel": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "endpoint": {
+              "$ref": "#/definitions/text"
+            },
+            "tracesSamplerArg": {
+              "$ref": "#/definitions/text"
+            },
+            "jobs": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "sampleRatio": {
+                  "$ref": "#/definitions/text"
+                },
+                "keepErrors": {
+                  "$ref": "#/definitions/text"
+                },
+                "slowJobSeconds": {
+                  "$ref": "#/definitions/text"
+                },
+                "steps": {
+                  "$ref": "#/definitions/text"
+                },
+                "maxBufferedSpans": {
+                  "$ref": "#/definitions/count"
+                }
+              }
+            }
+          }
+        },
+        "logLevel": {
+          "$ref": "#/definitions/text"
+        },
+        "kibanaUrl": {
+          "$ref": "#/definitions/text"
+        }
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "apiHost": {
+          "$ref": "#/definitions/text"
+        },
+        "managerHost": {
+          "$ref": "#/definitions/text"
+        },
+        "className": {
+          "$ref": "#/definitions/text"
+        },
+        "tlsSecret": {
+          "$ref": "#/definitions/text"
+        },
+        "annotations": {
+          "$ref": "#/definitions/texts"
+        }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "apiToken": {
+          "$ref": "#/definitions/text"
+        },
+        "existingSecret": {
+          "$ref": "#/definitions/text"
+        },
+        "existingSecretKey": {
+          "$ref": "#/definitions/text"
+        }
+      }
+    },
+    "clickhouse": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "endpoint": {
+          "$ref": "#/definitions/text"
+        },
+        "cluster": {
+          "$ref": "#/definitions/text"
+        },
+        "database": {
+          "$ref": "#/definitions/text"
+        },
+        "users": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "writer": {
+              "$ref": "#/definitions/text"
+            },
+            "reader": {
+              "$ref": "#/definitions/text"
+            },
+            "collector": {
+              "$ref": "#/definitions/text"
+            }
+          }
+        },
+        "writerPassword": {
+          "$ref": "#/definitions/text"
+        },
+        "readerPassword": {
+          "$ref": "#/definitions/text"
+        },
+        "collectorPassword": {
+          "$ref": "#/definitions/text"
+        },
+        "existingSecret": {
+          "$ref": "#/definitions/text"
+        },
+        "caSecret": {
+          "$ref": "#/definitions/text"
+        }
+      }
+    },
+    "analytics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "$ref": "#/definitions/switch"
+        },
+        "retentionDays": {
+          "$ref": "#/definitions/positive"
+        },
+        "tracebackMaxChars": {
+          "$ref": "#/definitions/count"
+        },
+        "syncIntervalSeconds": {
+          "$ref": "#/definitions/positive"
+        },
+        "syncBatch": {
+          "$ref": "#/definitions/positive"
+        },
+        "syncOverlapSeconds": {
+          "$ref": "#/definitions/count"
+        },
+        "syncLeaseSeconds": {
+          "$ref": "#/definitions/positive"
+        },
+        "maxHoldHours": {
+          "$ref": "#/definitions/count"
+        },
+        "maxRangeDays": {
+          "$ref": "#/definitions/count"
+        },
+        "queryTimeoutSeconds": {
+          "$ref": "#/definitions/positive"
+        },
+        "maxResultRows": {
+          "$ref": "#/definitions/positive"
+        }
+      }
+    },
+    "telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "$ref": "#/definitions/switch"
+        },
+        "database": {
+          "$ref": "#/definitions/text"
+        },
+        "retentionDays": {
+          "$ref": "#/definitions/positive"
+        },
+        "token": {
+          "$ref": "#/definitions/text"
+        },
+        "existingSecret": {
+          "$ref": "#/definitions/text"
+        },
+        "collector": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "$ref": "#/definitions/text"
+            },
+            "pullPolicy": {
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            },
+            "scrapeIntervalSeconds": {
+              "$ref": "#/definitions/positive"
+            },
+            "networkPolicy": {
+              "$ref": "#/definitions/switch"
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "nodeSelector": {
+              "$ref": "#/definitions/texts"
+            },
+            "tolerations": {
+              "$ref": "#/definitions/list"
+            },
+            "affinity": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    }
+  }
+}
