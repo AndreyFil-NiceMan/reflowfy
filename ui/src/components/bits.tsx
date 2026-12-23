@@ -18,6 +18,17 @@ const STATE_LABEL: Record<ExecutionState | JobState, string> = {
   deduplicated: 'Deduplicated',
 }
 
+/** `public/logo.svg`, drawn in the main color. */
+export function Logo() {
+  return (
+    <svg className="wordmark-mark" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M27.2 10.2A12.6 12.6 0 1 0 28.4 18" />
+      <path d="M24.6 19.4 28.6 15l2.2 5.4" fill="currentColor" strokeWidth="1.6" />
+      <path d="M9 13.4c4-2.9 9.6-2.9 13.6 0M10.8 17.6c3-2.1 7-2.1 10 0M12.8 21.6c1.8-1.2 4.2-1.2 6 0" />
+    </svg>
+  )
+}
+
 export function StateBadge({ state }: { state: ExecutionState | JobState }) {
   return (
     <span className={`badge badge-${state}`}>

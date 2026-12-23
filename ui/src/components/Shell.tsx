@@ -21,7 +21,7 @@ import { CommandPalette } from './overlays'
 import { GuideLesson, GuideMenu } from './Guide'
 import { guideMarks, markGuide, type Lesson } from '../lib/guide'
 import { TOKEN_KEY } from '../api/client'
-import { Empty, Skeleton } from './bits'
+import { Empty, Skeleton, Logo } from './bits'
 
 /** Is the page ready to show? Every list has been read, or the page says for itself what is loading:
  * settings always, the runs (shown while the catalog is slow) once it is known where they are read. */
@@ -92,7 +92,7 @@ export function Shell() {
     <div className="shell" data-nav={navOpen ? 'open' : 'closed'}>
       <aside className="rail" aria-label="Main">
         <Link to="/" className="rail-brand" aria-label="Reflowfy overview">
-          <img className="wordmark-mark" src="./logo.svg" alt="" />
+          <Logo />
           <span className="wordmark">Reflowfy</span>
         </Link>
         <div className="rail-env">

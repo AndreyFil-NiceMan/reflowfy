@@ -81,7 +81,7 @@ export function ThroughputChart({ data, incident }: { data: ThroughputBucket[]; 
       </svg>
       <div className="legend" style={{ marginTop: 8 }}>
         <span>
-          <i style={{ background: 'var(--bp)' }} /> Jobs finished
+          <i style={{ background: 'var(--main-text)' }} /> Jobs finished
         </span>
         <span>
           <i style={{ background: 'var(--hatch-fail)' }} /> Jobs failed
