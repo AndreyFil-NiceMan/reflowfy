@@ -29,7 +29,7 @@ from reflowfy.core.secrets import redact_config
 from reflowfy.destinations.delivered import one_send
 from reflowfy.destinations.pool import ConnectionPool, loop_pool
 
-# Not used here: pipelines written before these moved to core.exceptions import them from here.
+# Re-exported: pipelines written before these moved to core.exceptions import them from here.
 from reflowfy.core.exceptions import DestinationError as DestinationError
 from reflowfy.core.exceptions import PermanentDestinationError as PermanentDestinationError
 
