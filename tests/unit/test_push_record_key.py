@@ -279,6 +279,18 @@ class TestFixtures:
         fixture = record_fixture(_Keyed.name, params={"records": records}, redact_fields=["email"])
         assert fixture.job_params[0]["pushed_keys"] == [7]
 
+    def test_keys_attached_without_their_records_are_masked(self) -> None:
+        class _Own(_Keyed):
+            name = "ut_record_key_own_jobs"
+
+            def define_jobs(self, runtime_params: Any) -> Any:
+                yield job([{"id": 1}], pushed_keys=["a@b.c"])
+
+        fixture = record_fixture(
+            _Own.name, params={"records": [{"data": {"id": "a@b.c"}}]}, redact_fields=["data.id"]
+        )
+        assert fixture.job_params[0]["pushed_keys"] == [REDACTED]
+
 
 class TestPlanning:
     def test_a_source_is_split_with_its_jobs_own_params(self) -> None:
@@ -317,6 +329,7 @@ class TestWholeRecordsWhereAValueBelongs:
         [
             {"query": {"terms": {"id": ["a", 1], "boost": 2.0}}},
             {"query": {"terms": {"id": {"index": "users", "id": "2", "path": "ids"}}}},
+            {"query": {"script_score": {"script": {"params": {"terms": {"w": [{"t": 1}]}}}}}},
             {"aggs": {"by": {"terms": {"field": "customer"}}}},
             {"aggs": {"by": {"terms": {"script": "1", "order": [{"_count": "desc"}]}}}},
             {"aggs": {"by": {"terms": {"field": "c", "order": [{"_count": "desc"}]}}}},

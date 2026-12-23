@@ -23,6 +23,7 @@ unit = [
     "tests/unit/test_push_record_key.py::TestKeys::test_the_keys_only_say_which_slice_a_job_is",
     "tests/unit/test_push_record_key.py::TestFixtures::test_a_redacted_key_is_masked_in_the_keys_too",
     "tests/unit/test_push_record_key.py::TestFixtures::test_other_keys_are_saved_as_they_are",
+    "tests/unit/test_push_record_key.py::TestFixtures::test_keys_attached_without_their_records_are_masked",
     "tests/unit/test_push_record_key.py::TestDeclaration::test_a_record_key_must_name_a_field",
     "tests/unit/test_push_record_key.py::TestDeclaration::test_a_record_key_without_define_source_is_refused",
 ]

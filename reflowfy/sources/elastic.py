@@ -396,7 +396,8 @@ def _refuse_objects_in_terms(query: Any) -> None:
     Elasticsearch accepts it and reads every key and value inside as a term, so the query
     returned the documents of any other id the record holds. Names the field, the position
     and the record's keys, never a value. A ``terms`` aggregation (it names its ``field``
-    or ``script``) is another thing: its ``order`` is a list of objects.
+    or ``script``) is another thing: its ``order`` is a list of objects. What is inside a
+    ``script`` is the script's own.
     """
     if isinstance(query, list):
         for item in cast(List[Any], query):
@@ -404,6 +405,8 @@ def _refuse_objects_in_terms(query: Any) -> None:
     if not isinstance(query, dict):
         return
     for name, inner in cast(Dict[str, Any], query).items():
+        if name == "script":
+            continue
         _refuse_objects_in_terms(inner)
         if name != "terms" or not isinstance(inner, dict):
             continue

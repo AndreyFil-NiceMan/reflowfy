@@ -165,13 +165,17 @@ def _saved_job_params(
     pipeline: Any, params: Dict[str, Any], redact_fields: Sequence[str]
 ) -> Dict[str, Any]:
     """A job's own params, redacted. ``pushed_keys`` are bare values copied out of the
-    records, which no field name masks: they are taken again from the redacted ones."""
+    records, which no field name masks: they are taken again from the redacted ones, and
+    masked where those do not say them."""
     saved: Dict[str, Any] = redact(to_json_safe(params), redact_fields)
     if redact_fields and getattr(pipeline, "record_key", None) and PUSHED_KEYS in saved:
+        masked = [REDACTED] * len(saved[PUSHED_KEYS])
         try:
-            saved[PUSHED_KEYS] = pipeline.keys_of(saved.get(PUSHED_RECORDS) or [])
+            keys = pipeline.keys_of(saved.get(PUSHED_RECORDS) or [])
         except ValueError:  # the object that holds the key is masked whole
-            saved[PUSHED_KEYS] = [REDACTED] * len(saved[PUSHED_KEYS])
+            keys = masked
+        # A define_jobs of its own may attach keys without their records.
+        saved[PUSHED_KEYS] = keys if len(keys) == len(masked) else masked
     return saved
 
 
