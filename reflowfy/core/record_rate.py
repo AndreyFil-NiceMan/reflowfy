@@ -18,7 +18,7 @@ from contextvars import ContextVar
 from typing import Any, AsyncGenerator, Callable, Generator, List, Optional, Protocol, Set
 
 from reflowfy.core.async_utils import call_hook
-from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.exceptions import PipelineError, UserCodeError, error_name
 
 logger = logging.getLogger(__name__)
 
@@ -140,14 +140,16 @@ async def delivery_scope(
                         continue
                     try:
                         await asyncio.wait_for(call_hook(hook, *item), HOOK_TIMEOUT_SECONDS)
-                    except asyncio.CancelledError:
+                    except (asyncio.CancelledError, UserCodeError) as exc:
                         # A callback can cancel itself. Never strand the producer on
                         # a full queue when the callback exits in this way.
-                        if shutting_down.is_set():
+                        if shutting_down.is_set() and not isinstance(exc, UserCodeError):
                             raise
                         disabled = True
                         logger.warning(
-                            "on_record_sent cancelled itself",
+                            "on_record_sent ended itself (%s), skipping remaining callbacks "
+                            "for this delivery",
+                            error_name(exc),
                             extra={"event": "record_sent_hook_cancelled"},
                         )
                     except asyncio.TimeoutError:

@@ -18,7 +18,7 @@ from datetime import date, timedelta
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
-from reflowfy.core.async_utils import call_hook
+from reflowfy.core.async_utils import await_user_code, call_hook, run_in_thread
 from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import RetryConfig, retry_async
@@ -473,7 +473,9 @@ async def _apply_steps(
             if isinstance(transformation, AsyncTransformation):
                 async_step = transformation
                 result = await retry_async(
-                    lambda: _run_async_step(async_step, step_input, runtime_params),
+                    lambda: await_user_code(
+                        _run_async_step(async_step, step_input, runtime_params)
+                    ),
                     retry,
                     step=step_name(transformation),
                 )
@@ -483,9 +485,7 @@ async def _apply_steps(
             else:
                 sync_step = transformation
                 transformed = await retry_async(
-                    lambda: asyncio.to_thread(
-                        _run_sync_step, sync_step, step_input, runtime_params
-                    ),
+                    lambda: run_in_thread(_run_sync_step, sync_step, step_input, runtime_params),
                     retry,
                     step=step_name(transformation),
                 )
@@ -501,7 +501,7 @@ async def _apply_steps(
                     applied_steps=list(applied),
                 )
             if getattr(pipeline, "validate_steps", False):
-                await asyncio.to_thread(
+                await run_in_thread(
                     _check_step_output, transformation, transformed, applied_count, applied
                 )
         except SkipJob as exc:

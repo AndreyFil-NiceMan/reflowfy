@@ -6,7 +6,7 @@ HTTP server's ``/gaps/{run}/{name}``, per-test keys, so no test here reads the s
 
 1. a per-record ``api_destination`` whose endpoint answers 503 once: its retry sends only
    the records the failed attempt did not write — every record arrives exactly once, the
-   job completes with one ``step_retries`` and logs ``destination_retry_resumed`` (57de9bb);
+   job completes with one ``step_retries`` and logs ``api_requests_retried`` (57de9bb);
 2. a job whose transformations drop every record sends nothing: no request, no health
    probe (the probe answers 503), the job completes and logs ``job_sent_nothing``
    (184aede);
@@ -184,19 +184,17 @@ class TestDestinationRetryResumes:
         requests = _gaps(run, "resume")
         failed = [r for r in requests if r["status"] != 200]
         delivered = sorted(r["body"]["id"] for r in requests if r["status"] == 200)
-        # The retry re-sent the whole job: the records the first attempt had written
-        # arrived twice, and the job said completed.
+        # Only the request that failed is sent again. (The whole job used to be: the
+        # records the first attempt had written arrived twice, and the job said completed.)
         assert len(failed) == 1, failed
         assert failed[0]["status"] == 503, failed
         assert delivered == list(range(size)), delivered
         stats: Dict[str, Any] = job["stats"] or {}
         assert stats["step_retries"] == {"destination:ApiDestination": 1}, stats
         assert stats["records_output"] == size, stats
-        line = _log_line("destination_retry_resumed", execution_id)
-        assert line["destination"] == "api_destination", line
-        assert line["records_already_written"] >= 1, line
-        assert line["records_resent"] + line["records_already_written"] == size, line
-        # The failed record is among those the retry sent: it arrived after the failure.
+        line = _log_line("api_requests_retried", execution_id)
+        assert (line["requests"], line["requests_retried"]) == (size, 1), line
+        # The failed record arrived after its failure.
         retried = failed[0]["body"]["id"]
         assert any(r["body"]["id"] == retried and r["at"] > failed[0]["at"] for r in requests)
 

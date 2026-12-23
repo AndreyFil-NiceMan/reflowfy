@@ -14,10 +14,17 @@ from sqlalchemy.orm import Session, load_only
 
 from reflowfy.core.api_auth import BUDGET_PATH
 from reflowfy.execution.record_rate import LEASE_MAX
+from reflowfy.reflow_manager.database import DBRoute
 from reflowfy.store.models import Execution, Job, RateLimitState
 from reflowfy.store.rate_budget import reserve, version
 from reflowfy.store.states import ExecutionState, JobState
-from reflowfy.store.token_bucket import RECORDS_SUFFIX, record_bucket_key, refill, utc_now
+from reflowfy.store.token_bucket import (
+    RECORDS_SUFFIX,
+    Accrued,
+    accrue,
+    database_now,
+    record_bucket_key,
+)
 
 
 class _RefillQueue:
@@ -67,11 +74,10 @@ class Budget(BaseModel):
         return max(0.0, due - time.monotonic())
 
 
-def _available(row: RateLimitState) -> float:
-    now = utc_now()
-    row.tokens = refill(row.tokens, row.last_update, now, row.refill_rate, row.max_tokens)
-    row.last_update = now
-    return row.tokens
+def _refill(db: Session, row: RateLimitState) -> Accrued:
+    accrued = accrue(row, database_now(db))
+    row.tokens, row.last_update = accrued.tokens, accrued.at
+    return accrued
 
 
 class RateScheduler:
@@ -104,7 +110,7 @@ class RateScheduler:
             .with_for_update()
             .one()
         )
-        balance = math.floor(_available(row))
+        balance = math.floor(_refill(db, row).tokens)
         revision = version(run.rate_limit_changed_at)
         # Lock in the same transaction as the debit. A redelivery may have already
         # claimed an apparently pending job. Never overwrite a running claim.
@@ -164,9 +170,12 @@ class RateScheduler:
             if rate <= 0:
                 return Budget(count=request.want, rate=0, revision=revision, remaining=0)
             # Bound a turn to a fraction of a second even for a large atomic batch.
-            count = min(request.want, max(1, math.ceil(rate / 4)), math.floor(_available(row)))
+            accrued = _refill(db, row)
+            count = min(request.want, max(1, math.ceil(rate / 4)), math.floor(accrued.tokens))
             result = Budget(count=count, rate=rate, revision=revision, remaining=row.tokens - count)
-            if count:
+            # A clock set back is saved with nothing taken too, or the bucket gives nothing
+            # until the time has caught up.
+            if count or accrued.stepped_back:
                 row.tokens -= count
                 db.commit()
             return result
@@ -195,7 +204,7 @@ class RateScheduler:
             return result
 
 
-router = APIRouter()
+router = APIRouter(route_class=DBRoute)
 
 
 def _session() -> Session:

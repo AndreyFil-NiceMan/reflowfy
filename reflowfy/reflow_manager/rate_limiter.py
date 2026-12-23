@@ -1,6 +1,7 @@
 """Rate limiter using token bucket algorithm for ReflowManager."""
 
 import time
+from datetime import datetime
 from typing import Any, Dict, Optional, Sequence
 from sqlalchemy import delete, exists
 from sqlalchemy.orm import Session
@@ -8,7 +9,7 @@ from reflowfy.core.exceptions import pipeline_step
 from reflowfy.store.models import Execution, Job, RateLimitState
 from reflowfy.store.states import ExecutionState, JobState
 from reflowfy.observability.logging import get_logger
-from reflowfy.store.token_bucket import record_bucket_key, refill, utc_now
+from reflowfy.store.token_bucket import accrue, database_now, record_bucket_key, utc_now
 
 logger = get_logger(__name__)
 
@@ -49,6 +50,10 @@ class RateLimiter:
         """
         self.db = db_session
         self.default_rate = default_rate
+
+    def _now(self) -> datetime:
+        """The clock every bucket is kept by: the database's, shared by all hosts."""
+        return database_now(self.db)
 
     def delete_bucket(self, key: str) -> int:
         """Remove a bucket (its execution ended). Returns the rows deleted (0 or 1)."""
@@ -102,7 +107,7 @@ class RateLimiter:
             .with_for_update()
             .first()
         )
-        now = utc_now()
+        now = self._now()
         if state is None:
             self.db.add(
                 RateLimitState(
@@ -114,7 +119,7 @@ class RateLimiter:
                 )
             )
         else:
-            held = refill(state.tokens, state.last_update, now, state.refill_rate, state.max_tokens)
+            held = accrue(state, now).tokens
             state.refill_rate = refill_rate
             state.max_tokens = max(1.0, refill_rate)
             state.tokens = min(held, state.max_tokens)
@@ -153,7 +158,7 @@ class RateLimiter:
                 tokens=1.0,  # Start with minimal tokens - no burst allowed
                 max_tokens=max(1.0, refill_rate),
                 refill_rate=refill_rate,
-                last_update=utc_now(),
+                last_update=self._now(),
             )
             self.db.add(state)
             self.db.commit()
@@ -222,10 +227,7 @@ class RateLimiter:
         state = self._get_state_with_lock(pipeline_name, effective_rate)
 
         # Calculate how many tokens should have been added
-        now = utc_now()
-        new_tokens = refill(
-            state.tokens, state.last_update, now, state.refill_rate, state.max_tokens
-        )
+        new_tokens, now, stepped_back = accrue(state, self._now())
 
         if new_tokens >= count:
             # Only update state when we actually consume a token
@@ -233,6 +235,11 @@ class RateLimiter:
             state.last_update = now
             self.db.commit()
             return True
+
+        if stepped_back:
+            state.last_update = now
+            self.db.commit()
+            return False
 
         # Release the lock without changes
         self.db.rollback()

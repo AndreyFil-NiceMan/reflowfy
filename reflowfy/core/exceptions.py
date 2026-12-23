@@ -52,6 +52,40 @@ def pipeline_step(step: str, pipeline_name: str) -> Generator[None, None, None]:
         ) from exc
 
 
+class UserCodeError(RuntimeError):
+    """Pipeline code let an exception out that Python or asyncio gives a meaning of its own.
+
+    - ``StopIteration`` leaving a thread is never delivered to the coroutine awaiting it
+      (Python 3.11 and 3.12: the job waited for ever).
+    - ``SystemExit`` (``sys.exit()``) and ``KeyboardInterrupt`` end the process.
+    - ``CancelledError`` (a helper task or a future the code cancelled) reads as the worker
+      being stopped.
+
+    The last two killed the worker, and the next one that took the job. Each is raised as
+    this error instead, with the original as its cause: an ordinary failure, counted under
+    the original's type.
+    """
+
+    counted_as_cause: ClassVar[bool] = True
+
+    def __init__(self, error: BaseException) -> None:
+        self.original_error = error
+        hint = ""
+        if isinstance(error, StopIteration):
+            hint = " (a next() that found nothing? use next(iterator, default))"
+        super().__init__(f"{error!r} escaped from the pipeline's code{hint}")
+
+
+class JobTimeoutError(TimeoutError):
+    """The job ran longer than ``JOB_TIMEOUT_SECONDS``. A ``TimeoutError``: ``job_retry``
+    retries it unless the pipeline names it in ``never_retry``."""
+
+
+class ForcedExit(SystemExit):
+    """The process itself is ending now (a worker's second SIGTERM), whatever code the
+    signal interrupted: never taken for a pipeline's ``sys.exit()``."""
+
+
 def failure_type(error: BaseException) -> str:
     """The class a failed job is counted under: the cause a framework wrapper hid.
 
@@ -71,6 +105,12 @@ def failure_type(error: BaseException) -> str:
             break
         error, seen = cause, seen + 1
     return type(error).__name__
+
+
+def error_name(error: BaseException) -> str:
+    """The class name to report ``error`` under: what a :class:`UserCodeError` hid, else its
+    own. For reasons that are counted: never the message."""
+    return failure_type(error) if isinstance(error, UserCodeError) else type(error).__name__
 
 
 class SkipJob(PipelineError):
@@ -203,7 +243,10 @@ class DestinationError(Exception):
 
     ``retry_after``: seconds the server asked to wait before the next attempt
     (HTTP ``Retry-After``), or None.
+    ``retried_by``: the destination whose send already used up its retries on this error.
     """
+
+    retried_by: Optional[object] = None
 
     def __init__(
         self,

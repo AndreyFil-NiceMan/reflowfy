@@ -26,6 +26,17 @@ class TemplateError(ValueError):
     """A template names a field the record does not have."""
 
 
+_JSON_TYPE = re.compile(r"Object of type (\w+) is not JSON serializable")
+
+
+def json_problem(exc: Exception) -> str:
+    """What json.dumps refused, by type name only (its other messages can quote a value)."""
+    found = _JSON_TYPE.search(str(exc))
+    if found:
+        return f"a {found.group(1)} value (convert it to a str, number, list or dict)"
+    return type(exc).__name__
+
+
 def has_placeholders(template: object) -> bool:
     """Whether ``template`` is a string with at least one ``{field}``."""
     return isinstance(template, str) and PLACEHOLDER.search(template) is not None
@@ -61,12 +72,13 @@ def fill(
     what: str,
     index: int,
     total: int,
-    encode: Optional[Callable[[str], str]] = None,
+    encode: Optional[Callable[[Any], str]] = None,
 ) -> str:
     """``template`` with every ``{field}`` replaced by the record's value, as text.
 
-    ``encode`` is applied to each value (``quote`` for a URL path); the template's own
-    text is left as written.
+    ``encode`` turns each value into text (``quote`` for a URL path; ``str`` without one),
+    or raises ``ValueError`` saying what is wrong with it; the template's own text is left
+    as written.
     """
     if "{" not in template:
         return template
@@ -75,8 +87,17 @@ def fill(
         value = lookup(record, match.group(1))
         if value is _MISSING:
             raise _missing(owner, what, match.group(1), index, total)
-        text = str(value)
-        return encode(text) if encode is not None else text
+        if encode is None:
+            return str(value)
+        try:
+            return encode(value)
+        except ValueError as e:
+            # A UnicodeError's own message quotes the value.
+            problem = "cannot be encoded" if isinstance(e, UnicodeError) else e
+            raise TemplateError(
+                f"{owner}: {what} placeholder {{{match.group(1)}}} {problem} on "
+                f"record {index + 1} of {total}"
+            ) from None
 
     return PLACEHOLDER.sub(substitute, template)
 

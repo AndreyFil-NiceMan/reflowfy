@@ -39,6 +39,7 @@ from reflowfy.observability import metrics
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
+from reflowfy.store import token_bucket
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner, _PlanLease
 
@@ -376,11 +377,11 @@ def test_resume_in_local_mode_requeues_jobs_that_died_with_the_process(db, regis
     runner = _runner(db, _LocalDispatcher(db))
     seen: Dict[str, str] = {}
 
-    def fake_drive(*_args):
+    async def first_pass(*_args):
         seen.update(_states(db))
         return 0, 0, 0
 
-    monkeypatch.setattr(runner, "_drive_execution", fake_drive)
+    monkeypatch.setattr(runner, "_drive_step", first_pass)
     runner.resume_execution("e")
 
     assert seen[dispatched[0]] == "pending"
@@ -1591,7 +1592,7 @@ def test_scheduled_dispatch_wakes_at_refill_without_polling_extra_columns(db, mo
     _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=5.0)
     _add_jobs(db, 1)
     clock = _now()
-    monkeypatch.setattr(loop_mod, "utc_now", lambda: clock)
+    monkeypatch.setattr(token_bucket, "utc_now", lambda: clock)
     db.add(
         RateLimitState(
             pipeline_name="p:e:records",
@@ -1659,7 +1660,7 @@ def test_one_rpm_checks_controls_without_scanning_jobs_between_tokens(db, monkey
     utc_start = _now()
     start = clock.now
     monkeypatch.setattr(
-        loop_mod, "utc_now", lambda: utc_start + timedelta(seconds=clock.now - start)
+        token_bucket, "utc_now", lambda: utc_start + timedelta(seconds=clock.now - start)
     )
     _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=1)
     _add_jobs(db, 1)
