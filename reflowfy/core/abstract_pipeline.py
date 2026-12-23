@@ -652,19 +652,28 @@ def _hint_name(hint: Any) -> str:
 
 
 if TYPE_CHECKING:
+    _Hook = typing_extensions.TypeVar("_Hook", bound=Callable[..., Any])
 
-    class _Hooks(QueryLoaderMixin):
+    class _Typing:
         """mypy checks a hook against every class above it, so in a user's PushPipeline it
-        refused ``define_source(records, runtime_params)`` for AbstractPipeline's. It reads
-        this one instead; pyright checks against the nearest class and reads the real one."""
+        refused ``define_source(records, runtime_params)`` for AbstractPipeline's, which
+        this decorator therefore hides from mypy. pyright checks against the nearest class
+        only, and reads the hook as it is written."""
 
-        define_source: Any
+        if MYPY:
+            hidden_from_mypy = cast(Callable[..., Any], None)
+        else:
+
+            @staticmethod
+            def hidden_from_mypy(hook: _Hook) -> _Hook: ...
 
 else:
-    _Hooks = QueryLoaderMixin
+
+    class _Typing:
+        hidden_from_mypy = staticmethod(lambda hook: hook)
 
 
-class AbstractPipeline(_Hooks, Generic[P], metaclass=PipelineMeta):
+class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     """
     Abstract base class for configurable pipelines.
 
@@ -862,31 +871,30 @@ class AbstractPipeline(_Hooks, Generic[P], metaclass=PipelineMeta):
         # `schedules` dynamically rather than in the class namespace).
         _validate_schedules(self.schedules, self.name)
 
-    if not MYPY:  # there it is _Hooks.define_source
+    @_Typing.hidden_from_mypy
+    def define_source(self, runtime_params: P) -> "BaseSource | List[Any]":
+        """
+        Define the source to use based on runtime parameters.
 
-        def define_source(self, runtime_params: P) -> "BaseSource | List[Any]":
-            """
-            Define the source to use based on runtime parameters.
+        The source's ``split()`` decides how the work is divided into jobs.
+        To own that splitting yourself, override :meth:`define_jobs` instead —
+        implement one or the other, not both.
 
-            The source's ``split()`` decides how the work is divided into jobs.
-            To own that splitting yourself, override :meth:`define_jobs` instead —
-            implement one or the other, not both.
+        Args:
+            runtime_params: Parameters provided by the user at runtime
 
-            Args:
-                runtime_params: Parameters provided by the user at runtime
+        Returns:
+            A configured BaseSource instance
 
-            Returns:
-                A configured BaseSource instance
-
-            Example:
-                >>> def define_source(self, params):
-                ...     if params.get("env") == "production":
-                ...         return elastic_source(url="http://prod:9200", ...)
-                ...     return mock_source(data=[...])
-            """
-            raise NotImplementedError(
-                f"Pipeline '{self.name}' must implement define_source() or define_jobs()"
-            )
+        Example:
+            >>> def define_source(self, params):
+            ...     if params.get("env") == "production":
+            ...         return elastic_source(url="http://prod:9200", ...)
+            ...     return mock_source(data=[...])
+        """
+        raise NotImplementedError(
+            f"Pipeline '{self.name}' must implement define_source() or define_jobs()"
+        )
 
     def _build_source(self, runtime_params: P) -> "BaseSource | List[Any]":
         """Call ``define_source`` (a PushPipeline's also takes the pushed records)."""
