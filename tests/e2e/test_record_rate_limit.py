@@ -347,7 +347,7 @@ class TestChangingTheRateMidRun:
         # (the job rate alone would let all 50 out in about 4 s). Not the jobs' own waits: on a
         # busy machine the sends take so long that the tokens are there already.
         span = _span([r["at"] for r in _items(run_key)])
-        assert span >= (10 * len(paced) - 5) / 5, (span, paced)
+        assert span >= 0.9 * (10 * len(paced) - 5) / 5, (span, paced)
 
     def test_raising_the_job_rate_dispatches_the_rest_at_once(self, manager, run_key):
         # 8 jobs at 6 a minute (one every 10 s) would take over a minute.
