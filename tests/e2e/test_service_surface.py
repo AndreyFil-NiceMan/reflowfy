@@ -343,3 +343,49 @@ def test_the_api_forwards_a_rate_change_and_passes_the_managers_answer_on(
     assert _wait(manager, execution_id)["state"] == "completed"
     ended = api.patch(f"/executions/{execution_id}/rate-limit", json={"rate_limit": 60})
     assert ended.status_code == 409, ended.text  # the manager's: the run has ended
+
+
+def test_a_longer_list_of_executions_takes_no_more_queries(manager: httpx.Client) -> None:
+    """The route's own code on this stack's database: every listed row used to be read
+    again on its own after the jobs were counted."""
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import Session
+
+    from reflowfy.reflow_manager import app as manager_app
+    from reflowfy.reflow_manager.factory import make_manager
+    from tests.e2e.test_reflow_manager import DATABASE_URL
+
+    ids = [_run(manager, PIPELINE, {"needed": str(n)})["execution_id"] for n in range(3)]
+    stats = {execution_id: _wait(manager, execution_id) for execution_id in ids}
+
+    statements: List[str] = []
+    taken: Dict[int, int] = {}
+    engine = create_engine(DATABASE_URL)
+    event.listen(
+        engine, "before_cursor_execute", lambda c, cur, sql, p, ctx, many: statements.append(sql)
+    )
+    try:
+        for limit in (1, 3):
+            with Session(engine) as db:
+                statements.clear()
+                rows = manager_app.list_executions(
+                    pipeline=PIPELINE,
+                    state=None,
+                    triggered_by=None,
+                    since=None,
+                    until=None,
+                    limit=limit,
+                    offset=0,
+                    before=None,
+                    manager=make_manager(db),
+                )
+                assert len(rows) == limit
+                taken[limit] = len(statements)
+    finally:
+        engine.dispose()
+    assert taken[3] == taken[1], statements
+
+    # And over HTTP, each row has its own run's counts.
+    listed = {row["execution_id"]: row for row in _listed(manager, pipeline=PIPELINE)}
+    for execution_id in ids:
+        assert listed[execution_id]["jobs_completed"] == stats[execution_id]["jobs_completed"] > 0

@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import Annotated, NotRequired, Required
 
@@ -1317,3 +1317,24 @@ def test_errors_grouped_of_an_unknown_execution_or_by_another_key(client, db):
     assert client.get("/executions/e/errors", params={"group": "error_type"}).json() == []
     assert client.get("/executions/nope/errors", params={"group": "error_type"}).status_code == 404
     assert client.get("/executions/e/errors", params={"group": "pipeline"}).status_code == 422
+
+
+def test_listing_more_executions_takes_no_more_queries(client, listed):
+    """Counting the jobs expired the listed rows, and each was read again on its own."""
+    statements: List[str] = []
+    engine = listed.get_bind()
+
+    def seen(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        taken = {}
+        for limit in (1, 4):
+            listed.expire_all()
+            statements.clear()
+            assert len(_ids(client, limit=limit)) == limit
+            taken[limit] = len(statements)
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+    assert taken[4] == taken[1], statements

@@ -165,12 +165,15 @@ class KafkaDispatcher(BaseDispatcher):
             # aiokafka's text starts with its class name; an empty one gets it here.
             raise DispatchUnavailable(f"Kafka is unreachable: {str(e) or type(e).__name__}") from e
 
-        for job in jobs:
+        for position, job in enumerate(jobs):
             if should_stop and should_stop():
                 break
             # Atomic token acquisition with rate limiting
             if not self.rate_limiter.acquire_token(
-                pipeline_name, rate_limit, max_wait=TOKEN_WAIT_SECONDS
+                pipeline_name,
+                rate_limit,
+                max_wait=TOKEN_WAIT_SECONDS,
+                jobs=len(jobs) - position,
             ):
                 # Normal below ~2 jobs/min: the drive loop calls again.
                 logger.debug(

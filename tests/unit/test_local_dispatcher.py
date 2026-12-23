@@ -45,10 +45,19 @@ class FakeRateLimiter:
         self.calls: List[Dict[str, Any]] = []
 
     def acquire_token(
-        self, pipeline_name: str, rate_limit: Optional[float] = None, max_wait: float = 300.0
+        self,
+        pipeline_name: str,
+        rate_limit: Optional[float] = None,
+        max_wait: float = 300.0,
+        jobs: int = 1,
     ) -> bool:
         self.calls.append(
-            {"pipeline": pipeline_name, "rate_limit": rate_limit, "max_wait": max_wait}
+            {
+                "pipeline": pipeline_name,
+                "rate_limit": rate_limit,
+                "max_wait": max_wait,
+                "jobs": jobs,
+            }
         )
         if self.tokens <= 0:
             return False
@@ -127,10 +136,11 @@ class TestDispatchJobsBatch:
     async def test_rate_limit_takes_a_token_per_job(self, monkeypatch):
         d, _ = _dispatcher(monkeypatch)
         await d.dispatch_jobs_batch(_jobs(2), "p", rate_limit=30.0)
-        assert (
-            d.rate_limiter.calls
-            == [{"pipeline": "p", "rate_limit": 30.0, "max_wait": TOKEN_WAIT_SECONDS}] * 2
-        )
+        # Each says how many jobs are left, so tokens can be taken for them together.
+        assert d.rate_limiter.calls == [
+            {"pipeline": "p", "rate_limit": 30.0, "max_wait": TOKEN_WAIT_SECONDS, "jobs": left}
+            for left in (2, 1)
+        ]
 
     async def test_no_token_returns_what_was_run(self, monkeypatch):
         d, created = _dispatcher(monkeypatch, tokens=1)

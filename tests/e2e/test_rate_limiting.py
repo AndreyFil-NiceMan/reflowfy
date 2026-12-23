@@ -18,7 +18,9 @@ import time
 import threading
 import pytest
 import httpx
+from sqlalchemy import Engine, create_engine, text
 from tests.e2e.polling import POLL_INTERVAL
+from tests.e2e.test_reflow_manager import DATABASE_URL
 
 REFLOW_MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
 MOCK_HTTP_URL = os.getenv("MOCK_HTTP_URL", "http://localhost:8091")
@@ -76,6 +78,14 @@ def _run_pipeline(client, pipeline_name, *, rate_limit=None, runtime_params=None
     raise TimeoutError(
         f"Pipeline '{pipeline_name}' (exec {execution_id}) did not complete in {MAX_WAIT}s"
     )
+
+
+def _bucket_updates(engine: Engine) -> int:
+    """How many times a token bucket was written, as Postgres counts it."""
+    with engine.connect() as db:
+        return db.execute(
+            text("SELECT n_tup_upd FROM pg_stat_user_tables WHERE relname = 'rate_limit_state'")
+        ).scalar_one()
 
 
 class TestRateLimiting:
@@ -179,3 +189,20 @@ class TestRateLimiting:
             "_rl_dispatched_at" in r for r in records
         ), "Passthrough transformation was not applied to any record"
         assert any("_rl_batch_id" in r for r in records), "batch_id not stamped in any record"
+
+    def test_a_fast_rate_takes_its_tokens_in_groups(self, client):
+        """300 jobs at 1000/s, more than the loop sends: the tokens that accrued meanwhile
+        are taken together. It was one transaction on the bucket's row for every job."""
+        engine = create_engine(DATABASE_URL)
+        try:
+            before = _bucket_updates(engine)
+            _, stats, _ = _run_pipeline(client, "e2e_many_jobs")
+            time.sleep(1.5)
+            updates = _bucket_updates(engine) - before
+        finally:
+            engine.dispose()
+
+        assert (stats["state"], stats["jobs_completed"]) == ("completed", 300), stats
+        # Postgres may still hold back a session's last second of counts: a transaction a job
+        # (3 s and more for 300) would show 200 at least.
+        assert 1 <= updates <= 100, f"{updates} updates of the bucket for 300 jobs"

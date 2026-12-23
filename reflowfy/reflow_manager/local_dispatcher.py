@@ -77,13 +77,16 @@ class LocalDispatcher(BaseDispatcher):
         dispatched = 0
 
         try:
-            for job in jobs:
+            for position, job in enumerate(jobs):
                 if should_stop and should_stop():
                     break
                 # Rate limit: acquire a token before each job (same as KafkaDispatcher)
                 if rate_limit is not None:
                     acquired = self.rate_limiter.acquire_token(
-                        pipeline_name, rate_limit, max_wait=TOKEN_WAIT_SECONDS
+                        pipeline_name,
+                        rate_limit,
+                        max_wait=TOKEN_WAIT_SECONDS,
+                        jobs=len(jobs) - position,
                     )
                     if not acquired:
                         logger.debug(

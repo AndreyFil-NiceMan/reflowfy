@@ -604,7 +604,8 @@ class JobManager:
         """A count per job state for each execution, in one query (none: ``{}``)."""
         if not execution_ids:
             return {}
-        self.db.expire_all()
+        # Columns, so always read fresh. No expire_all(): the callers hold the executions
+        # they list, and each expired one is read again, one query a row.
         rows = (
             self.db.query(Job.execution_id, Job.state, func.count())
             .filter(Job.execution_id.in_(execution_ids))

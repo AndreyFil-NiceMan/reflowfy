@@ -87,6 +87,21 @@ def accrue(row: Any, now: datetime) -> Accrued:
     return Accrued(tokens, max(since, now), stepped_back)
 
 
+def lock_bucket(session: Any, key: str) -> Any:
+    """Select the bucket ``key`` for update, with the database's clock beside it (one
+    round trip) where there is one; :func:`locked_now` reads it from the row."""
+    clock = (_DATABASE_CLOCK,) if _has_clock(session) else ()
+    return (
+        select(RateLimitState, *clock).where(RateLimitState.pipeline_name == key).with_for_update()
+    )
+
+
+def locked_now(found: Any) -> datetime:
+    """The clock of a :func:`lock_bucket` row; this host's when the database gave none."""
+    now: datetime = found[1] if len(found) > 1 else utc_now()
+    return now
+
+
 async def rate_of(session: AsyncSession, key: str) -> Optional[float]:
     """The bucket's rate in tokens per second (0: no limit just now); None: no bucket."""
     rate = (
@@ -129,15 +144,7 @@ async def take(session: AsyncSession, key: str, want: int) -> Optional[Grant]:
     locked (``FOR UPDATE``) for the read-modify-write, so workers never take the same
     token. None: there is no such bucket (its execution ended).
     """
-    # The clock comes back with the row, saving a round trip on every take.
-    clock = (_DATABASE_CLOCK,) if _has_clock(session) else ()
-    found = (
-        await session.execute(
-            select(RateLimitState, *clock)
-            .where(RateLimitState.pipeline_name == key)
-            .with_for_update()
-        )
-    ).one_or_none()
+    found = (await session.execute(lock_bucket(session, key))).one_or_none()
     if found is None:
         await session.rollback()
         return None
@@ -147,7 +154,7 @@ async def take(session: AsyncSession, key: str, want: int) -> Optional[Grant]:
         await session.rollback()  # the limit was lifted: nothing to count
         return Grant(want, 0.0)
     observed = time.monotonic()
-    available, at, stepped_back = accrue(row, found[1] if clock else utc_now())
+    available, at, stepped_back = accrue(row, locked_now(found))
     granted = min(want, math.floor(available))
     if granted <= 0 and not stepped_back:
         await session.rollback()  # nothing taken: the refill is recomputed next time

@@ -139,3 +139,47 @@ def test_a_loop_standing_by_does_not_take_a_cancelled_runs_lease(
     assert driver == "another-manager:dist"
     assert buckets == []
     assert manager.stats(execution_id)["state"] == "cancelled"
+
+
+def _bucket_updates(engine: Engine) -> int:
+    """How many times a token bucket was written, as Postgres counts it."""
+    with engine.connect() as db:
+        return db.execute(
+            text("SELECT n_tup_upd FROM pg_stat_user_tables WHERE relname = 'rate_limit_state'")
+        ).scalar_one()
+
+
+def test_a_fast_rate_takes_its_tokens_in_groups(
+    manager: Manager, sink: Sink, channel: str, params: Params, engine: Engine
+) -> None:
+    """300 jobs at 1000/s, more than one loop sends: tokens are taken for several jobs at
+    once. It was one transaction on the bucket's row for every job. Other tests' runs
+    write their buckets too, so one try of three has to show it. A transaction a job never
+    does: Postgres may hold back a session's last second of counts, about 100 of the 300."""
+    jobs, written = 300, []
+    for attempt in range(3):
+        before = _bucket_updates(engine)
+        execution = manager.run("dist_abstract", params(total=jobs, per_job=1), rate_limit=60000)
+        stats = manager.wait(execution)
+        assert (stats["state"], stats["jobs_completed"]) == ("completed", jobs), stats
+        time.sleep(1.5)
+        written.append(_bucket_updates(engine) - before)
+        if attempt == 0:
+            assert_exactly_once(sink, channel, range(1, jobs + 1))
+        if written[-1] <= 100:
+            return
+    raise AssertionError(f"{written} updates of the buckets for {jobs} jobs a run")
+
+
+def test_grouped_tokens_keep_the_job_rate(
+    manager: Manager, sink: Sink, channel: str, params: Params
+) -> None:
+    """121 jobs at 30 a second need 4 s: nothing is sent ahead of its token."""
+    execution = manager.run("dist_abstract", params(total=121, per_job=1), rate_limit=1800)
+    stats = manager.wait(execution)
+
+    assert stats["state"] == "completed", stats
+    assert_exactly_once(sink, channel, range(1, 122))
+    times = [batch["at"] for batch in sink.batches(channel)]
+    # The first arrival may be up to a second late (a worker's first job connects).
+    assert max(times) - min(times) >= 3.0
