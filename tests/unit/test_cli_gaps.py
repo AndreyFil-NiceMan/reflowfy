@@ -94,19 +94,19 @@ def test_deploy_without_a_registry_does_not_blame_a_missing_env_file(
     assert calls == []
 
 
-# With "hunt/" the error of urlparse would quote what it takes for the port: "hunt"; with "12#" the
-# host would be "u" and the port the start of the password.
-@pytest.mark.parametrize("start", ["hunt/", "12#"])
 def test_deploy_rejects_an_unparseable_database_url(
-    calls: List[Any], monkeypatch: pytest.MonkeyPatch, start: str  # noqa: F811
+    calls: List[Any], monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    monkeypatch.setenv("DATABASE_URL", f"postgresql://u:{start}{_DB_PW}@db:5432/reflow")
+    # With "hunt/" the error of urlparse would quote what it takes for the port: "hunt"; with
+    # "12#" the host would be "u" and the port the start of the password.
+    for start in ("hunt/", "12#"):
+        monkeypatch.setenv("DATABASE_URL", f"postgresql://u:{start}{_DB_PW}@db:5432/reflow")
 
-    result = deploy(*BASE, "--no-deploy-postgres")
+        result = deploy(*BASE, "--no-deploy-postgres")
 
-    assert result.exit_code == 1
-    assert "Failed to parse DATABASE_URL" in result.output
-    assert "hunt" not in result.output and _DB_PW not in result.output
+        assert result.exit_code == 1
+        assert "Failed to parse DATABASE_URL" in result.output
+        assert "hunt" not in result.output and _DB_PW not in result.output
     assert calls == []  # helm never ran
 
 
