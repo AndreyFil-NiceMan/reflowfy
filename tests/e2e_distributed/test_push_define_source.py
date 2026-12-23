@@ -47,4 +47,5 @@ def test_records_without_the_id_fail_the_run_that_reads_it(
     (child,) = _children(manager, parent, runs=1)
 
     assert child["state"] == "failed", child
+    assert "KeyError" in str(manager.stats(child["execution_id"])), child
     assert sink.ids(channel) == []

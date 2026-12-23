@@ -121,6 +121,15 @@ def takes(function: Callable[..., Any], count: int) -> bool:
     return True
 
 
+def takes_pushed_records(define_source: Callable[..., Any]) -> bool:
+    """Whether a PushPipeline's ``define_source`` is ``(records, runtime_params)``, not the
+    form up to 1.2.0, ``(runtime_params)``. One that can be called with a single argument
+    (its second has a default) is told by the name of the first."""
+    if not takes(define_source, 1):
+        return True
+    return next(iter(inspect.signature(define_source).parameters)) == "records"
+
+
 def check_signatures(pipeline: object) -> None:
     """Raise ``TypeError`` for a hook the framework could not call.
 

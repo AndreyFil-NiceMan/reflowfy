@@ -17,6 +17,8 @@ unit = [
     "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_what_another_pipeline_sends_arrives_whole",
     "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_the_form_up_to_1_2_0_gets_the_params",
     "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_the_params_are_the_jobs_own",
+    "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_one_whose_params_are_optional_gets_the_records",
+    "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_one_without_a_place_for_the_params_never_gets_them_as_records",
     "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_one_that_cannot_be_called_is_refused",
     "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_a_pipeline_that_is_not_pushed_to_has_no_records_to_give",
     "tests/unit/test_push_define_source.py::TestTheRecordsArriveAsAnArgument::test_a_description_is_of_no_records",
@@ -81,6 +83,9 @@ source = [
 ]
 unit = [
     "tests/unit/test_push_define_source.py::TestStarting::test_start_pipeline_validates_the_real_records",
+    "tests/unit/test_push_define_source.py::TestStarting::test_the_check_sees_the_records_as_the_child_gets_them",
+    "tests/unit/test_push_define_source.py::TestStarting::test_the_targets_check_runs_off_the_event_loop",
+    "tests/unit/test_push_define_source.py::TestStarting::test_the_toolkit_treats_an_optional_one_as_the_worker_does",
     "tests/unit/test_push_define_source.py::TestStarting::test_pipeline_destination_validates_them_when_it_sends",
     "tests/unit/test_push_define_source.py::TestStarting::test_refused_records_reach_no_other_destination",
     "tests/unit/test_push_define_source.py::TestStarting::test_a_trial_slice_of_a_limited_job_is_not_what_is_checked",

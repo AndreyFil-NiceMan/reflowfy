@@ -213,5 +213,7 @@ def test_the_test_toolkit_runs_the_jobs_it_is_given() -> None:
     with pytest.raises(ValueError, match="record 1: no id"):
         run_pipeline(name, records=[{"id": 1}], send=False)
     sending: Dict[str, Any] = {"child": name, "rows": [{"id": "7"}]}
+    lone = run_pipeline(pipelines.E2EKeyParent.name, params={**sending, "rows": [{"x": 1}]})
+    assert not lone.ok and "no id" in str(lone.error)
     dry = run_pipeline(pipelines.E2EKeyParent.name, params=sending, send=False)
     assert [start.records for start in dry.started_pipelines] == [[{"data": {"id": "7"}}]]

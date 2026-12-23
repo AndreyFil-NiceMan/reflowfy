@@ -20,6 +20,7 @@ target and params become one run).
 
 from typing import Any, Dict, List, Optional
 
+from reflowfy.core.async_utils import run_in_thread
 from reflowfy.core.pipeline_starts import check_rate_limit, check_target, request_start
 from reflowfy.core.start_buffer import ORIGIN_DESTINATION, StartRequest
 from reflowfy.destinations.base import BaseDestination, RetryConfig
@@ -58,7 +59,8 @@ class PipelineDestination(BaseDestination):
         if not records:
             return
         # Here too: one that is the job's only destination, or optional, is asked nowhere else.
-        self.check_records(records)
+        # User code: off the event loop, which the worker's Kafka heartbeat needs.
+        await run_in_thread(self.check_records, records)
         request_start(
             StartRequest(
                 pipeline=self.pipeline,

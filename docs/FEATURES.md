@@ -46,7 +46,7 @@ A pipeline subclasses `AbstractPipeline[MyParams]` and sets a `name`. Registrati
 
 | Hook | Required | Runs where | Purpose |
 | --- | --- | --- | --- |
-| `define_source(runtime_params)` | one of source or jobs | manager | Return a source (or a list of records). Its `split()` cuts the jobs. |
+| `define_source(runtime_params)` | one of source or jobs | manager | Return a source (or a list of records). Its `split()` cuts the jobs. In a `PushPipeline`: `define_source(records, runtime_params)`. |
 | `define_jobs(runtime_params)` | one of source or jobs | manager | Own the splitting: return or `yield` jobs, each a record list, a source, or `job(records, **params)`. Streamed lazily. |
 | `define_transformations(records, runtime_params)` | yes | worker | Return the ordered step list for this job. May be `async def`. |
 | `define_destination(records, runtime_params)` | yes | worker | Return one destination, a list, `fan_out(...)`, a bare per-record class, or a bare `PushPipeline` class. May be `async def`. |

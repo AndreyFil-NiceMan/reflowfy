@@ -151,16 +151,17 @@ def check_target(
     if undeclared:
         raise PipelineStartError(f"{owner}: invalid params for {pipeline!r}: {undeclared}")
     applied: Dict[str, Any] = dict(target.apply_defaults(dict(given)))
-    # Validated as /run validates them, on the real records: the target's own
+    # Validated as /run validates them, on the records as the child gets them (a copy, so a
+    # check that changes one does not change the job's): the target's own
     # validate_parameters got a placeholder ([None]), so one that checks the records
     # refused every start.
     checked = cast("AbstractPipeline[Any]", target)
     if pushes and not records:
         errors = cast(PushPipeline[Any], checked).validate_params_alone(applied)
     else:
-        errors = checked.validate_parameters(
-            {**applied, RECORDS_PARAM: records} if pushes else applied
-        )
+        if pushes:
+            applied[RECORDS_PARAM] = _json_copy(owner, "record", cast(List[Any], records))
+        errors = checked.validate_parameters(applied)
     if errors:
         raise PipelineStartError(f"{owner}: invalid params for {pipeline!r}: {'; '.join(errors)}")
     return given

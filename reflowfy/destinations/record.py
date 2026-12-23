@@ -489,11 +489,17 @@ class RecordDestination(BaseDestination):
             except (RecordRateStopped, RecordRateNotSupported):
                 raise  # about the run's record rate limit, not this destination
             except Exception as exc:
-                if self._group_required[index]:
+                if not self.failed_alone(destination, exc, len(batch)):
                     raise
-                self._optional_failed(destination, exc, len(batch))
 
         await for_each_concurrently(self._buckets(records), self.effective_concurrency(), send_one)
+
+    def failed_alone(self, destination: BaseDestination, exc: Exception, records: int) -> bool:
+        """Record the failure of a group if it is optional; False if it fails the job."""
+        if self._group_required[self._group_index(destination, optional=True)]:
+            return False
+        self._optional_failed(destination, exc, records)
+        return True
 
     def _optional_failed(self, destination: BaseDestination, exc: Exception, records: int) -> None:
         kind = type(destination).__name__

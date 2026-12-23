@@ -62,11 +62,11 @@ class IDBasedAPISource(BaseSource):
       ID substituted into the URL, percent-encoded (and, as it is, into string values
       of ``body``).
     - No ``{id}`` in template → **batch mode**: one request whose body is the
-      ``body`` you built (e.g. ``{"ids": params["pushed_records"]}``).
+      ``body`` you built (e.g. ``{"ids": ids}``).
 
     The request ``body`` is sent verbatim. Build it yourself in
-    ``define_source(runtime_params)`` from the IDs you already have, e.g.
-    ``body={"ids": params["pushed_records"]}`` or ``body=params["pushed_records"]``
+    ``define_source`` from the IDs you already have, e.g.
+    ``body={"ids": ids}`` or ``body=ids``
     for a raw list. A ``dict``/``list`` is sent as JSON; a ``str`` or ``bytes`` is
     sent as a raw body (set your own ``Content-Type`` via ``headers``).
     ``body=None`` sends no request body.
@@ -395,11 +395,11 @@ def id_based_api_source(
 
         # batch object body
         id_based_api_source(base_url="...", endpoint_template="/users/batch",
-            method="POST", body={"ids": params["pushed_records"]}, response_key="users")
+            method="POST", body={"ids": ids}, response_key="users")
 
         # batch raw-list body
         id_based_api_source(base_url="...", endpoint_template="/users/batch",
-            method="POST", body=params["pushed_records"])
+            method="POST", body=ids)
 
         # per-ID GET (no body)
         id_based_api_source(base_url="...", endpoint_template="/users/{id}",

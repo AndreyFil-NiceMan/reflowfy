@@ -6,6 +6,7 @@ source asked for ``/users/{'data': ...}``, a 404 that is skipped, and Elasticsea
 every key and value in a record as a term.
 """
 
+import threading
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
@@ -147,6 +148,20 @@ class TestTheRecordsArriveAsAnArgument:
     def test_the_form_up_to_1_2_0_gets_the_params(self, old: Any) -> None:
         assert _with(old)().resolve_source({"pushed_records": [1, 2]}) == [[1, 2]]
 
+    @pytest.mark.parametrize(
+        "new",
+        [
+            lambda self, records, runtime_params=None: list(records),
+            lambda self, records, *more: list(records),
+        ],
+    )
+    def test_one_whose_params_are_optional_gets_the_records(self, new: Any) -> None:
+        assert _with(new)().resolve_source({"pushed_records": [1, 2]}) == [1, 2]
+
+    def test_one_without_a_place_for_the_params_never_gets_them_as_records(self) -> None:
+        with pytest.raises(TypeError, match="positional argument"):
+            _with(lambda self, records, **more: list(records))().resolve_source({})
+
     def test_the_params_are_the_jobs_own(self) -> None:
         def define_source(self: Any, records: List[Any], runtime_params: Any) -> Any:
             runtime_params["seen"] = list(records)
@@ -182,6 +197,34 @@ class TestStarting:
             with pytest.raises(PipelineStartError, match="record 2: not an object"):
                 start_pipeline(_Checked.name, records=[{"id": 1}, 5])
         assert len(buffer.requests) == 1
+
+    def test_the_check_sees_the_records_as_the_child_gets_them(self) -> None:
+        class _Marks(_Checked):
+            name = "ut_push_source_marks"
+
+            def validate_parameters(self, runtime_params: Any) -> List[str]:
+                (record,) = runtime_params["records"]
+                record["seen"] = True
+                return [] if "1" in record else ["no '1'"]
+
+        mine: Dict[Any, Any] = {1: "a"}
+        with collect_starts():
+            start_pipeline(_Marks.name, records=[mine])
+        assert mine == {1: "a"}
+
+    async def test_the_targets_check_runs_off_the_event_loop(self) -> None:
+        threads: List[Any] = []
+
+        class _Where(_Checked):
+            name = "ut_push_source_where"
+
+            def validate_parameters(self, runtime_params: Any) -> List[str]:
+                threads.append(threading.current_thread())
+                return []
+
+        with collect_starts():
+            await pipeline_destination(_Where.name).send([{"id": 1}])
+        assert threads and threading.current_thread() not in threads
 
     async def test_pipeline_destination_validates_them_when_it_sends(self) -> None:
         destination = pipeline_destination(_Checked.name)  # was refused when built
@@ -243,6 +286,18 @@ class TestStarting:
             await destination.send_with_retry(records, {})
         assert destination.failed_optional and buffer.requests == []
 
+    @pytest.mark.parametrize("optional", [True, False])
+    def test_the_toolkit_treats_an_optional_one_as_the_worker_does(self, optional: bool) -> None:
+        class _Pipe(_Sender):
+            name = f"ut_push_source_toolkit_{optional}"
+
+            def define_destination(self, records: Any, runtime_params: Any) -> Any:
+                child = pipeline_destination(_WithHeader.name)
+                return fan_out(console_destination(), child, optional=[child] if optional else [])
+
+        result = run_pipeline(_Pipe.name)
+        assert result.ok is optional and result.started_pipelines == []
+
     def test_a_test_that_supplies_the_jobs_is_not_refused_for_a_placeholder(self) -> None:
         assert run_pipeline(_Checked.name, jobs=[[{"id": 1}]]).ok
 
@@ -268,6 +323,7 @@ class TestWholeRecordsWhereAValueBelongs:
             lambda terms: terms,
             lambda terms: {"terms": {"id": tuple(terms["terms"]["id"])}},
             lambda terms: {"bool": {"filter": [{"term": {"x": 1}}, terms]}},
+            lambda terms: {"bool": {"filter": (terms,)}},
             lambda terms: {"match_all": {}, "aggs": {"c": {"filter": terms}}},
         ],
     )
@@ -282,6 +338,7 @@ class TestWholeRecordsWhereAValueBelongs:
             {"query": {"terms": {"id": ["a", 1], "boost": 2.0}}},
             {"query": {"terms": {"id": {"index": "users", "id": "2", "path": "ids"}}}},
             {"query": {"script_score": {"script": {"params": {"terms": {"w": [{"t": 1}]}}}}}},
+            {"query": {"percolate": {"field": "q", "document": {"terms": {"a": [{"b": 1}]}}}}},
             {"aggs": {"by": {"terms": {"field": "customer"}}}},
             {"aggs": {"by": {"terms": {"script": "1", "order": [{"_count": "desc"}]}}}},
             {"aggs": {"by": {"terms": {"field": "c", "order": [{"_count": "desc"}]}}}},

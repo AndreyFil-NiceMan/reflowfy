@@ -130,13 +130,13 @@ class {class_name}(PushPipeline[{class_name}Params]):
 
     # The pushed records are each job's records: nothing is fetched. To use them
     # to fetch others instead, implement define_source; `records` is the job's share
-    # (r["data"]["id"] for records another pipeline sends):
+    # (r["data"]["id"] for records another pipeline sends). It needs, at the top of the file,
+    # from reflowfy import BaseSource, id_based_api_source
     #
     # @override
     # def define_source(
     #     self, records: List[Any], runtime_params: {class_name}Params
     # ) -> BaseSource:
-    #     from reflowfy import id_based_api_source
     #     return id_based_api_source(base_url="https://api.example.com",
     #                                endpoint_template="/users/{{id}}",
     #                                ids=[r["id"] for r in records])

@@ -58,7 +58,7 @@ no use for the other million. Downstream, a job's share of the pushed records is
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, cast
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline, PipelineParameter
-from reflowfy.core.authoring_checks import refuse_none, takes
+from reflowfy.core.authoring_checks import refuse_none, takes_pushed_records
 from reflowfy.core.runtime_params import P
 
 if TYPE_CHECKING:
@@ -140,13 +140,13 @@ class PushPipeline(AbstractPipeline[P]):
     def _build_source(self, runtime_params: P) -> "BaseSource | List[Any]":
         """What ``define_source`` returns for the job whose params these are."""
         define: Callable[..., "BaseSource | List[Any]"] = self.define_source
-        if takes(define, 1):  # define_source(self, runtime_params)
+        if not takes_pushed_records(define):
             return define(runtime_params)
         records: Any = cast(Dict[str, Any], runtime_params).get(PUSHED_RECORDS)
         return define(list(records or []), runtime_params)
 
     def fetches_by_key(self) -> bool:
-        """True if this pipeline implements ``define_source`` (pushed records are keys)."""
+        """True if this pipeline implements ``define_source`` (the pushed records say what to fetch)."""
         return type(self).define_source is not PushPipeline.define_source
 
     def plans_pushed_records(self) -> bool:
@@ -212,7 +212,7 @@ class PushPipeline(AbstractPipeline[P]):
         return cast(P, {**super().describe_params(), PUSHED_RECORDS: []})
 
     def describe_source(self) -> Optional[Dict[str, Any]]:
-        """The pushed records, unless ``define_source`` reads them as keys (then the
+        """The pushed records, unless ``define_source`` fetches with them (then the
         source it builds, as for any pipeline)."""
         if not self.fetches_by_key():
             return {"type": "pushed records", "config": {"records_per_job": self.records_per_job}}
