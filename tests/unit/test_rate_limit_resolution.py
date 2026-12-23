@@ -174,6 +174,8 @@ def test_no_rate_is_unlimited_and_touches_no_bucket(db) -> None:
 
 
 def test_buckets_are_per_execution_and_deleted(db) -> None:
+    db.add(Execution(execution_id="e1", pipeline_name="p", state="completed"))
+    db.commit()
     limiter = RateLimiter(db)
     a, b = execution_bucket_key("p", "e1"), execution_bucket_key("p", "e2")
     assert a == "p:e1"
@@ -181,15 +183,13 @@ def test_buckets_are_per_execution_and_deleted(db) -> None:
     assert limiter.consume_tokens(b, 1, 6000.0)
     rates = {s.pipeline_name: s.refill_rate for s in db.query(RateLimitState)}
     assert rates == {a: 1.0, b: 100.0}  # neither overwrote the other's rate
-    assert limiter.delete_bucket(a) == 1
-    assert limiter.delete_bucket(a) == 0
+    assert limiter.delete_buckets_if_ended("e1", [a]) == 1
+    assert limiter.delete_buckets_if_ended("e1", [a]) == 0
     assert [s.pipeline_name for s in db.query(RateLimitState)] == [b]
 
 
 async def test_kafka_dispatch_without_a_rate_takes_no_token() -> None:
     class _Limiter:
-        default_rate = None
-
         def acquire_token(self, *args: Any, **kwargs: Any) -> bool:
             return RateLimiter.acquire_token(self, *args, **kwargs)  # type: ignore[arg-type]
 

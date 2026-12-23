@@ -248,6 +248,19 @@ def test_an_api_source_with_the_right_response_key_delivers(
     assert_exactly_once(sink, channel, [1, 2, 3])
 
 
+@pytest.mark.parametrize("rate", [600, None])
+def test_a_limited_and_an_unlimited_run_deliver_the_same_records(
+    manager: Manager, sink: Sink, channel: str, params: Params, rate: Any
+) -> None:
+    options = {} if rate is None else {"rate_limit": rate}
+    execution = manager.run("dist_r2_api_source", params(), **options)
+    stats = manager.wait(execution, states=TERMINAL, timeout=120)
+
+    assert stats["state"] == "completed", stats
+    assert stats["rate_limit"] == rate, stats
+    assert_exactly_once(sink, channel, [1, 2, 3])
+
+
 @pytest.mark.parametrize(
     "scenario,expected",
     [

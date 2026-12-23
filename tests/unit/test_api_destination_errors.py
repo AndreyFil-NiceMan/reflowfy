@@ -26,7 +26,7 @@ from reflowfy.core.http_errors import (
     retry_after_seconds,
 )
 from reflowfy.destinations.api import api_destination
-from reflowfy.destinations.base import BaseDestination, RetryConfig, is_retryable
+from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.destinations.pool import loop_pool_scope
 
@@ -215,11 +215,6 @@ class TestRetries:
         dest = api_destination(url="https://sink.test/{id}", per_record=True, retry_config=RETRY)
         with pytest.raises(PermanentDestinationError, match=r"record 1 of 1: HTTP 403 Forbidden"):
             await dest.send_with_retry([{"id": 1}])
-
-    def test_is_retryable(self):
-        assert is_retryable(DestinationError("x", "y"))
-        assert not is_retryable(PermanentDestinationError("x", "y"))
-        assert not is_retryable(ValueError("x"))
 
     def test_errors_keep_their_reason_and_retry_after(self):
         err = DestinationError("api", "HTTP 503", retry_after=5)

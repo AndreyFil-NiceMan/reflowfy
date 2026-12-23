@@ -28,14 +28,16 @@ from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
 from reflowfy.destinations.delivered import one_send
 from reflowfy.destinations.pool import ConnectionPool, loop_pool
-from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
+
+# Re-exported: pipelines written before these moved to core.exceptions import them from here.
+from reflowfy.core.exceptions import DestinationError as DestinationError
+from reflowfy.core.exceptions import PermanentDestinationError as PermanentDestinationError
 
 __all__ = [
     "BaseDestination",
     "ConnectionPool",
     "RetryConfig",
     "check_concurrency",
-    "is_retryable",
 ]
 
 T = TypeVar("T")
@@ -266,11 +268,6 @@ def check_concurrency(destination_type: str, concurrency: object) -> int:
     if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
         raise ValueError(f"{destination_type}: concurrency must be an integer >= 1")
     return concurrency
-
-
-def is_retryable(error: BaseException) -> bool:
-    """What ``send_with_retry`` retries: a DestinationError that is not permanent."""
-    return isinstance(error, DestinationError) and not isinstance(error, PermanentDestinationError)
 
 
 Destinations = Union[

@@ -244,12 +244,11 @@ class IDBasedAPISource(BaseSource):
             error = SourceError("id_based_api", f"Request failed for id {id_value}: {_what(e)}", e)
             raise error from (None if _withheld(e) else e)
 
-    def _fetch_batch(self, ids_batch: List[Union[str, int]]) -> Records:
+    def _fetch_batch(self) -> Records:
         """Send the batch request and return the extracted records.
 
         The request body is ``config["body"]`` verbatim — the caller is
-        expected to have placed any IDs into it. ``ids_batch`` is retained for
-        the public signature/metadata only.
+        expected to have placed any IDs into it.
         """
         client = self._get_client()
         method = self.config["method"]
@@ -280,12 +279,12 @@ class IDBasedAPISource(BaseSource):
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """Fetch resources by ID (local/preview mode)."""
         self.resolve_parameters(runtime_params)
+        if not self._is_per_id_mode():
+            return self._fetch_batch()
+
         ids = self._get_all_ids(runtime_params)
         if limit:
             ids = ids[:limit]
-
-        if not self._is_per_id_mode():
-            return self._fetch_batch(ids)
 
         records: Records = []
         not_found = 0

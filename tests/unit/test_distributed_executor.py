@@ -34,11 +34,14 @@ class TestExecute:
         ex, requests = _executor(
             lambda r: httpx.Response(200, json={"jobs_dispatched": 7}),
             reflow_manager_url="http://manager:8001/",
-            mode="local",
         )
 
         status = ex.execute(
-            PIPELINE, {"env": "prod"}, execution_id="exec-1", rate_limit_override=600.0
+            PIPELINE,
+            {"env": "prod"},
+            execution_id="exec-1",
+            rate_limit_override=600.0,
+            mode="local",
         )
 
         assert status.state == ExecutionState.RUNNING  # jobs run asynchronously
@@ -74,7 +77,7 @@ class TestExecute:
         uuid.UUID(status.execution_id)  # a valid uuid
         assert json.loads(requests[0].content)["execution_id"] == status.execution_id
         assert json.loads(requests[0].content)["rate_limit"] is None
-        # No mode named, none by default: the manager's EXECUTION_MODE decides.
+        # No mode named: the manager's EXECUTION_MODE decides.
         assert json.loads(requests[0].content)["mode"] is None
 
     def test_the_mode_the_manager_answers_is_kept_on_the_status(self):
@@ -287,10 +290,9 @@ class TestClient:
 class TestDefaults:
     def test_defaults(self):
         ex = DistributedExecutor()
-        assert (ex.reflow_manager_url, ex.timeout, ex.mode) == (
+        assert (ex.reflow_manager_url, ex.timeout) == (
             "http://localhost:8001",
             30.0,
-            None,  # the manager's EXECUTION_MODE; it used to force "distributed"
         )
 
 

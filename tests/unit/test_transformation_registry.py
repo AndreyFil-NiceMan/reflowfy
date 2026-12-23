@@ -35,23 +35,20 @@ def test_subclass_with_a_name_registers_itself() -> None:
             return [str(r).upper() for r in records]
 
     assert transformation_registry.get("unit_upper") is Upper
-    assert transformation_registry.exists("unit_upper")
-    assert "unit_upper" in transformation_registry.list_all()
 
 
 def test_subclass_without_a_name_is_not_registered() -> None:
-    before = transformation_registry.list_all()
+    before = dict(transformation_registry._transformations)
 
     class Abstractish(BaseTransformation):
         def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
             return records
 
-    assert transformation_registry.list_all() == before
+    assert transformation_registry._transformations == before
 
 
 def test_unknown_name() -> None:
     assert transformation_registry.get("unit_nope") is None
-    assert not transformation_registry.exists("unit_nope")
 
 
 def test_re_registering_a_name_is_rejected_and_keeps_the_first() -> None:
@@ -80,12 +77,6 @@ def test_register_rejects_an_empty_name() -> None:
 
     with pytest.raises(ValueError, match="Nameless must define a non-empty 'name'"):
         transformation_registry.register(Nameless)
-
-
-def test_clear_empties_the_registry() -> None:
-    transformation("unit_x")(lambda records, params: records)
-    transformation_registry.clear()
-    assert transformation_registry.list_all() == []
 
 
 # -- @transformation ---------------------------------------------------------------
