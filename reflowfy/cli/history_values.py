@@ -28,8 +28,8 @@ def check_address(url: str, setting: str) -> None:
         parts, usable = urlsplit(""), False
     if "@" in url or parts.query:
         raise ValueError(
-            f"{setting} holds a user or password: put them in CLICKHOUSE_USER and "
-            "CLICKHOUSE_PASSWORD"
+            f"{setting} must be only http(s)://host[:port]. If it holds a user or password, put "
+            "them in CLICKHOUSE_USER and CLICKHOUSE_PASSWORD"
         )
     if not usable:
         raise ValueError(f"{setting} must be http(s)://host[:port], ClickHouse's HTTP interface")

@@ -328,5 +328,6 @@ def test_an_address_that_cannot_be_sent_is_refused_wherever_it_comes_from(
     else:
         result = deploy(*BASE, "--set", f"analytics.enabled=true,clickhouse.endpoint={address}")
     assert result.exit_code == 1 and calls == []
-    assert f"clickhouse.endpoint {said}" in " ".join(result.output.split())
+    said_all = " ".join(result.output.split())
+    assert said in said_all and "clickhouse.endpoint must be " in said_all
     assert "hunter2" not in result.output

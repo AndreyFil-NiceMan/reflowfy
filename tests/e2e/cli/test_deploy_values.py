@@ -255,7 +255,10 @@ def test_run_history_and_the_pipelines_secret_in_the_file(project, tmp_path, wor
     assert "Run history: http://files:8123 as default (telemetry on)" in shown, shown
     # Added after the file's own Secret, whose place in the list it used to take.
     assert "extraEnvFrom[1].secretRef.name=typed" in ran, ran
-    assert "the Secret shared and the Secret mine and the Secret typed; it must hold ORDERS_KEY." in shown, shown
+    assert (
+        "the Secret shared and the Secret mine and the Secret typed; it must hold ORDERS_KEY."
+        in shown
+    ), shown
     assert "ch-e2e" not in shown + " ".join(ran), shown
 
     (work / "deploy/values.yaml").write_text("clickhouse: {endpoint: 'http://u:addr-e2e@ch'}\n")

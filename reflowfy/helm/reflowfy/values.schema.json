@@ -464,7 +464,7 @@
               "$ref": "#/definitions/count"
             },
             "lagThreshold": {
-              "$ref": "#/definitions/count"
+              "$ref": "#/definitions/positive"
             },
             "activationLagThreshold": {
               "$ref": "#/definitions/count"
