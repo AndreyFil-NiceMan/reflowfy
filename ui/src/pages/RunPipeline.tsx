@@ -125,15 +125,17 @@ function RunPipelineForm({ name }: { name: string }) {
           </div>
           <div className="form-section" data-guide="parameters">
             <h2>Parameters</h2>
-            <ParamFields p={p} form={form} onFound={setFound} onDig={setDigging} />
+            <ParamFields p={p} form={form} onFound={setFound} onDig={(on) => { setDigging(on); setLater(false) }} />
           </div>
 
           <div className="form-section" data-guide="run-options">
             <h2>Execution</h2>
+            {!digging && (
             <label className="check">
               <input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} />
               Run later instead: queue it in the DLQ
             </label>
+            )}
             {later ? (
               <WhenField form={form} />
             ) : (
