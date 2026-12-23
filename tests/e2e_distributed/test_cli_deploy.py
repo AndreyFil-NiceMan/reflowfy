@@ -33,12 +33,15 @@ def test_a_rancher_deploy_installs_the_version_that_is_running(
         tmp_path, helm=f'echo "$@" >> {called}', oc=f'echo "oc $@" >> {called}', kubectl='echo "$@"'
     )
     options = "--registry reg.local --kafka k:9092 --no-kafka-sasl --namespace team"
-    args = f"deploy --platform kubernetes --manager-host manager.lab {options}".split()
+    args = f"deploy --platform kubernetes --manager-host manager.lab --ingress-tls-secret lab-tls {options}".split()
     result = project.cli(*args, cwd=tmp_path, env=env)
     assert result.code == 0, str(result)
     ran = called.read_text()
     assert "oc expose" not in ran and "ingress.managerHost=manager.lab" in ran, ran
     assert "ingress.apiHost" not in ran, ran
+
+    assert "ingress.tlsSecret=lab-tls" in ran, ran
+    assert "Manager: https://manager.lab" in " ".join(result.text.split()), str(result)
 
     # The image it deploys is the version of the manager running on this stack...
     health = manager.http.get("/health").json()

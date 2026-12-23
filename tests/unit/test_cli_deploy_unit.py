@@ -618,6 +618,17 @@ class TestKubernetesPlatform:
             "ingress.tlsSecret": "lab-tls",
         }
         assert "this deploy exposes api.lab and manager.lab" in result.output
+        # A secret's name is no credential: the printed command can be run as it is.
+        assert "ingress.tlsSecret=lab-tls" in result.output
+
+    @pytest.mark.parametrize("tls, scheme", [((), "http"), (("lab-tls",), "https")])
+    def test_next_steps_give_the_addresses_to_open(self, calls, tls, scheme):
+        options = [arg for name in tls for arg in ("--ingress-tls-secret", name)]
+        hosts = ["--api-host", "api.lab", "--manager-host", "manager.lab"]
+        result = deploy(*KUBERNETES, *hosts, *options)
+        assert result.exit_code == 0, result.output
+        assert f"API:     {scheme}://api.lab" in result.output
+        assert f"Manager: {scheme}://manager.lab" in result.output
 
     def test_settings_come_from_the_environment(self, calls, monkeypatch):
         monkeypatch.setenv("DEPLOY_PLATFORM", "kubernetes")
@@ -635,7 +646,7 @@ class TestKubernetesPlatform:
         assert result.exit_code == 0, result.output
         assert "kubectl get pods -n team" in result.output
         assert "kubectl get ingress -n team" in result.output
-        assert "API:     api.lab" in result.output
+        assert "API:     http://api.lab" in result.output
         assert "kubectl port-forward -n team svc/reflowfy-reflow-manager 8001:8001" in result.output
         assert "oc get" not in result.output
 
