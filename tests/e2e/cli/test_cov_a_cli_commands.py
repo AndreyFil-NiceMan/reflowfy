@@ -464,7 +464,7 @@ def test_deploy_passes_the_api_token_to_the_chart(project, tmp_path):
     named = project.cli(*deploy, "--api-token-secret", "cov-a-token-secret", cwd=work, env=env)
     shown = " ".join(flat(named).replace("\\", " ").split())
     assert named.code == 1 and "'helm' was not found" in shown, str(named)
-    assert "--set auth.existingSecret=****" in shown, shown  # a credential-named key: masked
+    assert "--set auth.existingSecret=cov-a-token-secret" in shown, shown  # a name, no credential
     assert "No API token" not in shown, shown
 
     literal = project.cli(*deploy, "--api-token", " cov-a-t0ken ", cwd=work, env=env)
@@ -508,6 +508,12 @@ def test_deploy_to_rancher_needs_no_oc(project, tmp_path):
     shown = flat(done)
     assert "kubectl get ingress -n team" in shown and "oc get" not in shown, shown
     assert "this deploy exposes api.lab and manager.lab" in shown, shown
+    assert "http://api.lab" in shown and "http://manager.lab" in shown, shown
+
+    # With a TLS secret the addresses are https, and the command shown names the secret.
+    tls = project.cli(*deploy, "--ingress-tls-secret", "lab-tls", cwd=work, env=env)
+    assert tls.code == 0 and "https://api.lab" in flat(tls), str(tls)
+    assert "https://manager.lab" in flat(tls) and "ingress.tlsSecret=lab-tls" in flat(tls), str(tls)
 
     check = project.cli("check", cwd=work, env=env)
     assert check.code == 0 and "-n team" in check.out, str(check)

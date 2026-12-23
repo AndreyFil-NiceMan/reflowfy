@@ -25,11 +25,27 @@ Kafka:      external ({{ .Values.kafka.external.bootstrapServers }})
 Topic:      {{ include "reflowfy.kafka.topic" . }}
 
 Pods:   kubectl get pods -l app.kubernetes.io/instance={{ .Release.Name }}
-{{- if .Values.api.enabled }}
+{{- $scheme := ternary "https" "http" (not (empty .Values.ingress.tlsSecret)) }}
+{{- if and .Values.api.enabled .Values.ingress.apiHost }}
+API:    {{ $scheme }}://{{ .Values.ingress.apiHost }}  (docs at /docs)
+{{- else if .Values.api.enabled }}
 API:    kubectl port-forward svc/{{ .Release.Name }}-api {{ .Values.api.service.port }}:{{ .Values.api.service.port }}
 {{- end }}
-{{- if .Values.reflowManager.enabled }}
+{{- if and .Values.reflowManager.enabled .Values.ingress.managerHost }}
+Manager: {{ $scheme }}://{{ .Values.ingress.managerHost }}  (docs at /docs)
+{{- else if .Values.reflowManager.enabled }}
 Manager: kubectl port-forward svc/{{ .Release.Name }}-reflow-manager {{ .Values.reflowManager.service.port }}:{{ .Values.reflowManager.service.port }}  (docs at /docs)
+{{- end }}
+
+{{- with .Values.ingress.tlsSecret }}
+{{- $served := or $.Values.ingress.apiHost $.Values.ingress.managerHost }}
+{{- if and $served (not (lookup "v1" "Secret" $.Release.Namespace .)) }}
+
+WARNING: there is no Secret "{{ . }}" in namespace {{ $.Release.Namespace }}. Until there is, the
+Ingress controller answers https with its own certificate, which clients refuse. Unless
+cert-manager makes it, create it:
+  kubectl create secret tls {{ . }} -n {{ $.Release.Namespace }} --cert=tls.crt --key=tls.key
+{{- end }}
 {{- end }}
 
 See GETTING_STARTED.md for more.
