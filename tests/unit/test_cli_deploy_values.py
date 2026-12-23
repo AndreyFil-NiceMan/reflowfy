@@ -219,6 +219,17 @@ class TestDatabasePasswordOrExistingSecret:
         else:
             assert sent == {}
 
+    @pytest.mark.parametrize("from_env", ["", "from-env"])
+    def test_a_password_from_set_is_used_for_both_users(self, calls, monkeypatch, from_env):
+        """The superuser's used to stay the chart's public default when the Secret lost."""
+        write("postgresql: {auth: {existingSecret: pg}}\n")
+        monkeypatch.setenv("POSTGRES_PASSWORD", from_env)
+        assert deploy(*NO_SASL, "--set", "postgresql.auth.password=setpw").exit_code == 0
+        sent = secrets(calls[0])
+        assert sent["postgresql.auth.password"] == "setpw"
+        assert sent["postgresql.auth.postgresPassword"] == "setpw"
+        assert set_map(calls[0]["cmd"])[self.SECRET] == ""
+
     def test_the_route_accepts_the_secret(self, calls):
         write("postgresql: {route: {enabled: true}, auth: {existingSecret: pg}}\n")
         result = deploy(*NO_SASL)

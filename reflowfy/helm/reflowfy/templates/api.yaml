@@ -148,8 +148,9 @@ spec:
   ports:
     - port: {{ .Values.api.service.port }}
       targetPort: http
-      {{- with .Values.api.service.nodePort }}
-      nodePort: {{ int . }}
+      {{- /* Kubernetes refuses one on a ClusterIP Service. */}}
+      {{- if and .Values.api.service.nodePort (ne .Values.api.service.type "ClusterIP") }}
+      nodePort: {{ int .Values.api.service.nodePort }}
       {{- end }}
       protocol: TCP
       name: http

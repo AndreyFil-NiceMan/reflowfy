@@ -255,7 +255,8 @@ worker:
 # GLOBAL SETTINGS
 #####################################
 # Variables of every service: what your pipelines read with secret("ORDERS_DB") or os.environ.
-# Written as in a Kubernetes container. A name the chart sets itself is replaced.
+# Written as in a Kubernetes container. A name the chart sets itself is replaced
+# by `env`, not by `envFrom`.
 #   env:
 #     - name: ORDERS_REGION
 #       value: eu

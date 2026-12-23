@@ -572,23 +572,27 @@ def register(app: typer.Typer) -> None:
             # Both the reflowfy user and the postgres superuser default to
             # 'reflowfy' in values.yaml. A Route exposes the whole server, so
             # set them together - otherwise closing one leaves the other open.
-            if postgres_password:
-                for key in ("password", "postgresPassword"):
-                    values.put_credential(
-                        f"postgresql.auth.{key}",
-                        postgres_password,
-                        "postgres_password",
-                        "postgresql.auth.existingSecret",
-                    )
+            # One Secret of the user's holds both, so it is used for both or for neither.
+            auth = "postgresql.auth"
+            values.put_credential(
+                f"{auth}.password",
+                postgres_password,
+                "postgres_password",
+                f"{auth}.existingSecret",
+            )
+            password = values.get(f"{auth}.password", postgres_password, "postgres_password")
+            if password and not values.sets(f"{auth}.existingSecret"):
+                values.put(
+                    f"{auth}.postgresPassword",
+                    password,
+                    "postgres_password" if postgres_password else None,
+                )
 
             # Passthrough Route so external clients (desktop pgAdmin, psql) can
             # reach Postgres. The chart refuses to render this with the default
             # password - it would publish the DB on the public apps domain.
             if pg_route:
-                if not (
-                    values.get("postgresql.auth.password", postgres_password, "postgres_password")
-                    or values.get("postgresql.auth.existingSecret")
-                ):
+                if not (password or values.sets(f"{auth}.existingSecret")):
                     console.print(
                         "❌ --pg-route requires --postgres-password (or POSTGRES_PASSWORD in .env): "
                         "the Route publishes PostgreSQL on the cluster's public apps domain, and the "

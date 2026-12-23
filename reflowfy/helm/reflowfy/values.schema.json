@@ -77,10 +77,16 @@
       "$ref": "#/definitions/text"
     },
     "nameOverride": {
-      "$ref": "#/definitions/text"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "fullnameOverride": {
-      "$ref": "#/definitions/text"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "postgresql": {
       "type": "object"

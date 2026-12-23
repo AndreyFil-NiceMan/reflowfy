@@ -314,6 +314,14 @@ def _check_pods_go_where_the_values_say(tmp_path: Path) -> None:
         assert spec["containers"][0]["volumeMounts"] == [{"name": "ca", "mountPath": "/ca"}]
 
 
+def _check_a_fixed_port_only_where_kubernetes_takes_one(tmp_path: Path) -> None:
+    for service_type, port in (("NodePort", 30123), ("ClusterIP", None)):
+        settings = f"{{service: {{type: {service_type}, nodePort: 30123}}}}"
+        objects = _render_file(tmp_path, f"api: {settings}\nreflowManager: {settings}\n")
+        for name in ("smoke-api", "smoke-reflow-manager"):
+            assert objects["Service", name]["spec"]["ports"][0].get("nodePort") == port, name
+
+
 def _check_keda_takes_every_setting(tmp_path: Path) -> None:
     plain = _render_file(tmp_path, "worker: {keda: {enabled: true}}")
     spec = plain["ScaledObject", "smoke-worker"]["spec"]
@@ -355,7 +363,7 @@ def _check_keda_takes_every_setting(tmp_path: Path) -> None:
     assert cron["type"] == "cron"
 
 
-def _check_postgres_takes_an_existing_secret() -> None:
+def _check_postgres_takes_an_existing_secret(tmp_path: Path) -> None:
     docs = _render(
         "postgresql.auth.existingSecret=mine", "postgresql.route.enabled=true",
         "postgresql.tls.enabled=true",
@@ -365,6 +373,11 @@ def _check_postgres_takes_an_existing_secret() -> None:
     for service in ("reflow-manager", "worker"):
         password = _variables(objects, service)["DATABASE_PASSWORD"]
         assert password == {"secretKeyRef": {"name": "mine", "key": "password"}}
+    # The PostgreSQL chart takes a template here, so both must read the same name.
+    text = "postgresql: {auth: {existingSecret: '{{ .Release.Name }}-pg'}}"
+    named = _render_file(tmp_path, text)
+    password = _variables(named, "worker")["DATABASE_PASSWORD"]
+    assert password["secretKeyRef"]["name"] == "smoke-pg"
     assert ("Secret", "smoke-postgresql") not in objects
 
 
@@ -442,8 +455,9 @@ def test_helm_lint_and_template(chart: Path, monkeypatch: pytest.MonkeyPatch, tm
         _check_the_notes_give_the_addresses_and_warn_about_a_missing_secret(tmp_path)
         _check_a_projects_variables_reach_its_services(tmp_path)
         _check_pods_go_where_the_values_say(tmp_path)
+        _check_a_fixed_port_only_where_kubernetes_takes_one(tmp_path)
         _check_keda_takes_every_setting(tmp_path)
-        _check_postgres_takes_an_existing_secret()
+        _check_postgres_takes_an_existing_secret(tmp_path)
         _check_a_misspelled_setting_is_refused()
 
 

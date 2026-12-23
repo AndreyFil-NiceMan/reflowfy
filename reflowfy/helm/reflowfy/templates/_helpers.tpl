@@ -89,7 +89,7 @@ PostgreSQL password secret name
 */}}
 {{- define "reflowfy.postgresql.secretName" -}}
 {{- if .Values.postgresql.enabled }}
-{{- .Values.postgresql.auth.existingSecret | default (printf "%s-postgresql" .Release.Name) }}
+{{- tpl (.Values.postgresql.auth.existingSecret | default (printf "%s-postgresql" .Release.Name)) . }}
 {{- else if .Values.postgresql.external.existingSecret }}
 {{- .Values.postgresql.external.existingSecret }}
 {{- else }}
@@ -102,7 +102,7 @@ PostgreSQL password secret key
 */}}
 {{- define "reflowfy.postgresql.secretKey" -}}
 {{- if and .Values.postgresql.enabled .Values.postgresql.auth.existingSecret -}}
-{{- (.Values.postgresql.auth.secretKeys | default dict).userPasswordKey | default "password" -}}
+{{- tpl ((.Values.postgresql.auth.secretKeys | default dict).userPasswordKey | default "password") . -}}
 {{- else if .Values.postgresql.enabled -}}
 password
 {{- else if .Values.postgresql.external.existingSecret -}}
@@ -335,6 +335,9 @@ DATABASE_PASSWORD before it, and a name twice in one container makes an upgrade 
 {{- $env := list -}}
 {{- $done := list -}}
 {{- range fromYamlArray .chart -}}
+{{- if kindIs "string" . -}}
+{{- fail (printf "a setting makes the variables of a service unreadable: %s" .) -}}
+{{- end -}}
 {{- $env = append $env (get $given .name | default .) -}}
 {{- $done = append $done .name -}}
 {{- end -}}

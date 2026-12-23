@@ -170,8 +170,9 @@ spec:
   ports:
     - port: {{ .Values.reflowManager.service.port }}
       targetPort: http
-      {{- with .Values.reflowManager.service.nodePort }}
-      nodePort: {{ int . }}
+      {{- /* Kubernetes refuses one on a ClusterIP Service. */}}
+      {{- if and .Values.reflowManager.service.nodePort (ne .Values.reflowManager.service.type "ClusterIP") }}
+      nodePort: {{ int .Values.reflowManager.service.nodePort }}
       {{- end }}
       protocol: TCP
       name: http

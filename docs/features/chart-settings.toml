@@ -38,6 +38,7 @@ what = """The bundled PostgreSQL's passwords can come from a Secret the user mad
 one is left out, and the OpenShift Route accepts either."""
 source = [
     "reflowfy/cli/commands/deploy.py",
+    "reflowfy/cli/helm_values.py",
     "reflowfy/helm/reflowfy/templates/_helpers.tpl",
     "reflowfy/helm/reflowfy/templates/postgresql-route.yaml",
 ]
@@ -45,6 +46,7 @@ unit = [
     "tests/unit/test_packaging.py::test_helm_lint_and_template",
     "tests/unit/test_cli_deploy_values.py::TestDatabasePasswordOrExistingSecret::test_the_stronger_place_wins",
     "tests/unit/test_cli_deploy_values.py::TestDatabasePasswordOrExistingSecret::test_the_route_accepts_the_secret",
+    "tests/unit/test_cli_deploy_values.py::TestDatabasePasswordOrExistingSecret::test_a_password_from_set_is_used_for_both_users",
 ]
 e2e = [
     "tests/e2e/cli/test_deploy_values.py::test_the_database_password_or_the_secret_that_holds_it",

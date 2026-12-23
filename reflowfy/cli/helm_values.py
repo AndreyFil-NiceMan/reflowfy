@@ -351,13 +351,20 @@ class HelmValues:
                 args += ["--set", f"{key}={value}"]
         return args, secrets
 
-    def report(self) -> List[str]:
-        """``key = value  (where from)`` per setting that is sent to the chart."""
+    def _final(self) -> Dict[str, Tuple[Any, str]]:
         final = {**self._from_files, **self._sent}
         final.update({key: (value, "--set") for key, value in self._set})
+        return final
+
+    def sets(self, key: str) -> bool:
+        """Whether the chart gets a value for ``key``, after every `put`."""
+        return self._final().get(key, (None, ""))[0] not in (None, "", "null")
+
+    def report(self) -> List[str]:
+        """``key = value  (where from)`` per setting that is sent to the chart."""
         return [
             f"{key} = {_masked(value, key)}  ({source})"
-            for key, (value, source) in sorted(final.items())
+            for key, (value, source) in sorted(self._final().items())
         ]
 
 
