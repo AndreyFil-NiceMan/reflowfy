@@ -69,6 +69,8 @@ unit = [
     "tests/unit/test_cli_deploy_history.py::test_a_history_of_the_values_file_alone_is_on",
     "tests/unit/test_cli_deploy_history.py::test_a_password_of_env_never_replaces_the_files",
     "tests/unit/test_cli_deploy_history.py::test_the_files_password_beats_the_secret_env_names",
+    "tests/unit/test_cli_deploy_history.py::test_a_history_turned_off_in_the_file_sends_nothing_of_env",
+    "tests/unit/test_cli_deploy_history.py::test_a_password_in_the_address_is_refused_wherever_it_comes_from",
     "tests/unit/test_cli_deploy_values.py::test_variables_of_the_values_file_are_not_called_missing",
     "tests/unit/test_cli_deploy_values.py::test_the_log_level_and_the_users_variables_are_in_every_service",
     "tests/unit/test_cli_gaps.py::test_deploy_rejects_an_unparseable_database_url",

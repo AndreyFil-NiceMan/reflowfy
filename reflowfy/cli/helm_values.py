@@ -312,17 +312,22 @@ class HelmValues:
         elif value:
             self.put(key, value, source=source)
 
-    def pipeline_env(self, secret: Optional[str]) -> Tuple[Optional[str], Set[str]]:
-        """What brings the pipelines' variables to the cluster: the Secrets and ConfigMaps taken
-        whole, and the names given one by one."""
-        whole = [secret] if secret and any("extraEnvFrom" in key for key in self._sent) else []
+    def pipeline_env(self) -> Tuple[Optional[str], Set[str]]:
+        """What brings the pipelines' variables to the cluster, after every `put`: the Secrets and
+        ConfigMaps taken whole, and the names given one by one."""
+        whole: List[str] = []
         names: Set[str] = set()
-        for key in ("", "api.", "reflowManager.", "worker."):
-            for item in _dicts(self._from_files.get(f"{key}extraEnv")):
+        for service in ("", "api.", "reflowManager.", "worker."):
+            for item in _dicts(self._from_files.get(f"{service}extraEnv")):
                 names.add(str(item.get("name")))
-            for item in _dicts(self._from_files.get(f"{key}extraEnvFrom")):
+            for item in _dicts(self._from_files.get(f"{service}extraEnvFrom")):
                 for ref in _dicts((list(item.values()), "")):
                     whole.append(str(ref.get("name")))
+        for key, value in [(k, v) for k, (v, _) in self._sent.items()] + self._set:
+            if re.fullmatch(r"(\w+\.)?extraEnvFrom\[\d+\]\.\w+\.name", key):
+                whole.append(str(value))
+            elif re.fullmatch(r"(\w+\.)?extraEnv\[\d+\]\.name", key):
+                names.add(value)
         return ", ".join(dict.fromkeys(whole)) or None, names
 
     def helm_args(self) -> Tuple[List[str], Dict[str, Any]]:

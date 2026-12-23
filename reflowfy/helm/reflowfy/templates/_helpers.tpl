@@ -247,11 +247,11 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
 - name: ELASTIC_LOG_VERIFY_CERTS
   value: {{ .verifyCerts | default false | quote }}
 - name: ELASTIC_LOG_FLUSH_DOCS
-  value: {{ int64 .flushDocs | quote }}
+  value: {{ include "reflowfy.number" .flushDocs | quote }}
 - name: ELASTIC_LOG_FLUSH_SECONDS
   value: {{ .flushSeconds | quote }}
 - name: ELASTIC_LOG_QUEUE_MAX
-  value: {{ int64 .queueMax | quote }}
+  value: {{ include "reflowfy.number" .queueMax | quote }}
 {{- if .caCerts }}
 - name: ELASTIC_LOG_CA_CERTS
   value: {{ .caCerts | quote }}
@@ -306,7 +306,7 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
 - name: REFLOWFY_TRACE_STEPS
   value: {{ .steps | quote }}
 - name: REFLOWFY_TRACE_MAX_BUFFERED_SPANS
-  value: {{ int64 .maxBufferedSpans | quote }}
+  value: {{ include "reflowfy.number" .maxBufferedSpans | quote }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -374,25 +374,25 @@ for /analytics/*) from the same Secret, key reader-password.
 {{- end }}
 {{- with .Values.analytics }}
 - name: ANALYTICS_RETENTION_DAYS
-  value: {{ int64 .retentionDays | quote }}
+  value: {{ include "reflowfy.number" .retentionDays | quote }}
 - name: ANALYTICS_SYNC_INTERVAL_SECONDS
-  value: {{ int64 .syncIntervalSeconds | quote }}
+  value: {{ include "reflowfy.number" .syncIntervalSeconds | quote }}
 - name: ANALYTICS_SYNC_BATCH
-  value: {{ int64 .syncBatch | quote }}
+  value: {{ include "reflowfy.number" .syncBatch | quote }}
 - name: ANALYTICS_SYNC_OVERLAP_SECONDS
-  value: {{ int64 .syncOverlapSeconds | quote }}
+  value: {{ include "reflowfy.number" .syncOverlapSeconds | quote }}
 - name: ANALYTICS_SYNC_LEASE_SECONDS
-  value: {{ int64 .syncLeaseSeconds | quote }}
+  value: {{ include "reflowfy.number" .syncLeaseSeconds | quote }}
 - name: ANALYTICS_MAX_HOLD_HOURS
-  value: {{ int64 .maxHoldHours | quote }}
+  value: {{ include "reflowfy.number" .maxHoldHours | quote }}
 - name: ANALYTICS_TRACEBACK_MAX_CHARS
-  value: {{ int64 .tracebackMaxChars | quote }}
+  value: {{ include "reflowfy.number" .tracebackMaxChars | quote }}
 - name: ANALYTICS_MAX_RANGE_DAYS
-  value: {{ int64 .maxRangeDays | quote }}
+  value: {{ include "reflowfy.number" .maxRangeDays | quote }}
 - name: ANALYTICS_QUERY_TIMEOUT_SECONDS
-  value: {{ int64 .queryTimeoutSeconds | quote }}
+  value: {{ include "reflowfy.number" .queryTimeoutSeconds | quote }}
 - name: ANALYTICS_MAX_RESULT_ROWS
-  value: {{ int64 .maxResultRows | quote }}
+  value: {{ include "reflowfy.number" .maxResultRows | quote }}
 {{- end }}
 {{- with .Values.telemetry }}
 - name: TELEMETRY_ENABLED
@@ -400,7 +400,7 @@ for /analytics/*) from the same Secret, key reader-password.
 - name: TELEMETRY_DATABASE
   value: {{ .database | quote }}
 - name: TELEMETRY_RETENTION_DAYS
-  value: {{ int64 .retentionDays | quote }}
+  value: {{ include "reflowfy.number" .retentionDays | quote }}
 {{- end }}
 {{- end }}
 {{- end -}}
@@ -437,6 +437,14 @@ lifecycle:
   preStop:
     exec:
       command: ["sleep", "5"]
+{{- end -}}
+
+{{/*
+A whole number as a variable takes it: 2000000 from a values file is a float, written 2e+06 as it
+is. One left blank stays blank, which is the service's own default, not 0.
+*/}}
+{{- define "reflowfy.number" -}}
+{{- if not (or (kindIs "invalid" .) (eq (toString .) "")) }}{{ int64 . }}{{ end -}}
 {{- end -}}
 
 {{/*

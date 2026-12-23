@@ -18,7 +18,7 @@
         "string"
       ],
       "minimum": 0,
-      "pattern": "^[0-9]*$"
+      "pattern": "^[0-9]+$"
     },
     "texts": {
       "type": "object",
@@ -68,6 +68,14 @@
           "$ref": "#/definitions/list"
         }
       }
+    },
+    "blankCount": {
+      "type": [
+        "integer",
+        "string"
+      ],
+      "minimum": 0,
+      "pattern": "^[0-9]*$"
     }
   },
   "type": "object",
@@ -225,7 +233,7 @@
               "$ref": "#/definitions/count"
             },
             "nodePort": {
-              "$ref": "#/definitions/count"
+              "$ref": "#/definitions/blankCount"
             }
           }
         }
@@ -308,7 +316,7 @@
               "$ref": "#/definitions/count"
             },
             "nodePort": {
-              "$ref": "#/definitions/count"
+              "$ref": "#/definitions/blankCount"
             }
           }
         },
@@ -457,7 +465,7 @@
               "$ref": "#/definitions/count"
             },
             "idleReplicaCount": {
-              "$ref": "#/definitions/count"
+              "$ref": "#/definitions/blankCount"
             },
             "fallback": {
               "type": "object"
@@ -694,45 +702,25 @@
           "$ref": "#/definitions/count"
         },
         "syncIntervalSeconds": {
-          "type": [
-            "number",
-            "string"
-          ],
-          "minimum": 0
+          "$ref": "#/definitions/count"
         },
         "syncBatch": {
           "$ref": "#/definitions/count"
         },
         "syncOverlapSeconds": {
-          "type": [
-            "number",
-            "string"
-          ],
-          "minimum": 0
+          "$ref": "#/definitions/count"
         },
         "syncLeaseSeconds": {
-          "type": [
-            "number",
-            "string"
-          ],
-          "minimum": 0
+          "$ref": "#/definitions/count"
         },
         "maxHoldHours": {
-          "type": [
-            "number",
-            "string"
-          ],
-          "minimum": 0
+          "$ref": "#/definitions/count"
         },
         "maxRangeDays": {
           "$ref": "#/definitions/count"
         },
         "queryTimeoutSeconds": {
-          "type": [
-            "number",
-            "string"
-          ],
-          "minimum": 0
+          "$ref": "#/definitions/count"
         },
         "maxResultRows": {
           "$ref": "#/definitions/count"

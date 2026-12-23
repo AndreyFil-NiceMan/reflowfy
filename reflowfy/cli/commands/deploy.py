@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import reflowfy
 from reflowfy.cli.deploy_values import CHART_VALUES, chart_values, pipelines_env_note
 from reflowfy.cli.helm_values import HelmValues, env_source, fail, hide_secrets, storage_bytes
-from reflowfy.cli.history_values import history_notes, history_values
+from reflowfy.cli.history_values import check_address, history_notes, history_values
 from reflowfy.cli.utils import ask_cluster, console, get_helm_chart_path, require_tool
 from reflowfy.cli.project import RELEASE, image_repository, require_registry
 
@@ -117,10 +117,12 @@ def keep_database_disk(values: HelmValues, namespace: str) -> None:
         values.keep(f"{prefix}.storageClass", storage_class, "the existing database")
 
 
-def put_history(values: HelmValues, history: Dict[str, str]) -> None:
-    """Send the run history settings of .env, and say what the release will do."""
+def put_history(values: HelmValues, history: Dict[str, str]) -> bool:
+    """Send the run history settings of .env, and say what the release will do. Returns whether
+    it runs a telemetry collector."""
     source = "the run history settings of .env"
-    history = dict(history)
+    # Off in deploy/values.yaml: nothing of .env's is left on, telemetry included.
+    history = dict(history) if values.is_on("analytics.enabled", bool(history)) else {}
     for key, secret in (
         ("clickhouse.writerPassword", "clickhouse.existingSecret"),
         ("telemetry.token", "telemetry.existingSecret"),
@@ -130,14 +132,19 @@ def put_history(values: HelmValues, history: Dict[str, str]) -> None:
         )
     for key, value in history.items():
         values.put(key, value, source=source)
+    telemetry = values.is_on("telemetry.enabled", "telemetry.enabled" in history)
     used: Dict[str, str] = {}
     if values.is_on("analytics.enabled", bool(history)):
         for key in ("clickhouse.endpoint", "clickhouse.users.writer", "clickhouse.caSecret"):
             used[key] = str(values.get(key, history.get(key)) or "")
-        if values.is_on("telemetry.enabled", "telemetry.enabled" in history):
-            used["telemetry.enabled"] = "true"
+        try:
+            check_address(used["clickhouse.endpoint"], "clickhouse.endpoint")
+        except ValueError as error:
+            fail(str(error))
+        used.update({"telemetry.enabled": "true"} if telemetry else {})
     for note in history_notes(used):
         console.print(note, style="yellow" if note.startswith("⚠️") else "blue", markup=False)
+    return telemetry
 
 
 def show_plan(values: HelmValues, command: List[str]) -> None:
@@ -729,8 +736,7 @@ def register(app: typer.Typer) -> None:
 
         # Helm starts from the chart's defaults on every deploy, so what is not sent here
         # is reset: a history turned on by hand was off after the next deploy.
-        put_history(values, history)
-        telemetry = values.is_on("telemetry.enabled", "telemetry.enabled" in history)
+        telemetry = put_history(values, history)
         names = {key: name for name, key in CHART_VALUES.items()}
         for key, value in chart_values(telemetry).items():
             values.put(key, value, source=env_source(names[key]))
@@ -739,7 +745,7 @@ def register(app: typer.Typer) -> None:
             # A typed one is added to the project's own list, not merged into its first item.
             index = values.length("extraEnvFrom") if values.typed("env_from_secret") else 0
             values.put(f"extraEnvFrom[{index}].secretRef.name", env_from_secret, "env_from_secret")
-        own = pipelines_env_note(Path("."), *values.pipeline_env(env_from_secret))
+        own = pipelines_env_note(Path("."), *values.pipeline_env())
         if own:
             console.print(own, style="yellow" if own.startswith("⚠️") else "blue", markup=False)
 

@@ -257,3 +257,31 @@ def test_the_files_password_beats_the_secret_env_names(
     _values_file("clickhouse: {writerPassword: mine}\n")
     assert deploy(*BASE).exit_code == 0
     assert set_map(calls[0]["cmd"])["clickhouse.existingSecret"] == ""
+
+
+def test_a_history_turned_off_in_the_file_sends_nothing_of_env(
+    calls: List[Dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_env(monkeypatch, **FULL, OTEL_EXPORTER_OTLP_ENDPOINT="http://apm:8200")
+    _values_file("analytics: {enabled: false}\n")
+    result = deploy(*BASE)
+    assert result.exit_code == 0 and "Run history: off" in result.output, result.output
+    sent = set_map(calls[0]["cmd"])
+    # The chart refuses telemetry without history.
+    assert not [k for k in sent if k.startswith(("analytics.", "clickhouse.", "telemetry."))]
+    assert sent["observability.otel.endpoint"] == "http://apm:8200"
+
+
+@pytest.mark.parametrize("how", ["file", "--set"])
+def test_a_password_in_the_address_is_refused_wherever_it_comes_from(
+    calls: List[Dict[str, Any]], how: str
+) -> None:
+    address = "https://u:hunter2@ch:8443"
+    if how == "file":
+        _values_file(f"analytics: {{enabled: true}}\nclickhouse: {{endpoint: '{address}'}}\n")
+        result = deploy(*BASE)
+    else:
+        result = deploy(*BASE, "--set", f"analytics.enabled=true,clickhouse.endpoint={address}")
+    assert result.exit_code == 1 and calls == []
+    assert "clickhouse.endpoint holds a user or password" in result.output
+    assert "hunter2" not in result.output

@@ -66,10 +66,10 @@ def test_the_values_file_beats_env_and_an_option_beats_both(project, tmp_path, w
     assert "No API token" not in flat(done), str(done)
 
     typed = project.cli(
-        *PLAIN, "--workers", "5", "--set", r"kafka.sasl.password=e2e\,pw", cwd=work, env=env
+        *PLAIN, "--workers", "5", "--set", r"kafka.sasl.password=typed9\,pw", cwd=work, env=env
     )
     assert typed.code == 0 and "worker.replicaCount=5" in _called(tmp_path), str(typed)
-    assert "e2e" not in " ".join(_called(tmp_path)) and "e2e" not in flat(typed), str(typed)
+    assert "typed9" not in " ".join(_called(tmp_path)) and "typed9" not in flat(typed), str(typed)
 
 
 def test_dry_run_shows_everything_and_installs_nothing(project, tmp_path, work):
@@ -255,8 +255,21 @@ def test_run_history_and_the_pipelines_secret_in_the_file(project, tmp_path, wor
     assert "Run history: http://files:8123 as default (telemetry on)" in shown, shown
     # Added after the file's own Secret, whose place in the list it used to take.
     assert "extraEnvFrom[1].secretRef.name=typed" in ran, ran
-    assert "the Secret typed, shared, mine; it must hold ORDERS_KEY." in shown, shown
+    assert "the Secret shared, mine, typed; it must hold ORDERS_KEY." in shown, shown
     assert "ch-e2e" not in shown + " ".join(ran), shown
+
+    (work / "deploy/values.yaml").write_text("clickhouse: {endpoint: 'http://u:addr-e2e@ch'}\n")
+    refused = project.cli(
+        *PLAIN, "--set", "extraEnv[0].name=ORDERS_DB", cwd=work, env=_env(tmp_path)
+    )
+    assert refused.code == 1 and "holds a user or password" in flat(refused), str(refused)
+    assert "addr-e2e" not in flat(refused), str(refused)
+    (work / "deploy/values.yaml").write_text("analytics: {enabled: false}\n")
+    named = "extraEnv[0].name=ORDERS_DB,extraEnvFrom[0].secretRef.name=given"
+    off = project.cli(*PLAIN, "--set", named, cwd=work, env=_env(tmp_path))
+    assert off.code == 0 and "Run history: off" in flat(off), str(off)
+    assert not any(a.startswith(("analytics.", "clickhouse.")) for a in _called(tmp_path)), str(off)
+    assert "the Secret given; it must hold ORDERS_KEY." in flat(off), str(off)
 
 
 def test_init_writes_the_values_file(project, tmp_path):

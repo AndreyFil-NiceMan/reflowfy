@@ -205,11 +205,14 @@ def test_variables_of_the_values_file_are_not_called_missing(
     assert "Not sent to the cluster: TRANSFORM_CONCURRENCY." in result.output
     values.write_text("worker: {extraEnvFrom: [{secretRef: {name: mine}}]}\nextraEnv: 1\n")
     assert "come from the Secret mine; it must hold ORDERS_DB_URL" in deploy(*BASE).output
+    sets = "extraEnvFrom[0].secretRef.name=given,worker.extraEnv[0].name=ORDERS_DB_URL"
+    result = deploy(*BASE, "--set", sets)
+    assert "the Secret mine, given; it must hold TRANSFORM_CONCURRENCY." in result.output
     # A typed one is added to the project's list, one from .env gives way to it.
     values.write_text("extraEnvFrom: [{secretRef: {name: mine}}, {configMapRef: {name: c}}]\n")
     result = deploy(*BASE, "--env-from-secret", "pipes")
     assert _last_helm(calls)["extraEnvFrom[2].secretRef.name"] == "pipes"
-    assert "come from the Secret pipes, mine, c;" in result.output
+    assert "come from the Secret mine, c, pipes;" in result.output
     monkeypatch.setenv("PIPELINE_ENV_SECRET", "envs")
     result = deploy(*BASE)
     assert not [key for key in _last_helm(calls) if key.startswith("extraEnvFrom")]

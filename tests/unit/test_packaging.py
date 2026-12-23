@@ -474,6 +474,14 @@ def _check_history_and_the_users_own_volumes(tmp_path: Path) -> None:
     assert mounted == ["clickhouse-ca", "mine"]
     # Not 2e+06, which the manager cannot read: a number of a file is a float for Helm.
     assert _variables(objects, "reflow-manager")["ANALYTICS_MAX_RESULT_ROWS"] == "2000000"
+    blank = _render_file(
+        tmp_path,
+        "analytics: {enabled: true, retentionDays: , maxHoldHours: 0}\n"
+        "clickhouse: {endpoint: 'https://ch:8443'}\n",
+    )
+    variables = _variables(blank, "reflow-manager")
+    assert variables["ANALYTICS_RETENTION_DAYS"] == ""  # the manager's default, not 0 days
+    assert variables["ANALYTICS_MAX_HOLD_HOURS"] == "0"
     assert _pod(objects, "otel-collector")["spec"]["tolerations"] == [{"key": "etl"}]
 
 
@@ -552,6 +560,7 @@ def _check_a_misspelled_setting_is_refused() -> None:
         ("worker.keda.lagTreshold=3", "lagTreshold"),
         ("workers.replicaCount=3", "workers"),
         ("worker.keda.enabled=yes", "worker"),
+        ("analytics.maxHoldHours=1.5", "maxHoldHours"),  # the manager reads whole numbers
     ):
         args = [_helm, "template", "smoke", str(HELM_DIR / "reflowfy"), "--set", wrong]
         done = subprocess.run(args, capture_output=True, text=True, timeout=120)

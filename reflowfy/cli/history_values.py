@@ -13,6 +13,15 @@ def _env(name: str) -> str:
     return os.getenv(name, "").strip()
 
 
+def check_address(url: str, setting: str) -> None:
+    """The address is a plain chart value: printed, and on helm's command line."""
+    if "@" in urlsplit(url).netloc:
+        raise ValueError(
+            f"{setting} holds a user or password: put them in CLICKHOUSE_USER and "
+            "CLICKHOUSE_PASSWORD"
+        )
+
+
 def history_values() -> Dict[str, str]:
     """Chart value -> its setting; empty when history is off. Raises ``ValueError`` for
     settings that cannot work."""
@@ -23,12 +32,7 @@ def history_values() -> Dict[str, str]:
                 "TELEMETRY_ENABLED needs ANALYTICS_ENABLED: the spans go to the same ClickHouse"
             )
         return {}
-    if "@" in urlsplit(settings.url).netloc:
-        # The address is a plain chart value: printed, and on helm's command line.
-        raise ValueError(
-            "CLICKHOUSE_URL holds a user or password: put them in CLICKHOUSE_USER and "
-            "CLICKHOUSE_PASSWORD"
-        )
+    check_address(settings.url, "CLICKHOUSE_URL")
     values = {
         "analytics.enabled": "true",
         "analytics.retentionDays": str(settings.retention_days),
@@ -69,8 +73,8 @@ def history_notes(values: Dict[str, str]) -> List[str]:
     """What this deploy does with run history, said before helm runs."""
     if not values:
         return [
-            "Run history: off (ANALYTICS_ENABLED is not set). A history turned on by hand "
-            "on the release is turned off by this deploy."
+            "Run history: off (ANALYTICS_ENABLED or analytics.enabled turns it on). A history "
+            "turned on by hand on the release is turned off by this deploy."
         ]
     telemetry = "on" if "telemetry.enabled" in values else "off"
     writer = values.get("clickhouse.users.writer")
