@@ -117,7 +117,7 @@ export function NowRunningBoard({
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                           {e.stats_read ? (
                             <>
-                              <Spark values={e.rate_history} width={72} height={20} color="var(--blue)" />
+                              <Spark values={e.rate_history} width={72} height={20} color="var(--main)" />
                               <span className="num">
                                 <Flap value={e.state === 'running' ? short(Math.round(rate)) : '0'} />
                               </span>

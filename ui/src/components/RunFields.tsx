@@ -35,7 +35,7 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
           <span id="records-hint" className="hint">
             {form.notes.records && <strong>{form.notes.records} </strong>}
             Split into jobs of {p.records_per_job} records. Each job gets its share as <span className="mono">pushed_records</span>.{' '}
-            <button type="button" className="copy" style={{ color: 'var(--run)', textDecoration: 'underline' }} onClick={() => form.setRecords(EXAMPLE_RECORDS)}>
+            <button type="button" className="copy" style={{ color: 'var(--main)', textDecoration: 'underline' }} onClick={() => form.setRecords(EXAMPLE_RECORDS)}>
               Insert an example
             </button>
           </span>

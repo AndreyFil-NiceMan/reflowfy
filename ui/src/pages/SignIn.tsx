@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Eye, EyeOff, KeyRound } from 'lucide-react'
 import { TOKEN_KEY } from '../api/client'
 import { refusal, signIn, useStore } from '../api/store'
+import { Logo } from '../components/bits'
 
 /**
  * One token for the whole console (D15): REFLOWFY_API_TOKEN, entered once per tab and kept in
@@ -44,7 +45,7 @@ export function SignIn() {
     <main className="signin">
       <form className="signin-card" onSubmit={submit} noValidate>
         <div className="rail-brand" style={{ padding: 0 }}>
-          <img className="wordmark-mark" src="./logo.svg" alt="" />
+          <Logo />
           <span className="wordmark">Reflowfy</span>
         </div>
         <div>
