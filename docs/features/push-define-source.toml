@@ -9,6 +9,7 @@ once per record. The form up to 1.2.0, define_source(self, runtime_params), stil
 takes neither is refused when the class is built, with the right form in the message."""
 source = [
     "reflowfy/core/push_pipeline.py",
+    "reflowfy/core/runtime_params.py",
     "reflowfy/core/abstract_pipeline.py",
     "reflowfy/core/authoring_checks.py",
     "reflowfy/cli/commands/new_cmd.py",
