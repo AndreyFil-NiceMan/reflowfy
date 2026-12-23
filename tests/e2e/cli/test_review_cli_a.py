@@ -493,6 +493,7 @@ def test_the_scaffolded_pipeline_points_at_the_transformation_file_init_wrote(
 ) -> None:
     pointer = "see src/transformations/example_transform.py"
     text = (project.path / "src" / "pipelines" / "my_pipeline.py").read_text()
+
     # It named transformations/example_transformation.py, which init never writes.
     assert pointer in text, text
     assert "example_transformation.py" not in text, text

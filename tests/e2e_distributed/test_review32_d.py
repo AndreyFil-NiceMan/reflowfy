@@ -258,6 +258,7 @@ def test_the_distributed_projects_scaffolded_pipeline_points_at_its_transformati
 ) -> None:
     pointer = "see src/transformations/example_transform.py"
     text = (project.path / "src" / "pipelines" / "my_pipeline.py").read_text()
+
     assert pointer in text, text
     assert "example_transformation.py" not in text, text
     pointed = project.path / "src" / "transformations" / "example_transform.py"

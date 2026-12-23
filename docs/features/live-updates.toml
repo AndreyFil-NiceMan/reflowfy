@@ -383,11 +383,15 @@ what = """A run ends and starts again without losing or repeating work: a run re
 runs no longer runs that job twice, keeps the mode and rate it was planned with, and ends `failed` when
 the resume raises; a run that ends early leaves no job `pending`; with content dedup on, a retry leaves
 out the records a destination had acknowledged; a schedule declared again counts from now; text Postgres
-cannot store no longer breaks a run's row. `/retry-failed` takes the `error_type` of an error group, and
+cannot store no longer breaks a run's row; a rate limit lifted or changed as a dispatch loop starts
+neither fails the run nor is undone. `/retry-failed` takes the `error_type` of an error group, and
 `GET /executions/{id}/jobs/{job_id}` answers one job, which the console's retry dialog and job drawer use."""
 source = [
     "reflowfy/api/execution_routes.py",
     "reflowfy/api/manager_proxy.py",
+    "reflowfy/api/routes.py",
+    "reflowfy/contracts/__init__.py",
+    "reflowfy/contracts/jobs.py",
     "reflowfy/core/record_rate.py",
     "reflowfy/destinations/api.py",
     "reflowfy/destinations/base.py",
@@ -396,6 +400,7 @@ source = [
     "reflowfy/observability/logging.py",
     "reflowfy/reflow_manager/analytics_sync.py",
     "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/content_dedup_scheduler.py",
     "reflowfy/reflow_manager/drive_loop.py",
     "reflowfy/reflow_manager/execution.py",
     "reflowfy/reflow_manager/job_history.py",
@@ -403,11 +408,15 @@ source = [
     "reflowfy/reflow_manager/manager.py",
     "reflowfy/reflow_manager/pipeline_runner.py",
     "reflowfy/reflow_manager/pipeline_scheduler.py",
+    "reflowfy/reflow_manager/rate_limiter.py",
     "reflowfy/reflow_manager/recovery.py",
+    "reflowfy/reflow_manager/schemas.py",
     "reflowfy/reflow_manager/start.py",
     "reflowfy/store/models.py",
     "reflowfy/store/storable.py",
+    "reflowfy/worker/consumer.py",
     "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_stats.py",
     "reflowfy/worker/job_store.py",
 ]
 unit = [
@@ -423,7 +432,11 @@ unit = [
     "tests/unit/test_manager_startup.py::test_a_resume_that_raises_leaves_a_run_another_loop_drives",
     "tests/unit/test_manager_startup.py::test_a_resume_the_database_broke_leaves_the_run_for_the_next_recovery",
     "tests/unit/test_pipeline_runner_drive.py::test_resume_in_local_mode_requeues_jobs_that_died_with_the_process",
-    "tests/unit/test_pipeline_runner_drive.py::test_a_resume_leaves_the_jobs_of_a_live_local_loop_alone",
+    "tests/unit/test_database_trouble.py::test_a_resume_leaves_the_job_of_a_live_local_loop_alone",
+    "tests/unit/test_record_rate_limit.py::test_a_loop_reads_the_rates_it_starts_at_under_the_executions_lock",
+    "tests/unit/test_record_rate_limit.py::test_lifting_a_limit_keeps_both_buckets_at_zero",
+    "tests/unit/test_analytics_sync.py::TestRecordCounts::test_a_start_without_a_list_of_records_counts_zero",
+    "tests/unit/test_manager_never_locks_up.py::test_every_manager_route_is_a_plain_def_of_the_db_route_class",
     "tests/unit/test_pipeline_runner_drive.py::test_a_local_job_longer_than_the_lease_keeps_it",
     "tests/unit/test_pipeline_runner_drive.py::test_a_failed_lease_renewal_is_logged_and_tried_again",
     "tests/unit/test_pipeline_runner_drive.py::test_a_planned_run_resumes_at_the_rate_its_plan_saved",
@@ -438,7 +451,7 @@ unit = [
     "tests/unit/test_record_dedup_worker.py::test_the_rebuilt_destinations_acknowledgements_count",
     "tests/unit/test_record_dedup_worker.py::test_an_optional_destination_keeps_the_claims_of_what_it_wrote",
     "tests/unit/test_record_dedup_worker.py::test_a_sent_claim_is_found_past_the_first_chunk",
-    "tests/unit/test_storable.py::test_storable_replaces_only_what_postgres_refuses",
+    "tests/unit/test_storable.py::test_storable_changes_only_what_postgres_refuses",
     "tests/unit/test_storable.py::test_the_worker_writes_a_storable_row",
     "tests/unit/test_storable.py::test_the_managers_writes_are_storable",
     "tests/unit/test_storable.py::test_a_line_with_half_a_character_can_be_written",
