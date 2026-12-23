@@ -58,14 +58,3 @@
   justify-content: flex-end;
   gap: var(--s-2);
 }
-
-/* The panel can be made narrow: its fields then stand one under another. */
-.queue-run-box {
-  container-type: inline-size;
-}
-
-@container (max-width: 520px) {
-  .queue-run .form-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}

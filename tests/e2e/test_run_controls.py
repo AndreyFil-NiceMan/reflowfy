@@ -24,6 +24,7 @@ from reflowfy.core.abstract_pipeline import PipelineParameter
 from reflowfy.store.models import DLQJob
 from tests.e2e.conftest import API_URL, SQL_CONNECTION_URL
 from tests.e2e.polling import POLL_INTERVAL
+from tests.e2e.received_traces import wait_for_span
 
 MOCK_API_URL = os.getenv("MOCK_HTTP_URL", "http://localhost:8091").removesuffix("/webhook")
 PIPELINE = "e2e_record_rate_test"
@@ -101,6 +102,19 @@ class TestReason:
         assert "run_reason" not in ended["runtime_params"]
         assert ended["reason"] == shown
 
+    def test_the_reason_is_not_in_the_requests_span(self, api: httpx.Client, run_key: str):
+        """The stack exports the API's request spans, whose URL holds the query string."""
+        secret = f"because-{run_key}"
+        query = {"run": run_key, "count": 1, "dest": "console", "run_reason": secret}
+        trace_id = uuid.uuid4().hex
+        sampled = {"traceparent": f"00-{trace_id}-{uuid.uuid4().hex[:16]}-01"}
+        answer = api.post(f"/pipelines/{PIPELINE}/run", params=query, headers=sampled)
+        assert answer.status_code == 200, answer.text
+
+        spans = str(wait_for_span(trace_id, f"POST /pipelines/{PIPELINE}/run"))
+
+        assert "run_reason=***" in spans and secret not in spans
+
     def test_a_blank_reason_is_none_and_one_too_long_is_refused(
         self, api: httpx.Client, reflow_client: httpx.Client, run_key: str
     ):
@@ -112,6 +126,11 @@ class TestReason:
 
         long = api.post(f"/pipelines/{PIPELINE}/run", params={**query, "run_reason": "x" * 501})
         assert long.status_code == 422, long.text
+        # Refused by the manager, whose answer quotes the request: the API passes on why only.
+        given = {**query, "run_reason": "for the audit", "rate_limit": -7654}
+        by_manager = api.post(f"/pipelines/{PIPELINE}/run", params=given)
+        assert by_manager.status_code == 422 and "rate_limit" in by_manager.text, by_manager.text
+        assert "7654" not in by_manager.text
         refused = f"{run_key}-refused"
         body = {"pipeline_name": PIPELINE, "runtime_params": query, "execution_id": refused}
         assert reflow_client.post("/run", json={**body, "reason": "x" * 501}).status_code == 422

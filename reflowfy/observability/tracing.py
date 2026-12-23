@@ -12,7 +12,7 @@ import logging
 import math
 import os
 import threading
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from opentelemetry import trace
 from opentelemetry.context import Context
@@ -30,6 +30,7 @@ from opentelemetry.trace.span import TraceState
 from opentelemetry.util.types import Attributes
 
 from reflowfy.core.spans import JOB_KIND, ROOT_KIND
+from reflowfy.observability.access_log import redact_path
 
 logger = logging.getLogger(__name__)
 
@@ -324,6 +325,22 @@ def flush_tracing(timeout_ms: int = 5000) -> None:
         flush(timeout_ms)
 
 
+def hide_query_values(span: Any, scope: Dict[str, Any]) -> None:
+    """Keep out of a request's span what the access log hides of its query string
+    (credentials, the run's reason): the instrumentation copies the query as it came."""
+    attributes: Mapping[str, Any] = getattr(span, "attributes", None) or {}  # none: not recorded
+    raw = "?" + scope.get("query_string", b"").decode("latin-1")
+    # Not from http.url itself: its query is unquoted, so a value's own & would split it.
+    query = redact_path(raw)
+    if query == raw:
+        return
+    for name in ("http.url", "http.target", "url.full"):
+        if "?" in str(attributes.get(name)):
+            span.set_attribute(name, str(attributes[name]).partition("?")[0] + query)
+    if "url.query" in attributes:
+        span.set_attribute("url.query", query[1:])
+
+
 def instrument_fastapi(app: Any) -> None:
     """Auto-instrument a FastAPI app (no-op if tracing disabled or lib missing).
 
@@ -339,7 +356,9 @@ def instrument_fastapi(app: Any) -> None:
             "OTEL_PYTHON_EXCLUDED_URLS"
         )
         excluded = None if theirs else UNTRACED_URLS
-        FastAPIInstrumentor.instrument_app(app, excluded_urls=excluded)
+        FastAPIInstrumentor.instrument_app(
+            app, excluded_urls=excluded, server_request_hook=hide_query_values
+        )
     except ImportError:
         pass  # optional package: requests are not traced
     except Exception:

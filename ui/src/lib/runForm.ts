@@ -34,6 +34,9 @@ export function masked(v: unknown): boolean {
   return typeof v === 'object' && v !== null && Object.values(v).some(masked)
 }
 
+/** As the API reads one: a run queued over it may say "false". */
+const asBool = (v: unknown) => (typeof v === 'string' ? !['false', 'f', 'no', 'n', 'off', '0', ''].includes(v.trim().toLowerCase()) : Boolean(v))
+
 /** Whether an earlier run's value can stand in this field (the parameter may have changed since). */
 const fits = (x: PipelineParameter, v: unknown) => v !== undefined && v !== null && (typeof v !== 'object' || x.type === 'list' || x.type === 'dict')
 
@@ -42,7 +45,7 @@ export function initialValues(p: Pipeline, from: Record<string, unknown> | undef
   for (const x of p.parameters) {
     const prior = from?.[x.name]
     if (masked(prior)) v[x.name] = x.type === 'bool' ? Boolean(x.default) : ''
-    else if (fits(x, prior)) v[x.name] = x.type === 'bool' ? Boolean(prior) : asText(prior)
+    else if (fits(x, prior)) v[x.name] = x.type === 'bool' ? asBool(prior) : asText(prior)
     else if (x.type === 'bool') v[x.name] = Boolean(x.default)
     else v[x.name] = x.default === undefined || masked(x.default) ? '' : asText(x.default)
   }
@@ -130,6 +133,7 @@ function inAnHour(): string {
 interface Typed {
   values: Values
   records?: string
+  extra?: string
   rate?: string
   recordRate?: string
   reason?: string
@@ -140,9 +144,12 @@ export interface RunForm {
   setValue: (name: string, v: string | boolean) => void
   /** Why a field was left empty although the earlier run had a value, by input id. */
   notes: Record<string, string>
-  /** Params of the earlier run that the pipeline does not declare: not copied. Not the ones the
-   * DLQ adds itself (`_dlq_…`), which nobody typed. */
+  /** Params of the earlier run that were not copied: the pipeline does not declare them. */
   undeclared: string[]
+  /** A pipeline that declares no parameters reads whatever it is given, and only the DLQ can give it
+   * (its run route refuses what is not declared): the params as JSON. Null: not asked for. */
+  extra: string | null
+  setExtra: (v: string) => void
   records: string
   setRecords: (v: string) => void
   rate: string
@@ -178,16 +185,24 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
   // Read once per change: a push run's records can be megabytes.
   const prior = useMemo(() => initialRecords(from?.params.records), [from?.params.records])
   const records = typed.records ?? prior.text
+  const push = p?.kind === 'push'
+  // What the earlier run had beyond the declared ones, but not what the DLQ adds itself.
+  const declared = new Set([...(p?.parameters ?? []).map((x) => x.name), ...(push ? ['records'] : [])])
+  const beyond = p ? Object.entries(from?.params ?? {}).filter(([k]) => !declared.has(k) && !k.startsWith('_dlq_')) : []
+  const free = later && p?.parameters.length === 0
+  const copied = free ? beyond.filter(([, v]) => !masked(v)) : []
+  const extra = free ? (typed.extra ?? (copied.length > 0 ? JSON.stringify(Object.fromEntries(copied), null, 2) : '')) : null
+  const extraParams = extra?.trim() ? parseJson(extra) : {}
   const rate = typed.rate ?? asLimit(from?.rate_limit)
   const recordRate = typed.recordRate ?? asLimit(from?.record_rate_limit)
   const reason = typed.reason ?? from?.reason ?? ''
 
   const errors: FieldError[] = []
   const add = (id: string, label: string, text: string | null) => text && errors.push({ id, label, text })
-  const push = p?.kind === 'push'
   const read = useMemo(() => (push ? readRecords(records) : { records: null, error: null }), [push, records])
   add('records', 'records', read.error)
   for (const x of p?.parameters ?? []) add(`p-${x.name}`, x.name, parameterError(x, values[x.name]))
+  add('extra-params', 'parameters', isObject(extraParams) ? null : 'Enter a JSON object, e.g. {"region": "eu"}.')
   if (later) add('when', 'start time', Number.isNaN(Date.parse(when)) ? 'Choose when it should run.' : Date.parse(when) <= Date.now() ? 'This time has passed. Choose a later one.' : null)
   const jobs = readLimit(rate, 'jobs')
   add('rate', 'job rate limit', jobs.error)
@@ -197,7 +212,7 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
   const length = [...reason.trim()].length
   add('reason', 'reason', length > REASON_MAX ? `Keep it to ${REASON_MAX} characters; this is ${num(length)}.` : null)
 
-  const params: Record<string, unknown> = {}
+  const params: Record<string, unknown> = isObject(extraParams) ? { ...(extraParams as object) } : {}
   const notes: Record<string, string> = {}
   for (const x of p?.parameters ?? []) {
     const v = values[x.name]
@@ -207,13 +222,14 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
   }
   if (push) params.records = read.records ?? []
   if (prior.note) notes.records = prior.note
-  const declared = new Set([...(p?.parameters ?? []).map((x) => x.name), 'records'])
 
   return {
     values,
     setValue: (name, v) => setTyped((t) => ({ ...t, values: { ...t.values, [name]: v } })),
     notes,
-    undeclared: p ? Object.keys(from?.params ?? {}).filter((k) => !declared.has(k) && !k.startsWith('_dlq_')) : [],
+    undeclared: beyond.filter((x) => !copied.includes(x)).map(([k]) => k),
+    extra,
+    setExtra: (v) => type({ extra: v }),
     records,
     setRecords: (v) => type({ records: v }),
     rate,

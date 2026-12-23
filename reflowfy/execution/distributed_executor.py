@@ -10,7 +10,7 @@ import logging
 import threading
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, cast
+from typing import Any, Dict, List, Optional, cast
 
 import httpx
 
@@ -175,7 +175,7 @@ class DistributedExecutor:
                     "Run failed for %s with status %d: %s",
                     execution_id,
                     run_response.status_code,
-                    run_response.text,
+                    _detail(run_response) or run_response.reason_phrase,
                     extra={
                         "event": "execution_submit_rejected",
                         "execution_id": execution_id,
@@ -328,13 +328,25 @@ class DistributedExecutor:
 
 def _rejection(error: Exception) -> Optional[str]:
     """The manager's own reason for a 4xx (its ``detail``), or None."""
-    if not isinstance(error, httpx.HTTPStatusError):
-        return None
+    return _detail(error.response) if isinstance(error, httpx.HTTPStatusError) else None
+
+
+def _detail(response: httpx.Response) -> Optional[str]:
+    """The ``detail`` of an error answer, or None. A validation error's items are given without
+    the ``input`` they quote: it is what the caller sent (params, the reason), and this is logged.
+    """
     try:
-        body: object = error.response.json()
+        body: object = response.json()
     except ValueError:
         return None
     detail = cast(Dict[str, object], body).get("detail") if isinstance(body, dict) else None
     if isinstance(detail, str):
         return detail
+    if isinstance(detail, list):
+        items = cast(List[object], detail)
+        detail = [
+            {k: v for k, v in cast(Dict[str, object], item).items() if k != "input"}
+            for item in items
+            if isinstance(item, dict)
+        ]
     return None if detail is None else json.dumps(detail, default=str)

@@ -15,6 +15,7 @@ _ADAPTER = TypeAdapter(RunReason)
         ("", None),
         (" \n ", None),
         ("  audit ", "audit"),
+        ("see https://ann:s3cret@h/f", "see https://ann:***@h/f"),
         (f" {'x' * MAX_REASON_LENGTH} ", "x" * MAX_REASON_LENGTH),
     ],
 )

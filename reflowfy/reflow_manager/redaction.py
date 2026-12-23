@@ -30,8 +30,8 @@ def redact_job_payload(payload: Any) -> Any:
 
 #: Fields of an API row (job, execution, schedule, DLQ job) that can hold credentials.
 _ROW_FIELDS = ("job_payload", "runtime_params")
-#: Free-text fields: an error from a driver may quote its connection URL, a reason a link.
-_TEXT_FIELDS = ("error_message", "error_traceback", "hook_error", "error", "reason")
+#: Free-text fields: an error from a driver may quote its connection URL.
+_TEXT_FIELDS = ("error_message", "error_traceback", "hook_error", "error")
 
 
 def redact_row(row: Dict[str, Any]) -> Dict[str, Any]:

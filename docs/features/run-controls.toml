@@ -11,13 +11,13 @@ source = [
     "reflowfy/api/routes.py",
     "reflowfy/execution/distributed_executor.py",
     "reflowfy/observability/access_log.py",
+    "reflowfy/observability/tracing.py",
     "reflowfy/contracts/executions.py",
     "reflowfy/store/models.py",
     "reflowfy/reflow_manager/app.py",
     "reflowfy/reflow_manager/database.py",
     "reflowfy/reflow_manager/execution.py",
     "reflowfy/reflow_manager/manager.py",
-    "reflowfy/reflow_manager/redaction.py",
     "reflowfy/reflow_manager/schemas.py",
 ]
 unit = [
@@ -28,13 +28,15 @@ unit = [
     "tests/unit/test_api_routes_unit.py::TestRunRouteSchema::test_reserved_parameter_names_are_rejected",
     "tests/unit/test_distributed_executor.py::TestExecute::test_the_reason_is_sent_only_when_there_is_one",
     "tests/unit/test_access_log.py::TestRedactPath::test_credentials_in_the_query_are_masked",
-    "tests/unit/test_api_auth_and_redaction.py::test_free_text_fields_lose_url_passwords",
+    "tests/unit/test_distributed_executor.py::TestExecute::test_a_refusal_is_logged_without_what_was_sent",
+    "tests/unit/test_tracing.py::TestInstrumentFastapi::test_a_requests_span_hides_what_the_access_log_hides",
     "tests/unit/test_manager_app_routes.py::test_run_keeps_the_reason_and_logs_only_that_there_is_one",
     "tests/unit/test_manager_app_routes.py::test_run_refuses_a_reason_past_the_limit",
     "tests/unit/test_db_hardening.py::test_a_missing_run_reason_column_is_added_to_each_table",
 ]
 e2e = [
     "tests/e2e/test_run_controls.py::TestReason::test_the_run_route_keeps_the_reason_on_the_execution",
+    "tests/e2e/test_run_controls.py::TestReason::test_the_reason_is_not_in_the_requests_span",
     "tests/e2e/test_run_controls.py::TestReason::test_a_blank_reason_is_none_and_one_too_long_is_refused",
     "tests/e2e/test_run_controls.py::TestReason::test_a_pipeline_that_declares_run_reason_gets_no_route",
 ]
@@ -44,6 +46,9 @@ e2e_dist = [
 
 [cover.observability]
 logs = ["has_reason"]
+
+[cover.e2e_exempt]
+"reflowfy/observability/tracing.py:341" = "url.query is set only with OTEL_SEMCONV_STABILITY_OPT_IN=http, which the e2e stack does not use; unit-tested (test_a_requests_span_hides_what_the_access_log_hides)"
 
 [[cover]]
 what = """A DLQ job's rate_limit, record_rate_limit and reason (POST /dlq/schedule, checked as /run checks

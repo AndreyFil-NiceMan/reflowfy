@@ -207,6 +207,7 @@ describe('The DLQ on the API', () => {
     const api = fakeApi()
     api.db.executions.push(execution({ execution_id: 'e-old-0003', state: 'completed', rate_limit: 45, record_rate_limit: null }))
     const old = api.db.executions.at(-1)!
+    api.db.pipelines[0].record_rate_limit = 500
     api.db.stats.set('e-old-0003', stats(old, { runtime_params: { region: '***', limit: 7, tags: ['postgres://u:***@db/x'], filters: { vip: true } } }))
     const undo = api.fail('GET', /e-old-0003\/stats$/, 503)
     const { user } = await renderAt('/dlq')
@@ -215,8 +216,8 @@ describe('The DLQ on the API', () => {
     await openForm(user)
     await user.selectOptions(screen.getByLabelText(/^Copy from an execution/), 'e-old-0003')
     expect(screen.getByLabelText(/Job rate limit/)).toHaveValue('45')
-    // A run without a limit of its own leaves the field empty: the pipeline's applies.
-    expect(screen.getByLabelText(/Record rate limit/)).toHaveValue('')
+    // It went without a record limit, which its pipeline has by now: empty would bring that one in.
+    expect(screen.getByLabelText(/Record rate limit/)).toHaveValue('0')
     expect(within(dialog()).getByText('Reading that run’s parameters…')).toBeInTheDocument()
     expect(within(dialog()).getByRole('button', { name: 'Queue run' })).toBeDisabled()
     fireEvent.change(document.getElementById('p-limit')!, { target: { value: '42' } })

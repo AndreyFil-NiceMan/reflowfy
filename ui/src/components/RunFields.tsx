@@ -16,7 +16,7 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
   const error = form.show('records')
   return (
     <>
-      {p.parameters.length === 0 && p.kind !== 'push' && <p className="dim">This pipeline takes no parameters.</p>}
+      {p.parameters.length === 0 && p.kind !== 'push' && form.extra === null && <p className="dim">This pipeline takes no parameters.</p>}
       {p.kind === 'push' && (
         <div className="field">
           <label htmlFor="records">
@@ -60,9 +60,29 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
           ))}
         </div>
       )}
+      {form.extra !== null && (
+        <div className="field">
+          <label htmlFor="extra-params">
+            {p.kind === 'push' ? 'Other parameters' : 'Parameters'} <span className="req">optional · JSON object</span>
+          </label>
+          <textarea
+            id="extra-params"
+            className="textarea reason-input"
+            spellCheck={false}
+            value={form.extra}
+            aria-invalid={Boolean(form.show('extra-params'))}
+            aria-describedby="extra-params-hint"
+            placeholder={'{"region": "eu"}'}
+            onChange={(e) => form.setExtra(e.target.value)}
+          />
+          <span id="extra-params-hint" className={form.show('extra-params') ? 'err' : 'hint'}>
+            {form.show('extra-params') ?? `${p.name} declares no parameters, so nothing checks these.`}
+          </span>
+        </div>
+      )}
       {form.undeclared.length > 0 && (
         <p className="dim" style={{ fontSize: 12 }}>
-          Not copied, because {p.name} does not declare {form.undeclared.length === 1 ? 'it' : 'them'}: <span className="mono">{form.undeclared.join(', ')}</span>.
+          Not copied, because {form.extra === null ? `${p.name} does not declare` : 'the console is not shown'} {form.undeclared.length === 1 ? 'it' : 'them'}: <span className="mono">{form.undeclared.join(', ')}</span>.
         </p>
       )}
     </>

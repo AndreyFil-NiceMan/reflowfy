@@ -169,6 +169,16 @@ class TestExecute:
 
         assert (status.error_message or "").startswith(expected)
 
+    def test_a_refusal_is_logged_without_what_was_sent(self, caplog):
+        # An older manager refuses the field and quotes it.
+        item = {"loc": ["body", "reason"], "msg": "Extra inputs", "input": "for Dana"}
+        ex, _ = _executor(lambda r: httpx.Response(422, json={"detail": [item]}))
+
+        status = ex.execute(PIPELINE, {}, execution_id="e", reason="for Dana")
+
+        assert "Extra inputs" in caplog.text and "Dana" not in caplog.text
+        assert "Dana" not in (status.error_message or "")
+
     def test_a_refusal_that_is_not_json_keeps_the_http_error(self):
         ex, _ = _executor(lambda r: httpx.Response(400, text="<html>bad</html>"))
 

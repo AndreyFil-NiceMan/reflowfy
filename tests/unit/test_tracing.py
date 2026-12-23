@@ -159,7 +159,11 @@ class TestInstrumentFastapi:
         monkeypatch.setattr(
             otel_fastapi.FastAPIInstrumentor,
             "instrument_app",
-            staticmethod(lambda app, **kwargs: apps.append((app, kwargs["excluded_urls"]))),
+            staticmethod(
+                lambda app, **kwargs: apps.append(
+                    (app, kwargs["excluded_urls"], kwargs["server_request_hook"])
+                )
+            ),
         )
         return apps
 
@@ -179,7 +183,12 @@ class TestInstrumentFastapi:
         monkeypatch.delenv("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS")
         monkeypatch.setenv("OTEL_PYTHON_EXCLUDED_URLS", "ready")
         tracing.instrument_fastapi(app)
-        assert instrumented == [(app, tracing.UNTRACED_URLS), (app, None), (app, None)]
+        hook = tracing.hide_query_values
+        assert instrumented == [
+            (app, tracing.UNTRACED_URLS, hook),
+            (app, None, hook),
+            (app, None, hook),
+        ]
 
     @pytest.mark.parametrize(
         "path, probe",
@@ -204,6 +213,30 @@ class TestInstrumentFastapi:
     )
     def test_the_event_stream_is_left_out(self, path, stream):
         assert bool(re.search(tracing.UNTRACED_URLS, f"http://api:8001{path}")) is stream
+
+    def test_a_requests_span_hides_what_the_access_log_hides(self):
+        raw = "run_reason=for%20Dana%20%26%20co&n=7"
+        shown = "run_reason=***&n=7"
+        unquoted = "run_reason=for Dana & co&n=7"
+        with TracerProvider().get_tracer("t").start_as_current_span("r") as span:
+            span.set_attributes(
+                {
+                    "http.url": f"http://h/run?{unquoted}",
+                    "http.target": "/run",
+                    "url.query": raw,
+                }
+            )
+            tracing.hide_query_values(span, {"query_string": raw.encode()})
+            assert dict(span.attributes or {}) == {
+                "http.url": f"http://h/run?{shown}",
+                "http.target": "/run",
+                "url.query": shown,
+            }
+            span.set_attribute("http.url", "http://h/run?n=7")
+            tracing.hide_query_values(span, {"query_string": b"n=7"})
+            assert (span.attributes or {})["http.url"] == "http://h/run?n=7"
+        # Not recorded: it has no attributes to write over.
+        tracing.hide_query_values(tracing.trace.INVALID_SPAN, {"query_string": raw.encode()})
 
     def test_instrumentation_error_is_swallowed(self, monkeypatch):
         def boom(app: Any, **_: Any) -> None:

@@ -50,7 +50,8 @@ function RunPipelineForm({ name }: { name: string }) {
   const p = useStore((s) => s.pipelines.find((x) => x.name === name))
   const from = useStore((s) => s.executions.find((e) => e.execution_id === search.get('from')))
   // Live, a listed run has no params until its /stats is read.
-  useWatchExecution(search.get('from') ?? '')
+  const fromRead = useWatchExecution(search.get('from') ?? '')
+  const waiting = from !== undefined && !from.stats_read && fromRead !== 'missing'
   const navigate = useNavigate()
   const toast = useToast()
 
@@ -81,6 +82,7 @@ function RunPipelineForm({ name }: { name: string }) {
 
   const submit = (ev: FormEvent) => {
     ev.preventDefault()
+    if (waiting) return
     if (!form.check()) return
     setBusy(true)
     void (async () => {
@@ -206,9 +208,9 @@ function RunPipelineForm({ name }: { name: string }) {
                 </div>
               </div>
             )}
-            <button type="submit" className="btn btn-primary" style={{ height: 40 }} disabled={busy}>
+            <button type="submit" className="btn btn-primary" style={{ height: 40 }} disabled={busy || waiting}>
               {later ? <CalendarClock size={15} /> : <Play size={15} />}
-              {busy ? 'Sending…' : later ? 'Queue run' : `Start ${p.name}`}
+              {busy ? 'Sending…' : waiting ? 'Reading that run’s parameters…' : later ? 'Queue run' : `Start ${p.name}`}
             </button>
           </div>
         </aside>
