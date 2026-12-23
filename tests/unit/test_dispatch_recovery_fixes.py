@@ -676,9 +676,20 @@ async def test_heartbeat_refreshes_updated_at_only_while_running(tmp_path, monke
     await engine.dispose()
 
     ex = WorkerExecutor(database_url=url)
+    begun = {"run": 0, "done": 0}
+    both_beat = asyncio.Event()
+    owned = ex._owned
+
+    def counted(job_id, claim_token):
+        begun[job_id] += 1
+        if min(begun.values()) >= 2:  # a job's second beat begins once its first is over
+            both_beat.set()
+        return owned(job_id, claim_token)
+
+    monkeypatch.setattr(ex, "_owned", counted)
     try:
         beats = [asyncio.create_task(ex._heartbeat_job(j)) for j in ("run", "done")]
-        await asyncio.sleep(0.4)
+        await asyncio.wait_for(both_beat.wait(), timeout=60)
         for beat in beats:
             beat.cancel()
         # Let them actually stop before the engine is disposed: a beat cancelled
