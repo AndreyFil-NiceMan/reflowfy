@@ -929,6 +929,7 @@ def run_pipeline(
             rate_limit=request.rate_limit,
             record_rate_limit=request.record_rate_limit,
             triggered_by=ExecutionTrigger.API,
+            reason=request.reason,
         )
 
         # Reset cron schedule timer if this pipeline is scheduled,
@@ -945,6 +946,7 @@ def run_pipeline(
                 "mode": request.mode,
                 "rate_limit": request.rate_limit,
                 "record_rate_limit": request.record_rate_limit,
+                "has_reason": request.reason is not None,
                 "param_count": len(runtime_params),
             },
         )

@@ -10,6 +10,7 @@ import * as historyRead from '../api/history'
 import { useHistory } from '../api/useHistory'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
 import { ago, countdown, cronText, dayClock, duration, num, stepModeLabel, triggerLabel } from '../lib/format'
+import { limitText } from '../lib/limits'
 
 export function PipelineDetail() {
   const { name = '' } = useParams()
@@ -136,8 +137,10 @@ export function PipelineDetail() {
           </div>
           <div className="panel-body">
             <dl className="kv">
-              <dt>Rate limit</dt>
-              <dd className="num">{p.rate_limit ? `${num(p.rate_limit)} jobs/min` : 'None: unlimited'}</dd>
+              <dt>Job rate limit</dt>
+              <dd className="num">{limitText(p.rate_limit, 'jobs')}</dd>
+              <dt>Record rate limit</dt>
+              <dd className="num">{limitText(p.record_rate_limit, 'records')}</dd>
               <dt>Kind</dt>
               <dd>{p.kind === 'push' ? `PushPipeline, ${p.records_per_job} records per job` : 'Pulls from its source'}</dd>
               <dt>Content dedup</dt>

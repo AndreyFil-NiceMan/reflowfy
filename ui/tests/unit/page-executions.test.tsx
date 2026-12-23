@@ -72,6 +72,14 @@ describe('Executions on the mock', () => {
     expect(router.state.location.pathname).toBe(`/executions/${fifth.execution_id}`)
   })
 
+  it('shows the reason of a run on one line, whole in its title', async () => {
+    noApi()
+    await renderAt('/executions?pipeline=orders_to_kafka')
+    await onSource('mock')
+    const reason = await screen.findByTitle('Replay December orders into the new topic')
+    expect(reason).toHaveTextContent('Replay December orders into the new topic')
+  })
+
   it('says when the text filter found nothing on the page shown', async () => {
     noApi()
     const { user } = await renderAt('/executions')

@@ -62,6 +62,7 @@ def _dlq(
     status: str = "pending",
     retry_count: int = 0,
     max_retries: int = 5,
+    controls: Optional[Dict[str, Any]] = None,
     **payload: Any,
 ) -> int:
     job = DLQJob(
@@ -72,6 +73,7 @@ def _dlq(
         status=status,
         retry_count=retry_count,
         max_retries=max_retries,
+        **(controls or {}),
     )
     db.add(job)
     db.commit()
@@ -92,6 +94,7 @@ class _Fake:
     def __init__(self) -> None:
         self.calls: List[Dict[str, Any]] = []
         self.triggers: List[str] = []
+        self.controls: List[Dict[str, Any]] = []
         self.error: Optional[Exception] = None
         self.fail_if: Optional[Callable[[Dict[str, Any]], bool]] = None
         self.started: List[str] = []
@@ -105,7 +108,9 @@ class _Fake:
         params: Dict[str, Any],
         *,
         triggered_by: str,
+        **controls: Any,
     ):
+        self.controls.append(controls)
         self.calls.append(
             {"pipeline": pipeline_name, "params": params, "execution_id": execution_id}
         )
@@ -188,6 +193,36 @@ def test_every_due_job_runs_with_its_own_params(db):
     assert sorted(c["params"]["slice_id"] for c in calls) == [1, 2]
 
 
+@pytest.mark.parametrize("manual", [False, True])
+def test_due_jobs_share_a_run_only_with_the_same_limits(db, manual):
+    """The reason does not split them: a run has every distinct one of its jobs'."""
+    limits = {"rate_limit": 5.0, "record_rate_limit": 60.0}
+    ids = [
+        _dlq(db, k=1, controls={**limits, "reason": "audit"}),
+        _dlq(db, k=1, controls={**limits, "reason": "outage"}),
+        _dlq(db, k=1, controls={**limits, "reason": "audit"}),
+        _dlq(db, k=1, controls=limits),
+        _dlq(db, k=1, controls={**limits, "record_rate_limit": 30.0}),
+        _dlq(db, k=1, controls={**limits, "rate_limit": 0.0}),
+        _dlq(db, k=1),  # the pipeline's own limits, which are not "no limit"
+    ]
+    scheduler = _scheduler([])
+
+    if manual:
+        assert scheduler.process_pipeline_immediately(db, "p")[0] == len(ids)
+    else:
+        scheduler._poll_and_process()
+
+    assert _FAKE.controls == [
+        {**limits, "reason": "audit; outage"},
+        {"rate_limit": 5.0, "record_rate_limit": 30.0, "reason": None},
+        {"rate_limit": 0.0, "record_rate_limit": 60.0, "reason": None},
+        {"rate_limit": None, "record_rate_limit": None, "reason": None},
+    ]
+    runs = [_job(db, i).execution_id for i in ids]
+    assert len(set(runs[:4])) == 1 and len(set(runs)) == 4
+
+
 def test_a_failed_run_reschedules_with_backoff(db):
     job_id = _dlq(db)
     calls: List[Dict[str, Any]] = []
@@ -218,7 +253,8 @@ def test_backoff_doubles_from_five_minutes():
 
 
 def test_a_job_is_retried_then_archived_after_max_retries(db):
-    job_id = _dlq(db, max_retries=3, ids=[7])
+    controls = {"rate_limit": 5.0, "record_rate_limit": 60.0, "reason": "audit"}
+    job_id = _dlq(db, max_retries=3, controls=controls, ids=[7])
     created_at = _job(db, job_id).created_at
     calls: List[Dict[str, Any]] = []
     scheduler = _scheduler(calls, RuntimeError("still broken"))
@@ -241,6 +277,7 @@ def test_a_job_is_retried_then_archived_after_max_retries(db):
     assert archived.error_message == "still broken"
     assert archived.created_at == created_at
     assert archived.archived_at is not None
+    assert {k: archived.to_dict()[k] for k in controls} == controls
 
 
 def test_a_poll_error_rolls_back_and_propagates(db, monkeypatch, caplog):
@@ -532,7 +569,8 @@ def test_stage_and_start_use_the_real_execution_row(db, sessions, monkeypatch):
 
     monkeypatch.setattr(dlq_mod, "stage_execution", start_mod.stage_execution)
     monkeypatch.setattr(start_mod, "check_runnable", lambda name, params: None)
-    job_id = _dlq(db, x=1)
+    controls = {"rate_limit": 5.0, "record_rate_limit": 60.0, "reason": "audit"}
+    job_id = _dlq(db, x=1, controls=controls)
 
     _scheduler([])._poll_and_process()
 
@@ -540,4 +578,5 @@ def test_stage_and_start_use_the_real_execution_row(db, sessions, monkeypatch):
     execution = db.query(Execution).one()
     assert execution.execution_id == _job(db, job_id).execution_id
     assert (execution.state, execution.plan_complete) == ("pending", False)
+    assert {k: execution.summary_dict()[k] for k in controls} == controls
     assert _FAKE.started == [execution.execution_id]

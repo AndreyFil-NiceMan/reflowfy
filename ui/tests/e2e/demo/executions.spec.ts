@@ -73,3 +73,18 @@ test('walks the tabs of a run that started children', async ({ page }) => {
     await expect(page.getByRole('tabpanel')).toContainText(text)
   }
 })
+
+test('sends a run to the DLQ with its parameters and another limit', async ({ page }) => {
+  await open(page, '/executions?state=failed')
+  await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('customer_sync')
+  await page.getByRole('table').getByRole('row').nth(1).click()
+  await page.getByRole('button', { name: /Send to DLQ/ }).click()
+  const panel = page.getByRole('dialog', { name: 'Send to the DLQ' })
+  await expect(panel.getByLabel(/^tenant/)).toHaveValue('us-east')
+  await panel.getByLabel(/^Record rate limit/).fill('500')
+  await panel.getByLabel(/^Reason/).fill('CRM merge is fixed')
+  await panel.getByRole('button', { name: 'Queue run' }).click()
+  await expect(toast(page)).toContainText('customer_sync queued for')
+  await toast(page).getByRole('link', { name: 'Open DLQ' }).click()
+  await expect(page.getByRole('row', { name: /CRM merge is fixed/ })).toContainText('500 records / min')
+})

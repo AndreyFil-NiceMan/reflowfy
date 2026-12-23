@@ -187,6 +187,13 @@ describe('toExecution', () => {
 })
 
 describe('withStats', () => {
+  it('follows a limit changed while the run goes on, and keeps the reason', () => {
+    const e = live.toExecution(execution({ rate_limit: 60, reason: 'replay' }), undefined, none, none)
+    expect(e).toMatchObject({ rate_limit: 60, record_rate_limit: null, reason: 'replay' })
+    const now = live.withStats(e, stats(execution({ rate_limit: 0, record_rate_limit: 900, reason: 'replay' })))
+    expect(now).toMatchObject({ rate_limit: 0, record_rate_limit: 900, reason: 'replay' })
+  })
+
   it('splits the jobs by state and reads checkpoints, children, hooks and records', () => {
     const base = live.toExecution(execution(), undefined, none, none)
     const s = stats(execution(), {
@@ -393,9 +400,11 @@ describe('the manager\'s numbers on an execution', () => {
   })
 })
 
+const NO_OPTIONS = { rate_limit: null, record_rate_limit: null, reason: null }
+
 describe('DLQ rows', () => {
   it('reads a queued job, a settled one and an archived one', () => {
-    const row = dlqRow({ id: 7, scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00', error_message: 'later', job_payload: { a: 1 } })
+    const row = dlqRow({ id: 7, scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00', reason: 'later', rate_limit: 0, record_rate_limit: 1200, error_message: 'refused', job_payload: { a: 1 } })
     expect(live.toDlq(row)).toEqual({
       job_id: '7',
       pipeline_name: 'orders_sync',
@@ -403,6 +412,9 @@ describe('DLQ rows', () => {
       scheduled_for: '2026-12-01T10:00:00Z',
       created_at: '2026-12-01T09:00:00Z',
       reason: 'later',
+      rate_limit: 0,
+      record_rate_limit: 1200,
+      error: 'refused',
       job_payload: { a: 1 },
       execution_id: null,
     })
@@ -416,7 +428,10 @@ describe('DLQ rows', () => {
       pipeline_name: 'orders_sync',
       archived_at: '2026-12-01T13:00:00Z',
       outcome: 'failed',
-      reason: 'boom',
+      reason: null,
+      rate_limit: null,
+      record_rate_limit: null,
+      error: 'boom',
       execution_id: null,
       job_payload: {},
     })
@@ -483,24 +498,24 @@ describe('write', () => {
   it('runs a pipeline with scalars in the query and lists in the body', async () => {
     const api = fakeApi()
 
-    const r = await live.write.run(pipeline(), { region: 'eu', limit: 5, tags: ['a', 'b'], blank: '', gone: null, obj: { x: 1 } }, 'local', 60)
+    const r = await live.write.run(pipeline(), { region: 'eu', limit: 5, tags: ['a', 'b'], blank: '', gone: null, obj: { x: 1 } }, 'local', { rate_limit: 60, record_rate_limit: 0, reason: 'a & b' })
 
     expect(r.execution_id).toMatch(/^e-new-/)
     const [call] = api.sent('POST', /\/run$/)
     expect(call.path).toBe('/pipelines/sales/orders_sync/run')
-    expect(call.query).toEqual({ mode: 'local', rate_limit: '60', region: 'eu', limit: '5', obj: '{"x":1}' })
+    expect(call.query).toEqual({ mode: 'local', rate_limit: '60', record_rate_limit: '0', run_reason: 'a & b', region: 'eu', limit: '5', obj: '{"x":1}' })
     expect(call.body).toEqual({ tags: ['a', 'b'] })
   })
 
   it('sends no body when the pipeline takes no list', async () => {
     const api = fakeApi()
-    await live.write.run(live.toPipeline({ ...PIPELINE, parameters: [] }, []), {}, 'distributed', null)
+    await live.write.run(live.toPipeline({ ...PIPELINE, parameters: [] }, []), {}, 'distributed', NO_OPTIONS)
     expect(api.sent('POST', /\/run$/)[0]).toMatchObject({ path: '/pipelines/sales/orders_sync/run', query: { mode: 'distributed' }, body: null })
   })
 
   it('sends a push run’s records in the body', async () => {
     const api = fakeApi()
-    await live.write.run(live.toPipeline(PUSH_PIPELINE, []), { records: [{ id: 1 }], ratio: 0.2 }, 'local', null)
+    await live.write.run(live.toPipeline(PUSH_PIPELINE, []), { records: [{ id: 1 }], ratio: 0.2 }, 'local', NO_OPTIONS)
     expect(api.sent('POST', /\/run$/)[0]).toMatchObject({ query: { mode: 'local', ratio: '0.2' }, body: { records: [{ id: 1 }] } })
   })
 
@@ -526,13 +541,13 @@ describe('write', () => {
 
     await live.write.cancelDlq('7')
     expect((await live.write.dispatchDlq('7')).execution_ids).toEqual(['e-dlq-0009'])
-    await live.write.scheduleDlq('orders_sync', { region: 'us' }, '2026-12-01T10:30:30Z')
-    await live.write.scheduleDlq('orders_sync', {}, '2026-12-01T09:00:00Z')
+    await live.write.scheduleDlq('orders_sync', { region: 'us' }, '2026-12-01T10:30:30Z', { rate_limit: 0, record_rate_limit: 600, reason: 'upstream fix' })
+    await live.write.scheduleDlq('orders_sync', {}, '2026-12-01T09:00:00Z', NO_OPTIONS)
     vi.useRealTimers()
 
     expect(api.sent('DELETE', /dlq/)[0].path).toBe('/dlq/jobs/7')
     expect(api.sent('POST', /\/dlq\/schedule$/).map((c) => c.body)).toEqual([
-      { pipeline_name: 'orders_sync', job_payload: { region: 'us' }, delay_minutes: 31 },
+      { pipeline_name: 'orders_sync', job_payload: { region: 'us' }, delay_minutes: 31, rate_limit: 0, record_rate_limit: 600, reason: 'upstream fix' },
       { pipeline_name: 'orders_sync', job_payload: {}, delay_minutes: 0 },
     ])
   })

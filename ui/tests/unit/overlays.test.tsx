@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialog, Drawer, ToastProvider, useToast } from '../../src/components/overlays'
 
 function Toaster() {
@@ -135,5 +135,182 @@ describe('Drawer', () => {
       </Drawer>,
     )
     expect(screen.getByRole('heading', { name: 'T' }).nextSibling).toBeNull()
+  })
+})
+
+describe('the width of the drawer', () => {
+  const KEY = 'reflowfy.drawer'
+  const saved = () => JSON.parse(localStorage.getItem(KEY)!) as unknown
+  const handle = () => screen.getByRole('separator', { name: 'Resize panel' })
+  const drawer = () => screen.getByRole('dialog')
+  const press = (key: string, shiftKey = false) => fireEvent.keyDown(handle(), { key, shiftKey })
+  const now = () => Number(handle().getAttribute('aria-valuenow'))
+  const windowOf = (width: number) =>
+    act(() => {
+      window.innerWidth = width
+      window.dispatchEvent(new Event('resize'))
+    })
+  const show = () => {
+    const shown = render(<Host kind="drawer" />)
+    fireEvent.click(screen.getByRole('button', { name: 'open' }))
+    return shown
+  }
+
+  // jsdom captures no pointer; a browser ends the capture itself when the button is released.
+  const capture = vi.fn()
+  beforeEach(() => {
+    capture.mockClear()
+    HTMLElement.prototype.setPointerCapture = capture
+    window.innerWidth = 1280
+  })
+  afterEach(() => {
+    window.innerWidth = 1024
+  })
+  const down = (x: number, button = 0) => fireEvent.pointerDown(handle(), { clientX: x, button, pointerId: 1 })
+  const move = (x: number) => fireEvent.pointerMove(handle(), { clientX: x, pointerId: 1 })
+  const release = () => fireEvent.lostPointerCapture(handle(), { pointerId: 1 })
+
+  it('opens at 720 px with the focus on Close', () => {
+    show()
+    expect(handle()).toHaveAttribute('aria-orientation', 'vertical')
+    expect(handle()).toHaveAttribute('aria-valuemin', '400')
+    expect(handle()).toHaveAttribute('aria-valuemax', '1216')
+    expect(now()).toBe(720)
+    expect(drawer().style.width).toBe('720px')
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
+    expect(localStorage.getItem(KEY)).toBeNull()
+  })
+
+  it('follows the arrow keys, further with Shift, and stops at both ends', () => {
+    show()
+    press('ArrowLeft')
+    expect(now()).toBe(740)
+    press('ArrowRight', true)
+    expect(now()).toBe(640)
+    press('Home')
+    press('ArrowRight')
+    expect(now()).toBe(400)
+    press('End')
+    press('ArrowLeft', true)
+    expect(now()).toBe(1216)
+    expect(fireEvent.keyDown(handle(), { key: 'Tab' })).toBe(true)
+    expect(now()).toBe(1216)
+    expect(saved()).toEqual({ width: 1216, expanded: false })
+  })
+
+  it('is held in by a small window without forgetting the width chosen', () => {
+    localStorage.setItem(KEY, JSON.stringify({ width: 1100, expanded: false }))
+    show()
+    windowOf(900)
+    expect(now()).toBe(836)
+    expect(handle()).toHaveAttribute('aria-valuemax', '836')
+    windowOf(1280)
+    expect(now()).toBe(1100)
+    expect(saved()).toEqual({ width: 1100, expanded: false })
+  })
+
+  it('is the same in the next drawer, also one already on the page', () => {
+    render(
+      <>
+        <Host kind="drawer" />
+        <Host kind="drawer" />
+      </>,
+    )
+    const [first, second] = screen.getAllByRole('button', { name: 'open' })
+    fireEvent.click(first)
+    press('ArrowLeft', true)
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click(second)
+    expect(now()).toBe(820)
+  })
+
+  it('expands to nearly the window and restores the width chosen', () => {
+    show()
+    press('ArrowLeft')
+    fireEvent.click(screen.getByRole('button', { name: 'Expand panel' }))
+    expect(now()).toBe(1216)
+    expect(saved()).toEqual({ width: 740, expanded: true })
+    windowOf(1600)
+    expect(now()).toBe(1536)
+    fireEvent.click(screen.getByRole('button', { name: 'Restore panel width' }))
+    expect(now()).toBe(740)
+  })
+
+  it('is dragged by its edge without rendering what is in it, and stays open', () => {
+    const renders = vi.fn()
+    const Content = () => {
+      renders()
+      return <p>Details</p>
+    }
+    const onClose = vi.fn()
+    render(
+      <Drawer open onClose={onClose} title="T">
+        <Content />
+      </Drawer>,
+    )
+    renders.mockClear()
+    down(560)
+    expect(capture).toHaveBeenCalledWith(1)
+    move(460)
+    expect(drawer().style.width).toBe('820px')
+    expect(drawer()).toHaveAttribute('data-resizing')
+    expect(localStorage.getItem(KEY)).toBeNull()
+    move(-500)
+    expect(drawer().style.width).toBe('1216px')
+    move(360)
+    release()
+    fireEvent.click(drawer()) // where some browsers send the click of a press that ended elsewhere
+    expect(onClose).not.toHaveBeenCalled()
+    expect(renders).not.toHaveBeenCalled()
+    expect(drawer()).not.toHaveAttribute('data-resizing')
+    expect(now()).toBe(920)
+    expect(saved()).toEqual({ width: 920, expanded: false })
+
+    move(100)
+    expect(now()).toBe(920)
+    fireEvent.doubleClick(handle())
+    expect(now()).toBe(720)
+    expect(drawer().style.width).toBe('720px')
+  })
+
+  it('takes no width from a press that does not move, or from another button', () => {
+    show()
+    down(560)
+    move(560)
+    release()
+    down(560, 2)
+    move(300)
+    expect(now()).toBe(720)
+    expect(localStorage.getItem(KEY)).toBeNull()
+  })
+
+  it('keeps the width reached when it is closed in the middle of a drag', () => {
+    const { container } = show()
+    down(560)
+    move(460)
+    fireEvent(container.querySelector('dialog')!, new Event('close'))
+    fireEvent.click(screen.getByRole('button', { name: 'open' }))
+    expect(now()).toBe(820)
+  })
+
+  it.each(['not json', 'null', '7', '{"width":"wide"}', '{"width":null,"expanded":true}'])('ignores %s in the storage', (rubbish) => {
+    localStorage.setItem(KEY, rubbish)
+    show()
+    expect(now()).toBe(720)
+  })
+
+  it('works, and remembers for the page, when the storage throws', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('denied')
+    })
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('denied')
+    })
+    show()
+    press('ArrowLeft')
+    expect(setItem).toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click(screen.getByRole('button', { name: 'open' }))
+    expect(now()).toBe(740)
   })
 })

@@ -2,7 +2,7 @@
 
 import logging
 import os
-from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, cast
+from typing import AbstractSet, Annotated, Any, Callable, Dict, List, Literal, Optional, cast
 from inspect import Parameter, Signature
 
 import pydantic
@@ -13,6 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from reflowfy.contracts import PipelineRunResponse
 from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS
+from reflowfy.core.run_reason import RUN_REASON_PARAM, RunReason
 from reflowfy.store.states import ExecutionState
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ def _run_body(
     mode: Optional[str],
     rate_limit: float | None,
     record_rate_limit: float | None = None,
+    reason: Optional[str] = None,
 ) -> PipelineRunResponse:
     """Forward one run to the manager and answer with what it said.
 
@@ -61,6 +63,7 @@ def _run_body(
             "mode": mode_label,
             "rate_limit": rate_limit,
             "record_rate_limit": record_rate_limit,
+            "has_reason": reason is not None,
             "param_count": len(runtime_params_dict),
         },
     )
@@ -71,6 +74,7 @@ def _run_body(
             runtime_params=runtime_params_dict,
             rate_limit_override=rate_limit,
             record_rate_limit_override=record_rate_limit,
+            reason=reason,
             mode=mode_label,
         )
     except Exception as e:
@@ -218,8 +222,8 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
     Register the POST /pipelines/{name}/run route for a pipeline.
 
     Parameters are split by type: list/dict params go in the JSON request body,
-    scalar params are exposed as typed query parameters. `mode`, `rate_limit` and
-    `record_rate_limit` are always query parameters.
+    scalar params are exposed as typed query parameters. `mode`, `rate_limit`,
+    `record_rate_limit` and `run_reason` are always query parameters.
     """
     pipeline_name = pipeline.name
     body_params = [p for p in params if _is_body_param(p)]
@@ -229,7 +233,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
     if reserved:
         raise ValueError(
             f"Pipeline '{pipeline_name}' declares parameter(s) {sorted(reserved)} that collide "
-            "with the run route's reserved names (mode, rate_limit, record_rate_limit, body); "
+            f"with the run route's reserved names ({', '.join(sorted(RESERVED_ROUTE_PARAMS))}); "
             "rename them."
         )
 
@@ -257,7 +261,15 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
         default=Query(None, ge=0, description=_record_rate_limit_description(pipeline)),
         annotation=float,
     )
-    sig_params = [mode_param, rate_limit_param, record_rate_limit_param]
+    reason_param = Parameter(
+        RUN_REASON_PARAM,
+        Parameter.KEYWORD_ONLY,
+        default=None,
+        annotation=Annotated[
+            RunReason, Query(description="Why you run it (optional); shown on the execution.")
+        ],
+    )
+    sig_params = [mode_param, rate_limit_param, record_rate_limit_param, reason_param]
     body_model: Optional[type[pydantic.BaseModel]] = None
 
     if body_params:
@@ -291,7 +303,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
     sig_params += [_query_parameter(p) for p in query_params]
 
     sig_params.insert(0, Parameter("request", Parameter.KEYWORD_ONLY, annotation=Request))
-    known_query = {"mode", "rate_limit", "record_rate_limit"} | {p.name for p in query_params}
+    known_query = (RESERVED_ROUTE_PARAMS - {"body"}) | {p.name for p in query_params}
     declared = sorted(p.name for p in params)
 
     async def run_pipeline(
@@ -299,6 +311,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
         mode: Optional[str] = None,
         rate_limit: Optional[float] = None,
         record_rate_limit: Optional[float] = None,
+        run_reason: Optional[str] = None,
         body: Any = None,
         **kwargs: Any,
     ) -> PipelineRunResponse:
@@ -323,6 +336,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
             mode=mode,
             rate_limit=rate_limit,
             record_rate_limit=record_rate_limit,
+            reason=run_reason,
         )
 
     setattr(run_pipeline, "__signature__", Signature(parameters=sig_params))
@@ -354,7 +368,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
 
 
 async def _refuse_undeclared(
-    request: Request, known_query: set[str], declared: List[str], has_body: bool
+    request: Request, known_query: AbstractSet[str], declared: List[str], has_body: bool
 ) -> None:
     """422 for a query parameter the pipeline does not declare, or a body it does not take.
 

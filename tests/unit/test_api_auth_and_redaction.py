@@ -403,8 +403,10 @@ def test_free_text_fields_lose_url_passwords():
             # GET /executions/{id}/jobs returned the job's traceback unmasked.
             "error_traceback": "httpx.HTTPStatusError: for url 'https://h/x?api_key=k3y'",
             "state": "failed",
+            "reason": "re-read https://u:s3cret@files.example/x for the audit",
         }
     )
+    assert "s3cret" not in row["reason"] and row["reason"].endswith("for the audit")
     assert "hunter2" not in row["error_message"] and "p4ss" not in row["hook_error"]
     assert "k3y" not in row["error_traceback"] and "api_key=***" in row["error_traceback"]
     assert row["state"] == "failed"

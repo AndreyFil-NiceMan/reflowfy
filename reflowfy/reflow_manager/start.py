@@ -64,6 +64,8 @@ def stage_execution(
     *,
     triggered_by: str,
     rate_limit: Optional[float] = None,
+    record_rate_limit: Optional[float] = None,
+    reason: Optional[str] = None,
     parent_execution_id: Optional[str] = None,
     depth: int = 0,
 ) -> None:
@@ -85,6 +87,8 @@ def stage_execution(
         pipeline_name=pipeline_name,
         runtime_params=runtime_params,
         rate_limit=rate_limit,
+        record_rate_limit=record_rate_limit,
+        reason=reason,
         parent_execution_id=parent_execution_id,
         depth=depth,
         commit=False,

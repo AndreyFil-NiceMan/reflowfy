@@ -105,6 +105,7 @@ class DistributedExecutor:
         rate_limit_override: Optional[float] = None,
         mode: Optional[str] = None,
         record_rate_limit_override: Optional[float] = None,
+        reason: Optional[str] = None,
     ) -> ExecutionStatus:
         """
         Execute pipeline in distributed mode via ReflowManager.
@@ -122,6 +123,7 @@ class DistributedExecutor:
             execution_id: Optional execution ID
             rate_limit_override: Optional jobs-per-minute override (e.g., 600)
             record_rate_limit_override: Optional records-per-minute override
+            reason: Why the run is started, if said
 
         Returns:
             ExecutionStatus (initial - jobs dispatched but processing async)
@@ -161,6 +163,10 @@ class DistributedExecutor:
                 "record_rate_limit": record_rate_limit_override,
                 "mode": mode,
             }
+            # Only when said: a manager from before it refuses the field, and an upgrade may
+            # reach the API first.
+            if reason is not None:
+                run_request["reason"] = reason
             run_response = client.post(f"{self.reflow_manager_url}/run", json=run_request)
 
             # Handle errors

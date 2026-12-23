@@ -69,6 +69,13 @@ class TestExecute:
         ex.execute(PIPELINE, {}, record_rate_limit_override=120.0)
         assert json.loads(requests[0].content)["record_rate_limit"] == 120.0
 
+    def test_the_reason_is_sent_only_when_there_is_one(self):
+        ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 1}))
+        ex.execute(PIPELINE, {}, reason="audit")
+        ex.execute(PIPELINE, {})
+        assert json.loads(requests[0].content)["reason"] == "audit"
+        assert "reason" not in json.loads(requests[1].content)
+
     def test_execution_id_is_generated_when_omitted(self):
         ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 0}))
 

@@ -1,51 +1,51 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { CalendarPlus, Inbox, Play, X } from 'lucide-react'
-import { ActionError, cancelDlq, dispatchDlq, scheduleDlq, useStore } from '../api/store'
-import type { DlqJob } from '../api/types'
+import { CalendarPlus, Play, RotateCcw, X } from 'lucide-react'
+import { ActionError, cancelDlq, dispatchDlq, useStore } from '../api/store'
+import type { ArchivedDlqJob, DlqJob } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, ParamTags, StateBadge, useNow } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
-import { ago, countdown, dayClock, shortId } from '../lib/format'
+import { QueueRun, type QueueFrom } from '../components/QueueRun'
+import { ago, countdown, dayClock, num, shortId } from '../lib/format'
+import { queuedLimits } from '../lib/limits'
+
+/** The params as tags; a push run's records as their number, not one by one. */
+function Params({ of }: { of: Record<string, unknown> }) {
+  const { records, ...rest } = of
+  return <ParamTags params={Array.isArray(records) ? { ...rest, records: `${num(records.length)} pushed` } : of} />
+}
+
+function Limits({ of }: { of: DlqJob | ArchivedDlqJob }) {
+  const limits = queuedLimits(of)
+  if (limits.length === 0) return <span className="dim">Pipeline’s own</span>
+  return limits.map((l) => (
+    <span key={l} className="num" style={{ display: 'block', whiteSpace: 'nowrap' }}>
+      {l}
+    </span>
+  ))
+}
+
+function Reason({ of }: { of: DlqJob | ArchivedDlqJob }) {
+  return (
+    <>
+      {of.reason ?? <span className="dim">None given</span>}
+      {of.error && <span className="sub">Did not start: {of.error}</span>}
+    </>
+  )
+}
 
 export function Dlq() {
   const dlq = useStore((s) => s.dlq)
-  // The API keeps no note on a DLQ run yet (BACKEND_GAPS: the DLQ `reason`), so live asks for none.
-  const notes = useStore((s) => s.source) !== 'live'
   const archive = useStore((s) => s.archive)
-  const pipelines = useStore((s) => s.pipelines)
   const [params, setParams] = useSearchParams()
   const tab = params.get('tab') === 'archive' ? 'archive' : 'queue'
   const now = useNow(5000)
   const toast = useToast()
   const [confirm, setConfirm] = useState<DlqJob | null>(null)
-  const [adding, setAdding] = useState(false)
-  const [form, setForm] = useState({ pipeline: '', payload: '{\n  \n}', at: '', reason: '' })
-  const [formErr, setFormErr] = useState('')
+  const [queueing, setQueueing] = useState<QueueFrom | null>(null)
 
   const queue = [...dlq].sort((a, b) => Date.parse(a.scheduled_for) - Date.parse(b.scheduled_for))
-
-  const submitNew = () => {
-    let payload: unknown
-    try {
-      payload = JSON.parse(form.payload)
-    } catch (e) {
-      setFormErr(`Params are not valid JSON: ${(e as Error).message}`)
-      return
-    }
-    if (!form.pipeline) return setFormErr('Choose a pipeline.')
-    if (!form.at) return setFormErr('Choose when it should run.')
-    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return setFormErr('Params must be a JSON object.')
-    scheduleDlq(form.pipeline, payload as Record<string, unknown>, new Date(form.at).toISOString(), form.reason || 'Scheduled from the console').then(
-      () => {
-        toast('ok', `${form.pipeline} queued for ${new Date(form.at).toLocaleString('en-GB')}.`)
-        setAdding(false)
-        setForm({ pipeline: '', payload: '{\n  \n}', at: '', reason: '' })
-        setFormErr('')
-      },
-      (e: unknown) => setFormErr(e instanceof ActionError ? e.message : 'The manager did not answer.'),
-    )
-  }
 
   return (
     <>
@@ -54,12 +54,12 @@ export function Dlq() {
         <div>
           <h1>DLQ</h1>
           <p>
-            Runs queued for later, each with its own parameters. Despite the name it is not a failure sink: nothing lands here by itself. Due runs
-            start on the scheduler’s next poll; runs of one pipeline with identical params start as one execution.
+            Runs queued for later, each with its own parameters, rate limits and reason. Despite the name it is not a failure sink: nothing lands here by itself. Due runs
+            start on the scheduler’s next poll; runs of one pipeline with the same parameters and limits start as one execution.
           </p>
         </div>
         <div className="actions">
-          <button className="btn btn-primary" data-guide="queue-run" onClick={() => setAdding(true)}>
+          <button className="btn btn-primary" data-guide="queue-run" onClick={() => setQueueing({ kind: 'new' })}>
             <CalendarPlus size={14} /> Queue a run
           </button>
         </div>
@@ -80,7 +80,7 @@ export function Dlq() {
               <Empty
                 title="Nothing queued"
                 action={
-                  <button className="btn" onClick={() => setAdding(true)}>
+                  <button className="btn" onClick={() => setQueueing({ kind: 'new' })}>
                     <CalendarPlus size={14} /> Queue a run
                   </button>
                 }
@@ -95,7 +95,8 @@ export function Dlq() {
                       <th scope="col">Runs at</th>
                       <th scope="col">Pipeline</th>
                       <th scope="col">Params</th>
-                      <th scope="col">Note</th>
+                      <th scope="col">Limits</th>
+                      <th scope="col">Reason</th>
                       <th scope="col" className="r">
                         <span className="visually-hidden">Actions</span>
                       </th>
@@ -119,9 +120,14 @@ export function Dlq() {
                             <span className="sub">queued {ago(j.created_at)}</span>
                           </td>
                           <td>
-                            <ParamTags params={j.job_payload} />
+                            <Params of={j.job_payload} />
                           </td>
-                          <td style={{ maxWidth: 280 }}>{j.reason}</td>
+                          <td>
+                            <Limits of={j} />
+                          </td>
+                          <td className="reason-cell">
+                            <Reason of={j} />
+                          </td>
                           <td className="r">
                             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                               <button
@@ -159,8 +165,12 @@ export function Dlq() {
                     <th scope="col">Archived</th>
                     <th scope="col">Pipeline</th>
                     <th scope="col">Outcome</th>
-                    <th scope="col">Note</th>
+                    <th scope="col">Limits</th>
+                    <th scope="col">Reason</th>
                     <th scope="col">Execution</th>
+                    <th scope="col" className="r">
+                      <span className="visually-hidden">Actions</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -170,13 +180,18 @@ export function Dlq() {
                       <td>
                         <span className="primary-cell">{a.pipeline_name}</span>
                         <span className="sub">
-                          <ParamTags params={a.job_payload} />
+                          <Params of={a.job_payload} />
                         </span>
                       </td>
                       <td>
                         <StateBadge state={a.outcome === 'completed' ? 'completed' : a.outcome === 'failed' ? 'failed' : 'cancelled'} />
                       </td>
-                      <td style={{ maxWidth: 360 }}>{a.reason}</td>
+                      <td>
+                        <Limits of={a} />
+                      </td>
+                      <td className="reason-cell">
+                        <Reason of={a} />
+                      </td>
                       <td>
                         {a.execution_id ? (
                           <Link className="mono" to={`/executions/${a.execution_id}`}>
@@ -185,6 +200,11 @@ export function Dlq() {
                         ) : (
                           <span className="dim">None started</span>
                         )}
+                      </td>
+                      <td className="r">
+                        <button className="btn btn-sm" onClick={() => setQueueing({ kind: 'queued', job: a })}>
+                          <RotateCcw size={12} /> Queue again…
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -229,56 +249,7 @@ export function Dlq() {
         )}
       </Dialog>
 
-      <Dialog
-        open={adding}
-        onClose={() => setAdding(false)}
-        title="Queue a run for later"
-        footer={
-          <>
-            <button className="btn" onClick={() => setAdding(false)}>
-              Cancel
-            </button>
-            <button className="btn btn-primary" onClick={submitNew}>
-              <Inbox size={14} /> Queue run
-            </button>
-          </>
-        }
-      >
-        <div className="field">
-          <label htmlFor="dlq-p">Pipeline</label>
-          <select id="dlq-p" className="select" value={form.pipeline} onChange={(e) => setForm({ ...form, pipeline: e.target.value })}>
-            <option value="">Choose a pipeline…</option>
-            {pipelines.map((p) => (
-              <option key={p.name} value={p.name}>
-                {p.folder}/{p.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor="dlq-at">Runs at</label>
-          <input id="dlq-at" type="datetime-local" className="input" value={form.at} onChange={(e) => setForm({ ...form, at: e.target.value })} />
-        </div>
-        <div className="field">
-          <label htmlFor="dlq-payload">
-            Params <span className="req">JSON object, validated like /run</span>
-          </label>
-          <textarea id="dlq-payload" className="textarea" style={{ minHeight: 110 }} spellCheck={false} value={form.payload} onChange={(e) => setForm({ ...form, payload: e.target.value })} />
-        </div>
-        {notes && (
-          <div className="field">
-            <label htmlFor="dlq-reason">
-              Note <span className="req">optional</span>
-            </label>
-            <input id="dlq-reason" className="input" value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="Why it runs later" />
-          </div>
-        )}
-        {formErr && (
-          <p className="err" role="alert" style={{ color: 'var(--fail)', fontWeight: 600, fontSize: 13 }}>
-            {formErr}
-          </p>
-        )}
-      </Dialog>
+      <QueueRun from={queueing} onClose={() => setQueueing(null)} />
     </>
   )
 }

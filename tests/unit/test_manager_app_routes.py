@@ -6,6 +6,7 @@ on purpose; `TestClient` without a `with` block never runs the app's lifespan, s
 connects to Postgres or Kafka.
 """
 
+import logging
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
@@ -432,6 +433,31 @@ def test_run_saves_the_record_rate_limit_override(client, db, background):
         json={"pipeline_name": PIPE, "runtime_params": {"env": "prod"}, "record_rate_limit": -1},
     )
     assert bad.status_code == 422
+
+
+@pytest.mark.parametrize("sent, kept", [("  audit of May ", "audit of May"), (" ", None)])
+def test_run_keeps_the_reason_and_logs_only_that_there_is_one(
+    client, db, background, caplog, monkeypatch, sent, kept
+):
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+    body = {"pipeline_name": PIPE, "runtime_params": {"env": "prod"}, "execution_id": "why-1"}
+    with caplog.at_level(logging.INFO, logger="reflowfy"):
+        response = client.post("/run", json={**body, "reason": sent})
+
+    assert response.status_code == 202, response.text
+    assert _execution_row(db, "why-1").reason == kept
+    assert client.get("/executions/why-1/stats").json()["reason"] == kept
+    assert [e["reason"] for e in client.get("/executions").json()] == [kept]
+    logged = {getattr(r, "event", ""): r for r in caplog.records if hasattr(r, "has_reason")}
+    assert set(logged) == {"run_accepted", "execution_created"}
+    assert {getattr(r, "has_reason") for r in logged.values()} == {kept is not None}
+    assert "audit of May" not in str([r.__dict__ for r in caplog.records])
+
+
+def test_run_refuses_a_reason_past_the_limit(client, db, background):
+    body = {"pipeline_name": PIPE, "runtime_params": {"env": "prod"}, "reason": "x" * 501}
+    assert client.post("/run", json=body).status_code == 422
+    assert db.query(Execution).count() == 0
 
 
 def test_rate_limits_change_mid_run(client, db):

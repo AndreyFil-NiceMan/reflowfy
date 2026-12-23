@@ -13,6 +13,7 @@ from collections import defaultdict
 
 from sqlalchemy.orm import Session
 
+from reflowfy.core.run_reason import merge_reasons
 from reflowfy.observability import metrics
 from reflowfy.store.models import DLQJob, DLQJobArchive
 from reflowfy.store.states import DLQStatus, ExecutionTrigger
@@ -79,6 +80,7 @@ class DLQScheduler(PeriodicTask):
             due_jobs = (
                 db.query(DLQJob)
                 .filter(DLQJob.status == DLQStatus.PENDING, DLQJob.scheduled_at <= now)
+                .order_by(DLQJob.id)
                 .with_for_update(skip_locked=True)
                 .all()
             )
@@ -131,9 +133,8 @@ class DLQScheduler(PeriodicTask):
         """
         Stage the runs for a batch of DLQ jobs of one pipeline (started after commit).
 
-        Jobs scheduled with the same params share one execution; each distinct set
-        of params gets its own, so no job is marked completed without having run
-        with its own params.
+        Jobs scheduled with the same params and limits share one execution; each distinct
+        set gets its own, so no job is marked completed without having run with its own.
         """
         logger.info(
             "Processing %d DLQ jobs for pipeline: %s",
@@ -147,7 +148,7 @@ class DLQScheduler(PeriodicTask):
         )
 
         staged: List[Staged] = []
-        for group in _group_by_params(jobs):
+        for group in _group_by_run(jobs):
             try:
                 run = self._stage_run(db, pipeline_name, group)
             except Exception as e:
@@ -198,8 +199,8 @@ class DLQScheduler(PeriodicTask):
         execution_id = f"dlq-{uuid.uuid4().hex[:12]}"
 
         # For DLQ, the job_payload IS the runtime_params. Callers pass a group whose
-        # jobs all have the same payload (_group_by_params).
-        runtime_params = jobs[0].job_payload if jobs else {}
+        # jobs all have the same payload and limits (_group_by_run).
+        runtime_params = jobs[0].job_payload
 
         # Add DLQ metadata to runtime params
         runtime_params = {
@@ -209,7 +210,14 @@ class DLQScheduler(PeriodicTask):
         }
 
         stage_execution(
-            db, execution_id, pipeline_name, runtime_params, triggered_by=ExecutionTrigger.DLQ
+            db,
+            execution_id,
+            pipeline_name,
+            runtime_params,
+            triggered_by=ExecutionTrigger.DLQ,
+            rate_limit=jobs[0].rate_limit,
+            record_rate_limit=jobs[0].record_rate_limit,
+            reason=merge_reasons(job.reason for job in jobs),
         )
         return execution_id, pipeline_name, runtime_params
 
@@ -279,6 +287,9 @@ class DLQScheduler(PeriodicTask):
             delay_minutes=job.delay_minutes,
             retry_count=job.retry_count,
             max_retries=job.max_retries,
+            rate_limit=job.rate_limit,
+            record_rate_limit=job.record_rate_limit,
+            reason=job.reason,
             error_message=job.error_message,
             created_at=job.created_at,
             archived_at=datetime.now(timezone.utc).replace(tzinfo=None),
@@ -357,13 +368,14 @@ class DLQScheduler(PeriodicTask):
 
         Returns:
             Tuple of (count of jobs dispatched, execution_ids) — one execution per
-            distinct set of params. A group that fails goes to the retry path and
+            distinct set of params and limits. A group that fails goes to the retry path and
             the rest still run; the error is raised only if no group ran.
         """
         # Lock rows to prevent concurrent processing by another RM pod
         jobs = (
             db.query(DLQJob)
             .filter(DLQJob.pipeline_name == pipeline_name, DLQJob.status == DLQStatus.PENDING)
+            .order_by(DLQJob.id)
             .with_for_update(skip_locked=True)
             .all()
         )
@@ -374,7 +386,7 @@ class DLQScheduler(PeriodicTask):
         execution_ids: List[str] = []
         staged: List[Staged] = []
         last_error: Optional[Exception] = None
-        for group in _group_by_params(jobs):
+        for group in _group_by_run(jobs):
             try:
                 run = self._stage_run(db, pipeline_name, group)
             except Exception as e:
@@ -419,11 +431,12 @@ class DLQScheduler(PeriodicTask):
         return dispatched, execution_ids
 
 
-def _group_by_params(jobs: List[DLQJob]) -> List[List[DLQJob]]:
-    """Jobs with identical params, in first-seen order."""
+def _group_by_run(jobs: List[DLQJob]) -> List[List[DLQJob]]:
+    """Jobs one run can serve (same params, same limits), in first-seen order."""
     groups: Dict[str, List[DLQJob]] = {}
     for job in jobs:
-        key = json.dumps(job.job_payload or {}, sort_keys=True, default=str)
+        run = [job.job_payload or {}, job.rate_limit, job.record_rate_limit]
+        key = json.dumps(run, sort_keys=True, default=str)
         groups.setdefault(key, []).append(job)
     return list(groups.values())
 

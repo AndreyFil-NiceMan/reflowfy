@@ -69,7 +69,10 @@ export interface Pipeline {
   destination: { type: string; summary: string }
   transformations: { name: string; mode: 'batch' | 'per_record' | 'async' }[]
   parameters: PipelineParameter[]
+  /** Jobs per minute; null or 0: none. */
   rate_limit: number | null
+  /** Records per minute, every worker of a run together; null or 0: none. */
+  record_rate_limit: number | null
   enable_duplicate_records: boolean
   dedup_key: string | null
   job_retry: JobRetryConfig | null
@@ -110,7 +113,11 @@ export interface Execution {
   records_out: number
   records_skipped: number
   records_deduplicated: number
+  /** Jobs per minute, and records per minute over all workers; null or 0: none. */
   rate_limit: number | null
+  record_rate_limit: number | null
+  /** Why it was started, as whoever started it wrote. */
+  reason: string | null
   in_flight: number
   max_in_flight: number
   checkpoints_total: number
@@ -202,23 +209,32 @@ export interface ErrorGroup {
   sample_job_id: string
 }
 
-export interface DlqJob {
+/** What a run is started with besides its parameters, now or from the DLQ. A null limit is the
+ * pipeline's own, 0 lifts it. */
+export interface RunOptions {
+  rate_limit: number | null
+  record_rate_limit: number | null
+  reason: string | null
+}
+
+export interface DlqJob extends RunOptions {
   job_id: string
   pipeline_name: string
   status: 'pending' | 'completed' | 'cancelled'
   scheduled_for: string
   created_at: string
-  reason: string
+  /** Why its last try did not start, if one did not. */
+  error: string | null
   job_payload: Record<string, unknown>
   execution_id: string | null
 }
 
-export interface ArchivedDlqJob {
+export interface ArchivedDlqJob extends RunOptions {
   job_id: string
   pipeline_name: string
   archived_at: string
   outcome: 'completed' | 'cancelled' | 'failed'
-  reason: string
+  error: string | null
   execution_id: string | null
   job_payload: Record<string, unknown>
 }

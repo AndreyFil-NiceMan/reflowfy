@@ -125,6 +125,7 @@ class ExecutionManager:
         depth: int = 0,
         record_rate_limit: Optional[float] = None,
         triggered_by: Optional[str] = None,
+        reason: Optional[str] = None,
     ) -> Execution:
         """
         Create new execution record.
@@ -143,6 +144,7 @@ class ExecutionManager:
             depth: How many pipelines deep a ``start_pipeline`` chain this run is
             record_rate_limit: The request's record_rate_limit override (records/min)
             triggered_by: What started it, one of ``ExecutionTrigger`` (None: not said)
+            reason: Why, in the words of whoever started it (kept, never logged)
 
         Returns:
             Created Execution object
@@ -163,6 +165,7 @@ class ExecutionManager:
             parent_execution_id=parent_execution_id,
             depth=depth,
             triggered_by=triggered_by,
+            reason=reason,
         )
 
         self.db.add(execution)
@@ -185,6 +188,9 @@ class ExecutionManager:
                 "pipeline_name": pipeline_name,
                 "triggered_by": triggered_by,
                 "parent_execution_id": parent_execution_id,
+                "rate_limit": rate_limit,
+                "record_rate_limit": record_rate_limit,
+                "has_reason": reason is not None,
                 "committed": commit,
             },
         )
@@ -432,6 +438,15 @@ class ExecutionManager:
             return False, None
         rate: Optional[float] = row[1]
         return True, rate or None
+
+    def get_rate_limit(self, execution_id: str) -> Optional[float]:
+        """The job rate saved on the execution (jobs/min; 0: unlimited, None: not said)."""
+        rate: Optional[float] = (
+            self.db.query(Execution.rate_limit)
+            .filter(Execution.execution_id == execution_id)
+            .scalar()
+        )
+        return rate
 
     def get_record_rate_limit(self, execution_id: str) -> Optional[float]:
         """The record rate limit the execution was planned with (None: none)."""

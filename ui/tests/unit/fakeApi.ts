@@ -33,6 +33,7 @@ export function execution(over: Partial<A.ExecutionRow> = {}): A.ExecutionRow {
     error_message: null,
     rate_limit: null,
     record_rate_limit: null,
+    reason: null,
     no_data: false,
     parent_execution_id: null,
     depth: 0,
@@ -201,6 +202,9 @@ export function dlqRow(over: Partial<A.DLQJobResponse> = {}): A.DLQJobResponse {
     status: 'pending',
     retry_count: 0,
     max_retries: 3,
+    rate_limit: null,
+    record_rate_limit: null,
+    reason: null,
     error_message: null,
     created_at: ago(0),
     updated_at: null,
@@ -242,6 +246,9 @@ export function archivedRow(over: Partial<A.ArchivedRun> = {}): A.ArchivedRun {
     delay_minutes: 10,
     retry_count: 3,
     max_retries: 3,
+    rate_limit: null,
+    record_rate_limit: null,
+    reason: null,
     error_message: null,
     created_at: ago(60),
     archived_at: ago(30),
@@ -810,7 +817,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       const p = db.pipelines.find((x) => x.run_path === c.path)
       if (!p) return json(404, { detail: 'Not Found' })
       const id = `e-new-${String(db.executions.length).padStart(4, '0')}`
-      db.executions.unshift(execution({ execution_id: id, pipeline_name: p.name, state: 'pending', total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, created_at: ago(0), mode: c.query.mode ?? null, plan_complete: false }))
+      db.executions.unshift(execution({ execution_id: id, pipeline_name: p.name, state: 'pending', total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, created_at: ago(0), mode: c.query.mode ?? null, reason: c.query.run_reason ?? null, plan_complete: false }))
       // The API's run routes answer 200 (routes.py), with the manager's status.
       const answer: A.PipelineRunResponse = { execution_id: id, pipeline_name: p.name, mode: c.query.mode ?? 'distributed', status: { state: 'pending' } }
       return json(200, answer)
@@ -846,9 +853,9 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       return ok('POST /dlq/jobs/{job_id}/dispatch', { dispatched_count: 1, execution_id: 'e-dlq-0009', execution_ids: ['e-dlq-0009'], message: 'Dispatched 1 job(s)' })
     }
     if (c.method === 'POST' && c.path === '/dlq/schedule') {
-      const b = c.body as { pipeline_name: string; job_payload: Row; delay_minutes?: number }
+      const b = c.body as { pipeline_name: string; job_payload: Row; delay_minutes?: number; rate_limit?: number; record_rate_limit?: number; reason?: string }
       if (!db.pipelines.some((p) => p.name === b.pipeline_name)) return json(404, { detail: `Pipeline '${b.pipeline_name}' not found` })
-      const row = dlqRow({ id: db.dlq.length + 100, pipeline_name: b.pipeline_name, delay_minutes: b.delay_minutes ?? 0, scheduled_at: ago(-(b.delay_minutes ?? 0)), job_payload: b.job_payload })
+      const row = dlqRow({ id: db.dlq.length + 100, pipeline_name: b.pipeline_name, delay_minutes: b.delay_minutes ?? 0, scheduled_at: ago(-(b.delay_minutes ?? 0)), job_payload: b.job_payload, rate_limit: b.rate_limit ?? null, record_rate_limit: b.record_rate_limit ?? null, reason: b.reason ?? null })
       db.dlq.push(row)
       return ok('POST /dlq/schedule', row, 201)
     }

@@ -29,6 +29,8 @@ class ExecutionSummary(Answer):
     rate_limit: Optional[float] = None
     record_rate_limit: Optional[float] = None
     rate_limit_changed_at: Timestamp = None
+    # Why it was started, as given with the run (None: not said).
+    reason: Optional[str] = None
     no_data: bool = False
     parent_execution_id: Optional[str] = None
     depth: int = 0

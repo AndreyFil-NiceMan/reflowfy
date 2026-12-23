@@ -55,6 +55,9 @@ export interface ArchivedRun {
   delay_minutes: number
   retry_count: number
   max_retries: number
+  rate_limit?: number | null
+  record_rate_limit?: number | null
+  reason?: string | null
   error_message?: string | null
   created_at: string | null
   archived_at: string | null
@@ -122,6 +125,9 @@ export interface DLQJobResponse {
   status: 'pending' | 'completed' | 'cancelled'
   retry_count: number
   max_retries: number
+  rate_limit: number | null
+  record_rate_limit: number | null
+  reason: string | null
   error_message: string | null
   created_at: string
   updated_at: string | null
@@ -247,6 +253,7 @@ export interface ExecutionRow {
   rate_limit?: number | null
   record_rate_limit?: number | null
   rate_limit_changed_at?: string | null
+  reason?: string | null
   no_data?: boolean
   parent_execution_id?: string | null
   depth?: number
@@ -284,6 +291,7 @@ export interface ExecutionStats {
   rate_limit?: number | null
   record_rate_limit?: number | null
   rate_limit_changed_at?: string | null
+  reason?: string | null
   no_data?: boolean
   parent_execution_id?: string | null
   depth?: number
@@ -331,6 +339,7 @@ export interface ExecutionSummary {
   rate_limit?: number | null
   record_rate_limit?: number | null
   rate_limit_changed_at?: string | null
+  reason?: string | null
   no_data?: boolean
   parent_execution_id?: string | null
   depth?: number

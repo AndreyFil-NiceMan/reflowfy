@@ -58,6 +58,9 @@ class ArchivedRun(Answer):
     delay_minutes: int
     retry_count: int
     max_retries: int
+    rate_limit: Optional[float] = None
+    record_rate_limit: Optional[float] = None
+    reason: Optional[str] = None
     error_message: Optional[str] = None
     created_at: Timestamp
     archived_at: Timestamp

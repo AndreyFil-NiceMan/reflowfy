@@ -4,6 +4,8 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { archivedRow, dlqRow, errorGroup, fakeApi, history, historyStatus, jobRow, noApi, type FakeApi } from './fakeApi'
 
+const NO_OPTIONS = { rate_limit: null, record_rate_limit: null, reason: null }
+
 type Store = typeof import('../../src/api/store')
 type Mock = typeof import('../../src/api/mockData')
 type State = import('../../src/api/store').State
@@ -246,16 +248,16 @@ describe('the mock stand-in', () => {
     let pull = ''
     let push = ''
     await act(async () => {
-      pull = await store.runPipeline('orders_to_kafka', { since: '2026-12-01' }, { mode: 'local', rate_limit: 30 })
-      push = await store.runPipeline('order_enrichment', { records: Array.from({ length: 250 }, (_, i) => ({ id: i })) }, { mode: 'distributed', rate_limit: null })
+      pull = await store.runPipeline('orders_to_kafka', { since: '2026-12-01' }, { mode: 'local', rate_limit: 30, record_rate_limit: 0, reason: 'replay' })
+      push = await store.runPipeline('order_enrichment', { records: Array.from({ length: 250 }, (_, i) => ({ id: i })) }, { mode: 'distributed', ...NO_OPTIONS })
     })
 
     const find = (id: string) => state().executions.find((x) => x.execution_id === id)!
-    expect(find(pull)).toMatchObject({ state: 'pending', mode: 'local', rate_limit: 30, triggered_by: 'api' })
+    expect(find(pull)).toMatchObject({ state: 'pending', mode: 'local', rate_limit: 30, record_rate_limit: 0, reason: 'replay', triggered_by: 'api' })
     expect(find(pull).total_jobs).toBeGreaterThan(100)
     expect(find(push).runtime_params).toEqual({ records: { count: 250 } })
     expect(state().executions[0].execution_id).toBe(push)
-    await expect(store.runPipeline('nope', {}, { mode: 'local', rate_limit: null })).rejects.toThrow("Pipeline 'nope' not found (404)")
+    await expect(store.runPipeline('nope', {}, { mode: 'local', ...NO_OPTIONS })).rejects.toThrow("Pipeline 'nope' not found (404)")
   })
 
   it('pauses and resumes schedules, counting only those that changed', async () => {
@@ -287,14 +289,14 @@ describe('the mock stand-in', () => {
     await act(async () => {
       id = await store.dispatchDlq(second.job_id)
     })
-    expect(state().executions.find((x) => x.execution_id === id)).toMatchObject({ triggered_by: 'dlq', pipeline_name: second.pipeline_name })
+    expect(state().executions.find((x) => x.execution_id === id)).toMatchObject({ triggered_by: 'dlq', pipeline_name: second.pipeline_name, reason: second.reason })
     expect(state().archive[0]).toMatchObject({ job_id: second.job_id, outcome: 'completed', execution_id: id })
     await expect(store.dispatchDlq(second.job_id)).rejects.toThrow('Only a pending DLQ job can be dispatched')
 
     const at = new Date(Date.now() + 3_600_000).toISOString()
-    await act(async () => store.scheduleDlq('fx_rates_ingest', { day: 'x' }, at, 'upstream late'))
-    expect(state().dlq.at(-1)).toMatchObject({ pipeline_name: 'fx_rates_ingest', scheduled_for: at, reason: 'upstream late', job_payload: { day: 'x' } })
-    await expect(store.scheduleDlq('nope', {}, at, '')).rejects.toThrow("Pipeline 'nope' not found (404)")
+    await act(async () => store.scheduleDlq('fx_rates_ingest', { day: 'x' }, at, { rate_limit: 5, record_rate_limit: null, reason: 'upstream late' }))
+    expect(state().dlq.at(-1)).toMatchObject({ pipeline_name: 'fx_rates_ingest', scheduled_for: at, reason: 'upstream late', rate_limit: 5, record_rate_limit: null, job_payload: { day: 'x' } })
+    await expect(store.scheduleDlq('nope', {}, at, NO_OPTIONS)).rejects.toThrow("Pipeline 'nope' not found (404)")
   })
 
   it('moves runs forward every 2 s while the tab is visible', async () => {
@@ -324,7 +326,7 @@ describe('the mock stand-in', () => {
     const { store, state } = await mockStore()
     let id = ''
     await act(async () => {
-      id = await store.runPipeline('contact_dedup', { records: [{ id: 1 }] }, { mode: 'local', rate_limit: null })
+      id = await store.runPipeline('contact_dedup', { records: [{ id: 1 }] }, { mode: 'local', ...NO_OPTIONS })
     })
 
     await act(async () => vi.advanceTimersByTimeAsync(2_100 * 60))
@@ -412,12 +414,12 @@ describe('the live store', () => {
     const { store, api, state } = await liveStore()
     let id = ''
     await act(async () => {
-      id = await store.runPipeline('orders_sync', { region: 'eu' }, { mode: 'local', rate_limit: null })
+      id = await store.runPipeline('orders_sync', { region: 'eu' }, { mode: 'local', ...NO_OPTIONS })
     })
     expect(id).toMatch(/^e-new-/)
     expect(state().executions[0].execution_id).toBe(id)
     expect(api.sent('POST', /\/run$/)[0].query).toEqual({ mode: 'local', region: 'eu' })
-    await expect(store.runPipeline('nope', {}, { mode: 'local', rate_limit: null })).rejects.toThrow("Pipeline 'nope' not found (404)")
+    await expect(store.runPipeline('nope', {}, { mode: 'local', ...NO_OPTIONS })).rejects.toThrow("Pipeline 'nope' not found (404)")
   })
 
   it('pauses and resumes schedules and DLQ jobs through the API', async () => {
@@ -436,8 +438,9 @@ describe('the live store', () => {
     await act(async () => store.cancelDlq('8'))
     expect(state().archive.find((a) => a.job_id === '8')?.outcome).toBe('cancelled')
 
-    await act(async () => store.scheduleDlq('orders_sync', { region: 'us' }, new Date(Date.now() + 60_000).toISOString(), 'ignored'))
-    expect(api.sent('POST', /\/dlq\/schedule$/)[0].body).toMatchObject({ pipeline_name: 'orders_sync', job_payload: { region: 'us' } })
+    await act(async () => store.scheduleDlq('orders_sync', { region: 'us' }, new Date(Date.now() + 60_000).toISOString(), { rate_limit: null, record_rate_limit: 90, reason: 'late' }))
+    expect(api.sent('POST', /\/dlq\/schedule$/)[0].body).toMatchObject({ pipeline_name: 'orders_sync', job_payload: { region: 'us' }, record_rate_limit: 90, reason: 'late' })
+    expect(state().dlq[0]).toMatchObject({ rate_limit: null, record_rate_limit: 90, reason: 'late' })
   })
 
   it('says so when a dispatched DLQ job started no run', async () => {

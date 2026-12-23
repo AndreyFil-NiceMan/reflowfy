@@ -20,6 +20,10 @@ class DLQJobResponse(Answer):
     status: str = one_of(DLQStatus.ALL, "pending, completed or cancelled")
     retry_count: int
     max_retries: int
+    # What its run starts with (a limit of None: the pipeline's own; 0: no limit).
+    rate_limit: Optional[float] = None
+    record_rate_limit: Optional[float] = None
+    reason: Optional[str] = None
     error_message: Optional[str] = None
     created_at: datetime
     updated_at: Optional[datetime] = None

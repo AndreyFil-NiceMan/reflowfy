@@ -1,6 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CircleAlert, CircleCheck, CornerDownLeft, Search, X } from 'lucide-react'
+import { CircleAlert, CircleCheck, CornerDownLeft, Maximize2, Minimize2, Search, X } from 'lucide-react'
 import { useStore } from '../api/store'
 import { shortId } from '../lib/format'
 
@@ -107,33 +107,150 @@ export function Dialog({
   )
 }
 
+// ---- Drawer (a sheet from the right, as wide as the reader wants it) --------------------------
+
+const DRAWER_KEY = 'reflowfy.drawer'
+const DRAWER_WIDTH = 720
+// The same limits as `.drawer` in index.css, which holds the drawer to them whatever width is asked for.
+const DRAWER_MIN = 400
+const DRAWER_PAGE_STRIP = 64
+
+/** `width` is the one the reader chose, kept as it is while the window is too small for it. */
+interface DrawerSize {
+  width: number
+  expanded: boolean
+}
+
+function savedSize(): DrawerSize | null {
+  try {
+    const { width, expanded } = JSON.parse(localStorage.getItem(DRAWER_KEY) ?? '{}') as Partial<DrawerSize>
+    return Number.isFinite(width) ? { width: width!, expanded: expanded === true } : null
+  } catch {
+    return null
+  }
+}
+
+function saveSize(size: DrawerSize) {
+  try {
+    localStorage.setItem(DRAWER_KEY, JSON.stringify(size))
+  } catch {
+    // No storage: the width lasts as long as this page.
+  }
+}
+
+function onWindowResize(changed: () => void) {
+  window.addEventListener('resize', changed)
+  return () => window.removeEventListener('resize', changed)
+}
+
 export function Drawer({ open, onClose, title, sub, children }: { open: boolean; onClose: () => void; title: ReactNode; sub?: ReactNode; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  const [size, setSize] = useState<DrawerSize>(() => savedSize() ?? { width: DRAWER_WIDTH, expanded: false })
+  const [wasOpen, setWasOpen] = useState(open)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    // Another drawer may have been resized since.
+    if (open) setSize((s) => savedSize() ?? s)
+  }
+  const max = Math.max(DRAWER_MIN, useSyncExternalStore(onWindowResize, () => window.innerWidth) - DRAWER_PAGE_STRIP)
+  const clamp = (width: number) => Math.round(Math.min(max, Math.max(DRAWER_MIN, width)))
+  const width = size.expanded ? max : clamp(size.width)
+
+  const resize = useCallback((next: DrawerSize) => {
+    setSize(next)
+    saveSize(next)
+  }, [])
+
+  // While the edge is dragged the width goes straight to the element, so nothing in the drawer
+  // renders again; it becomes state when the drag ends.
+  const drag = useRef<{ fromX: number; fromWidth: number; width: number | null } | null>(null)
+  const endDrag = useCallback(() => {
+    const dragged = drag.current?.width
+    drag.current = null
+    ref.current?.removeAttribute('data-resizing')
+    if (dragged != null) resize({ width: dragged, expanded: false })
+  }, [resize])
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    e.currentTarget.setPointerCapture(e.pointerId)
+    drag.current = { fromX: e.clientX, fromWidth: width, width: null }
+    ref.current!.setAttribute('data-resizing', '')
+  }
+  const onPointerMove = (e: PointerEvent) => {
+    const d = drag.current
+    if (!d || (d.width === null && e.clientX === d.fromX)) return
+    d.width = clamp(d.fromWidth + d.fromX - e.clientX)
+    ref.current!.style.width = `${d.width}px`
+  }
+  const onKeyDown = (e: KeyboardEvent) => {
+    const step = e.shiftKey ? 100 : 20
+    const to = { ArrowLeft: width + step, ArrowRight: width - step, Home: DRAWER_MIN, End: max }[e.key]
+    if (to === undefined) return
+    e.preventDefault()
+    resize({ width: clamp(to), expanded: false })
+  }
+
   useEffect(() => {
     const d = ref.current
     if (!d) return
-    if (open && !d.open) d.showModal()
-    if (!open && d.open) d.close()
-  }, [open])
+    if (open && !d.open) {
+      d.showModal()
+      closeButton.current?.focus()
+    }
+    if (!open) {
+      endDrag() // Esc in the middle of a drag
+      if (d.open) d.close()
+    }
+  }, [open, endDrag])
   const backdrop = useBackdrop(ref, onClose)
   return (
     <dialog
       ref={ref}
       className="drawer"
+      style={{ width: size.expanded ? '100vw' : size.width }}
       aria-labelledby="drawer-title"
       onClose={onClose}
       {...backdrop}
     >
       {open && (
         <>
+          <div
+            className="drawer-handle"
+            role="separator"
+            tabIndex={0}
+            aria-label="Resize panel"
+            aria-orientation="vertical"
+            aria-valuenow={width}
+            aria-valuemin={DRAWER_MIN}
+            aria-valuemax={max}
+            aria-valuetext={`${width} pixels wide`}
+            title="Drag to resize, double-click to reset"
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onLostPointerCapture={endDrag}
+            onDoubleClick={() => resize({ width: DRAWER_WIDTH, expanded: false })}
+            onKeyDown={onKeyDown}
+          />
           <div className="drawer-head">
             <div style={{ minWidth: 0 }}>
               <h2 id="drawer-title">{title}</h2>
               {sub && <div className="dim" style={{ marginTop: 4, fontSize: 13 }}>{sub}</div>}
             </div>
-            <button className="btn btn-ghost btn-icon" style={{ marginLeft: 'auto' }} onClick={onClose} aria-label="Close">
-              <X size={18} />
-            </button>
+            <div className="drawer-tools">
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon drawer-expand"
+                onClick={() => resize({ ...size, expanded: !size.expanded })}
+                aria-label={size.expanded ? 'Restore panel width' : 'Expand panel'}
+                title={size.expanded ? 'Restore panel width' : 'Expand panel'}
+              >
+                {size.expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+              </button>
+              <button ref={closeButton} type="button" className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Close">
+                <X size={18} />
+              </button>
+            </div>
           </div>
           <div className="drawer-body">{children}</div>
         </>

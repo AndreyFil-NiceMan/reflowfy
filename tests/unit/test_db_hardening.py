@@ -144,7 +144,10 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
             "records_skipped",
             "records_deduplicated",
             "no_data",
+            "reason",
         ],
+        "dlq_jobs": ["id", "rate_limit", "record_rate_limit", "reason"],
+        "dlq_jobs_archive": ["id", "rate_limit", "record_rate_limit", "reason"],
         "pipeline_schedules": ["pipeline_name", "paused", "paused_at", "paused_reason"],
         "pipeline_starts": ["execution_id", "records_count", "updated_at", "traceparent"],
         "analytics_sync_state": ["stream", "last_error_type", "last_error_stream", "last_error_at"],
@@ -347,6 +350,19 @@ def test_a_missing_console_column_is_added_alone_with_a_lock_timeout(monkeypatch
         f"ALTER TABLE executions ADD COLUMN IF NOT EXISTS {ddl}"
     ]
     assert "lock_timeout" in engine.statements[adds[0] - 1]
+
+
+def test_a_missing_run_reason_column_is_added_to_each_table(monkeypatch):
+    """An upgrade finds none of the three tables with it (_patch drops it from each)."""
+    engine = _FakeEngine()
+    _patch(monkeypatch, engine, missing="reason")
+
+    database._apply_column_migrations()
+
+    assert [s for s in engine.statements if "ADD COLUMN" in s] == [
+        f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS reason TEXT"
+        for table in ("executions", "dlq_jobs", "dlq_jobs_archive")
+    ]
 
 
 def _events(caplog: Any, event: str) -> List[Any]:

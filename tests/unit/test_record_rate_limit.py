@@ -206,6 +206,16 @@ def test_the_run_override_saved_at_creation_wins(db, monkeypatch) -> None:
     assert db.query(Execution).one().to_dict()["record_rate_limit"] == 30.0
 
 
+@pytest.mark.parametrize("saved, runs_at", [(None, 6000.0), (30.0, 30.0), (0, None)])
+def test_the_job_rate_saved_at_creation_wins_too(db, monkeypatch, saved, runs_at) -> None:
+    """The DLQ and start_pipeline save their rate on the execution; planning wrote the
+    pipeline's own over it."""
+    pipeline = _RecordRatePipeline()
+    monkeypatch.setattr(pipeline, "rate_limit", 6000)
+    _plan(db, monkeypatch, pipeline, rate_limit=saved)
+    assert db.query(Execution).one().rate_limit == runs_at
+
+
 def test_no_record_limit_leaves_the_jobs_as_they_were(db, monkeypatch) -> None:
     _plan(db, monkeypatch, _RecordRatePipeline(), record_rate_limit=0)
     assert db.query(Execution).one().record_rate_limit is None

@@ -30,12 +30,12 @@ run it before `python -m build`. A wheel built without it has no `/ui`, and the 
 | --- | --- |
 | `#/` Overview | Service strip, **run timeline** (6 h + next hour), **Now running**, throughput with 24 h totals, **Next scheduled runs**, needs attention, failures by error type, recently finished |
 | `#/executions` | Every run: state filter with counts, search, pipeline, trigger and time range filters, sortable columns, paging |
-| `#/executions/:id` | Kibana link, "synced Ns ago" once finished; job flow, checkpoints, in-flight capacity, rate limit, job_retry; tabs for jobs, errors (grouped, retry by error text), child pipelines (lineage), params, lifecycle hooks; job drawer (trace waterfall when kept, v2 job message, worker log, Kibana link); pause, resume, retry failed, cancel, force fail |
+| `#/executions/:id` | Kibana link, "synced Ns ago" once finished; job flow, checkpoints, in-flight capacity, rate limit, job_retry; tabs for jobs, errors (grouped, retry by error text), child pipelines (lineage), params, lifecycle hooks; job drawer (trace waterfall when kept, v2 job message, worker log, Kibana link); why it was started; send to the DLQ with its params and limits; pause, resume, retry failed, cancel, force fail |
 | `#/pipelines` | The registry by folder, each with its station plate, last run and schedule |
 | `#/pipelines/:name` | What a job does, **history** (slowest steps, jobs per day, top errors), parameters, settings, schedules with pause and resume, recent runs |
-| `#/pipelines/:name/run` | Typed parameter form, pushed records for a PushPipeline, mode, rate-limit override, "run later" into the DLQ, the request it would send |
+| `#/pipelines/:name/run` | Typed parameter form, pushed records for a PushPipeline, mode, job and record rate limits, a reason, "run later" into the DLQ, the request it would send |
 | `#/schedules` | Next scheduled runs with countdowns; pause and resume per schedule or per pipeline, with a reason |
-| `#/dlq` | Runs queued for later, and the archive; run now, cancel, queue a run |
+| `#/dlq` | Runs queued for later, and the archive; run now, cancel, queue a run (from nothing, an execution or an archived run) with its params, limits and reason |
 | `#/errors` | Error types across pipelines: failed jobs vs failures, trend, first/last seen, a failing job to open (`/analytics/…/errors`) |
 | `#/system` | Service health, history sync lag per stream, each process's CPU, memory and dropped log lines (`/analytics/status`, `/analytics/system`) |
 | `#/sign-in` | The one API token, kept in session storage |
@@ -107,7 +107,7 @@ npm run test:e2e       # build, then the browser tests: Playwright (tests/e2e)
     - `error_pipeline_test`: errors, retry;
     - `e2e_push_pipeline_test`: a push run;
     - `e2e_scheduled_pause_test`: pause and resume of a schedule;
-    - plus a DLQ round trip, and the console as the API itself serves it at `/ui` (the build
+    - plus a DLQ round trip, a run with a reason and a record limit sent to the DLQ again, and the console as the API itself serves it at `/ui` (the build
       in the wheel, under its strict Content-Security-Policy).
 
     It skips when no API answers. Start the stack with `./scripts/e2e_dev.sh up` from the repo

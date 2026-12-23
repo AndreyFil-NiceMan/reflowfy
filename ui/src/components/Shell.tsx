@@ -21,29 +21,7 @@ import { CommandPalette } from './overlays'
 import { GuideLesson, GuideMenu } from './Guide'
 import { guideMarks, markGuide, type Lesson } from '../lib/guide'
 import { TOKEN_KEY } from '../api/client'
-import { Empty, Skeleton, useNow } from './bits'
-
-function Clock() {
-  const now = useNow(1000)
-  const d = new Date(now)
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mm = String(d.getMinutes()).padStart(2, '0')
-  const ss = String(d.getSeconds()).padStart(2, '0')
-  return (
-    <div>
-      <div className="clock num" aria-label={`Local time ${hh}:${mm}`}>
-        {hh}:{mm}
-        <span className="clock-sec">:{ss}</span>
-      </div>
-      <div className="clock-bar" aria-hidden="true">
-        <span style={{ width: `${(d.getSeconds() / 59) * 100}%` }} />
-      </div>
-      <div className="clock-date">
-        {d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}
-      </div>
-    </div>
-  )
-}
+import { Empty, Skeleton } from './bits'
 
 /** Is the page ready to show? Every list has been read, or the page says for itself what is loading:
  * settings always, the runs (shown while the catalog is slow) once it is known where they are read. */
@@ -82,6 +60,7 @@ export function Shell() {
   const version = useStore((s) => s.config?.version)
   const pollError = useStore((s) => s.poll_error)
   const read = useStore((s) => s.loaded)
+  const stale = read && Boolean(pollError)
   // Unknown (the demo, or a token still to be given): offered, as the way to the sign-in page.
   const auth = useStore((s) => s.config?.auth)
 
@@ -170,24 +149,25 @@ export function Shell() {
             </Link>
           )}
         </nav>
-        <div className="rail-foot">
-          <Clock />
-          {failing > 0 && (
-            <Link to="/executions?state=failed" className="board-link" style={{ marginTop: 12 }}>
-              <span className="nav-count alert" style={{ marginLeft: 0 }}>{failing}</span> failed in the last 6 h
-            </Link>
-          )}
-          {source === 'mock' && (
-            <p className="mock-flag">
-              <b>Mock data.</b> There is no API behind this page, so every pipeline, number and error here is synthetic.
-            </p>
-          )}
-          {read && pollError && (
-            <p className="mock-flag" role="status">
-              <b>Not updating.</b> {pollError}. Showing the last answer.
-            </p>
-          )}
-        </div>
+        {(failing > 0 || source === 'mock' || stale) && (
+          <div className="rail-foot">
+            {failing > 0 && (
+              <Link to="/executions?state=failed" className="board-link">
+                <span className="nav-count alert" style={{ marginLeft: 0 }}>{failing}</span> failed in the last 6 h
+              </Link>
+            )}
+            {source === 'mock' && (
+              <p className="mock-flag">
+                <b>Mock data.</b> There is no API behind this page, so every pipeline, number and error here is synthetic.
+              </p>
+            )}
+            {stale && (
+              <p className="mock-flag" role="status">
+                <b>Not updating.</b> {pollError}. Showing the last answer.
+              </p>
+            )}
+          </div>
+        )}
       </aside>
       <div className="main">
         <header className="topbar">

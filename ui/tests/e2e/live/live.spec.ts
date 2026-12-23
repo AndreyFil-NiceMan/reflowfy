@@ -125,7 +125,7 @@ test('the executions list is the manager’s: its filters, and pages on its curs
 
 test('a run is paused, resumed and cancelled from the console', async ({ page }) => {
   await startRun(page, 'e2e_slow_rate', async (p) => {
-    await p.getByLabel(/^Rate limit/).fill('2')
+    await p.getByLabel(/^Job rate limit/).fill('2')
   })
   const pause = page.getByRole('button', { name: 'Pause' })
   await expect(pause).toBeVisible()
@@ -201,18 +201,48 @@ test('a run queued for later sits in the DLQ until it is cancelled', async ({ pa
   await open(page, '/pipelines/e2e_ui_gateway/run')
   await page.getByLabel(/Run later instead/).check()
   await page.getByLabel('Start at').fill('2099-01-01T09:00')
-  // The API keeps no note on a DLQ run, so the live form asks for none.
-  await expect(page.getByLabel(/^Note/)).toHaveCount(0)
+  await page.getByLabel(/^Record rate limit/).fill('600')
+  await page.getByLabel(/^Reason/).fill('browser test: later')
   await page.getByRole('button', { name: 'Queue run' }).click()
   await titled(page, 'DLQ')
   const row = page.getByRole('row', { name: /1 Jan 09:00.*e2e_ui_gateway/ }).first()
-  await expect(row).toBeVisible()
+  await expect(row).toContainText('600 records / min')
+  await expect(row).toContainText('browser test: later')
 
   await row.getByRole('button', { name: 'Cancel…' }).click()
   await page.getByRole('dialog', { name: 'Cancel this queued run?' }).getByRole('button', { name: /Cancel/ }).last().click()
   await expect(page.getByText('cancelled and archived')).toBeVisible()
   await page.getByRole('tab', { name: /Archive/ }).click()
   await expect(page.getByRole('row', { name: /e2e_ui_gateway/ }).first()).toContainText(/cancel/i)
+})
+
+test('a run keeps its reason and record limit, and is sent to the DLQ again with them', async ({ page }) => {
+  const reason = `browser test ${Date.now()}`
+  await startRun(page, 'e2e_ui_gateway', async (p) => {
+    await p.getByLabel(/^Record rate limit/).fill('6000')
+    await p.getByLabel(/^Reason/).fill(reason)
+  })
+  await expect(header(page)).toContainText(`Reason: ${reason}`)
+  await expect(page.getByRole('region', { name: 'Jobs', exact: true })).toContainText('6,000 records / min')
+  await expect(header(page)).toContainText('Completed', { timeout: 30_000 })
+
+  await page.getByRole('button', { name: /Send to DLQ/ }).click()
+  const panel = page.getByRole('dialog', { name: 'Send to the DLQ' })
+  await expect(panel.getByLabel(/^Record rate limit/)).toHaveValue('6000')
+  await panel.getByLabel('Start at').fill('2099-01-02T09:00')
+  await panel.getByLabel(/^Reason/).fill(`${reason} again`)
+  await panel.getByRole('button', { name: 'Queue run' }).click()
+  await expect(page.getByText(/e2e_ui_gateway queued for/)).toBeVisible()
+
+  // Started from the queue, the new run has the limit and the reason it was queued with.
+  await open(page, '/dlq')
+  const row = page.getByRole('row').filter({ hasText: `${reason} again` })
+  await expect(row).toContainText('6,000 records / min')
+  await row.getByRole('button', { name: 'Run now' }).click()
+  await page.getByRole('link', { name: 'Open execution' }).click()
+  await expect(header(page)).toContainText(`Reason: ${reason} again`)
+  await expect(header(page)).toContainText('Started from the DLQ')
+  await expect(page.getByRole('region', { name: 'Jobs', exact: true })).toContainText('6,000 records / min')
 })
 
 test('the system page reads the manager’s health', async ({ page }) => {
