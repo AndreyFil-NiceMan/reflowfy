@@ -8,10 +8,12 @@ import tempfile
 import typer
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import List, Optional, Tuple
 from urllib.parse import urlparse
 
 import reflowfy
+from reflowfy.cli.helm_values import HelmValues, fail, hide_secrets, storage_bytes
 from reflowfy.cli.utils import ask_cluster, console, get_helm_chart_path, require_tool
 from reflowfy.cli.project import RELEASE, image_repository, require_registry
 
@@ -23,63 +25,26 @@ class Platform(str, Enum):
     kubernetes = "kubernetes"  # Rancher (RKE2, K3s) or any other cluster: an Ingress
 
 
-def _is_secret_key(key: str) -> bool:
-    """A key whose value is a credential: judged by its last part, so the *name* of a
-    secret (``existingSecret``, ``imagePullSecrets[0].name``) stays an argument —
-    a ``[0]`` index in a values file would not be a list index."""
-    leaf = key.rsplit(".", 1)[-1].lower()
-    return "password" in leaf or "token" in leaf
+def existing_database_disk(namespace: str) -> Optional[Tuple[str, str]]:
+    """The disk size and storage class the release's PostgreSQL was created with; None when it
+    has none yet.
 
-
-def split_secrets(cmd: List[str]) -> Tuple[List[str], Dict[str, Any]]:
-    """The helm command without its secret ``--set`` pairs, and those as nested values.
-
-    A ``--set kafka.sasl.password=…`` argument is visible to every user of the machine
-    (``ps``, ``/proc/<pid>/cmdline``) while helm runs; a values file readable only by
-    its owner is not. ``a.b.c=v`` becomes ``{"a": {"b": {"c": "v"}}}``, the value kept
-    a string (as ``--set-string``: a password of digits must not become a number).
-    """
-    public: List[str] = []
-    values: Dict[str, Any] = {}
-    i = 0
-    while i < len(cmd):
-        arg = cmd[i]
-        nxt = cmd[i + 1] if i + 1 < len(cmd) else ""
-        key, sep, value = nxt.partition("=")
-        if arg == "--set" and sep and value and _is_secret_key(key):
-            node = values
-            *parents, leaf = key.split(".")
-            for part in parents:
-                node = node.setdefault(part, {})
-            node[leaf] = value
-            i += 2
-            continue
-        public.append(arg)
-        i += 1
-    return public, values
-
-
-#: A Kubernetes storage size such as 10Gi or 500M.
-_QUANTITY = re.compile(r"\d+(\.\d+)?([EPTGMk]|[EPTGMK]i)?")
-
-
-def existing_database_disk(namespace: str) -> Optional[str]:
-    """The disk size the release's PostgreSQL was created with; None when it has none yet.
-
-    Kubernetes refuses any other size on an existing StatefulSet, so a new default in the chart
+    Kubernetes refuses to change either on an existing StatefulSet, so a new default in the chart
     (1Gi until 1.1.16, 10Gi since) made the upgrade fail half way. Read from the cluster, not
     from Helm: after such a failure Helm's last release names the size that was refused.
     """
+    spec = ".spec.volumeClaimTemplates[0].spec"
     console.print("🔎 Looking for an existing database...", style="dim")
     answer, problem = ask_cluster(
         ["get", "statefulset", f"{RELEASE}-postgresql", "-n", namespace, "--ignore-not-found"]
-        + ["-o", "jsonpath={.spec.volumeClaimTemplates[0].spec.resources.requests.storage}"]
+        + ["-o", f"jsonpath={{{spec}.resources.requests.storage}} {{{spec}.storageClassName}}"]
     )
     if answer == "":
         return None
     if answer is not None:
-        if _QUANTITY.fullmatch(answer):
-            return answer
+        size, _, storage_class = answer.partition(" ")
+        if storage_bytes(size) is not None and re.fullmatch(r"[a-z0-9.-]*", storage_class):
+            return size, storage_class
         problem = f"unexpected answer: {answer[:80]}"
     console.print(
         f"⚠️  Could not check for an existing database ({problem}). If this release has one with "
@@ -88,6 +53,59 @@ def existing_database_disk(namespace: str) -> Optional[str]:
         markup=False,
     )
     return None
+
+
+def keep_database_disk(values: HelmValues, namespace: str) -> None:
+    """Send the existing database's disk settings, or exit 1 before anything changes when the
+    project asks for others."""
+    disk = existing_database_disk(namespace)
+    if disk is None:
+        return
+    size, storage_class = disk
+    prefix = "postgresql.primary.persistence"
+    asked_class = values.get(f"{prefix}.storageClass")
+    if asked_class and asked_class not in (storage_class, "" if storage_class else "-"):
+        fail(
+            f"The database's disk is on storage class {storage_class or '(none)'}, and Kubernetes "
+            f"cannot move it to {asked_class}. Remove {prefix}.storageClass, or move the data to "
+            "a new database."
+        )
+    asked = str(values.get(f"{prefix}.size") or size)
+    wanted, has = storage_bytes(asked), storage_bytes(size)
+    if wanted is None or has is None:
+        fail(f"{prefix}.size: {asked} is not a disk size such as 10Gi.")
+    elif wanted < has:
+        fail(
+            f"The database's disk is {size} and cannot shrink to {asked}. Set {prefix}.size to "
+            f"{size}, or remove it to keep the disk as it is."
+        )
+    elif wanted > has:
+        request = json.dumps({"spec": {"resources": {"requests": {"storage": asked}}}})
+        fail(
+            f"The database's disk is {size}. Helm cannot grow it to {asked}: do it once by hand, "
+            "if its storage class allows it, then deploy again. The database keeps running.\n"
+            f"   kubectl patch pvc data-{RELEASE}-postgresql-0 -n {namespace} -p '{request}'\n"
+            f"   kubectl delete statefulset {RELEASE}-postgresql -n {namespace} --cascade=orphan\n"
+            f"To keep the disk as it is, set {prefix}.size to {size} or remove it."
+        )
+    console.print(f"💾 Keeping the database's {size} disk", style="blue")
+    values.put(f"{prefix}.size", size)
+    if storage_class:
+        values.put(f"{prefix}.storageClass", storage_class)
+
+
+def show_plan(values: HelmValues, command: List[str]) -> None:
+    """`--dry-run`: the settings sent and where each comes from, then what Helm would install."""
+    console.print("\n📋 [bold]Settings of this deploy:[/bold]")
+    for line in values.report():
+        console.print(f"  {line}", markup=False, highlight=False, soft_wrap=True)
+    rendered = subprocess.run(command, capture_output=True, text=True)
+    if rendered.returncode != 0:
+        fail(f"Helm could not render the chart:\n{rendered.stderr.strip()}")
+    console.print("\n📦 [bold]What would be installed:[/bold]")
+    # Not through the console: it would wrap the YAML.
+    typer.echo(hide_secrets(rendered.stdout))
+    console.print("✅ Dry run: nothing was changed", style="green")
 
 
 def create_routes(namespace: str) -> None:
@@ -157,6 +175,26 @@ def register(app: typer.Typer) -> None:
 
     @app.command()
     def deploy(
+        ctx: typer.Context,
+        values_files: List[Path] = typer.Option(
+            [],
+            "--values",
+            "-f",
+            help=(
+                "A file of chart settings, read after deploy/values.yaml, which is always read "
+                "when the project has it (repeatable; the last one wins)"
+            ),
+        ),
+        set_options: List[str] = typer.Option(
+            [],
+            "--set",
+            help="One chart setting, e.g. --set worker.resources.limits.memory=4Gi; beats everything else (repeatable)",
+        ),
+        dry_run: bool = typer.Option(
+            False,
+            "--dry-run",
+            help="Show every setting, where it comes from and what would be installed; change nothing",
+        ),
         platform: Platform = typer.Option(
             Platform.openshift,
             "--platform",
@@ -353,7 +391,8 @@ def register(app: typer.Typer) -> None:
         --platform openshift (the default) also creates Routes with oc. --platform kubernetes is for
         Rancher or any other cluster: it uses the cluster kubectl is logged in to and needs no oc.
 
-        Reads configuration from .env file if present. Command-line options override .env values.
+        Any setting of the chart can go in deploy/values.yaml. It beats .env; an option typed here
+        beats both, and --set beats everything.
         """
         from rich.panel import Panel
 
@@ -363,15 +402,23 @@ def register(app: typer.Typer) -> None:
         kafka_group_id = kafka_group_id or "reflowfy-workers"
 
         registry = require_registry(registry)
+        values = HelmValues(ctx, values_files, set_options)
 
-        if not kafka:
+        if not values.get("kafka.external.bootstrapServers", kafka, "kafka"):
             console.print(
                 "❌ Kafka is required. Set --kafka or KAFKA_BOOTSTRAP_SERVERS in .env", style="red"
             )
             raise typer.Exit(code=1)
 
         # Kafka SASL: when enabled and not using an existing secret, the chart needs a password
-        if kafka_sasl and not kafka_existing_secret and not kafka_password:
+        kafka_sasl = values.flag("kafka.sasl.enabled", kafka_sasl, "kafka_sasl")
+        if (
+            kafka_sasl
+            and not values.get(
+                "kafka.sasl.existingSecret", kafka_existing_secret, "kafka_existing_secret"
+            )
+            and not values.get("kafka.sasl.password", kafka_password, "kafka_password")
+        ):
             console.print(
                 "❌ Kafka SASL is enabled but no password was provided. "
                 "Set --kafka-password / KAFKA_SASL_PASSWORD, supply --kafka-existing-secret, "
@@ -380,6 +427,7 @@ def register(app: typer.Typer) -> None:
             )
             raise typer.Exit(code=1)
 
+        deploy_postgres = values.flag("postgresql.enabled", deploy_postgres, "deploy_postgres")
         if platform is Platform.kubernetes and deploy_postgres and pg_route:
             console.print(
                 "❌ --pg-route creates an OpenShift Route, which this platform does not have. Use "
@@ -402,6 +450,9 @@ def register(app: typer.Typer) -> None:
                 style="red",
             )
             raise typer.Exit(code=1)
+        api_host = values.get("ingress.apiHost", api_host, "api_host")
+        manager_host = values.get("ingress.managerHost", manager_host, "manager_host")
+        tls_secret = values.get("ingress.tlsSecret", ingress_tls_secret, "ingress_tls_secret")
         if any(ingress.values()) and not (api_host or manager_host):
             console.print(
                 "❌ An Ingress needs a host: add --api-host and/or --manager-host "
@@ -425,107 +476,82 @@ def register(app: typer.Typer) -> None:
             console.print(f"❌ {e}", style="red")
             raise typer.Exit(code=1)
 
-        # Construct Helm command
-        cmd = [
-            "helm",
-            "upgrade",
-            "--install",
-            RELEASE,
-            str(chart_path),
-            "--namespace",
-            namespace,
-            "--set",
-            f"api.image.repository={image_repository(registry, project, 'api')}",
-            "--set",
-            f"reflowManager.image.repository={image_repository(registry, project, 'reflow-manager')}",
-            "--set",
-            f"worker.image.repository={image_repository(registry, project, 'worker')}",
-            "--set",
-            f"api.image.tag={image_tag}",
-            "--set",
-            f"reflowManager.image.tag={image_tag}",
-            "--set",
-            f"worker.image.tag={image_tag}",
-            "--set",
-            "api.image.pullPolicy=Always",
-            "--set",
-            "reflowManager.image.pullPolicy=Always",
-            "--set",
-            "worker.image.pullPolicy=Always",
-            # Fresh timestamp on every deploy mutates the pod template so K8s rolls
-            # the deployments even when the image tag is unchanged (pulls latest image).
-            "--set",
-            f"deployTimestamp={datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
-            "--set",
-            "kafka.external.bootstrapServers=" + kafka.replace(",", "\\,"),
-            "--set",
-            f"kafka.topic={kafka_topic}",
-            "--set",
-            f"kafka.groupId={kafka_group_id}",
-            "--set",
-            f"kafka.sasl.enabled={'true' if kafka_sasl else 'false'}",
-            "--set",
-            f"busybox.image={busybox_image}",
-            "--set",
-            "api.service.type=ClusterIP",
-            "--set",
-            "reflowManager.service.type=ClusterIP",
-        ]
+        typed = [name for name in ("registry", "project", "namespace") if values.typed(name)]
+        images_from = typed[0] if typed else "registry"
+        for service, key in (
+            ("api", "api"),
+            ("reflow-manager", "reflowManager"),
+            ("worker", "worker"),
+        ):
+            repository = image_repository(registry, project, service)
+            values.put(f"{key}.image.repository", repository, images_from)
+            values.put(f"{key}.image.tag", image_tag, "tag")
+            values.put(f"{key}.image.pullPolicy", "Always")
+        # Fresh timestamp on every deploy mutates the pod template so K8s rolls
+        # the deployments even when the image tag is unchanged (pulls latest image).
+        values.put("deployTimestamp", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        if kafka:
+            values.put("kafka.external.bootstrapServers", kafka, "kafka")
+        values.put("kafka.topic", kafka_topic, "kafka_topic")
+        values.put("kafka.groupId", kafka_group_id, "kafka_group_id")
+        values.put("busybox.image", busybox_image, "busybox_image")
+        values.put("api.service.type", "ClusterIP")
+        values.put("reflowManager.service.type", "ClusterIP")
+        values.put_env_settings()
 
         if platform is Platform.kubernetes:
             # OpenShift gives every pod an fsGroup; elsewhere the volume stays root's and
             # PostgreSQL, which is not root, cannot create its data directory.
-            cmd.extend(["--set", "postgresql.primary.podSecurityContext.enabled=true"])
-            for key, value in ingress.items():
+            values.put("postgresql.primary.podSecurityContext.enabled", "true")
+            for key, value, option in (
+                ("apiHost", ingress["apiHost"], "api_host"),
+                ("managerHost", ingress["managerHost"], "manager_host"),
+                ("className", ingress["className"], "ingress_class"),
+                ("tlsSecret", ingress["tlsSecret"], "ingress_tls_secret"),
+            ):
                 if value:
-                    cmd.extend(["--set", f"ingress.{key}={value}"])
+                    values.put(f"ingress.{key}", value, option)
 
         # Image pull secret
         if image_pull_secret:
-            cmd.extend(["--set", f"global.imagePullSecrets[0].name={image_pull_secret}"])
+            values.put("global.imagePullSecrets[0].name", image_pull_secret, "image_pull_secret")
 
         # Kafka SASL credentials
         if kafka_sasl:
             if kafka_username:
-                cmd.extend(["--set", f"kafka.sasl.username={kafka_username}"])
+                values.put("kafka.sasl.username", kafka_username, "kafka_username")
             if kafka_existing_secret:
-                cmd.extend(["--set", f"kafka.sasl.existingSecret={kafka_existing_secret}"])
+                values.put(
+                    "kafka.sasl.existingSecret", kafka_existing_secret, "kafka_existing_secret"
+                )
             elif kafka_password:
-                cmd.extend(["--set", f"kafka.sasl.password={kafka_password}"])
+                values.put("kafka.sasl.password", kafka_password, "kafka_password")
 
         # PostgreSQL configuration
         if deploy_postgres:
-            cmd.extend(["--set", "postgresql.enabled=true"])
             if postgres_image:
-                # Parse image string into repo and tag
+                repo, _, pg_tag = postgres_image.partition(":")
                 if ":" in postgres_image:
-                    repo, tag = postgres_image.rsplit(":", 1)
-                else:
-                    repo, tag = (
-                        postgres_image,
-                        "latest",
-                    )  # or None/empty if we want to rely on chart default, but chart default is usually set in values.yaml
-
-                cmd.extend(["--set", f"postgresql.image.repository={repo}"])
-                cmd.extend(["--set", f"postgresql.image.tag={tag}"])
-
-                # If a custom repository is provided, clear the registry to prevent prepending specific defaults
-                cmd.extend(["--set", "postgresql.image.registry="])
+                    repo, pg_tag = postgres_image.rsplit(":", 1)
                 # Air-gapped: the TLS copy-certs init container defaults to
                 # bitnami/os-shell on Docker Hub. It only needs sh/cp/chmod, which the
                 # postgres image has, so reuse that image instead of pulling another.
-                cmd.extend(["--set", f"postgresql.volumePermissions.image.repository={repo}"])
-                cmd.extend(["--set", f"postgresql.volumePermissions.image.tag={tag}"])
-                cmd.extend(["--set", "postgresql.volumePermissions.image.registry="])
+                for image in ("postgresql.image", "postgresql.volumePermissions.image"):
+                    values.put(f"{image}.repository", repo, "postgres_image")
+                    values.put(f"{image}.tag", pg_tag or "latest", "postgres_image")
+                    # Else the chart puts its own registry in front of the custom repository
+                    values.put(f"{image}.registry", "", "postgres_image")
                 # Enable insecure images to bypass Bitnami's check for unrecognized images
-                cmd.extend(["--set", "global.security.allowInsecureImages=true"])
+                values.put("global.security.allowInsecureImages", "true", "postgres_image")
 
             # Both the reflowfy user and the postgres superuser default to
             # 'reflowfy' in values.yaml. A Route exposes the whole server, so
             # set them together - otherwise closing one leaves the other open.
             if postgres_password:
-                cmd.extend(["--set", f"postgresql.auth.password={postgres_password}"])
-                cmd.extend(["--set", f"postgresql.auth.postgresPassword={postgres_password}"])
+                values.put("postgresql.auth.password", postgres_password, "postgres_password")
+                values.put(
+                    "postgresql.auth.postgresPassword", postgres_password, "postgres_password"
+                )
 
             # Passthrough Route so external clients (desktop pgAdmin, psql) can
             # reach Postgres. The chart refuses to render this with the default
@@ -540,92 +566,67 @@ def register(app: typer.Typer) -> None:
                     )
                     raise typer.Exit(code=1)
                 console.print("🐘 Exposing PostgreSQL via a passthrough Route", style="blue")
-                cmd.extend(["--set", "postgresql.route.enabled=true"])
+                values.put("postgresql.route.enabled", "true", "pg_route")
                 # The passthrough Route needs a TLS-speaking server. TLS is off by
                 # default so the Postgres pod has no copy-certs init container; turn
                 # it on only here.
-                cmd.extend(["--set", "postgresql.tls.enabled=true"])
+                values.put("postgresql.tls.enabled", "true", "pg_route")
 
-            disk = existing_database_disk(namespace)
-            if disk:
-                console.print(f"💾 Keeping the database's {disk} disk", style="blue")
-                cmd.extend(["--set", f"postgresql.primary.persistence.size={disk}"])
+            keep_database_disk(values, namespace)
         else:
             db_url = os.getenv("DATABASE_URL")
-            if not db_url:
+            if not db_url and not values.get("postgresql.external.host"):
                 console.print(
                     "❌ DATABASE_URL is required when DEPLOY_POSTGRES is false.", style="red"
                 )
                 raise typer.Exit(code=1)
 
             try:
-                url = urlparse(db_url)
-                console.print(
-                    f"🔗 Configuring external PostgreSQL: {url.hostname}:{url.port or 5432}",
-                    style="blue",
-                )
-                cmd.extend(
-                    [
-                        "--set",
-                        "postgresql.enabled=false",
-                        "--set",
-                        f"postgresql.external.host={url.hostname}",
-                        "--set",
-                        f"postgresql.external.port={url.port or 5432}",
-                        "--set",
-                        f"postgresql.external.database={url.path.lstrip('/')}",
-                        "--set",
-                        f"postgresql.external.username={url.username}",
-                        "--set",
-                        f"postgresql.external.password={url.password or ''}",
-                    ]
-                )
+                url = urlparse(db_url or "")
+                external = {
+                    "host": url.hostname,
+                    "port": url.port or 5432,
+                    "database": url.path.lstrip("/"),
+                    "username": url.username,
+                    "password": url.password or "",
+                }
             except Exception as e:
                 console.print(f"❌ Failed to parse DATABASE_URL: {e}", style="red")
                 raise typer.Exit(code=1)
+            if db_url:
+                for key, part in external.items():
+                    values.put(f"postgresql.external.{key}", part, source=".env (DATABASE_URL)")
+            host = values.get("postgresql.external.host", external["host"])
+            port = values.get("postgresql.external.port", external["port"])
+            console.print(f"🔗 Configuring external PostgreSQL: {host}:{port}", style="blue")
 
         # KEDA configuration
+        keda = values.flag("worker.keda.enabled", keda, "keda")
         if keda:
-            cmd.extend(
-                [
-                    "--set",
-                    "worker.keda.enabled=true",
-                    "--set",
-                    f"worker.keda.minReplicaCount={keda_min}",
-                    "--set",
-                    f"worker.keda.maxReplicaCount={keda_max}",
-                    "--set",
-                    f"worker.keda.lagThreshold={keda_lag_threshold}",
-                ]
-            )
+            values.put("worker.keda.minReplicaCount", keda_min, "keda_min")
+            values.put("worker.keda.maxReplicaCount", keda_max, "keda_max")
+            values.put("worker.keda.lagThreshold", keda_lag_threshold, "keda_lag_threshold")
         else:
-            cmd.extend(
-                [
-                    "--set",
-                    "worker.keda.enabled=false",
-                    "--set",
-                    f"worker.replicaCount={workers}",
-                ]
-            )
+            values.put("worker.replicaCount", workers, "workers")
 
         # Observability — forward log-shipping config from .env so prod ships to
         # Elasticsearch. Without these the chart falls back to values.yaml defaults.
-        if log_destination:
-            cmd.extend(["--set", f"observability.logDestination={log_destination}"])
-        if elastic_log_url:
-            cmd.extend(["--set", f"observability.elasticLog.url={elastic_log_url}"])
-        if elastic_log_username:
-            cmd.extend(["--set", f"observability.elasticLog.username={elastic_log_username}"])
-        if elastic_log_password:
-            cmd.extend(["--set", f"observability.elasticLog.password={elastic_log_password}"])
+        for key, value, option in (
+            ("logDestination", log_destination, "log_destination"),
+            ("elasticLog.url", elastic_log_url, "elastic_log_url"),
+            ("elasticLog.username", elastic_log_username, "elastic_log_username"),
+            ("elasticLog.password", elastic_log_password, "elastic_log_password"),
+        ):
+            if value:
+                values.put(f"observability.{key}", value, option)
 
         # The token is a chart value: without one here, the release's token (if any)
         # was dropped and both Routes below answered anyone.
         if api_token_secret:
-            cmd.extend(["--set", f"auth.existingSecret={api_token_secret}"])
+            values.put("auth.existingSecret", api_token_secret, "api_token_secret")
         elif api_token and api_token.strip():
-            cmd.extend(["--set", f"auth.apiToken={api_token.strip()}"])
-        else:
+            values.put("auth.apiToken", api_token.strip(), "api_token")
+        elif not (values.get("auth.existingSecret") or values.get("auth.apiToken")):
             exposure = "is reachable by every pod in the cluster"
             if platform is Platform.openshift:
                 exposure = "exposes both as OpenShift Routes"
@@ -637,13 +638,17 @@ def register(app: typer.Typer) -> None:
                 style="yellow",
             )
 
-        cmd, secret_values = split_secrets(cmd)
-        console.print("\n📋 [bold]Helm Command:[/bold]")
-        shown = cmd + (["-f", "<secret values file>"] if secret_values else [])
-        console.print(" \\\n  ".join(shown), style="cyan")
+        args, secret_values = values.helm_args()
+        verb = ["template"] if dry_run else ["upgrade", "--install"]
+        cmd = ["helm", *verb, RELEASE, str(chart_path), "--namespace", namespace, *args]
+        if not dry_run:
+            console.print("\n📋 [bold]Helm Command:[/bold]")
+            shown = cmd + (["-f", "<secret values file>"] if secret_values else [])
+            console.print(" \\\n  ".join(shown), style="cyan")
 
         require_tool("helm", "deploy the charts")
-        console.print("\n🔧 Running Helm upgrade...", style="yellow")
+        if not dry_run:
+            console.print("\n🔧 Running Helm upgrade...", style="yellow")
         secrets_file: Optional[str] = None
         try:
             if secret_values:
@@ -652,6 +657,9 @@ def register(app: typer.Typer) -> None:
                 with os.fdopen(fd, "w") as handle:
                     json.dump(secret_values, handle)
                 cmd = cmd + ["-f", secrets_file]
+            if dry_run:
+                show_plan(values, cmd)
+                return
             subprocess.run(cmd, check=True)
             console.print("✅ Helm upgrade successful", style="green")
         except subprocess.CalledProcessError:
@@ -669,7 +677,7 @@ def register(app: typer.Typer) -> None:
                 f"""
 🎉 Deployment Complete!
 
-{next_steps(platform, namespace, api_host, manager_host, tls=bool(ingress_tls_secret))}
+{next_steps(platform, namespace, api_host, manager_host, tls=bool(tls_secret))}
 """,
                 style="bold green",
             )

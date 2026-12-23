@@ -69,3 +69,24 @@ def test_upgrading_to_the_running_version_keeps_the_databases_disk(
     assert f"worker.image.tag={manager.http.get('/health').json()['version']}" in ran, ran
     chart = yaml.safe_load((CHART / "values.yaml").read_text())
     assert chart["postgresql"]["primary"]["persistence"]["size"] != "1Gi"
+
+
+def test_the_projects_values_file_reaches_a_deploy_of_the_running_version(
+    project: Any, manager: Manager, tmp_path: Path
+) -> None:
+    """What the file sets is left to it; the images are still this stack's version."""
+    called = tmp_path / "called"
+    env = _tools(tmp_path, helm=f'echo "$@" >> {called}', kubectl="exit 0")
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "deploy/values.yaml").write_text(
+        "worker: {keda: {enabled: true, minReplicaCount: 6}}"
+    )
+    options = "--registry reg.local --kafka k:9092 --no-kafka-sasl --platform kubernetes"
+    result = project.cli(
+        "deploy", *options.split(), cwd=tmp_path, env={**env, "KEDA_MAX_REPLICAS": "6"}
+    )
+    assert result.code == 0, str(result)
+    ran = called.read_text()
+    assert "-f deploy/values.yaml" in ran and "worker.keda.maxReplicaCount=6" in ran, ran
+    assert "minReplicaCount=" not in ran and "worker.keda.enabled=" not in ran, ran
+    assert f"worker.image.tag={manager.http.get('/health').json()['version']}" in ran, ran

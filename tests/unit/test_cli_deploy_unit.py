@@ -101,9 +101,9 @@ BASE = ["--registry", "reg.local", "--kafka", "k1:9092,k2:9092", "--kafka-passwo
 
 def _values_file(cmd: List[str]) -> Dict[str, Any]:
     """The secret values file helm is given (``-f``), read while helm "runs"."""
-    if not cmd or cmd[0] != "helm" or "-f" not in cmd:
+    path = cmd[-1]
+    if cmd[0] != "helm" or cmd[-2:-1] != ["-f"] or "reflowfy-secrets-" not in path:
         return {}
-    path = cmd[cmd.index("-f") + 1]
     return {
         "values_path": path,
         "values": json.loads(Path(path).read_text()),
@@ -479,46 +479,6 @@ class TestExecution:
 
 
 class TestSecretValuesFile:
-    def test_split_secrets_moves_only_secret_set_pairs(self):
-        cmd = [
-            "helm",
-            "upgrade",
-            "--set",
-            "kafka.topic=t",
-            "--set",
-            "kafka.sasl.password=0123",
-            "--set",
-            "auth.ApiToken=tok",
-            "--set",
-            "observability.elasticLog.password=a=b,c",
-            "--set",
-            "postgresql.external.password=",
-            "--set-string",
-            "other.secret=kept",
-            "--set",
-        ]
-        public, values = deploy_mod.split_secrets(cmd)
-        assert public == [
-            "helm",
-            "upgrade",
-            "--set",
-            "kafka.topic=t",
-            "--set",
-            "postgresql.external.password=",  # empty: nothing to hide
-            "--set-string",
-            "other.secret=kept",
-            "--set",  # a trailing flag with nothing after it is left as it was
-        ]
-        assert values == {
-            "kafka": {"sasl": {"password": "0123"}},  # a string, as --set-string
-            "auth": {"ApiToken": "tok"},
-            "observability": {"elasticLog": {"password": "a=b,c"}},
-        }
-
-    def test_split_secrets_without_secrets(self):
-        cmd = ["helm", "--set", "a.b=1"]
-        assert deploy_mod.split_secrets(cmd) == (cmd, {})
-
     def test_helm_reads_the_secrets_from_a_private_file_removed_afterwards(self, calls):
         result = deploy(*BASE, "--postgres-password", "pg-pw")
         assert result.exit_code == 0, result.output
@@ -714,10 +674,11 @@ class TestExistingDatabase:
     SIZE = "postgresql.primary.persistence.size"
 
     def test_its_disk_size_is_kept(self, calls, monkeypatch):
-        asked = cluster_answers(monkeypatch, stdout="1Gi")
+        asked = cluster_answers(monkeypatch, stdout="1Gi ")
         result = deploy(*BASE, "--namespace", "team")
         assert result.exit_code == 0, result.output
         assert set_map(calls[0]["cmd"])[self.SIZE] == "1Gi"
+        assert "storageClass" not in " ".join(calls[0]["cmd"])
         assert "Keeping the database's 1Gi disk" in result.output
         (cmd,) = asked
         assert cmd[:4] == ["kubectl", "get", "statefulset", "reflowfy-postgresql"]
@@ -729,13 +690,13 @@ class TestExistingDatabase:
         assert "Keeping" not in result.output
 
     def test_the_cluster_helm_changes_is_asked(self, calls, monkeypatch):
-        asked = cluster_answers(monkeypatch, stdout="1Gi")
+        asked = cluster_answers(monkeypatch, stdout="1Gi ")
         monkeypatch.setenv("HELM_KUBECONTEXT", "prod")
         assert deploy(*BASE).exit_code == 0
         assert asked[0][-2:] == ["--context", "prod"]
 
     def test_an_external_database_is_not_looked_for(self, calls, monkeypatch):
-        asked = cluster_answers(monkeypatch, stdout="1Gi")
+        asked = cluster_answers(monkeypatch, stdout="1Gi ")
         monkeypatch.setenv("DATABASE_URL", "postgresql://db/x")
         assert deploy(*BASE, "--no-deploy-postgres").exit_code == 0
         assert asked == [] and self.SIZE not in set_map(calls[0]["cmd"])
@@ -758,7 +719,7 @@ class TestExistingDatabase:
         assert reason in result.output
 
     def test_without_kubectl_oc_is_asked(self, calls, monkeypatch):
-        asked = cluster_answers(monkeypatch, stdout="1Gi")
+        asked = cluster_answers(monkeypatch, stdout="1Gi ")
         monkeypatch.setattr(utils, "_which", lambda name: None if name == "kubectl" else name)
         assert deploy(*BASE).exit_code == 0
         assert asked[0][0] == "oc"
