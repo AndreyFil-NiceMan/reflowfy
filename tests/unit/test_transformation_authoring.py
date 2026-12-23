@@ -30,7 +30,6 @@ from reflowfy import (
     TypedRecord,
     transformation,
 )
-from reflowfy.destinations.console import console_destination
 from reflowfy.transformations.output_type import step_output_type
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.console import console_destination

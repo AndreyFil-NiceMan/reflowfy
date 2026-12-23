@@ -352,8 +352,13 @@ def test_a_large_cancel_commits_in_batches_each_with_its_own_time(db, monkeypatc
 
     monkeypatch.setattr(JobManager, "_cancel_unstarted", counted)
 
+    said: List[Any] = []
+    monkeypatch.setattr(jobs_mod.logger, "info", lambda *a, **k: said.append(k["extra"]))
+
     assert JobManager(db).cancel_unstarted_jobs("e") == 5
     assert updates == [2, 2, 1]
+    assert JobManager(db).cancel_unstarted_jobs("e") == 0  # none left: nothing said
+    assert said == [{"event": "unstarted_jobs_cancelled", "execution_id": "e", "jobs_cancelled": 5}]
     assert _by_state(db) == {"cancelled": 5, "running": 1}
 
 

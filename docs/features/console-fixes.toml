@@ -173,6 +173,8 @@ e2e_dist = [
     "tests/e2e_distributed/test_analytics_api.py::test_a_time_no_history_can_hold_is_a_422",
 ]
 
+e2e_exempt = { "reflowfy/analytics/facts.py:304-305" = "text no UTF-8 can hold is only in rows saved before storable() cleaned it; such a row breaks every read of the shared stack's jobs, so none is put there; unit-tested (TestFitted::test_text_that_is_not_unicode_is_replaced_wherever_it_is)" }
+
 [cover.observability]
 logs = ["analytics_values_changed"]
 
@@ -182,7 +184,8 @@ runs no longer runs that job twice, keeps the mode and rate it was planned with,
 the resume raises; a run that ends early leaves no job `pending`; with content dedup on, a retry leaves
 out the records a destination had acknowledged; a schedule declared again counts from now; text Postgres
 cannot store no longer breaks a run's row; a rate limit lifted or changed as a dispatch loop starts
-neither fails the run nor is undone. `/retry-failed` takes the `error_type` of an error group, and
+neither fails the run nor is undone. (Unit tests only: the schedule, which needs two versions of the
+project's code, and a resume that raises, which needs one that breaks between two starts.) `/retry-failed` takes the `error_type` of an error group, and
 `GET /executions/{id}/jobs/{job_id}` answers one job, which the console's retry dialog and job drawer use."""
 source = [
     "reflowfy/api/app.py",
@@ -278,7 +281,7 @@ e2e_dist = [
 ]
 
 [cover.observability]
-logs = ["schedule_reenabled", "dedup_sent_kept"]
+logs = ["schedule_reenabled", "dedup_sent_kept", "unstarted_jobs_cancelled"]
 
 [[cover]]
 what = """A new user's settings reach the services: what a pipeline reads with secret() goes in
@@ -318,6 +321,7 @@ unit = [
     "tests/unit/test_cli_deploy_values.py::test_every_chart_value_sent_exists_in_the_chart",
     "tests/unit/test_cli_deploy_values.py::test_a_zero_or_false_is_not_replaced_by_the_charts_default",
     "tests/unit/test_cli_deploy_values.py::test_the_log_level_and_the_users_variables_are_in_every_service",
+    "tests/unit/test_packaging.py::test_helm_lint_and_template",
     "tests/unit/test_cli_deploy_values.py::test_blank_and_this_machines_values_are_not_sent",
     "tests/unit/test_cli_deploy_values.py::test_the_scaffold_does_not_send_this_machines_kafka_or_environment",
     "tests/unit/test_cli_deploy_values.py::test_a_scaffolded_env_deploys_only_with_a_kafka_given",
@@ -336,6 +340,10 @@ unit = [
 ]
 e2e = [
     "tests/e2e/cli/test_deploy_history.py::test_the_settings_and_the_pipelines_secret_of_env_reach_the_chart",
+    "tests/e2e/cli/test_agent_context.py::test_the_scaffolded_context_is_there_and_its_example_pipeline_runs",
+    "tests/e2e/cli/test_analytics_cli.py::test_unreachable_and_unusable_settings_exit_non_zero",
+    "tests/e2e/cli/test_finding_your_way.py::test_a_broken_file_is_said_beside_the_names",
+    "tests/e2e/cli/test_run_stack.py::test_run_reuses_the_build_cache_and_says_where_the_stack_is",
     "tests/e2e/test_custom_source.py::test_a_secret_of_env_pipelines_reaches_the_services",
 ]
 e2e_dist = [
@@ -343,7 +351,7 @@ e2e_dist = [
 ]
 
 [cover.observability]
-none = "commands, chart values and scaffolded files: each prints what it does not pass on; no service gains an outcome"
+none = "commands, chart values and scaffolded files: each prints what it does not pass on; a service adds no outcome, only one warning at its start for a LOG_LEVEL it does not know (test_unknown_level_warns_and_logs_at_info)"
 
 [[cover]]
 what = """A pipeline author's mistake is refused where it is made, with its fix, instead of failing each
@@ -422,3 +430,25 @@ e2e_dist = [
 
 [cover.observability]
 logs = ["api_request_without_body", "source_config_incomplete"]
+
+[[cover]]
+what = """A parked job transformed per slice shows what its steps did in all: each delivery's steps are
+added up, one entry a step of the chain (the route step too) in `stats.steps`, instead of the first
+slice's alone; a failed slice's steps are left to the retry that runs them again. (A job transformed whole
+keeps its first delivery's steps, as docs/features/ui-gateway.toml says.)"""
+source = [
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/execution/transformation_runner.py",
+    "reflowfy/worker/job_stats.py",
+]
+unit = [
+    "tests/unit/test_transform_per_slice.py::test_the_steps_of_two_passes_are_one_chain",
+    "tests/unit/test_transform_per_slice.py::test_a_failed_slice_leaves_its_steps_to_the_retry",
+]
+e2e = ["tests/e2e/test_transform_per_slice.py::test_every_turn_sends_each_record_once"]
+e2e_dist = [
+    "tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_transformation_that_grows_the_records_runs_as_each_slice_is_sent",
+]
+
+[cover.observability]
+stats = ["steps"]

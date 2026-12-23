@@ -107,7 +107,9 @@ def test_the_settings_and_the_pipelines_secret_of_env_reach_the_chart(
     """From the scaffolded files, as a user edits them."""
     env_file = project.path / ".env"
     edited = env_file.read_text().replace("LOG_LEVEL=INFO", "LOG_LEVEL=DEBUG")
-    env_file.write_text(edited.replace("LOG_JSON=true", "LOG_JSON=false"))
+    edited = edited.replace("LOG_JSON=true", "LOG_JSON=false")
+    # What `init` used to write for this machine.
+    env_file.write_text(edited.replace('ENVIRONMENT=""', "ENVIRONMENT=local"))
     (project.path / ".env.pipelines").write_text("ORDERS_TOKEN=s3cret\n")
     values = deployed_values(project, tmp_path / "seen", {"PIPELINE_ENV_SECRET": "pipes"})
     assert values["observability.logLevel"] == "DEBUG"

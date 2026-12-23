@@ -142,6 +142,9 @@ class TestSlicesKeepTheRate:
         assert job["stats"]["transformed_per_slice"] is True, job["stats"]
         assert job["stats"]["record_rate_parks"] == 2, job["stats"]
         assert job["stats"]["records_input"] == job["stats"]["records_output"] == 60
+        # Three deliveries, one entry a step: what they did added up.
+        (step,) = [s for s in job["stats"]["steps"] if s["name"] == "dist_record_rate_grow"]
+        assert (step["records_in"], step["records_out"]) == (60, 60), job["stats"]["steps"]
 
 
 @pytest.mark.chaos

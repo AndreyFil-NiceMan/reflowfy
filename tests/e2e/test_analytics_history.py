@@ -204,6 +204,32 @@ def test_a_number_its_column_cannot_hold_does_not_stop_the_copy(client: httpx.Cl
     )
     assert int(step["concurrency"]) == 65_535
 
+    # A count in a map of its own type too: the row again, as if finished once more now.
+    engine = create_engine(DATABASE_URL)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE jobs SET completed_at = timezone('UTC', clock_timestamp()), stats = "
+                '(stats::jsonb || \'{"step_retries": {"source:X": 5000000000}}\')::json '
+                "WHERE job_id = :job_id"
+            ),
+            {"job_id": job["job_id"]},
+        )
+    engine.dispose()
+    client.post(
+        "/run", json={"pipeline_name": PIPELINE, "runtime_params": {"records": [{"id": 1}]}}
+    )
+    deadline = time.time() + 60
+    retries: List[Dict[str, Any]] = []
+    while not retries and time.time() < deadline:
+        time.sleep(POLL_INTERVAL)
+        retries = query(
+            f"SELECT step_retries['source:X'] AS n FROM {DATABASE}.job_outcomes "
+            "WHERE job_id = {id:String} AND mapContains(step_retries, 'source:X')",
+            id=job["job_id"],
+        )
+    assert [int(r["n"]) for r in retries] == [2**32 - 1]
+
 
 def test_a_retried_failure_adds_a_second_row(client: httpx.Client) -> None:
     execution_id = _run(client, [{"id": 1, "fail": True}, {"id": 2}])

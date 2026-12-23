@@ -18,10 +18,13 @@ from sqlalchemy import (
     select,
     tuple_,
 )
+from reflowfy.observability.logging import get_logger
 from reflowfy.reflow_manager.job_history import ERROR_TYPE
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Execution, Job, JobRecordChunk
 from reflowfy.store.states import ExecutionState, JobState
+
+logger = get_logger(__name__)
 
 #: Jobs one commit of ``cancel_unstarted_jobs`` cancels.
 CANCEL_BATCH_SIZE = 5000
@@ -383,6 +386,16 @@ class JobManager:
             )
             if not job_ids:
                 self.db.commit()
+                if cancelled:  # whoever ended the run: /retry-failed does not take these
+                    logger.info(
+                        "Cancelled %d job(s) no worker had started; their run is over",
+                        cancelled,
+                        extra={
+                            "event": "unstarted_jobs_cancelled",
+                            "execution_id": execution_id,
+                            "jobs_cancelled": cancelled,
+                        },
+                    )
                 return cancelled
             cancelled += self._cancel_unstarted(job_ids)
 

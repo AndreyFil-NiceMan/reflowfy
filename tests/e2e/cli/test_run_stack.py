@@ -65,8 +65,13 @@ def check_run_build_and_addresses(project: Any) -> None:
             )
         assert images[0] == images[1], "the second build did not use the cache"
 
+        (project.path / ".env.pipelines").write_text("ORDERS_TOKEN=s3cret\n")
         up = project.cli("run", "-d", env=env)
         assert up.code == 0, str(up)
+        # This compose file has no env_file: the variable's name, never its value.
+        said = " ".join(up.text.split())
+        assert "The containers do not get ORDERS_TOKEN: put them in .env.pipelines and" in said
+        assert "s3cret" not in said
         api = _docker("compose", "-p", name, "port", "api", "8000", cwd=project.path)
         manager = _docker("compose", "-p", name, "port", "reflow-manager", "8001", cwd=project.path)
         api_port, manager_port = (a.rpartition(":")[2] for a in (api, manager))

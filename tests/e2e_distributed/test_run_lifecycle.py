@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from tests.e2e_distributed.helpers import API_URL, Manager, Sink, assert_exactly_once
+from tests.e2e_distributed.test_round2_fixes import _log_line
 
 Params = Callable[..., Dict[str, Any]]
 
@@ -88,6 +89,7 @@ def test_a_run_that_fails_while_planning_leaves_no_job_pending(
 
     assert stats["state"] == "failed", stats
     assert (stats["jobs_pending"], stats["jobs_cancelled"]) == (0, 1000), stats
+    assert _log_line("unstarted_jobs_cancelled", execution)["jobs_cancelled"] == 1000
     assert sink.ids(channel) == []
 
 

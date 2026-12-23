@@ -216,19 +216,15 @@ def _check_telemetry(chart: Path) -> None:
     assert set(found) == {"api", "reflow-manager", "worker"}
 
 
-def _render(*values: str, chart: Path = HELM_DIR / "reflowfy") -> list[dict[str, Any]]:
+def _objects(*values: str, chart: Path = HELM_DIR / "reflowfy") -> list[dict[str, Any]]:
     """The objects the umbrella chart renders with these ``--set`` values."""
-    assert _helm is not None
-    args = [_helm, "template", "smoke", str(chart)]
-    for value in ("kafka.sasl.password=smoke", *values):
-        args += ["--set", value]
-    rendered = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    rendered = _render(chart, "kafka.sasl.password=smoke", *values)
     assert rendered.returncode == 0, rendered.stderr
     return [d for d in yaml.safe_load_all(rendered.stdout) if d]
 
 
 def _ingress(*values: str) -> list[dict[str, Any]]:
-    return [d for d in _render(*values) if d["kind"] == "Ingress"]
+    return [d for d in _objects(*values) if d["kind"] == "Ingress"]
 
 
 def _check_the_ingress_renders_only_for_the_hosts_given() -> None:
@@ -269,7 +265,7 @@ def _check_the_notes_give_the_addresses_and_warn_about_a_missing_secret(tmp_path
     )
 
     def text(*values: str) -> str:
-        docs = _render(*values, chart=chart)
+        docs = _objects(*values, chart=chart)
         return next(d["data"]["text"] for d in docs if d["metadata"]["name"] == "notes")
 
     plain = text()
@@ -294,10 +290,35 @@ def _service_pods() -> dict[str, dict[str, Any]]:
     """The pod specs of the two Deployments an Ingress or a Route sends requests to."""
     specs = {
         d["metadata"]["name"]: d["spec"]["template"]["spec"]
-        for d in _render()
+        for d in _objects()
         if d["kind"] == "Deployment"
     }
     return {name: specs[name] for name in ("smoke-api", "smoke-reflow-manager")}
+
+
+def _check_the_users_variables_reach_every_service() -> None:
+    """``deploy --env-from-secret`` (extraEnvFrom) and extraEnv, in each service's container."""
+    services = {"smoke-api", "smoke-reflow-manager", "smoke-worker"}
+
+    def containers(*values: str) -> dict[str, dict[str, Any]]:
+        deployments = [d for d in _objects(*values) if d["kind"] == "Deployment"]
+        pods = {d["metadata"]["name"]: d["spec"]["template"]["spec"] for d in deployments}
+        assert services <= set(pods)
+        return {name: pods[name]["containers"][0] for name in services}
+
+    given = containers(
+        "extraEnvFrom[0].secretRef.name=reflowfy-pipelines",
+        "extraEnv[0].name=ORDERS_TABLE",
+        "extraEnv[0].value=orders",
+        "observability.logLevel=DEBUG",
+    )
+    for name, container in given.items():
+        assert container["envFrom"] == [{"secretRef": {"name": "reflowfy-pipelines"}}], name
+        env = [(e["name"], e.get("value")) for e in container["env"]]
+        assert env.count(("ORDERS_TABLE", "orders")) == 1, name
+        assert [value for key, value in env if key == "LOG_LEVEL"] == ["DEBUG"], name
+    for name, container in containers().items():
+        assert "envFrom" not in container, name
 
 
 def _redirect_location(app: Any, path: str) -> str:
@@ -335,11 +356,16 @@ def _check_redirects_keep_https_behind_a_tls_proxy(monkeypatch: pytest.MonkeyPat
 
 
 def _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go() -> None:
-    """Without the wait every deploy answered 502 for a second or two."""
+    """Without the wait every deploy answered 502 for a second or two. The pod then has the
+    time its service needs to stop: uvicorn's for the API; for the manager, handing its runs
+    over (RUN_STOP_TIMEOUT_SECONDS) and its hooks (HOOK_TIMEOUT_SECONDS + 5)."""
+    grace = {"smoke-api": 35, "smoke-reflow-manager": 120}
+    stopping = {"smoke-api": 30, "smoke-reflow-manager": 20 + 60 + 5}
     for name, pod in _service_pods().items():
         command = pod["containers"][0]["lifecycle"]["preStop"]["exec"]["command"]
         assert command[0] == "sleep", name
-        assert pod["terminationGracePeriodSeconds"] == 30 + int(command[1]), name
+        assert pod["terminationGracePeriodSeconds"] == grace[name], name
+        assert grace[name] >= int(command[1]) + stopping[name], name
 
 
 @pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
@@ -373,6 +399,7 @@ def test_helm_lint_and_template(
         _check_telemetry(chart)
         _check_redirects_keep_https_behind_a_tls_proxy(monkeypatch)
         _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go()
+        _check_the_users_variables_reach_every_service()
         _check_the_notes_give_the_addresses_and_warn_about_a_missing_secret(tmp_path)
 
 

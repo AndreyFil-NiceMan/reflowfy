@@ -24,6 +24,7 @@ import pytest
 
 from tests.e2e.conftest import API_URL, MOCK_HTTP_URL
 from tests.e2e.polling import POLL_INTERVAL
+from tests.e2e.test_round2_fixes import _log_line
 
 TERMINAL = ("completed", "failed", "cancelled")
 
@@ -124,6 +125,7 @@ def test_a_run_that_fails_while_planning_leaves_no_job_pending(api: httpx.Client
 
     assert stats["state"] == "failed", stats
     assert (stats["jobs_pending"], stats["jobs_cancelled"]) == (0, 1000), stats
+    assert _log_line("unstarted_jobs_cancelled", execution_id)["jobs_cancelled"] == 1000
 
 
 def test_a_deduplicated_run_shows_its_checkpoint_completed(api: httpx.Client, run: str) -> None:

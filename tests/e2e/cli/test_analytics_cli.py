@@ -122,6 +122,9 @@ def test_unreachable_and_unusable_settings_exit_non_zero(project: Project, datab
     assert gone.code == 1 and "Cannot reach ClickHouse" in gone.text, str(gone)
     assert "localhost:1" in gone.text, str(gone)
 
+    refused = project.cli("analytics", "init", env=_env(database, CLICKHOUSE_CLUSTER="nowhere"))
+    assert refused.code == 1 and "ClickHouse failed: " in refused.text, str(refused)
+
     no_url = project.cli("analytics", "init", env=_env(database, CLICKHOUSE_URL=""))
     assert no_url.code == 2 and "Set CLICKHOUSE_URL" in no_url.text, str(no_url)
     assert "exec reflow-manager reflowfy analytics init" in " ".join(no_url.text.split())
