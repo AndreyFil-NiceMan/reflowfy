@@ -7,9 +7,11 @@ every key and value in a record as a term.
 """
 
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
+import mypy.api
 import pytest
 
 from reflowfy import (
@@ -179,6 +181,23 @@ class TestTheRecordsArriveAsAnArgument:
     def test_one_that_cannot_be_called_is_refused(self, wrong: Any) -> None:
         with pytest.raises(TypeError, match=r"define_source\(self, records, runtime_params\)"):
             _with(wrong)()
+
+    def test_mypy_takes_the_form_in_a_users_class(self, tmp_path: Path) -> None:
+        """mypy compared it with AbstractPipeline's too; pyright reads the e2e pipelines."""
+        user = tmp_path / "user.py"
+        user.write_text(
+            "from typing import Any, List\n"
+            "from typing_extensions import override\n"
+            "from reflowfy import PushPipeline, RuntimeParams\n"
+            "class Mine(PushPipeline[RuntimeParams]):\n"
+            "    @override\n"
+            "    def define_source(\n"
+            "        self, records: List[Any], runtime_params: RuntimeParams\n"
+            "    ) -> List[Any]:\n"
+            "        return records\n"
+        )
+        report, _, status = mypy.api.run(["--strict", "--follow-imports=silent", str(user)])
+        assert status == 0, report
 
     def test_a_pipeline_that_is_not_pushed_to_has_no_records_to_give(self) -> None:
         source = {"define_source": lambda self, records, runtime_params: []}

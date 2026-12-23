@@ -80,6 +80,9 @@ from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.run_reason import RUN_REASON_PARAM
 from reflowfy.core.secrets import redact_config
 
+#: mypy takes this name for True (its documented switch); everything else sees False.
+MYPY = False
+
 if TYPE_CHECKING:
     from reflowfy.destinations.base import Destinations
     from reflowfy.sources.base import BaseSource
@@ -648,7 +651,20 @@ def _hint_name(hint: Any) -> str:
     return str(hint).replace("typing.", "")
 
 
-class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
+if TYPE_CHECKING:
+
+    class _Hooks(QueryLoaderMixin):
+        """mypy checks a hook against every class above it, so in a user's PushPipeline it
+        refused ``define_source(records, runtime_params)`` for AbstractPipeline's. It reads
+        this one instead; pyright checks against the nearest class and reads the real one."""
+
+        define_source: Any
+
+else:
+    _Hooks = QueryLoaderMixin
+
+
+class AbstractPipeline(_Hooks, Generic[P], metaclass=PipelineMeta):
     """
     Abstract base class for configurable pipelines.
 
@@ -846,33 +862,36 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         # `schedules` dynamically rather than in the class namespace).
         _validate_schedules(self.schedules, self.name)
 
-    def define_source(self, runtime_params: P) -> "BaseSource | List[Any]":
-        """
-        Define the source to use based on runtime parameters.
+    if not MYPY:  # there it is _Hooks.define_source
 
-        The source's ``split()`` decides how the work is divided into jobs.
-        To own that splitting yourself, override :meth:`define_jobs` instead —
-        implement one or the other, not both.
+        def define_source(self, runtime_params: P) -> "BaseSource | List[Any]":
+            """
+            Define the source to use based on runtime parameters.
 
-        Args:
-            runtime_params: Parameters provided by the user at runtime
+            The source's ``split()`` decides how the work is divided into jobs.
+            To own that splitting yourself, override :meth:`define_jobs` instead —
+            implement one or the other, not both.
 
-        Returns:
-            A configured BaseSource instance
+            Args:
+                runtime_params: Parameters provided by the user at runtime
 
-        Example:
-            >>> def define_source(self, params):
-            ...     if params.get("env") == "production":
-            ...         return elastic_source(url="http://prod:9200", ...)
-            ...     return mock_source(data=[...])
-        """
-        raise NotImplementedError(
-            f"Pipeline '{self.name}' must implement define_source() or define_jobs()"
-        )
+            Returns:
+                A configured BaseSource instance
+
+            Example:
+                >>> def define_source(self, params):
+                ...     if params.get("env") == "production":
+                ...         return elastic_source(url="http://prod:9200", ...)
+                ...     return mock_source(data=[...])
+            """
+            raise NotImplementedError(
+                f"Pipeline '{self.name}' must implement define_source() or define_jobs()"
+            )
 
     def _build_source(self, runtime_params: P) -> "BaseSource | List[Any]":
         """Call ``define_source`` (a PushPipeline's also takes the pushed records)."""
-        return self.define_source(runtime_params)
+        source: "BaseSource | List[Any]" = self.define_source(runtime_params)
+        return source
 
     def define_jobs(self, runtime_params: P) -> "BaseSource | Iterable[Any]":
         """

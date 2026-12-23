@@ -133,16 +133,13 @@ class E2EKeyChecked(PushPipeline[KeyParams]):
         return _sent(runtime_params)
 
 
-class E2EKeyOld(PushPipeline[KeyParams]):
-    name = "e2e_key_old"
+def _old_form(self: Any, runtime_params: KeyParams) -> BaseSource:
+    return mock_source([r["data"] for r in runtime_params.get("pushed_records", [])])
 
-    def define_source(  # pyright: ignore[reportIncompatibleMethodOverride]
-        self, runtime_params: KeyParams
-    ) -> BaseSource:
-        return mock_source([r["data"] for r in runtime_params.get("pushed_records", [])])
 
-    def define_transformations(self, records: List[Any], runtime_params: KeyParams) -> Any:
-        return []
-
-    def define_destination(self, records: List[Any], runtime_params: KeyParams) -> Any:
-        return _sent(runtime_params)
+# Built by hand: a type checker refuses a class statement with this form.
+E2EKeyOld = type(
+    "E2EKeyOld",
+    (E2EKeyChild,),
+    {"__module__": __name__, "name": "e2e_key_old", "define_source": _old_form},
+)

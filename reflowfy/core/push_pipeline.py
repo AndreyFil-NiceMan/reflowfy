@@ -78,7 +78,19 @@ _RECORDS_PARAMETER = PipelineParameter(
 )
 
 
-class PushPipeline(AbstractPipeline[P]):
+if TYPE_CHECKING:
+
+    class _Base(AbstractPipeline[P]):
+        """For type checkers: ``define_source`` has arguments of its own in a PushPipeline,
+        as its records are pushed and an AbstractPipeline has none yet."""
+
+        define_source: Any
+
+else:
+    _Base = AbstractPipeline
+
+
+class PushPipeline(_Base[P]):
     """
     Pipeline that processes the records pushed to it.
 
@@ -116,10 +128,7 @@ class PushPipeline(AbstractPipeline[P]):
     # Hooks
     # =========================================================================
 
-    # Its own arguments, as its records are pushed and an AbstractPipeline has none yet.
-    def define_source(  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]
-        self, records: List[Any], runtime_params: P
-    ) -> "BaseSource | List[Any]":
+    def define_source(self, records: List[Any], runtime_params: P) -> "BaseSource | List[Any]":
         """
         Optional: the source one job fetches from, given its share of the pushed records.
 

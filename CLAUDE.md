@@ -316,7 +316,8 @@ Notes:
   `_build_source`, which still calls the form up to 1.2.0, `define_source(self, runtime_params)`,
   when the hook can be called with one argument and that is not named `records`
   (`authoring_checks.takes_pushed_records`; `check_signatures` accepts both forms). Type
-  checkers accept only the new form.
+  checkers accept only the new form: `_Hooks` (`abstract_pipeline.py`) and `_Base`
+  (`push_pipeline.py`) let it differ from AbstractPipeline's without an ignore comment.
 - **Pushed records are passed as they were pushed**; nothing guesses their shape.
   `pipeline_destination` pushes whole ones, `{"data": {...}}`, so an id is `r["data"]["id"]`. A
   source refuses a whole record where it takes a value (`WHOLE_RECORD_HINT`): API ids, and
