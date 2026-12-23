@@ -4,6 +4,8 @@ import type { Pipeline, PipelineParameter } from '../api/types'
 import { num } from '../lib/format'
 import { asText, masked, REASON_MAX, type RunForm } from '../lib/runForm'
 import './queue-run.css'
+import { useState } from 'react'
+import { Archaeologist } from './Archaeologist'
 
 const EXAMPLE_RECORDS = JSON.stringify(
   Array.from({ length: 3 }, (_, i) => ({ order_id: `ORD-2026-${48211 + i}`, customer_id: 90311 + i, total: 129.9 + i * 10 })),
@@ -12,12 +14,24 @@ const EXAMPLE_RECORDS = JSON.stringify(
 )
 
 /** The pushed records and a field for each declared parameter. */
-export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
+export function ParamFields({ p, form, onFound, onDig }: { p: Pipeline; form: RunForm; onDig?: (on: boolean) => void; onFound?: (n: number | null) => void }) {
+  const [dig, setDig] = useState(false)
   const error = form.show('records')
   return (
     <>
       {p.parameters.length === 0 && p.kind !== 'push' && form.extra === null && <p className="dim">This pipeline takes no parameters.</p>}
-      {p.kind === 'push' && (
+      {p.kind === 'push' && onFound && (
+        <div className="field">
+          <span className="label" id="records-from">Records</span>
+          <div className="segmented" role="group" aria-labelledby="records-from" style={{ justifySelf: 'start' }}>
+            <button type="button" aria-pressed={!dig} onClick={() => { setDig(false); onDig?.(false); onFound(null) }}>Enter records</button>
+            <button type="button" aria-pressed={dig} onClick={() => { setDig(true); onDig?.(true) }}>Archaeologist</button>
+          </div>
+          {dig && <span className="hint">Find records in Elasticsearch, check them, then push them.</span>}
+        </div>
+      )}
+      {dig && onFound && <Archaeologist perJob={p.records_per_job ?? 100} onFound={onFound} />}
+      {p.kind === 'push' && !dig && (
         <div className="field">
           <label htmlFor="records">
             records <span className="req">required · JSON list of objects</span>

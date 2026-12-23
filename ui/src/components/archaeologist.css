@@ -1,0 +1,18 @@
+.arch { display: grid; gap: var(--s-4); min-width: 0; }
+.arch-found { display: grid; gap: var(--s-4); min-width: 0; padding-top: var(--s-4); border-top: 1px solid var(--line); }
+.arch-count { display: flex; gap: var(--s-3); }
+.arch-count svg { flex: none; margin-top: 3px; color: var(--ok); }
+.arch-count h3 { font-size: 1.125rem; font-weight: 600; }
+.arch-count p { color: var(--ink-3); font-size: 13px; margin-top: 2px; }
+.arch-samples { display: grid; gap: var(--s-2); min-width: 0; }
+.arch-samples h4 { font-size: 13px; font-weight: 600; }
+.arch-samples .table-wrap { border: 1px solid var(--line); border-radius: var(--radius); }
+.arch-samples .table { table-layout: fixed; width: 100%; }
+.arch-samples th:first-child { width: 170px; }
+.arch-doc { display: block; width: 100%; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; background: none; border: 0; padding: 0; color: var(--ink-2); cursor: pointer; }
+@media (max-width: 860px) { .arch-samples th:first-child { width: 140px; } }
+@media (max-width: 860px) {
+  .arch-samples thead { display: none; }
+  .arch-samples tr, .arch-samples td { display: block; }
+  .arch-samples td + td { padding-top: 0; }
+}
