@@ -1,9 +1,9 @@
 import { useState } from 'react'
-import { Check as Tick, CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react'
+import { CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react'
+import { ColorPicker } from '../components/ColorPicker'
 import { Crumbs } from '../components/Crumbs'
 import { useToast } from '../components/overlays'
 import { checkApi, refusal, setLevel, signIn, useStore } from '../api/store'
-import { applyMainColor, MAIN_COLORS, saveMainColor, savedMainColor } from '../lib/mainColor'
 import { LEVEL_LABEL, useKibanaUrl } from '../components/levels'
 
 type Check = { state: 'idle' | 'busy' } | { state: 'ok' | 'fail'; text: string }
@@ -108,47 +108,6 @@ function Session() {
   )
 }
 
-/** The main color of the console in this browser. */
-function Appearance() {
-  const [picked, setPicked] = useState(savedMainColor)
-
-  return (
-    <section className="panel" id="appearance" aria-labelledby="h-appearance">
-      <div className="panel-head">
-        <h2 id="h-appearance">Appearance</h2>
-      </div>
-      <div className="form-section">
-        <div className="field">
-          <fieldset className="swatches">
-            <legend>Main color</legend>
-            {MAIN_COLORS.map((color) => (
-              <label key={color.name} className="swatch">
-                <input
-                  type="radio"
-                  name="main-color"
-                  checked={picked === color}
-                  onChange={() => {
-                    setPicked(color)
-                    applyMainColor(color)
-                    saveMainColor(color)
-                  }}
-                />
-                <span className="swatch-dot" style={{ background: color.hex }} aria-hidden="true">
-                  {picked === color && <Tick size={12} strokeWidth={3} />}
-                </span>
-                {color.name}
-              </label>
-            ))}
-          </fieldset>
-          <span className="hint">
-            For buttons, links and the current page. This browser remembers it. The colors of run and job states stay the same.
-          </span>
-        </div>
-      </div>
-    </section>
-  )
-}
-
 export function Settings() {
   const level = useStore((s) => s.level)
   const source = useStore((s) => s.source)
@@ -178,7 +137,15 @@ export function Settings() {
         </nav>
         <div style={{ display: 'grid', gap: 24 }}>
           <Session />
-          <Appearance />
+
+          <section className="panel" id="appearance" aria-labelledby="h-appearance">
+            <div className="panel-head">
+              <h2 id="h-appearance">Appearance</h2>
+            </div>
+            <div className="form-section">
+              <ColorPicker />
+            </div>
+          </section>
 
           <section className="panel" id="data" aria-labelledby="h-data">
             <div className="panel-head">

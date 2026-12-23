@@ -6,9 +6,12 @@
 
 :root {
   /* The main color: actions, links, focus, the current page. The reader picks it
-     (src/lib/mainColor.ts sets --main); this is the default. The other two follow it. */
+     (src/lib/mainColor.ts sets all four of these); this is the default. --main fills, with
+     --main-ink on it; --main-text is the same hue, dark enough for text and lines on white. */
   --main: #1a7340;
-  --main-deep: color-mix(in srgb, var(--main) 84%, black);
+  --main-ink: #ffffff;
+  --main-deep: #166136;
+  --main-text: #1a7340;
   --main-soft: color-mix(in srgb, var(--main) 10%, white);
 
   --bp-line: #e3e6eb;
@@ -102,7 +105,7 @@ body {
 
 ::selection {
   background: var(--main);
-  color: var(--surface);
+  color: var(--main-ink);
 }
 
 h1,
@@ -114,7 +117,7 @@ p {
 }
 
 a {
-  color: var(--main);
+  color: var(--main-text);
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
@@ -128,13 +131,13 @@ textarea {
 }
 
 :focus-visible {
-  outline: 2px solid var(--main);
+  outline: 2px solid var(--main-text);
   outline-offset: 2px;
 }
 
 .board :focus-visible,
 .rail :focus-visible {
-  outline-color: var(--main);
+  outline-color: var(--main-text);
 }
 
 * {
@@ -209,7 +212,7 @@ textarea {
 .wordmark-mark {
   width: 28px;
   height: 28px;
-  color: var(--main);
+  color: var(--main-text);
 }
 
 .rail-env {
@@ -267,7 +270,7 @@ textarea {
 }
 
 .nav-link[aria-current='page'] svg {
-  color: var(--main);
+  color: var(--main-text);
 }
 
 .nav-count {
@@ -303,7 +306,7 @@ textarea {
 }
 
 .mock-flag b {
-  color: var(--main);
+  color: var(--main-text);
   font-weight: 600;
 }
 
@@ -504,7 +507,7 @@ kbd {
 .btn-primary {
   background: var(--main);
   border-color: var(--main);
-  color: var(--bp-ink);
+  color: var(--main-ink);
 }
 
 .btn-primary:hover {
@@ -633,7 +636,7 @@ kbd {
 .select:focus,
 .textarea:focus {
   outline: none;
-  border-color: var(--main);
+  border-color: var(--main-text);
   box-shadow: 0 0 0 3px var(--main-soft);
 }
 
@@ -684,7 +687,7 @@ kbd {
 .check input {
   width: 16px;
   height: 16px;
-  accent-color: var(--main);
+  accent-color: var(--main-text);
   margin: 0;
 }
 
@@ -719,7 +722,7 @@ kbd {
 
 .segmented button[aria-pressed='true'] {
   background: var(--main);
-  color: var(--bp-ink);
+  color: var(--main-ink);
 }
 
 .segmented .count {
@@ -882,7 +885,7 @@ kbd {
 .board .time {
   font-size: var(--t-19);
   font-weight: 700;
-  color: var(--main);
+  color: var(--main-text);
   font-family: var(--font-cond);
   letter-spacing: 0.01em;
 }
@@ -896,7 +899,7 @@ kbd {
 
 .board a.dest:hover {
   text-decoration: underline;
-  text-decoration-color: var(--main);
+  text-decoration-color: var(--main-text);
 }
 
 .board .via {
@@ -1241,7 +1244,7 @@ kbd {
 }
 
 .table th button:focus-visible {
-  outline: 2px solid var(--main);
+  outline: 2px solid var(--main-text);
 }
 
 .table td {
@@ -1466,7 +1469,7 @@ kbd {
 }
 
 .chart .bar-ok {
-  fill: var(--main);
+  fill: var(--main-text);
 }
 
 .chart .bar-fail {
@@ -1611,7 +1614,7 @@ kbd {
   width: 44px;
   height: 44px;
   background: var(--board);
-  color: var(--main);
+  color: var(--main-text);
   font-weight: 700;
   font-family: var(--font-cond);
   font-size: var(--t-16);
@@ -1744,11 +1747,11 @@ a.plate-name:hover {
 .callout-info {
   background: var(--main-soft);
   border-color: color-mix(in srgb, var(--main) 30%, white);
-  color: color-mix(in srgb, var(--main) 75%, black);
+  color: color-mix(in srgb, var(--main-text) 75%, black);
 }
 
 .callout-info svg {
-  color: var(--main);
+  color: var(--main-text);
 }
 
 .callout strong {
@@ -1914,7 +1917,7 @@ dialog[open] {
 .drawer-handle:focus-visible::after,
 .drawer[data-resizing] .drawer-handle::before,
 .drawer[data-resizing] .drawer-handle::after {
-  background: var(--main);
+  background: var(--main-text);
 }
 
 @media (pointer: coarse) {
@@ -2120,7 +2123,7 @@ dialog[open] {
 }
 
 .toast a {
-  color: var(--main);
+  color: var(--main-text);
 }
 
 .toast .x {
@@ -2208,7 +2211,7 @@ dialog[open] {
 }
 
 .state-legend button:focus-visible {
-  outline: 2px solid var(--main);
+  outline: 2px solid var(--main-text);
   outline-offset: -2px;
 }
 
@@ -2368,7 +2371,7 @@ dialog[open] {
 }
 
 .lineage-node.self .rail-line::after {
-  background: var(--main);
+  background: var(--main-text);
   border-color: var(--board);
 }
 
@@ -2819,7 +2822,7 @@ dialog[open] {
 }
 
 .attention-info svg {
-  color: var(--main);
+  color: var(--main-text);
 }
 
 .attention-fail .what strong {
@@ -2926,7 +2929,7 @@ p {
   width: 34px;
   height: 22px;
   background: var(--board);
-  color: var(--main);
+  color: var(--main-text);
   border: 1px solid var(--board-line);
   border-radius: var(--radius);
   font-size: var(--t-11);
@@ -2942,15 +2945,15 @@ p {
 /* ---------- Due: a scheduled run inside five minutes ---------- */
 
 .due-row .time {
-  color: var(--main);
+  color: var(--main-text);
 }
 
 .due {
   display: inline-block;
   margin-right: var(--s-2);
   padding: 0 5px;
-  border: 1px solid var(--main);
-  color: var(--main);
+  border: 1px solid var(--main-text);
+  color: var(--main-text);
   font-family: var(--font-cond);
   font-size: var(--t-11);
   font-weight: 700;
@@ -3243,13 +3246,13 @@ kbd {
 
 .nav-link[aria-current='page'] {
   background: var(--main-soft);
-  color: var(--main);
+  color: var(--main-text);
   box-shadow: none;
   font-weight: 600;
 }
 
 .nav-link[aria-current='page'] svg {
-  color: var(--main);
+  color: var(--main-text);
 }
 
 .nav-count {
@@ -3266,7 +3269,7 @@ kbd {
 }
 
 .rail :focus-visible {
-  outline-color: var(--main);
+  outline-color: var(--main-text);
 }
 
 .rail-foot {
@@ -3342,7 +3345,7 @@ kbd {
 
 .plate-code {
   background: var(--main-soft);
-  color: var(--main);
+  color: var(--main-text);
   font-size: var(--t-14);
   border-radius: var(--radius-lg);
 }
@@ -3491,7 +3494,7 @@ kbd {
 }
 
 .tl-name:hover {
-  color: var(--main);
+  color: var(--main-text);
   text-decoration: underline;
 }
 
@@ -3522,7 +3525,7 @@ kbd {
 }
 
 .tl-now-label {
-  color: var(--main);
+  color: var(--main-text);
   font-weight: 600;
   background: var(--surface);
   padding: 0 4px;
@@ -3542,7 +3545,7 @@ kbd {
   bottom: 0;
   width: 2px;
   margin-left: -1px;
-  background: var(--main);
+  background: var(--main-text);
   opacity: 0.5;
 }
 
@@ -3870,7 +3873,7 @@ kbd {
   top: 4px;
   height: 12px;
   border-radius: 3px;
-  background: var(--main);
+  background: var(--main-text);
 }
 
 .wf-error .wf-bar {
@@ -3920,7 +3923,7 @@ kbd {
 .hbar span {
   display: block;
   height: 100%;
-  background: var(--main);
+  background: var(--main-text);
   border-radius: 999px;
 }
 
@@ -3945,7 +3948,7 @@ kbd {
 }
 
 .minibars .ok {
-  background: var(--main);
+  background: var(--main-text);
   border-radius: 0 0 2px 2px;
 }
 
@@ -4036,13 +4039,13 @@ kbd {
 }
 
 /* ---------- Fixes after the light-theme token swap ---------- */
-.tab[aria-selected='true']::after { background: var(--main); }
+.tab[aria-selected='true']::after { background: var(--main-text); }
 .palette li[aria-selected='true'] { background: var(--main-soft); color: var(--ink); }
 .palette li[aria-selected='true'] .sub { color: var(--ink-2, #3d4552); }
 .palette .group { text-transform: none; letter-spacing: 0; }
 .checkpoints i.done { background: var(--ok); border-color: var(--ok); }
 .checkpoints i.now { background: var(--run); border-color: var(--run); }
-.step-n { background: var(--main-soft); color: var(--main); font-weight: 600; }
+.step-n { background: var(--main-soft); color: var(--main-text); font-weight: 600; }
 .nav-count-warn { background: #fdf1df; color: var(--warn); }
 .toast-ok svg { color: var(--ok); }
 .toast-fail svg { color: var(--fail); }
@@ -4058,7 +4061,7 @@ button.nav-link {
 }
 
 button.nav-link:hover {
-  background: var(--main-deep);
+  background: var(--surface-2);
 }
 
 [data-guide] {
@@ -4068,7 +4071,7 @@ button.nav-link:hover {
 .guide-spot {
   position: fixed;
   z-index: 60;
-  border: 2px solid var(--main);
+  border: 2px solid var(--main-text);
   border-radius: var(--radius-lg);
   box-shadow: 0 0 0 100vmax rgba(9, 18, 31, 0.32);
   /* The page under it stays usable: a lesson asks the reader to press the real thing. */
@@ -4173,63 +4176,89 @@ button.nav-link:hover {
 }
 
 /* ---------- Main color (Settings) ---------- */
-.swatches {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s-2);
-  margin: 0;
-  padding: 0;
-  border: 0;
+.color-picker {
+  display: grid;
+  gap: var(--s-3);
+  width: min(320px, 100%);
 }
 
-.swatches legend {
-  padding: 0;
-  margin-bottom: 6px;
-  font-size: var(--t-13);
-  font-weight: 600;
-}
-
-.swatches .swatch {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-2);
-  height: 36px;
-  padding: 0 var(--s-3);
-  border: 1px solid var(--line-strong);
+.color-area {
+  position: relative;
+  height: 180px;
   border-radius: var(--radius);
-  background: var(--surface);
-  font-size: var(--t-13);
-  font-weight: 500;
-  color: var(--ink);
-  cursor: pointer;
+  background-image: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent);
+  cursor: crosshair;
+  touch-action: none;
 }
 
-.swatches .swatch:hover {
-  background: var(--surface-2);
-}
-
-.swatches .swatch:has(input:checked) {
-  border-color: var(--main);
-  background: var(--main-soft);
-  font-weight: 600;
-}
-
-.swatches .swatch:has(input:focus-visible) {
-  outline: 2px solid var(--main);
-  outline-offset: 2px;
-}
-
-.swatch input {
+.color-thumb {
   position: absolute;
-  opacity: 0;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(9, 18, 31, 0.4);
   pointer-events: none;
 }
 
-.swatch-dot {
+.color-hue {
+  appearance: none;
+  width: 100%;
+  height: 16px;
+  margin: 0;
+  border-radius: 999px;
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+  cursor: pointer;
+}
+
+.color-hue::-webkit-slider-thumb {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: 0 0 0 1px rgba(9, 18, 31, 0.4);
+}
+
+.color-hue::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: 0 0 0 1px rgba(9, 18, 31, 0.4);
+}
+
+.color-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.color-now {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+
+.color-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.color-presets button {
   display: grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
-  color: var(--surface);
+  color: #fff;
+  cursor: pointer;
 }

@@ -242,11 +242,13 @@ The direction replaced an earlier dark "departure board" world (blue-black board
 A cool neutral ground with one main color and a fixed set of state hues, each held to one meaning.
 
 ### Primary
-- **Main** (#1a7340, green, by default): primary buttons, active segmented option, active nav text and icon, the logo, links, focus rings, the "now" line, trace bars, sparklines and "jobs finished" bars. CSS: `--main`.
-- **Main Deep** (`--main` with 16% black): primary button hover. CSS: `--main-deep`.
-- **Main Wash** (`--main` at 10% on white): active nav background, info callout, focused board row, "due" pill. CSS: `--main-soft`.
+- **Main** (#1a7340, green, by default): fills, such as primary buttons and the active segmented option. CSS: `--main`.
+- **Main Ink** (white, or black on a light main color): what is written on Main. CSS: `--main-ink`.
+- **Main Deep** (Main with 16% black, or 16% white under black ink): primary button hover. CSS: `--main-deep`.
+- **Main Text** (Main, darkened until it reads at 4.5:1 on the ground and on Main Wash): active nav text and icon, the logo, links, focus rings, the "now" line, trace bars, sparklines and "jobs finished" bars. CSS: `--main-text`.
+- **Main Wash** (Main at 10% on white): active nav background, info callout, focused board row, "due" pill. CSS: `--main-soft`.
 
-**The palette.** Settings → Appearance offers Green, Teal, Blue, Indigo, Purple, Pink, Orange and Slate (`src/lib/mainColor.ts`); the choice is kept in the browser. Only `--main` is set, and the other two follow. A new color needs 4.5:1 on white and on its own wash (`tests/unit/mainColor.test.tsx`). There is no red: red means failure.
+**The picker.** Settings → Appearance takes any color (`src/components/ColorPicker.tsx`): a saturation and brightness area, a hue slider, a color code and eight quick colors. The choice is kept in the browser. `shades` in `src/lib/mainColor.ts` works out the rest, so every color stays readable (`tests/unit/mainColor.test.tsx`). Never write text or a thin line in `--main`: a reader may have picked yellow.
 
 ### Neutral
 - **Ground** (#f5f6f8): page background and sign-in background. CSS: `--ground` (also `--board-raised`).
@@ -272,7 +274,7 @@ A cool neutral ground with one main color and a fixed set of state hues, each he
 
 **The Red Is Failure Rule.** Red appears only where something failed. Destructive actions (cancel, force fail) are ink, not red: outlined ink that fills ink on hover, set apart by a divider and by saying what they stop.
 
-**The Legacy Alias Rule.** `--bp-*` and `--board*` are names from the replaced world that now hold light values. Read them by role (action, surface, ink, hairline), never by name; new code uses `--main`, `--surface`, `--ink`, `--line` and the state tokens.
+**The Legacy Alias Rule.** `--bp-*` and `--board*` are names from the replaced world that now hold light values. Read them by role (action, surface, ink, hairline), never by name; new code uses `--main`, `--main-text`, `--surface`, `--ink`, `--line` and the state tokens.
 
 ## Typography
 
