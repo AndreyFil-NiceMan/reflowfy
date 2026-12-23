@@ -79,7 +79,11 @@ class FakeRateLimiter:
         self.consume_calls: List[Dict[str, Any]] = []
 
     def acquire_token(
-        self, pipeline_name: str, rate_limit: Optional[float] = None, max_wait: float = 300.0
+        self,
+        pipeline_name: str,
+        rate_limit: Optional[float] = None,
+        max_wait: float = 300.0,
+        jobs: int = 1,
     ) -> bool:
         self.acquire_calls.append(
             {"pipeline": pipeline_name, "rate_limit": rate_limit, "max_wait": max_wait}
@@ -376,3 +380,17 @@ class TestBrokerDownAtStart:
         monkeypatch.setattr(FakeProducer, "stop", stop)
         with pytest.raises(DispatchUnavailable):
             await _dispatcher().dispatch_jobs_batch(_jobs(1), "p")
+
+
+async def test_each_token_request_says_how_many_jobs_are_left(monkeypatch):
+    d = _dispatcher()
+    left: List[int] = []
+    acquire = d.rate_limiter.acquire_token
+
+    def acquire_token(*args: Any, jobs: int, **kwargs: Any) -> bool:
+        left.append(jobs)
+        return acquire(*args, **kwargs)
+
+    monkeypatch.setattr(d.rate_limiter, "acquire_token", acquire_token)
+    assert await d.dispatch_jobs_batch(_jobs(3), "p", 600) == 3
+    assert left == [3, 2, 1]

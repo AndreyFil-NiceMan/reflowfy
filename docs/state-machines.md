@@ -144,7 +144,7 @@ fails.
 ### 1d. Rate-limit bucket (`rate_limit_state` row)
 
 absent → present on the first `acquire_token` of a rate-limited execution
-(`_get_or_create_state`) → tokens updated under `SELECT … FOR UPDATE` → `refill_rate`
+(`_locked_state`) → tokens updated under `SELECT … FOR UPDATE` → `refill_rate`
 rewritten when a resume brings a different rate → deleted by the drive loop's `finally`
 when the execution is terminal (`_drop_rate_bucket`) and by the terminal listener. A
 paused execution keeps its row. A reopened execution re-creates it.

@@ -2,7 +2,7 @@
 
 import time
 from datetime import datetime
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, NamedTuple, Optional, Sequence, Tuple
 from sqlalchemy import delete, exists
 from sqlalchemy.orm import Session
 from reflowfy.core.abstract_pipeline import rate_value
@@ -11,11 +11,35 @@ from reflowfy.store.insert_missing import insert_missing
 from reflowfy.store.models import Execution, Job, RateLimitState
 from reflowfy.store.states import ExecutionState, JobState
 from reflowfy.observability.logging import get_logger
-from reflowfy.store.token_bucket import accrue, database_now, record_bucket_key, utc_now
+from reflowfy.store.token_bucket import (
+    accrue,
+    database_now,
+    lock_bucket,
+    locked_now,
+    record_bucket_key,
+    utc_now,
+)
 
 logger = get_logger(__name__)
 
 SECONDS_PER_MINUTE = 60.0
+
+# How long tokens taken ahead of their jobs may wait for them. A bucket holds a second's
+# worth, so it is full again by then: what is dropped after it is not lost.
+HOLD_SECONDS = 1.0
+
+# At most this much of the rate is taken ahead (at 6000 a minute: 10 tokens). It bounds what a
+# loop that stalled may send on top of a full bucket, and after its rate was lowered.
+AHEAD_SECONDS = 0.1
+
+
+class _Held(NamedTuple):
+    """Tokens already taken from a bucket, for the next jobs of the same send."""
+
+    key: str
+    rate_limit: float
+    left: int
+    taken_at: float  # time.monotonic()
 
 
 def execution_bucket_key(pipeline_name: str, execution_id: str) -> str:
@@ -49,6 +73,7 @@ class RateLimiter:
             db_session: SQLAlchemy database session
         """
         self.db = db_session
+        self._held: Optional[_Held] = None
 
     def _now(self) -> datetime:
         """The clock every bucket is kept by: the database's, shared by all hosts."""
@@ -86,8 +111,9 @@ class RateLimiter:
 
         A rate changed mid-run (``PATCH /executions/{id}/rate-limit``): the tokens it
         accrued at the old rate are kept, capped at the new burst; takers follow the new
-        rate at once. A bucket set to 0 grants whatever is asked, and stays so a limit can
-        be put back, and so whoever is taking from it does not find it gone.
+        rate at once, but for the few job tokens a dispatch loop already holds. A bucket
+        set to 0 grants whatever is asked, and stays so a limit can be put back, and so
+        whoever is taking from it does not find it gone.
         """
         refill_rate = self._tokens_per_second(rate_per_minute)
         now = self._now()
@@ -129,64 +155,30 @@ class RateLimiter:
         """Convert a jobs-per-minute rate limit into the bucket's tokens/second."""
         return rate_per_minute / SECONDS_PER_MINUTE
 
-    def _get_or_create_state(self, pipeline_name: str, rate_limit: float) -> RateLimitState:
-        """
-        Get or create rate limit state for a pipeline.
+    def _locked_state(self, key: str, rate_limit: float) -> Tuple[RateLimitState, datetime]:
+        """The bucket ``key``, its row locked, and the clock to refill it by.
 
-        An existing bucket keeps its rate: a rate changes only through
-        :meth:`set_bucket_rate` (the drive loop when it starts, a mid-run change), so a
-        send still holding the old rate cannot undo a ``PATCH …/rate-limit``.
-
-        Args:
-            pipeline_name: Pipeline name
-            rate_limit: Rate limit in jobs per minute
+        Locked (``FOR UPDATE``) so manager pods taking at once never get the same token.
+        Created at ``rate_limit`` (jobs per minute) when missing. An existing bucket keeps
+        its rate: a rate changes only through :meth:`set_bucket_rate` (the drive loop when
+        it starts, a mid-run change), so a send still holding the old rate cannot undo a
+        ``PATCH …/rate-limit``.
         """
-        if self._create_state(pipeline_name, self._tokens_per_second(rate_limit), self._now()):
+        found = self.db.execute(lock_bucket(self.db, key)).one_or_none()
+        if found is None:
+            self._create_state(key, self._tokens_per_second(rate_limit), self._now())
             self.db.commit()
-        return (
-            self.db.query(RateLimitState)
-            .filter(RateLimitState.pipeline_name == pipeline_name)
-            .one()
-        )
-
-    def _get_state_with_lock(
-        self,
-        pipeline_name: str,
-        rate_limit: float,
-    ) -> RateLimitState:
-        """
-        Get rate limit state with row-level lock for atomic updates.
-
-        Uses SELECT FOR UPDATE to prevent race conditions when multiple
-        RM pods try to consume tokens simultaneously.
-
-        Args:
-            pipeline_name: Pipeline name
-            rate_limit: The rate limit to use (jobs per minute)
-
-        Returns:
-            Locked RateLimitState object
-        """
-        # First ensure the state exists (without lock)
-        self._get_or_create_state(pipeline_name, rate_limit)
-
-        # Now get it with a lock for atomic update
-        locked_state = (
-            self.db.query(RateLimitState)
-            .filter(RateLimitState.pipeline_name == pipeline_name)
-            .with_for_update()
-            .first()
-        )
-        if locked_state is None:  # created just above; only a concurrent delete gets here
-            raise RuntimeError(f"rate limit state for {pipeline_name!r} vanished")
-
-        return locked_state
+            found = self.db.execute(lock_bucket(self.db, key)).one_or_none()
+        if found is None:  # created just above; only a concurrent delete gets here
+            raise RuntimeError(f"rate limit state for {key!r} vanished")
+        return found[0], locked_now(found)
 
     def consume_tokens(
         self,
         pipeline_name: str,
         count: int = 1,
         rate_limit: Optional[float] = None,
+        spare: int = 0,
     ) -> bool:
         """
         Consume tokens for rate limiting.
@@ -198,6 +190,9 @@ class RateLimiter:
             pipeline_name: Pipeline name
             count: Number of tokens to consume
             rate_limit: Rate limit (jobs per minute); None = unlimited
+            spare: Take up to this many more in the same transaction, if the bucket
+                already holds them (at most AHEAD_SECONDS of the rate);
+                :meth:`acquire_token` hands them out next
 
         Returns:
             True if tokens were consumed, False if not enough tokens
@@ -205,20 +200,23 @@ class RateLimiter:
         if rate_limit is None:
             return True  # unlimited
 
-        # Get state with row-level lock to prevent concurrent consumption
-        state = self._get_state_with_lock(pipeline_name, rate_limit)
+        asked_at = time.monotonic()
+        state, clock = self._locked_state(pipeline_name, rate_limit)
         if state.refill_rate <= 0:  # lifted mid-run
             self.db.rollback()
             return True
 
         # Calculate how many tokens should have been added
-        new_tokens, now, stepped_back = accrue(state, self._now())
+        new_tokens, now, stepped_back = accrue(state, clock)
 
         if new_tokens >= count:
             # Only update state when we actually consume a token
-            state.tokens = new_tokens - count
+            ahead = min(spare, int(new_tokens - count), int(state.refill_rate * AHEAD_SECONDS))
+            state.tokens = new_tokens - count - ahead
             state.last_update = now
             self.db.commit()
+            if ahead:
+                self._held = _Held(pipeline_name, rate_limit, ahead, asked_at)
             return True
 
         if stepped_back:
@@ -235,6 +233,7 @@ class RateLimiter:
         pipeline_name: str,
         rate_limit: Optional[float] = None,
         max_wait: float = 300.0,
+        jobs: int = 1,
     ) -> bool:
         """
         Atomically acquire a token, waiting if necessary.
@@ -242,11 +241,18 @@ class RateLimiter:
         This method will wait until a token becomes available or max_wait expires.
         With proper rate limiting, it will block for 60/rate_limit seconds between tokens.
 
+        A loop slower than its rate finds several tokens accrued. They are taken together,
+        up to ``jobs`` and AHEAD_SECONDS of the rate, and the next calls use them without
+        the database: one transaction a job held every limited run to about 100 jobs a
+        second. Only tokens that are there are taken, never waited for, so no job is sent
+        earlier than the bucket allows.
+
         Args:
             pipeline_name: Pipeline name
             rate_limit: Rate limit (jobs per minute); None = unlimited
             max_wait: Maximum time to wait for a token (seconds). Default 300s,
                 which covers the slowest useful rate of 1 job/minute.
+            jobs: How many jobs the caller is about to send, this one included
 
         Returns:
             True if token was acquired, False if timed out
@@ -254,13 +260,15 @@ class RateLimiter:
         start_time = time.time()
         if rate_limit is None:
             return True  # unlimited
+        if self._use_held(pipeline_name, rate_limit):
+            return True
 
         # Calculate how long to wait between tokens
         wait_per_token = 1.0 / self._tokens_per_second(rate_limit)
 
         while True:
             # Try to consume a token
-            if self.consume_tokens(pipeline_name, 1, rate_limit):
+            if self.consume_tokens(pipeline_name, 1, rate_limit, jobs - 1):
                 return True
 
             # Check if we've exceeded max wait time
@@ -274,6 +282,19 @@ class RateLimiter:
             # At most a second: a rate changed mid-run is the bucket's at once.
             sleep_time = min(wait_per_token, remaining_wait, 1.0)
             time.sleep(sleep_time)
+
+    def _use_held(self, key: str, rate_limit: float) -> bool:
+        """Use one token taken earlier, unless it was for another bucket or rate, or is old."""
+        held, self._held = self._held, None
+        if (
+            held is None
+            or (held.key, held.rate_limit) != (key, rate_limit)
+            or time.monotonic() - held.taken_at >= HOLD_SECONDS
+        ):
+            return False
+        if held.left > 1:
+            self._held = held._replace(left=held.left - 1)
+        return True
 
 
 # ----- which rate an execution runs at ----------------------------------------------

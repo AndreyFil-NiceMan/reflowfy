@@ -76,5 +76,5 @@ def test_a_bucket_made_meanwhile_is_read_not_inserted_again(tmp_path) -> None:
     with make() as other:
         RateLimiter(other).set_bucket_rate("p:1", 120)
     with make() as db:
-        state = RateLimiter(db)._get_or_create_state("p:1", 60)
+        state, _ = RateLimiter(db)._locked_state("p:1", 60)
         assert state.refill_rate == 2.0  # kept: only set_bucket_rate changes a rate

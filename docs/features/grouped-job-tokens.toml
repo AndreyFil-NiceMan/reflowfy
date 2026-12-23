@@ -1,0 +1,65 @@
+feature = "Rate-limited runs take their job tokens in groups, and the executions list reads each run once"
+
+[[cover]]
+what = """Job tokens taken together. A rate-limited run took one token per job in a transaction of
+its own (6 statements and a commit), which held the dispatch loop to about 100 jobs a second
+whatever the limit. RateLimiter.acquire_token(jobs=) now takes, with the token it needs, those
+the bucket already holds, up to the jobs left in the send and AHEAD_SECONDS (0.1) of the rate
+(what a stalled loop may add to a burst, or send after its rate was lowered), and hands them to the next calls
+from memory; the row and the database's clock come back from one locked SELECT, and the insert
+runs only for a missing bucket. Only accrued tokens are taken, never waited for, so nothing is
+sent ahead of the rate; a slow rate still takes one at a time. Held tokens serve one bucket at
+one rate for at most HOLD_SECONDS (1): the bucket holds a second's worth, so it is full again
+by then and dropping them loses nothing."""
+source = [
+    "reflowfy/reflow_manager/rate_limiter.py",
+    "reflowfy/reflow_manager/dispatcher.py",
+    "reflowfy/reflow_manager/local_dispatcher.py",
+    "reflowfy/store/token_bucket.py",
+]
+unit = [
+    "tests/unit/test_rate_limiter_state.py::test_accrued_tokens_are_taken_together_one_transaction_for_many_jobs",
+    "tests/unit/test_rate_limiter_state.py::test_no_more_is_taken_than_the_jobs_about_to_be_sent",
+    "tests/unit/test_rate_limiter_state.py::test_at_most_a_tenth_of_a_second_is_taken_ahead",
+    "tests/unit/test_rate_limiter_state.py::test_a_lowered_rate_leaves_only_the_held_tokens_to_send",
+    "tests/unit/test_rate_limiter_state.py::test_grouped_tokens_never_pass_the_rate",
+    "tests/unit/test_rate_limiter_state.py::test_held_tokens_serve_only_their_own_run_rate_and_second",
+    "tests/unit/test_rate_limiter_state.py::test_a_bucket_deleted_as_it_is_made_is_an_error",
+    "tests/unit/test_kafka_dispatcher.py::test_each_token_request_says_how_many_jobs_are_left",
+    "tests/unit/test_local_dispatcher.py::TestDispatchJobsBatch::test_rate_limit_takes_a_token_per_job",
+]
+e2e = [
+    "tests/e2e/test_rate_limiting.py::TestRateLimiting::test_a_fast_rate_takes_its_tokens_in_groups",
+    "tests/e2e/test_rate_limiting.py::TestRateLimiting::test_slow_rate_throttles_jobs",
+    "tests/e2e/test_record_rate_limit.py::TestPerRequestPacing::test_records_arrive_at_the_rate_and_the_jobs_say_they_waited",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_dispatch_races.py::test_a_fast_rate_takes_its_tokens_in_groups",
+    "tests/e2e_distributed/test_dispatch_races.py::test_grouped_tokens_keep_the_job_rate",
+]
+e2e_exempt = { "reflowfy/reflow_manager/dispatcher.py:168-182" = "the Kafka dispatcher: the e2e stack runs local mode; run on Kafka by both mapped distributed tests", "reflowfy/reflow_manager/rate_limiter.py:169-173" = "the drive loop makes every run's bucket before its first send, so a live run never finds it missing (but in the second after a cancel, which no test can time); unit-tested (test_state_is_created_on_first_use_with_one_token, test_a_bucket_deleted_as_it_is_made_is_an_error)" }
+
+[cover.observability]
+none = "no new outcome or decision: the same jobs are sent at the same limit, with fewer statements; a wait for a token is logged as before (rate_limit_wait)"
+
+[[cover]]
+what = """The executions list. JobManager.counts_by_execution expired the session before counting
+the jobs, so GET /executions (and the live feed's and pause/cancel answers' counts) read every
+listed row again on its own: 202 statements for a page of 200. It counts columns, which are
+always read fresh, so nothing has to be expired: 2 statements for any page."""
+source = [
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/analytics_routes.py",
+]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_listing_more_executions_takes_no_more_queries",
+]
+e2e = [
+    "tests/e2e/test_service_surface.py::test_a_longer_list_of_executions_takes_no_more_queries",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_service_surface.py::test_a_longer_list_of_executions_takes_no_more_queries",
+]
+
+[cover.observability]
+none = "no new outcome: the same answer from fewer statements; the request's duration is in its span and the access log"

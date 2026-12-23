@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import List
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.rate_limiter as rl_mod
@@ -45,7 +45,9 @@ class _Clock:
 def clock(monkeypatch) -> _Clock:
     c = _Clock()
     monkeypatch.setattr(token_bucket, "utc_now", lambda: c.now)
-    monkeypatch.setattr(rl_mod, "time", SimpleNamespace(time=c.time, sleep=c.sleep))
+    monkeypatch.setattr(
+        rl_mod, "time", SimpleNamespace(time=c.time, monotonic=c.time, sleep=c.sleep)
+    )
     return c
 
 
@@ -191,3 +193,101 @@ def test_acquire_token_gives_up_at_max_wait(db, clock):
     # once max_wait is spent, not after the 60 s a token takes.
     assert clock.sleeps == [1.0] * 25
     assert _state(db).tokens == pytest.approx(0.0)
+
+
+# ----- tokens taken together ---------------------------------------------------------
+
+
+def _commits(db: Session) -> List[int]:
+    seen: List[int] = []
+    event.listen(db, "after_commit", lambda _session: seen.append(1))
+    return seen
+
+
+def test_accrued_tokens_are_taken_together_one_transaction_for_many_jobs(db, clock):
+    limiter = RateLimiter(db)
+    assert limiter.acquire_token("p", rate_limit=60000, jobs=50) is True  # the starting token
+    clock.advance(0.03)  # 30 accrued at 1000/s
+    commits = _commits(db)
+    asked_at = clock.time()
+
+    assert all(limiter.acquire_token("p", rate_limit=60000, jobs=49 - n) for n in range(30))
+
+    assert len(commits) == 1
+    assert clock.time() == asked_at  # nothing waited for
+    assert _state(db).tokens == pytest.approx(0.0)
+    # The 31st is not there yet: it waits for its own token, as before.
+    assert limiter.acquire_token("p", rate_limit=60000, jobs=19) is True
+    assert clock.sleeps == [pytest.approx(0.001)]
+
+
+def test_no_more_is_taken_than_the_jobs_about_to_be_sent(db, clock):
+    limiter = RateLimiter(db)
+    limiter.consume_tokens("p", rate_limit=6000)
+    clock.advance(0.5)
+
+    assert limiter.acquire_token("p", rate_limit=6000, jobs=3) is True
+    assert _state(db).tokens == pytest.approx(47.0)
+    assert limiter.acquire_token("p", rate_limit=6000) is True  # two are held, one job asks
+    assert _state(db).tokens == pytest.approx(47.0)
+
+
+def test_at_most_a_tenth_of_a_second_is_taken_ahead(db, clock):
+    limiter = RateLimiter(db)
+    limiter.consume_tokens("p", rate_limit=6000)
+    clock.advance(1)  # a full bucket: 100
+
+    assert limiter.acquire_token("p", rate_limit=6000, jobs=1000) is True
+
+    assert _state(db).tokens == pytest.approx(89.0)  # its own and 10 ahead
+
+
+def test_a_lowered_rate_leaves_only_the_held_tokens_to_send(db, clock):
+    limiter = RateLimiter(db)
+    limiter.consume_tokens("p", rate_limit=6000)
+    clock.advance(1)
+    assert limiter.acquire_token("p", rate_limit=6000, jobs=1000) is True
+    limiter.set_bucket_rate("p", 6)  # PATCH …/rate-limit; the loop has not seen it yet
+
+    sent = 0
+    while limiter.acquire_token("p", rate_limit=6000, max_wait=0, jobs=1000):
+        sent += 1
+    assert sent == 11  # the 10 it held, and the one the lowered bucket holds
+
+
+def test_grouped_tokens_never_pass_the_rate(db, clock):
+    """Sends of uneven length for 10 s: never more jobs than the bucket has accrued."""
+    limiter = RateLimiter(db)
+    sent = 0
+    while clock.time() < 10:
+        assert limiter.acquire_token("p", rate_limit=6000, jobs=1000)
+        sent += 1
+        assert sent <= 1 + 100 * clock.time() + 1e-6
+        clock.advance(0.25 if sent % 97 == 0 else 0.004)
+    assert sent >= 900  # and it keeps up with the 1000 the rate allows
+
+
+@pytest.mark.parametrize(
+    "key, rate, wait",
+    [("other", 6000, 0.0), ("p", 60, 0.0), ("p", 6000, 1.0)],
+    ids=["another run", "a changed rate", "older than a second"],
+)
+def test_held_tokens_serve_only_their_own_run_rate_and_second(db, clock, key, rate, wait):
+    limiter = RateLimiter(db)
+    limiter.consume_tokens("p", rate_limit=6000)
+    clock.advance(0.5)
+    assert limiter.acquire_token("p", rate_limit=6000, jobs=50) is True  # 10 held
+    clock.advance(wait)
+    commits = _commits(db)
+
+    assert limiter.acquire_token(key, rate_limit=rate) is True
+    assert limiter.acquire_token(key, rate_limit=rate) is True
+
+    assert len(commits) >= 2  # both from the bucket: what was held is gone
+
+
+def test_a_bucket_deleted_as_it_is_made_is_an_error(db, clock, monkeypatch):
+    limiter = RateLimiter(db)
+    monkeypatch.setattr(limiter, "_create_state", lambda *args: False)
+    with pytest.raises(RuntimeError, match="vanished"):
+        limiter.consume_tokens("p", rate_limit=60)

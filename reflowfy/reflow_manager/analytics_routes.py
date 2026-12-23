@@ -386,7 +386,6 @@ def _live_executions(
             Execution.created_at >= last, Execution.created_at < last + MILLISECOND
         )
         found.update({e.execution_id: e for e in db.execute(same_millisecond).scalars()})
-    # The summaries first: the count below expires every loaded row.
     summaries = {execution_id: e.summary_dict() for execution_id, e in found.items()}
     counts = JobManager(db).counts_by_execution(list(summaries))
     rows = [_live_row(row, counts.get(execution_id, {})) for execution_id, row in summaries.items()]

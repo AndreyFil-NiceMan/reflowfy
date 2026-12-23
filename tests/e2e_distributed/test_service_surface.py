@@ -23,12 +23,16 @@ from typing import Any, Callable, Dict, Iterator, List
 import httpx
 import pytest
 
+from tests.e2e.manager_database import queries_to_list
 from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
 
 PIPELINE = "dist_abstract"
 API_URL = os.getenv("E2E_DIST_API_URL", "http://localhost:8003")
 MANAGER_LOGS_CMD = os.getenv(
     "E2E_DIST_MANAGER_LOGS_CMD", "docker logs --since 10m reflofy-e2e-reflow-manager"
+)
+DATABASE_URL = os.getenv(
+    "E2E_DIST_DATABASE_URL", "postgresql://reflowfy:reflowfy@localhost:5433/reflowfy"
 )
 
 Params = Callable[..., Dict[str, Any]]
@@ -195,3 +199,20 @@ def test_executions_are_listed_newest_first_on_both_services(
         schema = client.get("/openapi.json").json()
         assert schema["components"]["securitySchemes"]["bearerAuth"]["scheme"] == "bearer"
         assert schema["security"] == [{"bearerAuth": []}]
+
+
+def test_a_longer_list_of_executions_takes_no_more_queries(
+    manager: Manager, params: Params
+) -> None:
+    """Every listed row used to be read again on its own after the jobs were counted."""
+
+    ids = [manager.run(PIPELINE, params(total=10 * n, per_job=10)) for n in (1, 2, 3)]
+    for execution_id in ids:
+        assert manager.wait(execution_id)["state"] == "completed"
+
+    one, three = (queries_to_list(DATABASE_URL, PIPELINE, limit) for limit in (1, 3))
+    assert len(three) == len(one), three
+
+    # And over HTTP, each row has its own run's counts.
+    listed = {row["execution_id"]: row for row in _listed(manager.http, pipeline=PIPELINE)}
+    assert [listed[execution_id]["jobs_completed"] for execution_id in ids] == [1, 2, 3]

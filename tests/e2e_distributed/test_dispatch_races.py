@@ -18,6 +18,7 @@ import httpx
 import pytest
 from sqlalchemy import Engine, create_engine, text
 
+from tests.e2e.manager_database import bucket_writes
 from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
 
 DATABASE_URL = os.getenv("E2E_DIST_DATABASE_URL", "")
@@ -139,3 +140,40 @@ def test_a_loop_standing_by_does_not_take_a_cancelled_runs_lease(
     assert driver == "another-manager:dist"
     assert buckets == []
     assert manager.stats(execution_id)["state"] == "cancelled"
+
+
+def test_a_fast_rate_takes_its_tokens_in_groups(
+    manager: Manager, sink: Sink, channel: str, params: Params, engine: Engine
+) -> None:
+    """300 jobs at 1000/s, more than one loop sends: tokens are taken for several jobs at
+    once. It was one transaction on the bucket's row for every job. Other tests' runs
+    write their buckets too, so one try of three has to show it. A transaction a job never
+    does: Postgres may hold back a session's last second of counts, about 100 of the 300."""
+    jobs, written = 300, []
+    for attempt in range(3):
+        before = bucket_writes(engine)
+        execution = manager.run("dist_abstract", params(total=jobs, per_job=1), rate_limit=60000)
+        stats = manager.wait(execution)
+        assert (stats["state"], stats["jobs_completed"]) == ("completed", jobs), stats
+        time.sleep(1.5)
+        written.append(bucket_writes(engine) - before)
+        if attempt == 0:
+            assert_exactly_once(sink, channel, range(1, jobs + 1))
+        if 1 <= written[-1] <= 100:
+            return
+    raise AssertionError(f"{written} updates of the buckets for {jobs} jobs a run")
+
+
+def test_grouped_tokens_keep_the_job_rate(
+    manager: Manager, sink: Sink, channel: str, params: Params
+) -> None:
+    """241 jobs at 30 a second: nothing is sent ahead of its token. They take 8 s, less at
+    most the second's worth the bucket fills with while the loop starts; the first arrival
+    may be a second late too (a worker's first job connects)."""
+    execution = manager.run("dist_abstract", params(total=241, per_job=1), rate_limit=1800)
+    stats = manager.wait(execution)
+
+    assert stats["state"] == "completed", stats
+    assert_exactly_once(sink, channel, range(1, 242))
+    times = [batch["at"] for batch in sink.batches(channel)]
+    assert max(times) - min(times) >= 6.0
