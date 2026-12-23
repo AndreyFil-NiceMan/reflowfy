@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from reflowfy.contracts import ArchiveList, ScheduleChange, ScheduleList
+from reflowfy.contracts.schedules import ArchivedRun
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.pipeline_scheduler import next_run_after
@@ -28,11 +30,51 @@ class PauseScheduleRequest(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=500)
 
 
-@router.get("/schedules")
-def list_schedules(db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """List all pipeline schedule entries."""
-    rows = db.query(PipelineSchedule).order_by(PipelineSchedule.pipeline_name).all()
-    return {"schedules": [public_row(r) for r in rows], "total": len(rows)}
+#: How many fire times ``GET /schedules?upcoming=`` may ask for, per schedule.
+UPCOMING_MAX = 20
+
+
+@router.get("/schedules", response_model=ScheduleList, response_model_exclude_unset=True)
+def list_schedules(
+    upcoming: int = Query(
+        0,
+        ge=0,
+        le=UPCOMING_MAX,
+        description="Also list each schedule's next N fire times (upcoming_runs), from "
+        "next_run_at on; a paused schedule has none",
+    ),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """List all pipeline schedule entries, each with the state of the execution it last
+    started (``last_execution_state``, None before its first run or once that execution
+    is purged)."""
+    rows = (
+        db.query(PipelineSchedule, Execution.state)
+        .outerjoin(Execution, Execution.execution_id == PipelineSchedule.last_execution_id)
+        .order_by(PipelineSchedule.pipeline_name, PipelineSchedule.schedule_name)
+        .all()
+    )
+    schedules: List[Dict[str, Any]] = []
+    for row, last_state in rows:
+        data = public_row(row)
+        data["last_execution_state"] = last_state
+        if upcoming:
+            data["upcoming_runs"] = _upcoming(row, upcoming)
+        schedules.append(data)
+    return {"schedules": schedules, "total": len(rows)}
+
+
+def _upcoming(row: PipelineSchedule, count: int) -> List[str]:
+    """The schedule's next ``count`` fire times: ``next_run_at`` and the cron times after
+    it. Empty for a paused schedule (the poll skips it; resume picks a new time) and for one
+    no longer declared in code (``enabled`` false: the poll skips it too). At most
+    ``UPCOMING_MAX``, whoever calls it: the bound is this function's, not only the route's."""
+    if row.paused or row.enabled != ScheduleEnabled.TRUE:
+        return []
+    times = [row.next_run_at]
+    for _ in range(min(count, UPCOMING_MAX) - 1):
+        times.append(next_run_after(row.cron_expression, times[-1]))
+    return [t.isoformat() for t in times]
 
 
 @router.get("/schedules/{pipeline_name}")
@@ -204,7 +246,11 @@ def _changed_response(
     }
 
 
-@router.post("/schedules/{pipeline_name}/pause")
+@router.post(
+    "/schedules/{pipeline_name}/pause",
+    response_model=ScheduleChange,
+    response_model_exclude_unset=True,
+)
 def pause_pipeline_schedules(
     pipeline_name: str,
     request: Optional[PauseScheduleRequest] = Body(default=None),
@@ -218,13 +264,21 @@ def pause_pipeline_schedules(
     return _pause(db, pipeline_name, None, request.reason if request else None)
 
 
-@router.post("/schedules/{pipeline_name}/resume")
+@router.post(
+    "/schedules/{pipeline_name}/resume",
+    response_model=ScheduleChange,
+    response_model_exclude_unset=True,
+)
 def resume_pipeline_schedules(pipeline_name: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Resume every schedule of a pipeline; each next fires at its next cron time from now."""
     return _resume(db, pipeline_name, None)
 
 
-@router.post("/schedules/{pipeline_name}/{schedule_name}/pause")
+@router.post(
+    "/schedules/{pipeline_name}/{schedule_name}/pause",
+    response_model=ScheduleChange,
+    response_model_exclude_unset=True,
+)
 def pause_schedule(
     pipeline_name: str,
     schedule_name: str,
@@ -235,7 +289,11 @@ def pause_schedule(
     return _pause(db, pipeline_name, schedule_name, request.reason if request else None)
 
 
-@router.post("/schedules/{pipeline_name}/{schedule_name}/resume")
+@router.post(
+    "/schedules/{pipeline_name}/{schedule_name}/resume",
+    response_model=ScheduleChange,
+    response_model_exclude_unset=True,
+)
 def resume_schedule(
     pipeline_name: str, schedule_name: str, db: Session = Depends(get_db)
 ) -> Dict[str, Any]:
@@ -243,7 +301,7 @@ def resume_schedule(
     return _resume(db, pipeline_name, schedule_name)
 
 
-@router.get("/archive/jobs")
+@router.get("/archive/jobs", response_model=ArchiveList, response_model_exclude_unset=True)
 def list_archived_jobs(
     pipeline_name: Optional[str] = None,
     limit: int = Query(100, ge=1),
@@ -265,7 +323,7 @@ def list_archived_jobs(
     }
 
 
-@router.get("/archive/jobs/{job_id}")
+@router.get("/archive/jobs/{job_id}", response_model=ArchivedRun, response_model_exclude_unset=True)
 def get_archived_job(job_id: int, db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Get a single archived (permanently failed) DLQ job by ID."""
     job = db.query(DLQJobArchive).filter(DLQJobArchive.id == job_id).first()

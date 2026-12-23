@@ -31,6 +31,11 @@ FORBIDDEN: Dict[str, Set[str]] = {
     # state only through the store.
     "execution": {"worker", "reflow_manager", "api", "cli"},
     "worker": {"reflow_manager", "api", "cli"},
+    # What the services answer: the manager and the API both declare it.
+    "contracts": CONNECTORS | SERVICES,
+    # The ClickHouse history: what a stored row becomes there, and the schema. The
+    # manager's sync and the CLI use it; it reads no service and no connector.
+    "analytics": CONNECTORS | SERVICES,
 }
 
 # Known exceptions, each with the fix that removes it (docs/untangle-plan.md).

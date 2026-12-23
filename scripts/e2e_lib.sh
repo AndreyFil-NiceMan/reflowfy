@@ -42,6 +42,8 @@ E2E_KAFKA_CONTAINER="reflofy-e2e-kafka"
 E2E_POSTGRES_CONTAINER="reflofy-e2e-postgres"
 E2E_MOCK_CONTAINERS=(reflofy-e2e-mock-http reflofy-e2e-mock-api)
 E2E_ES_URL="http://localhost:9201"
+E2E_CLICKHOUSE_URL="http://localhost:8124"
+E2E_CLICKHOUSE_PASSWORD="e2e"
 E2E_MANAGER_URL="http://localhost:8002"
 E2E_API_URL="http://localhost:8003"
 
@@ -241,10 +243,42 @@ wait_for_postgres() {
 wait_for_stack() {
     wait_for_service "$E2E_ES_URL/_cluster/health" "Elasticsearch" 90 || return 1
     wait_for_service "$E2E_MANAGER_URL/health" "ReflowManager" 120 || return 1
+    # The API starts after the manager (depends_on): tests reach it from the first one.
+    wait_for_service "$E2E_API_URL/health" "API" 60 || return 1
     wait_for_service "http://localhost:8091/health" "Mock HTTP server" 60 || return 1
     wait_for_service "http://localhost:8092/health" "Mock API server" 60 || {
         log_warning "Mock API server not available"
     }
+}
+
+# The history tables, made as a user makes them (`reflowfy analytics init`), before the
+# manager starts: its sync waits for them. With --fresh the database is dropped first.
+init_clickhouse() {
+    wait_for_service "$E2E_CLICKHOUSE_URL/ping" "ClickHouse" 90 || return 1
+    if [ "${1:-}" = --fresh ]; then
+        curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" \
+            --data-binary 'DROP DATABASE IF EXISTS reflowfy SYNC' > /dev/null || return 1
+        curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" \
+            --data-binary 'DROP DATABASE IF EXISTS otel SYNC' > /dev/null || return 1
+    fi
+    CLICKHOUSE_URL="$E2E_CLICKHOUSE_URL" CLICKHOUSE_PASSWORD="$E2E_CLICKHOUSE_PASSWORD" \
+        TELEMETRY_ENABLED=true uv run --no-sync python -m reflowfy.cli.main analytics init > /dev/null || {
+        log_error "reflowfy analytics init failed"
+        return 1
+    }
+    # The /analytics/* routes read as a user that may only SELECT, as a deployment's does
+    curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" --data-binary \
+        "CREATE USER IF NOT EXISTS reflowfy_reader IDENTIFIED BY '$E2E_CLICKHOUSE_PASSWORD'" \
+        > /dev/null || return 1
+    curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" --data-binary \
+        'GRANT SELECT ON reflowfy.*, SELECT ON otel.* TO reflowfy_reader' > /dev/null || return 1
+    # The collector's user may insert, and read only what the trace-id view selects
+    curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" --data-binary \
+        "CREATE USER IF NOT EXISTS reflowfy_collector IDENTIFIED BY '$E2E_CLICKHOUSE_PASSWORD'" \
+        > /dev/null || return 1
+    curl -sf -u "default:$E2E_CLICKHOUSE_PASSWORD" "$E2E_CLICKHOUSE_URL/" --data-binary \
+        'GRANT INSERT ON otel.*, SELECT(TraceId, Timestamp) ON otel.otel_traces TO reflowfy_collector' > /dev/null || return 1
+    log_success "ClickHouse history tables ready"
 }
 
 # ------------------------------------------------------------------------------
@@ -335,6 +369,25 @@ configure_workspace() {
     # The generated docker-compose.yml forwards these from .env via ${VAR} interpolation,
     # so we set them in .env rather than as compose keys (avoids duplicate-key errors).
     printf '\nLOG_DESTINATION=elastic\nELASTIC_LOG_URL=http://reflofy-e2e-elasticsearch:9200\n' >> .env
+    # Trace as production does: the services export their spans to the collector, which
+    # writes them to ClickHouse and (tests/e2e/otel-collector.e2e.yaml) to the mock HTTP
+    # server's OTLP receiver (/v1/traces); log lines carry trace.id.
+    printf 'OTEL_EXPORTER_OTLP_ENDPOINT=http://reflofy-e2e-otel-collector:4318\n' >> .env
+    printf 'OTLP_TOKEN=e2e-token\nTELEMETRY_ENABLED=true\n' >> .env
+    # No Kibana runs: the console only builds links to it.
+    printf 'KIBANA_URL=https://kibana.e2e.invalid\n' >> .env
+    # Half of the ordinary jobs' traces, so the tests see kept and dropped ones; a
+    # job of 5 s or more is always kept, and one with more than 20 sends drops spans.
+    printf 'REFLOWFY_TRACE_SAMPLE_RATIO=0.5\nREFLOWFY_TRACE_SLOW_JOB_SECONDS=5\n' >> .env
+    printf 'REFLOWFY_TRACE_MAX_BUFFERED_SPANS=20\n' >> .env
+    # Copy history to the e2e ClickHouse (init_clickhouse makes its tables), every
+    # second so a test reads a run's history moments after it ends.
+    printf 'ANALYTICS_ENABLED=true\nCLICKHOUSE_URL=http://reflofy-e2e-clickhouse:8123\n' >> .env
+    printf 'CLICKHOUSE_PASSWORD=%s\nANALYTICS_SYNC_INTERVAL_SECONDS=1\n' "$E2E_CLICKHOUSE_PASSWORD" >> .env
+    printf 'CLICKHOUSE_QUERY_USER=reflowfy_reader\nCLICKHOUSE_QUERY_PASSWORD=%s\n' "$E2E_CLICKHOUSE_PASSWORD" >> .env
+
+    # What the test pipelines read with secret(): compose gives it to the services
+    printf 'E2E_PIPELINE_TOKEN=e2e-own-token\n' > .env.pipelines
 
     # Point Kafka to the internal e2e-kafka container
     sed -i "s|KAFKA_BOOTSTRAP_SERVERS: 'ignored:9092'|KAFKA_BOOTSTRAP_SERVERS: 'reflofy-e2e-kafka:29092'|g" docker-compose.yml
@@ -385,6 +438,7 @@ seed_test_data() {
 
 # What the host-side tests read to reach the services.
 export_test_env() {
+    export E2E_CLICKHOUSE_URL E2E_CLICKHOUSE_PASSWORD
     export SQL_CONNECTION_URL="postgresql://reflowfy:reflowfy@localhost:5433/reflowfy"
     export ELASTICSEARCH_URL="$E2E_ES_URL"
     # Kafka SASL config for tests running on the host

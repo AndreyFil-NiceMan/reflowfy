@@ -1,7 +1,8 @@
 name: Release
 
 # Publishes a release when a GitHub Release is published:
-#   1. builds the wheel + sdist and uploads them to PyPI (Trusted Publishing)
+#   1. builds the web console, then the wheel + sdist that carry it, and uploads
+#      them to PyPI (Trusted Publishing)
 #   2. builds the reflowfy base image (reflowfy + all deps) from the just-published
 #      package, saves it to a gzipped tar, and attaches it to the Release.
 #
@@ -54,10 +55,24 @@ jobs:
           fi
           echo "VERSION=$PKG_VERSION" >> "$GITHUB_ENV"
 
+      # The wheel carries the web console: without this step no API installed from it
+      # serves /ui.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build the web console into the package
+        run: ./scripts/build_ui.sh
+
       - name: Build package
         run: |
           python -m pip install --upgrade build
           python -m build
+          python -m zipfile -l "dist/reflowfy-${VERSION}-py3-none-any.whl" > "$RUNNER_TEMP/wheel.txt"
+          if ! grep -q "reflowfy/ui_dist/index.html" "$RUNNER_TEMP/wheel.txt"; then
+            echo "::error::the wheel has no web console (reflowfy/ui_dist)"
+            exit 1
+          fi
 
       - name: Publish to PyPI (Trusted Publishing)
         uses: pypa/gh-action-pypi-publish@release/v1

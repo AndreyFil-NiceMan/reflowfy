@@ -7,9 +7,12 @@ all start executions. Each used to check the pipeline and its params in its own 
 """
 
 import logging
+import os
+import socket
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+import uuid
+from typing import Any, Callable, Dict, Optional, Set
 
 from sqlalchemy.orm import Session
 
@@ -19,6 +22,10 @@ from reflowfy.store.db_errors import TRANSIENT_DB_ERRORS, next_backoff
 from reflowfy.store.states import ExecutionState
 
 logger = logging.getLogger(__name__)
+
+# The run threads still going (on_thread_of_its_own), for stop_runs to wait on.
+_runs: Set[threading.Thread] = set()
+_runs_lock = threading.Lock()
 
 
 class PipelineNotFoundError(ValueError):
@@ -55,11 +62,14 @@ def stage_execution(
     pipeline_name: str,
     runtime_params: Dict[str, Any],
     *,
+    triggered_by: str,
     rate_limit: Optional[float] = None,
     parent_execution_id: Optional[str] = None,
     depth: int = 0,
 ) -> None:
     """Check the pipeline can run, then add its execution to ``db``'s transaction.
+
+    ``triggered_by`` (an ``ExecutionTrigger``) says which scheduler staged it.
 
     Nothing is committed. The caller commits it together with its own record of the
     start (the DLQ job marked ``completed``, the schedule's ``next_run_at`` advanced)
@@ -78,6 +88,7 @@ def stage_execution(
         parent_execution_id=parent_execution_id,
         depth=depth,
         commit=False,
+        triggered_by=triggered_by,
     )
 
 
@@ -114,7 +125,64 @@ def start_in_background(
             log=log,
         )
 
-    threading.Thread(target=drive, name=f"run-{execution_id[:12]}", daemon=True).start()
+    on_thread_of_its_own(execution_id, drive)
+
+
+def on_thread_of_its_own(execution_id: str, target: Callable[[], None]) -> threading.Thread:
+    """Run ``target`` (an execution's planning and dispatch loop) on a daemon thread.
+
+    Never a request's ``BackgroundTask`` or the loop's default executor: uvicorn's
+    graceful shutdown waits for background tasks and the interpreter joins executor
+    threads at exit, so a SIGTERM waited for every run in flight to end, and the kill
+    that ends the grace period came anyway. A run that a stop interrupts is taken over
+    from its lease, as after a crash.
+    """
+
+    def tracked() -> None:
+        try:
+            target()
+        finally:
+            with _runs_lock:
+                _runs.discard(thread)
+
+    thread = threading.Thread(target=tracked, name=f"run-{execution_id[:12]}", daemon=True)
+    with _runs_lock:
+        _runs.add(thread)
+    thread.start()
+    return thread
+
+
+def stop_runs(timeout: float) -> int:
+    """Hand every run of this process over, for a service that stops: each loop stops
+    sending (``drive_loop.STOPPING``), its job in hand finishes, and it releases its
+    lease with the execution still ``running``, so the next manager resumes it at once.
+    Waits up to ``timeout`` seconds; returns how many runs were still going then (a
+    planner in a long source call, or a local job longer than the wait).
+    """
+    from reflowfy.reflow_manager import drive_loop
+
+    drive_loop.STOPPING.set()
+    deadline = time.monotonic() + timeout
+    with _runs_lock:
+        running = list(_runs)
+    for thread in running:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    left = sum(thread.is_alive() for thread in running)
+    if left:
+        logger.warning(
+            "%d of %d run(s) still going after %.0f s; the next manager takes them over",
+            left,
+            len(running),
+            timeout,
+            extra={"event": "runs_still_going", "runs": len(running), "runs_left": left},
+        )
+    else:
+        logger.info(
+            "Handed %d run(s) over to the next manager",
+            len(running),
+            extra={"event": "runs_handed_over", "runs": len(running)},
+        )
+    return left
 
 
 def fail_run(db: Session, execution_id: str, error: str, log: logging.Logger) -> None:
@@ -178,6 +246,25 @@ def _fail_unstarted(execution_id: str, message: str, log: logging.Logger) -> Non
     except Exception:
         log.exception(
             "Failed to mark execution as failed",
+            extra={"event": "execution_mark_failed_error", "execution_id": execution_id},
+        )
+
+
+def fail_unless_driven(db: Session, execution_id: str, exc: Exception) -> None:
+    """End a run whose resume raised ``exc`` as ``failed``: left ``running``, no loop drove
+    it. Not while another loop or planner holds its lease: that one still runs it."""
+    from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS
+
+    owner = f"recover:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+    try:
+        db.rollback()
+        manager = ExecutionManager(db)
+        if manager.claim_driver(execution_id, owner, DRIVER_LEASE_SECONDS):
+            fail_run(db, execution_id, str(exc) or type(exc).__name__, logger)
+            manager.release_driver(execution_id, owner)
+    except Exception:
+        logger.exception(
+            "Could not end the execution that failed to resume",
             extra={"event": "execution_mark_failed_error", "execution_id": execution_id},
         )
 

@@ -7,7 +7,10 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional
 
 import pytest
-from sqlalchemy import create_engine
+from opentelemetry import baggage, trace
+from opentelemetry import context as otel_context
+from opentelemetry.sdk.trace import TracerProvider
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.start_poller as poller_mod
@@ -17,6 +20,7 @@ from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.pipeline_runner import _execution_depth
+from reflowfy.core import spans
 from reflowfy.store.models import Base, Execution, Job, PipelineStart
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.worker.executor import WorkerExecutor
@@ -154,6 +158,41 @@ def _ask_both(records: List[Any]) -> None:
 
 
 # ----- the worker -----------------------------------------------------------------------
+
+
+async def test_an_untraced_start_does_not_name_the_managers_new_column(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker upgraded before the manager must still save its job."""
+    db.execute(text("ALTER TABLE pipeline_starts DROP COLUMN traceparent"))
+    db.commit()
+    _register(monkeypatch, _ask_both, _Destination())
+    assert await _run(db_file, _payload())
+    assert _job(db).state == "completed"
+    assert db.execute(text("SELECT count(*) FROM pipeline_starts")).scalar() == 2
+
+
+async def test_a_start_keeps_the_span_of_the_job_that_asked(
+    db: Session, db_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tracer = TracerProvider().get_tracer("t")
+    monkeypatch.setattr(spans, "_tracer", lambda: tracer)
+    seen: List[Any] = []
+
+    def ask(records: List[Any]) -> None:
+        start_pipeline(PLAIN, params={"region": "us"})
+        seen.append(trace.get_current_span().get_span_context())
+
+    _register(monkeypatch, ask, _Destination())
+    # Baggage travels in a header of its own, which the row has no column for.
+    token = otel_context.attach(baggage.set_baggage("tenant", "a"))
+    try:
+        assert await _run(db_file, _payload())
+    finally:
+        otel_context.detach(token)
+    [row] = _starts(db)
+    assert row.traceparent is not None
+    assert row.traceparent.split("-")[1] == format(seen[0].trace_id, "032x")
 
 
 async def test_a_completed_job_saves_its_starts_with_the_job(
@@ -342,6 +381,7 @@ def test_the_poller_starts_each_pending_child_once(db: Session, poller: Any, cap
     child = db.get(Execution, "child-push")
     assert child is not None
     assert (child.parent_execution_id, child.depth, child.rate_limit) == ("e", 2, 12.0)
+    assert child.triggered_by == "pipeline_start"
     assert child.state == "pending"
     assert {r.status for r in _starts(db)} == {"started"}
     assert all(r.started_at is not None for r in _starts(db))
@@ -357,9 +397,7 @@ def test_the_poller_starts_each_pending_child_once(db: Session, poller: Any, cap
     assert len(poller.started) == 2
 
 
-def test_a_child_that_cannot_start_is_marked_failed(
-    db: Session, poller: Any, caplog: Any
-) -> None:
+def test_a_child_that_cannot_start_is_marked_failed(db: Session, poller: Any, caplog: Any) -> None:
     _add_start(db, "child-bad", PLAIN, params={})  # region is required
     _add_start(db, "child-gone", "starts_no_such_pipeline")
     _add_start(db, "child-ok", PLAIN)

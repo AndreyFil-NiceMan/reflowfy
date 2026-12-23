@@ -6,7 +6,6 @@ every file, so a setting from `.env` is sent only when no values file has it.
 """
 
 import json
-import os
 import re
 from decimal import Decimal
 from pathlib import Path
@@ -21,20 +20,6 @@ from reflowfy.core.secrets import mask_url_passwords_in_text
 
 #: Read by every deploy when the project has it; `reflowfy init` writes it.
 VALUES_FILE = Path("deploy") / "values.yaml"
-
-#: Settings `reflowfy init` writes to .env that have no option of their own.
-ENV_SETTINGS = {
-    "KAFKA_SECURITY_PROTOCOL": "kafka.sasl.securityProtocol",
-    "KAFKA_SASL_MECHANISM": "kafka.sasl.mechanism",
-    "LOG_LEVEL": "reflowManager.logLevel",
-    "LOG_JSON": "observability.logJson",
-    "ENVIRONMENT": "observability.environment",
-    "ELASTIC_LOG_INDEX": "observability.elasticLog.index",
-    "ELASTIC_LOG_VERIFY_CERTS": "observability.elasticLog.verifyCerts",
-    "ELASTIC_LOG_CA_CERTS": "observability.elasticLog.caCerts",
-    "OTEL_EXPORTER_OTLP_ENDPOINT": "observability.otel.endpoint",
-    "OTEL_TRACES_SAMPLER_ARG": "observability.otel.tracesSamplerArg",
-}
 
 #: The source of a value nobody chose.
 _DEFAULT = "deploy's default"
@@ -222,6 +207,10 @@ class HelmValues:
             return f"--{option.replace('_', '-')}"
         return env_source(self._env[option]) if option and name == "ENVIRONMENT" else _DEFAULT
 
+    def length(self, key: str) -> int:
+        """How many items a values file gives the list ``key``."""
+        return len(_dicts(self._from_files.get(key)))
+
     def typed(self, option: str) -> bool:
         """Whether the option was given on the command line."""
         return self._source(option).startswith("--")
@@ -311,7 +300,10 @@ class HelmValues:
             if by_secret:
                 self.keep(secret_key, "", f"{key} is used instead")
         else:
-            self._send_credential(secret_key, secret, self._source(secret_option), by_secret)
+            from_option = self._source(secret_option)
+            self._send_credential(
+                secret_key, secret, from_option if secret_option else source, by_secret
+            )
         return bool(by_value or by_secret)
 
     def _send_credential(self, key: str, value: Optional[str], source: str, strength: int) -> None:
@@ -320,13 +312,18 @@ class HelmValues:
         elif value:
             self.put(key, value, source=source)
 
-    def put_env_settings(self) -> None:
-        """The .env settings with no option of their own."""
-        for name, key in ENV_SETTINGS.items():
-            value = os.environ.get(name, "").strip()
-            # The .env `init` writes says `local`, for the stack on the developer's machine.
-            if value and (name, value) != ("ENVIRONMENT", "local"):
-                self.put(key, value, source=env_source(name))
+    def pipeline_env(self, secret: Optional[str]) -> Tuple[Optional[str], Set[str]]:
+        """What brings the pipelines' variables to the cluster: the Secrets and ConfigMaps taken
+        whole, and the names given one by one."""
+        whole = [secret] if secret and any("extraEnvFrom" in key for key in self._sent) else []
+        names: Set[str] = set()
+        for key in ("", "api.", "reflowManager.", "worker."):
+            for item in _dicts(self._from_files.get(f"{key}extraEnv")):
+                names.add(str(item.get("name")))
+            for item in _dicts(self._from_files.get(f"{key}extraEnvFrom")):
+                for ref in _dicts((list(item.values()), "")):
+                    whole.append(str(ref.get("name")))
+        return ", ".join(dict.fromkeys(whole)) or None, names
 
     def helm_args(self) -> Tuple[List[str], Dict[str, Any]]:
         """The ``-f`` and ``--set`` arguments, and the credentials as nested values: a ``--set``
@@ -334,9 +331,10 @@ class HelmValues:
         can read is not."""
         args = [part for path in self.files for part in ("-f", str(path))]
         secrets: Dict[str, Any] = {}
-        # Helm reads a backslash as an escape, so both it and the comma are escaped.
+        # Escaped, or helm reads `{a}` as a list (a ClickHouse cluster may be the macro
+        # `{cluster}`) and a comma as the next pair.
         ours = [
-            (key, re.sub(r"([\\,])", r"\\\1", str(value)), False)
+            (key, re.sub(r"([\\,{}])", r"\\\1", str(value)), False)
             for key, (value, _) in self._sent.items()
         ]
         for key, value, removes in ours + [(k, v, v == "null") for k, v in self._set]:
@@ -370,6 +368,13 @@ class HelmValues:
 
 def env_source(name: str) -> str:
     return f"{'environment' if name in SHELL_ENV else '.env'} ({name})"
+
+
+def _dicts(chosen: Optional[Tuple[Any, str]]) -> List[Dict[str, Any]]:
+    """The items of a list in a values file, without what is no map."""
+    if not chosen or not isinstance(chosen[0], list):
+        return []
+    return [cast(Dict[str, Any], x) for x in cast(List[Any], chosen[0]) if isinstance(x, dict)]
 
 
 def _no_settings_below(path: str, key: str) -> NoReturn:

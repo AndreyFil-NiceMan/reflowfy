@@ -53,11 +53,12 @@ from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.store.models import Execution, Job
 from reflowfy.reflow_manager.rate_limiter import RateLimiter, execution_bucket_key
 from reflowfy.store.token_bucket import record_bucket_key
-from reflowfy.store.states import ExecutionState, JobState
+from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
 from reflowfy.reflow_manager.start import (
     InvalidParametersError,
     check_runnable,
     drive_execution,
+    on_thread_of_its_own,
 )
 
 logger = logging.getLogger(__name__)
@@ -639,6 +640,7 @@ def run_pipeline(
             rate_limit=rate_limit,
             parent_execution_id=parent_execution_id,
             depth=depth,
+            triggered_by=ExecutionTrigger.RUN_PIPELINE,
         )
         bind = bind if bind is not None else db.get_bind()
     finally:
@@ -656,9 +658,8 @@ def run_pipeline(
             "depth": depth,
         },
     )
-    threading.Thread(
-        target=_drive_child,
-        args=(bind, execution_id, pipeline_name, runtime_params, rate_limit, mode),
-        name=f"chained-{execution_id[:8]}",
-    ).start()
+    on_thread_of_its_own(
+        execution_id,
+        lambda: _drive_child(bind, execution_id, pipeline_name, runtime_params, rate_limit, mode),
+    )
     return execution_id

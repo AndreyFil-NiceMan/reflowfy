@@ -152,6 +152,52 @@ dlq_depth = Gauge(
     "Number of jobs currently in the dead-letter queue",
 )
 
+# History sync to ClickHouse (ANALYTICS_ENABLED; reflow_manager/analytics_sync.py).
+# stream: executions | jobs | job_steps | pipeline_starts.
+analytics_rows_synced_total = Counter(
+    "reflowfy_analytics_rows_synced_total",
+    "History rows copied to ClickHouse",
+    ["stream"],
+)
+analytics_sync_errors_total = Counter(
+    "reflowfy_analytics_sync_errors_total",
+    "History sync ticks that failed",
+    ["stream"],
+)
+# How far behind the oldest row not yet copied is (0 when caught up): the one alert to set.
+analytics_sync_lag_seconds = Gauge(
+    "reflowfy_analytics_sync_lag_seconds",
+    "Age of the oldest finished row not yet copied to ClickHouse",
+    ["stream"],
+)
+# Rows Postgres purged or erased before they were copied (held past
+# ANALYTICS_MAX_HOLD_HOURS, or a /retry-failed?force=true).
+analytics_rows_dropped_total = Counter(
+    "reflowfy_analytics_rows_dropped_total",
+    "History rows lost before they reached ClickHouse",
+    ["stream"],
+)
+# The /analytics/* routes' ClickHouse reads (analytics/queries.py); query: the statement's
+# name (a fixed set), never a value.
+analytics_query_seconds = Histogram(
+    "reflowfy_analytics_query_seconds",
+    "Time a history query took in ClickHouse",
+    ["query"],
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10),
+)
+analytics_query_errors_total = Counter(
+    "reflowfy_analytics_query_errors_total",
+    "History queries ClickHouse did not answer",
+    ["query"],
+)
+# The consoles following the executions live (GET /events on the manager), and what the one
+# read they share costs Postgres each round (reflow_manager/live_feed.py).
+live_streams = Gauge("reflowfy_live_streams", "Open live event streams")
+live_feed_read_seconds = Histogram(
+    "reflowfy_live_feed_read_seconds",
+    "Time one round of the live feed took to read the executions",
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5),
+)
 dispatch_recoveries = Counter(
     "reflowfy_dispatch_recoveries_total",
     "Online dispatch lease recovery attempts and scan failures",

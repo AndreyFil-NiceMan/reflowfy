@@ -7,12 +7,13 @@ ledger, so "it completed" is never taken as proof that the data arrived.
 import os
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict
 
 import httpx
 import pytest
 
+from tests.e2e.api_starts import startup_events
 from tests.e2e_distributed.helpers import (
     Manager,
     Sink,
@@ -50,6 +51,9 @@ def restart_api(chaos: Any) -> float:
 
 Params = Callable[..., Dict[str, Any]]
 PIPELINE = "dist_abstract"
+# A SIGTERM stop takes about 2 s (the log shipper's last flush); one that waits for its
+# runs takes their rest or the grace period.
+STOP_BUDGET_S = 8.0
 
 
 def ids(n: int) -> range:
@@ -552,26 +556,9 @@ class TestElasticsearchSource:
     def _range_plan(execution_id: str) -> Dict[str, Any]:
         """The manager's range_windows_planned log line for the execution: which planner
         ran (histogram counts or the scan of every sort key) and how many requests."""
-        query = {
-            "bool": {
-                "filter": [
-                    {"match_phrase": {"event.action": "range_windows_planned"}},
-                    {"match_phrase": {"execution_id": execution_id}},
-                ]
-            }
-        }
-        deadline = time.time() + 30  # the log handler ships in batches
-        while True:
-            httpx.post(f"{LOGS_ES_URL}/reflowfy-logs-*/_refresh", timeout=10)
-            body = {"query": query, "size": 1}
-            hits = httpx.post(
-                f"{LOGS_ES_URL}/reflowfy-logs-*/_search", json=body, timeout=10
-            ).json()["hits"]["hits"]
-            if hits or time.time() > deadline:
-                break
-            time.sleep(1)
-        assert hits, f"no range_windows_planned log for {execution_id} at {LOGS_ES_URL}"
-        return hits[0]["_source"]
+        return _shipped_log(
+            "range_windows_planned", {"match_phrase": {"execution_id": execution_id}}
+        )
 
     @pytest.mark.parametrize("order", ["asc", "desc"])
     def test_range_windows_cut_from_counts_hold_exactly_docs_per_job(
@@ -594,6 +581,24 @@ class TestElasticsearchSource:
         # 40 search_after pages of a scan
         assert (plan["method"], plan["requests"], plan["windows"]) == ("histogram", 4, 40), plan
         assert plan["missing_docs"] == 0, plan
+
+
+def _shipped_log(event: str, *filters: Dict[str, Any]) -> Dict[str, Any]:
+    """The first log line with ``event.action == event`` (and ``filters``) the services
+    shipped to the stack's Elasticsearch (it ships in batches, so it is polled)."""
+    query = {"bool": {"filter": [{"match_phrase": {"event.action": event}}, *filters]}}
+    deadline = time.time() + 30
+    while True:
+        httpx.post(f"{LOGS_ES_URL}/reflowfy-logs-*/_refresh", timeout=10)
+        body = {"query": query, "size": 1}
+        hits = httpx.post(f"{LOGS_ES_URL}/reflowfy-logs-*/_search", json=body, timeout=10).json()[
+            "hits"
+        ]["hits"]
+        if hits or time.time() > deadline:
+            break
+        time.sleep(1)
+    assert hits, f"no {event} log ({filters}) at {LOGS_ES_URL}"
+    return dict(hits[0]["_source"])
 
 
 @pytest.mark.chaos
@@ -620,8 +625,11 @@ class TestChaos:
         lock; joining the shipper there deadlocked until its 5 s timeout, so the API took
         ~6.4 s to serve after every restart. A run sent through the restarted API then goes
         over Kafka to the workers like any other."""
+        restarted_at = datetime.now(timezone.utc)
         took = restart_api(chaos)
         assert took < API_RESTART_BUDGET_S, f"the API took {took:.1f} s to serve again"
+        # Each start builds every pipeline's route once: twice was a second of it.
+        assert startup_events(LOGS_ES_URL, restarted_at).count("routes_ready") == 1
 
         listed = httpx.get(f"{API_URL}/pipelines", timeout=30).json()["pipelines"]
         run_path = next(p["run_path"] for p in listed if p["name"] == PIPELINE)
@@ -645,6 +653,90 @@ class TestChaos:
         stats = manager.wait(execution, timeout=600)
         assert stats["state"] == "completed", stats
         assert_exactly_once(sink, channel, ids(100))
+
+    def test_a_manager_stopped_by_sigterm_does_not_wait_for_its_run_and_its_run_is_taken_over(
+        self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
+    ):
+        """A rollout sends SIGTERM. The run /run started was a request's BackgroundTask, and
+        uvicorn's graceful shutdown waited for it: the stop took the rest of the run, then
+        the grace period's kill came anyway. On a thread of its own, the stop is prompt and
+        the next manager takes the run over from its lease."""
+        # 5 jobs/s for 100 jobs (~20 s): a stop that waited for the run took the rest of it,
+        # or until the kill that ends the grace period (10 s with `docker restart`).
+        execution = manager.run(PIPELINE, params(total=100, per_job=1), rate_limit=300)
+        manager.wait_jobs(execution, at_least=10)
+
+        stopped_at = datetime.now(timezone.utc).isoformat()
+        took = chaos.sigterm_manager()
+
+        assert took < STOP_BUDGET_S, f"the stop took {took:.1f} s: it waited for the run"
+        back = manager.stats(execution)
+        assert back["jobs_completed"] < back["total_jobs"], back
+        # The stopping manager handed the run over itself (start.stop_runs): its loop stopped
+        # and released the lease. A restart on the same host frees the lease at startup
+        # anyway, so the run arriving alone would not show the stop did anything.
+        _shipped_log("dispatch_handed_over", {"match_phrase": {"execution_id": execution}})
+        since = {"range": {"@timestamp": {"gte": stopped_at}}}
+        handed = _shipped_log("runs_handed_over", since)
+        assert handed["runs"] >= 1, handed
+        stats = manager.wait(execution, timeout=600)
+        assert stats["state"] == "completed", stats
+        assert_exactly_once(sink, channel, ids(100))
+
+    @pytest.mark.exclusive_manager
+    def test_a_run_the_supervisor_took_over_is_handed_over_too(
+        self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
+    ):
+        """A run whose dispatch loop was lost is taken over by the running manager
+        (supervisor.py, within 30 s of the lease going stale). Stopped then, the manager
+        hands that run over like the ones it started, and the next one ends it."""
+        from sqlalchemy import create_engine, text
+
+        database_url = os.getenv("E2E_DIST_DATABASE_URL", "")
+        assert database_url, "set E2E_DIST_DATABASE_URL (the deployment's Postgres)"
+        execution = manager.run(PIPELINE, params(total=200, per_job=1), rate_limit=300)
+        manager.wait_jobs(execution, at_least=5)
+
+        engine = create_engine(database_url)
+        try:
+            # Another manager's lease, long stale: the loop here finds itself replaced and
+            # stops, and nothing drives the run, as after a manager that died.
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "UPDATE executions SET driver_id = 'lost:1:0', driver_heartbeat_at ="
+                        " timezone('UTC', now()) - interval '1 hour' WHERE execution_id = :id"
+                    ),
+                    {"id": execution},
+                )
+            deadline = time.time() + 60
+            while True:
+                with engine.connect() as conn:
+                    driver = conn.execute(
+                        text("SELECT driver_id FROM executions WHERE execution_id = :id"),
+                        {"id": execution},
+                    ).scalar()
+                if driver != "lost:1:0":
+                    break
+                assert time.time() < deadline, "nobody took the run over"
+                time.sleep(0.5)
+        finally:
+            engine.dispose()
+        assert driver, "the run has no driver"
+
+        stopped_at = datetime.now(timezone.utc).isoformat()
+        took = chaos.sigterm_manager()
+
+        assert took < STOP_BUDGET_S, f"the stop took {took:.1f} s: it waited for the run"
+        of_the_run = {"match_phrase": {"execution_id": execution}}
+        since = {"range": {"@timestamp": {"gte": stopped_at}}}
+        _shipped_log("dispatch_recovered", of_the_run)
+        _shipped_log("dispatch_handed_over", of_the_run, since)
+        handed = _shipped_log("runs_handed_over", since)
+        assert handed["runs"] >= 1, handed
+        stats = manager.wait(execution, timeout=600)
+        assert stats["state"] == "completed", stats
+        assert_exactly_once(sink, channel, ids(200))
 
     def test_a_manager_killed_while_planning_fails_the_run_instead_of_completing_it(
         self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any

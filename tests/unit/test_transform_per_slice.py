@@ -14,16 +14,18 @@ import pytest
 
 from reflowfy import SkipJob, SkipRecord, elastic_source, mock_source, transformation
 from reflowfy.core.pipeline_starts import start_pipeline
+from reflowfy.core.record_rate import report_sent
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.decorators import destination as record_destination
 from reflowfy.destinations.pipeline import pipeline_destination
 from reflowfy.execution.job_runner import JobSlices, _copy, run_job_records_async
+from reflowfy.execution.transformation_runner import AppliedStep, add_pass
 from reflowfy.sources.static import StaticSource
 from reflowfy.transformations.base import RecordTransformation
 from reflowfy.store.models import Job, JobRecordChunk, PipelineStart
 from reflowfy.worker import parking
 from reflowfy.worker.executor import WorkerExecutor, _Resume
-from reflowfy.worker.job_stats import JobStats, merge_parked_stats
+from reflowfy.worker.job_stats import JobStats, merge_parked_stats, step_entry
 from reflowfy.worker.parking import ParkPlan
 
 # As pytest names it (no package here): a second name would register its steps twice.
@@ -88,6 +90,14 @@ async def _finish(db, db_file, payload: Dict[str, Any], most: int = 12) -> Any:
     return _job(db)
 
 
+def _steps(job: Any) -> List[Any]:
+    """What the job's row says each step did."""
+    return [
+        (s["name"], s["records_in"], s["records_out"], s.get("skip_reasons"))
+        for s in job.stats["steps"]
+    ]
+
+
 @pytest.mark.parametrize("chunks", ["0", "1"])
 async def test_only_the_slice_being_sent_is_transformed(db, db_file, monkeypatch, caplog, chunks):
     monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", chunks)
@@ -111,6 +121,7 @@ async def test_only_the_slice_being_sent_is_transformed(db, db_file, monkeypatch
     assert _ids(out.sent) == calls == list(range(12))  # each once, in order
     assert all(r["body"] == BIG for r in out.sent)
     assert seen == [5, 5, 2]
+    assert _steps(job) == [("slice_enlarge", 12, 12, None)]  # one step, not one a slice
     assert (job.stats["records_input"], job.stats["records_output"]) == (12, 12)
     assert job.stats["record_rate_parks"] == 2
     (plan,) = _events(caplog, "record_rate_plan_saved")
@@ -189,6 +200,11 @@ async def test_a_router_that_skips_a_whole_slice_goes_on_to_the_next(db, db_file
     _use(monkeypatch, router, [enlarge])
     assert await _run(db_file, _payload()) is True
     assert (_job(db).parked_sent, _ids(out.sent)) == (10, [5, 6, 7, 8, 9])
+    job = await _finish(db, db_file, _payload())
+    assert _steps(job) == [
+        ("slice_enlarge", 12, 12, None),
+        (router().name, 12, 7, {"not wanted": 5}),
+    ]
 
 
 def _dropping(at: int) -> Any:
@@ -435,6 +451,39 @@ def test_step_times_add_up_over_the_slices() -> None:
     assert merged["transformation_times"] == {"a": 1.5, "b": 0.25}
 
 
+def _ran(name: str, records: int, mode: str = "sync", **more: Any) -> AppliedStep:
+    return AppliedStep(name, 0.5, records, records, mode=mode, **more)
+
+
+def test_the_steps_of_two_passes_are_one_chain() -> None:
+    first = [_ran("a", 5), _ran("b", 5, skip_reasons={"x": 1}), _ran("a", 5)]
+    second = [_ran("a", 2), _ran("c", 2), _ran("b", 2, skip_reasons={"x": 2}), _ran("a", 2)]
+    total = add_pass(first, second)
+    assert [(s.name, s.records_in, s.duration) for s in total] == [
+        ("a", 7, 1.0),  # listed twice in the chain: still two
+        ("c", 2, 0.5),  # only the second pass had it: after the step it followed
+        ("b", 7, 1.0),
+        ("a", 7, 1.0),
+    ]
+    assert total[2].skip_reasons == {"x": 3}
+    # Declined in one pass: not the same as having run.
+    assert [s.mode for s in add_pass([_ran("a", 5)], [_ran("a", 2, "skipped")])] == [
+        "skipped",
+        "sync",
+    ]
+    assert add_pass([], second) == second and add_pass(first, []) == first
+
+
+def test_a_failed_slice_leaves_its_steps_to_the_retry() -> None:
+    stats = JobStats()
+    stats.transformed_per_slice = True
+    stats.steps = [step_entry(_ran("a", 2))]
+    before = {"steps": [step_entry(_ran("a", 5))]}
+    assert merge_parked_stats(before, stats.to_dict())["steps"] == before["steps"]
+    stats.success = True
+    assert merge_parked_stats(before, stats.to_dict())["steps"][0]["records_in"] == 7
+
+
 # ----- what a review found ----------------------------------------------------------------------
 
 
@@ -469,14 +518,47 @@ async def test_dedup_resolving_again_keeps_the_earlier_slices_starts(db, db_file
     claim = WorkerExecutor._claim_records
 
     async def without_seven(self: Any, *args: Any) -> Any:
-        kept, hashes = await claim(self, *args)
-        return [r for r in kept if r["id"] != 7], hashes
+        kept, hashes, sent_before = await claim(self, *args)
+        return [r for r in kept if r["id"] != 7], hashes, sent_before
 
     monkeypatch.setattr(WorkerExecutor, "_claim_records", without_seven)
     assert (await _finish(db, db_file, payload)).state == "completed"
     assert db.query(ProcessedRecord).count() == 12
     (start,) = db.query(PipelineStart).all()
     assert _ids(start.records) == [i for i in range(12) if i != 7] == _ids(out.sent)
+
+
+@pytest.mark.parametrize("sent_of_slice", [2, 5], ids=["partly_sent", "all_sent"])
+async def test_a_slice_that_failed_is_retried_without_what_it_had_sent(
+    db, db_file, monkeypatch, sent_of_slice
+):
+    class Acknowledges(_Sent):
+        async def send(self, records: Any, metadata: Any = None) -> Any:
+            for record in records:
+                if fail_at and len(self.sent) == fail_at[0]:
+                    raise RuntimeError("gone")
+                self.sent.append(record)
+                await report_sent(self, [record], metadata)
+            if fail_at and len(self.sent) == fail_at[0]:
+                raise RuntimeError("gone after the last record")
+
+    fail_at = [5 + sent_of_slice]
+    out = Acknowledges()
+    _use(monkeypatch, out, [enlarge], enable_duplicate_records=False)
+    payload = _payload(dedup_check=True)
+    assert await _run(db_file, payload) is True
+    assert await _run(db_file, payload) is False
+    job = _job(db)
+    assert (job.state, job.parked_sent) == ("failed", 5)
+    job.state = "pending"  # /retry-failed
+    db.commit()
+    fail_at.clear()
+
+    job = await _finish(db, db_file, payload)
+
+    assert job.state == "completed"
+    assert _ids(out.sent) == list(range(12))  # each once, over the failed slice too
+    assert job.stats["transformed_per_slice"] is True
 
 
 async def test_a_last_slice_with_nothing_left_asks_for_no_destination(db, db_file, monkeypatch):
@@ -595,6 +677,7 @@ async def test_a_failed_slice_counts_its_skips_once(db, db_file, monkeypatch):
     out.fail_after = None
     job = await _finish(db, db_file, _payload())
     assert (job.stats["records_skipped"], job.stats["records_output"]) == (1, 11)
+    assert _steps(job) == [("slice_skips_one", 12, 11, {"one": 1})]
 
 
 async def test_a_destination_the_limit_does_not_count_is_sent_whole(db, db_file, monkeypatch):

@@ -10,7 +10,10 @@
 #
 # Build & push with: ./scripts/build_base_image.sh   (BuildKit required)
 # =============================================================================
-ARG PYTHON_IMAGE=python:3.11-slim
+# 3.12, not 3.11: 3.11 resumes a coroutine without a trace "call" event when an inner
+# coroutine catches what was thrown into the chain (anyio cancellations, every httpx
+# connect), which throws coverage off for the rest of the thread in the e2e run.
+ARG PYTHON_IMAGE=python:3.12-slim
 # Same uv as CI (.github/workflows/tests.yml).
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.11.32
 
@@ -40,7 +43,7 @@ RUN uv venv /opt/venv --python /usr/local/bin/python3
 # installs the latest published release. (scripts/run_e2e_tests.sh rewrites
 # this line to install a local wheel — keep its shape.)
 ARG REFLOWFY_VERSION=
-RUN --mount=type=cache,target=/root/.cache/uv uv pip install "reflowfy${REFLOWFY_VERSION:+==$REFLOWFY_VERSION}"
+RUN --mount=type=cache,target=/root/.cache/uv uv pip install "reflowfy[clickhouse]${REFLOWFY_VERSION:+==$REFLOWFY_VERSION}"
 
 # Non-root runtime user. GID 0 + group-writable /app is the OpenShift convention:
 # OpenShift runs the container as an arbitrary UID that is always in group 0, and

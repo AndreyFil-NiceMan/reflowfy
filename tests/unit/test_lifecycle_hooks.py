@@ -433,6 +433,36 @@ def test_a_chained_run_is_one_deeper_than_its_parent(engine, monkeypatch) -> Non
 
     with Session(bind=engine) as db:
         assert _row(db, "child").depth == 3
+        assert _row(db, "child").triggered_by == "run_pipeline"
+
+
+def test_a_chained_run_is_a_run_of_its_own_that_a_stopping_manager_hands_over(
+    engine, monkeypatch
+) -> None:
+    """It ran on a plain non-daemon thread: stop_runs neither waited for it nor counted
+    it, and a chained run still planning held the interpreter's exit up."""
+    import reflowfy.reflow_manager.database as database
+    import reflowfy.reflow_manager.start as start_mod
+
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    release = threading.Event()
+    seen: List[threading.Thread] = []
+
+    def drive(*_args: Any) -> None:
+        seen.append(threading.current_thread())
+        release.wait(5)
+
+    monkeypatch.setattr(lifecycle, "_drive_child", drive)
+
+    lifecycle.run_pipeline(PIPE, {}, execution_id="chained")
+
+    deadline = time.monotonic() + 5
+    while not seen and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert seen and seen[0].daemon and seen[0].name == "run-chained"
+    assert seen[0] in start_mod._runs  # stop_runs waits for it and counts it
+    release.set()
+    assert start_mod.stop_runs(timeout=5) == 0
 
 
 def test_a_chain_past_the_depth_limit_is_refused(engine, monkeypatch, caplog) -> None:

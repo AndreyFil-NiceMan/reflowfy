@@ -3,6 +3,7 @@
 import pytest
 
 from reflowfy.core.push_pipeline import PushPipeline
+from reflowfy.destinations.console import console_destination
 from reflowfy.execution.job_runner import plan_slices
 from reflowfy.sources.base import BaseSource
 from reflowfy.sources.mock import MockSource
@@ -21,7 +22,7 @@ class _ListSourcePipeline(PushPipeline):
         return []
 
     def define_destination(self, records, params):
-        return MockSource([])
+        return console_destination()
 
 
 class _RealSourcePipeline(PushPipeline):
@@ -36,7 +37,7 @@ class _RealSourcePipeline(PushPipeline):
         return []
 
     def define_destination(self, records, params):
-        return MockSource([])
+        return console_destination()
 
 
 class _BadSourcePipeline(PushPipeline):
@@ -49,7 +50,7 @@ class _BadSourcePipeline(PushPipeline):
         return []
 
     def define_destination(self, records, params):
-        return MockSource([])
+        return console_destination()
 
 
 class TestResolveSource:
@@ -88,7 +89,7 @@ class TestPlanBatch:
                 return []
 
             def define_destination(self, records, params):
-                return MockSource([])
+                return console_destination()
 
         planned = _Default().plan_batch({"records": [{"a": 1}, {"a": 2}]}, [{"a": 1}])
         (job,) = plan_slices(planned, {})
@@ -129,7 +130,7 @@ class TestPushedRecordsInHooks:
 
             def define_destination(self, records, params):
                 seen["at_destination"] = params["pushed_records"]
-                return MockSource([])
+                return console_destination()
 
         _, out, params, _ = self._run(_Default(), [{"id": 1}, {"id": 2}])
 
@@ -156,7 +157,7 @@ class TestPushedRecordsInHooks:
                 return []
 
             def define_destination(self, records, params):
-                return MockSource([])
+                return console_destination()
 
         pipeline = _OwnPlan()
         (planned,) = list(plan_slices(pipeline.define_jobs({"records": [{"id": 3}]}), {}))
@@ -179,7 +180,7 @@ class TestPushedRecordsInHooks:
                 return []
 
             def define_destination(self, records, params):
-                return MockSource([])
+                return console_destination()
 
         params: dict = {}
         run_job_records(StaticSource([{"id": 1}]), _Plain(), params)

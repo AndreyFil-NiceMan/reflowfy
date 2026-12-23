@@ -12,19 +12,22 @@ import time
 import uuid
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
+from opentelemetry.trace import SpanContext
 from sqlalchemy.orm import Session
 
 from reflowfy.core.exceptions import pipeline_step
 from reflowfy.core.serialization import to_json_safe
+from reflowfy.core.spans import PLAN_KIND, OpenSpan, open_root
 from reflowfy.core.planning import ResolvedPlan
 from reflowfy.execution.job_runner import plan_slices
 from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
-from reflowfy.observability.tracing import inject_trace_context
+from reflowfy.observability.tracing import inject_trace_context, linked_span
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, live_plans, renew_every
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
+from reflowfy.store.models import PipelineStart
 from reflowfy.store.states import ExecutionState
 
 from reflowfy.reflow_manager import drive_loop
@@ -82,8 +85,8 @@ def build_job_payload(
 ) -> Dict[str, Any]:
     """Assemble the v2 worker job message for one narrowed sub-source.
 
-    The current span's W3C traceparent is injected into metadata so the worker
-    can continue the trace across the Kafka hop (additive; no schema bump).
+    The current span's W3C traceparent (the run's ``plan``) is injected into metadata so
+    the job's own trace can link back to it across the Kafka hop (additive; no schema bump).
 
     ``job_params`` is what the plan attached to this job alone (see
     :func:`reflowfy.job`), carried separately from the merged runtime_params in
@@ -183,6 +186,16 @@ def _execution_depth(execution_manager: Any, execution_id: str) -> int:
     return depth if isinstance(depth, int) and depth > 0 else 0
 
 
+def _asking_job_span(db: Session, execution_id: str) -> Optional[SpanContext]:
+    """The span of the job that asked for this child run, kept on its start request."""
+    traceparent = (
+        db.query(PipelineStart.traceparent)
+        .filter(PipelineStart.execution_id == execution_id)
+        .scalar()
+    )
+    return linked_span({"traceparent": traceparent}) if traceparent else None
+
+
 class PipelineRunner(Recovery):
     """Executes pipelines by splitting jobs and dispatching to Kafka.
 
@@ -222,6 +235,7 @@ class PipelineRunner(Recovery):
         """
         lease = _PlanLease(self.execution_manager.db.get_bind(), execution_id)
         lease.start()
+        plan_span = open_root("plan", PLAN_KIND, pipeline=pipeline_name, execution_id=execution_id)
         try:
             self._plan_and_dispatch(
                 execution_id,
@@ -230,9 +244,27 @@ class PipelineRunner(Recovery):
                 rate_limit_override,
                 enable_duplicate_records,
                 lease,
+                plan_span,
             )
         finally:
+            plan_span.close()
             lease.stop()
+
+    def _stopped_while_planning(self, execution_id: str, plan_span: OpenSpan) -> bool:
+        """Whether the run was cancelled or force-failed: its saved jobs are cancelled then."""
+        if self._execution_state(execution_id) not in (
+            ExecutionState.CANCELLED,
+            ExecutionState.FAILED,
+        ):
+            return False
+        cancelled_jobs = self.job_manager.cancel_unstarted_jobs(execution_id)
+        logger.info(
+            "Execution was stopped while planning (%d jobs cancelled); planning aborted",
+            cancelled_jobs,
+            extra={"event": "plan_aborted", "jobs_cancelled": cancelled_jobs},
+        )
+        plan_span.close(aborted=True)
+        return True
 
     @bind_log_context("execution_id", "pipeline_name")
     def _plan_and_dispatch(
@@ -243,6 +275,7 @@ class PipelineRunner(Recovery):
         rate_limit_override: Optional[float],
         enable_duplicate_records: Optional[bool],
         plan_lease: "_PlanLease",
+        plan_span: OpenSpan,
     ) -> None:
         """Phase 1 (plan: save every job) then Phase 2 (dispatch until done)."""
         from reflowfy.core.execution_context import ExecutionContext
@@ -259,6 +292,10 @@ class PipelineRunner(Recovery):
         # path and run_pipeline / scheduler paths).
         mode = "local" if isinstance(self.dispatcher, LocalDispatcher) else "distributed"
         metrics.pipeline_executions_total.labels(pipeline=pipeline_name, mode=mode).inc()
+        self.execution_manager.set_mode(execution_id, mode)
+        logger.info(
+            "Execution runs in %s mode", mode, extra={"event": "execution_mode", "mode": mode}
+        )
 
         # Resolve effective duplicate setting: API override > pipeline default
         if enable_duplicate_records is None:
@@ -286,6 +323,7 @@ class PipelineRunner(Recovery):
                     state,
                     extra={"event": "plan_aborted", "state": state, "jobs_cancelled": 0},
                 )
+                plan_span.close(aborted=True)
                 return
             logger.info(
                 "Execution was paused before planning started; planning it, dispatch waits "
@@ -326,6 +364,8 @@ class PipelineRunner(Recovery):
         # A run started by start_pipeline is that many pipelines deep: its jobs carry it,
         # so a start_pipeline call can refuse to go past PIPELINE_START_MAX_DEPTH.
         pipeline_depth = _execution_depth(self.execution_manager, execution_id)
+        if pipeline_depth and plan_span.span.is_recording():
+            plan_span.follows(_asking_job_span(self.execution_manager.db, execution_id))
 
         logger.info(
             "Splitting source data into jobs (rate: %s/min)",
@@ -357,16 +397,7 @@ class PipelineRunner(Recovery):
             # first slice); it takes effect as soon as that returns.
             if time.time() - last_state_check >= 1.0:
                 last_state_check = time.time()
-                if self._execution_state(execution_id) in (
-                    ExecutionState.CANCELLED,
-                    ExecutionState.FAILED,
-                ):
-                    cancelled_jobs = self.job_manager.cancel_unstarted_jobs(execution_id)
-                    logger.info(
-                        "Execution was stopped while planning (%d jobs cancelled); planning aborted",
-                        cancelled_jobs,
-                        extra={"event": "plan_aborted", "jobs_cancelled": cancelled_jobs},
-                    )
+                if self._stopped_while_planning(execution_id, plan_span):
                     return
             context.batch_number = batch_number
             context_dict = context.to_dict()
@@ -426,12 +457,21 @@ class PipelineRunner(Recovery):
         # CHECKPOINT_BATCH_SIZE (or with no jobs at all) batch_number is one ahead.
         total_batches = batch_number if job_rows else batch_number - 1
         self.job_manager.create_jobs(job_rows)
+        # A cancel since the last check cancelled the jobs it saw, not the ones just saved.
+        if self._stopped_while_planning(execution_id, plan_span):
+            return
 
         # Set total_jobs correctly (once, after all jobs saved)
         self._set_total_jobs(execution_id, job_count)
         # The plan is whole: from here on a restarted manager may safely dispatch it.
         self.execution_manager.mark_plan_complete(execution_id, distributed=mode == "distributed")
         plan_lease.stop()
+        # The dispatch loop below can run for hours; the plan ends here.
+        plan_span.close(
+            jobs_planned=job_count,
+            rate_limit=effective_rate_limit,
+            record_rate_limit=record_rate_limit,
+        )
         logger.info(
             "Saved %d jobs to database in %d batches",
             job_count,
@@ -451,9 +491,10 @@ class PipelineRunner(Recovery):
         self._total_batches[execution_id] = total_batches
 
         # Phase 2: keep the in-flight window full until every job has finished
-        dispatched, completed, failed = self._drive_execution(
-            execution_id, pipeline_name, effective_rate_limit
-        )
+        drive_counts = self._drive_execution(execution_id, pipeline_name, effective_rate_limit)
+        if drive_counts is None:
+            return  # handed over to the next manager (dispatch_handed_over)
+        dispatched, completed, failed = drive_counts
         logger.info(
             "Execution drive ended: %d dispatched, %d completed, %d failed",
             dispatched,

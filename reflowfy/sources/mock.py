@@ -1,6 +1,6 @@
 """Mock data source for testing without external dependencies."""
 
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.sources.base import BaseSource
 
@@ -14,7 +14,7 @@ class MockSource(BaseSource):
 
     def __init__(
         self,
-        data: List[Dict[str, Any]],
+        data: Sequence[Mapping[str, Any]],
         batch_size: int = 10,
     ):
         """
@@ -60,7 +60,7 @@ class MockSource(BaseSource):
         return True
 
 
-def mock_source(data: List[Dict[str, Any]], batch_size: int = 10) -> MockSource:
+def mock_source(data: Sequence[Mapping[str, Any]], batch_size: int = 10) -> MockSource:
     """
     Factory function for mock source.
 

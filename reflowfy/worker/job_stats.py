@@ -9,12 +9,16 @@ from typing import Any, Dict, List, Optional
 from reflowfy.execution.job_runner import (
     log_skipped_records,
 )
-from reflowfy.execution.transformation_runner import AppliedStep
+from reflowfy.execution.transformation_runner import AppliedStep, add_pass
 from reflowfy.observability import metrics
 from reflowfy.observability.metrics import JobOutcome
 from reflowfy.observability.logging import get_logger
+from reflowfy.observability.tracing import decide_job_trace, job_spans_dropped
 from reflowfy.core.record_steps import count_skip_reason
+from reflowfy.core.exceptions import DestinationError
+from reflowfy.core.spans import OpenSpan
 from reflowfy.core.start_buffer import StartRequest
+from reflowfy.destinations.record import RecordDestination
 from reflowfy.sources.step_fetch import add_fetches
 from reflowfy.store.states import JobState
 
@@ -31,6 +35,10 @@ class JobStats:
         self.records_input = 0
         self.records_output = 0
         self.transformation_times: Dict[str, float] = {}
+        # Each step the job ran, in order (step_entry): name, mode, records in and out,
+        # milliseconds, and for a per-record step its concurrency and skip reasons. The
+        # times above are keyed by name, so two steps of one name collapse; these do not.
+        self.steps: List[Dict[str, Any]] = []
         self.destination_write_time: float = 0.0
         self.error: Optional[str] = None
         self.error_type: Optional[str] = None
@@ -60,6 +68,9 @@ class JobStats:
         # Distinct destinations a @destination(per_record=True) (or fan_out) sent this job's
         # records to, and how many of its optional ones failed without failing the job.
         self.destinations: Optional[int] = None
+        # What the job sent to: the destination's class, or for a record destination
+        # (fan_out, @destination(per_record=True)) the classes of the ones it chose.
+        self.destination_type: Optional[str] = None
         self.destinations_failed_optional: Optional[int] = None
         # Step retries made inside this job (RetryConfig on a source, a transformation
         # or a destination): step name -> retries. Filled live by core.retry.count_retries.
@@ -124,6 +135,10 @@ class JobStats:
         self.records_left = 0
         self.resume_in_seconds = 0.0
         self.record_rate_parks = 0
+        # This delivery's trace, and whether its spans were kept (exported) or dropped by
+        # the sample (observability/tracing.py). None without tracing.
+        self.trace_id: Optional[str] = None
+        self.trace_kept: Optional[bool] = None
         # The job is transformed one slice at a time, as it is sent (``JobSlices``).
         self.transformed_per_slice = False
         # What the job row's saved plan becomes when this delivery parks (None: unchanged).
@@ -187,6 +202,8 @@ class JobStats:
                 round(self.records_output / duration, 2) if duration > 0 else 0
             ),
             "transformation_times": self.transformation_times,
+            # Only when a step ran (a job dropped or failed before its first has none).
+            **({"steps": self.steps} if self.steps else {}),
             "destination_write_time": round(self.destination_write_time, 3),
             "error": self.error,
             "skip_reason": self.skip_reason,
@@ -196,6 +213,8 @@ class JobStats:
             # The exception class of a failed job (never its message): what tells a
             # RecordValidationError or PermanentDestinationError apart from other failures.
             **({"error_type": self.error_type} if self.error_type else {}),
+            # Only once the job had a destination (one that failed before it has none).
+            **({"destination_type": self.destination_type} if self.destination_type else {}),
             # Only for a job that waited for another one's outcome.
             **({"dedup_waits": self.dedup_waits} if self.dedup_waits else {}),
             # Only for a @destination(per_record=True), so other jobs' stats keep their shape.
@@ -254,7 +273,42 @@ class JobStats:
             ),
             # Only when the job started pipelines, so other jobs' stats keep their shape.
             **({"started_pipelines": self.started_pipelines} if self.started_pipelines else {}),
+            # Only with tracing on: where the job's spans are, if they were kept.
+            **(
+                {"trace_id": self.trace_id, "trace_kept": bool(self.trace_kept)}
+                if self.trace_id
+                else {}
+            ),
         }
+
+    @property
+    def failed(self) -> bool:
+        """Whether the job ended by an error. Stopped because its run was ended (a cancel
+        while it waited for its record rate), it has a message but did not fail."""
+        return not self.success and not self.record_rate_stopped
+
+    def decide_trace(self) -> None:
+        """Decide whether this job's trace is kept, and note it to be stored.
+
+        Called as the outcome is written, so the row always carries the decision."""
+        ended = self.end_time if self.end_time is not None else time.time()
+        decided = decide_job_trace(failed=self.failed, seconds=ended - self.start_time)
+        if decided is not None:
+            self.trace_id, self.trace_kept = decided
+
+
+def describe_outcome(span: OpenSpan, stats: JobStats) -> None:
+    """Put a job's outcome on its root span, so a dropped or failed job reads as one."""
+    span.set(
+        outcome=stats.outcome,
+        records_in=stats.records_input,
+        records_out=stats.records_output,
+        records_skipped=stats.records_skipped or None,
+        spans_dropped=job_spans_dropped() or None,
+    )
+    if stats.failed and (stats.error_type or stats.error):  # neither: not this delivery's
+        # A health check that failed raised nothing: it counts as a DestinationError.
+        span.failed(stats.error_type or DestinationError.__name__)
 
 
 def report_steps(applied: List[AppliedStep], stats: "JobStats", pipeline_name: str) -> None:
@@ -262,6 +316,7 @@ def report_steps(applied: List[AppliedStep], stats: "JobStats", pipeline_name: s
     for step in applied:
         spent = stats.transformation_times.get(step.name, 0) + step.duration
         stats.transformation_times[step.name] = round(spent, 3)
+        stats.steps.append(step_entry(step))
         logger.debug(
             "Applied transformation %s (%s, %.3fs, %d -> %d records)",
             step.name,
@@ -288,6 +343,56 @@ def report_steps(applied: List[AppliedStep], stats: "JobStats", pipeline_name: s
             ).inc(step.records_skipped)
 
 
+def add_steps(previous: List[Dict[str, Any]], now: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Two deliveries' ``stats["steps"]`` as one job's: ``add_pass`` on what the row keeps."""
+    total = add_pass([_applied(entry) for entry in previous], [_applied(entry) for entry in now])
+    return [step_entry(step) for step in total]
+
+
+def _applied(entry: Dict[str, Any]) -> AppliedStep:
+    """The step :func:`step_entry` kept."""
+    return AppliedStep(
+        name=entry["name"],
+        duration=entry["duration_ms"] / 1000,
+        records_in=entry["records_in"],
+        records_out=entry["records_out"],
+        mode=entry["mode"],
+        concurrency=entry.get("concurrency"),
+        skip_reasons=entry.get("skip_reasons"),
+    )
+
+
+def step_entry(step: AppliedStep) -> Dict[str, Any]:
+    """One step as the job's ``stats["steps"]`` keeps it: counts and time, never records.
+
+    ``skip_reasons`` are the step's own (already bounded per step, see
+    ``core.record_steps``); the job's ``record_skip_reasons`` adds every step's up.
+    """
+    entry: Dict[str, Any] = {
+        "name": step.name,
+        "mode": step.mode,
+        "records_in": step.records_in,
+        "records_out": step.records_out,
+        "duration_ms": round(step.duration * 1000, 1),
+    }
+    if step.concurrency is not None:
+        entry["concurrency"] = step.concurrency
+    if step.skip_reasons:
+        entry["skip_reasons"] = dict(step.skip_reasons)
+    return entry
+
+
+def destination_type(destination: Any) -> str:
+    """The class a job sent to; for a record destination (``fan_out``,
+    ``@destination(per_record=True)``) the classes it routed to, sorted and joined
+    (``"ApiDestination, KafkaDestination"``), or its own when it routed none."""
+    if isinstance(destination, RecordDestination):
+        chosen = sorted({type(d).__name__ for d in destination.destinations})
+        if chosen:
+            return ", ".join(chosen)
+    return type(destination).__name__
+
+
 # What a parked job's deliveries add up (summed into the row's stats); every other field
 # is the latest delivery's, but for the ones the first delivery alone knows (below).
 _SUMMED = (
@@ -302,7 +407,10 @@ _SUMMED = (
     "record_rate_refills",
     "record_rate_wait_seconds",
 )
-_FIRST = ("start_time", "records_input", "transformation_times", "skip_reason")
+# The first delivery ran the job's steps over all its records (its route included: the
+# job runner routes every record before the job parks); a resumed one only re-routes its
+# window of records already routed, so adding its steps would count them twice.
+_FIRST = ("start_time", "records_input", "transformation_times", "steps", "skip_reason")
 
 
 def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) -> Dict[str, Any]:
@@ -310,8 +418,8 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
 
     ``previous`` is what the row held before this delivery (None or not a dict: this is
     the first). Counts are summed, the first delivery's fetch and transformation figures
-    kept (later ones neither fetch nor transform, unless the job is transformed per
-    slice: then the times add up), skip reasons and step retries added
+    and steps kept (later ones neither fetch nor transform, unless the job is transformed
+    per slice: then the times and steps add up), skip reasons and step retries added
     up, and the duration and throughput recomputed over the whole job.
     """
     if not now.get("success", True) and now.get("transformed_per_slice"):
@@ -320,6 +428,7 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
             **now,
             **dict.fromkeys(("records_output", "records_skipped", "records_deduplicated"), 0),
             "record_skip_reasons": {},
+            "steps": [],
         }
     if not isinstance(previous, dict):
         return now
@@ -334,9 +443,16 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
     for key in _FIRST:
         if previous.get(key) is not None:
             merged[key] = previous[key]
+    if previous.get("trace_kept") and not now.get("trace_kept"):
+        # Each delivery is a trace of its own: point at one that can be opened.
+        merged.update(trace_id=previous.get("trace_id"), trace_kept=True)
     added = ["record_skip_reasons", "step_retries"]
     if now.get("transformed_per_slice"):
-        added.append("transformation_times")  # every delivery transformed its own slice
+        # Every delivery transformed its own slice.
+        added.append("transformation_times")
+        steps = add_steps(previous.get("steps") or [], now.get("steps") or [])
+        if steps:
+            merged["steps"] = steps
     for key in added:
         summed: Dict[str, float] = dict(previous.get(key) or {})
         current: Dict[str, float] = now.get(key) or {}

@@ -9,11 +9,13 @@ import typer
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import reflowfy
+from reflowfy.cli.deploy_values import CHART_VALUES, chart_values, pipelines_env_note
 from reflowfy.cli.helm_values import HelmValues, env_source, fail, hide_secrets, storage_bytes
+from reflowfy.cli.history_values import history_notes, history_values
 from reflowfy.cli.utils import ask_cluster, console, get_helm_chart_path, require_tool
 from reflowfy.cli.project import RELEASE, image_repository, require_registry
 
@@ -113,6 +115,29 @@ def keep_database_disk(values: HelmValues, namespace: str) -> None:
     values.keep(f"{prefix}.size", size, "the existing database")
     if storage_class:
         values.keep(f"{prefix}.storageClass", storage_class, "the existing database")
+
+
+def put_history(values: HelmValues, history: Dict[str, str]) -> None:
+    """Send the run history settings of .env, and say what the release will do."""
+    source = "the run history settings of .env"
+    history = dict(history)
+    for key, secret in (
+        ("clickhouse.writerPassword", "clickhouse.existingSecret"),
+        ("telemetry.token", "telemetry.existingSecret"),
+    ):
+        values.put_credential(
+            key, history.pop(key, None), None, secret, history.pop(secret, None), source=source
+        )
+    for key, value in history.items():
+        values.put(key, value, source=source)
+    used: Dict[str, str] = {}
+    if values.is_on("analytics.enabled", bool(history)):
+        for key in ("clickhouse.endpoint", "clickhouse.users.writer", "clickhouse.caSecret"):
+            used[key] = str(values.get(key, history.get(key)) or "")
+        if values.is_on("telemetry.enabled", "telemetry.enabled" in history):
+            used["telemetry.enabled"] = "true"
+    for note in history_notes(used):
+        console.print(note, style="yellow" if note.startswith("⚠️") else "blue", markup=False)
 
 
 def show_plan(values: HelmValues, command: List[str]) -> None:
@@ -389,6 +414,12 @@ def register(app: typer.Typer) -> None:
             envvar="ELASTIC_LOG_PASSWORD",
             help="Elasticsearch password (or set ELASTIC_LOG_PASSWORD in .env)",
         ),
+        kibana_url: Optional[str] = typer.Option(
+            None,
+            "--kibana-url",
+            envvar="KIBANA_URL",
+            help="Kibana, for the web console's log links (or set KIBANA_URL in .env)",
+        ),
         api_token: Optional[str] = typer.Option(
             None,
             "--api-token",
@@ -405,6 +436,16 @@ def register(app: typer.Typer) -> None:
             envvar="REFLOWFY_API_TOKEN_SECRET",
             help="Name of an existing K8s secret holding the token under the key 'token'",
         ),
+        env_from_secret: Optional[str] = typer.Option(
+            None,
+            "--env-from-secret",
+            envvar="PIPELINE_ENV_SECRET",
+            help=(
+                "Name of an existing K8s secret whose keys become environment variables of "
+                "every service: what your pipelines read, e.g. secret('ORDERS_DB_URL'). Make "
+                "it with `kubectl create secret generic NAME -n NAMESPACE --from-env-file=.env.pipelines`"
+            ),
+        ),
     ) -> None:
         """
         Deploy to OpenShift or Kubernetes with Helm.
@@ -414,6 +455,11 @@ def register(app: typer.Typer) -> None:
 
         Any setting of the chart can go in deploy/values.yaml. It beats .env; an option typed here
         beats both, and --set beats everything.
+
+        Every other setting of .env is sent too (LOG_LEVEL, KAFKA_SECURITY_PROTOCOL, ...),
+        run history in ClickHouse and telemetry included (ANALYTICS_ENABLED, CLICKHOUSE_URL,
+        TELEMETRY_ENABLED, ...). Your pipelines' own variables are not: see
+        --env-from-secret.
         """
         from rich.panel import Panel
 
@@ -483,6 +529,11 @@ def register(app: typer.Typer) -> None:
                 style="red",
             )
             raise typer.Exit(code=1)
+        try:
+            history = history_values()
+        except ValueError as e:
+            console.print(f"❌ {e}", style="red", markup=False)
+            raise typer.Exit(code=1) from None
 
         image_tag = tag or getattr(reflowfy, "__version__", "latest")
 
@@ -520,7 +571,6 @@ def register(app: typer.Typer) -> None:
         values.put("busybox.image", busybox_image, "busybox_image")
         values.put("api.service.type", "ClusterIP")
         values.put("reflowManager.service.type", "ClusterIP")
-        values.put_env_settings()
 
         if platform is Platform.kubernetes:
             # OpenShift gives every pod an fsGroup; elsewhere the volume stays root's and
@@ -666,6 +716,7 @@ def register(app: typer.Typer) -> None:
             ("logDestination", log_destination, "log_destination"),
             ("elasticLog.url", elastic_log_url, "elastic_log_url"),
             ("elasticLog.username", elastic_log_username, "elastic_log_username"),
+            ("kibanaUrl", (kibana_url or "").strip(), "kibana_url"),
         ):
             if value:
                 values.put(f"observability.{key}", value, option)
@@ -675,6 +726,22 @@ def register(app: typer.Typer) -> None:
             "elastic_log_password",
             "observability.elasticLog.existingSecret",
         )
+
+        # Helm starts from the chart's defaults on every deploy, so what is not sent here
+        # is reset: a history turned on by hand was off after the next deploy.
+        put_history(values, history)
+        telemetry = values.is_on("telemetry.enabled", "telemetry.enabled" in history)
+        names = {key: name for name, key in CHART_VALUES.items()}
+        for key, value in chart_values(telemetry).items():
+            values.put(key, value, source=env_source(names[key]))
+
+        if env_from_secret:
+            # A typed one is added to the project's own list, not merged into its first item.
+            index = values.length("extraEnvFrom") if values.typed("env_from_secret") else 0
+            values.put(f"extraEnvFrom[{index}].secretRef.name", env_from_secret, "env_from_secret")
+        own = pipelines_env_note(Path("."), *values.pipeline_env(env_from_secret))
+        if own:
+            console.print(own, style="yellow" if own.startswith("⚠️") else "blue", markup=False)
 
         # The token is a chart value: without one here, the release's token (if any)
         # was dropped and both Routes below answered anyone.

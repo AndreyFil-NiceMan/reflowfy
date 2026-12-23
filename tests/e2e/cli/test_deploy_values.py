@@ -225,7 +225,7 @@ def test_the_database_password_or_the_secret_that_holds_it(project, tmp_path, wo
 
 def test_a_projects_variables_are_shown_without_their_credentials(project, tmp_path, work):
     (work / "deploy/values.yaml").write_text(
-        "env:\n"
+        "extraEnv:\n"
         "  - {name: ORDERS_DB, valueFrom: {secretKeyRef: {name: orders, key: url}}}\n"
         "  - {name: ORDERS_TOKEN, value: tok-e2e}\n"
         "worker: {nodeSelector: {disk.lab/type: ssd}}\n"
@@ -235,11 +235,35 @@ def test_a_projects_variables_are_shown_without_their_credentials(project, tmp_p
     assert "tok-e2e" not in flat(done) and "ssd (deploy/values.yaml)" in flat(done), str(done)
 
 
+def test_run_history_and_the_pipelines_secret_in_the_file(project, tmp_path, work):
+    (work / ".env").write_text(
+        "ANALYTICS_ENABLED=true\nCLICKHOUSE_URL=http://envs:8123\nCLICKHOUSE_PASSWORD=ch-e2e\n"
+        "ANALYTICS_RETENTION_DAYS=90\nORDERS_DB=x\nORDERS_KEY=x\n"
+    )
+    (work / "deploy/values.yaml").write_text(
+        "clickhouse: {endpoint: 'http://files:8123', existingSecret: ch}\n"
+        "telemetry: {enabled: true}\n"
+        "extraEnv: [{name: ORDERS_DB, value: x}]\n"
+        "worker: {extraEnvFrom: [{secretRef: {name: mine}}]}\n"
+        "extraEnvFrom: [{secretRef: {name: shared}}]\n"
+    )
+    done = project.cli(*PLAIN, "--env-from-secret", "typed", cwd=work, env=_env(tmp_path))
+    assert done.code == 0, str(done)
+    ran, shown = _called(tmp_path), flat(done)
+    assert "analytics.retentionDays=90" in ran, ran
+    assert not any(a.startswith("clickhouse.endpoint=") for a in ran), ran
+    assert "Run history: http://files:8123 as default (telemetry on)" in shown, shown
+    # Added after the file's own Secret, whose place in the list it used to take.
+    assert "extraEnvFrom[1].secretRef.name=typed" in ran, ran
+    assert "the Secret typed, shared, mine; it must hold ORDERS_KEY." in shown, shown
+    assert "ch-e2e" not in shown + " ".join(ran), shown
+
+
 def test_init_writes_the_values_file(project, tmp_path):
     made = project.cli("init", "shop", "--no-lock", "--agent", "none", cwd=tmp_path)
     values = tmp_path / "shop/deploy/values.yaml"
     assert made.code == 0 and "pollingInterval" in values.read_text(), str(made)
-    assert "#env: []" in values.read_text(), str(made)
+    assert "#extraEnv: []" in values.read_text(), str(made)
     values.write_text("worker: {replicaCount: 2}\n")
     project.cli("init", "shop", "--no-lock", "--agent", "none", cwd=tmp_path)
     assert values.read_text() == "worker: {replicaCount: 2}\n"  # the user's file is kept

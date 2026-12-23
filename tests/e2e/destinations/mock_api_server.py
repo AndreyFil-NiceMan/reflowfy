@@ -284,6 +284,74 @@ async def gap_log(run: str, name: str):
 
 
 # ============================================================================
+# OTLP/HTTP trace receiver
+# ============================================================================
+# The e2e services export their spans here (OTEL_EXPORTER_OTLP_ENDPOINT, set by
+# scripts/e2e_lib.sh), as they would to a collector. Kept: each span's trace id (hex,
+# as log lines carry it in trace.id), name, service, parent, links, attributes, status and
+# events. The newest MAX_SPANS only.
+
+MAX_SPANS = 100_000
+received_spans: List[Dict[str, Any]] = []
+
+
+def _otlp_attributes(attributes: Any) -> Dict[str, Any]:
+    """OTLP key/values as a dict (scalars only; the services set no other kind)."""
+    return {a.key: getattr(a.value, a.value.WhichOneof("value")) for a in attributes}
+
+
+@app.post("/v1/traces")
+async def receive_traces(request: Request):
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceRequest,
+        ExportTraceServiceResponse,
+    )
+    from fastapi import Response
+
+    export = ExportTraceServiceRequest()
+    export.ParseFromString(await request.body())
+    for resource_spans in export.resource_spans:
+        service = next(
+            (
+                a.value.string_value
+                for a in resource_spans.resource.attributes
+                if a.key == "service.name"
+            ),
+            "",
+        )
+        for scope_spans in resource_spans.scope_spans:
+            for span in scope_spans.spans:
+                received_spans.append(
+                    {
+                        "trace_id": span.trace_id.hex(),
+                        "span_id": span.span_id.hex(),
+                        "name": span.name,
+                        "service": service,
+                        "parent_id": span.parent_span_id.hex(),
+                        "links": [f"{x.trace_id.hex()}-{x.span_id.hex()}" for x in span.links],
+                        "attributes": _otlp_attributes(span.attributes),
+                        "failed": span.status.code == 2,
+                        "events": [
+                            {"name": e.name, **_otlp_attributes(e.attributes)} for e in span.events
+                        ],
+                        "start": span.start_time_unix_nano,
+                    }
+                )
+    del received_spans[:-MAX_SPANS]
+    return Response(
+        content=ExportTraceServiceResponse().SerializeToString(),
+        media_type="application/x-protobuf",
+    )
+
+
+@app.get("/v1/traces/received")
+async def traces_received(trace_id: Optional[str] = None):
+    """The spans received, or only one trace's."""
+    spans = [s for s in received_spans if trace_id is None or s["trace_id"] == trace_id]
+    return {"spans": spans}
+
+
+# ============================================================================
 # Answers that go wrong, for the send-safety E2E tests
 # ============================================================================
 

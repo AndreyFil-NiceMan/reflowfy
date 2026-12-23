@@ -253,7 +253,7 @@ def test_the_drive_loop_creates_the_record_bucket_before_dispatching(db) -> None
 
 
 def test_the_drive_loop_deletes_both_buckets_once_the_execution_ended(db) -> None:
-    _execution(db, "completed")
+    _execution(db, "running")  # every job done: the loop settles it, then drops both
     limiter = RateLimiter(db)
     limiter.ensure_bucket(f"{PIPE}:e", 60.0)
     limiter.ensure_bucket(record_bucket_key(PIPE, "e"), 60.0)
@@ -267,7 +267,28 @@ def test_the_drive_loop_deletes_both_buckets_once_the_execution_ended(db) -> Non
 
     runner = PipelineRunner(ExecutionManager(db), JobManager(db), _Dispatcher())
     asyncio.run(runner._drive_async("e", PIPE, 60.0, "me"))
+    assert db.get(Execution, "e").state == "completed"
     assert _buckets(db) == {}
+
+
+@pytest.mark.parametrize("state", ["completed", "paused"])
+def test_a_loop_started_for_a_run_not_running_drops_both_buckets_only_once_it_ended(
+    db, state: str
+) -> None:
+    _execution(db, state)
+    limiter = RateLimiter(db)
+    limiter.ensure_bucket(f"{PIPE}:e", 60.0)
+    limiter.ensure_bucket(record_bucket_key(PIPE, "e"), 60.0)
+
+    class _Dispatcher:
+        rate_limiter = limiter
+
+        async def close(self) -> None:
+            pass
+
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), _Dispatcher())
+    asyncio.run(runner._drive_async("e", PIPE, 60.0, "me"))
+    assert len(_buckets(db)) == (2 if state == "paused" else 0)
 
 
 def test_the_end_of_a_run_deletes_the_record_bucket_unless_it_was_reopened(db) -> None:
@@ -1013,7 +1034,7 @@ def test_changing_both_rates_saves_them_and_moves_the_buckets(db, caplog) -> Non
     assert getattr(events[0], "old_rate") == 60.0 and getattr(events[0], "new_rate") == 120.0
 
 
-def test_lifting_a_limit_keeps_the_record_bucket_at_zero_and_drops_the_job_bucket(db) -> None:
+def test_lifting_a_limit_keeps_both_buckets_at_zero(db) -> None:
     _run_row(db, rate_limit=60.0, record_rate_limit=600.0)
     RateLimiter(db).set_bucket_rate("p:x", 60.0)
     RateLimiter(db).set_bucket_rate("p:x:records", 600.0)
@@ -1022,15 +1043,17 @@ def test_lifting_a_limit_keeps_the_record_bucket_at_zero_and_drops_the_job_bucke
 
     assert result["new"] == {"rate_limit": None, "record_rate_limit": None}
     # Running jobs read a missing record bucket as the run having ended: it stays, at 0.
-    assert _rate_rows(db) == {"p:x:records": 0.0}
+    # The dispatch loop may be taking from the job bucket: at 0 it grants, it is not gone.
+    assert _rate_rows(db) == {"p:x": 0.0, "p:x:records": 0.0}
+    assert all(RateLimiter(db).consume_tokens("p:x", 1, 60.0) for _ in range(3))
     row = db.query(Execution).one()
     # Saved as 0, not None: a resume must not fall back to the pipeline's rate.
     assert (row.rate_limit, row.record_rate_limit) == (0.0, 0.0)
 
 
-def test_lifting_a_record_limit_there_never_was_writes_no_bucket(db) -> None:
+def test_lifting_a_limit_there_never_was_writes_no_bucket(db) -> None:
     _run_row(db)
-    change_rate_limits(db, "x", {"record_rate_limit": 0})
+    change_rate_limits(db, "x", {"rate_limit": 0, "record_rate_limit": 0})
     assert _rate_rows(db) == {}
 
 
@@ -1120,10 +1143,34 @@ def test_the_loop_starts_its_job_bucket_at_its_rate(db) -> None:
     )
     runner._set_job_bucket("p:x", 600.0)  # a resume with a new override
     runner._set_job_bucket("p:y", None)  # unlimited: no bucket
+    db.commit()  # as _start_buckets does
     assert _rate_rows(db) == {"p:x": 10.0}
     # The dispatcher never changes an existing bucket's rate (a PATCH would be undone).
     limiter.consume_tokens("p:x", 0, 60.0)
     assert _rate_rows(db) == {"p:x": 10.0}
+
+
+def test_a_loop_reads_the_rates_it_starts_at_under_the_executions_lock(db, monkeypatch) -> None:
+    """A PATCH that landed between the read and the write lost: the bucket went back to the
+    old rate, or (a lifted limit) was gone and the run failed."""
+    _run_row(db, rate_limit=60.0, record_rate_limit=600.0)
+    manager, order = ExecutionManager(db), []
+    for name in ("lock", "changed_rate_limit", "get_record_rate_limit"):
+        real = getattr(manager, name)
+        monkeypatch.setattr(
+            manager, name, lambda key, real=real, name=name: (order.append(name), real(key))[1]
+        )
+    real_commit = db.commit
+    monkeypatch.setattr(db, "commit", lambda: (order.append("commit"), real_commit())[1])
+    runner = PipelineRunner(manager, JobManager(db), SimpleNamespace(rate_limiter=RateLimiter(db)))
+
+    assert runner._start_buckets("x", "p", 60.0) == 60.0
+
+    assert order == ["lock", "changed_rate_limit", "get_record_rate_limit", "commit"]
+    assert _rate_rows(db) == {"p:x": 1.0, "p:x:records": 10.0}
+    change_rate_limits(db, "x", {"rate_limit": 0, "record_rate_limit": 6000})
+    assert runner._start_buckets("x", "p", 60.0) is None  # the plan's rate no longer counts
+    assert _rate_rows(db) == {"p:x": 0.0, "p:x:records": 100.0}
 
 
 def test_a_lifted_record_limit_still_gets_its_bucket_when_the_loop_starts_again(db) -> None:

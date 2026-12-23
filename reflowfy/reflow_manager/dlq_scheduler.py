@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from reflowfy.observability import metrics
 from reflowfy.store.models import DLQJob, DLQJobArchive
-from reflowfy.store.states import DLQStatus
+from reflowfy.store.states import DLQStatus, ExecutionTrigger
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.reflow_manager.start import stage_execution, start_in_background
@@ -208,7 +208,9 @@ class DLQScheduler(PeriodicTask):
             "_dlq_job_ids": [job.id for job in jobs],
         }
 
-        stage_execution(db, execution_id, pipeline_name, runtime_params)
+        stage_execution(
+            db, execution_id, pipeline_name, runtime_params, triggered_by=ExecutionTrigger.DLQ
+        )
         return execution_id, pipeline_name, runtime_params
 
     def _start(self, staged: List[Staged]) -> None:

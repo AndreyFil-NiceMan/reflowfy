@@ -1,6 +1,8 @@
 """Online recovery must respect ownership, planning and dispatch mode."""
 
 import asyncio
+import threading
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
@@ -72,7 +74,7 @@ def test_unavailable_database_does_not_escape_recovery_thread(caplog):
 
 async def test_watch_survives_scan_failure_and_deduplicates_threads(monkeypatch):
     scans = Mock(side_effect=[OSError(), ["lost", "lost"], ["lost"]])
-    thread = Mock()
+    start = Mock()
 
     async def tick(seconds):
         assert seconds == 30
@@ -81,10 +83,57 @@ async def test_watch_survives_scan_failure_and_deduplicates_threads(monkeypatch)
 
     monkeypatch.setattr(sup.asyncio, "sleep", tick)
     monkeypatch.setattr(sup, "_candidates", scans)
-    monkeypatch.setattr(sup, "threading", Mock(Thread=thread))
+    monkeypatch.setattr(sup, "on_thread_of_its_own", start)
     with pytest.raises(asyncio.CancelledError):
         await sup._watch(Mock())
-    thread.return_value.start.assert_called_once()
+    start.assert_called_once()
+
+
+def test_a_run_taken_over_is_handed_over_when_the_manager_stops(monkeypatch):
+    """It runs on a tracked thread, so stop_runs waits for it as for any other run."""
+    from reflowfy.reflow_manager import drive_loop, start
+
+    monkeypatch.setattr(drive_loop, "STOPPING", threading.Event())
+    monkeypatch.setattr(
+        sup, "_take_over", lambda sessions, key: drive_loop.STOPPING.wait(timeout=30)
+    )
+    monkeypatch.setattr(sup, "_candidates", lambda sessions, *abandoned: ["lost"])
+    monkeypatch.setattr(sup, "_fail_plans", lambda sessions, suspects: suspects)
+    ticks = Mock(side_effect=[None, asyncio.CancelledError])
+
+    async def tick(seconds):
+        ticks()
+
+    monkeypatch.setattr(sup.asyncio, "sleep", tick)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(sup._watch(Mock()))
+    [run] = [t for t in start._runs if t.name == "run-lost"]
+    assert start.stop_runs(timeout=10) == 0
+    assert not run.is_alive()
+
+
+async def test_the_supervisor_stops_before_the_runs_are_handed_over(monkeypatch):
+    from reflowfy.reflow_manager import app as manager_app
+
+    order = []
+
+    @asynccontextmanager
+    async def supervise(sessions):
+        yield
+        order.append("supervisor stopped")
+
+    async def nothing():
+        pass
+
+    async def shutdown():
+        order.append("shutdown")
+
+    monkeypatch.setattr(sup, "supervise", supervise)
+    monkeypatch.setattr(manager_app, "_startup", nothing)
+    monkeypatch.setattr(manager_app, "_shutdown", shutdown)
+    async with manager_app.lifespan(manager_app.app):
+        pass
+    assert order == ["supervisor stopped", "shutdown"]
 
 
 @pytest.mark.parametrize("mode", ["local", "distributed"])

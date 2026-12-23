@@ -180,10 +180,10 @@
         "resources": {
           "$ref": "#/definitions/resources"
         },
-        "env": {
+        "extraEnv": {
           "$ref": "#/definitions/env"
         },
-        "envFrom": {
+        "extraEnvFrom": {
           "$ref": "#/definitions/list"
         },
         "podAnnotations": {
@@ -263,10 +263,10 @@
         "resources": {
           "$ref": "#/definitions/resources"
         },
-        "env": {
+        "extraEnv": {
           "$ref": "#/definitions/env"
         },
-        "envFrom": {
+        "extraEnvFrom": {
           "$ref": "#/definitions/list"
         },
         "podAnnotations": {
@@ -335,6 +335,9 @@
         },
         "logLevel": {
           "$ref": "#/definitions/text"
+        },
+        "terminationGracePeriodSeconds": {
+          "$ref": "#/definitions/count"
         }
       }
     },
@@ -370,10 +373,10 @@
         "resources": {
           "$ref": "#/definitions/resources"
         },
-        "env": {
+        "extraEnv": {
           "$ref": "#/definitions/env"
         },
-        "envFrom": {
+        "extraEnvFrom": {
           "$ref": "#/definitions/list"
         },
         "podAnnotations": {
@@ -475,10 +478,10 @@
         }
       }
     },
-    "env": {
+    "extraEnv": {
       "$ref": "#/definitions/env"
     },
-    "envFrom": {
+    "extraEnvFrom": {
       "$ref": "#/definitions/list"
     },
     "hostAliases": {
@@ -539,6 +542,19 @@
             },
             "existingSecretPasswordKey": {
               "$ref": "#/definitions/text"
+            },
+            "flushDocs": {
+              "$ref": "#/definitions/count"
+            },
+            "flushSeconds": {
+              "type": [
+                "number",
+                "string"
+              ],
+              "minimum": 0
+            },
+            "queueMax": {
+              "$ref": "#/definitions/count"
             }
           }
         },
@@ -551,8 +567,35 @@
             },
             "tracesSamplerArg": {
               "$ref": "#/definitions/text"
+            },
+            "jobs": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "sampleRatio": {
+                  "$ref": "#/definitions/text"
+                },
+                "keepErrors": {
+                  "$ref": "#/definitions/text"
+                },
+                "slowJobSeconds": {
+                  "$ref": "#/definitions/text"
+                },
+                "steps": {
+                  "$ref": "#/definitions/text"
+                },
+                "maxBufferedSpans": {
+                  "$ref": "#/definitions/count"
+                }
+              }
             }
           }
+        },
+        "logLevel": {
+          "$ref": "#/definitions/text"
+        },
+        "kibanaUrl": {
+          "$ref": "#/definitions/text"
         }
       }
     },
@@ -589,6 +632,165 @@
         },
         "existingSecretKey": {
           "$ref": "#/definitions/text"
+        }
+      }
+    },
+    "clickhouse": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "endpoint": {
+          "$ref": "#/definitions/text"
+        },
+        "cluster": {
+          "$ref": "#/definitions/text"
+        },
+        "database": {
+          "$ref": "#/definitions/text"
+        },
+        "users": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "writer": {
+              "$ref": "#/definitions/text"
+            },
+            "reader": {
+              "$ref": "#/definitions/text"
+            },
+            "collector": {
+              "$ref": "#/definitions/text"
+            }
+          }
+        },
+        "writerPassword": {
+          "$ref": "#/definitions/text"
+        },
+        "readerPassword": {
+          "$ref": "#/definitions/text"
+        },
+        "collectorPassword": {
+          "$ref": "#/definitions/text"
+        },
+        "existingSecret": {
+          "$ref": "#/definitions/text"
+        },
+        "caSecret": {
+          "$ref": "#/definitions/text"
+        }
+      }
+    },
+    "analytics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "$ref": "#/definitions/switch"
+        },
+        "retentionDays": {
+          "$ref": "#/definitions/count"
+        },
+        "tracebackMaxChars": {
+          "$ref": "#/definitions/count"
+        },
+        "syncIntervalSeconds": {
+          "type": [
+            "number",
+            "string"
+          ],
+          "minimum": 0
+        },
+        "syncBatch": {
+          "$ref": "#/definitions/count"
+        },
+        "syncOverlapSeconds": {
+          "type": [
+            "number",
+            "string"
+          ],
+          "minimum": 0
+        },
+        "syncLeaseSeconds": {
+          "type": [
+            "number",
+            "string"
+          ],
+          "minimum": 0
+        },
+        "maxHoldHours": {
+          "type": [
+            "number",
+            "string"
+          ],
+          "minimum": 0
+        },
+        "maxRangeDays": {
+          "$ref": "#/definitions/count"
+        },
+        "queryTimeoutSeconds": {
+          "type": [
+            "number",
+            "string"
+          ],
+          "minimum": 0
+        },
+        "maxResultRows": {
+          "$ref": "#/definitions/count"
+        }
+      }
+    },
+    "telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "$ref": "#/definitions/switch"
+        },
+        "database": {
+          "$ref": "#/definitions/text"
+        },
+        "retentionDays": {
+          "$ref": "#/definitions/count"
+        },
+        "token": {
+          "$ref": "#/definitions/text"
+        },
+        "existingSecret": {
+          "$ref": "#/definitions/text"
+        },
+        "collector": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "$ref": "#/definitions/text"
+            },
+            "pullPolicy": {
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            },
+            "scrapeIntervalSeconds": {
+              "$ref": "#/definitions/count"
+            },
+            "networkPolicy": {
+              "$ref": "#/definitions/switch"
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "nodeSelector": {
+              "$ref": "#/definitions/texts"
+            },
+            "tolerations": {
+              "$ref": "#/definitions/list"
+            },
+            "affinity": {
+              "type": "object"
+            }
+          }
         }
       }
     }

@@ -25,7 +25,7 @@ from typing import (
     Union,
 )
 
-from reflowfy.core.authoring_checks import refuse_none
+from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.literal import literal_params
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
@@ -246,6 +246,19 @@ def _instrument(
 # ---------------------------------------------------------------------------
 
 
+def _as_sent(value: Any) -> Any:
+    """``value`` with its dicts and lists copied, as a job message read back holds them.
+
+    Jobs of a run shared the params' lists, so what one job appended the next one saw.
+    Only containers: anything else is the test's own object.
+    """
+    if isinstance(value, dict):
+        return {k: _as_sent(v) for k, v in cast(Dict[Any, Any], value).items()}
+    if isinstance(value, list):
+        return [_as_sent(item) for item in cast(List[Any], value)]
+    return value
+
+
 def setup_problem(exc: Optional[BaseException]) -> Optional[BaseException]:
     """The test-setup error inside a failure, if that is what it is.
 
@@ -350,7 +363,7 @@ def execute(
             if remaining is not None and remaining <= 0:
                 break
             sub = planned.source
-            job_params = merge.job_params(planned)
+            job_params = _as_sent(merge.job_params(planned))
             job = JobResult(
                 index=len(result.jobs),
                 params=job_params,
@@ -566,7 +579,7 @@ def run_pipeline(
             return [one_job(items) for items in jobs]
         if source is not None:
             return source
-        return refuse_none(fork.define_jobs, fork.define_jobs(flat))
+        return refuse_unplannable(fork.define_jobs, fork.define_jobs(flat))
 
     def go(session: Session) -> PipelineResult:
         for source_type, stubbed in (source_stubs or {}).items():

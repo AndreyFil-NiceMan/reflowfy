@@ -1,0 +1,295 @@
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { EXECUTIONS } from '../../src/api/mockData'
+import { fakeApi, listedPipeline, noApi, stats, systemHealth } from './fakeApi'
+import { onSource, renderAt, titled, toastSays } from './render'
+
+const start = (name: string) => screen.getByRole('button', { name: `Start ${name}` })
+const curl = () => screen.getByLabelText('The same request with curl')
+const request = () => screen.getByRole('heading', { name: 'Request' }).closest('aside')!
+
+describe('Running a pull pipeline on the mock', () => {
+  it('refuses missing and bad fields, then starts the run', async () => {
+    noApi()
+    const { user, router } = await renderAt('/pipelines/customer_sync/run')
+    await onSource('mock')
+    await titled('Run customer_sync')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    await user.click(start('customer_sync'))
+    expect(screen.getByRole('alert')).toHaveTextContent('Fix this field first: tenant.')
+    expect(screen.getByText('tenant is required.')).toBeInTheDocument()
+    expect(screen.getByLabelText(/tenant/)).toHaveFocus()
+
+    await user.type(screen.getByLabelText(/Rate limit/), '-3')
+    expect(screen.getByRole('alert')).toHaveTextContent('Fix these 2 fields first: tenant, rate_limit.')
+    expect(screen.getByText('A rate limit is a positive number of jobs per minute.')).toBeInTheDocument()
+    await user.clear(screen.getByLabelText(/Rate limit/))
+    await user.type(screen.getByLabelText(/Rate limit/), '30')
+    expect(request()).toHaveTextContent('30/min (override)')
+
+    await user.selectOptions(screen.getByLabelText(/tenant/), 'apac')
+    await user.click(document.getElementById('p-dry_run')!)
+    await user.click(screen.getByRole('button', { name: 'Local' }))
+    expect(screen.getByText(/Jobs run in the manager/)).toBeInTheDocument()
+    expect(request()).toHaveTextContent('local')
+    expect(curl()).toHaveTextContent('tenant=apac')
+    expect(curl()).toHaveTextContent('dry_run=true')
+    expect(request()).toHaveTextContent('Records already sent by customer_id are dropped')
+    await user.click(screen.getByRole('button', { name: 'Distributed' }))
+
+    await user.click(start('customer_sync'))
+    await toastSays('customer_sync accepted (202). Planning has started.')
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/executions\/[0-9a-f-]+$/))
+  })
+
+  it('checks whole numbers and defaults, and shows the pipeline limit', async () => {
+    noApi()
+    const { user } = await renderAt('/pipelines/audit_log_archive/run')
+    await onSource('mock')
+    expect(request()).toHaveTextContent('240/min (pipeline)')
+    const days = screen.getByLabelText(/older_than_days/)
+    expect(days).toHaveValue('30')
+    await user.clear(days)
+    expect(curl()).not.toHaveTextContent('older_than_days')
+    await user.type(days, '1.5')
+    await user.click(start('audit_log_archive'))
+    expect(screen.getByText('Enter a whole number, e.g. 5000.')).toBeInTheDocument()
+    expect(days).toHaveAttribute('aria-invalid', 'true')
+  })
+
+  it('says a pipeline without parameters takes none, and that the rate is unlimited', async () => {
+    noApi()
+    await renderAt('/pipelines/fx_rates_ingest/run')
+    await onSource('mock')
+    expect(screen.getByText('This pipeline takes no parameters.')).toBeInTheDocument()
+    expect(request()).toHaveTextContent('Unlimited')
+  })
+
+  it('prefills from an earlier execution with ?from=', async () => {
+    noApi()
+    const from = EXECUTIONS[21]
+    await renderAt(`/pipelines/returns_backfill/run?from=${from.execution_id}`)
+    await onSource('mock')
+    expect(screen.getByText(from.execution_id.slice(0, 8))).toBeInTheDocument()
+    for (const [k, v] of Object.entries(from.runtime_params)) {
+      if (typeof v !== 'object' && screen.queryByLabelText(new RegExp(`^${k}`))) {
+        expect(screen.getByLabelText(new RegExp(`^${k}`))).toHaveValue(String(v))
+      }
+    }
+  })
+
+  it('queues a run for later in the DLQ', async () => {
+    noApi()
+    const { user, router } = await renderAt('/pipelines/catalog_snapshot/run')
+    await onSource('mock')
+    await user.click(screen.getByLabelText(/Run later instead/))
+    expect(request()).toHaveTextContent('POST /dlq/schedule')
+    // The DLQ takes neither, so the form does not ask for them.
+    expect(screen.queryByLabelText(/Rate limit/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Mode' })).not.toBeInTheDocument()
+    expect(curl()).toHaveTextContent('"pipeline_name": "catalog_snapshot"')
+    fireEvent.change(screen.getByLabelText('Start at'), { target: { value: '2020-01-02T03:04' } })
+    await user.click(screen.getByRole('button', { name: 'Queue run' }))
+    expect(screen.getByText('This time has passed. Choose a later one.')).toBeInTheDocument()
+    await user.type(screen.getByLabelText(/Note/), 'after the freeze')
+    fireEvent.change(screen.getByLabelText('Start at'), { target: { value: '2030-01-02T03:04' } })
+    await user.click(screen.getByRole('button', { name: 'Queue run' }))
+    await toastSays(/Queued in the DLQ for/)
+    await waitFor(() => expect(router.state.location.pathname).toBe('/dlq'))
+  })
+
+  it('asks for a time when the one to run at cannot be read', async () => {
+    noApi()
+    const { user } = await renderAt('/pipelines/catalog_snapshot/run')
+    await onSource('mock')
+    await user.click(screen.getByLabelText(/Run later instead/))
+    fireEvent.change(screen.getByLabelText('Start at'), { target: { value: '' } })
+    await user.click(screen.getByRole('button', { name: 'Queue run' }))
+    expect(screen.getByText('Choose when it should run.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Start at')).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Queue run' })).toBeEnabled()
+  })
+
+  it('says an unknown pipeline is not found', async () => {
+    noApi()
+    await renderAt('/pipelines/nope/run')
+    await onSource('mock')
+    await titled('Pipeline not found')
+    expect(screen.getByText('No pipeline named nope')).toBeInTheDocument()
+  })
+})
+
+describe('Running a push pipeline on the mock', () => {
+  it('checks the records and estimates the jobs', async () => {
+    noApi()
+    const { user, router } = await renderAt('/pipelines/order_enrichment/run')
+    await onSource('mock')
+    const records = screen.getByLabelText(/records/)
+    await user.click(start('order_enrichment'))
+    expect(screen.getByText('Paste the records to push: a JSON list of objects.')).toBeInTheDocument()
+
+    const tries: [string, string | RegExp][] = [
+      ['nope', /^Not valid JSON: /],
+      ['{{}', 'records must be a JSON list, e.g. [{"order_id": "…"}].'],
+      ['[[]', 'records is empty: the API rejects an empty list.'],
+      ['[[{{}, 1]', 'Record 2 is not a JSON object.'],
+    ]
+    for (const [text, err] of tries) {
+      await user.clear(records)
+      await user.type(records, text)
+      expect(within(records.closest('.field')!).getByText(err)).toBeInTheDocument()
+    }
+    expect(curl()).toHaveTextContent('"records": []')
+
+    await user.click(screen.getByRole('button', { name: 'Insert an example' }))
+    expect(request()).toHaveTextContent('1 (3 records ÷ 100)')
+    expect(curl()).toHaveTextContent('"order_id": "ORD-2026-48213"')
+    await user.selectOptions(screen.getByLabelText(/currency/), 'GBP')
+    await user.click(start('order_enrichment'))
+    await toastSays('order_enrichment accepted (202). Planning has started.')
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/executions\//))
+  })
+})
+
+describe('Running a pipeline on the API', () => {
+  it('posts to its run path and opens the new execution', async () => {
+    const api = fakeApi()
+    const { user, router } = await renderAt('/pipelines/orders_sync/run?from=e-run-0001')
+    await onSource('live')
+    await titled('Run orders_sync')
+    await waitFor(() => expect(screen.getByLabelText(/region/)).toHaveValue('eu'))
+    await user.click(start('orders_sync'))
+    await toastSays('orders_sync accepted (202). Planning has started.')
+    await waitFor(() => expect(router.state.location.pathname).toBe('/executions/e-new-0003'))
+    const [call] = api.sent('POST', /\/pipelines\/sales\/orders_sync\/run$/)
+    expect(call.query).toMatchObject({ region: 'eu', limit: '100' })
+    // Not chosen: the manager's own EXECUTION_MODE decides.
+    expect(call.query).not.toHaveProperty('mode')
+  })
+
+  it('names the mode of the deployment, and sends one that was chosen', async () => {
+    const api = fakeApi()
+    api.db.health = systemHealth()
+    const { user } = await renderAt('/pipelines/enrich_users/run')
+    await onSource('live')
+    await waitFor(() => expect(request()).toHaveTextContent('deployment default (distributed)'))
+    await user.click(screen.getByRole('button', { name: 'Local' }))
+    fireEvent.change(screen.getByLabelText(/^records/), { target: { value: '[{"id": 1}]' } })
+    await user.click(start('enrich_users'))
+    await toastSays(/accepted/)
+    expect(api.sent('POST', /\/run$/)[0].query).toMatchObject({ mode: 'local' })
+  })
+
+  it('writes the curl the route takes: the query, the body, and a file for a long one', async () => {
+    fakeApi()
+    const { user } = await renderAt('/pipelines/orders_sync/run')
+    await onSource('live')
+    await user.selectOptions(await screen.findByLabelText(/region/), 'eu')
+    fireEvent.change(screen.getByLabelText(/tags/), { target: { value: `["it's"]` } })
+    // Auth is off here, so there is no header for a token.
+    expect(curl().textContent).toBe(
+      `curl -X POST "$REFLOWFY_URL"'/pipelines/sales/orders_sync/run?region=eu&limit=100' \\\n  -H "Content-Type: application/json" \\\n  -d '{\n  "tags": [\n    "it'\\''s"\n  ]\n}'`,
+    )
+    fireEvent.change(screen.getByLabelText(/tags/), { target: { value: JSON.stringify(Array(300).fill('a long tag')) } })
+    expect(curl()).toHaveTextContent('-d @body.json')
+  })
+
+  it('prefills the lists and objects of an earlier run, but not a masked credential', async () => {
+    const api = fakeApi()
+    api.db.stats.set('e-run-0001', stats(api.db.executions[0], { runtime_params: { region: '***', tags: ['a', 'b'], filters: { vip: true } } }))
+    await renderAt('/pipelines/orders_sync/run?from=e-run-0001')
+    await onSource('live')
+    await waitFor(() => expect(screen.getByLabelText(/tags/)).toHaveValue('["a","b"]'))
+    expect(screen.getByLabelText(/filters/)).toHaveValue('{"vip":true}')
+    expect(screen.getByLabelText(/region/)).toHaveValue('')
+  })
+
+  it('sends a list and an object in the body, and checks the object is JSON', async () => {
+    const api = fakeApi()
+    const { user } = await renderAt('/pipelines/orders_sync/run')
+    await onSource('live')
+    await user.selectOptions(await screen.findByLabelText(/region/), 'us')
+    await user.type(screen.getByLabelText(/tags/), 'hot, new')
+    fireEvent.change(screen.getByLabelText(/filters/), { target: { value: '[1]' } })
+    await user.click(start('orders_sync'))
+    expect(screen.getByText('Enter a JSON object, e.g. {"region": "eu"}.')).toBeInTheDocument()
+    expect(api.sent('POST', /\/run$/)).toHaveLength(0)
+
+    fireEvent.change(screen.getByLabelText(/filters/), { target: { value: '{"vip": true}' } })
+    await user.click(start('orders_sync'))
+    await toastSays('orders_sync accepted (202). Planning has started.')
+    const [call] = api.sent('POST', /\/run$/)
+    expect(call.query).toMatchObject({ region: 'us', limit: '100' })
+    expect(call.body).toEqual({ tags: ['hot', 'new'], filters: { vip: true } })
+  })
+
+  it('takes a JSON list as written', async () => {
+    const api = fakeApi()
+    const { user } = await renderAt('/pipelines/orders_sync/run')
+    await onSource('live')
+    await user.selectOptions(await screen.findByLabelText(/region/), 'eu')
+    fireEvent.change(screen.getByLabelText(/tags/), { target: { value: '["a,b", "c"]' } })
+    await user.click(start('orders_sync'))
+    await toastSays(/accepted/)
+    expect(api.sent('POST', /\/run$/)[0].body).toEqual({ tags: ['a,b', 'c'] })
+  })
+
+  it('shows a push pipeline one records box, not a second records parameter', async () => {
+    const api = fakeApi()
+    const { user } = await renderAt('/pipelines/enrich_users/run')
+    await onSource('live')
+    await titled('Run enrich_users')
+    expect(screen.getAllByLabelText(/^records/)).toHaveLength(1)
+    fireEvent.change(screen.getByLabelText(/^records/), { target: { value: '[{"id": 1}]' } })
+    await user.click(start('enrich_users'))
+    await toastSays(/accepted/)
+    const [call] = api.sent('POST', /\/enrich_users\/run$/)
+    expect(call.body).toEqual({ records: [{ id: 1 }] })
+    expect(call.query).toMatchObject({ ratio: '0.5' })
+  })
+
+  it('flags a prefilled choice that is no longer offered, and a float that is not a number', async () => {
+    const api = fakeApi()
+    api.db.stats.set('e-run-0001', stats(api.db.executions[0], { runtime_params: { region: 'mars', limit: { nested: true } } }))
+    ;(api.db.pipelines[0].parameters as unknown[]).push({ name: 'ratio', type: 'float', required: false, description: 'A ratio' })
+    const { user } = await renderAt('/pipelines/orders_sync/run?from=e-run-0001')
+    await onSource('live')
+    await waitFor(() => expect(document.getElementById('p-region')).toHaveAttribute('aria-invalid', 'false'))
+    await screen.findByText(/Prefilled from execution/)
+    await user.type(screen.getByLabelText(/ratio/), 'x')
+    await user.click(start('orders_sync'))
+    expect(screen.getByText('Pick one of eu, us.')).toBeInTheDocument()
+    expect(screen.getByText('Enter a number, e.g. 2.5.')).toBeInTheDocument()
+    expect(document.getElementById('p-limit')).toHaveValue('100')
+  })
+
+  it('shows what the API refused and lets you try again', async () => {
+    const api = fakeApi()
+    api.fail('POST', /\/run$/, 422, { detail: { error: 'region: field required', declared_parameters: ['region'] } })
+    const { user } = await renderAt('/pipelines/orders_sync/run')
+    await onSource('live')
+    await user.selectOptions(screen.getByLabelText(/region/), 'us')
+    await user.click(start('orders_sync'))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/region: field required/))
+    expect(start('orders_sync')).toBeEnabled()
+  })
+
+  it('queues a push run in the DLQ', async () => {
+    const api = fakeApi()
+    api.db.pipelines.push(listedPipeline({ name: 'plain' }))
+    const plain = await renderAt('/pipelines/plain/run')
+    await onSource('live')
+    await plain.user.click(await screen.findByLabelText(/Run later instead/))
+    expect(screen.queryByLabelText(/^Note/)).not.toBeInTheDocument()
+    plain.unmount()
+
+    const { user, router } = await renderAt('/pipelines/enrich_users/run')
+    await onSource('live')
+    await user.click(screen.getByRole('button', { name: 'Insert an example' }))
+    await user.click(screen.getByLabelText(/Run later instead/))
+    await user.click(screen.getByRole('button', { name: 'Queue run' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/dlq'))
+    expect(api.sent('POST', /\/dlq\/schedule$/)).toHaveLength(1)
+  })
+})

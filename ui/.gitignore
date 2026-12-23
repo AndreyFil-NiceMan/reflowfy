@@ -1,0 +1,37 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Impeccable working files (review captures, hook cache, local config)
+.impeccable/review/
+.impeccable/hook.cache.json
+.impeccable/config.local.json
+
+# Playwright output
+test-results/
+playwright-report/
+coverage/
+
+# The root .gitignore ignores lib/ (Python build output); this one is source.
+!src/lib/

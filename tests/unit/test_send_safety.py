@@ -344,13 +344,20 @@ async def test_a_failure_stops_the_requests_waiting_for_a_retry() -> None:
 
 
 async def test_cancelling_the_send_cancels_its_requests() -> None:
+    both_arrived = asyncio.Event()
+
     async def hold(server: Server, request: Req, writer: asyncio.StreamWriter) -> None:
+        if len(server.requests) == 2:
+            both_arrived.set()
         await asyncio.sleep(30)
 
     async with Server(hold) as server:
         dest = api_destination(url=server.url, per_record=True)
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(dest.send_with_retry([{"id": 1}, {"id": 2}]), 0.3)
+        send = asyncio.create_task(dest.send_with_retry([{"id": 1}, {"id": 2}]))
+        await asyncio.wait_for(both_arrived.wait(), 10)
+        send.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await send
         await dest.close()
     assert server.sent() == {1: 1, 2: 1}
 

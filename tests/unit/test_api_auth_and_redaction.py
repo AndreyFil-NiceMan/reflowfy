@@ -137,6 +137,7 @@ def test_api_service_is_guarded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(API_TOKEN_ENV, TOKEN)
     client = TestClient(create_app())  # no lifespan: no discovery
     assert client.get("/pipelines").status_code == 401
+    assert client.get("/events").status_code == 401
     assert client.get("/health").status_code == 200
     authed = client.get("/pipelines", headers={"Authorization": f"Bearer {TOKEN}"})
     assert authed.status_code == 200

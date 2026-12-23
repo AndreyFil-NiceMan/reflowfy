@@ -29,13 +29,14 @@ from reflowfy.sources.mock import generate_sample_data
 SAMPLE_DATA = generate_sample_data(count=500)
 
 
-@transformation(per_record=True)
+# A step's name is unique in the project, hence the pipeline's name in front.
+@transformation(name="simple_test_pipeline_filter_active_users", per_record=True)
 def filter_active_users(record: Record, runtime_params: RuntimeParams) -> Optional[Record]:
     """Keep the active users: returning None drops the record."""
     return record if record["data"].get("active") else None
 
 
-@transformation(per_record=True)
+@transformation(name="simple_test_pipeline_uppercase_names", per_record=True)
 def uppercase_names(record: Record, runtime_params: RuntimeParams) -> Record:
     """Write the names in capitals."""
     user = record["data"]

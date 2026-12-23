@@ -270,13 +270,14 @@ async def claim_record_hashes(
     return won
 
 
-async def mark_record_hashes_sent(db: Any, hashes: Sequence[bytes]) -> None:
-    """Settle the claims of a slice a parked job sent, in the transaction that parks it."""
+async def mark_record_hashes_sent(db: Any, hashes: Sequence[bytes], holder: str = SENT) -> None:
+    """Settle the claims of records that were sent although their job is not over: a slice
+    a parked job sent, in the transaction that parks it."""
     for part in _chunks(sorted(set(hashes))):
         await db.execute(
             update(ProcessedRecord)
             .where(ProcessedRecord.record_hash.in_(part))
-            .values(job_id=SENT)
+            .values(job_id=holder)
             .execution_options(synchronize_session=False)
         )
 
@@ -291,3 +292,33 @@ async def release_record_hashes(session_factory: Any, hashes: Sequence[bytes], j
                 )
             )
         await db.commit()
+
+
+def sent_holder(job_id: str) -> str:
+    """Who holds the claims of the records a job sent before it failed: not the job
+    itself (a claim of its own counts as won), so its retry drops them."""
+    return "sent-" + hashlib.sha256(job_id.encode()).hexdigest()[:31]  # job_id is String(36)
+
+
+async def keep_sent_hashes(session_factory: Any, hashes: Sequence[bytes], job_id: str) -> None:
+    """Hand this job's claims of records already sent to :func:`sent_holder`."""
+    async with session_factory() as db:
+        await mark_record_hashes_sent(db, hashes, sent_holder(job_id))
+        await db.commit()
+
+
+async def any_sent_by_job(session_factory: Any, hashes: Sequence[bytes], job_id: str) -> bool:
+    """Whether an earlier run of this job sent any of these records."""
+    async with session_factory() as db:
+        for part in _chunks(list(dict.fromkeys(hashes))):
+            found = await db.execute(
+                select(ProcessedRecord.record_hash)
+                .where(
+                    ProcessedRecord.record_hash.in_(part),
+                    ProcessedRecord.job_id == sent_holder(job_id),
+                )
+                .limit(1)
+            )
+            if found.first() is not None:
+                return True
+    return False

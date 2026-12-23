@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -12,8 +13,9 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     String,
-    Text,
 )
+from reflowfy.store.db_clock import utc_now
+from reflowfy.store.storable import StorableText
 from reflowfy.store.states import DLQStatus, JobState, PipelineStartStatus, ScheduleEnabled
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -51,7 +53,13 @@ class Execution(Base):
         nullable=False,
     )
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # When it first entered running: the planner's pending -> running (or the /resume of a
+    # run paused before planning). Kept by later resumes and /retry-failed, so created_at ->
+    # started_at is the wait before planning. None until then; a row from before the
+    # column stays None until its next move to running (a resume or /retry-failed), which
+    # it then reports.
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     # Deferred: loaded only when read. A PushPipeline's runtime_params hold every pushed
     # record (40 MB for 200k), and the manager reads the row about once a second to check
     # its state; loading this with it made Postgres serve (and the manager decode) the
@@ -90,7 +98,7 @@ class Execution(Base):
     # Lifecycle hooks: when they were fired (exactly once per terminal state, claimed by
     # setting this), and what went wrong in them. Never changes `state`.
     hooks_fired_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    hook_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    hook_error: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     hooks_finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # The execution that started this one (run_pipeline from a hook, or start_pipeline /
     # pipeline_destination from one of its jobs), if any.
@@ -100,6 +108,23 @@ class Execution(Base):
     # How many pipelines deep this run is in a chain of start_pipeline calls (0 = started
     # by a user, a schedule or the DLQ). Bounded by PIPELINE_START_MAX_DEPTH.
     depth: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # How the planner dispatched it: "local" (in the manager) or "distributed" (Kafka and
+    # workers). None until planning starts, and for executions from before the column.
+    mode: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    # What started it: one of store.states.ExecutionTrigger, written when the row is
+    # created. None for executions from before the column.
+    triggered_by: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    # Records of the execution's finished jobs (completed or deduplicated), added in the
+    # commit that finishes each job (JobStore): what the source fetched, what reached the
+    # destination, what steps dropped, and what content dedup dropped. A failed job's
+    # records are not counted (a retry would count them twice). None for executions from
+    # before these columns: their counts were never kept.
+    records_in: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, default=0)
+    records_out: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, default=0)
+    records_skipped: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, default=0)
+    records_deduplicated: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True, default=0
+    )
 
     # Relationship to jobs
     jobs: Mapped[List["Job"]] = relationship(
@@ -112,6 +137,15 @@ class Execution(Base):
         if self.records_count is not None:
             params["records"] = {"count": self.records_count}
         return params
+
+    def record_counts(self) -> Dict[str, Optional[int]]:
+        """The records rollup, as every route shows it (None: not kept for this execution)."""
+        return {
+            "records_in": self.records_in,
+            "records_out": self.records_out,
+            "records_skipped": self.records_skipped,
+            "records_deduplicated": self.records_deduplicated,
+        }
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary representation."""
@@ -132,6 +166,7 @@ class Execution(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
             "error_message": self.error_message,
             "rate_limit": self.rate_limit,
             "record_rate_limit": self.record_rate_limit,
@@ -141,6 +176,10 @@ class Execution(Base):
             "no_data": bool(self.no_data),
             "parent_execution_id": self.parent_execution_id,
             "depth": self.depth or 0,
+            "mode": self.mode,
+            "triggered_by": self.triggered_by,
+            "plan_complete": bool(self.plan_complete),
+            **self.record_counts(),
             "hooks_fired_at": self.hooks_fired_at.isoformat() if self.hooks_fired_at else None,
             "hook_error": self.hook_error,
             "hooks_finished_at": (
@@ -221,8 +260,8 @@ class Job(Base):
 
     # Worker results
     processed_records: Mapped[int] = mapped_column(Integer, default=0)
-    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    error_traceback: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    error_traceback: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     stats: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
 
     # Timestamps
@@ -245,10 +284,14 @@ class Job(Base):
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary representation."""
+        return {**self.summary_dict(), "job_payload": self.job_payload}
+
+    def summary_dict(self) -> Dict[str, Any]:
+        """:meth:`to_dict` without ``job_payload``: a push job's payload holds its
+        records, which the history sync never needs or sends."""
         return {
             "job_id": self.job_id,
             "execution_id": self.execution_id,
-            "job_payload": self.job_payload,
             "state": self.state,
             "batch_number": self.batch_number,
             "attempts": self.attempts,
@@ -311,7 +354,7 @@ class DLQJob(Base):
     status: Mapped[str] = mapped_column(String(50), default=DLQStatus.PENDING, index=True)
     retry_count: Mapped[int] = mapped_column(Integer, default=0)
     max_retries: Mapped[int] = mapped_column(Integer, default=5)
-    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
@@ -360,7 +403,7 @@ class DLQJobArchive(Base):
     delay_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     retry_count: Mapped[int] = mapped_column(Integer, nullable=False)
     max_retries: Mapped[int] = mapped_column(Integer, nullable=False)
-    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     archived_at: Mapped[datetime] = mapped_column(
         DateTime,
@@ -431,32 +474,47 @@ class PipelineStart(Base):
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default=PipelineStartStatus.PENDING, index=True
     )
-    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
         nullable=False,
     )
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # The asking job's span (W3C): the child run's plan span links to it. None untraced.
+    traceparent: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    # Set on insert and on every change (pending -> started | failed), on the database's
+    # clock: a reader of the rows changed since a point sees a start again once it has
+    # started or failed. ``onupdate`` covers the poller's writes, the default the
+    # worker's insert. Older rows are backfilled by the migration that adds it.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now(), onupdate=utc_now()
+    )
 
     def to_dict(self) -> Dict[str, Any]:
         """The row without its records (they can be large): their count instead."""
         count = self.records_count
         if count is None and self.records is not None:
             count = len(self.records)  # not started yet
+        return self.summary_dict(count)
+
+    def summary_dict(self, records: Optional[int]) -> Dict[str, Any]:
+        """:meth:`to_dict` with the records' count given (read as ``json_array_length``
+        by a reader that leaves the records unloaded)."""
         return {
             "execution_id": self.execution_id,
             "parent_execution_id": self.parent_execution_id,
             "parent_job_id": self.parent_job_id,
             "pipeline_name": self.pipeline_name,
             "params": self.params,
-            "records": count,
+            "records": records,
             "rate_limit": self.rate_limit,
             "depth": self.depth,
             "status": self.status,
             "error": self.error,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "started_at": self.started_at.isoformat() if self.started_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
 
 
@@ -493,7 +551,7 @@ class PipelineSchedule(Base):
     enabled: Mapped[str] = mapped_column(String(10), default=ScheduleEnabled.TRUE, nullable=False)
     paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     paused_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    paused_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    paused_reason: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
@@ -525,6 +583,82 @@ class PipelineSchedule(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
+
+
+class WorkerProcess(Base):
+    """A worker process (distributed mode): what it holds now, written by the worker
+    itself every ``heartbeat_seconds`` (``worker/presence.py``) and read by the
+    manager's ``GET /system/health``.
+
+    A worker that drains marks itself ``stopped_at``; one that was killed just stops
+    beating, and the reader calls it stale after three missed beats of its own
+    interval. Rows not beaten for a day are deleted by the next worker that starts.
+    """
+
+    __tablename__ = "worker_processes"
+
+    worker_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    hostname: Mapped[str] = mapped_column(String(255), nullable=False)
+    pid: Mapped[int] = mapped_column(Integer, nullable=False)
+    version: Mapped[str] = mapped_column(String(64), nullable=False)
+    heartbeat_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    heartbeat_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    stopped_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # The reflow.jobs partitions the consumer group gave it at the last beat.
+    partitions: Mapped[List[int]] = mapped_column(JSON, nullable=False, default=list)
+    current_job_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    current_execution_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # Deliveries by outcome (``JobOutcome`` values: completed, failed, redelivered, ...).
+    job_outcomes: Mapped[Dict[str, int]] = mapped_column(JSON, nullable=False, default=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert to dictionary representation."""
+        return {
+            "worker_id": self.worker_id,
+            "hostname": self.hostname,
+            "pid": self.pid,
+            "version": self.version,
+            "heartbeat_seconds": self.heartbeat_seconds,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "heartbeat_at": self.heartbeat_at.isoformat() if self.heartbeat_at else None,
+            "stopped_at": self.stopped_at.isoformat() if self.stopped_at else None,
+            "partitions": list(self.partitions or []),
+            "current_job_id": self.current_job_id,
+            "current_execution_id": self.current_execution_id,
+            "job_outcomes": dict(self.job_outcomes or {}),
+        }
+
+
+class AnalyticsSyncState(Base):
+    """How far the history sync (``reflow_manager/analytics_sync.py``) has copied one
+    stream to ClickHouse, and the batch it is sending.
+
+    One row per stream (``executions``, ``jobs``, ``pipeline_starts``), keyed on the
+    stream's ``(time, id)``: every row at or before ``watermark_ts``/``watermark_id`` is in
+    ClickHouse. ``pending_ids`` is the batch being sent, written before the insert: after
+    a crash the same rows go again with the same ``pending_token``, and ClickHouse drops
+    the second copy. The ``lease`` row's ``owner``/``heartbeat_at`` say which manager
+    copies (not an advisory lock: a killed pod's session lock outlives it).
+    """
+
+    __tablename__ = "analytics_sync_state"
+
+    stream: Mapped[str] = mapped_column(String(32), primary_key=True)
+    watermark_ts: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    watermark_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    pending_ids: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)
+    pending_to_ts: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    pending_to_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    pending_token: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    owner: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    heartbeat_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    #: On the lease row: the sync's last failure (its type and stream, never a message),
+    #: cleared by the next tick that copies every stream. Read by ``/analytics/status``.
+    last_error_type: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    last_error_stream: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    last_error_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class JobRecordChunk(Base):

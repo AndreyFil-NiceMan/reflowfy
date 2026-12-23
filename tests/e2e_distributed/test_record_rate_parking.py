@@ -103,6 +103,11 @@ class TestSlicesKeepTheRate:
         assert job["stats"]["record_rate_tokens"] == 60
         assert job["processed_records"] == 60
         assert job["parked_sent"] is None
+        # The run's totals count the whole job once, not its last slice.
+        assert (stats["records_in"], stats["records_out"]) == (60, 60), stats
+        # The step the first delivery ran stays on the row after the resumed ones.
+        steps = [(s["name"], s["records_in"], s["records_out"]) for s in job["stats"]["steps"]]
+        assert steps == [("dist_record_rate_pass", 60, 60)], job["stats"]
         assert stats["record_rate"]["parks"] == 2, stats["record_rate"]
 
     def test_a_job_of_large_records_resumes_at_its_position(
@@ -137,6 +142,9 @@ class TestSlicesKeepTheRate:
         assert job["stats"]["transformed_per_slice"] is True, job["stats"]
         assert job["stats"]["record_rate_parks"] == 2, job["stats"]
         assert job["stats"]["records_input"] == job["stats"]["records_output"] == 60
+        # Three deliveries, one entry a step: what they did added up.
+        (step,) = [s for s in job["stats"]["steps"] if s["name"] == "dist_record_rate_grow"]
+        assert (step["records_in"], step["records_out"]) == (60, 60), job["stats"]["steps"]
 
 
 @pytest.mark.chaos

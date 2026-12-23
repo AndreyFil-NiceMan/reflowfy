@@ -224,7 +224,8 @@ def test_scaffolding_in_the_distributed_project(project: Any) -> None:
     assert "1. reflowfy test my_pipeline --dry-run" in out
     sample = project.cli("test", "my_pipeline", "--dry-run", "--no-input", env=LOCAL)
     assert sample.code == 0, str(sample)
-    assert "✓ filter_active_users" in sample.out and "✓ uppercase_names" in sample.out
+    assert "✓ my_pipeline_filter_active_users" in sample.out, str(sample)
+    assert "✓ my_pipeline_uppercase_names" in sample.out, str(sample)
     # The scaffolded project has the test tools its starter tests need.
     assert 'dev = [\n    "reflowfy[test]",\n]' in (project.path / "pyproject.toml").read_text()
 

@@ -100,7 +100,7 @@ def test_the_services_variables_reach_a_deploy_of_the_running_version(
     env = _tools(tmp_path, helm=f'echo "$@" >> {called}', kubectl="exit 0")
     (tmp_path / "deploy").mkdir()
     (tmp_path / "deploy/values.yaml").write_text(
-        "env: [{name: ORDERS_DB, valueFrom: {secretKeyRef: {name: orders, key: url}}}]\n"
+        "extraEnv: [{name: ORDERS_DB, valueFrom: {secretKeyRef: {name: orders, key: url}}}]\n"
         "worker: {nodeSelector: {disk: ssd}, keda: {enabled: true, idleReplicaCount: 0}}\n"
         "postgresql: {auth: {existingSecret: pg}}\n"
     )

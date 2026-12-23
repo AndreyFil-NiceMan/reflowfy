@@ -121,13 +121,12 @@ class Recovery(DriveLoop):
             )
             return
 
-        # The rate the run resolved is persisted on the execution; without it a restart
-        # silently fell back to the class rate_limit. Executions from before it was
-        # persisted resolve it again from the pipeline. A push run stored without its
-        # records (records_count set) was planned by code that persists it, None meaning
-        # unlimited: it is final there, since its params no longer hold the records
-        # define_rate_limit may read.
-        if execution.records_count is not None and rate_limit_override is None:
+        # The rate the plan resolved is persisted on the execution, None meaning unlimited:
+        # it is final. define_rate_limit may read what the stored params do not hold (keys
+        # define_source added, a push run's records). Only an execution planned before the
+        # rate was persisted (neither mode nor records_count set) resolves it again.
+        planned_rate_saved = execution.mode is not None or execution.records_count is not None
+        if planned_rate_saved and rate_limit_override is None:
             effective_rate_limit = execution.rate_limit
         else:
             params: Dict[str, Any] = dict(execution.runtime_params or {})
@@ -147,9 +146,10 @@ class Recovery(DriveLoop):
                 "jobs_in_flight": counts[JobState.DISPATCHED] + counts[JobState.RUNNING],
             },
         )
-        dispatched, completed, failed = self._drive_execution(
-            execution_id, pipeline_name, effective_rate_limit
-        )
+        drive_counts = self._drive_execution(execution_id, pipeline_name, effective_rate_limit)
+        if drive_counts is None:
+            return  # handed over to the next manager (dispatch_handed_over)
+        dispatched, completed, failed = drive_counts
         logger.info(
             "Resumed execution drive ended: %d dispatched, %d completed, %d failed",
             dispatched,

@@ -392,7 +392,7 @@ class TestRequestsHttpxRefusesToBuild:
             await dest.send([{"id": 1}])
 
     async def test_a_connection_error_names_the_host_not_the_path_or_credentials(self) -> None:
-        dest = api_destination(url="https://user:SECRET@api.example.com:8443/users/{id}?t=1")
+        dest = api_destination(url="https://user:SECRET@api.example.com:8443/users/7?t=1")
         dest._client = type(
             "C", (), {"request": staticmethod(self._raise(httpx.ConnectError("refused")))}
         )()

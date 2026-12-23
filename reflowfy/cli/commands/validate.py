@@ -26,6 +26,7 @@ def register(app: typer.Typer) -> None:
         """
         from reflowfy.core.pipeline_discovery import (
             discover_and_load_pipelines,
+            load_failures,
             project_problems,
         )
         from reflowfy.core.registry import pipeline_registry
@@ -50,6 +51,8 @@ def register(app: typer.Typer) -> None:
         )
         if problems:
             console.print(f"\n[red]❌ {len(problems)} problem(s) found[/red]")
+            if load_failures():
+                console.print("[dim]LOG_LEVEL=DEBUG shows the tracebacks.[/dim]")
             raise typer.Exit(1)
         if not names:
             console.print("[yellow]⚠️  No pipelines found[/yellow]")

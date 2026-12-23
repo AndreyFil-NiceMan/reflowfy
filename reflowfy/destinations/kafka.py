@@ -5,6 +5,7 @@
 
 import asyncio
 import contextlib
+import difflib
 import functools
 import inspect
 import json
@@ -82,6 +83,24 @@ def _named_config_keys() -> frozenset[str]:
     return frozenset(params) - {"self", "retry_config", "producer_config"}
 
 
+def _warn_unknown_settings(producer_config: Mapping[str, Any]) -> None:
+    """Say once per process that a setting is ignored, when the destination is built: a
+    test sees it, and ``vaule_field=`` is not first noticed as a wrong payload."""
+    accepted = _producer_parameters()
+    for key in producer_config:
+        if key in accepted or key in _warned_producer_keys:
+            continue
+        _warned_producer_keys.add(key)
+        close = difflib.get_close_matches(key, sorted(accepted | _named_config_keys()), n=1)
+        logger.warning(
+            "Kafka destination: ignoring producer setting %r "
+            "(not an AIOKafkaProducer parameter, or one it sets itself)%s",
+            key,
+            f"; did you mean {close[0]!r}?" if close else "",
+            extra={"event": "producer_setting_ignored"},
+        )
+
+
 class KafkaDestination(BaseDestination):
     """
     Kafka destination connector using aiokafka.
@@ -156,6 +175,7 @@ class KafkaDestination(BaseDestination):
         """
         _check_topic(topic)
         _check_compression(compression_type)
+        _warn_unknown_settings(producer_config)
         headers_fn, static_headers = _check_headers(headers)
         key_fn, static_key = _check_key(key)
         config = {
@@ -220,23 +240,13 @@ class KafkaDestination(BaseDestination):
         # **producer_config (acks, linger_ms, ...) — everything the constructor
         # did not name. Explicit producer settings win over the defaults above.
         # A key AIOKafkaProducer does not take (e.g. the Java client's batch_size,
-        # which aiokafka calls max_batch_size) was always ignored; keep ignoring
-        # it, loudly, rather than failing every job with a TypeError.
+        # which aiokafka calls max_batch_size) is ignored, with a warning when the
+        # destination is built (_warn_unknown_settings).
         accepted = _producer_parameters()
         named = _named_config_keys()
         for key, value in self.config.items():
-            if key in named:
-                continue
-            if key in accepted:
+            if key not in named and key in accepted:
                 producer_kwargs[key] = value
-            elif key not in _warned_producer_keys:
-                _warned_producer_keys.add(key)
-                logger.warning(
-                    "Kafka destination: ignoring producer setting %r "
-                    "(not an AIOKafkaProducer parameter, or one it sets itself)",
-                    key,
-                    extra={"event": "producer_setting_ignored"},
-                )
         return producer_kwargs
 
     def _connection_key(self) -> str:
@@ -268,64 +278,14 @@ class KafkaDestination(BaseDestination):
         return self._producer
 
     async def _get_consumer_lag(self, consumer_group_id: str) -> int:
-        """
-        Return total consumer lag for *consumer_group_id* on the destination topic.
+        """Total lag of *consumer_group_id* on the destination topic (``core.kafka_lag``);
+        0 when the topic has no partitions."""
+        from reflowfy.core.kafka_lag import partition_lags
 
-        Uses a temporary consumer (no group) to fetch end offsets, and the
-        admin client to fetch committed offsets for the target group.
-        Fails open: returns 0 on any error so a misconfigured check never
-        blocks dispatch.
-        """
-        from aiokafka import AIOKafkaConsumer
-        from aiokafka.admin import AIOKafkaAdminClient
-        from aiokafka.structs import TopicPartition
-
-        topic = self.config["topic"]
-        conn_kwargs = self._build_connection_kwargs()
-
-        # --- end offsets via a temporary consumer (no group, no commits) ---
-        consumer = AIOKafkaConsumer(
-            enable_auto_commit=False,
-            **conn_kwargs,
+        lags = await partition_lags(
+            self._build_connection_kwargs(), self.config["topic"], consumer_group_id
         )
-        await consumer.start()
-        try:
-            partitions_set = consumer.partitions_for_topic(topic)
-            if not partitions_set:
-                # Give metadata a moment to propagate
-                await asyncio.sleep(0.5)
-                partitions_set = consumer.partitions_for_topic(topic)
-
-            if not partitions_set:
-                return 0
-
-            tps = [TopicPartition(topic, p) for p in sorted(partitions_set)]
-            consumer.assign(tps)
-            end_offsets = await consumer.end_offsets(tps)
-        finally:
-            await consumer.stop()
-
-        # --- committed offsets via admin client ---
-        admin = AIOKafkaAdminClient(**conn_kwargs)
-        await admin.start()
-        try:
-            committed = await admin.list_consumer_group_offsets(consumer_group_id)
-        except Exception:
-            # Group doesn't exist or has no committed offsets yet — treat as offset=0
-            # so that lag correctly equals the full end_offset of the topic.
-            committed = {}
-        finally:
-            await admin.close()
-
-        # --- total lag ---
-        total_lag = 0
-        for tp in tps:
-            end = end_offsets.get(tp, 0)
-            committed_meta = committed.get(tp)
-            committed_offset = committed_meta.offset if committed_meta else 0
-            total_lag += max(0, end - committed_offset)
-
-        return total_lag
+        return sum(lags.values())
 
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         """
@@ -408,7 +368,7 @@ class KafkaDestination(BaseDestination):
                         if not isinstance(result, BaseException)
                     ]
                     if acknowledged:
-                        await report_sent(type(self).__name__, acknowledged, metadata)
+                        await report_sent(self, acknowledged, metadata)
             for index, result in zip(pending, results):
                 if isinstance(result, BaseException):
                     await self._evict(producer)
@@ -565,6 +525,9 @@ class KafkaDestination(BaseDestination):
         So adding or changing them does not turn records already written into new work.
         """
         return {k: v for k, v in self.config.items() if k not in ("headers", "key")}
+
+    def span_target(self) -> Dict[str, Any]:
+        return {"topic": self.config["topic"]}
 
     def health_key(self) -> Optional[str]:
         """One check per cluster per job; per topic and group when it measures lag."""

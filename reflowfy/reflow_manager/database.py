@@ -4,6 +4,7 @@ import functools
 import inspect
 import logging
 import re
+import threading
 import time
 from typing import Any, Callable, Generator
 
@@ -47,6 +48,7 @@ def init_db(max_retries: int = 10, retry_delay: float = 2.0) -> None:
         try:
             Base.metadata.create_all(bind=engine)
             _apply_column_migrations()
+            start_index_builder()
             return
         except Exception as exc:
             last_err = exc
@@ -120,8 +122,6 @@ def _apply_column_migrations() -> None:
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS hooks_finished_at TIMESTAMP",
         # Chaining: the execution whose hook started this one
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS parent_execution_id VARCHAR(255)",
-        "CREATE INDEX IF NOT EXISTS idx_executions_parent_execution_id "
-        "ON executions(parent_execution_id)",
         # start_pipeline chains: how many pipelines deep this run is
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS depth INTEGER NOT NULL DEFAULT 0",
         # A started child's records are cleared once its plan is saved; their count stays
@@ -129,15 +129,32 @@ def _apply_column_migrations() -> None:
         # A PushPipeline's records: their count, and the list only for an end-of-run hook
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_count INTEGER",
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS pushed_records JSON",
+        # How the planner dispatched the execution (local or distributed)
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS mode VARCHAR(20)",
+        # What started the execution (store.states.ExecutionTrigger); NULL before the column
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS triggered_by VARCHAR(32)",
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS started_at TIMESTAMP",
+        # Records of the finished jobs, rolled up as each job finishes. No default: rows
+        # from before stay NULL ("not kept"); new executions start at 0 (the model's default)
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_in BIGINT",
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_out BIGINT",
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_skipped BIGINT",
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_deduplicated BIGINT",
         # Schedules paused through the API (POST /schedules/.../pause); the startup sync
         # leaves these alone, so a pause survives restarts
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL "
         "DEFAULT FALSE",
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused_at TIMESTAMP",
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused_reason TEXT",
-        # Retention sweeper filters on completed_at; partial index skips unfinished rows
-        "CREATE INDEX IF NOT EXISTS idx_executions_completed_at "
-        "ON executions(completed_at) WHERE completed_at IS NOT NULL",
+        # The history sync's last failure, on its lease row (GET /analytics/status)
+        "ALTER TABLE analytics_sync_state ADD COLUMN IF NOT EXISTS last_error_type VARCHAR(255)",
+        "ALTER TABLE analytics_sync_state ADD COLUMN IF NOT EXISTS last_error_stream VARCHAR(32)",
+        "ALTER TABLE analytics_sync_state ADD COLUMN IF NOT EXISTS last_error_at TIMESTAMP",
+        # When a child-run request last changed status (database clock); backfilled below
+        "ALTER TABLE pipeline_starts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP "
+        "NOT NULL DEFAULT (timezone('UTC', statement_timestamp()))",
+        # The span of the job that asked for a child run (observability.tracing)
+        "ALTER TABLE pipeline_starts ADD COLUMN IF NOT EXISTS traceparent VARCHAR(64)",
         # Bulk retention deletes leave dead tuples; vacuum at 2% instead of the 20% default
         "ALTER TABLE jobs SET (autovacuum_vacuum_scale_factor = 0.02, "
         "autovacuum_analyze_scale_factor = 0.02)",
@@ -154,6 +171,11 @@ def _apply_column_migrations() -> None:
         ("executions", "hooks_finished_at"): (
             "UPDATE executions SET hooks_finished_at = hooks_fired_at "
             "WHERE hooks_fired_at IS NOT NULL"
+        ),
+        # The ADD COLUMN gave every older row the time of the migration: their last
+        # change is when they were started or failed, else when they were asked for.
+        ("pipeline_starts", "updated_at"): (
+            "UPDATE pipeline_starts SET updated_at = coalesce(started_at, created_at)"
         ),
     }
 
@@ -177,13 +199,145 @@ def _apply_column_migrations() -> None:
         except OperationalError:
             if add_column:
                 raise  # a column the code needs is missing: init_db retries, then fails loudly
-            # index / vacuum settings only tune performance; they run on a later restart
+            # vacuum settings only tune performance; they run on a later restart
             logger.warning(
                 "Skipping optional migration (table locked): %s",
                 stmt,
                 exc_info=True,
                 extra={"event": "migration_skipped"},
             )
+
+
+# Indexes added to tables that already hold data: name -> definition. Built by
+# _create_missing_indexes, never in the migrations' transactions.
+INDEXES = {
+    "idx_executions_parent_execution_id": "ON executions(parent_execution_id)",
+    # Retention sweeper filters on completed_at; partial index skips unfinished rows
+    "idx_executions_completed_at": "ON executions(completed_at) WHERE completed_at IS NOT NULL",
+    # /stats/overview?since= and /stats/errors read the jobs that finished in a range
+    "idx_jobs_completed_at": "ON jobs(completed_at) WHERE completed_at IS NOT NULL",
+    # /executions/{id}/stats reads one execution's jobs of the last 30 minutes, per poll
+    "idx_jobs_execution_completed_at": (
+        "ON jobs(execution_id, completed_at) WHERE completed_at IS NOT NULL"
+    ),
+    # GET /executions pages newest first, all executions or one pipeline's
+    "idx_executions_created_at": "ON executions(created_at DESC, execution_id DESC)",
+    "idx_executions_pipeline_created_at": (
+        "ON executions(pipeline_name, created_at DESC, execution_id DESC)"
+    ),
+    # Child-run requests changed since a point, in a stable order (the history sync)
+    "idx_pipeline_starts_updated_at": "ON pipeline_starts(updated_at, execution_id)",
+    # The dispatch loop's counts and picks, and the job pages (store/models.py creates
+    # these with a new table; the definitions are the same)
+    "ix_jobs_page": "ON jobs(execution_id, created_at, job_id)",
+    "ix_jobs_execution_state": "ON jobs(execution_id, state)",
+    "ix_jobs_execution_parked": (
+        "ON jobs(execution_id, state, parked_sent) WHERE parked_sent IS NOT NULL"
+    ),
+    "ix_jobs_pending_dispatch": (
+        "ON jobs(execution_id, (parked_sent IS NULL), batch_number, created_at) "
+        "WHERE state = 'pending'"
+    ),
+    "ix_jobs_pending_retry": (
+        "ON jobs(execution_id, next_attempt_at) "
+        "WHERE state = 'pending' AND parked_sent IS NULL AND next_attempt_at IS NOT NULL"
+    ),
+}
+
+# Session advisory lock held by the one process building indexes ("reflowfy" + "idx")
+INDEX_BUILD_LOCK = 0x7265666C6F696478
+# How often a manager whose builder found the lock taken asks again
+INDEX_BUILD_LOCK_POLL_SECONDS = 5.0
+
+
+def start_index_builder() -> threading.Thread:
+    """Build the missing indexes on a thread of their own: the manager serves meanwhile."""
+    thread = threading.Thread(target=_create_missing_indexes, name="index-builder", daemon=True)
+    thread.start()
+    return thread
+
+
+def _create_missing_indexes() -> None:
+    """Build each index of ``INDEXES`` that is missing or INVALID, with
+    ``CREATE INDEX CONCURRENTLY``.
+
+    A plain ``CREATE INDEX`` holds a lock that blocks every write to the table until the
+    build ends (on an upgrade with millions of jobs, minutes in which workers could not
+    report), and ran in startup, so a liveness probe could kill the manager mid-build at
+    every start. ``CONCURRENTLY`` lets reads and writes go on, but cannot run in a
+    transaction (each build has an autocommit connection) and waits for every older
+    transaction in the database, so it runs here, on its own thread, with no lock timeout:
+    while it waits it blocks nothing but other DDL on the table.
+
+    One process builds at a time, under a session advisory lock (a rollout's two managers
+    would otherwise drop each other's builds in progress); the next waits for it and finds
+    the indexes built. It waits by asking ``pg_try_advisory_lock`` every
+    ``INDEX_BUILD_LOCK_POLL_SECONDS``, idle in between, never blocked in
+    ``pg_advisory_lock``: a session blocked there is inside a statement, so it holds a
+    snapshot, and the holder's ``CREATE INDEX CONCURRENTLY`` waits for every older snapshot.
+    Each would wait on the other, through Python, where Postgres sees no deadlock. Under the lock an INVALID index is a build that died (a manager killed
+    mid-build), which ``IF NOT EXISTS`` would keep for good, so it is dropped and built
+    again. A build that fails is logged and left for a later start: an index only speeds
+    reads up.
+    """
+    from sqlalchemy import bindparam, text
+
+    try:
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as lock:
+            while not lock.execute(
+                text("SELECT pg_try_advisory_lock(:key)"), {"key": INDEX_BUILD_LOCK}
+            ).scalar():
+                logger.debug(
+                    "Another process is building indexes", extra={"event": "index_build_waiting"}
+                )
+                time.sleep(INDEX_BUILD_LOCK_POLL_SECONDS)
+            try:
+                found = lock.execute(
+                    text(
+                        "SELECT c.relname, i.indisvalid FROM pg_class c "
+                        "JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname IN :names"
+                    ).bindparams(bindparam("names", expanding=True)),
+                    {"names": list(INDEXES)},
+                ).all()
+                valid = {str(name): bool(ok) for name, ok in found}
+                for name, definition in INDEXES.items():
+                    if not valid.get(name):
+                        _build_index(name, definition, invalid=name in valid)
+            finally:
+                lock.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": INDEX_BUILD_LOCK})
+    except Exception:
+        logger.warning(
+            "Indexes not checked this start", exc_info=True, extra={"event": "index_check_failed"}
+        )
+
+
+def _build_index(name: str, definition: str, invalid: bool) -> None:
+    from sqlalchemy import text
+
+    started = time.monotonic()
+    try:
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            if invalid:  # left by a build that died
+                conn.execute(text(f"DROP INDEX CONCURRENTLY IF EXISTS {name}"))
+            conn.execute(text(f"CREATE INDEX CONCURRENTLY {name} {definition}"))
+    except Exception:
+        logger.warning(
+            "Index %s not built this start",
+            name,
+            exc_info=True,
+            extra={"event": "index_build_skipped", "index": name},
+        )
+        return
+    logger.info(
+        "Built index %s",
+        name,
+        extra={
+            "event": "index_built",
+            "index": name,
+            "rebuilt": invalid,
+            "duration_seconds": round(time.monotonic() - started, 3),
+        },
+    )
 
 
 def get_db() -> Generator[Session, None, None]:

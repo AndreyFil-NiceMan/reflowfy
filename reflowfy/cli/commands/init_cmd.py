@@ -12,7 +12,12 @@ from rich.markup import escape
 
 from reflowfy.agent import AGENT_CHOICES
 from reflowfy.cli.commands.new_cmd import check_name
-from reflowfy.cli.commands.skill_cmd import DOCS_URL_HELP, report_install, shown_mcp_url
+from reflowfy.cli.commands.skill_cmd import (
+    DOCS_URL_HELP,
+    check_docs_url,
+    report_install,
+    shown_mcp_url,
+)
 from reflowfy.cli.helm_values import VALUES_FILE
 from reflowfy.cli.project import cd
 from reflowfy.cli.project import template_path as project_template
@@ -126,6 +131,8 @@ def register(app: typer.Typer) -> None:
                 soft_wrap=True,
             )
             raise typer.Exit(code=2)
+        if agent != "none":
+            check_docs_url(docs_url)
         target_dir = Path(path)
         target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -246,6 +253,7 @@ class {class_name}(AbstractPipeline):
                 "Dockerfile.reflow-manager",
                 "Dockerfile.worker",
                 "docker-compose.yml",
+                "otel-collector.yaml",
             ]:
                 src_file = src_path / dockerfile
                 dest_file = target_dir / dockerfile
@@ -344,6 +352,7 @@ Next steps:
 Later:
   reflowfy new pipeline <name>   — add a pipeline (or source, destination, transformation)
   uv add <package>               — add a dependency; commit pyproject.toml and uv.lock
+  What your pipelines read (secret("ORDERS_DB_URL")) goes in .env.pipelines.
   Before a deploy, fill in .env (Kafka, registry, database), and deploy/values.yaml for
   disk, memory, CPU and KEDA. Then run
   reflowfy build and reflowfy deploy (--platform kubernetes for Rancher).

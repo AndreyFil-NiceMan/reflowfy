@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from typing import (
+    TYPE_CHECKING,
     Any,
     Awaitable,
     Callable,
@@ -24,6 +25,7 @@ from reflowfy.core.record_rate import (
     observing_sends,
     report_sent,
 )
+from reflowfy.core.spans import annotate
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
 from reflowfy.destinations.delivered import one_send
@@ -32,6 +34,9 @@ from reflowfy.destinations.pool import ConnectionPool, loop_pool
 # Re-exported: pipelines written before these moved to core.exceptions import them from here.
 from reflowfy.core.exceptions import DestinationError as DestinationError
 from reflowfy.core.exceptions import PermanentDestinationError as PermanentDestinationError
+
+if TYPE_CHECKING:
+    from reflowfy.core.push_pipeline import PushPipeline
 
 __all__ = [
     "BaseDestination",
@@ -171,6 +176,13 @@ class BaseDestination(ABC):
         """
         return self.config
 
+    def span_target(self) -> Dict[str, Any]:
+        """Where this destination writes, for its span: a topic, a host, a pipeline.
+
+        Never a credential or a full URL (it can hold one, or a record's value).
+        """
+        return {}
+
     async def close(self) -> None:
         """
         Release any resources held by the destination (connections, clients).
@@ -202,6 +214,7 @@ class BaseDestination(ABC):
         :func:`~reflowfy.core.record_rate.record_rate_scope`), each record takes a token
         the first time it is sent, as :attr:`record_pacing` says.
         """
+        annotate(self.span_target)
         pacer = current_pacer()
         if pacer is None or self.record_pacing == "none" or not records:
             await self._send_retrying(records, metadata)
@@ -211,7 +224,7 @@ class BaseDestination(ABC):
                 and self.record_pacing != "none"
                 and observing_sends()
             ):
-                await report_sent(type(self).__name__, records, metadata)
+                await report_sent(self, records, metadata)
             return
         if self.record_pacing == "refuse":
             raise RecordRateNotSupported(
@@ -237,7 +250,7 @@ class BaseDestination(ABC):
             part = records[start : start + size]
             await self._send_retrying(part, metadata)
             if not self.reports_acks and observing_sends():
-                await report_sent(type(self).__name__, part, metadata)
+                await report_sent(self, part, metadata)
             start += len(part)
 
     async def _send_retrying(self, records: List[Any], metadata: Optional[Dict[str, Any]]) -> None:
@@ -273,10 +286,12 @@ def check_concurrency(destination_type: str, concurrency: object) -> int:
 Destinations = Union[
     BaseDestination,
     Type[BaseDestination],
-    Sequence[Union[BaseDestination, Type[BaseDestination]]],
+    Type["PushPipeline[Any]"],
+    Sequence[Union[BaseDestination, Type[BaseDestination], Type["PushPipeline[Any]"]]],
 ]
 """What ``define_destination`` returns: one destination, or a list sent every record.
 
 A ``@destination(per_record=True)`` that takes no options may be the class itself
 (``by_region``); a list may mix it with others: ``[by_region, pipeline_destination("x")]``.
+A bare ``PushPipeline`` class stands for ``pipeline_destination`` of its name.
 """

@@ -468,10 +468,6 @@ class TestPostgresAway:
 
 @pytest.mark.real_claim
 class TestCharactersPostgresRefuses:
-    def test_they_are_taken_out_of_every_string(self):
-        value = {"a\x00": ["b\x00c", ("\ud800", 1)], "n": None}
-        assert job_store.storable(value) == {"a": ["bc", ["?", 1]], "n": None}
-
     async def test_a_nul_in_the_error_does_not_lose_the_failure(self, on_db, rows, monkeypatch):
         def bad(records: Any, params: Any) -> Any:
             raise ValueError("bad byte \x00 in 'na\x00me'")

@@ -1,0 +1,21 @@
+# Merged over the scaffold's otel-collector.yaml in the e2e stacks: a copy of every span to
+# the mock HTTP server (/v1/traces, read by received_traces.py), and the workers' metrics
+# (distributed stack only: in local mode the names resolve to nothing).
+exporters:
+  otlp_http/mock:
+    endpoint: http://reflofy-e2e-mock-http:8091
+    compression: none
+receivers:
+  prometheus/workers:
+    config:
+      scrape_configs:
+        - job_name: worker
+          scrape_interval: 2s
+          static_configs:
+            - targets: ['worker:9100', 'worker-2:9100']
+service:
+  pipelines:
+    traces:
+      exporters: [clickhouse, otlp_http/mock]
+    metrics:
+      receivers: [prometheus, prometheus/workers]

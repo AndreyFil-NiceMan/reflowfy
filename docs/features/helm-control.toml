@@ -1,0 +1,195 @@
+feature = "Users control the Helm deploy: deploy/values.yaml, every chart setting, KEDA, and the database's disk"
+
+[[cover]]
+what = """Every setting of the Helm chart can be chosen: the project's deploy/values.yaml (written by
+`reflowfy init`) and --values files beat .env, a typed option beats them, --set beats everything.
+The run history settings and the pipelines' variables follow the same order. --dry-run shows each setting with its source and changes
+nothing."""
+source = [
+    "reflowfy/cli/helm_values.py",
+    "reflowfy/cli/deploy_values.py",
+    "reflowfy/cli/history_values.py",
+    "reflowfy/cli/commands/deploy.py",
+    "reflowfy/cli/commands/init_cmd.py",
+    "reflowfy/templates/deploy_values.yaml.template",
+    "reflowfy/templates/.env.template",
+    "reflowfy/helm/reflowfy/templates/_helpers.tpl",
+    "pyproject.toml",
+]
+unit = [
+    "tests/unit/test_cli_helm_values.py::TestPrecedence::test_the_projects_file_beats_env",
+    "tests/unit/test_cli_helm_values.py::TestPrecedence::test_a_typed_option_beats_the_file",
+    "tests/unit/test_cli_helm_values.py::TestPrecedence::test_what_deploy_always_sent_can_be_changed",
+    "tests/unit/test_cli_helm_values.py::TestPrecedence::test_more_files_come_after_the_projects",
+    "tests/unit/test_cli_helm_values.py::TestPrecedence::test_set_beats_everything",
+    "tests/unit/test_cli_helm_values.py::TestPrecedence::test_a_password_given_with_set_is_not_shown",
+    "tests/unit/test_cli_helm_values.py::TestPrecedence::test_a_password_keeps_its_commas_and_backslashes",
+    "tests/unit/test_cli_helm_values.py::TestPrecedence::test_a_list_in_the_file_replaces_deploys_item",
+    "tests/unit/test_cli_helm_values.py::TestPrecedence::test_a_typed_registry_or_project_names_the_images",
+    "tests/unit/test_cli_helm_values.py::TestPrecedence::test_only_an_option_that_names_the_images_replaces_them",
+    "tests/unit/test_cli_helm_values.py::TestCredentialOrExistingSecret::test_the_stronger_place_wins",
+    "tests/unit/test_cli_helm_values.py::TestCredentialOrExistingSecret::test_an_external_database",
+    "tests/unit/test_cli_helm_values.py::TestCredentialOrExistingSecret::test_a_blank_copied_from_the_chart_hides_nothing",
+    "tests/unit/test_cli_helm_values.py::TestCredentialOrExistingSecret::test_a_token_removed_with_set_is_no_token",
+    "tests/unit/test_cli_helm_values.py::TestDatabaseRoute::test_the_file_turns_it_on",
+    "tests/unit/test_cli_helm_values.py::TestDatabaseRoute::test_and_off",
+    "tests/unit/test_cli_helm_values.py::TestDatabaseRoute::test_the_file_cannot_ask_for_it_outside_openshift",
+    "tests/unit/test_cli_helm_values.py::TestWhatTheFileDecides::test_keda_and_its_settings",
+    "tests/unit/test_cli_helm_values.py::TestWhatTheFileDecides::test_keda_from_set",
+    "tests/unit/test_cli_helm_values.py::TestWhatTheFileDecides::test_kafka",
+    "tests/unit/test_cli_helm_values.py::TestWhatTheFileDecides::test_an_external_database",
+    "tests/unit/test_cli_helm_values.py::TestWhatTheFileDecides::test_the_api_token_and_the_hosts",
+    "tests/unit/test_cli_helm_values.py::TestWhatTheFileDecides::test_postgres_image",
+    "tests/unit/test_cli_helm_values.py::TestEnvSettings::test_settings_init_writes_reach_the_chart",
+    "tests/unit/test_cli_helm_values.py::TestEnvSettings::test_the_scaffolded_local_is_not_production",
+    "tests/unit/test_cli_helm_values.py::TestEnvSettings::test_the_shell_is_not_called_env_file",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_a_broken_file",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_a_credential_in_a_mistaken_set_is_not_shown",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_a_later_file_replaces_a_section_or_fills_a_value",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_an_empty_section_in_a_later_file_changes_nothing",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_lists_with_nothing_to_hide_can_be_set",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_limits_can_be_removed",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_two_files_in_one_option",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_a_switch_named_like_a_credential_stays_a_switch",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_a_password_in_an_address_is_a_credential",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_a_text_where_deploy_has_settings_to_add",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_a_password_that_is_the_word_null",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_a_key_with_a_dot_in_its_name",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_the_scaffolded_file_changes_nothing",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_a_missing_file",
+    "tests/unit/test_cli_helm_values.py::TestMistakes::test_set_without_a_value",
+    "tests/unit/test_cli_helm_values.py::TestDryRun::test_shows_the_settings_and_the_manifests_and_changes_nothing",
+    "tests/unit/test_cli_helm_values.py::TestDryRun::test_a_chart_that_does_not_render",
+    "tests/unit/test_cli_helm_values.py::test_credentials_in_lists_and_variables_are_hidden",
+    "tests/unit/test_cli_helm_values.py::test_every_setting_init_writes_is_one_of_the_chart",
+    "tests/unit/test_cli_helm_values.py::TestInit::test_writes_the_file_and_never_replaces_it",
+    "tests/unit/test_cli_helm_values.py::TestInit::test_a_file_in_the_way_is_a_warning",
+    "tests/unit/test_cli_deploy_history.py::test_what_helm_would_read_as_syntax_is_escaped",
+    "tests/unit/test_cli_deploy_history.py::test_the_values_file_beats_the_history_settings_of_env",
+    "tests/unit/test_cli_deploy_history.py::test_a_history_of_the_values_file_alone_is_on",
+    "tests/unit/test_cli_deploy_history.py::test_a_password_of_env_never_replaces_the_files",
+    "tests/unit/test_cli_deploy_history.py::test_the_files_password_beats_the_secret_env_names",
+    "tests/unit/test_cli_deploy_values.py::test_variables_of_the_values_file_are_not_called_missing",
+    "tests/unit/test_cli_deploy_values.py::test_the_log_level_and_the_users_variables_are_in_every_service",
+    "tests/unit/test_cli_gaps.py::test_deploy_rejects_an_unparseable_database_url",
+]
+e2e = [
+    "tests/e2e/cli/test_deploy_values.py::test_the_values_file_beats_env_and_an_option_beats_both",
+    "tests/e2e/cli/test_deploy_values.py::test_dry_run_shows_everything_and_installs_nothing",
+    "tests/e2e/cli/test_deploy_values.py::test_mistakes_stop_before_helm",
+    "tests/e2e/cli/test_deploy_values.py::test_a_credential_and_the_secret_that_replaces_it",
+    "tests/e2e/cli/test_deploy_values.py::test_an_external_database_with_and_without_a_password",
+    "tests/e2e/cli/test_deploy_values.py::test_the_database_route_follows_the_file",
+    "tests/e2e/cli/test_deploy_values.py::test_init_writes_the_values_file",
+    "tests/e2e/cli/test_deploy_values.py::test_run_history_and_the_pipelines_secret_in_the_file",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_deploy.py::test_the_projects_values_file_reaches_a_deploy_of_the_running_version",
+]
+
+[cover.observability]
+none = "a CLI command run by hand: it prints the source of each setting and the ones not used; no service code changes"
+
+[[cover]]
+what = """A disk size or storage class that an existing database cannot take is refused before
+anything changes, with the two commands that grow the disk. Helm used to fail half way."""
+source = ["reflowfy/cli/commands/deploy.py"]
+unit = [
+    "tests/unit/test_cli_helm_values.py::TestDiskOfAnExistingDatabase::test_a_smaller_one_is_refused",
+    "tests/unit/test_cli_helm_values.py::TestDiskOfAnExistingDatabase::test_a_larger_one_says_how",
+    "tests/unit/test_cli_helm_values.py::TestDiskOfAnExistingDatabase::test_the_same_size_written_differently_is_kept_as_it_is",
+    "tests/unit/test_cli_helm_values.py::TestDiskOfAnExistingDatabase::test_not_a_size",
+    "tests/unit/test_cli_helm_values.py::TestDiskOfAnExistingDatabase::test_its_storage_class_is_kept",
+    "tests/unit/test_cli_helm_values.py::TestDiskOfAnExistingDatabase::test_another_storage_class_is_refused",
+    "tests/unit/test_cli_helm_values.py::TestDiskOfAnExistingDatabase::test_a_blank_in_the_file_does_not_undo_it",
+    "tests/unit/test_cli_helm_values.py::TestDiskOfAnExistingDatabase::test_other_ways_to_change_it",
+]
+e2e = ["tests/e2e/cli/test_deploy_values.py::test_the_disk_of_an_existing_database"]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_deploy.py::test_the_projects_values_file_reaches_a_deploy_of_the_running_version",
+]
+
+[cover.observability]
+none = "a CLI command run by hand: it prints the source of each setting and the ones not used; no service code changes"
+
+[[cover]]
+what = """Every service of the chart takes environment variables (what `secret("ORDERS_DB")` reads
+needed a `kubectl set env` after the first deploy) of its own, nodes, tolerations, labels, annotations, a
+service account and volumes; `worker.keda` takes KEDA's activation lag, fallback, scaling behaviour,
+idle count, annotations, trigger metadata and more triggers. The
+telemetry collector takes nodes and tolerations. The chart refuses a setting it does not know."""
+source = [
+    "reflowfy/helm/reflowfy/values.yaml",
+    "reflowfy/helm/reflowfy/values.schema.json",
+    "reflowfy/helm/reflowfy/templates/_helpers.tpl",
+    "reflowfy/helm/reflowfy/templates/api.yaml",
+    "reflowfy/helm/reflowfy/templates/reflow-manager.yaml",
+    "reflowfy/helm/reflowfy/templates/worker.yaml",
+    "reflowfy/helm/reflowfy/templates/otel-collector.yaml",
+    "reflowfy/helm/reflowfy/templates/secret.yaml",
+    "reflowfy/templates/deploy_values.yaml.template",
+]
+unit = [
+    "tests/unit/test_packaging.py::test_helm_lint_and_template",
+    "tests/unit/test_packaging.py::test_the_schema_knows_every_setting_of_the_chart",
+    "tests/unit/test_cli_helm_values.py::test_every_setting_init_writes_is_one_of_the_chart",
+]
+e2e = [
+    "tests/e2e/cli/test_deploy_values.py::test_a_projects_variables_are_shown_without_their_credentials",
+    "tests/e2e/cli/test_deploy_values.py::test_init_writes_the_values_file",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_deploy.py::test_the_services_variables_reach_a_deploy_of_the_running_version",
+]
+
+[cover.observability]
+none = "chart templates only: no service code changes"
+
+[[cover]]
+what = """The bundled PostgreSQL's passwords can come from a Secret the user made
+(`postgresql.auth.existingSecret`). It and --postgres-password follow the usual order: the weaker
+one is left out, and the OpenShift Route accepts either."""
+source = [
+    "reflowfy/cli/commands/deploy.py",
+    "reflowfy/cli/helm_values.py",
+    "reflowfy/helm/reflowfy/templates/_helpers.tpl",
+    "reflowfy/helm/reflowfy/templates/postgresql-route.yaml",
+]
+unit = [
+    "tests/unit/test_packaging.py::test_helm_lint_and_template",
+    "tests/unit/test_cli_helm_values.py::TestDatabasePasswordOrExistingSecret::test_the_stronger_place_wins",
+    "tests/unit/test_cli_helm_values.py::TestDatabasePasswordOrExistingSecret::test_the_route_accepts_the_secret",
+    "tests/unit/test_cli_helm_values.py::TestDatabasePasswordOrExistingSecret::test_a_password_from_set_is_used_for_both_users",
+]
+e2e = [
+    "tests/e2e/cli/test_deploy_values.py::test_the_database_password_or_the_secret_that_holds_it",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_deploy.py::test_the_services_variables_reach_a_deploy_of_the_running_version",
+]
+
+[cover.observability]
+none = "a CLI command run by hand: --dry-run shows which of the two is used; no service code changes"
+
+[[cover]]
+what = """`reflowfy deploy` asks the cluster (kubectl or oc) for the disk size the release's
+PostgreSQL was created with and passes it to Helm. Kubernetes refuses another size, so the
+chart's new default (1Gi until 1.1.16, 10Gi since) failed every upgrade of an older release half
+way. When it cannot ask, it warns and goes on."""
+source = ["reflowfy/cli/commands/deploy.py", "reflowfy/cli/utils.py"]
+unit = [
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_its_disk_size_is_kept",
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_a_new_database_gets_the_charts_default",
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_the_cluster_helm_changes_is_asked",
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_an_external_database_is_not_looked_for",
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_when_it_cannot_be_read_the_deploy_goes_on_with_a_warning",
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_without_kubectl_oc_is_asked",
+    "tests/unit/test_cli_deploy_unit.py::TestExistingDatabase::test_no_client_or_one_that_hangs",
+]
+e2e = ["tests/e2e/cli/test_cov_a_cli_commands.py::test_deploy_keeps_the_disk_of_an_existing_database"]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_deploy.py::test_upgrading_to_the_running_version_keeps_the_databases_disk",
+]
+
+[cover.observability]
+none = "a CLI command run by hand: it prints the size it keeps, or why it could not ask; no service code changes"

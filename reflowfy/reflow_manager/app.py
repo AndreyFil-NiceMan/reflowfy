@@ -6,10 +6,9 @@ import json
 import logging
 import os
 import socket
-import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple, cast
+from typing import Any, AsyncGenerator, Callable, Dict, List, Literal, Optional, Tuple, cast
 from fastapi import FastAPI, HTTPException, Depends, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -36,6 +35,17 @@ from reflowfy.reflow_manager.factory import make_manager  # noqa: E402
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner  # noqa: E402
 from reflowfy.reflow_manager.schemas import (  # noqa: E402
     ChangeRateLimitsRequest,
+    ErrorGroup,
+    ExecutionAction,
+    ExecutionRow,
+    ExecutionStats,
+    ExecutionSummary,
+    FailedJob,
+    FailedJobPage,
+    JobRow,
+    PipelineInfo,
+    RetryFailedAnswer,
+    SystemHealth,
     UpdateExecutionStateRequest,
     RunPipelineRequest,
 )
@@ -71,11 +81,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await _startup()
     from reflowfy.reflow_manager.supervisor import supervise
 
-    async with supervise(SessionLocal):
-        try:
+    try:
+        # Stopped first: a run it took over during _shutdown would miss the hand-over.
+        async with supervise(SessionLocal):
             yield
-        finally:
-            await _shutdown()
+    finally:
+        await _shutdown()
 
 
 app = FastAPI(
@@ -108,6 +119,27 @@ app.include_router(dlq_router)
 app.include_router(stats_router)
 app.include_router(schedule_router)
 
+
+def _include_analytics_routes() -> None:
+    """``/analytics/*`` (run history from ClickHouse); each answers 404 while analytics
+    is off."""
+    from reflowfy.reflow_manager.analytics_routes import router as analytics_router
+
+    app.include_router(analytics_router)
+
+
+_include_analytics_routes()
+
+
+def _include_event_routes() -> None:
+    """``GET /events``: the executions as they change (the console's live updates)."""
+    from reflowfy.reflow_manager.event_routes import router as event_router
+
+    app.include_router(event_router)
+
+
+_include_event_routes()
+
 # Observability: expose Prometheus /metrics and instrument tracing.
 from fastapi import Response  # noqa: E402
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest  # noqa: E402
@@ -119,7 +151,6 @@ from reflowfy.reflow_manager.start import (  # noqa: E402
     PipelineNotFoundError,
     check_runnable,
     drive_execution,
-    fail_run,
 )
 
 
@@ -129,8 +160,7 @@ def metrics_endpoint() -> Response:
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
-init_tracing(service_name="reflow-manager")
-instrument_fastapi(app)
+instrument_fastapi(app)  # its spans go to the tracer _startup sets
 
 
 def _pipeline_runner_factory() -> PipelineRunner:
@@ -174,10 +204,55 @@ async def health_check() -> Any:
     }
 
 
+@app.get("/system/health", response_model=SystemHealth, response_model_exclude_unset=True)
+async def system_health() -> Dict[str, Any]:
+    """The platform part by part: this manager, Postgres, Kafka and the workers
+    (distributed mode), each ok / degraded / down (``system_health.py``)."""
+    import os
+
+    from reflowfy.core.kafka_settings import KafkaSettings, connection_kwargs
+    from reflowfy.reflow_manager import system_health
+
+    failed = list(_failed_components)
+    if not _db_ready:
+        status, detail = system_health.DOWN, "starting: database not initialized yet"
+    elif failed:
+        status, detail = system_health.DEGRADED, f"not running: {', '.join(failed)}"
+    else:
+        status, detail = system_health.OK, f"reflow-manager {__version__}"
+    component = {
+        "name": "manager",
+        "status": status,
+        "version": __version__,
+        "failed_components": failed,
+        "detail": detail,
+    }
+    mode = os.getenv("EXECUTION_MODE", "distributed")
+    settings = KafkaSettings.from_env()
+    kafka = {
+        "conn_kwargs": connection_kwargs(
+            settings.bootstrap_servers,
+            security_protocol=settings.security_protocol,
+            sasl_mechanism=settings.sasl_mechanism,
+            sasl_username=settings.sasl_username,
+            sasl_password=settings.sasl_password,
+        ),
+        "topic": settings.topic,
+        "group_id": settings.group_id,
+    }
+    return await system_health.collect(
+        mode=mode, manager=component, session_factory=SessionLocal, kafka=kafka
+    )
+
+
 # ===== Pipeline Registry =====
 
 
-@app.get("/pipelines/{pipeline_name}")
+# Plain defs: to_dict calls the pipeline's own hooks (once each), which may block, so
+# FastAPI runs these in its threadpool instead of on the event loop.
+@app.get(
+    "/pipelines/{pipeline_name}", response_model=PipelineInfo, response_model_exclude_unset=True
+)
 def get_pipeline(pipeline_name: str) -> Dict[str, Any]:
     """Get metadata for a registered pipeline by name."""
     from reflowfy.core.registry import pipeline_registry
@@ -194,7 +269,7 @@ def get_pipeline(pipeline_name: str) -> Dict[str, Any]:
     return pipeline.to_dict()
 
 
-@app.get("/pipelines")
+@app.get("/pipelines", response_model=List[PipelineInfo], response_model_exclude_unset=True)
 def list_pipelines() -> List[Dict[str, Any]]:
     """List all registered pipelines."""
     from reflowfy.core.registry import pipeline_registry
@@ -204,8 +279,22 @@ def list_pipelines() -> List[Dict[str, Any]]:
 
 # ===== Execution Management =====
 
+#: Most executions one page of ``GET /executions`` returns.
+EXECUTION_PAGE_MAX = 500
 
-@app.patch("/executions/{execution_id}/state")
+
+def _naive_utc(moment: datetime) -> datetime:
+    """``created_at`` is stored as naive UTC; a query value with an offset is converted."""
+    from reflowfy.reflow_manager.job_history import naive_utc
+
+    return naive_utc(moment)
+
+
+@app.patch(
+    "/executions/{execution_id}/state",
+    response_model=ExecutionRow,
+    response_model_exclude_unset=True,
+)
 def update_execution_state(
     execution_id: str,
     request: UpdateExecutionStateRequest,
@@ -266,7 +355,11 @@ def _already_finished(execution_id: str) -> HTTPException:
     )
 
 
-@app.post("/executions/{execution_id}/cancel")
+@app.post(
+    "/executions/{execution_id}/cancel",
+    response_model=ExecutionAction,
+    response_model_exclude_unset=True,
+)
 def cancel_execution(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),
@@ -327,7 +420,11 @@ def change_rate_limits(
         raise HTTPException(status_code=e.status_code, detail=str(e)) from None
 
 
-@app.post("/executions/{execution_id}/pause")
+@app.post(
+    "/executions/{execution_id}/pause",
+    response_model=ExecutionAction,
+    response_model_exclude_unset=True,
+)
 def pause_execution(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),
@@ -349,7 +446,11 @@ def pause_execution(
     return {"message": "Execution paused", "execution": _live_row(manager, execution)}
 
 
-@app.post("/executions/{execution_id}/resume")
+@app.post(
+    "/executions/{execution_id}/resume",
+    response_model=ExecutionAction,
+    response_model_exclude_unset=True,
+)
 def resume_execution(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),
@@ -374,22 +475,37 @@ def resume_execution(
             detail=f"Execution '{execution_id}' is not paused",
         )
 
-    _in_own_thread(_resume_execution_sync, execution_id)
+    _resume_on_thread_of_its_own(execution_id)
     return {"message": "Execution resumed", "execution": _live_row(manager, execution)}
 
 
-@app.post("/executions/{execution_id}/retry-failed")
+@app.post(
+    "/executions/{execution_id}/retry-failed",
+    response_model=RetryFailedAnswer,
+    response_model_exclude_unset=True,
+)
 def retry_failed_jobs(
     execution_id: str,
     error_contains: Optional[str] = None,
+    error_type: Optional[str] = Query(
+        None,
+        description="Only the jobs GET /executions/{id}/errors?group=error_type counts under "
+        "this type; empty (error_type=) for its group without a type",
+    ),
+    force: bool = Query(False, description="Retry even while history is not synced yet"),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
     """Re-run an execution's failed jobs (optionally only those whose error contains
-    ``error_contains``) and resume dispatching.
+    ``error_contains``, or of one ``error_type``) and resume dispatching.
 
     Retried jobs run again from scratch: a job that had already written part of its
-    records to the destination before failing writes them a second time, unless the
-    execution used ``enable_duplicate_records=false`` (content dedup).
+    records to the destination before failing writes them a second time. With
+    ``enable_duplicate_records=false`` (content dedup) it leaves out the records the
+    destination had acknowledged.
+
+    With analytics on, a retry clears the failures it re-runs, so it answers 409 while
+    one is not in ClickHouse yet (seconds, unless ClickHouse is down); ``force=true``
+    retries anyway, and those failures are missing from history.
     """
     execution = manager.get_execution(execution_id)
     if not execution:
@@ -403,38 +519,113 @@ def retry_failed_jobs(
             detail=f"Execution '{execution_id}' is paused; resume it first",
         )
 
-    requeued = manager.job_manager.requeue_failed(execution_id, error_contains)
+    # The stored row's id, not the request's: it is logged (log injection, Sonar S5145).
+    _check_history_synced(manager, execution.execution_id, error_contains, error_type, force)
+    requeued = manager.job_manager.requeue_failed(execution_id, error_contains, error_type)
     # Requeue first, then reopen (compare-and-set, terminal -> running). An execution
     # that is still open keeps its loop, which sees the requeued jobs (it cannot settle
     # while one is pending); one its loop settled meanwhile is reopened here and gets a
     # new loop. Deciding from the state read above left it `running` with no loop when
     # the loop ended in between.
     if requeued and manager.execution_manager.reopen_execution(execution_id) is not None:
-        _in_own_thread(_resume_execution_sync, execution_id)
+        _resume_on_thread_of_its_own(execution_id)
     return {"execution_id": execution_id, "requeued": requeued}
 
 
-@app.get("/executions")
-def list_executions(
-    pipeline: Optional[str] = None,
-    state: Optional[str] = None,
-    limit: int = Query(50, ge=1, le=500),
-    offset: int = Query(0, ge=0),
-    manager: ReflowManager = Depends(get_reflow_manager),
-) -> List[Dict[str, Any]]:
-    """Executions, newest first; ``pipeline`` and ``state`` filter, ``limit``/``offset`` page.
+def _check_history_synced(
+    manager: ReflowManager,
+    execution_id: str,
+    error_contains: Optional[str],
+    error_type: Optional[str],
+    force: bool,
+) -> None:
+    """409 while a failed job the retry would requeue is not in ClickHouse; with ``force``
+    log and count what history loses instead. It asks ClickHouse and waits for the sync, so
+    only a route that runs in a thread may call it."""
+    from reflowfy.observability import metrics
+    from reflowfy.reflow_manager.analytics_sync import failed_jobs_waiting
 
-    Without it an execution was reachable only by an id kept from its ``/run`` answer.
-    Rows leave out ``runtime_params`` (``/executions/{id}/stats`` has them).
+    waiting = failed_jobs_waiting(manager.db, execution_id, error_contains, error_type)
+    if not waiting:
+        return
+    if not force:
+        logger.info(
+            "Retry of %s refused: %d failed job(s) not in ClickHouse yet",
+            execution_id,
+            waiting,
+            extra={"event": "analytics_retry_waiting_for_sync", "jobs_waiting": waiting},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"History of {waiting} failed job(s) is not synced yet; try again in a "
+                "moment, or retry with force=true to leave them out of history"
+            ),
+        )
+    logger.warning(
+        "Retry of %s forced: %d failed job(s) leave history unsynced",
+        execution_id,
+        waiting,
+        extra={"event": "analytics_history_skipped", "jobs_skipped": waiting},
+    )
+    metrics.analytics_rows_dropped_total.labels(stream="jobs").inc(waiting)
+
+
+def _listed(name: str, value: Optional[str], allowed: Tuple[str, ...]) -> List[str]:
+    """A comma-separated filter's values; a 422 naming the first one not in ``allowed``.
+
+    "" and "," alike mean no filter: an empty list would filter everything out.
     """
-    if state is not None and state not in ExecutionState.ALL:
+    values = [v.strip() for v in (value or "").split(",") if v.strip()]
+    unknown = sorted(set(values) - set(allowed))
+    if unknown:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Unknown state '{state}': one of {', '.join(sorted(ExecutionState.ALL))}",
+            detail=f"Unknown {name} '{unknown[0]}': one of {', '.join(sorted(allowed))}",
         )
-    from reflowfy.reflow_manager.execution import with_live_counts
+    return values
 
-    rows = manager.execution_manager.list_executions(pipeline, state, limit=limit, offset=offset)
+
+@app.get("/executions", response_model=List[ExecutionSummary], response_model_exclude_unset=True)
+def list_executions(
+    pipeline: Optional[str] = None,
+    state: Optional[str] = Query(None, description="One state, or several comma-separated"),
+    triggered_by: Optional[str] = Query(
+        None, description="What started it (api, schedule, dlq, …), one or several comma-separated"
+    ),
+    since: Optional[datetime] = Query(None, description="Created at or after (UTC)"),
+    until: Optional[datetime] = Query(None, description="Created before (UTC)"),
+    limit: int = Query(50, ge=1, le=EXECUTION_PAGE_MAX),
+    offset: int = Query(0, ge=0),
+    before: Optional[str] = Query(None, description="Only executions listed after this one"),
+    manager: ReflowManager = Depends(get_reflow_manager),
+) -> List[Dict[str, Any]]:
+    """Executions, newest first; ``pipeline``, ``state``, ``triggered_by``, ``since`` and
+    ``until`` filter, ``limit``/``offset`` page.
+
+    ``before`` (the last execution id of the previous page) pages on ``(created_at,
+    execution_id)`` instead, so a run started while you page does not shift the pages.
+    Without this route an execution was reachable only by an id kept from its ``/run``
+    answer. Rows leave out ``runtime_params`` (``/executions/{id}/stats`` has them).
+    """
+    from reflowfy.store.states import ExecutionTrigger
+
+    states = _listed("state", state, ExecutionState.ALL)
+    triggers = _listed("triggered_by", triggered_by, ExecutionTrigger.ALL)
+    from reflowfy.reflow_manager.execution import ExecutionPage, with_live_counts
+
+    page = ExecutionPage(
+        pipeline=pipeline,
+        states=states,
+        triggers=triggers,
+        since=_naive_utc(since) if since else None,
+        until=_naive_utc(until) if until else None,
+        before=before,
+    )
+    try:
+        rows = manager.execution_manager.list_executions(page, limit=limit, offset=offset)
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
     counts = manager.job_manager.counts_by_execution([row.execution_id for row in rows])
     return [
         redact_row(with_live_counts(row.summary_dict(), counts.get(row.execution_id, {})))
@@ -530,24 +721,42 @@ def _job_page(
     return {"items": [serialize(job) for job in jobs], "next_cursor": next_cursor}
 
 
-@app.get("/executions/{execution_id}/jobs")
+@app.get(
+    "/executions/{execution_id}/jobs",
+    response_model=List[JobRow],
+    response_model_exclude_unset=True,
+)
 def get_jobs(
     execution_id: str,
     state: Optional[str] = None,
     limit: Optional[int] = Query(None, ge=1),
     offset: int = Query(0, ge=0),
+    compact: bool = Query(
+        False,
+        description="Cut every list in job_payload longer than 20 items (a push job's "
+        "records) to its first 20, naming each cut list and its length in _truncated",
+    ),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> List[Dict[str, Any]]:
     """Get jobs for an execution, oldest first; ``limit``/``offset`` page through them.
 
     Without ``limit`` every job is returned, as before: for a run of millions of jobs,
-    page instead.
+    page instead. ``/executions/{id}/stats`` has the count of each state, for the pages.
     """
     _validate_job_state(state)
     jobs = manager.job_manager.get_jobs(execution_id, state, limit=limit, offset=offset)
     if not jobs:
         _require_execution(manager, execution_id)
-    return [public_row(job) for job in jobs]
+    return [_compact_row(job) if compact else public_row(job) for job in jobs]
+
+
+def _compact_row(job: Any) -> Dict[str, Any]:
+    """A job's row with every long list of its payload cut (``compact=true``)."""
+    from reflowfy.reflow_manager.job_history import payload_preview
+
+    row = public_row(job)
+    row["job_payload"] = payload_preview(row["job_payload"])
+    return row
 
 
 @app.get("/executions/{execution_id}/jobs/page")
@@ -563,17 +772,54 @@ def get_jobs_page(
     return _job_page(manager, execution_id, state, limit, cursor)
 
 
-@app.get("/executions/{execution_id}/errors")
+# After /jobs/page: the first route that matches answers.
+@app.get(
+    "/executions/{execution_id}/jobs/{job_id}",
+    response_model=JobRow,
+    response_model_exclude_unset=True,
+)
+def get_job(
+    execution_id: str,
+    job_id: str,
+    manager: ReflowManager = Depends(get_reflow_manager),
+) -> Dict[str, Any]:
+    """One job of an execution, as ``/executions/{id}/jobs?compact=true`` lists it."""
+    job = manager.job_manager.get_job(job_id)
+    if job is None or job.execution_id != execution_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Execution '{execution_id}' has no job '{job_id}'",
+        )
+    return _compact_row(job)
+
+
+@app.get(
+    "/executions/{execution_id}/errors",
+    response_model=List[ErrorGroup] | List[FailedJob],
+    response_model_exclude_unset=True,
+)
 def get_execution_errors(
     execution_id: str,
+    group: Optional[Literal["error_type"]] = Query(
+        None,
+        description="error_type: one row per error type (count, first and last failure, "
+        "a sample job and its message) instead of one per failed job",
+    ),
     limit: int = Query(MAX_ERRORS, ge=1, le=MAX_ERRORS),
     offset: int = Query(0, ge=0),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> List[Dict[str, Any]]:
-    """Failed jobs with their error messages and tracebacks, oldest first, at most 1000.
+    """Failed jobs with their error messages and tracebacks, oldest first, at most 1000,
+    or with ``group=error_type`` the failures grouped by type.
 
     ``limit``/``offset`` page through the rest; ``/errors/page`` says whether there is more.
     """
+    if group is not None:
+        from reflowfy.reflow_manager.job_history import error_groups
+
+        _require_execution(manager, execution_id)
+        return error_groups(manager.db, execution_id=execution_id)
+
     failed_jobs = manager.job_manager.get_job_errors(execution_id, limit=limit, offset=offset)
     if len(failed_jobs) == MAX_ERRORS:
         logger.info(
@@ -586,7 +832,11 @@ def get_execution_errors(
     return [_job_error_row(job) for job in failed_jobs]
 
 
-@app.get("/executions/{execution_id}/errors/page")
+@app.get(
+    "/executions/{execution_id}/errors/page",
+    response_model=FailedJobPage,
+    response_model_exclude_unset=True,
+)
 def get_execution_errors_page(
     execution_id: str,
     limit: int = Query(100, ge=1, le=1000),
@@ -669,6 +919,8 @@ def run_pipeline(
                 },
             )
 
+        from reflowfy.store.states import ExecutionTrigger
+
         # Create initial execution record (pending state)
         manager.create_execution(
             execution_id=execution_id,
@@ -676,6 +928,7 @@ def run_pipeline(
             runtime_params=request.runtime_params or {},
             rate_limit=request.rate_limit,
             record_rate_limit=request.record_rate_limit,
+            triggered_by=ExecutionTrigger.API,
         )
 
         # Reset cron schedule timer if this pipeline is scheduled,
@@ -696,16 +949,21 @@ def run_pipeline(
             },
         )
 
-        # Plan and dispatch in the background
-        _in_own_thread(
-            _dispatch_pipeline_jobs,
-            execution_id=execution_id,
-            pipeline_name=request.pipeline_name,
-            runtime_params=request.runtime_params or {},
-            rate_limit_override=request.rate_limit,
-            mode=request.mode,
-            enable_duplicate_records=request.enable_duplicate_records,
-        )
+        # Plan and dispatch on a thread of the run's own, not a BackgroundTask
+        # (on_thread_of_its_own says why).
+        from reflowfy.reflow_manager.start import on_thread_of_its_own
+
+        def dispatch() -> None:
+            _dispatch_pipeline_jobs(
+                execution_id=execution_id,
+                pipeline_name=request.pipeline_name,
+                runtime_params=runtime_params,
+                rate_limit_override=request.rate_limit,
+                mode=request.mode,
+                enable_duplicate_records=request.enable_duplicate_records,
+            )
+
+        on_thread_of_its_own(execution_id, dispatch)
 
         # Return immediately with execution details
         accepted: Dict[str, Any] = {
@@ -742,16 +1000,6 @@ def run_pipeline(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to start pipeline: {str(e)}",
         )
-
-
-def _in_own_thread(work: Callable[..., None], *args: Any, **kwargs: Any) -> None:
-    """Run ``work`` on a daemon thread of its own, for as long as its execution lives.
-
-    Never a request's background task or the event loop's executor: a run holds its thread
-    until it ends, so 40 open runs took every thread the routes have (``/cancel`` included),
-    recovery stopped at the executor's few (8 on 4 cores), and SIGTERM waited for them all.
-    """
-    threading.Thread(target=work, args=args, kwargs=kwargs, name="run", daemon=True).start()
 
 
 def _reset_pipeline_schedule_if_needed(db: Session, pipeline_name: str) -> None:
@@ -794,7 +1042,11 @@ def _dispatch_pipeline_jobs(
 # ===== Statistics =====
 
 
-@app.get("/executions/{execution_id}/stats")
+@app.get(
+    "/executions/{execution_id}/stats",
+    response_model=ExecutionStats,
+    response_model_exclude_unset=True,
+)
 def get_execution_stats(
     execution_id: str,
     manager: ReflowManager = Depends(get_reflow_manager),
@@ -826,6 +1078,7 @@ def get_execution_stats(
 async def _startup() -> None:
     """Initialize database and load pipelines on startup."""
     setup_logging(service_name="reflow-manager")
+    init_tracing(service_name="reflow-manager")  # after logging: it logs its settings
     logger.info(
         "Starting ReflowManager service (version %s)",
         __version__,
@@ -865,6 +1118,11 @@ async def _startup() -> None:
     _start_component("DLQ Scheduler", lambda: init_dlq_scheduler(_pipeline_runner_factory))
     _start_component("Pipeline Scheduler", _start_pipeline_scheduler)
     _start_component("Pipeline Start Poller", lambda: init_start_poller(_pipeline_runner_factory))
+    from reflowfy.reflow_manager.analytics_sync import init_analytics_sync
+
+    # Before the retention sweeper, which sweeps at once: with no sync registered yet its
+    # first sweep held nothing, and deleted runs whose history was not copied
+    _start_component("Analytics Sync", init_analytics_sync)
     _start_component("Content Dedup Sweeper", init_content_dedup_scheduler)
     _start_component("Hook Sweeper", lambda: lifecycle.init_hook_sweeper(engine))
 
@@ -929,7 +1187,7 @@ async def _recover_interrupted_executions() -> None:
                     "state": execution.state,
                 },
             )
-            _in_own_thread(_resume_execution_sync, execution.execution_id)
+            _resume_on_thread_of_its_own(execution.execution_id)
 
         logger.info(
             "Scheduled %d execution(s) for recovery",
@@ -941,30 +1199,33 @@ async def _recover_interrupted_executions() -> None:
         db.close()
 
 
+def _resume_on_thread_of_its_own(execution_id: str) -> None:
+    """Restart an execution's dispatch loop on a thread of the run's own."""
+    from reflowfy.reflow_manager.start import on_thread_of_its_own
+
+    on_thread_of_its_own(execution_id, lambda: _resume_execution_sync(execution_id))
+
+
 @bind_log_context("execution_id")
 def _resume_execution_sync(execution_id: str) -> None:
-    """Resume an execution and drive it to its end (on its own thread)."""
-    from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS
+    """Resume an execution (on a thread of its own: _resume_on_thread_of_its_own)."""
+    from reflowfy.reflow_manager.start import fail_unless_driven
+    from reflowfy.store.db_errors import TRANSIENT_DB_ERRORS
 
     db = SessionLocal()
     try:
-        manager = make_manager(db)
+        # The mode it was planned for, not this manager's: a mode=local run went on over
+        # Kafka. None on a run from before the column.
+        execution = ExecutionManager(db).get_execution(execution_id)
+        manager = make_manager(db, mode=execution.mode if execution else None)
         manager.pipeline_runner.resume_execution(execution_id)
+    except TRANSIENT_DB_ERRORS:
+        # Before resume_execution's own retries. The jobs are safe in the database: the run
+        # stays open for the next recovery.
+        logger.exception("Failed to resume execution", extra={"event": "resume_failed"})
     except Exception as exc:
         logger.exception("Failed to resume execution", extra={"event": "resume_failed"})
-        # Left running it would have no loop and nothing would say so, unless another loop
-        # or planner has it (this one was waiting for its lease).
-        try:
-            db.rollback()
-            owner = f"failed:{socket.gethostname()}:{os.getpid()}:{execution_id}"
-            if ExecutionManager(db).claim_driver(execution_id, owner, DRIVER_LEASE_SECONDS):
-                fail_run(db, execution_id, str(exc) or type(exc).__name__, logger)
-                ExecutionManager(db).release_driver(execution_id, owner)
-        except Exception:
-            logger.exception(
-                "Could not end the execution that failed to resume",
-                extra={"event": "execution_mark_failed_error", "execution_id": execution_id},
-            )
+        fail_unless_driven(db, execution_id, exc)
     finally:
         db.close()
 
@@ -977,20 +1238,32 @@ async def _shutdown() -> None:
     stop_start_poller()
     stop_content_dedup_scheduler()
     lifecycle.stop_hook_sweeper()
+    # Nothing starts a run any more: hand the ones in flight over (start.stop_runs).
+    import asyncio
+
+    from reflowfy.reflow_manager.start import stop_runs
+
+    # In a thread: the wait (up to RUN_STOP_TIMEOUT_SECONDS) must not freeze this loop.
+    await asyncio.to_thread(stop_runs, timeout=float(os.getenv("RUN_STOP_TIMEOUT_SECONDS", "20")))
     # Let lifecycle hooks in flight finish (each is bounded by HOOK_TIMEOUT_SECONDS).
     if not lifecycle.wait_for_hooks(timeout=lifecycle.hook_timeout_seconds() + 5):
         logger.warning(
             "Shutting down with lifecycle hooks still running",
             extra={"event": "hooks_abandoned"},
         )
+    # Last: the runs and hooks above may still have finished rows to send.
+    from reflowfy.reflow_manager.analytics_sync import stop_analytics_sync
+
+    stop_analytics_sync()
+    from reflowfy.observability.tracing import shutdown_tracing
+
+    await asyncio.to_thread(shutdown_tracing)
     logger.info("Shutdown complete", extra={"event": "service_stopped"})
 
 
 # Main entry point
 def main() -> None:
     """Run the FastAPI application."""
-    import uvicorn
-
     host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", "8001"))
 
@@ -1000,15 +1273,15 @@ def main() -> None:
         port,
         extra={"event": "service_listen"},
     )
-    from reflowfy.observability.access_log import uvicorn_log_config
+    from reflowfy.core.serving import serve
 
-    # The access log hides credentials passed as query parameters (pipeline params).
-    uvicorn.run(app, host=host, port=port, log_config=uvicorn_log_config())
+    serve(app, host, port)
     from reflowfy.observability.tracing import flush_tracing
 
-    # Leave now, without Python's own shutdown: it refuses new threads while the runs still
-    # go on in theirs, so in local mode the job in hand ended `failed` ("cannot schedule new
-    # futures after shutdown"). Cut off instead, it is requeued by the next manager.
+    # Leave now, without Python's own shutdown: it refuses new threads while a run that
+    # outlasted the hand-over still goes on in its own, so in local mode the job in hand ended
+    # `failed` ("cannot schedule new futures after shutdown"). Cut off instead, it is requeued
+    # by the next manager.
     flush_tracing()
     logging.shutdown()
     os._exit(0)

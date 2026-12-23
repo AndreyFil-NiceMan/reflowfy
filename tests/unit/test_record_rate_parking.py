@@ -251,7 +251,19 @@ def test_merged_stats_add_up_the_deliveries() -> None:
     assert merged["start_time"] == 100.0 and merged["duration_seconds"] == 110.0
     assert merged["throughput_records_per_second"] == round(12 / 110, 2)
     assert merge_parked_stats(None, now) is now
-    assert merge_parked_stats({}, {"end_time": None})["throughput_records_per_second"] == 0
+    assert "steps" not in merged
+
+
+def test_merged_stats_keep_the_steps_of_the_first_delivery() -> None:
+    """The first delivery transformed and routed every record of the job; a resumed one
+    re-routes only its window of them, so its steps would count those records twice."""
+    step = {"name": "t", "mode": "sync", "records_in": 12, "records_out": 12, "duration_ms": 4.0}
+    route = {"name": "by_region", "mode": "route", "records_in": 12, "records_out": 12}
+    first = {"start_time": 1.0, "steps": [step, route]}
+    resumed = {"start_time": 2.0, "steps": [{**route, "records_in": 5, "records_out": 5}]}
+
+    assert merge_parked_stats(first, resumed)["steps"] == [step, route]
+    assert merge_parked_stats(first, {"start_time": 3.0})["steps"] == [step, route]
 
 
 # ----- the worker ------------------------------------------------------------------------------
@@ -390,6 +402,12 @@ async def test_a_long_job_is_sent_in_slices_over_several_deliveries(
     assert "parked" not in job.stats
     assert JobManager(db).record_rate_totals("e")["jobs_parked"] == 1
     assert JobManager(db).record_rate_totals("e")["parks"] == 2
+    # The execution's totals count the whole job once, not its last slice.
+    execution = db.query(Execution).filter(Execution.execution_id == "e").one()
+    assert (execution.records_in, execution.records_out) == (12, 12)
+    # The step the first delivery ran is still the row's: resumed ones transform nothing.
+    steps = [(s["name"], s["records_in"], s["records_out"]) for s in job.stats["steps"]]
+    assert steps == [("record_rate_parking_counted", 12, 12)]
 
 
 async def test_a_stale_copy_of_the_message_resumes_too(db, db_file, monkeypatch) -> None:

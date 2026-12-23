@@ -73,6 +73,7 @@ def test_start_pipeline_starts_the_child_with_the_records(client: httpx.Client) 
     assert child["parent_execution_id"] == parent
     assert child["depth"] == 1
     assert child["total_jobs"] == 3  # 5 records, 2 per job
+    assert child["triggered_by"] == "pipeline_start"
     assert child["runtime_params"]["tag"] == "from_parent"
 
     plain = runs["e2e_start_plain_child"]

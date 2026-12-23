@@ -89,12 +89,27 @@ SHARED_GROUPS = {
 SERIAL = (
     "test_reflow_manager.py::TestCrashRecovery::",
     "test_observability.py::test_the_api_restarts_quickly",
+    "test_api_start.py::",
     "test_manager_never_locks_up.py::test_open_runs_leave_every_route_answering",
     "test_manager_never_locks_up.py::test_many_reads_at_once_leave_health_answering",
     "test_database_trouble.py::test_more_slow_plans_than_pooled_connections_leave_the_manager_answering",
     "test_database_trouble.py::test_a_manager_stopped_during_a_job_leaves_it_to_the_next_one",
     "test_database_trouble.py::test_runs_outlive_a_database_outage",
     "test_kafka_down_at_start.py::",
+    "test_live_updates.py::TestServicesStop::",
+    "test_live_updates.py::test_the_end_of_a_run_older",  # 200 rows in the list for a moment
+    "test_live_updates.py::test_a_quiet_stream",  # any run would make it speak
+    "test_history_housekeeping.py::test_the_retention_sweep",
+    "test_analytics_history.py::test_history_outlives_the_postgres_purge",
+    "test_analytics_history.py::test_a_retry_waits_for_history_unless_forced",
+    "test_analytics_history.py::test_the_purge_holds_a_run_history_lacks_for_at_most_the_hold",
+    "test_analytics_history.py::test_a_row_clickhouse_lost_is_sent_again",
+    "test_analytics_history.py::test_a_batch_clickhouse_refused_is_resent_with_its_token",
+    "test_analytics_history.py::test_a_history_table_gone_is_named_and_a_retry_waits",
+    "test_analytics_history.py::test_a_manager_killed_and_restarted_copies_at_once",
+    "test_job_traces.py::test_the_manager_says_what_it_keeps_and_flushes_when_it_stops",
+    "test_analytics_history.py::test_a_retry_with_clickhouse_not_answering_is_a_409_in_time",
+    "test_analytics_api.py::test_clickhouse_not_answering_is_a_503_and_the_status_says_why",
     # `reflowfy build` / `run -d` on the workspace: run -d replaces the stack's
     # containers (the full run only; e2e_dev.sh deselects them).
     "cli/test_cli_against_services.py::test_build_builds_the_three_images",

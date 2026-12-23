@@ -1,4 +1,4 @@
-{{/* The variables the chart itself gives the container; `env` can replace any of them. */}}
+{{/* The variables the chart itself gives the container; `extraEnv` can replace any of them. */}}
 {{- define "reflowfy.worker.env" }}
             - name: REFLOWFY_PARK_CHUNKS
               value: {{ .Values.worker.parkChunks | quote }}
@@ -36,6 +36,8 @@
               value: {{ include "reflowfy.databaseUrl" . | quote }}
             - name: PIPELINE_MODULE
               value: {{ .Values.reflowManager.pipelineModule | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.observability.logLevel | default "INFO" | quote }}
 {{- end -}}
 {{- if .Values.worker.enabled }}
 apiVersion: apps/v1
@@ -117,16 +119,16 @@ spec:
         - name: worker
           image: "{{ .Values.worker.image.repository }}:{{ .Values.worker.image.tag }}"
           imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
+          ports:
+            - name: metrics
+              containerPort: 9100
           {{- with .Values.securityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           env:
             {{- include "reflowfy.env" (dict "root" . "service" .Values.worker "chart" (include "reflowfy.worker.env" .)) | nindent 12 }}
-          {{- with concat (.Values.envFrom | default list) (.Values.worker.envFrom | default list) }}
-          envFrom:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+          {{- include "reflowfy.envFrom" (dict "root" . "service" .Values.worker) | nindent 10 }}
           {{- with .Values.worker.extraVolumeMounts }}
           volumeMounts:
             {{- toYaml . | nindent 12 }}

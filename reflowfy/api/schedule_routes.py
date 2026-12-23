@@ -11,10 +11,12 @@ from typing import Any, Dict, Optional
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Query
+from fastapi import Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from reflowfy.contracts import ScheduleChange, ScheduleList
 from reflowfy.core.api_auth import auth_headers
 
 logger = logging.getLogger("reflowfy.api.schedule_routes")
@@ -34,7 +36,11 @@ class PauseScheduleRequest(BaseModel):
 
 
 async def _forward(
-    method: str, route: str, path: str, body: Optional[Dict[str, Any]] = None
+    method: str,
+    route: str,
+    path: str,
+    body: Optional[Dict[str, Any]] = None,
+    params: Optional[Dict[str, Any]] = None,
 ) -> Any:
     """Send ``method path`` to the manager. ``route`` is the route's template
     (``/schedules/{pipeline_name}/pause``): the logs name it, never the path, which holds
@@ -42,7 +48,9 @@ async def _forward(
     manager_url = os.getenv("REFLOW_MANAGER_URL", "http://localhost:8001")
     try:
         async with httpx.AsyncClient(timeout=10.0, headers=auth_headers()) as client:
-            response = await client.request(method, f"{manager_url}{path}", json=body)
+            response = await client.request(
+                method, f"{manager_url}{path}", json=body, params=params
+            )
     except httpx.HTTPError as e:
         logger.warning(
             "Could not reach the manager for %s %s: %s",
@@ -53,7 +61,13 @@ async def _forward(
         )
         return JSONResponse(status_code=502, content={"error": "Schedules are unavailable"})
     if response.status_code < 400:
-        return response.json()
+        # As the manager sent it: the manager checked it against the same response_model,
+        # which the route here only documents.
+        return Response(
+            content=response.content,
+            status_code=response.status_code,
+            media_type=response.headers.get("content-type", "application/json"),
+        )
     if response.status_code in _PASSED_ON:
         return JSONResponse(status_code=response.status_code, content=response.json())
     logger.warning(
@@ -79,10 +93,12 @@ def _pause_body(request: Optional[PauseScheduleRequest]) -> Dict[str, Any]:
     return {"reason": request.reason if request else None}
 
 
-@router.get("/schedules")
-async def list_schedules() -> Any:
-    """Every schedule, with ``enabled`` (declared in code) and ``paused`` (by the API)."""
-    return await _forward("GET", "/schedules", "/schedules")
+@router.get("/schedules", response_model=ScheduleList, response_model_exclude_unset=True)
+async def list_schedules(upcoming: int = Query(0, ge=0, le=20)) -> Any:
+    """Every schedule, with ``enabled`` (declared in code), ``paused`` (by the API) and
+    ``last_execution_state``; ``upcoming=N`` adds each one's next N fire times."""
+    params = {"upcoming": upcoming} if upcoming else None
+    return await _forward("GET", "/schedules", "/schedules", params=params)
 
 
 @router.get("/schedules/{pipeline_name}")
@@ -91,7 +107,11 @@ async def get_schedules(pipeline_name: str) -> Any:
     return await _forward("GET", "/schedules/{pipeline_name}", f"/schedules/{_q(pipeline_name)}")
 
 
-@router.post("/schedules/{pipeline_name}/pause")
+@router.post(
+    "/schedules/{pipeline_name}/pause",
+    response_model=ScheduleChange,
+    response_model_exclude_unset=True,
+)
 async def pause_pipeline_schedules(
     pipeline_name: str, request: Optional[PauseScheduleRequest] = Body(default=None)
 ) -> Any:
@@ -108,7 +128,11 @@ async def pause_pipeline_schedules(
     )
 
 
-@router.post("/schedules/{pipeline_name}/resume")
+@router.post(
+    "/schedules/{pipeline_name}/resume",
+    response_model=ScheduleChange,
+    response_model_exclude_unset=True,
+)
 async def resume_pipeline_schedules(pipeline_name: str) -> Any:
     """Resume every schedule of a pipeline; each next fires at its next cron time."""
     return await _forward(
@@ -116,7 +140,11 @@ async def resume_pipeline_schedules(pipeline_name: str) -> Any:
     )
 
 
-@router.post("/schedules/{pipeline_name}/{schedule_name}/pause")
+@router.post(
+    "/schedules/{pipeline_name}/{schedule_name}/pause",
+    response_model=ScheduleChange,
+    response_model_exclude_unset=True,
+)
 async def pause_schedule(
     pipeline_name: str,
     schedule_name: str,
@@ -131,7 +159,11 @@ async def pause_schedule(
     )
 
 
-@router.post("/schedules/{pipeline_name}/{schedule_name}/resume")
+@router.post(
+    "/schedules/{pipeline_name}/{schedule_name}/resume",
+    response_model=ScheduleChange,
+    response_model_exclude_unset=True,
+)
 async def resume_schedule(pipeline_name: str, schedule_name: str) -> Any:
     """Resume one named schedule; it next fires at its next cron time."""
     return await _forward(

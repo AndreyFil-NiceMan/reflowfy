@@ -1,0 +1,865 @@
+"""The manager's ``/analytics/*`` routes on SQLite and a scripted ClickHouse: off, the
+range, the live + history merge, paging, and what needs telemetry."""
+
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterator, List, Optional
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import reflowfy.reflow_manager.app as app_module
+from analytics_support import settings
+from reflowfy.analytics import telemetry_queries
+from reflowfy.analytics.queries import HistoryUnavailable, Queries, decode_cursor
+from reflowfy.reflow_manager import analytics_routes
+from reflowfy.reflow_manager.analytics_routes import get_queries, get_settings, get_telemetry
+from reflowfy.reflow_manager.database import get_db
+from reflowfy.store.models import AnalyticsSyncState, Base, Execution, Job
+
+NOW = datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def ago(**delta: float) -> datetime:
+    return NOW - timedelta(**delta)
+
+
+class _NoRows:
+    def query_named(self, sql: str, parameters: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return []
+
+    def close(self) -> None:
+        pass
+
+
+class _Telemetry:
+    """The telemetry database's client: each query gets the next scripted answer."""
+
+    def __init__(self) -> None:
+        self.answers: List[List[Dict[str, Any]]] = []
+        self.asked: List[Dict[str, Any]] = []
+        self.sql: List[str] = []
+        self.closed = 0
+
+    def query_named(self, sql: str, parameters: Dict[str, Any]) -> List[Dict[str, Any]]:
+        self.sql.append(sql)
+        self.asked.append(parameters)
+        return self.answers.pop(0)
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+def span(span_id: str, parent: str = "", nanos: int = 0, failed: bool = False) -> Dict[str, Any]:
+    return {
+        "span_id": span_id,
+        "parent": parent,
+        "name": "process_job",
+        "service": "worker",
+        "started_at": NOW,
+        "nanos": 10**18 + nanos,
+        "duration": 2_000_000,
+        "status": "Error" if failed else "Unset",
+        "attributes": {"reflowfy.records_in": "4", "http": "x"},
+        "event_names": ["retry"],
+        "event_attributes": [{"reflowfy.attempt": "1"}],
+        "event_nanos": [10**18 + 1_000_000],
+    }
+
+
+class FakeQueries:
+    """:class:`Queries` whose answers are set by the test; ``asked`` keeps the calls."""
+
+    def __init__(self) -> None:
+        self.asked: List[Any] = []
+        self.history: List[Dict[str, Any]] = []
+        self.known: Dict[str, Dict[str, Any]] = {}
+        self.jobs: List[Dict[str, Any]] = []
+        self.attempts: List[Dict[str, Any]] = []
+        self.down = False
+
+    def _check(self, *call: Any) -> None:
+        self.asked.append(call)
+        if self.down:
+            raise HistoryUnavailable("ClickHouse did not answer (ConnectionError)")
+
+    def overview(self, window: Any) -> Dict[str, Any]:
+        self._check("overview", window)
+        return {
+            "window": window.window(),
+            "jobs": 0,
+            "jobs_by_outcome": {},
+            "records_out": 0,
+            "failures": 0,
+            "success_rate": None,
+            "top_failing": [],
+            "hourly": [],
+        }
+
+    def pipelines(self, window: Any) -> Dict[str, Any]:
+        self._check("pipelines", window)
+        return {"window": window.window(), "pipelines": []}
+
+    def timeseries(self, pipeline: str, metric: str, interval: str, window: Any) -> Any:
+        self._check("timeseries", pipeline, metric, interval)
+        return Queries("rf", _NoRows).timeseries(pipeline, metric, interval, window)
+
+    def errors(self, pipeline: str, window: Any) -> Dict[str, Any]:
+        self._check("errors", pipeline)
+        return {"window": window.window(), "pipeline": pipeline, "errors": []}
+
+    def steps(self, pipeline: str, window: Any) -> Dict[str, Any]:
+        self._check("steps", pipeline)
+        return {"window": window.window(), "pipeline": pipeline, "steps": []}
+
+    def skip_reasons(self, pipeline: str, window: Any) -> Dict[str, Any]:
+        self._check("skip_reasons", pipeline)
+        return {"window": window.window(), "pipeline": pipeline, "records": [], "jobs": []}
+
+    def executions(self, window: Any, **filters: Any) -> List[Dict[str, Any]]:
+        self._check("executions", filters)
+        rows = sorted(
+            self.history, key=lambda r: (r["created_at"], r["execution_id"]), reverse=True
+        )
+        before = filters["before"]
+        if before is not None:
+            rows = [
+                r
+                for r in rows
+                if (datetime.fromisoformat(r["created_at"]), r["execution_id"]) < before
+            ]
+        return rows[: filters["limit"]]
+
+    def execution(self, execution_id: str) -> Optional[Dict[str, Any]]:
+        self._check("execution", execution_id)
+        return self.known.get(execution_id)
+
+    def execution_detail(self, execution: Any) -> Dict[str, Any]:
+        self._check("execution_detail", execution["execution_id"])
+        return {
+            "execution": dict(execution),
+            "jobs_by_outcome": {"completed": 1},
+            "failures": 0,
+            "durations": dict.fromkeys(("min_ms", "p50_ms", "p90_ms", "p99_ms", "max_ms")),
+            "slowest_jobs": [],
+        }
+
+    def execution_jobs(self, execution: Any, **filters: Any) -> List[Dict[str, Any]]:
+        self._check("execution_jobs", filters)
+        return self.jobs[: filters["limit"]]
+
+    def lineage(self, execution_id: str, max_depth: int) -> Dict[str, Any]:
+        self._check("lineage", execution_id, max_depth)
+        return {"execution_id": execution_id, "children": [], "truncated": False}
+
+    def job(self, job_id: str, execution: Any) -> List[Dict[str, Any]]:
+        self._check("job", job_id, execution and execution["execution_id"])
+        return self.attempts
+
+
+def history_row(execution_id: str, created: datetime, state: str = "completed") -> Dict[str, Any]:
+    return {
+        "execution_id": execution_id,
+        "pipeline_name": "orders",
+        "state": state,
+        "source": "history",
+        "triggered_by": "api",
+        "mode": "local",
+        "parent_execution_id": None,
+        "depth": 0,
+        "total_jobs": 1,
+        "records_in": 2,
+        "records_out": 2,
+        "error_message": None,
+        "created_at": created.isoformat(),
+        "started_at": created.isoformat(),
+        "completed_at": (created + timedelta(seconds=5)).isoformat(),
+    }
+
+
+def history_job(job_id: str, completed: datetime) -> Dict[str, Any]:
+    return {
+        "job_id": job_id,
+        "execution_id": "e1",
+        "pipeline_name": "orders",
+        "outcome": "completed",
+        "error_type": None,
+        "error_message": None,
+        "attempts": 1,
+        "retry_count": 0,
+        "records_input": 1,
+        "records_output": 1,
+        "records_skipped": 0,
+        "records_deduplicated": 0,
+        "destination_type": None,
+        "duration_ms": 1.0,
+        "skip_reason": None,
+        "created_at": completed.isoformat(),
+        "completed_at": completed.isoformat(),
+    }
+
+
+@pytest.fixture
+def factory() -> "sessionmaker[Session]":
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine)
+
+
+@pytest.fixture
+def db(factory: "sessionmaker[Session]") -> Iterator[Session]:
+    session = factory()
+    yield session
+    session.close()
+
+
+@pytest.fixture
+def queries() -> FakeQueries:
+    return FakeQueries()
+
+
+@pytest.fixture
+def client(factory: "sessionmaker[Session]", queries: FakeQueries) -> Iterator[TestClient]:
+    def override_db() -> Iterator[Session]:
+        session = factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    overrides = app_module.app.dependency_overrides
+    overrides[get_db] = override_db
+    overrides[get_settings] = lambda: settings(retention_days=30)
+    overrides[get_queries] = lambda: queries
+    yield TestClient(app_module.app)
+    overrides.clear()
+
+
+def add_execution(
+    db: Session, execution_id: str, state: str, created: datetime, **cols: Any
+) -> None:
+    def naive(moment: datetime) -> datetime:
+        return moment.replace(tzinfo=None)
+
+    db.add(
+        Execution(
+            execution_id=execution_id,
+            pipeline_name=cols.pop("pipeline_name", "orders"),
+            state=state,
+            created_at=naive(created),
+            completed_at=(
+                naive(created) + timedelta(seconds=5)
+                if state not in ("running", "paused")
+                else None
+            ),
+            total_jobs=1,
+            triggered_by=cols.pop("triggered_by", "api"),
+            **cols,
+        )
+    )
+    db.commit()
+
+
+def copied_until(db: Session, moment: datetime, execution_id: str = "") -> None:
+    db.add(
+        AnalyticsSyncState(
+            stream="executions",
+            watermark_ts=moment.replace(tzinfo=None),
+            watermark_id=execution_id,
+        )
+    )
+    db.commit()
+
+
+class TestOff:
+    def test_every_route_says_how_to_turn_it_on(self, monkeypatch: Any) -> None:
+        monkeypatch.delenv("ANALYTICS_ENABLED", raising=False)
+        client = TestClient(app_module.app)
+        for path in (
+            "/analytics/status",
+            "/analytics/overview",
+            "/analytics/executions",
+            "/analytics/jobs/j1/trace",
+            "/analytics/system",
+        ):
+            response = client.get(path)
+            assert response.status_code == 404, path
+            assert "ANALYTICS_ENABLED=true" in response.json()["detail"]
+
+    def test_on_the_reader_is_made_from_the_deployments_settings(self, monkeypatch: Any) -> None:
+        monkeypatch.setenv("ANALYTICS_ENABLED", "true")
+        monkeypatch.setenv("CLICKHOUSE_URL", "http://ch:8123")
+        monkeypatch.setenv("CLICKHOUSE_DATABASE", "hist")
+        made: List[Any] = []
+        monkeypatch.setattr(analytics_routes, "connect_reader", lambda s: made.append(s) or None)
+        request = get_queries(get_settings())
+        found = next(request)
+        assert found.db == "hist"
+        found._client_factory()
+        assert made[0].database == "hist"
+
+    def test_the_requests_reader_is_closed_when_it_ends(self, monkeypatch: Any) -> None:
+        monkeypatch.setenv("ANALYTICS_ENABLED", "true")
+        monkeypatch.setenv("CLICKHOUSE_URL", "http://ch:8123")
+        closed: List[str] = []
+
+        class Reader:
+            def query_named(self, sql: str, parameters: Dict[str, Any]) -> List[Dict[str, Any]]:
+                return []
+
+            def close(self) -> None:
+                closed.append("closed")
+
+        monkeypatch.setattr(analytics_routes, "connect_reader", lambda s: Reader())
+        request = get_queries(get_settings())
+        next(request).lineage("e1", 3)
+        assert closed == []
+        assert next(request, None) is None and closed == ["closed"]
+
+
+class TestRange:
+    def test_the_default_is_the_last_day(self, client: TestClient, queries: FakeQueries) -> None:
+        window = client.get("/analytics/overview").json()["window"]
+        start, end = (datetime.fromisoformat(window[k]) for k in ("start", "end"))
+        assert end - start == timedelta(days=1)
+
+    def test_from_and_to_are_passed_on(self, client: TestClient, queries: FakeQueries) -> None:
+        response = client.get(
+            "/analytics/pipelines",
+            params={"from": ago(days=3).isoformat(), "to": ago(days=1).isoformat()},
+        )
+        assert response.status_code == 200
+        _, window = queries.asked[0]
+        assert (window.start, window.end) == (ago(days=3), ago(days=1))
+
+    def test_a_range_past_the_retention_is_a_422(self, client: TestClient) -> None:
+        response = client.get("/analytics/overview", params={"from": ago(days=31).isoformat()})
+        assert response.status_code == 422 and "at most 30 days" in response.json()["detail"]
+
+    def test_clickhouse_not_answering_is_a_503(
+        self, client: TestClient, queries: FakeQueries
+    ) -> None:
+        queries.down = True
+        response = client.get("/analytics/overview")
+        assert response.status_code == 503 and "ClickHouse" in response.json()["detail"]
+
+
+class TestOnePipeline:
+    def test_each_route_asks_for_its_pipeline(
+        self, client: TestClient, queries: FakeQueries
+    ) -> None:
+        for path in ("errors", "steps", "skip-reasons"):
+            response = client.get(f"/analytics/pipelines/orders/{path}")
+            assert response.status_code == 200 and response.json()["pipeline"] == "orders"
+        assert [call[0] for call in queries.asked] == ["errors", "steps", "skip_reasons"]
+
+    def test_a_metric_not_listed_is_a_422(self, client: TestClient) -> None:
+        response = client.get("/analytics/pipelines/orders/timeseries", params={"metric": "x"})
+        assert response.status_code == 422 and "metric is one of" in response.json()["detail"]
+
+
+class TestExecutions:
+    def test_open_runs_come_from_postgres_finished_ones_from_history(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        add_execution(db, "running", "running", ago(minutes=1))
+        add_execution(db, "copied", "completed", ago(minutes=30))
+        add_execution(db, "fresh", "failed", ago(minutes=5), error_message="pg://u:pw@h/d down")
+        copied_until(db, ago(minutes=20))
+        queries.history = [history_row("copied", ago(minutes=30)), history_row("old", ago(hours=5))]
+        rows = client.get("/analytics/executions").json()["executions"]
+        assert [(r["execution_id"], r["source"]) for r in rows] == [
+            ("running", "live"),
+            ("fresh", "live"),  # ended after the watermark: not copied yet
+            ("copied", "history"),  # in Postgres too, but history has it
+            ("old", "history"),
+        ]
+        assert "pw" not in rows[1]["error_message"]
+        assert rows[0]["completed_at"] is None
+
+    def test_nothing_copied_yet_is_all_live(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        add_execution(db, "done", "completed", ago(minutes=3))
+        rows = client.get("/analytics/executions").json()["executions"]
+        assert [(r["execution_id"], r["source"]) for r in rows] == [("done", "live")]
+
+    def test_a_live_run_carries_its_jobs_and_records_as_a_history_one_does(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        """Counted from the jobs table, as ``GET /executions`` counts: the row's own
+        counters are written at drive-loop checkpoints only (none yet, here)."""
+        add_execution(
+            db, "open", "running", ago(minutes=3), records_skipped=3, records_deduplicated=5
+        )
+        states = ["completed"] * 2 + ["deduplicated"] * 2 + ["failed", "running"]
+        for n, state in enumerate(states):
+            db.add(Job(job_id=f"j{n}", execution_id="open", job_payload={}, state=state))
+        db.commit()
+        (row,) = client.get("/analytics/executions").json()["executions"]
+        assert (row["jobs_completed"], row["jobs_failed"], row["deduplicated_jobs"]) == (4, 1, 2)
+        assert (row["records_skipped"], row["records_deduplicated"]) == (3, 5)
+        assert row["triggered_by"] == "api"
+
+    def test_a_run_in_both_is_shown_once_as_postgres_has_it(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        # reopened by /retry-failed: history still holds the end before
+        add_execution(db, "again", "running", ago(minutes=9))
+        queries.history = [history_row("again", ago(minutes=9), state="failed")]
+        rows = client.get("/analytics/executions").json()["executions"]
+        assert [(r["execution_id"], r["state"], r["source"]) for r in rows] == [
+            ("again", "running", "live")
+        ]
+
+    def test_a_run_reopened_since_its_copy_is_not_listed_by_its_old_state(
+        self, client: TestClient, queries: FakeQueries, db: Session, caplog: Any
+    ) -> None:
+        """Asked for failed runs: Postgres has the run running again, so it does not pass
+        the filter there, and history's copy of its failed end is not the run any more."""
+        add_execution(db, "again", "running", ago(minutes=9))
+        add_execution(db, "ended", "failed", ago(minutes=30))
+        copied_until(db, ago(minutes=20))
+        queries.history = [
+            history_row("again", ago(minutes=9), state="failed"),
+            history_row("ended", ago(minutes=30), state="failed"),
+        ]
+        with caplog.at_level(logging.DEBUG, logger=analytics_routes.__name__):
+            rows = client.get("/analytics/executions", params={"state": "failed"}).json()
+        assert [(r["execution_id"], r["source"]) for r in rows["executions"]] == [
+            ("ended", "history")
+        ]
+        (hidden,) = [r for r in caplog.records if r.event == "analytics_stale_rows_hidden"]
+        assert hidden.runs == 1
+        # the page is still cut where the stores were read to, so no later run is skipped
+        page = client.get("/analytics/executions", params={"state": "failed", "limit": 1}).json()
+        assert page["executions"] == [] and page["next_cursor"] is not None
+        after = client.get(
+            "/analytics/executions",
+            params={"state": "failed", "limit": 1, "cursor": page["next_cursor"]},
+        )
+        assert after.status_code == 200
+
+    def test_runs_of_one_millisecond_are_paged_by_id_as_history_orders_them(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        """ClickHouse keeps milliseconds, Postgres microseconds. Three open runs of one
+        millisecond, their ids against their microseconds: every page size shows each
+        once, in the list's order (id within the millisecond)."""
+        base = ago(minutes=1)
+        add_execution(db, "a", "running", base + timedelta(microseconds=900))
+        add_execution(db, "b", "running", base + timedelta(microseconds=500))
+        add_execution(db, "c", "running", base + timedelta(microseconds=100))
+        add_execution(db, "older", "running", base - timedelta(milliseconds=1))
+        add_execution(db, "newer", "running", base + timedelta(milliseconds=1))
+        for limit in (1, 2, 3, 4):
+            seen: List[str] = []
+            cursor: Optional[str] = None
+            for _ in range(6):
+                params: Dict[str, Any] = {"limit": limit}
+                if cursor:
+                    params["cursor"] = cursor
+                page = client.get("/analytics/executions", params=params).json()
+                seen += [r["execution_id"] for r in page["executions"]]
+                cursor = page["next_cursor"]
+                if cursor is None:
+                    break
+            assert seen == ["newer", "c", "b", "a", "older"], limit
+
+    def test_a_history_row_of_the_cursors_millisecond_does_not_hide_a_live_one(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        base = ago(minutes=1)
+        add_execution(db, "live", "running", base + timedelta(microseconds=700))
+        queries.history = [history_row("zz-copied", base)]
+        first = client.get("/analytics/executions", params={"limit": 1}).json()
+        assert [r["execution_id"] for r in first["executions"]] == ["zz-copied"]
+        queries.history = []
+        second = client.get(
+            "/analytics/executions", params={"limit": 1, "cursor": first["next_cursor"]}
+        ).json()
+        assert [r["execution_id"] for r in second["executions"]] == ["live"]
+
+    def test_filters_reach_both_stores(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        add_execution(db, "a", "running", ago(minutes=1))
+        add_execution(db, "b", "paused", ago(minutes=2), triggered_by="schedule")
+        add_execution(db, "c", "paused", ago(minutes=3), pipeline_name="other")
+        response = client.get(
+            "/analytics/executions",
+            params={"pipeline": "orders", "state": "paused,failed", "triggered_by": "schedule"},
+        )
+        assert [r["execution_id"] for r in response.json()["executions"]] == ["b"]
+        _, filters = queries.asked[0]
+        assert (filters["pipeline"], filters["states"], filters["triggered_by"]) == (
+            "orders",
+            ["paused", "failed"],
+            "schedule",
+        )
+
+    def test_a_trigger_or_outcome_that_is_none_is_a_422(
+        self, client: TestClient, queries: FakeQueries
+    ) -> None:
+        """A misspelt filter is told so: it used to answer an empty list, which reads as
+        "no such runs"."""
+        response = client.get("/analytics/executions", params={"triggered_by": "cron"})
+        assert response.status_code == 422
+        assert "triggered_by is one of api, " in response.json()["detail"]
+        queries.known["e1"] = history_row("e1", ago(hours=1))
+        response = client.get("/analytics/executions/e1/jobs", params={"outcome": "done"})
+        assert response.status_code == 422
+        assert response.json()["detail"] == (
+            "outcome is one of completed, failed, deduplicated, cancelled, skipped"
+        )
+        assert client.get("/analytics/executions/e1/jobs?outcome=skipped").status_code == 200
+
+    def test_a_state_that_is_none_is_a_422(self, client: TestClient) -> None:
+        response = client.get("/analytics/executions", params={"state": "done"})
+        assert (
+            response.status_code == 422 and "state is one or more of" in response.json()["detail"]
+        )
+
+    def test_pages_follow_the_cursor_across_both_stores(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        add_execution(db, "l1", "running", ago(minutes=1))
+        add_execution(db, "l2", "running", ago(minutes=3))
+        queries.history = [history_row("h1", ago(minutes=2)), history_row("h2", ago(minutes=4))]
+        seen: List[str] = []
+        cursor: Optional[str] = None
+        for _ in range(3):
+            params: Dict[str, Any] = {"limit": 2}
+            if cursor:
+                params["cursor"] = cursor
+            page = client.get("/analytics/executions", params=params).json()
+            seen += [r["execution_id"] for r in page["executions"]]
+            cursor = page["next_cursor"]
+            if cursor is None:
+                break
+        assert seen == ["l1", "h1", "l2", "h2"]
+        (_, first), (_, second) = queries.asked
+        assert first["limit"] == 3 and first["before"] is None
+        assert second["before"] == decode_cursor(
+            client.get("/analytics/executions", params={"limit": 2}).json()["next_cursor"]
+        )
+
+    def test_a_cursor_no_answer_gave_is_a_422(self, client: TestClient) -> None:
+        response = client.get("/analytics/executions", params={"cursor": "%%%"})
+        assert response.status_code == 422
+
+
+class TestOneRun:
+    def test_a_run_not_in_the_history_is_a_404_saying_why(self, client: TestClient) -> None:
+        for path in ("/analytics/executions/e1", "/analytics/executions/e1/jobs"):
+            response = client.get(path)
+            assert response.status_code == 404
+            assert "not copied yet" in response.json()["detail"]
+
+    def test_the_breakdown_of_a_run_history_has(
+        self, client: TestClient, queries: FakeQueries
+    ) -> None:
+        queries.known["e1"] = history_row("e1", ago(hours=1))
+        body = client.get("/analytics/executions/e1").json()
+        assert body["execution"]["execution_id"] == "e1"
+        assert body["jobs_by_outcome"] == {"completed": 1}
+
+    def test_its_jobs_page_by_cursor(self, client: TestClient, queries: FakeQueries) -> None:
+        queries.known["e1"] = history_row("e1", ago(hours=1))
+        queries.jobs = [history_job(f"j{i}", ago(minutes=i)) for i in range(1, 4)]
+        page = client.get(
+            "/analytics/executions/e1/jobs",
+            params={"limit": 2, "outcome": "completed", "error_type": "KeyError"},
+        ).json()
+        assert [j["job_id"] for j in page["jobs"]] == ["j1", "j2"]
+        assert decode_cursor(page["next_cursor"]) == (ago(minutes=2), "j2")
+        _, filters = queries.asked[-1]
+        assert (filters["outcome"], filters["error_type"], filters["limit"]) == (
+            "completed",
+            "KeyError",
+            3,
+        )
+        queries.jobs = queries.jobs[:2]
+        last = client.get(
+            "/analytics/executions/e1/jobs", params={"limit": 2, "cursor": page["next_cursor"]}
+        ).json()
+        assert last["next_cursor"] is None
+        assert queries.asked[-1][1]["before"] == (ago(minutes=2), "j2")
+
+    def test_lineage_goes_as_deep_as_a_chain_may(
+        self, client: TestClient, queries: FakeQueries, monkeypatch: Any
+    ) -> None:
+        monkeypatch.setenv("PIPELINE_START_MAX_DEPTH", "4")
+        body = client.get("/analytics/executions/e1/lineage").json()
+        assert body == {"execution_id": "e1", "children": [], "truncated": False}
+        assert queries.asked == [("lineage", "e1", 4)]
+
+
+class TestOneJob:
+    def test_a_job_not_in_the_history_is_a_404(self, client: TestClient) -> None:
+        response = client.get("/analytics/jobs/j1")
+        assert (response.status_code, response.json()["detail"]) == (404, "Job not in the history")
+
+    def test_its_attempts_found_by_id_or_within_its_run(
+        self, client: TestClient, queries: FakeQueries
+    ) -> None:
+        queries.known["e1"] = history_row("e1", ago(hours=1))
+        attempt = {
+            **history_job("j1", ago(minutes=1)),
+            "error_traceback": None,
+            "error_history": [],
+            "step_retries": {},
+            "started_pipelines": {},
+            "trace_id": None,
+            "trace_kept": False,
+            "steps": [],
+        }
+        queries.attempts = [attempt]
+        assert client.get("/analytics/jobs/j1").json() == {"job_id": "j1", "attempts": [attempt]}
+        assert client.get("/analytics/jobs/j1", params={"execution_id": "e1"}).status_code == 200
+        assert [call for call in queries.asked if call[0] == "job"] == [
+            ("job", "j1", None),
+            ("job", "j1", "e1"),
+        ]
+        assert client.get("/analytics/jobs/j1", params={"execution_id": "gone"}).status_code == 404
+
+
+class TestTelemetry:
+    @pytest.mark.parametrize("path", ["/analytics/jobs/j1/trace", "/analytics/system"])
+    def test_without_it_the_answer_says_so_and_is_no_error(
+        self, client: TestClient, path: str
+    ) -> None:
+        response = client.get(path)
+        assert (response.status_code, response.json()) == (
+            200,
+            {"available": False, "reason": analytics_routes.NO_TELEMETRY},
+        )
+
+    @pytest.fixture
+    def on(self, client: TestClient) -> _Telemetry:
+        """Telemetry on, its database answering with what the test scripts."""
+        reader = _Telemetry()
+        overrides = app_module.app.dependency_overrides
+        overrides[get_settings] = lambda: settings(telemetry=True)
+        overrides[get_telemetry] = lambda: Queries("otel", lambda: reader)
+        return reader
+
+    def _job(self, db: Session, state: str = "completed", **stats: Any) -> None:
+        db.add(Execution(execution_id="e1", pipeline_name="orders", state="completed"))
+        db.add(Job(job_id="j1", execution_id="e1", job_payload={}, state=state, stats=stats))
+        db.commit()
+
+    def test_a_live_jobs_newest_trace_then_the_failed_runs_before_it(
+        self, client: TestClient, db: Session, on: _Telemetry
+    ) -> None:
+        history = [{"type": "OSError", "trace_id": "t1"}, {"type": "KeyError"}]
+        self._job(db, trace_id="t2", trace_kept=True, error_history=history)
+        on.answers = [[span("s1"), span("s2", parent="s1", nanos=5_000_000, failed=True)]]
+        body = client.get("/analytics/jobs/j1/trace").json()
+        assert body["available"] and body["trace_id"] == "t2" and not body["truncated"]
+        assert body["traces"] == [
+            {"trace_id": "t2", "error_type": None},
+            {"trace_id": "t1", "error_type": "OSError"},
+        ]
+        assert on.asked[0]["trace_id"] == "t2"
+        top, child = body["spans"]
+        assert (top["parent_span_id"], top["offset_ms"], top["failed"]) == (None, 0.0, False)
+        assert (child["parent_span_id"], child["offset_ms"], child["failed"]) == ("s1", 5.0, True)
+        assert top["duration_ms"] == 2.0 and top["attributes"] == {"records_in": "4", "http": "x"}
+        assert top["events"] == [
+            {"name": "retry", "offset_ms": 1.0, "attributes": {"attempt": "1"}}
+        ]
+
+    def test_no_postgres_transaction_is_open_while_clickhouse_answers(
+        self,
+        client: TestClient,
+        db: Session,
+        queries: FakeQueries,
+        on: _Telemetry,
+        monkeypatch: Any,
+    ) -> None:
+        """A connection waiting for ClickHouse with its transaction open is one fewer for
+        the manager's runs, for as long as ClickHouse takes."""
+        self._job(db, trace_id="t1", trace_kept=True)
+        on.answers = [[span("s1")]]
+        opened: List[Session] = []
+        real_get_db = app_module.app.dependency_overrides[get_db]
+
+        def watched() -> Iterator[Session]:
+            for session in real_get_db():
+                opened.append(session)
+                yield session
+
+        app_module.app.dependency_overrides[get_db] = watched
+        open_then: List[bool] = []
+        job, rows = queries.job, on.query_named
+
+        def history(*args: Any) -> Any:
+            open_then.append(opened[0].in_transaction())
+            return job(*args)
+
+        def spans(*args: Any) -> Any:
+            open_then.append(opened[0].in_transaction())
+            return rows(*args)
+
+        monkeypatch.setattr(queries, "job", history)
+        monkeypatch.setattr(on, "query_named", spans)
+        assert client.get("/analytics/jobs/j1/trace").json()["available"] is True
+        assert open_then == [False, False]
+
+    def test_an_earlier_run_is_asked_for_by_its_trace(
+        self, client: TestClient, db: Session, on: _Telemetry
+    ) -> None:
+        # A job that failed for good: its last run is in both places, listed once.
+        history = [{"type": "OSError", "trace_id": "t1"}, {"type": "KeyError", "trace_id": "t2"}]
+        self._job(db, trace_id="t2", trace_kept=True, error_type="KeyError", error_history=history)
+        on.answers = [[span("s1")]]
+        body = client.get("/analytics/jobs/j1/trace", params={"trace_id": "t1"}).json()
+        assert body["trace_id"] == "t1" == on.asked[0]["trace_id"]
+        assert [t["trace_id"] for t in body["traces"]] == ["t2", "t1"]
+        other = client.get("/analytics/jobs/j1/trace", params={"trace_id": "someone-elses"})
+        assert other.status_code == 422
+
+    @pytest.mark.parametrize(
+        ("stats", "said"),
+        [
+            ({"trace_id": "t1", "trace_kept": False}, "not kept"),
+            ({}, "not traced"),
+        ],
+    )
+    def test_a_job_without_a_kept_trace_says_why(
+        self, client: TestClient, db: Session, on: _Telemetry, stats: Any, said: str
+    ) -> None:
+        self._job(db, **stats)
+        body = client.get("/analytics/jobs/j1/trace").json()
+        assert body["available"] is False and said in body["reason"] and body["traces"] == []
+        assert on.asked == []
+
+    def test_a_trace_that_did_not_arrive_is_not_an_empty_one(
+        self, client: TestClient, db: Session, on: _Telemetry
+    ) -> None:
+        self._job(db, trace_id="t1", trace_kept=True)
+        on.answers = [[]]
+        body = client.get("/analytics/jobs/j1/trace").json()
+        assert body["available"] is False and "not arrived" in body["reason"]
+        assert body["trace_id"] == "t1" and "spans" not in body
+
+    def test_a_long_trace_is_cut_and_says_so(
+        self, client: TestClient, db: Session, on: _Telemetry, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(telemetry_queries, "MAX_SPANS", 1)
+        self._job(db, trace_id="t1", trace_kept=True)
+        on.answers = [[span("s1"), span("s2")]]
+        body = client.get("/analytics/jobs/j1/trace").json()
+        assert len(body["spans"]) == 1 and body["truncated"] is True
+
+    def test_a_job_run_again_keeps_its_earlier_runs_traces(
+        self, client: TestClient, db: Session, queries: FakeQueries, on: _Telemetry
+    ) -> None:
+        """/retry-failed clears the row's stats: the first run's trace is in the history."""
+        self._job(db, state="pending")
+        assert "not finished" in client.get("/analytics/jobs/j1/trace").json()["reason"]
+        first = {"trace_id": "t1", "trace_kept": True, "error_type": "OSError"}
+        queries.attempts = [{**history_job("j1", NOW), **first, "error_history": []}]
+        on.answers = [[span("s1")], [span("s1")]]
+        assert client.get("/analytics/jobs/j1/trace").json()["trace_id"] == "t1"
+        # read by the tables' keys, the run being known
+        assert queries.asked[-1] == ("job", "j1", "e1")
+        job = db.get(Job, "j1")
+        assert job is not None
+        job.state, job.stats = "completed", {"trace_id": "t2", "trace_kept": True}
+        db.commit()
+        body = client.get("/analytics/jobs/j1/trace", params={"trace_id": "t1"}).json()
+        assert [t["trace_id"] for t in body["traces"]] == ["t2", "t1"]
+
+    def test_the_system_range_is_the_telemetrys_retention(
+        self, client: TestClient, on: _Telemetry
+    ) -> None:
+        overrides = app_module.app.dependency_overrides
+        overrides[get_settings] = lambda: settings(telemetry=True, telemetry_retention_days=60)
+        on.answers = [[], [], []]
+        long = {"from": ago(hours=24 * 50).isoformat()}
+        assert client.get("/analytics/system", params=long).status_code == 200
+        overrides[get_settings] = lambda: settings(telemetry=True, telemetry_retention_days=7)
+        assert client.get("/analytics/system", params=long).status_code == 422
+
+    def test_a_purged_jobs_traces_come_from_its_history(
+        self, client: TestClient, queries: FakeQueries, on: _Telemetry
+    ) -> None:
+        kept = {"trace_id": "t2", "trace_kept": True}
+        unkept = {"trace_id": "t0", "trace_kept": False}
+        error = {"type": "OSError", "message": "", "at": None, "trace_id": "t1"}
+        queries.attempts = [
+            {**history_job("j1", NOW), **kept, "error_history": [error]},
+            {**history_job("j1", NOW), **unkept, "error_history": []},
+        ]
+        on.answers = [[span("s1")]]
+        body = client.get("/analytics/jobs/j1/trace").json()
+        assert [t["trace_id"] for t in body["traces"]] == ["t2", "t1"]
+        queries.attempts = [{**history_job("j1", NOW), **unkept, "error_history": []}]
+        assert "not kept" in client.get("/analytics/jobs/j1/trace").json()["reason"]
+        queries.attempts = []
+        assert client.get("/analytics/jobs/j1/trace").status_code == 404
+
+    def test_system_per_process_with_cpu_over_the_time_observed(
+        self, client: TestClient, on: _Telemetry
+    ) -> None:
+        w1 = {"service": "worker", "instance": "w-1", "at": NOW}
+        counted = [
+            {**w1, "metric": "process_cpu_seconds_total", "growth": 15.0, "seconds": 30},
+            {**w1, "metric": "process_cpu_seconds_total", "growth": 0.0, "seconds": 0},
+            {**w1, "metric": "reflowfy_logs_dropped_total", "growth": 3.0, "seconds": 30},
+            {**w1, "instance": "no-memory", "metric": "x", "growth": 1.0, "seconds": 1},
+        ]
+        on.answers = [counted, [{**w1, "value": 5.0, "seen": NOW}], [{"at": NOW, "value": 2.0}]]
+        body = client.get("/analytics/system", params={"from": ago(hours=1).isoformat()}).json()
+        assert body["available"] and body["step_seconds"] == 60
+        at = NOW.isoformat()
+        assert body["processes"] == [
+            {
+                "service": "worker",
+                "instance": "w-1",
+                "last_seen_at": at,
+                "logs_dropped": 3,
+                "cpu_cores": [{"at": at, "value": 0.5}],
+                "memory_bytes": [{"at": at, "value": 5.0}],
+            }
+        ]
+        assert body["dlq_depth"] == [{"at": at, "value": 2.0}]
+
+    def test_the_telemetry_reader_reads_its_own_database_and_is_closed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reader = _Telemetry()
+        monkeypatch.setattr(analytics_routes, "connect_reader", lambda _: reader)
+        reader.answers = [[]]
+        given = get_telemetry(settings(telemetry=True, telemetry_database="spans"))
+        assert telemetry_queries.spans(next(given), "t1") == ([], False)
+        assert "FROM spans.otel_traces" in reader.sql[0]
+        assert list(given) == [] and reader.closed == 1
+
+
+class TestStatus:
+    def test_it_reads_postgres_and_answers_with_clickhouse_down(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        queries.down = True
+        add_execution(db, "waiting", "completed", ago(minutes=10))
+        body = client.get("/analytics/status").json()
+        assert body["enabled"] is True and body["telemetry"] is False
+        assert (body["retention_days"], body["max_range_days"]) == (30, 30)
+        streams = {s["stream"]: s for s in body["streams"]}
+        assert set(streams) == {"executions", "jobs", "pipeline_starts"}
+        assert streams["executions"]["lag_seconds"] > 500
+        assert streams["executions"]["synced_until"] is None and streams["jobs"]["lag_seconds"] == 0
+        assert queries.asked == []
+
+    def test_it_says_whether_telemetry_is_on(self, client: TestClient) -> None:
+        overrides = app_module.app.dependency_overrides
+        overrides[get_settings] = lambda: settings(telemetry=True)
+        assert client.get("/analytics/status").json()["telemetry"] is True

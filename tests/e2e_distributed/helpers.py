@@ -1,11 +1,15 @@
 """Clients and assertions shared by the distributed E2E tests."""
 
+import os
 import time
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 import httpx
 
 TERMINAL = ("completed", "failed")
+
+#: The deployment's public API, the console's only backend; the local Docker stack's by default.
+API_URL = os.getenv("E2E_DIST_API_URL", "http://localhost:8003")
 
 
 def _get(http: httpx.Client, path: str, **kwargs: Any) -> httpx.Response:

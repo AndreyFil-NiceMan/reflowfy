@@ -68,6 +68,9 @@ class PipelineDestination(BaseDestination):
         """Nothing to reach: the records go to the database with the job."""
         return True
 
+    def span_target(self) -> Dict[str, Any]:
+        return {"target_pipeline": self.pipeline}
+
     def health_key(self) -> Optional[str]:
         return f"pipeline:{self.pipeline}"
 

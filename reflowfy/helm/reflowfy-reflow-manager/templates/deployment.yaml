@@ -18,6 +18,7 @@ spec:
       securityContext:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | default 120 }}
       containers:
         - name: reflow-manager
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"

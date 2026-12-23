@@ -26,6 +26,7 @@ from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
+import reflowfy.worker.job_stats as job_stats_mod
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats
 
@@ -161,9 +162,13 @@ async def test_a_transient_failure_is_retried_with_backoff_until_retries_run_out
     assert job.stats is not None
     assert job.stats["retry_count"] == 1
     assert job.stats["retry_scheduled"] is True and job.stats["retry_in_seconds"] == 30.0
-    assert job.stats["error_history"] == [
-        {"type": "DestinationError", "message": "Destination 'kafka' error: down 0"}
-    ]
+    (entry,) = job.stats["error_history"]
+    assert {k: entry[k] for k in ("type", "message")} == {
+        "type": "DestinationError",
+        "message": "Destination 'kafka' error: down 0",
+    }
+    # When it failed, so the job view can show the retries in time.
+    assert abs((datetime.fromisoformat(entry["at"]) - _now()).total_seconds()) < 60
     assert _metric("retry_scheduled") == scheduled_before + 1
     assert _failed_metric("DestinationError") == failed_before  # not a final failure
     assert "Job failed (DestinationError), retry 1/2 in 30s" in caplog.text
@@ -218,6 +223,30 @@ async def test_a_retried_job_that_succeeds_completes(db, db_file, monkeypatch):
     assert [h["type"] for h in job.stats["error_history"]] == ["TimeoutError"]
     assert "retry_scheduled" not in job.stats
     assert "error_type" not in job.stats  # the final run did not fail
+
+
+async def test_a_failed_run_keeps_its_trace_id_after_a_retry_that_was_not_kept(
+    db, db_file, monkeypatch
+):
+    decided = iter([("a" * 32, True), ("a" * 32, True), ("b" * 32, False)])
+    monkeypatch.setattr(job_stats_mod, "decide_job_trace", lambda **_: next(decided))
+    _register(monkeypatch, _Destination([DestinationError("kafka", "down")]))
+    retry = JobRetryConfig(max_retries=2, backoff_seconds=30)
+    assert await _run(db_file, _payload(retry)) is False
+    _make_due(db)
+    assert await _run(db_file, _payload(retry)) is True
+    stats = _job(db).stats
+    assert (stats["trace_id"], stats["trace_kept"]) == ("b" * 32, False)
+    assert [h["trace_id"] for h in stats["error_history"]] == ["a" * 32]
+
+
+async def test_a_failed_runs_dropped_trace_is_not_named(db, db_file, monkeypatch):
+    """With REFLOWFY_TRACE_KEEP_ERRORS=false there may be nothing to open."""
+    monkeypatch.setattr(job_stats_mod, "decide_job_trace", lambda **_: ("a" * 32, False))
+    _register(monkeypatch, _Destination([DestinationError("kafka", "down")]))
+    await _run(db_file, _payload(JobRetryConfig(max_retries=2, backoff_seconds=30)))
+    [entry] = _job(db).stats["error_history"]
+    assert "trace_id" not in entry
 
 
 async def test_a_retried_job_sees_its_retry_count(db, db_file, monkeypatch):
@@ -359,20 +388,32 @@ async def test_no_retry_is_scheduled_when_earlier_retries_cannot_be_read(
     assert job.state == "failed"
     assert not job.stats.get("retry_scheduled")
     assert "earlier retries could not be read" in caplog.text
+    # The history it could not read is lost; this failure is kept, without a time
+    # (the database's could not be read, and this process's clock is not stamped).
+    (entry,) = job.stats["error_history"]
+    assert entry["type"] == "DestinationError"
+    assert "at" not in entry
 
 
 async def test_previous_retries_ignore_malformed_stats(db, db_file):
     executor = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_file}")
     try:
-        assert await executor._previous_retries("j") == (0, [])  # no stats yet
+
+        async def read() -> Any:
+            previous = await executor._previous_retries("j")
+            assert previous is not None
+            assert abs((datetime.fromisoformat(previous.at) - _now()).total_seconds()) < 60
+            return previous.retries, previous.history
+
+        assert await read() == (0, [])  # no stats yet
         db.query(Job).update(
             {"stats": {"retry_count": True, "error_history": ["x", {"type": "A", "message": ""}]}}
         )
         db.commit()
-        assert await executor._previous_retries("j") == (0, [{"type": "A", "message": ""}])
+        assert await read() == (0, [{"type": "A", "message": ""}])
         db.query(Job).update({"stats": {"retry_count": 3, "error_history": "x"}})
         db.commit()
-        assert await executor._previous_retries("j") == (3, [])
+        assert await read() == (3, [])
     finally:
         await executor.close()
 

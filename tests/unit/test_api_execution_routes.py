@@ -151,6 +151,38 @@ def test_the_list_is_forwarded_with_its_filters_and_paging(client, monkeypatch, 
     assert request.headers["authorization"] == "Bearer tok"
 
 
+def test_the_list_forwards_the_time_range_and_the_cursor(client, monkeypatch, sent):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
+
+    response = client.get(
+        "/executions",
+        params={
+            "state": "failed,running",
+            "triggered_by": "schedule,dlq",
+            "since": "2026-12-01T10:00:00+02:00",
+            "until": "2026-12-02T00:00:00",
+            "before": "e9",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert dict(sent[0].url.params) == {
+        "limit": "50",
+        "offset": "0",
+        "state": "failed,running",
+        "triggered_by": "schedule,dlq",
+        "since": "2026-12-01T10:00:00+02:00",  # the offset reaches the manager, which converts it
+        "until": "2026-12-02T00:00:00",
+        "before": "e9",
+    }
+
+
+def test_a_time_that_is_not_one_is_refused_before_the_manager(client, monkeypatch, sent):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
+    assert client.get("/executions", params={"since": "yesterday"}).status_code == 422
+    assert sent == []
+
+
 def test_the_list_without_filters_sends_only_the_paging(client, monkeypatch, sent):
     _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
     assert client.get("/executions").json() == []
@@ -238,6 +270,18 @@ def test_pages_of_errors_are_forwarded(client, monkeypatch, sent):
     assert dict(second.url.params) == {"limit": "5", "cursor": "abc"}
 
 
+def test_errors_grouping_is_forwarded(client, monkeypatch, sent):
+    groups: Any = [{"error_type": "KeyError", "count": 2}]
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=groups))
+
+    response = client.get("/executions/e/errors", params={"group": "error_type"})
+
+    assert (response.status_code, response.json()) == (200, groups)
+    (request,) = sent
+    assert request.url.params["group"] == "error_type"
+    assert client.get("/executions/e/errors", params={"group": "pipeline"}).status_code == 422
+
+
 def test_retry_failed_is_forwarded_with_its_filter(client, monkeypatch, sent):
     answer: Any = {"requeued": 2}
     _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=answer))
@@ -250,6 +294,28 @@ def test_retry_failed_is_forwarded_with_its_filter(client, monkeypatch, sent):
     assert (first.method, first.url.path) == ("POST", "/executions/e/retry-failed")
     assert first.url.params["error_contains"] == "Time out"
     assert "error_contains" not in second.url.params
+
+
+@pytest.mark.parametrize("error_type", ["KeyError", ""])  # "": the group without a type
+def test_retry_failed_forwards_the_error_type(client, monkeypatch, sent, error_type):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json={"requeued": 1}))
+
+    response = client.post("/executions/e/retry-failed", params={"error_type": error_type})
+
+    assert response.status_code == 200
+    (request,) = sent
+    assert dict(request.url.params.multi_items()) == {"error_type": error_type}
+
+
+def test_retry_failed_forwards_force_only_when_asked(client, monkeypatch, sent):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json={"requeued": 1}))
+
+    assert client.post("/executions/e/retry-failed", params={"force": "true"}).status_code == 200
+    assert client.post("/executions/e/retry-failed", params={"force": "false"}).status_code == 200
+
+    forced, plain = sent
+    assert dict(forced.url.params) == {"force": "true"}
+    assert "force" not in plain.url.params
 
 
 @pytest.mark.parametrize(

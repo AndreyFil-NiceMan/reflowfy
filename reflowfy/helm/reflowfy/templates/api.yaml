@@ -1,4 +1,4 @@
-{{/* The variables the chart itself gives the container; `env` can replace any of them. */}}
+{{/* The variables the chart itself gives the container; `extraEnv` can replace any of them. */}}
 {{- define "reflowfy.api.env" }}
             {{- include "reflowfy.observability.env" . | nindent 12 }}
             {{- include "reflowfy.auth.env" . | nindent 12 }}
@@ -9,12 +9,18 @@
               value: "8000"
             - name: REFLOW_MANAGER_URL
               value: "http://{{ .Release.Name }}-reflow-manager:{{ .Values.reflowManager.service.port }}"
+            {{- with .Values.observability.kibanaUrl }}
+            - name: KIBANA_URL
+              value: {{ . | quote }}
+            {{- end }}
             - name: KAFKA_BOOTSTRAP_SERVERS
               value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
             - name: KAFKA_TOPIC
               value: {{ include "reflowfy.kafka.topic" . | quote }}
             - name: PIPELINE_MODULE
               value: {{ .Values.reflowManager.pipelineModule | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.observability.logLevel | default "INFO" | quote }}
 {{- end -}}
 {{- if .Values.api.enabled }}
 apiVersion: apps/v1
@@ -104,10 +110,7 @@ spec:
               protocol: TCP
           env:
             {{- include "reflowfy.env" (dict "root" . "service" .Values.api "chart" (include "reflowfy.api.env" .)) | nindent 12 }}
-          {{- with concat (.Values.envFrom | default list) (.Values.api.envFrom | default list) }}
-          envFrom:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+          {{- include "reflowfy.envFrom" (dict "root" . "service" .Values.api) | nindent 10 }}
           {{- with .Values.api.extraVolumeMounts }}
           volumeMounts:
             {{- toYaml . | nindent 12 }}

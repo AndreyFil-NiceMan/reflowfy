@@ -190,6 +190,7 @@ class TestHelp:
             "build",
             "deploy",
             "check",
+            "analytics",
             "skill",
             "version",
         ]  # one line each: a wrapped description would start a line of its own

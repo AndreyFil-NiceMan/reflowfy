@@ -105,6 +105,46 @@ def test_list_schedules_empty(client):
     assert client.get("/schedules").json() == {"schedules": [], "total": 0}
 
 
+def test_list_schedules_says_how_each_last_run_ended(client, scheduled):
+    body = client.get("/schedules").json()
+    rows = {(s["pipeline_name"], s["schedule_name"]): s for s in body["schedules"]}
+
+    assert rows[("nightly", "hourly")]["last_execution_state"] == "failed"
+    assert rows[("nightly", "daily")]["last_execution_state"] is None  # never ran
+    assert rows[("other", "default")]["last_execution_state"] is None  # its run was purged
+    assert "upcoming_runs" not in rows[("nightly", "hourly")]
+
+
+def test_list_schedules_with_the_next_fire_times(client, scheduled, db):
+    _schedule(db, "paused", "p", paused=True)
+    db.commit()
+
+    body = client.get("/schedules", params={"upcoming": 3}).json()
+    rows = {(s["pipeline_name"], s["schedule_name"]): s for s in body["schedules"]}
+
+    # next_run_at first (T0 + 5 min), then the cron times after it
+    hourly = [datetime.fromisoformat(t) for t in rows[("nightly", "hourly")]["upcoming_runs"]]
+    assert hourly[0] == T0 + timedelta(minutes=5)
+    assert [t - hourly[0] for t in hourly[1:]] == [timedelta(minutes=55), timedelta(minutes=115)]
+    assert len(rows[("other", "default")]["upcoming_runs"]) == 3
+    assert rows[("paused", "p")]["upcoming_runs"] == []  # the poll skips it
+    assert rows[("nightly", "daily")]["upcoming_runs"] == []  # no longer declared: skipped too
+
+
+def test_the_fire_time_helper_bounds_itself_whoever_calls_it(db, scheduled):
+    from reflowfy.reflow_manager.schedule_routes import UPCOMING_MAX, _upcoming
+
+    row = db.query(PipelineSchedule).filter_by(pipeline_name="other").one()
+
+    assert len(_upcoming(row, 1000)) == UPCOMING_MAX
+    assert len(_upcoming(row, 1)) == 1
+
+
+@pytest.mark.parametrize("upcoming", [-1, 21])
+def test_list_schedules_upcoming_out_of_range_is_422(client, upcoming):
+    assert client.get("/schedules", params={"upcoming": upcoming}).status_code == 422
+
+
 def test_get_schedule_for_a_scheduled_pipeline(client, scheduled):
     body = client.get("/schedules/nightly").json()
 

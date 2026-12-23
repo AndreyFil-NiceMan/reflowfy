@@ -26,6 +26,8 @@ from typing import Any, Callable, Dict, Generator, List, Optional
 ORIGIN_CALL = "call"
 #: Called while ``define_destination`` ran: dropped if the worker calls it again.
 ORIGIN_DEFINE_DESTINATION = "define_destination"
+#: Called while ``define_transformations`` ran: refused.
+ORIGIN_DEFINE_TRANSFORMATIONS = "define_transformations"
 #: A ``pipeline_destination`` that was sent records.
 ORIGIN_DESTINATION = "destination"
 

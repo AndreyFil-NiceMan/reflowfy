@@ -1,6 +1,8 @@
 """Shared unit-test fixtures."""
 
+import asyncio
 import os
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -18,6 +20,9 @@ def pytest_configure(config):
         "markers", "real_claim: run WorkerExecutor._claim_job against a real database"
     )
     config.addinivalue_line("markers", "real_tools: look docker/kubectl/helm up on PATH")
+    config.addinivalue_line(
+        "markers", "real_presence: write the worker's presence row to a real database"
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +35,27 @@ def _no_worker_claim_db(request, monkeypatch):
     from reflowfy.worker.executor import WorkerExecutor
 
     monkeypatch.setattr(WorkerExecutor, "_claim_job", AsyncMock(return_value=None))
+
+
+@pytest.fixture(autouse=True)
+def _no_worker_presence_db(request, monkeypatch):
+    """A KafkaJobConsumer beats its presence row (worker/presence.py) on its database;
+    on the fake postgresql://x/y URL that is a DNS timeout per write. Stub the writes
+    unless a test opts in with @pytest.mark.real_presence.
+
+    The beat loop is stubbed too: it waits on an event that never fires. Consumer tests
+    replace ``asyncio.sleep`` (shared by every task) with one that returns at once, and
+    the real loop over stubbed writes then never gave the event loop back."""
+    if request.node.get_closest_marker("real_presence"):
+        return
+    from reflowfy.worker.presence import WorkerPresence
+
+    async def beat_until_cancelled(self: Any, partitions: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(WorkerPresence, "register", AsyncMock(return_value=None))
+    monkeypatch.setattr(WorkerPresence, "beat", AsyncMock(return_value=None))
+    monkeypatch.setattr(WorkerPresence, "run", beat_until_cancelled)
 
 
 @pytest.fixture(autouse=True)
@@ -49,6 +75,19 @@ def _no_lifecycle_listener():
     from reflowfy.reflow_manager import lifecycle
 
     lifecycle.uninstall()
+
+
+@pytest.fixture(autouse=True)
+def _manager_not_stopping(monkeypatch):
+    """`_shutdown` (start.stop_runs) sets drive_loop.STOPPING process-wide, and the run
+    threads it waits on are kept process-wide (start._runs). Each test gets its own: an
+    earlier test's thread is not waited on, and a later test's loop is not stopped."""
+    from reflowfy.reflow_manager import drive_loop, start
+
+    monkeypatch.setattr(start, "_runs", set())
+    drive_loop.STOPPING.clear()
+    yield
+    drive_loop.STOPPING.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -180,3 +219,29 @@ def _cli_leaves_no_trace(request):
         pipeline_registry._pipelines.update(saved_pipelines)
         pipeline_registry._failures.clear()
         pipeline_registry._failures.update(saved_failures)
+
+
+@pytest.fixture
+def served(monkeypatch):
+    """What each service's ``main()`` would serve (app, host, port, log_config): the server
+    is built as in production and not run."""
+    from reflowfy.core import serving
+
+    calls = []
+
+    def run(self):
+        config = self.config
+        self.started = True
+        calls.append(
+            {
+                "app": config.app,
+                "host": config.host,
+                "port": config.port,
+                "log_config": config.log_config,
+            }
+        )
+
+    monkeypatch.setattr(serving.StreamingServer, "run", run)
+    # Building a uvicorn Config applies its log config to the whole process.
+    monkeypatch.setattr(serving.uvicorn.Config, "configure_logging", lambda self: None)
+    return calls
