@@ -28,14 +28,17 @@ _DEFAULT = "deploy's default"
 _SECRET_NAME = re.compile(
     r"PASS|PWD|TOKEN|SECRET|CREDENTIAL|(?:API|PRIVATE|ACCESS)[_.-]?KEY|_KEY\b", re.IGNORECASE
 )
+#: Such a variable with its value and the further lines of the value.
 _SECRET_VARIABLE = re.compile(
-    rf"^( *- name: \"?[\w.-]*(?:{_SECRET_NAME.pattern})[\w.-]*\"?\n( *)value: ).*(?:\n(?:\2 +.*| *$))*",
+    rf"^( *- name: \"?(?=[\w.-]*(?:{_SECRET_NAME.pattern}))[\w.-]+\"?\n( *)value: ).*"
+    r"(?:\n(?:(?:\2 +[^ \n].*)|(?: *$)))*",
     re.IGNORECASE | re.MULTILINE,
 )
 
 #: ``password: x`` in an annotation or in the settings of a KEDA trigger, with its further lines.
 _SECRET_LINE = re.compile(
-    r"^( *)(- )?(\"?)([\w./-]*(?:password|token)[\w./-]*)\3: +(\S.*(?:\n(?:\1(?(2)  ) +.*| *$))*)",
+    r"^( *)(- )?(\"?)(?=[\w./-]*(?:password|token))([\w./-]+)\3: +"
+    r"(\S.*(?:\n(?:(?:\1(?(2)  ) +[^ \n].*)|(?: *$)))*)",
     re.IGNORECASE | re.MULTILINE,
 )
 
