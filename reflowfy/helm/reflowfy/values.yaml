@@ -180,7 +180,7 @@ reflowManager:
     port: 8001
     nodePort: ''               # with type NodePort: fix the port, e.g. 30001
   pipelineModule: 'pipelines'
-  logLevel: 'INFO'             # used when observability.logLevel is blank
+  logLevel: ''                 # another level for this service than observability.logLevel
   resources:
     limits:
       cpu: 1000m
@@ -301,8 +301,7 @@ busybox:
 observability:
   environment: production      # ECS service.environment tag on every log (filter in Kibana)
   logDestination: both         # stdout | elastic | both
-  logLevel: ''                 # every service's: DEBUG | INFO | WARNING | ERROR (blank: INFO, the
-                               # manager's from reflowManager.logLevel)
+  logLevel: ''                 # every service's: DEBUG | INFO | WARNING | ERROR (blank: INFO)
   logJson: true
   kibanaUrl: ''                # e.g. https://kibana.internal — the console's "View logs" links (blank: none)
   elasticLog:

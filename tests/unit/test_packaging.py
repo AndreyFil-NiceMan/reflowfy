@@ -407,7 +407,8 @@ def _check_a_projects_variables_reach_its_services(tmp_path: Path) -> None:
           - {name: REGION, value: eu}
           - {name: LOG_JSON, value: "false"}
         extraEnvFrom: [{secretRef: {name: pipelines}}]
-        observability: {logLevel: DEBUG}
+        observability: {logLevel: WARNING}
+        reflowManager: {logLevel: DEBUG}
         worker:
           extraEnv: [{name: REGION, value: us}, {name: DATABASE_PASSWORD, value: mine}]
           extraEnvFrom: [{configMapRef: {name: more}}]
@@ -417,7 +418,9 @@ def _check_a_projects_variables_reach_its_services(tmp_path: Path) -> None:
         variables = _variables(objects, service)
         assert variables["ORDERS_DB"] == {"secretKeyRef": {"name": "orders", "key": "url"}}
         assert variables["REGION"] == ("us" if service == "worker" else "eu")
-        assert variables["LOG_JSON"] == "false" and variables["LOG_LEVEL"] == "DEBUG"
+        assert variables["LOG_JSON"] == "false"
+        level = "DEBUG" if service == "reflow-manager" else "WARNING"
+        assert variables["LOG_LEVEL"] == level
         sources = _pod(objects, service)["spec"]["containers"][0]["envFrom"]
         assert {"secretRef": {"name": "pipelines"}} in sources
         assert ({"configMapRef": {"name": "more"}} in sources) == (service == "worker")

@@ -37,7 +37,7 @@
             - name: PIPELINE_MODULE
               value: {{ .Values.reflowManager.pipelineModule | quote }}
             - name: LOG_LEVEL
-              value: {{ .Values.observability.logLevel | default .Values.reflowManager.logLevel | quote }}
+              value: {{ .Values.reflowManager.logLevel | default .Values.observability.logLevel | default "INFO" | quote }}
             {{- include "reflowfy.analytics.env" . | nindent 12 }}
 {{- end -}}
 {{- if .Values.reflowManager.enabled }}
