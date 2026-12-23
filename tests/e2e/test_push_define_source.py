@@ -110,6 +110,13 @@ def test_one_record_per_job_is_one_source_per_record(manager: httpx.Client, inde
     assert _arrived(run) == ["1", "3"]
 
 
+def test_the_api_source_takes_pushed_plain_ids_by_itself(manager: httpx.Client) -> None:
+    run = _key()
+    result = _run(manager, "e2e_key_child", run=run, reader="api_pushed", records=["2", "4"])
+    assert result["state"] == "completed", result
+    assert _arrived(run) == ["2", "4"]
+
+
 def test_the_form_up_to_1_2_0_still_runs(manager: httpx.Client) -> None:
     run = _key()
     result = _run(manager, "e2e_key_old", run=run, records=[{"data": row} for row in ROWS])

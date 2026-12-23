@@ -5,6 +5,7 @@
 - ``e2e_key_child``: takes the ids out of the records ``define_source`` gets. ``reader``
   says what it fetches with them: ``elastic`` (a ``terms`` query), ``template`` (a query
   template naming a pushed record, scored by a script), ``api`` (one request per id);
+  ``api_pushed`` names no ids, so the source takes the pushed ones;
   ``whole_elastic`` / ``whole_api`` hand the source the whole records, a mistake.
 - ``e2e_key_each``: the same, one record and so one ``define_source`` call per job.
 - ``e2e_key_old``: ``define_source(self, runtime_params)``, the form up to 1.2.0.
@@ -76,6 +77,8 @@ class E2EKeyChild(PushPipeline[KeyParams]):
         reader = runtime_params.get("reader", "elastic")
         if reader == "whole_api":
             return id_based_api_source(API_URL, "/users/{id}", ids=records)
+        if reader == "api_pushed":
+            return id_based_api_source(API_URL, "/users/{id}")
         if reader == "whole_elastic":
             query: Dict[str, Any] = {"bool": {"filter": [{"terms": {"id": records}}]}}
         else:

@@ -59,6 +59,7 @@ unit = [
 ]
 e2e = [
     "tests/e2e/test_push_define_source.py::test_define_source_takes_the_ids_out_of_the_records_it_gets",
+    "tests/e2e/test_push_define_source.py::test_the_api_source_takes_pushed_plain_ids_by_itself",
     "tests/e2e/test_push_define_source.py::test_a_whole_record_where_an_id_belongs_fails_the_run",
 ]
 e2e_dist = [
