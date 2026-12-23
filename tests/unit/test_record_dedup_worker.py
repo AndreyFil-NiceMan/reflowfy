@@ -389,18 +389,38 @@ class _Partial(_Kept):
 
     reports_acks = True
 
-    def __init__(self, topic: str, broken: Any = (), error: Any = None) -> None:
+    def __init__(self, topic: str, broken: Any = ()) -> None:
         super().__init__(topic)
         self.retry_config = RetryConfig(max_attempts=1)
         self.broken = set(broken)
-        self.error = error or DestinationError("partial", "refused")
+
+    async def refuse(self) -> None:
+        raise DestinationError("partial", "refused")
 
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         for record in records:
             if record["id"] in self.broken:
-                raise self.error
+                await self.refuse()
             self.sent.append(record)
             await report_sent(self, [record], metadata)
+
+
+class _Stalled(_Partial):
+    """Never gets past a ``broken`` record: the worker is stopped meanwhile."""
+
+    async def refuse(self) -> None:
+        self.stalled.set()
+        await asyncio.Event().wait()
+
+
+async def _run_until_stopped(worker: Any, dest: _Stalled, pipeline: str, records: Any) -> None:
+    """Run job ``a``, and cancel the worker's task once ``dest`` stalls."""
+    dest.stalled = asyncio.Event()
+    running = asyncio.create_task(_run(worker, pipeline, "a", records))
+    await dest.stalled.wait()
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
 
 
 def _sent_ids(dest: _Kept) -> List[int]:
@@ -514,10 +534,9 @@ async def test_what_an_inner_destination_acknowledged_is_not_the_outer_ones(add,
 
 
 async def test_a_shutdown_mid_send_keeps_what_was_acknowledged(add, worker):
-    dest = _Partial("a", broken=[3], error=asyncio.CancelledError())
+    dest = _Stalled("a", broken=[3])
     add(FakePipeline("rd-stop", cast(Any, dest)))
-    with pytest.raises(asyncio.CancelledError):
-        await _run(worker, "rd-stop", "a", _ids(1, 4))
+    await _run_until_stopped(worker, dest, "rd-stop", _ids(1, 4))
     dest.broken.clear()
     assert (await _run(worker, "rd-stop", "a", _ids(1, 4))).success
     assert _sent_ids(dest) == [1, 2, 3, 4]
@@ -528,10 +547,9 @@ async def test_a_job_that_had_sent_everything_completes_and_keeps_its_starts(
 ):
     """Stopped after its last acknowledgement: another job's duplicate it is not, and
     nobody else asked for the runs it starts."""
-    dest = _Partial("a", broken=[99], error=asyncio.CancelledError())
+    dest = _Stalled("a", broken=[99])
     add(FakePipeline("rd-all-sent", cast(Any, dest)))
-    with pytest.raises(asyncio.CancelledError):
-        await _run(worker, "rd-all-sent", "a", _ids(1, 2) + [{"id": 99}])
+    await _run_until_stopped(worker, dest, "rd-all-sent", _ids(1, 2) + [{"id": 99}])
     dropped: List[str] = []
     monkeypatch.setattr(worker, "_drop_starts", lambda name, why: dropped.append(why))
 

@@ -67,14 +67,14 @@ from reflowfy.contracts.analytics import (
 )
 from reflowfy.core.pipeline_starts import max_depth
 from reflowfy.core.secrets import mask_error_text
-from reflowfy.reflow_manager.database import get_db
+from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.execution import with_live_counts
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.redaction import public_row, redact_row
 from reflowfy.store.models import Execution
 from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
 
-router = APIRouter(prefix="/analytics", tags=["Analytics"])
+router = APIRouter(prefix="/analytics", tags=["Analytics"], route_class=DBRoute)
 logger = logging.getLogger(__name__)
 
 #: What a finished job attempt is called in history (``facts.outcome_of``).

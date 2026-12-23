@@ -10,6 +10,7 @@ from test_worker_executor_paths import (  # type: ignore[import-not-found]  # no
     FakeDest,
     FakePipeline,
     _payload,
+    cancelled_in,
     register,
     stub_worker,
 )
@@ -20,13 +21,13 @@ async def test_shutdown_mid_send_without_dedup_propagates_and_releases_nothing(
 ):
     """Without `dedup_check` no record hash was claimed, so there is nothing to release —
     the cancellation still propagates and the job row is left for the redelivery."""
-    dest = FakeDest(send_error=asyncio.CancelledError())
+    dest = FakeDest(send_delay=30)
     register(FakePipeline("gaps-cancel-nodedup", dest))
     release = AsyncMock()
     monkeypatch.setattr(executor_mod, "release_record_hashes", release)
 
     with pytest.raises(asyncio.CancelledError):
-        await stub_worker.execute_job(_payload("gaps-cancel-nodedup"))
+        await cancelled_in(stub_worker.execute_job(_payload("gaps-cancel-nodedup")), 0.2)
 
     release.assert_not_awaited()
     assert stub_worker.updates == []

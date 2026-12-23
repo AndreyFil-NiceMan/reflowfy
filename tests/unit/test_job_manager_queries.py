@@ -66,16 +66,12 @@ def test_get_jobs_lists_an_executions_jobs_oldest_first(db):
     assert jm.get_jobs("missing") == []
 
 
-def test_update_job_state_records_the_workers_result(db):
+def test_update_job_state_to_completed(db):
     _job(db, "j")
 
-    job = JobManager(db).update_job_state(
-        "j", "completed", processed_records=120, stats={"records_in": 120, "skip_reason": None}
-    )
+    job = JobManager(db).update_job_state("j", "completed")
 
-    assert job is not None
-    assert (job.state, job.processed_records) == ("completed", 120)
-    assert job.stats == {"records_in": 120, "skip_reason": None}
+    assert job is not None and job.state == "completed"
     assert job.completed_at is not None
     assert job.error_message is None
 

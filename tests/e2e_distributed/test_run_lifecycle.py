@@ -115,4 +115,4 @@ def test_text_postgres_cannot_store_breaks_no_later_read(
     grouped = api.get(f"/executions/{execution}/errors", params={"group": "error_type"})
     assert [g["count"] for g in grouped.json()] == [1], grouped.text
     reasons = [j["stats"].get("skip_reason") for j in manager.jobs(execution)]
-    assert "cut emoji ? and ?" in reasons, reasons
+    assert "cut emoji ? and " in reasons, reasons

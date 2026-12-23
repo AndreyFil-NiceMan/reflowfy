@@ -26,26 +26,6 @@ class Platform(str, Enum):
     kubernetes = "kubernetes"  # Rancher (RKE2, K3s) or any other cluster: an Ingress
 
 
-_SECRET_KEY_MARKERS = ("password", "secret", "token")
-
-
-def _masked(cmd: List[str]) -> List[str]:
-    """The helm command for display: --set values of secret keys replaced by ****."""
-    shown: List[str] = []
-    for arg in cmd:
-        key, sep, value = arg.partition("=")
-        if (
-            sep
-            and value
-            and shown
-            and shown[-1] == "--set"
-            and any(m in key.lower() for m in _SECRET_KEY_MARKERS)
-        ):
-            arg = f"{key}=****"
-        shown.append(arg)
-    return shown
-
-
 def _is_secret_key(key: str) -> bool:
     """A key whose value is a credential: judged by its last part, so the *name* of a
     secret (``existingSecret``, ``imagePullSecrets[0].name``) stays an argument —
@@ -120,7 +100,11 @@ def create_routes(namespace: str) -> None:
 
 
 def next_steps(
-    platform: Platform, namespace: str, api_host: Optional[str], manager_host: Optional[str]
+    platform: Platform,
+    namespace: str,
+    api_host: Optional[str],
+    manager_host: Optional[str],
+    tls: bool,
 ) -> str:
     """The commands the final panel shows, for the client the platform's users have."""
     if platform is Platform.openshift:
@@ -131,10 +115,13 @@ def next_steps(
 📊 KEDA status (if enabled):
    oc get scaledobject -n {namespace}"""
     ingress = f"\n   kubectl get ingress -n {namespace}" if api_host or manager_host else ""
-    api = api_host or f"kubectl port-forward -n {namespace} svc/reflowfy-api 8000:8000"
-    manager = (
-        manager_host or f"kubectl port-forward -n {namespace} svc/reflowfy-reflow-manager 8001:8001"
-    )
+    scheme = "https" if tls else "http"
+    api = f"kubectl port-forward -n {namespace} svc/reflowfy-api 8000:8000"
+    if api_host:
+        api = f"{scheme}://{api_host}"
+    manager = f"kubectl port-forward -n {namespace} svc/reflowfy-reflow-manager 8001:8001"
+    if manager_host:
+        manager = f"{scheme}://{manager_host}"
     return f"""📋 Check status:
    kubectl get pods -n {namespace}{ingress}
 
@@ -672,7 +659,7 @@ def register(app: typer.Typer) -> None:
         cmd, secret_values = split_secrets(cmd)
         console.print("\n📋 [bold]Helm Command:[/bold]")
         shown = cmd + (["-f", "<secret values file>"] if secret_values else [])
-        console.print(" \\\n  ".join(_masked(shown)), style="cyan")
+        console.print(" \\\n  ".join(shown), style="cyan")
 
         require_tool("helm", "deploy the charts")
         console.print("\n🔧 Running Helm upgrade...", style="yellow")
@@ -701,7 +688,7 @@ def register(app: typer.Typer) -> None:
                 f"""
 🎉 Deployment Complete!
 
-{next_steps(platform, namespace, api_host, manager_host)}
+{next_steps(platform, namespace, api_host, manager_host, tls=bool(ingress_tls_secret))}
 """,
                 style="bold green",
             )

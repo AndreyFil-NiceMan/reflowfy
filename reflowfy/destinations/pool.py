@@ -231,6 +231,10 @@ class ConnectionPool:
         else:
             await self._close_entry(entry)
 
+    def forget_health(self, key: Optional[str]) -> None:
+        """Drop ``key``'s cached healthy result: a send to it just failed."""
+        (self._delegate() or self)._health.pop(key or "", None)
+
     def _take_idle(self) -> List[_Entry]:
         """Unregister the connections unused for ``idle_seconds``; returns them, to close."""
         if self.idle_seconds is None:

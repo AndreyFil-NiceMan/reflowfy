@@ -11,7 +11,7 @@ from reflowfy.store.insert_missing import insert_missing
 from reflowfy.store.models import Execution, Job, RateLimitState
 from reflowfy.store.states import ExecutionState, JobState
 from reflowfy.observability.logging import get_logger
-from reflowfy.store.token_bucket import record_bucket_key, refill, utc_now
+from reflowfy.store.token_bucket import accrue, database_now, record_bucket_key, utc_now
 
 logger = get_logger(__name__)
 
@@ -41,27 +41,18 @@ class RateLimiter:
     no token is taken and no bucket row is written.
     """
 
-    def __init__(self, db_session: Session, default_rate: Optional[float] = None):
+    def __init__(self, db_session: Session):
         """
         Initialize rate limiter.
 
         Args:
             db_session: SQLAlchemy database session
-            default_rate: Rate (jobs per minute) for a call that passes none; None
-                (the default) leaves such calls unlimited.
         """
         self.db = db_session
-        self.default_rate = default_rate
 
-    def delete_bucket(self, key: str) -> int:
-        """Remove a bucket (its execution ended). Returns the rows deleted (0 or 1)."""
-        deleted = (
-            self.db.query(RateLimitState)
-            .filter(RateLimitState.pipeline_name == key)
-            .delete(synchronize_session=False)
-        )
-        self.db.commit()
-        return deleted
+    def _now(self) -> datetime:
+        """The clock every bucket is kept by: the database's, shared by all hosts."""
+        return database_now(self.db)
 
     def delete_buckets_if_ended(self, execution_id: str, keys: Sequence[str]) -> int:
         """Delete these buckets only while the execution is in a terminal state.
@@ -99,7 +90,7 @@ class RateLimiter:
         limit can be put back.
         """
         refill_rate = self._tokens_per_second(rate_per_minute)
-        now = utc_now()
+        now = self._now()
         if not self._create_state(key, refill_rate, now):
             state = (
                 self.db.query(RateLimitState)
@@ -107,7 +98,9 @@ class RateLimiter:
                 .with_for_update()
                 .one()
             )
-            held = refill(state.tokens, state.last_update, now, state.refill_rate, state.max_tokens)
+            # Read again: getting the row's lock may have taken a while.
+            now = self._now()
+            held = accrue(state, now).tokens
             state.refill_rate = refill_rate
             state.max_tokens = max(1.0, refill_rate)
             state.tokens = min(held, state.max_tokens)
@@ -148,7 +141,7 @@ class RateLimiter:
             pipeline_name: Pipeline name
             rate_limit: Rate limit in jobs per minute
         """
-        if self._create_state(pipeline_name, self._tokens_per_second(rate_limit), utc_now()):
+        if self._create_state(pipeline_name, self._tokens_per_second(rate_limit), self._now()):
             self.db.commit()
         return (
             self.db.query(RateLimitState)
@@ -204,23 +197,19 @@ class RateLimiter:
         Args:
             pipeline_name: Pipeline name
             count: Number of tokens to consume
-            rate_limit: Optional override rate limit (jobs per minute)
+            rate_limit: Rate limit (jobs per minute); None = unlimited
 
         Returns:
             True if tokens were consumed, False if not enough tokens
         """
-        effective_rate = rate_limit if rate_limit is not None else self.default_rate
-        if effective_rate is None:
+        if rate_limit is None:
             return True  # unlimited
 
         # Get state with row-level lock to prevent concurrent consumption
-        state = self._get_state_with_lock(pipeline_name, effective_rate)
+        state = self._get_state_with_lock(pipeline_name, rate_limit)
 
         # Calculate how many tokens should have been added
-        now = utc_now()
-        new_tokens = refill(
-            state.tokens, state.last_update, now, state.refill_rate, state.max_tokens
-        )
+        new_tokens, now, stepped_back = accrue(state, self._now())
 
         if new_tokens >= count:
             # Only update state when we actually consume a token
@@ -228,6 +217,11 @@ class RateLimiter:
             state.last_update = now
             self.db.commit()
             return True
+
+        if stepped_back:
+            state.last_update = now
+            self.db.commit()
+            return False
 
         # Release the lock without changes
         self.db.rollback()
@@ -247,7 +241,7 @@ class RateLimiter:
 
         Args:
             pipeline_name: Pipeline name
-            rate_limit: Optional override rate limit (jobs per minute)
+            rate_limit: Rate limit (jobs per minute); None = unlimited
             max_wait: Maximum time to wait for a token (seconds). Default 300s,
                 which covers the slowest useful rate of 1 job/minute.
 
@@ -255,16 +249,15 @@ class RateLimiter:
             True if token was acquired, False if timed out
         """
         start_time = time.time()
-        effective_rate = rate_limit if rate_limit is not None else self.default_rate
-        if effective_rate is None:
+        if rate_limit is None:
             return True  # unlimited
 
         # Calculate how long to wait between tokens
-        wait_per_token = 1.0 / self._tokens_per_second(effective_rate)
+        wait_per_token = 1.0 / self._tokens_per_second(rate_limit)
 
         while True:
             # Try to consume a token
-            if self.consume_tokens(pipeline_name, 1, effective_rate):
+            if self.consume_tokens(pipeline_name, 1, rate_limit):
                 return True
 
             # Check if we've exceeded max wait time
@@ -352,8 +345,6 @@ def resolve_record_rate_limit(
 
 
 # ----- changing a running execution's rates -------------------------------------------
-
-RATE_FIELDS = ("rate_limit", "record_rate_limit")
 
 
 class RateChangeRefused(Exception):

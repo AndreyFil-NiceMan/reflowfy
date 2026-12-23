@@ -101,7 +101,7 @@ unit = [
 ]
 e2e = ["tests/e2e/test_reflow_manager.py::TestCrashRecovery::test_a_jobs_table_from_before_the_dispatch_indexes_gets_them"]
 e2e_dist = ["tests/e2e_distributed/test_abstract_pipelines.py::TestChaos::test_a_run_the_supervisor_took_over_is_handed_over_too", "tests/e2e_distributed/test_ui_gateway.py::test_the_deployments_manager_built_every_index_the_console_reads_through", "tests/e2e_distributed/test_ui_gateway.py::test_a_jobs_table_from_before_the_dispatch_indexes_gets_them"]
-e2e_exempt = { "reflowfy/reflow_manager/supervisor.py:100" = "only distributed mode has a supervisor, and the e2e stack is local; unit-tested (test_a_run_taken_over_is_handed_over_when_the_manager_stops)" }
+e2e_exempt = { "reflowfy/reflow_manager/supervisor.py:157" = "only distributed mode takes over a dispatch loop, and the e2e stack is local; unit-tested (test_a_run_taken_over_is_handed_over_when_the_manager_stops)" }
 
 [cover.observability]
 none = "the supervisor's dispatch_recovered, stop_runs' runs_handed_over and the builder's index_built already tell each of these"

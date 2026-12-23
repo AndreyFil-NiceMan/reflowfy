@@ -29,6 +29,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
+import reflowfy.reflow_manager.lease_keeper as lease_keeper
 import reflowfy.reflow_manager.drive_loop as loop_mod
 import reflowfy.reflow_manager.pipeline_runner as runner_mod
 from reflowfy.core.abstract_pipeline import AbstractPipeline
@@ -39,6 +40,7 @@ from reflowfy.observability import metrics
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
+from reflowfy.store import token_bucket
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner, _PlanLease
 
@@ -383,30 +385,6 @@ def test_resume_in_local_mode_requeues_jobs_that_died_with_the_process(db, regis
     assert _exec(db).state == "completed"
 
 
-def test_a_resume_leaves_the_jobs_of_a_live_local_loop_alone(db, registry, monkeypatch):
-    """They were requeued before the lease was won: the job still running was sent twice."""
-    _execution(db, driver_id="live", driver_heartbeat_at=_now())
-    running = _add_jobs(db, 1, state="running", updated_at=_now())
-    dispatcher = _LocalDispatcher(db)
-    runner = _runner(db, dispatcher)
-    seen: List[str] = []
-
-    async def wait(_seconds: float) -> bool:
-        if not seen:  # standing by: the live loop still runs the job
-            seen.append(_states(db)[running[0]])
-            db.query(Job).update({"state": "completed"})
-            db.query(Execution).update({"driver_id": None, "driver_heartbeat_at": None})
-            db.commit()
-        return False
-
-    monkeypatch.setattr(loop_mod, "_wait_unless_stopping", wait)
-    runner.resume_execution("e")
-
-    assert seen == ["running"]
-    assert dispatcher.sent == []
-    assert _exec(db).state == "completed"
-
-
 class _SlowLocal(_LocalDispatcher):
     """One job that outlasts the lease; ``during`` looks at the row meanwhile."""
 
@@ -454,7 +432,7 @@ def test_a_failed_lease_renewal_is_logged_and_tried_again(db, registry, monkeypa
             loop.call_soon_threadsafe(renewed.set)
             return True
 
-    monkeypatch.setattr(loop_mod, "ExecutionManager", _Flaky)
+    monkeypatch.setattr(lease_keeper, "ExecutionManager", _Flaky)
 
     async def during() -> None:
         nonlocal loop
@@ -1694,7 +1672,7 @@ def test_scheduled_dispatch_wakes_at_refill_without_polling_extra_columns(db, mo
     _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=5.0)
     _add_jobs(db, 1)
     clock = _now()
-    monkeypatch.setattr(loop_mod, "utc_now", lambda: clock)
+    monkeypatch.setattr(token_bucket, "utc_now", lambda: clock)
     db.add(
         RateLimitState(
             pipeline_name="p:e:records",
@@ -1762,7 +1740,7 @@ def test_one_rpm_checks_controls_without_scanning_jobs_between_tokens(db, monkey
     utc_start = _now()
     start = clock.now
     monkeypatch.setattr(
-        loop_mod, "utc_now", lambda: utc_start + timedelta(seconds=clock.now - start)
+        token_bucket, "utc_now", lambda: utc_start + timedelta(seconds=clock.now - start)
     )
     _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=1)
     _add_jobs(db, 1)

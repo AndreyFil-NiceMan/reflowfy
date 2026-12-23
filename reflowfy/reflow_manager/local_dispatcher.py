@@ -1,6 +1,7 @@
 """Local job dispatcher for ReflowManager."""
 
 import logging
+import threading
 from typing import TYPE_CHECKING, Dict, Any, List, Optional
 
 
@@ -11,12 +12,16 @@ from reflowfy.reflow_manager.dispatcher import (
     OnSent,
     ShouldStop,
 )
-from reflowfy.reflow_manager.rate_limiter import RateLimiter
 
 if TYPE_CHECKING:
     from reflowfy.worker.executor import WorkerExecutor
 
 logger = logging.getLogger(__name__)
+
+# Local runs executing jobs at once in this process; the others wait their turn. Each has
+# a database pool of its own, and every open run has a thread, however many there are.
+LOCAL_RUNS_EXECUTING = 40
+_executing = threading.BoundedSemaphore(LOCAL_RUNS_EXECUTING)
 
 
 class LocalDispatcher(BaseDispatcher):
@@ -35,9 +40,6 @@ class LocalDispatcher(BaseDispatcher):
     belongs to the loop that started it.
     """
 
-    def __init__(self, rate_limiter: RateLimiter, db_session: Any = None):
-        super().__init__(rate_limiter)
-
     def _create_executor(self) -> "WorkerExecutor":
         """Create a fresh WorkerExecutor instance."""
         from reflowfy.worker.executor import WorkerExecutor
@@ -54,6 +56,22 @@ class LocalDispatcher(BaseDispatcher):
         on_unsendable: Optional[Any] = None,  # nothing is serialized locally: never unsendable
     ) -> int:
         """Dispatch batch locally with rate limiting and a fresh executor."""
+        while not _executing.acquire(timeout=1):
+            if should_stop and should_stop():
+                return 0
+        try:
+            return await self._execute(jobs, pipeline_name, rate_limit, on_sent, should_stop)
+        finally:
+            _executing.release()
+
+    async def _execute(
+        self,
+        jobs: List[Dict[str, Any]],
+        pipeline_name: str,
+        rate_limit: Optional[float],
+        on_sent: Optional[OnSent],
+        should_stop: Optional[ShouldStop],
+    ) -> int:
         executor = self._create_executor()
         open_loop_pool()  # kept across this execution's batches; close() closes it
         dispatched = 0

@@ -6,6 +6,7 @@ worker: stats, logs, the metric, and a job that stops when its execution ends mi
 """
 
 import asyncio
+import json
 import logging
 from datetime import timedelta
 from types import SimpleNamespace
@@ -662,8 +663,8 @@ async def test_a_per_record_api_destination_pays_each_request_once(monkeypatch) 
     dest = ApiDestination(url="http://x/items", per_record=True, retry_config=_NO_WAIT)
     calls: List[Any] = []
 
-    async def request(url: str, body: Any, params: Any, headers: Any = None) -> None:
-        calls.append(body)
+    async def request(built: Any) -> None:
+        calls.append(built.body)
         if len(calls) == 2:
             raise DestinationError("api", "HTTP 503")
 
@@ -1542,8 +1543,8 @@ async def test_api_progress_only_after_success(monkeypatch, caplog):
     dest.send_concurrency = 1
     attempts = []
 
-    async def request(url, body, params, headers=None):
-        attempts.append(body["id"])
+    async def request(built):
+        attempts.append(json.loads(built.body.content)["id"])
         if len(attempts) == 1:
             raise DestinationError("api", "HTTP 503")
 
@@ -1587,8 +1588,8 @@ async def test_hook_skips_failed_requests_and_does_not_leak(monkeypatch):
     dest = ApiDestination(url="http://x/items", per_record=True, retry_config=_NO_WAIT)
     dest.send_concurrency = 1
 
-    async def request(url, body, params, headers=None):
-        attempts.append(body["id"])
+    async def request(built):
+        attempts.append(json.loads(built.body.content)["id"])
         if len(attempts) == 1:
             raise DestinationError("api", "HTTP 503")
 
@@ -1645,7 +1646,8 @@ async def test_first_failure_interrupts_pending_payments_but_drains_active_reque
                 blocked.set()
                 await asyncio.Event().wait()
 
-    async def request(url, body, params, headers=None):
+    async def request(built):
+        body = json.loads(built.body.content)
         started.append(body)
         await blocked.wait()
         if body == 1:

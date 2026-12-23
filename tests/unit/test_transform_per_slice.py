@@ -130,11 +130,10 @@ async def test_only_the_slice_being_sent_is_transformed(db, db_file, monkeypatch
 
 
 async def test_a_crash_mid_slice_transforms_and_sends_that_slice_again(db, db_file, monkeypatch):
-    out = _Sent(fail_after=7, error=SystemExit())
+    out = _Sent(fail_after=7, error=parking_tests.WORKER_DIES)
     _use(monkeypatch, out, [enlarge])
     await _run(db_file, _payload())
-    with pytest.raises(SystemExit):
-        await _run(db_file, _payload())
+    await parking_tests._dies(out, _run(db_file, _payload()))
     job = _job(db)
     assert job.parked_sent == 5
     job.state = "pending"  # the lease sweep
@@ -238,11 +237,10 @@ async def test_a_job_dropped_in_its_first_slice_sends_and_starts_nothing(db, db_
 
 
 async def test_the_starts_of_every_slice_are_saved_once(db, db_file, monkeypatch):
-    out = _Sent(fail_after=7, error=SystemExit())
+    out = _Sent(fail_after=7, error=parking_tests.WORKER_DIES)
     _use(monkeypatch, out, [_dropping(99)])
     await _run(db_file, _payload())
-    with pytest.raises(SystemExit):
-        await _run(db_file, _payload())
+    await parking_tests._dies(out, _run(db_file, _payload()))
     _job(db).state = "pending"
     db.commit()
     out.fail_after = None
@@ -252,10 +250,9 @@ async def test_the_starts_of_every_slice_are_saved_once(db, db_file, monkeypatch
 
 
 async def test_a_crash_in_the_first_slice_does_not_double_its_starts(db, db_file, monkeypatch):
-    out = _Sent(fail_after=2, error=SystemExit())
+    out = _Sent(fail_after=2, error=parking_tests.WORKER_DIES)
     _use(monkeypatch, out, [_dropping(99)])
-    with pytest.raises(SystemExit):
-        await _run(db_file, _payload())
+    await parking_tests._dies(out, _run(db_file, _payload()))
     job = _job(db)
     assert (job.parked_sent, job.parked_records["starts"]) == (0, [])
     job.state = "pending"

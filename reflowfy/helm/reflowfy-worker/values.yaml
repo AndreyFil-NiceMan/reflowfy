@@ -1,4 +1,7 @@
 parkChunks: false
+# Fail a job that runs longer than this many seconds (0: no limit). Waiting for a rate limit
+# does not count. When its code is stuck in a thread the worker exits and is started again.
+jobTimeoutSeconds: 0
 dbPool:
   size: 2
   maxOverflow: 1

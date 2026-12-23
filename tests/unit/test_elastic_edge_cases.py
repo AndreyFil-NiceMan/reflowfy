@@ -47,11 +47,12 @@ class _Es(_FakeEs):
         body: Optional[Dict[str, Any]] = None,
         size: int = 10,
         scroll: Optional[str] = None,
+        **partial: Any,
     ) -> Dict[str, Any]:
         self.searches += 1
         body = body or {}
         if "aggs" in body:  # range planning's counts
-            return super().search(body=body, index=index)
+            return super().search(body=body, index=index, **partial)
         if scroll is not None:  # classic scroll: no PIT
             hits = [
                 {"_source": {"v": d["v"], "id": d["id"]}, "sort": [d["v"], d["id"]]}
@@ -69,10 +70,10 @@ class _Es(_FakeEs):
             saved = self.docs
             self.docs = [d for d in saved if d["id"] % spec["max"] == spec["id"]]
             try:
-                return super().search(body=body, size=size)
+                return super().search(body=body, size=size, **partial)
             finally:
                 self.docs = saved
-        return super().search(body=body, size=size)
+        return super().search(body=body, size=size, **partial)
 
     def scroll(self, scroll_id: str, scroll: str) -> Dict[str, Any]:
         rest = self.scrolls[scroll_id]

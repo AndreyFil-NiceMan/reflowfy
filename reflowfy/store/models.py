@@ -465,8 +465,10 @@ class PipelineStart(Base):
     parent_job_id: Mapped[str] = mapped_column(String(255), nullable=False)
     pipeline_name: Mapped[str] = mapped_column(String(255), nullable=False)
     params: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
-    # The pushed records for a PushPipeline target; None for any other pipeline.
+    # The pushed records for a PushPipeline target; None for any other pipeline. Cleared
+    # once the child's plan is saved (its jobs carry them), with records_count left.
     records: Mapped[Optional[List[Any]]] = mapped_column(JSON, nullable=True)
+    records_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     depth: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     status: Mapped[str] = mapped_column(
@@ -491,7 +493,10 @@ class PipelineStart(Base):
 
     def to_dict(self) -> Dict[str, Any]:
         """The row without its records (they can be large): their count instead."""
-        return self.summary_dict(len(self.records) if self.records is not None else None)
+        count = self.records_count
+        if count is None and self.records is not None:
+            count = len(self.records)  # not started yet
+        return self.summary_dict(count)
 
     def summary_dict(self, records: Optional[int]) -> Dict[str, Any]:
         """:meth:`to_dict` with the records' count given (read as ``json_array_length``

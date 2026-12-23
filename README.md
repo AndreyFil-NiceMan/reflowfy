@@ -747,6 +747,7 @@ Services are configured with environment variables. The ones you are most likely
 | `PIPELINE_START_MAX_RECORDS`, `PIPELINE_START_MAX_DEPTH` | worker | `10000`, `10` | `start_pipeline` limits: records per child run per job, chain depth |
 | `PIPELINE_START_POLL_SECONDS` | manager | `2` | how often child runs asked for by jobs are started |
 | `JOB_HEARTBEAT_SECONDS`, `JOB_RUNNING_LEASE_SECONDS`, `JOB_MAX_ATTEMPTS` | worker, manager | `30`, `300`, `3` | when a job whose worker disappeared is re-run |
+| `JOB_TIMEOUT_SECONDS` | worker | `0` (off) | fail a job that runs longer (waiting for a rate limit does not count); a worker whose code is stuck in a thread exits to be restarted (chart: `worker.jobTimeoutSeconds`) |
 | `LOG_LEVEL`, `LOG_JSON`, `LOG_DESTINATION` | all | `INFO`, `true`, `stdout` | logging (`elastic` / `both` ship to Elasticsearch) |
 | `API_HOST`, `API_PORT` | API | `0.0.0.0`, `8000` | where the API listens |
 

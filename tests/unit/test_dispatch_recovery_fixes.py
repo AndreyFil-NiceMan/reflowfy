@@ -354,10 +354,18 @@ class _CancellingDest:
         return True
 
     async def send_with_retry(self, records, params):
-        raise asyncio.CancelledError  # pod terminated mid-write
+        await asyncio.sleep(30)  # the pod is terminated mid-write
 
     async def close(self):
         pass
+
+
+async def _cancelled_in(work: Any, seconds: float) -> None:
+    """Cancel ``work`` from outside after ``seconds``, as a worker's shutdown does."""
+    task = asyncio.ensure_future(work)
+    await asyncio.sleep(seconds)
+    task.cancel()
+    await task
 
 
 def _register(monkeypatch, destination: Any) -> None:
@@ -386,7 +394,7 @@ async def test_claim_released_when_job_cancelled(monkeypatch):
     monkeypatch.setattr(ex, "_update_job_in_db", AsyncMock())
 
     with pytest.raises(asyncio.CancelledError):
-        await ex.execute_job(_payload(dedup=True))
+        await asyncio.wait_for(_cancelled_in(ex.execute_job(_payload(dedup=True)), 0.2), 5)
 
     released.assert_awaited_once()
 

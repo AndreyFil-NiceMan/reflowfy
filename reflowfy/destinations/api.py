@@ -1,8 +1,29 @@
 """API destination for webhooks and REST endpoints."""
 
 import asyncio
+import contextlib
+import functools
 import json
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Union, cast
+import logging
+import os
+import re
+import ssl
+from contextvars import ContextVar
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+    cast,
+)
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -14,9 +35,17 @@ from reflowfy.core.http_errors import (
     log_response_body,
     retry_after_seconds,
 )
-from reflowfy.core.record_rate import current_pacer, observing_sends, pay_once, report_sent
-from reflowfy.destinations.delivered import mark_written, still_to_send
-from reflowfy.core.record_templates import PLACEHOLDER, fill, fill_value, has_placeholders
+from reflowfy.core.record_rate import observing_sends, pay_once, report_sent
+from reflowfy.core.retry import destination_defaults, retry_async
+from reflowfy.destinations.delivered import in_one_send, mark_written, still_to_send
+from reflowfy.core.record_templates import (
+    PLACEHOLDER,
+    TemplateError,
+    fill,
+    fill_value,
+    has_placeholders,
+    json_problem,
+)
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.http_auth import build_auth_headers, check_auth_type
@@ -54,11 +83,57 @@ def _refuse_placeholders(url: str, params: Optional[Dict[str, Any]], headers: An
             )
 
 
+TOTAL_TIMEOUT_FACTOR = 5
+"""A request may take at most this many ``timeout``\\ s in all, its answer read.
+
+httpx applies ``timeout`` to each step on the socket: connecting, a proxy's CONNECT, the
+TLS handshake, writing the body, and each read of the answer. The first four and the wait
+for the answer's first bytes fit in five, so a slow upload that ``timeout`` allows is
+never cut short here; only an answer that trickles in is (each read of it succeeds, so
+nothing else ever ends it).
+"""
+
+HEALTH_PROBE_TIMEOUT = 5.0
+"""Seconds each step of a health probe may take."""
+
+HEALTH_PROBE_DEADLINE = 10.0
+"""Seconds one health probe may take in all."""
+
+
+class _Body(NamedTuple):
+    """A request body as it goes on the wire."""
+
+    content: Optional[bytes]
+    is_json: bool
+    #: A large body's value, encoded again when its request is sent (``content`` is None):
+    #: a job of 200 records of 5 MB would hold another GB of encoded bodies until its end.
+    value: Any = None
+
+    async def bytes_to_send(self) -> Optional[bytes]:
+        if self.value is None:
+            return self.content
+        return (await asyncio.to_thread(_encode_body, self.value)).content
+
+
+KEEP_ENCODED_BYTES = 64 * 1024
+"""A per-record body up to this size stays encoded from the check until it is sent."""
+
+
+def _encode_body(body: Any) -> _Body:
+    """``dict``/``list``/scalar → JSON, as httpx's own ``json=`` writes it; str/bytes → raw."""
+    if body is None or isinstance(body, bytes):
+        return _Body(body, False)
+    if isinstance(body, str):
+        return _Body(body.encode("utf-8"), False)
+    text = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return _Body(text.encode("utf-8"), True)
+
+
 class _Request(NamedTuple):
-    """One per-record request, fully built before anything is sent."""
+    """One request, fully built before anything is sent."""
 
     url: str
-    payload: Any
+    body: _Body
     params: Optional[Dict[str, Any]]
     headers: Optional[Dict[str, str]]
 
@@ -72,6 +147,67 @@ def wire_headers(headers: Mapping[str, str]) -> Dict[bytes, bytes]:
     leaves an ASCII value as it was.
     """
     return {name.encode("utf-8"): value.encode("utf-8") for name, value in headers.items()}
+
+
+# The answers (status and headers) the request running in this context has received, kept
+# by the client's response hook: httpx drops them when reading the body then fails.
+_answers: ContextVar[Optional[List[httpx.Response]]] = ContextVar(
+    "reflowfy_api_answers", default=None
+)
+
+
+async def _keep_answer(response: httpx.Response) -> None:
+    answers = _answers.get()
+    if answers is not None:
+        answers.append(response)
+
+
+async def _answered(
+    call: Awaitable[httpx.Response], deadline: Optional[float]
+) -> Tuple[httpx.Response, Optional[Exception]]:
+    """The answer to ``call``, and what broke its body, if anything did.
+
+    The status is the server's decision, already made when the body stalls, is cut off or
+    cannot be decoded. Without an answer the error is raised, a call over ``deadline``
+    seconds as ``httpx.ReadTimeout``.
+    """
+    answers: List[httpx.Response] = []
+    token = _answers.set(answers)
+    try:
+        return await asyncio.wait_for(call, deadline), None
+    except Exception as e:
+        if answers:
+            return answers[-1], e
+        if isinstance(e, asyncio.TimeoutError):
+            raise httpx.ReadTimeout(f"no complete answer within {deadline:g}s") from None
+        raise
+    finally:
+        _answers.reset(token)
+
+
+@functools.lru_cache(maxsize=4)
+def _ssl_context(cert_file: Optional[str], cert_dir: Optional[str]) -> ssl.SSLContext:
+    """httpx's default TLS settings, loaded once per process and CA setting.
+
+    Loading the CA bundle costs ~20 ms on the event loop and ~1.3 MB, per client. The
+    arguments are what ``httpx.create_ssl_context`` reads from the environment.
+    """
+    return httpx.create_ssl_context()
+
+
+def _path_value(value: Any) -> str:
+    """A ``{field}`` of a URL's host or path, URL-encoded."""
+    if value is None:
+        raise ValueError("is None")
+    text = str(value)
+    if not text:
+        raise ValueError("is empty")  # /users/{id} would write to /users/
+    return quote(text, safe="")
+
+
+def _host_has_placeholder(url: str) -> bool:
+    _, found, rest = url.partition("://")
+    return has_placeholders(re.split("[/?#]", rest if found else url, maxsplit=1)[0])
 
 
 def origin(url: str) -> str:
@@ -145,7 +281,10 @@ class ApiDestination(BaseDestination):
                 raises, fails the job before its first request.
             auth_type: ``"bearer"``, ``"apikey"``, or ``"basic"``.
             auth_token: Credential. For ``"basic"`` pass ``"user:password"``.
-            timeout: Request timeout in seconds.
+            timeout: Seconds each step of a request may take: connecting, sending the
+                body, each read of the answer. A whole request may take at most five
+                times that (:data:`TOTAL_TIMEOUT_FACTOR`), so an answer that trickles in
+                cannot hold the job for ever.
             params: URL query parameters appended to every request. In
                 per-record mode a value may hold ``{field}`` placeholders filled
                 from each record: ``"{field}"`` alone passes the record's value
@@ -224,6 +363,8 @@ class ApiDestination(BaseDestination):
         # A function is not config: its repr is an address (like Kafka's headers=).
         self._headers_fn = headers_fn
         self._client: Optional[httpx.AsyncClient] = None
+        self._client_replaced = False
+        self._body_error_logged = False
 
     def _client_headers(self) -> Dict[str, str]:
         """Headers every request carries: the static ones, plus auth.
@@ -256,13 +397,17 @@ class ApiDestination(BaseDestination):
         return self.send_concurrency or default_record_concurrency()
 
     def _new_client(self) -> httpx.AsyncClient:
-        # Enough kept-alive connections for every request in flight: httpx keeps 20
-        # by default, and above that each request opens (and drops) a connection.
-        size = max(self._concurrency(), 20)
         return httpx.AsyncClient(
             headers=wire_headers(self._client_headers()),
             timeout=self.config["timeout"],
-            limits=httpx.Limits(max_connections=max(size, 100), max_keepalive_connections=size),
+            # The first job to reach a host builds the client every later one shares, so
+            # no job's size may limit it: requests in flight are capped by each job.
+            limits=httpx.Limits(max_connections=None, max_keepalive_connections=None),
+            verify=_ssl_context(os.getenv("SSL_CERT_FILE"), os.getenv("SSL_CERT_DIR")),
+            # Accepts none: a session cookie one record's credentials were given would go
+            # out with the next record's, and the server may follow the cookie.
+            cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
+            event_hooks={"response": [_keep_answer]},
         )
 
     async def _get_client(self) -> httpx.AsyncClient:
@@ -299,7 +444,12 @@ class ApiDestination(BaseDestination):
             return
         if self.config.get("body") is None and records:
             self._warn_no_body(len(records))
-        await self._request(self.config["url"], self.config.get("body"), self.config.get("params"))
+        try:
+            body = await asyncio.to_thread(_encode_body, self.config.get("body"))
+        except (TypeError, ValueError) as e:
+            # The type only: the message can hold record values.
+            raise PermanentDestinationError("api", f"Invalid request: {type(e).__name__}", e)
+        await self._request(_Request(self.config["url"], body, self.config.get("params"), None))
 
     def _warn_no_body(self, count: int) -> None:
         """Say once that the job's records are not in the request: a forgotten ``body=`` or
@@ -322,57 +472,68 @@ class ApiDestination(BaseDestination):
     ) -> None:
         """One request per record, many in flight; the first failure stops the rest.
 
-        Every request is built first, so a record whose URL, params or headers cannot
-        be filled fails the job (a ValueError, not retried) before anything is sent.
-        After a failure no new request starts, but the ones in flight are let finish
-        (cancelling one the server already got would leave it unmarked, and a retry
-        would send it again); then the first failure is raised.
+        Every request is built first, body included (in a thread: a large job takes
+        seconds), so a record whose request cannot be built fails the job (a ValueError,
+        not retried) before anything is sent.
+
+        Each request has its own retries (``retry_config``): shared by the whole job,
+        three attempts were used up by three records' one-off errors, however many records
+        the job had. Once a request has failed for good no new one starts, and those
+        waiting (for a token, a slot or a retry) stop; the ones on the wire finish, since
+        cancelling one the server already got would leave it unmarked. Then the first
+        failure is raised.
         """
-        requests = self._build_requests(records)
+        requests = await asyncio.to_thread(self._build_requests, records)
         total = len(requests)
         concurrency = self._concurrency()
-
         budget = self.connection_pool.requests if self.connection_pool is not None else None
-
-        # On a retry, only the requests the failed attempt did not complete.
+        # A bare send() is one attempt: send_with_retry is what retries.
+        retry = self.retry_config if in_one_send(self) else None
         pending = still_to_send(self, total, "api_destination")
 
         failures: List[DestinationError] = []
-        # Only token waiters may be interrupted. A request already on the wire must
-        # settle and be marked written before retrying the remaining requests.
-        waiting: set[asyncio.Task[None]] = set()
+        # The tasks whose request is not on the wire right now, which a failure may stop.
+        waiting: Set["asyncio.Task[Any]"] = set()
+        stopped: Set["asyncio.Task[Any]"] = set()
+        tried: Set[int] = set()
+        retried: Set[int] = set()
+
+        async def deliver(index: int, task: "asyncio.Task[Any]") -> None:
+            # The record rate limit, if any: one token per request, its first attempt only.
+            await pay_once(index)
+
+            async def attempt() -> None:
+                # A record destination's limit covers all its destinations together.
+                async with budget if budget is not None else contextlib.nullcontext():
+                    (retried if index in tried else tried).add(index)
+                    waiting.discard(task)
+                    try:
+                        await self._request(requests[index])
+                    finally:
+                        waiting.add(task)
+
+            await retry_async(
+                attempt,
+                retry,
+                step=f"destination:{type(self).__name__}",
+                defaults=destination_defaults,
+                log_level=logging.DEBUG,  # per record; summed up below
+            )
+            waiting.discard(task)
+            mark_written(self, index)
+            if observing_sends():
+                await report_sent(self, [records[index]], metadata)
 
         async def send_one(_: int, index: int) -> None:
             if failures:
                 return
-            request = requests[index]
-            # The record rate limit, if any: one token per request, its first attempt only.
-            if current_pacer() is not None:
-                payment = asyncio.create_task(pay_once(index))
-                waiting.add(payment)
-                try:
-                    await payment
-                except asyncio.CancelledError:
-                    if failures and payment.cancelled():
-                        return
-                    raise
-                finally:
-                    waiting.discard(payment)
-                if failures:
-                    return
+            task = cast("asyncio.Task[Any]", asyncio.current_task())
+            waiting.add(task)
             try:
-                if budget is None:
-                    await self._request(
-                        request.url, request.payload, request.params, request.headers
-                    )
-                else:
-                    # A record destination's limit covers all its destinations together.
-                    async with budget:
-                        if failures:
-                            return
-                        await self._request(
-                            request.url, request.payload, request.params, request.headers
-                        )
+                await deliver(index, task)
+            except asyncio.CancelledError:
+                if task not in stopped:
+                    raise
             except DestinationError as e:
                 # Say which record, not what it held (URL and body are record data).
                 # Same class and Retry-After: a 404 stays permanent.
@@ -383,15 +544,30 @@ class ApiDestination(BaseDestination):
                     retry_after=e.retry_after,
                 )
                 failure.__cause__ = e
+                if retry is not None:
+                    failure.retried_by = self
                 failures.append(failure)
+                waiting.discard(task)
+                stopped.update(waiting)
                 for waiter in waiting:
                     waiter.cancel()
-                return
-            mark_written(self, index)
-            if observing_sends():
-                await report_sent(self, [records[index]], metadata)
+            finally:
+                waiting.discard(task)
 
-        await for_each_concurrently(pending, concurrency, send_one)
+        try:
+            await for_each_concurrently(pending, concurrency, send_one)
+        finally:
+            if retried:
+                logger.info(
+                    "api_destination: %d of %d requests were retried",
+                    len(retried),
+                    total,
+                    extra={
+                        "event": "api_requests_retried",
+                        "requests": total,
+                        "requests_retried": len(retried),
+                    },
+                )
         if failures:
             raise failures[0]
         logger.debug(
@@ -425,18 +601,19 @@ class ApiDestination(BaseDestination):
                 elif params_field and params_field in fields:
                     # The field is request metadata, not part of the record sent.
                     payload = {k: v for k, v in fields.items() if k != params_field}
+            try:
+                body = _encode_body(payload)
+            except (TypeError, ValueError) as e:
+                raise ValueError(
+                    f"api_destination: record {index + 1} of {total} is not JSON "
+                    f"serializable: {json_problem(e)}"
+                ) from e
+            if body.content is not payload and len(body.content or b"") > KEEP_ENCODED_BYTES:
+                body = _Body(None, body.is_json, payload)
             requests.append(
                 _Request(
-                    url=fill(
-                        self.config["url"],
-                        record,
-                        owner="api_destination",
-                        what="url",
-                        index=index,
-                        total=total,
-                        encode=lambda text: quote(text, safe=""),
-                    ),
-                    payload=payload,
+                    url=self._record_url(record, index, total),
+                    body=body,
                     params=self._record_params(record, index, total),
                     headers=self._record_headers(record, index, total),
                 )
@@ -456,6 +633,38 @@ class ApiDestination(BaseDestination):
                 extra={"event": "api_params_field_unmatched", "records": total},
             )
         return requests
+
+    def _record_url(self, record: Any, index: int, total: int) -> str:
+        """``config["url"]`` filled from ``record``, still naming the resource it was written for.
+
+        A None, ``.`` or ``..`` in the path would write somewhere else: ``/users/{id}/notes``
+        became ``/users/None/notes``, or ``/notes`` once the client resolved the dots.
+        """
+        template: str = self.config["url"]
+        if "{" not in template:
+            return template
+
+        def filled(text: str, encode: Callable[[Any], str]) -> str:
+            return fill(
+                text,
+                record,
+                owner="api_destination",
+                what="url",
+                index=index,
+                total=total,
+                encode=encode,
+            )
+
+        path, mark, query = template.partition("?")
+        path_url = filled(path, _path_value)
+        # Values are encoded ("/" too), so the segments are the template's own.
+        for written, segment in zip(path.split("/"), path_url.split("/")):
+            if segment in (".", "..") and segment != written:
+                raise TemplateError(
+                    f"api_destination: url path segment {written} is {segment!r} on record "
+                    f"{index + 1} of {total}, which would change the path"
+                )
+        return path_url + mark + filled(query, lambda value: quote(str(value), safe=""))
 
     def _record_headers(self, record: Any, index: int, total: int) -> Optional[Dict[str, str]]:
         """This request's own headers: filled templates, then the function's (which win)."""
@@ -535,34 +744,52 @@ class ApiDestination(BaseDestination):
             params = merged
         return params
 
-    async def _request(
-        self,
-        url: str,
-        body: Any,
-        params: Optional[Dict[str, Any]],
-        headers: Optional[Dict[str, str]] = None,
-    ) -> None:
-        """Issue one request; ``body`` follows the dict/list → JSON, str/bytes → raw rule.
+    async def _request(self, request: _Request) -> None:
+        """Issue one request, built and encoded already.
+
+        The status decides. A 2xx is written even when its body then stalls, is cut off
+        or cannot be decoded: sending the record again would write it twice.
 
         Raises:
             PermanentDestinationError: a 4xx other than 408/425/429 (not retried).
             DestinationError: any other failure; a 429/503 carries its Retry-After.
         """
         client = await self._get_client()
-        method = self.config["method"]
-
-        extra: Dict[str, Any] = {"params": params}
-        if headers:
-            # Only this request's own; the client has the rest.
-            extra["headers"] = wire_headers(headers)
+        # Only this request's own; the client has the rest.
+        own = dict(request.headers or {})
+        if request.body.is_json and not any(
+            name.lower() == "content-type" for name in (*self.config["headers"], *own)
+        ):
+            own["Content-Type"] = "application/json"
+        extra: Dict[str, Any] = {"headers": wire_headers(own)} if own else {}
+        content = await request.body.bytes_to_send()
+        timeout: Optional[float] = self.config["timeout"]
         try:
-            if body is None:
-                response = await client.request(method, url, **extra)
-            elif isinstance(body, (str, bytes)):
-                response = await client.request(method, url, content=body, **extra)
-            else:
-                response = await client.request(method, url, json=body, **extra)
+            response, body_error = await _answered(
+                client.request(
+                    self.config["method"],
+                    request.url,
+                    content=content,
+                    params=request.params,
+                    **extra,
+                ),
+                None if timeout is None else timeout * TOTAL_TIMEOUT_FACTOR,
+            )
             response.raise_for_status()
+            if body_error is not None and not self._body_error_logged:
+                self._body_error_logged = True  # once per job, not per record
+                logger.warning(
+                    "API destination %s answered HTTP %d but its body could not be read (%s): "
+                    "counted as written",
+                    origin(request.url),
+                    response.status_code,
+                    type(body_error).__name__,
+                    extra={
+                        "event": "api_response_body_error",
+                        "status_code": response.status_code,
+                        "error_type": type(body_error).__name__,
+                    },
+                )
         except httpx.HTTPStatusError as e:
             # The status, type and size — never the body, which can echo the request
             # (record values) and be any size. It goes to a debug log, truncated.
@@ -586,13 +813,12 @@ class ApiDestination(BaseDestination):
                 "api", f"Invalid request: {type(e).__name__}", e
             ) from None
         except httpx.RequestError as e:
-            if isinstance(e, httpx.TransportError) and self._used_pool is not None:
-                # The connection may be what broke: the next attempt gets a new client.
-                await self._used_pool.evict(self._connection_key(), client)
+            if isinstance(e, httpx.TransportError):
+                await self._drop_client(client)
             # The type always: a timeout's message is empty ("Request failed: ").
             detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
             # The host, never the path or query (record values, tokens).
-            raise DestinationError("api", f"Request failed: {detail} (to {origin(url)})", e)
+            raise DestinationError("api", f"Request failed: {detail} (to {origin(request.url)})", e)
         except (ValueError, TypeError) as e:
             # A request httpx cannot build (a header it cannot encode, a bad URL) fails the
             # same way every time: not retried. The type only — the message can hold record
@@ -600,6 +826,18 @@ class ApiDestination(BaseDestination):
             raise PermanentDestinationError("api", f"Invalid request: {type(e).__name__}", e)
         except Exception as e:
             raise DestinationError("api", f"Unexpected error: {e}", e)
+
+    async def _drop_client(self, client: httpx.AsyncClient) -> None:
+        """After a connection error: the host is probed again, and the client replaced once.
+
+        Once per destination: httpx drops the connection that broke by itself, and every
+        replaced client stays open until the job ends.
+        """
+        if self._used_pool is not None:
+            self._used_pool.forget_health(self.health_key())
+            if not self._client_replaced:
+                self._client_replaced = True
+                await self._used_pool.evict(self._connection_key(), client)
 
     health_retry_delay: float = 1.0
     """Seconds between a failed health probe and its one retry."""
@@ -610,9 +848,16 @@ class ApiDestination(BaseDestination):
         One probe per host and client settings (:meth:`health_key`) per worker: a
         healthy result is reused for 30 s by every job. A failed probe is tried once
         more after :attr:`health_retry_delay` before the job fails, so one dropped
-        connection does not fail it.
+        connection does not fail it. A URL whose host holds a ``{field}`` is not probed:
+        the host is only known per record.
         """
         if not self.config.get("health_check_enabled", True):
+            return True
+        if self.config.get("per_record") and _host_has_placeholder(self.config["url"]):
+            logger.debug(
+                "API destination host is filled from each record: nothing to probe",
+                extra={"event": "health_check_skipped"},
+            )
             return True
 
         async def probe_with_retry() -> bool:
@@ -629,10 +874,15 @@ class ApiDestination(BaseDestination):
             # A per-record URL template is probed up to its first placeholder.
             url = self.config["url"].split("{", 1)[0]
             try:
-                response = await client.head(url, timeout=5.0)
+                response, _ = await _answered(
+                    client.head(url, timeout=HEALTH_PROBE_TIMEOUT), HEALTH_PROBE_DEADLINE
+                )
             except Exception:
                 # Some servers refuse HEAD outright; OPTIONS is the second probe.
-                response = await client.request("OPTIONS", url, timeout=5.0)
+                response, _ = await _answered(
+                    client.request("OPTIONS", url, timeout=HEALTH_PROBE_TIMEOUT),
+                    HEALTH_PROBE_DEADLINE,
+                )
             # 501: the server is up and does not implement the probe's method (a stub
             # sink with no HEAD/OPTIONS handler); it used to fail every job.
             if response.status_code < 500 or response.status_code == 501:
@@ -762,15 +1012,20 @@ def api_destination(
 
     Per-record mode needs no ``dedup_identity``: the records are not part of the
     config. Up to 16 requests are in flight at once (``TRANSFORM_CONCURRENCY``; inside a
-    ``@destination(per_record=True)`` its ``concurrency``), so they may land out of order, and a
-    retry (``retry_config``) re-sends the whole job, records already accepted included —
-    make the endpoint idempotent (PUT/upsert) when that matters.
+    ``@destination(per_record=True)`` its ``concurrency``), so they may land out of order. Each
+    request has ``retry_config``'s attempts to itself, and a record already accepted is not
+    sent again within the job. A job that runs again (``job_retry``, ``/retry-failed``)
+    sends every record again: make the endpoint idempotent (PUT/upsert) when that matters.
+    Every request is built before the first is sent, so a record whose body is not JSON, or
+    whose ``None``, ``.`` or ``..`` would change the URL's path, fails the job with nothing
+    written.
 
     Errors: a 4xx other than 408/425/429 raises ``PermanentDestinationError`` and is
     not retried (the request itself is wrong); 5xx, 408/425/429 and connection errors
-    are retried, and a 429/503 ``Retry-After`` is waited out, up to
-    ``retry_config.max_wait_seconds``. Messages name the status, content type and size
-    (``HTTP 404 Not Found (application/json, 812 bytes)``), never the body, which is
+    are retried, and a 429/503 ``Retry-After`` is waited out, within
+    ``retry_config``'s ``min_wait_seconds`` and ``max_wait_seconds``. A 2xx is written, even
+    when its body cannot be read. Cookies are never kept. Messages name the status, content
+    type and size (``HTTP 404 Not Found (application/json, 812 bytes)``), never the body, which is
     logged at debug level only (first 200 characters).
     """
     destination = ApiDestination(

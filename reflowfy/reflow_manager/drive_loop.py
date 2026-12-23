@@ -7,7 +7,6 @@ redelivery". Planning is ``pipeline_runner``; resuming after a crash, ``recovery
 """
 
 import asyncio
-import contextlib
 import logging
 import math
 import os
@@ -16,11 +15,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
-
-
-from sqlalchemy.exc import DBAPIError
-from sqlalchemy.orm import Session
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from reflowfy.execution.record_rate import LEASE_MAX, SINGLE_SLOT_RPM
 from reflowfy.observability import metrics
@@ -30,10 +25,17 @@ from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.rate_scheduler import RateScheduler
 from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, renew_every
+from reflowfy.store.db_errors import TRANSIENT_DB_ERRORS, next_backoff
 from reflowfy.store.models import Job, RateLimitState
 from reflowfy.reflow_manager.rate_limiter import execution_bucket_key
 from reflowfy.store.leases import JobLeases
-from reflowfy.store.token_bucket import RECORDS_SUFFIX, record_bucket_key, refill, utc_now
+from reflowfy.store.token_bucket import (
+    RECORDS_SUFFIX,
+    accrue,
+    database_now,
+    record_bucket_key,
+)
 from reflowfy.store.states import JobState, ExecutionState
 
 logger = logging.getLogger(__name__)
@@ -95,7 +97,8 @@ STALL_WARN_SECONDS = 600.0  # warn when jobs are in flight but none finished thi
 # heartbeats about once a second; another loop (a restarted manager, a second pod,
 # a resume racing a pausing loop) stands by and takes over once the heartbeat is
 # older than this. Must exceed the longest gap between heartbeats — a rate-limit
-# token wait (TOKEN_WAIT_SECONDS) plus one chunk, or one in-process job in local mode.
+# token wait (TOKEN_WAIT_SECONDS) plus one chunk. An in-process job (local mode) can take
+# far longer, so there a thread renews the lease too (lease_keeper.LeaseKeeper).
 DRIVER_LEASE_SECONDS = float(os.getenv("DRIVER_LEASE_SECONDS", "60"))
 
 DRIVER_RETRY_SECONDS = 15.0
@@ -248,11 +251,15 @@ class DriveLoop:
         """
         driver_id = driver_id or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         try:
+            # Whatever the caller read is done with: waiting for the lease can take as long
+            # as the run, and must not hold a pooled connection.
+            self._rollback()
             result: Optional[Tuple[int, int, int]] = _run_async(
                 self._drive_async(execution_id, pipeline_name, effective_rate_limit, driver_id)
             )
             return result
         finally:
+            self._rollback()  # an error may have left the session broken
             try:
                 self.execution_manager.release_driver(execution_id, driver_id)
             except Exception:
@@ -261,6 +268,22 @@ class DriveLoop:
                     exc_info=True,
                     extra={"event": "driver_release_error"},
                 )
+
+    def _rollback(self) -> None:
+        """End the session's transaction, giving its pooled connection back. After an error
+        too: the connection may be gone, and the next query then takes a new one."""
+        try:
+            self.job_manager.db.rollback()
+        except Exception:
+            logger.debug("Rollback failed", exc_info=True, extra={"event": "rollback_error"})
+
+    def _release_connection(self) -> None:
+        """Give the pooled connection back before something slow. A SELECT opens a
+        transaction that holds it until the next commit: ten slow sources took all ten
+        connections, and every other run and request waited for one."""
+        db = self.job_manager.db
+        if db.in_transaction():
+            db.commit()
 
     @bind_log_context("execution_id")
     async def _wait_for_driver_lease(self, execution_id: str, driver_id: str) -> bool:
@@ -278,13 +301,13 @@ class DriveLoop:
                     return True
                 if self._execution_state(execution_id) != ExecutionState.RUNNING:
                     return False
-            except DBAPIError:
+            except TRANSIENT_DB_ERRORS:
                 logger.warning(
                     "Database error claiming the dispatch lease; retrying",
                     exc_info=True,
                     extra={"event": "driver_claim_db_error"},
                 )
-                self.job_manager.db.rollback()
+            self._rollback()  # hold no connection while standing by
             if not announced:
                 logger.info(
                     "Execution is being dispatched by another loop; standing by to "
@@ -304,26 +327,24 @@ class DriveLoop:
         driver_id: str,
     ) -> Optional[Tuple[int, int, int]]:
         """The drive loop. One event loop for the whole execution, so the Kafka
-        producer is created once and closed at the end. None: handed over."""
-        if not await self._wait_for_driver_lease(execution_id, driver_id):
-            if STOPPING.is_set():
-                _hand_over()
-                return None
-            logger.info(
-                "Execution is no longer running; not dispatching",
-                extra={"event": "dispatch_skipped"},
-            )
-            # An ended run's buckets go, as at the end of a loop that drove it (a paused
-            # one keeps them for its resume): the terminal listener may not have run.
-            self._drop_rate_bucket(execution_id, execution_bucket_key(pipeline_name, execution_id))
-            return self._sync_counts_from_db(execution_id)
-        if isinstance(self.dispatcher, LocalDispatcher):
-            self._requeue_orphans(execution_id)
+        producer is created once and closed at the end. None: handed over.
+
+        The lease wait and the rate buckets are inside the retry too: a database error
+        there is as transient as one in a pass."""
         # Execution-scoped key: concurrent executions of one pipeline don't share a bucket.
         rate_limit_key = execution_bucket_key(pipeline_name, execution_id)
-        effective_rate_limit = self._rate_now(execution_id, effective_rate_limit)
-        self._set_job_bucket(rate_limit_key, effective_rate_limit)
-        self._ensure_record_bucket(execution_id, pipeline_name)
+        # Local mode runs each job inside this loop, for as long as the job takes.
+        keeper = (
+            LeaseKeeper(
+                self.execution_manager.db.get_bind(),
+                execution_id,
+                driver_id,
+                renew_every(DRIVER_LEASE_SECONDS),
+            )
+            if isinstance(self.dispatcher, LocalDispatcher)
+            else None
+        )
+        ready = False
         started = time.time()
         # Loop bookkeeping carried between steps.
         track: Dict[str, float] = {
@@ -340,6 +361,23 @@ class DriveLoop:
                     _hand_over()
                     return None
                 try:
+                    if not ready:
+                        if not await self._wait_for_driver_lease(execution_id, driver_id):
+                            if STOPPING.is_set():
+                                _hand_over()
+                                return None
+                            logger.info(
+                                "Execution is no longer running; not dispatching",
+                                extra={"event": "dispatch_skipped"},
+                            )
+                            return self._sync_counts_from_db(execution_id)
+                        if keeper is not None:
+                            keeper.start()
+                            self._requeue_orphans(execution_id)
+                        effective_rate_limit = self._rate_now(execution_id, effective_rate_limit)
+                        self._set_job_bucket(rate_limit_key, effective_rate_limit)
+                        self._ensure_record_bucket(execution_id, pipeline_name)
+                        ready = True
                     result = await self._drive_step(
                         execution_id,
                         pipeline_name,
@@ -348,21 +386,19 @@ class DriveLoop:
                         driver_id,
                         track,
                     )
-                except DBAPIError:
-                    # Postgres went away (restart, failover, idled namespace). The jobs and
+                except TRANSIENT_DB_ERRORS:
+                    # Postgres went away (restart, failover, idled namespace), or had no
+                    # connection free for the whole pool timeout. The jobs and
                     # their states are safe in the database; keep retrying instead of
                     # ending the loop, which left the execution stuck until a manager restart.
-                    db_backoff = min(max(db_backoff * 2, 5.0), 60.0)
+                    db_backoff = next_backoff(db_backoff)
                     logger.warning(
                         "Database error in dispatch loop; retrying in %.0fs",
                         db_backoff,
                         exc_info=True,
                         extra={"event": "dispatch_db_error", "retry_in_s": db_backoff},
                     )
-                    try:
-                        self.job_manager.db.rollback()
-                    except Exception:
-                        pass  # the connection is gone; the next query reconnects
+                    self._rollback()
                     if await _wait_unless_stopping(db_backoff):
                         _hand_over()
                         return None
@@ -372,7 +408,7 @@ class DriveLoop:
                     # the loop failed the run with every job still pending, for good.
                     # Within half the lease, so no other manager takes the run over meanwhile.
                     cap = max(min(30.0, DRIVER_LEASE_SECONDS / 2), 1.0)
-                    db_backoff = min(max(db_backoff * 2, 5.0), cap)
+                    db_backoff = next_backoff(db_backoff, cap)
                     logger.warning(
                         "%s; dispatch retrying in %.0fs",
                         e,
@@ -391,6 +427,9 @@ class DriveLoop:
                 if result is not None:
                     return result
         finally:
+            if keeper is not None:
+                keeper.stop()
+            self._rollback()
             try:
                 await self.dispatcher.close()
             except Exception:
@@ -402,61 +441,22 @@ class DriveLoop:
             self._drop_rate_bucket(execution_id, rate_limit_key)
 
     def _requeue_orphans(self, execution_id: str) -> None:
-        """Local mode: requeue the jobs a loop that is gone left in flight.
+        """Local mode: put back the jobs a previous loop had started.
 
-        A local job runs inside its loop, which holds the dispatch lease until the job
-        ends. So only the loop that now holds the lease may call this: before it, the
-        jobs may still be running, and requeueing one sends its records twice. (In
-        distributed mode they may be alive on a worker; the job leases decide.)
+        Jobs run inside the loop that drives them, so once this loop holds the lease, one
+        still dispatched or running belongs to a loop that is gone (a restart). Done by
+        ``resume_execution`` before it had the lease, it took the job away from the loop of
+        a quick /pause and /resume that was still running it: that loop marked the job
+        dispatched when it returned, nothing ran it again until the dispatch lease (an
+        hour) expired, and then its records were sent twice.
         """
-        orphaned = (
-            self.job_manager.db.query(Job)
-            .filter(Job.execution_id == execution_id, Job.state.in_(JobState.IN_FLIGHT))
-            .update({"state": JobState.PENDING}, synchronize_session=False)
-        )
-        self.job_manager.db.commit()
+        orphaned = self.job_manager.requeue_in_flight(execution_id)
         if orphaned:
             logger.warning(
                 "Local mode: requeued %d orphaned jobs",
                 orphaned,
                 extra={"event": "orphaned_jobs_requeued", "jobs_requeued": orphaned},
             )
-
-    @contextlib.asynccontextmanager
-    async def _lease_kept(self, execution_id: str, driver_id: str) -> AsyncGenerator[None, None]:
-        """Renew the dispatch lease while a send runs jobs in this loop (local mode).
-
-        The loop renews it between jobs only: one job longer than the lease let another
-        loop take over and requeue the job that was still running.
-        """
-        if not isinstance(self.dispatcher, LocalDispatcher):
-            yield
-            return
-        bind = self.execution_manager.db.get_bind()
-
-        def renew() -> None:
-            # A session of its own: the loop's is in use between two renewals.
-            with Session(bind=bind) as session:
-                ExecutionManager(session).heartbeat_driver(execution_id, driver_id)
-
-        async def beat() -> None:
-            while True:
-                await asyncio.sleep(DRIVER_LEASE_SECONDS / 3)
-                try:
-                    await asyncio.to_thread(renew)
-                except DBAPIError:
-                    logger.warning(
-                        "Could not renew the dispatch lease; will retry",
-                        exc_info=True,
-                        extra={"event": "driver_heartbeat_error"},
-                    )
-
-        beating = asyncio.create_task(beat())
-        try:
-            yield
-        finally:
-            beating.cancel()
-            await asyncio.wait({beating})
 
     def _rate_now(self, execution_id: str, planned: Optional[float]) -> Optional[float]:
         """The job rate to dispatch at: the planned one, until a ``PATCH …/rate-limit``
@@ -613,7 +613,7 @@ class DriveLoop:
         )
         if row is None or row.refill_rate <= 0:
             return True
-        balance = refill(row.tokens, row.last_update, utc_now(), row.refill_rate, row.max_tokens)
+        balance = accrue(row, database_now(self.job_manager.db)).tokens
         delay = (1 - balance) / row.refill_rate
         # A scheduler can attach the first token at dispatch. Dispatching early
         # leaves a worker waiting for a refill and costs another database trip.
@@ -842,18 +842,44 @@ class DriveLoop:
                 for key, message in zip(ids, messages)
             ]
         try:
-            async with self._lease_kept(execution_id, driver_id):
-                sent: int = await self.dispatcher.dispatch_jobs_batch(
-                    jobs=messages,
-                    pipeline_name=rate_limit_key,
-                    rate_limit=effective_rate_limit,
-                    on_sent=on_sent,
-                    should_stop=should_stop,
-                    on_unsendable=on_unsendable,
-                )
-        finally:
-            mark_sent()  # what was sent before a failure too
+            sent: int = await self.dispatcher.dispatch_jobs_batch(
+                jobs=messages,
+                pipeline_name=rate_limit_key,
+                rate_limit=effective_rate_limit,
+                on_sent=on_sent,
+                should_stop=should_stop,
+                on_unsendable=on_unsendable,
+            )
+        except BaseException as error:
+            self._mark_after_failure(error, mark_sent, unmarked)
+            raise
+        mark_sent()
         return sent
+
+    def _mark_after_failure(
+        self, error: BaseException, mark_sent: Callable[[], None], unmarked: List[str]
+    ) -> None:
+        """Mark what was sent before ``error`` ended the send, without hiding ``error``.
+
+        Not after a database error: the session is broken, and using it raised a
+        PendingRollbackError in place of the error itself. Jobs left unmarked are still
+        pending and are sent again; the worker's claim makes the second message harmless.
+        """
+        if not isinstance(error, TRANSIENT_DB_ERRORS):
+            try:
+                mark_sent()
+            except Exception:
+                logger.warning(
+                    "Could not mark the jobs already sent",
+                    exc_info=True,
+                    extra={"event": "mark_sent_error"},
+                )
+        if unmarked:
+            logger.info(
+                "%d sent job(s) not marked dispatched; they will be sent again",
+                len(unmarked),
+                extra={"event": "sent_jobs_unmarked", "jobs_unmarked": len(unmarked)},
+            )
 
     def _batches_of(self, execution_id: str) -> int:
         """The execution's checkpoint batch count (cached: dispatch starts after planning)."""
@@ -1011,7 +1037,7 @@ class DriveLoop:
                 exc_info=True,
                 extra={"event": "no_data_check_error"},
             )
-            self.job_manager.db.rollback()
+            self._rollback()
             return True
 
     @bind_log_context("execution_id", "pipeline_name")
@@ -1030,13 +1056,13 @@ class DriveLoop:
             settled = self.execution_manager.update_execution_state(
                 execution_id, ExecutionState.COMPLETED, unless_jobs_unfinished=True, no_data=True
             )
-        except DBAPIError:
+        except TRANSIENT_DB_ERRORS:
             logger.warning(
                 "Could not complete the empty execution; the dispatch loop will retry",
                 exc_info=True,
                 extra={"event": "empty_plan_settle_deferred"},
             )
-            self.execution_manager.db.rollback()
+            self._rollback()
             return False
         if settled is None:
             return True  # logged by update_execution_state (execution_transition_refused)

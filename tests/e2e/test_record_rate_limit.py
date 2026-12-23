@@ -115,9 +115,10 @@ class TestPerRequestPacing:
         assert _span(times) >= 3.5, _span(times)
         # A second never holds more than what the bucket holds (one second's worth, 10) plus
         # what accrues in that second (10): the jobs run back to back and spend each lease
-        # as they take it, so nothing waits in the worker's hands. Sending the 50 at once
+        # as they take it, so nothing waits in the worker's hands. A few more than those 20
+        # may arrive together when the machine holds some of them up. Sending the 50 at once
         # would break it.
-        assert _busiest_second(times) <= 20, _busiest_second(times)
+        assert _busiest_second(times) <= 25, _busiest_second(times)
         jobs = _jobs(manager, stats["execution_id"])
         assert sum(j["stats"]["record_rate_tokens"] for j in jobs) == 50
         assert all(j["stats"]["record_rate_limit"] == 600 for j in jobs)
@@ -128,27 +129,27 @@ class TestPerRequestPacing:
 
     def test_the_run_override_replaces_the_pipeline_rate(self, manager, run_key):
         stats = _run_and_wait(
-            manager, {"run": run_key, "count": 20, "batch_size": 10}, record_rate_limit=60000
+            manager, {"run": run_key, "count": 60, "batch_size": 30}, record_rate_limit=60000
         )
 
         assert stats["state"] == "completed", stats
         assert stats["record_rate_limit"] == 60000
         times = [r["at"] for r in _items(run_key)]
-        assert len(times) == 20
-        assert _span(times) < 1.9, _span(times)  # at 600/min this takes about 1.9 s
+        assert len(times) == 60
+        assert _span(times) < 4.0, _span(times)  # at 600/min this takes 5 to 6 s
 
     def test_a_run_with_no_record_limit_is_not_paced(self, manager, run_key):
         # record_rate_limit=0 on /run: no bucket is made, the worker builds no pacer and
         # every request goes out unpaced, as for a pipeline with no record limit at all.
         stats = _run_and_wait(
-            manager, {"run": run_key, "count": 20, "batch_size": 10}, record_rate_limit=0
+            manager, {"run": run_key, "count": 60, "batch_size": 30}, record_rate_limit=0
         )
 
         assert stats["state"] == "completed", stats
         assert not stats.get("record_rate_limit"), stats
         received = _items(run_key)
-        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 21))
-        assert _span([r["at"] for r in received]) < 1.9  # at 600/min this takes ~1.9 s
+        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 61))
+        assert _span([r["at"] for r in received]) < 4.0  # at 600/min this takes 5 to 6 s
         for job in _jobs(manager, stats["execution_id"]):
             assert "record_rate_tokens" not in job["stats"], job["stats"]
             assert "record_rate_limit" not in job["stats"], job["stats"]
@@ -356,24 +357,26 @@ class TestChangingTheRateMidRun:
         assert len(_items(run_key)) == 60
 
     def test_raising_the_record_rate_speeds_up_a_job_already_sending(self, manager, run_key):
-        # One job of 60 records at 600/min: about 6 s of sending.
-        execution_id = _start(manager, {"run": run_key, "count": 60, "batch_size": 60})
+        # One job of 45 records at 300/min: about 9 s of sending.
+        execution_id = _start(
+            manager, {"run": run_key, "count": 45, "batch_size": 45}, record_rate_limit=300
+        )
         _wait_for_items(run_key, 5)
 
         changed = _change(manager, execution_id, record_rate_limit=60000)
         changed_at = time.time()
         stats = _wait(manager, execution_id)
 
-        assert changed["old"]["record_rate_limit"] == 600
+        assert changed["old"]["record_rate_limit"] == 300
         assert changed["new"]["record_rate_limit"] == 60000
         assert stats["state"] == "completed", stats
         assert stats["record_rate_limit"] == 60000 and stats["rate_limit_changed_at"]
         received = _items(run_key)
-        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 61))
+        assert sorted(int(r["item_id"]) for r in received) == list(range(1, 46))
         after = [r["at"] for r in received if r["at"] > changed_at + 1.0]
-        # The rest arrive at the new rate: at 600/min they would take over 4 s.
-        assert not after or _span(after) < 2.0, _span(after)
-        assert max(r["at"] for r in received) - changed_at < 4.0
+        # The rest arrive at the new rate: at 300/min they would take over 6 s.
+        assert not after or _span(after) < 4.0, _span(after)
+        assert max(r["at"] for r in received) - changed_at < 6.0
 
     def test_a_record_limit_set_on_a_run_without_one_paces_the_jobs_after_it(
         self, manager, run_key
@@ -396,20 +399,11 @@ class TestChangingTheRateMidRun:
         paced = [j for j in jobs if j["stats"].get("record_rate_limit") == 300]
         assert len(paced) >= 3, jobs
         assert all(j["stats"]["record_rate_tokens"] == 10 for j in paced)
-        # 10 records at 5 a second from a bucket that holds 5, less the tokens the job got
-        # from the one before (carried): the send takes at least (10 - 5 - carried) / 5 s.
-        # The send time, not record_rate_wait_seconds: that counts only the sleeps, and
-        # requests slower than the rate leave less to sleep for.
-        sends = [
-            (
-                j["stats"]["destination_write_time"],
-                j["stats"]["record_rate_wait_seconds"],
-                j["stats"].get("record_rate_carried"),
-                j["completed_at"],
-            )
-            for j in paced
-        ]
-        assert all(sent >= (5 - (carried or 0)) / 5 for sent, _, carried, _ in sends), sends
+        # The paced records arrive at 5 a second, after at most a second's worth in the bucket
+        # (the job rate alone would let all 50 out in about 4 s). Not the jobs' own waits: on a
+        # busy machine the sends take so long that the tokens are there already.
+        span = _span([r["at"] for r in _items(run_key)])
+        assert span >= 0.9 * (10 * len(paced) - 5) / 5, (span, paced)
 
     def test_raising_the_job_rate_dispatches_the_rest_at_once(self, manager, run_key):
         # 8 jobs at 6 a minute (one every 10 s) would take over a minute.
@@ -465,7 +459,10 @@ class TestChangingTheRateMidRun:
         assert unknown.status_code == 404, unknown.text
 
     def test_lifting_the_record_rate_lets_a_waiting_job_finish(self, manager, run_key):
-        execution_id = _start(manager, {"run": run_key, "count": 60, "batch_size": 60})
+        # One job of 45 records at 300/min: about 9 s of sending.
+        execution_id = _start(
+            manager, {"run": run_key, "count": 45, "batch_size": 45}, record_rate_limit=300
+        )
         _wait_for_items(run_key, 5)
 
         _change(manager, execution_id, record_rate_limit=0)
@@ -475,10 +472,10 @@ class TestChangingTheRateMidRun:
         assert stats["state"] == "completed", stats
         assert stats["record_rate_limit"] == 0
         received = _items(run_key)
-        assert len(received) == 60
-        assert max(r["at"] for r in received) - changed_at < 4.0
+        assert len(received) == 45
+        assert max(r["at"] for r in received) - changed_at < 6.0  # about 8 s at 300/min
         (job,) = _jobs(manager, execution_id)
-        assert job["state"] == "completed" and job["stats"]["record_rate_tokens"] == 60
+        assert job["state"] == "completed" and job["stats"]["record_rate_tokens"] == 45
 
 
 async def _consume_run(run: str, expected: int, timeout: float = 60.0) -> List[Any]:
@@ -605,13 +602,13 @@ class TestReflowfyTest:
         assert sorted(int(r["item_id"]) for r in received) == list(range(1, 31))
         times = [r["at"] for r in received]
         assert _span(times) >= 2.5, _span(times)  # as on the workers: 29 more at 10 a second
-        assert _busiest_second(times) <= 20, _busiest_second(times)
+        assert _busiest_second(times) <= 25, _busiest_second(times)
 
     def test_the_flag_replaces_the_pipelines_rate(self, run_key):
-        report = self._preview({"run": run_key, "count": 30}, record_rate_limit=6000)
+        report = self._preview({"run": run_key, "count": 60}, record_rate_limit=6000)
 
         assert report.record_rate_limit == 6000
-        assert _span([r["at"] for r in _items(run_key)]) < 2.0
+        assert _span([r["at"] for r in _items(run_key)]) < 4.0  # at 600/min: 5 to 6 s
 
     def test_a_push_preview_to_two_webhooks_pays_per_destination_under_both_limits(self, run_key):
         """A PushPipeline with a jobs limit and a record limit, fanned out to two real

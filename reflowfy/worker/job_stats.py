@@ -47,6 +47,13 @@ class JobStats:
         self.deduplicated = False
         # Records dropped before the send because another job already sent them.
         self.records_deduplicated = 0
+        # Times the job went back to the queue because a job still running held some of its
+        # records (enable_duplicate_records=False), and whether this delivery did.
+        self.dedup_waits = 0
+        self.dedup_waiting = False
+        # The dedup claims of a slice this delivery sent of a job it cannot complete: settled
+        # when it parks, or is cancelled because its execution ended.
+        self.sent_hashes: List[bytes] = []
         self.skip_reason: Optional[str] = None
         # Records dropped with SkipRecord, and why (reason -> count, bounded).
         self.records_skipped = 0
@@ -90,6 +97,10 @@ class JobStats:
         # expired and another delivery claimed it, or it was cancelled / failed by the
         # lease sweep): the row is not ours to write.
         self.claim_lost = False
+        # The outcome is on the job row: a timeout after it changes nothing.
+        self.outcome_saved = False
+        # The job could not be claimed (ClaimAbandoned): it did not run, nothing is counted.
+        self.not_run = False
         # start_pipeline / pipeline_destination: the child runs to save with the job's
         # outcome (not stored here: the pipeline_starts rows are), the depth of this job's
         # execution, and {target: {"runs", "records"}} for the stats JSON.
@@ -151,6 +162,8 @@ class JobStats:
             return JobOutcome.PAUSED
         if self.claim_lost:
             return JobOutcome.SUPERSEDED
+        if self.dedup_waiting:
+            return JobOutcome.DEDUP_WAITING
         if self.parked:
             return JobOutcome.PARKED
         if self.retry_scheduled:
@@ -202,6 +215,8 @@ class JobStats:
             **({"error_type": self.error_type} if self.error_type else {}),
             # Only once the job had a destination (one that failed before it has none).
             **({"destination_type": self.destination_type} if self.destination_type else {}),
+            # Only for a job that waited for another one's outcome.
+            **({"dedup_waits": self.dedup_waits} if self.dedup_waits else {}),
             # Only for a @destination(per_record=True), so other jobs' stats keep their shape.
             **({"destinations": self.destinations} if self.destinations is not None else {}),
             **(

@@ -358,6 +358,13 @@ export interface FailedJob {
   [key: string]: unknown
 }
 
+/** `GET /executions/{id}/errors/page`. */
+export interface FailedJobPage {
+  items: FailedJob[]
+  next_cursor: string | null
+  [key: string]: unknown
+}
+
 export interface HTTPValidationError {
   detail?: ValidationError[]
   [key: string]: unknown
@@ -1028,6 +1035,7 @@ export interface Answers {
   'GET /executions': ExecutionSummary[]
   'POST /executions/{execution_id}/cancel': ExecutionAction
   'GET /executions/{execution_id}/errors': ErrorGroup[] | FailedJob[]
+  'GET /executions/{execution_id}/errors/page': FailedJobPage
   'GET /executions/{execution_id}/jobs': JobRow[]
   'GET /executions/{execution_id}/jobs/{job_id}': JobRow
   'POST /executions/{execution_id}/pause': ExecutionAction

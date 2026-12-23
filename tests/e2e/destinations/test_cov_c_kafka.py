@@ -171,7 +171,7 @@ async def test_lag_health_check_over_the_threshold_fails_the_job(manager):
         ("header_value", "header 'h' on record 1 of 3 is int"),
         ("headers_raises", "headers function failed on record 1 of 3: LookupError"),
         ("not_json", "record 1 of 3 is not JSON serializable: a set value"),
-        ("too_large", "Failed to send to topic 'cov_c_kafka': record 1 of 3"),
+        ("too_large", "bytes as a message for topic 'cov_c_kafka', over max_request_size"),
     ],
 )
 async def test_a_record_that_cannot_become_a_message_fails_the_job(manager, scenario, message):

@@ -261,7 +261,9 @@ log_success "  Dockerfile.base prepared for local wheel"
 # host; coverage >= 7.7 installs a .pth that starts it in every Python process
 # when COVERAGE_PROCESS_START is set (verified with the API service); the
 # services write their data to the mounted dir and flush it when `docker compose
-# down` stops them. Host-side pytest records into the same dir.
+# down` stops them. Host-side pytest records into the same dir. `greenlet`: the
+# worker's async database calls switch greenlets, and without it coverage credits
+# the lines after one to the wrong file (SQLAlchemy's line numbers in job_store.py).
 if [ -n "${E2E_COVERAGE_DIR:-}" ]; then
     mkdir -p "$E2E_COVERAGE_DIR" && chmod 777 "$E2E_COVERAGE_DIR"
     COVERAGE_VERSION=$(cd "$PROJECT_ROOT" && uv run --no-sync python -c "import coverage; print(coverage.__version__)")

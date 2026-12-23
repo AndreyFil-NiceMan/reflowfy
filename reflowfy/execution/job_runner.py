@@ -31,7 +31,12 @@ from typing import (
     cast,
 )
 
-from reflowfy.core.async_utils import call_hook, run_coroutine_sync
+from reflowfy.core.async_utils import (
+    await_user_code,
+    call_hook,
+    run_coroutine_sync,
+    run_in_thread,
+)
 from reflowfy.core.authoring_checks import refuse_none, refuse_unplannable, refuse_unusable
 from reflowfy.core.execution_context import ExecutionContext, build_flat_runtime_params
 from reflowfy.core.exceptions import (
@@ -322,7 +327,8 @@ async def fetch_records(source: Any, runtime_params: Dict[str, Any]) -> List[Any
     if isinstance(source, AsyncSource):
 
         async def fetch_async() -> List[Any]:
-            return materialize_fetch(await source.fetch_async(runtime_params), source)
+            fetched = await await_user_code(source.fetch_async(runtime_params))
+            return materialize_fetch(fetched, source)
 
         raw = await retry_async(fetch_async, retry, step=step)
         return await asyncio.to_thread(_as_records, raw)
@@ -330,7 +336,7 @@ async def fetch_records(source: Any, runtime_params: Dict[str, Any]) -> List[Any
     def fetch() -> List[Any]:
         return materialize_fetch(source.fetch(runtime_params), source)
 
-    raw = await retry_async(lambda: asyncio.to_thread(fetch), retry, step=step)
+    raw = await retry_async(lambda: run_in_thread(fetch), retry, step=step)
     return await asyncio.to_thread(_as_records, raw)
 
 
@@ -536,7 +542,7 @@ async def _run_slice(
             routed, destination, route = await resolve_destination_async(
                 pipeline, transformed, runtime_params
             )
-        if slices.whole_job(destination, routed, window):
+        if await asyncio.to_thread(slices.whole_job, destination, routed, window):
             slices.active = False
         if more and not slices.active:
             await destination.close()
@@ -673,7 +679,7 @@ async def _run_job(
         checks: List[AppliedStep] = []
         if getattr(pipeline, "record_type", None) is not None:
             with open_step("record_type.validate", records_in=len(records)) as validated:
-                checked, check = await asyncio.to_thread(check_record_type, pipeline, records)
+                checked, check = await run_in_thread(check_record_type, pipeline, records)
                 validated.set(records_out=len(checked), records_skipped=check.records_skipped)
             checks.append(check)
         steps = checks

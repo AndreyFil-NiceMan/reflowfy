@@ -18,8 +18,8 @@ this file (a traceback quotes source lines).
     dist_r32b_not_json      two records to a ``kafka_destination``; a step gives each a
                             ``set`` holding ``hidden``, which JSON cannot encode
     dist_r32b_kafka_resume  three records to a ``kafka_destination`` built with
-                            ``max_request_size=4096``; the third is 20 kB, so the producer
-                            refuses it after the first two were acknowledged; 3 attempts
+                            ``max_request_size=4096``; the third is 20 kB, too large to send;
+                            3 attempts
     dist_r32b_in_flight     twelve records through a ``@destination(per_record=True,
                             concurrency=4)`` to ``PUT /record/<run>/<id>``; the test makes
                             the sink hold each request and refuse id 0; 2 attempts

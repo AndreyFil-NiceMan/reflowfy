@@ -12,14 +12,14 @@ from sqlalchemy import Text
 from sqlalchemy.engine import Dialect
 from sqlalchemy.types import TypeDecorator
 
-_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def storable(value: Any) -> Any:
-    """``value`` with ``?`` for each character Postgres refuses, in every string of a dict or
-    list at any depth, keys included."""
+    """``value`` without the characters Postgres refuses, in every string of a dict or list at
+    any depth, keys included: a NUL is dropped, a lone surrogate becomes ``?``."""
     if isinstance(value, str):
-        return _UNSTORABLE.sub("?", value)
+        return _SURROGATE.sub("?", value.replace("\x00", ""))
     if isinstance(value, dict):
         return {storable(k): storable(v) for k, v in cast(Dict[Any, Any], value).items()}
     if isinstance(value, (list, tuple)):

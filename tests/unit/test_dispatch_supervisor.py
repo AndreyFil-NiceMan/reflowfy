@@ -97,7 +97,8 @@ def test_a_run_taken_over_is_handed_over_when_the_manager_stops(monkeypatch):
     monkeypatch.setattr(
         sup, "_take_over", lambda sessions, key: drive_loop.STOPPING.wait(timeout=30)
     )
-    monkeypatch.setattr(sup, "_candidates", lambda sessions: ["lost"])
+    monkeypatch.setattr(sup, "_candidates", lambda sessions, *abandoned: ["lost"])
+    monkeypatch.setattr(sup, "_fail_plans", lambda sessions, suspects: suspects)
     ticks = Mock(side_effect=[None, asyncio.CancelledError])
 
     async def tick(seconds):
@@ -141,5 +142,5 @@ async def test_supervisor_lifetime(monkeypatch, mode):
     before = asyncio.all_tasks()
     async with sup.supervise(Mock()):
         started = asyncio.all_tasks() - before
-        assert len(started) == int(mode == "distributed")
+        assert len(started) == 1  # local mode too: it fails plans whose planner is gone
     assert all(t.done() for t in started)

@@ -317,6 +317,13 @@ def job_spans_dropped() -> int:
     return buffer.dropped(trace.get_current_span().get_span_context().trace_id)
 
 
+def flush_tracing(timeout_ms: int = 5000) -> None:
+    """Send the spans still buffered, for a process that ends without its exit handlers."""
+    flush = getattr(trace.get_tracer_provider(), "force_flush", None)  # none when disabled
+    if flush is not None:
+        flush(timeout_ms)
+
+
 def instrument_fastapi(app: Any) -> None:
     """Auto-instrument a FastAPI app (no-op if tracing disabled or lib missing).
 

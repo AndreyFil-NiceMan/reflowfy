@@ -1,6 +1,7 @@
 """Unit tests for ApiDestination."""
 
 import base64
+import json
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,6 +10,12 @@ import pytest
 
 from reflowfy.destinations.api import ApiDestination, api_destination
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
+
+
+def json_sent(content, headers):
+    """The JSON a request carries, or None: bodies are encoded before httpx sees them."""
+    is_json = (headers or {}).get(b"Content-Type") == b"application/json"
+    return json.loads(content) if is_json else None
 
 
 class TestApiDestinationFactory:
@@ -53,9 +60,15 @@ class TestSendVerbatim:
     async def _capture(self, dest, mock_response):
         calls = []
 
-        async def fake_request(method, url, *, json=None, content=None, params=None):
+        async def fake_request(method, url, *, content=None, params=None, headers=None):
             calls.append(
-                {"method": method, "url": url, "json": json, "content": content, "params": params}
+                {
+                    "method": method,
+                    "url": url,
+                    "json": json_sent(content, headers),
+                    "content": content,
+                    "params": params,
+                }
             )
             return mock_response
 
@@ -99,7 +112,7 @@ class TestSendVerbatim:
         calls = await self._capture(dest, mock_response)
         await dest.send([{"id": 1}])
         assert len(calls) == 1
-        assert calls[0]["content"] == "<events><id>1</id></events>"
+        assert calls[0]["content"] == b"<events><id>1</id></events>"
         assert calls[0]["json"] is None
 
 
@@ -206,9 +219,15 @@ class TestPerRecord:
     async def _capture(self, dest, mock_response):
         calls = []
 
-        async def fake_request(method, url, *, json=None, content=None, params=None):
+        async def fake_request(method, url, *, content=None, params=None, headers=None):
             calls.append(
-                {"method": method, "url": url, "json": json, "content": content, "params": params}
+                {
+                    "method": method,
+                    "url": url,
+                    "json": json_sent(content, headers),
+                    "content": content,
+                    "params": params,
+                }
             )
             return mock_response
 
@@ -257,7 +276,7 @@ class TestPerRecord:
         dest = api_destination(url="https://api.example.com", per_record=True, body_field="xml")
         calls = await self._capture(dest, mock_response)
         await dest.send([{"xml": "<a/>"}])
-        assert calls[0]["content"] == "<a/>"
+        assert calls[0]["content"] == b"<a/>"
         assert calls[0]["json"] is None
 
     async def test_empty_records_send_nothing(self, mock_response):
@@ -406,7 +425,7 @@ class TestPerRecord:
         calls = await self._capture(dest, mock_response)
         await dest.send([{"id": 1, "q": {"a": 1}}, {"id": 2}, "raw line"])
         assert [c["params"] for c in calls] == [{"a": 1}, None, None]
-        assert calls[2]["content"] == "raw line"
+        assert calls[2]["content"] == b"raw line"
 
     async def test_params_field_with_body_field(self, mock_response):
         dest = api_destination(
@@ -455,9 +474,10 @@ class TestPerRecordRetryResumes:
         calls: list = []
         failed: set = set()
 
-        async def fake_request(method, url, *, json=None, content=None, params=None):
-            calls.append(json["id"])
-            if json["id"] == 3 and 3 not in failed:
+        async def fake_request(method, url, *, content=None, params=None, headers=None):
+            record_id = json.loads(content)["id"]
+            calls.append(record_id)
+            if record_id == 3 and 3 not in failed:
                 failed.add(3)
                 raise httpx.ConnectError("reset")
             resp = MagicMock()
@@ -487,8 +507,8 @@ class TestPerRecordRetryResumes:
         calls: Dict[str, list] = {"first": [], "second": []}
 
         def fake(name: str) -> Any:
-            async def request(method, url, *, json=None, content=None, params=None):
-                calls[name].append(json["id"])
+            async def request(method, url, *, content=None, params=None, headers=None):
+                calls[name].append(json.loads(content)["id"])
                 resp = MagicMock()
                 resp.raise_for_status = MagicMock()
                 return resp

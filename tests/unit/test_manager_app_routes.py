@@ -514,26 +514,30 @@ def test_run_unexpected_error_is_500(client, monkeypatch):
 def test_run_resets_the_schedule_of_a_scheduled_pipeline(client, db, monkeypatch):
     scheduler = PipelineScheduler(pipeline_runner_factory=lambda: None)  # never started
     monkeypatch.setattr(app_module, "get_pipeline_scheduler", lambda: scheduler)
-    long_ago = datetime(2020, 1, 1)
-    db.add(
-        PipelineSchedule(
-            pipeline_name=SCHEDULED,
-            schedule_name="hourly",
-            cron_expression="0 * * * *",
-            runtime_params={},
-            next_run_at=long_ago,  # overdue: the scheduler would fire it right away
-        )
-    )
-    db.commit()
     before = _now()
+    due = before - timedelta(seconds=1)
+    for name, next_run_at in (("hourly", before + timedelta(days=1)), ("due", due)):
+        db.add(
+            PipelineSchedule(
+                pipeline_name=SCHEDULED,
+                schedule_name=name,
+                cron_expression="0 * * * *",
+                runtime_params={},
+                next_run_at=next_run_at,
+            )
+        )
+    db.commit()
 
     assert client.post("/run", json={"pipeline_name": SCHEDULED}).status_code == 202
 
     db.expire_all()
-    row = db.query(PipelineSchedule).one()
+    row = db.query(PipelineSchedule).filter_by(schedule_name="hourly").one()
     assert row.last_triggered_at is not None and row.last_triggered_at >= before
     assert row.next_run_at > before  # pushed to the next hour after the manual run
     assert row.next_run_at <= before + timedelta(hours=1, minutes=1)
+    # The one already due stays due: its cron run has not started, and used to be lost.
+    waiting = db.query(PipelineSchedule).filter_by(schedule_name="due").one()
+    assert (waiting.next_run_at, waiting.last_triggered_at) == (due, None)
 
 
 def test_run_does_not_touch_schedules_of_an_unscheduled_pipeline(client, monkeypatch):

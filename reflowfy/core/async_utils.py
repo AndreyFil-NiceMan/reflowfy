@@ -7,9 +7,18 @@ import inspect
 import time
 from typing import Any, Awaitable, Callable, Coroutine, Sequence, TypeVar
 
+from reflowfy.core.exceptions import ForcedExit, UserCodeError
 from reflowfy.core.start_buffer import follow_seconds, following
 
 T = TypeVar("T")
+
+_NOT_FROM_A_THREAD = (
+    StopIteration,
+    SystemExit,
+    KeyboardInterrupt,
+    asyncio.CancelledError,
+    concurrent.futures.CancelledError,
+)
 
 
 def run_coroutine_sync(coro: Coroutine[Any, Any, T]) -> T:
@@ -66,6 +75,68 @@ async def wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
             await asyncio.gather(task, return_exceptions=True)
 
 
+def call_user_code(fn: Callable[..., T], *args: Any) -> T:
+    """Call a pipeline's synchronous code, in a thread; see :class:`UserCodeError`.
+
+    A thread is never cancelled and never sees a signal: all of these are the code's own.
+    """
+    try:
+        return fn(*args)
+    except _NOT_FROM_A_THREAD as exc:
+        raise UserCodeError(exc) from exc
+
+
+# ``Task.cancelling()``, Python 3.11: whether someone asked a task to stop.
+_KNOWS_CANCELLING = hasattr(asyncio.Task, "cancelling")
+
+
+async def await_user_code(call: Awaitable[T]) -> T:
+    """Await a pipeline's asynchronous code; see :class:`UserCodeError`.
+
+    A ``CancelledError`` passes when this task is being cancelled (the worker stops, a
+    sibling record failed, a timeout). ``KeyboardInterrupt`` passes too: on the event loop
+    it is Ctrl-C.
+    """
+    if _KNOWS_CANCELLING:
+        return await _await_user_code(call)
+    # Python 3.10: in a task of its own, only a cancel of ours is raised by the wait.
+    task = asyncio.ensure_future(_await_user_code(call))
+    try:
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+    try:
+        return task.result()
+    except asyncio.CancelledError as exc:
+        raise UserCodeError(exc) from exc
+
+
+async def _await_user_code(call: Awaitable[T]) -> T:
+    try:
+        return await call
+    except ForcedExit:
+        raise
+    except SystemExit as exc:
+        raise UserCodeError(exc) from exc
+    except asyncio.CancelledError as exc:
+        task: Any = asyncio.current_task()
+        if not _KNOWS_CANCELLING or task.cancelling():
+            raise
+        raise UserCodeError(exc) from exc
+
+
+async def run_in_thread(fn: Callable[..., T], *args: Any) -> T:
+    """``asyncio.to_thread`` for anything that runs a pipeline's code.
+
+    Never use ``asyncio.to_thread`` for it: a ``StopIteration`` the code lets out cannot be
+    set on the future, and on Python 3.11 and 3.12 the caller then waits for ever; a
+    ``sys.exit()`` ends the process.
+    """
+    return await asyncio.to_thread(call_user_code, fn, *args)
+
+
 async def call_hook(fn: Callable[..., Any], *args: Any) -> Any:
     """Call a user hook from the event loop, whichever way it was written.
 
@@ -74,11 +145,11 @@ async def call_hook(fn: Callable[..., Any], *args: Any) -> Any:
     returns an awaitable (a wrapper around an async hook) has it awaited as well.
     """
     if inspect.iscoroutinefunction(fn):
-        result = await fn(*args)
+        result = await await_user_code(fn(*args))
     else:
-        result = await asyncio.to_thread(fn, *args)
+        result = await run_in_thread(fn, *args)
     if inspect.isawaitable(result):
-        result = await result
+        result = await await_user_code(result)
     return result
 
 
@@ -99,27 +170,35 @@ async def for_each_concurrently(
 ) -> None:
     """Await ``fn(index, item)`` for every item, at most ``concurrency`` at once.
 
-    ``concurrency=1`` is a plain loop, in order. Above that, a fixed pool of workers
+    ``concurrency=1`` goes in order. A fixed pool of workers
     pulls from one iterator (``next()`` never awaits, so no item is taken twice):
     memory stays flat for a job of any size, unlike a task per item. Items start in
     order but may finish out of order. The first failure cancels the rest and is
     raised.
     """
-    if concurrency <= 1:
-        for index, item in enumerate(items):
-            await fn(index, item)
-        return
-
     pending = iter(enumerate(items))
+
+    # Before Python 3.12 ``wait_for`` drops a cancellation that lands together with its
+    # result: a worker cancelled then went on to send the rest of the items.
+    stopped = False
 
     async def worker() -> None:
         for index, item in pending:
             await fn(index, item)
+            if stopped:
+                return
 
-    workers = [asyncio.ensure_future(worker()) for _ in range(min(concurrency, len(items)))]
+    workers = [asyncio.ensure_future(worker()) for _ in range(min(max(1, concurrency), len(items)))]
     try:
-        await asyncio.gather(*workers)
+        running = set(workers)
+        while running:
+            # Not gather(): cancelled, it cancels the workers before ``stopped`` is set.
+            done, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            for task in workers:
+                if task in done:
+                    task.result()
     except BaseException:
+        stopped = True
         for task in workers:
             task.cancel()
         await asyncio.gather(*workers, return_exceptions=True)

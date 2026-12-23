@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from reflowfy.reflow_manager.redaction import public_row
-from reflowfy.reflow_manager.database import get_db
+from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.store.models import DLQJob
 from reflowfy.store.states import DLQStatus
 from reflowfy.contracts.dlq import DLQJobResponse, DLQJobListResponse, DispatchDLQResponse
@@ -21,7 +21,7 @@ from reflowfy.reflow_manager.dlq_scheduler import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/dlq", tags=["DLQ"])
+router = APIRouter(prefix="/dlq", tags=["DLQ"], route_class=DBRoute)
 
 
 @router.post("/schedule", status_code=status.HTTP_201_CREATED, response_model=DLQJobResponse)

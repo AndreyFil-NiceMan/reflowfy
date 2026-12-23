@@ -23,6 +23,7 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: reflow-manager
     spec:
+      {{- include "reflowfy.drain.podSpec" . | nindent 6 }}
       {{- with .Values.hostAliases }}
       hostAliases:
         {{- toYaml . | nindent 8 }}
@@ -83,6 +84,7 @@ spec:
               value: {{ .Values.reflowManager.dbPool.maxOverflow | quote }}
             {{- include "reflowfy.observability.env" . | nindent 12 }}
             {{- include "reflowfy.auth.env" . | nindent 12 }}
+            {{- include "reflowfy.proxy.env" . | nindent 12 }}
             {{- if .Values.reflowManager.rateScheduler }}
             - name: REFLOWFY_RATE_SCHEDULER_TOKEN
               valueFrom:
@@ -125,6 +127,7 @@ spec:
               mountPath: /etc/reflowfy/clickhouse-ca
               readOnly: true
           {{- end }}
+          {{- include "reflowfy.drain.lifecycle" . | nindent 10 }}
           livenessProbe:
             httpGet:
               path: /health

@@ -12,14 +12,14 @@ from sqlalchemy.orm import Session
 from reflowfy.contracts import ArchiveList, ScheduleChange, ScheduleList
 from reflowfy.contracts.schedules import ArchivedRun
 from reflowfy.reflow_manager.redaction import public_row
-from reflowfy.reflow_manager.database import get_db
+from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.pipeline_scheduler import next_run_after
 from reflowfy.store.models import DLQJobArchive, Execution, PipelineSchedule
 from reflowfy.store.states import ExecutionState, ScheduleEnabled
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(route_class=DBRoute)
 
 
 class PauseScheduleRequest(BaseModel):

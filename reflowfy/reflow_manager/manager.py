@@ -84,7 +84,7 @@ class ReflowManager:
                 extra={"event": "manager_init"},
             )
             self.dispatcher: Union[LocalDispatcher, KafkaDispatcher] = LocalDispatcher(
-                self.rate_limiter, db_session
+                self.rate_limiter
             )
         else:
             logger.debug(
@@ -132,11 +132,6 @@ class ReflowManager:
 
     def get_execution(self, execution_id: str) -> Optional[Execution]:
         return self.execution_manager.get_execution(execution_id)
-
-    def update_execution_state(
-        self, execution_id: str, state: str, error_message: Optional[str] = None
-    ) -> Optional[Execution]:
-        return self.execution_manager.update_execution_state(execution_id, state, error_message)
 
     def pause_execution(self, execution_id: str) -> Optional[Execution]:
         return self.execution_manager.pause_execution(execution_id)

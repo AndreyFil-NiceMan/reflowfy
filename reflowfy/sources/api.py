@@ -1,6 +1,7 @@
 """REST API sources."""
 
 from typing import Any, Dict, Iterator, List, Optional, Union, cast
+from urllib.parse import quote
 
 import httpx
 
@@ -24,13 +25,24 @@ def _key_names(mapping: Dict[str, Any], limit: int = 10) -> str:
     return (", ".join(names) or "none") + more
 
 
+def _url_id(id_value: Any) -> Any:
+    """An id as one piece of a URL: percent-encoded, so ``A1#red`` or ``A1?x=2`` does not
+    ask for ``A1``, nor ``../B9`` for another path."""
+    if not isinstance(id_value, str):
+        return id_value  # a number: also keeps a format spec such as {id:05d} working
+    if id_value in (".", ".."):
+        return id_value.replace(".", "%2E")  # quote() leaves dots, httpx resolves them
+    return quote(id_value, safe="")
+
+
 class IDBasedAPISource(BaseSource):
     """
     ID-based REST API source with full HTTP method and body control.
 
     Behaviour is auto-detected from the endpoint template:
     - ``{id}`` in ``endpoint_template`` → **per-ID mode**: one request per ID,
-      ID substituted into the URL (and into string values of ``body``).
+      ID substituted into the URL, percent-encoded (and, as it is, into string values
+      of ``body``).
     - No ``{id}`` in template → **batch mode**: one request whose body is the
       ``body`` you built (e.g. ``{"ids": params["pushed_records"]}``).
 
@@ -198,7 +210,7 @@ class IDBasedAPISource(BaseSource):
         with that ID silently missing.
         """
         client = self._get_client()
-        endpoint = self.config["endpoint_template"].format(id=id_value)
+        endpoint = self.config["endpoint_template"].format(id=_url_id(id_value))
         method = self.config["method"]
 
         body = self.config.get("body")
@@ -232,12 +244,11 @@ class IDBasedAPISource(BaseSource):
             error = SourceError("id_based_api", f"Request failed for id {id_value}: {_what(e)}", e)
             raise error from (None if _withheld(e) else e)
 
-    def _fetch_batch(self, ids_batch: List[Union[str, int]]) -> Records:
+    def _fetch_batch(self) -> Records:
         """Send the batch request and return the extracted records.
 
         The request body is ``config["body"]`` verbatim — the caller is
-        expected to have placed any IDs into it. ``ids_batch`` is retained for
-        the public signature/metadata only.
+        expected to have placed any IDs into it.
         """
         client = self._get_client()
         method = self.config["method"]
@@ -268,12 +279,12 @@ class IDBasedAPISource(BaseSource):
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """Fetch resources by ID (local/preview mode)."""
         self.resolve_parameters(runtime_params)
+        if not self._is_per_id_mode():
+            return self._fetch_batch()
+
         ids = self._get_all_ids(runtime_params)
         if limit:
             ids = ids[:limit]
-
-        if not self._is_per_id_mode():
-            return self._fetch_batch(ids)
 
         records: Records = []
         not_found = 0

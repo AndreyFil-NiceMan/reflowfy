@@ -147,5 +147,5 @@ def test_text_postgres_cannot_store_breaks_no_later_read(api: httpx.Client, run:
     jobs = api.get(f"/executions/{execution_id}/jobs").json()
     (dropped,) = [j for j in jobs if j["state"] == "completed"]
     (failed,) = [j for j in jobs if j["state"] == "failed"]
-    assert dropped["stats"]["skip_reason"] == "cut emoji ? and ?"
-    assert "cut emoji ? and ?" in failed["error_message"]
+    assert dropped["stats"]["skip_reason"] == "cut emoji ? and "
+    assert "cut emoji ? and " in failed["error_message"]

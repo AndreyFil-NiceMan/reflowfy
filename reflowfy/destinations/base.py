@@ -17,6 +17,7 @@ from typing import (
     cast,
 )
 
+from reflowfy.core.async_utils import await_user_code
 from reflowfy.core.record_rate import (
     RecordRateNotSupported,
     current_pacer,
@@ -30,16 +31,18 @@ from reflowfy.core.secrets import redact_config
 from reflowfy.destinations.delivered import one_send
 from reflowfy.destinations.pool import ConnectionPool, loop_pool
 
+# Re-exported: pipelines written before these moved to core.exceptions import them from here.
+from reflowfy.core.exceptions import DestinationError as DestinationError
+from reflowfy.core.exceptions import PermanentDestinationError as PermanentDestinationError
+
 if TYPE_CHECKING:
     from reflowfy.core.push_pipeline import PushPipeline
-from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 
 __all__ = [
     "BaseDestination",
     "ConnectionPool",
     "RetryConfig",
     "check_concurrency",
-    "is_retryable",
 ]
 
 T = TypeVar("T")
@@ -255,10 +258,12 @@ class BaseDestination(ABC):
         # failed attempt already wrote (reflowfy.destinations.delivered).
         with one_send(self):
             await retry_async(
-                lambda: self.send(records, metadata),
+                lambda: await_user_code(self.send(records, metadata)),
                 self.retry_config,
                 step=f"destination:{type(self).__name__}",
                 defaults=destination_defaults,
+                # A per-record API send retries each request itself.
+                final=lambda e: isinstance(e, DestinationError) and e.retried_by is self,
             )
 
     def __repr__(self) -> str:
@@ -276,11 +281,6 @@ def check_concurrency(destination_type: str, concurrency: object) -> int:
     if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
         raise ValueError(f"{destination_type}: concurrency must be an integer >= 1")
     return concurrency
-
-
-def is_retryable(error: BaseException) -> bool:
-    """What ``send_with_retry`` retries: a DestinationError that is not permanent."""
-    return isinstance(error, DestinationError) and not isinstance(error, PermanentDestinationError)
 
 
 Destinations = Union[

@@ -24,10 +24,10 @@ from test_worker_executor_paths import (
 )
 
 ODD = "cut \ud83d and \x00 \U0001f600"
-CLEAN = "cut ? and ? \U0001f600"
+CLEAN = "cut ? and  \U0001f600"
 
 
-def test_storable_replaces_only_what_postgres_refuses() -> None:
+def test_storable_changes_only_what_postgres_refuses() -> None:
     value = {ODD: [ODD, (ODD, 1, None, 2.5, True)], "plain": "text"}
 
     assert storable(value) == {CLEAN: [CLEAN, [CLEAN, 1, None, 2.5, True]], "plain": "text"}
@@ -85,13 +85,13 @@ def test_the_managers_writes_are_storable(tmp_path: Any) -> None:
         db.add(Job(job_id="j1", execution_id="e1", state="running", job_payload={}))
         db.commit()
 
-        JobManager(db).update_job_state("j1", JobState.FAILED, error_message=ODD, stats={ODD: ODD})
+        JobManager(db).update_job_state("j1", JobState.FAILED, error_message=ODD)
         ExecutionManager(db).update_execution_state("e1", ExecutionState.FAILED, error_message=ODD)
         db.expire_all()
 
         job, execution = db.get(Job, "j1"), db.get(Execution, "e1")
         assert job is not None and execution is not None
-        assert (job.error_message, job.stats) == (CLEAN, {CLEAN: CLEAN})
+        assert job.error_message == CLEAN
         assert execution.error_message == CLEAN
 
 
