@@ -1764,6 +1764,21 @@ a.plate-name:hover {
   align-self: center;
 }
 
+/* On a phone the actions go under the text, not beside it */
+@media (max-width: 640px) {
+  .callout:has(.actions) {
+    flex-wrap: wrap;
+  }
+
+  .callout:has(.actions) > div:not(.actions) {
+    flex: 1 1 calc(100% - 40px);
+  }
+
+  .callout .actions {
+    margin-left: 28px;
+  }
+}
+
 /* ---------- Empty, skeleton ---------- */
 
 .empty {

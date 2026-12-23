@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy, PackageOpen } from 'lucide-react'
 import type { Execution, ExecutionState, JobState, Pipeline } from '../api/types'
 import { JOB_STATES } from '../api/types'
 import { useStore } from '../api/store'
 import { num, pct, stationCodes } from '../lib/format'
+import { jobCount, NO_JOBS_LABEL, noJobs } from '../lib/noJobs'
 
 const STATE_LABEL: Record<ExecutionState | JobState, string> = {
   pending: 'Pending',
@@ -71,7 +72,7 @@ export function Flap({ value, className }: { value: string; className?: string }
   )
 }
 
-export function JobFlow({ e, large }: { e: Pick<Execution, 'jobs' | 'total_jobs'>; large?: boolean }) {
+export function JobFlow({ e, large }: { e: Pick<Execution, 'jobs' | 'total_jobs' | 'state' | 'plan_complete'>; large?: boolean }) {
   const total = Math.max(1, e.total_jobs)
   return (
     <div
@@ -79,11 +80,49 @@ export function JobFlow({ e, large }: { e: Pick<Execution, 'jobs' | 'total_jobs'
       role="img"
       aria-label={JOB_STATES.filter((s) => e.jobs[s] > 0)
         .map((s) => `${num(e.jobs[s])} ${s}`)
-        .join(', ') || 'No jobs planned yet'}
+        .join(', ') || jobCount(e)}
     >
       {JOB_STATES.map((s) =>
         e.jobs[s] > 0 ? <span key={s} className={`seg-${s}`} style={{ width: `${(e.jobs[s] / total) * 100}%` }} /> : null,
       )}
+    </div>
+  )
+}
+
+/** Beside a run's state: it ended (or waits) with an empty plan, which its state alone does not say. */
+export function NoJobsTag() {
+  return (
+    <span className="badge badge-neutral">
+      <PackageOpen size={13} aria-hidden="true" />
+      {NO_JOBS_LABEL.none}
+    </span>
+  )
+}
+
+/** A run's jobs in a list: its bar and how many, or a clear word when there are none. */
+export function JobsCell({ e, children }: { e: Execution; children?: ReactNode }) {
+  if (noJobs(e) === 'none') return <NoJobsTag />
+  return (
+    <>
+      <JobFlow e={e} />
+      <span className="sub num">
+        {jobCount(e)}
+        {children}
+      </span>
+    </>
+  )
+}
+
+/** On the page of a run that planned no job. `state` is `paused` while it waits to be resumed. */
+export function NoJobsCallout({ state, action }: { state: ExecutionState; action?: ReactNode }) {
+  return (
+    <div className="callout callout-info" role="note">
+      <PackageOpen size={16} aria-hidden="true" />
+      <div>
+        <strong>This run has no jobs.</strong> The source had nothing to process for these parameters, so nothing was sent.
+        {state === 'paused' ? ' Resume ends the run.' : ' If you expected data, check the parameters and the source.'}
+      </div>
+      {action && <div className="actions">{action}</div>}
     </div>
   )
 }

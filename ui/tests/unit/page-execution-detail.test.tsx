@@ -1,7 +1,7 @@
 import { act, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
-import { errorGroup, fakeApi, history, historyAttempt, historyStatus, jobRow, noApi, purgedRun, span } from './fakeApi'
+import { errorGroup, execution, fakeApi, history, historyAttempt, historyStatus, jobRow, noApi, purgedRun, span } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
 const at = (i: number) => `/executions/${EXECUTIONS[i].execution_id}`
@@ -221,6 +221,51 @@ describe('An execution on the mock', () => {
     expect(screen.getByText('No execution nope-000')).toBeInTheDocument()
     await user.click(screen.getByRole('link', { name: 'Back to executions' }))
     expect(router.state.location.pathname).toBe('/executions')
+  })
+})
+
+describe('A run that counts 0 jobs', () => {
+  const show = async (over: Parameters<typeof execution>[0]) => {
+    const api = fakeApi()
+    api.db.executions.unshift(execution({ execution_id: 'e-zero-01', total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, records_in: 0, records_out: 0, records_skipped: 0, ...over }))
+    const view = await renderAt('/executions/e-zero-01')
+    await onSource('live')
+    await titled('orders_sync e-zero-0')
+    return view
+  }
+  const head = () => screen.getByRole('region', { name: 'Jobs' })
+
+  it('says so when its source had nothing, and offers other parameters', async () => {
+    const { user } = await show({ state: 'completed', no_data: true, completed_at: '2026-12-01T10:00:00' })
+    expect(screen.getByRole('note')).toHaveTextContent('This run has no jobs. The source had nothing to process for these parameters')
+    expect(screen.getByText('No jobs')).toHaveClass('badge')
+    expect(head()).toHaveTextContent('none created · plan complete')
+    expect(screen.getByRole('link', { name: 'Change parameters and run again' })).toHaveAttribute('href', '/pipelines/orders_sync/run?from=e-zero-01')
+    await waitFor(() => expect(panel()).toHaveTextContent('planning created none'))
+    await user.click(tab(/Hooks/))
+    expect(panel()).toHaveTextContent('Plan complete: no jobs')
+  })
+
+  it('is still planning while its plan is not whole', async () => {
+    await show({ state: 'running', plan_complete: false })
+    expect(head()).toHaveTextContent('planning…')
+    await waitFor(() => expect(panel()).toHaveTextContent('No jobs planned yet'))
+    expect(screen.queryByText('This run has no jobs.')).not.toBeInTheDocument()
+  })
+
+  it('is a failure when it ended while planning', async () => {
+    await show({ state: 'failed', plan_complete: false, error_message: 'SourceError: refused', completed_at: '2026-12-01T10:00:00' })
+    expect(screen.getByText('SourceError: refused')).toBeInTheDocument()
+    expect(head()).toHaveTextContent('plan incomplete')
+    await waitFor(() => expect(panel()).toHaveTextContent('Planning did not finish'))
+    expect(screen.queryByText('This run has no jobs.')).not.toBeInTheDocument()
+  })
+
+  it('says that resuming a paused one only ends it', async () => {
+    await show({ state: 'paused' })
+    expect(screen.getByRole('note')).toHaveTextContent('Resume ends the run.')
+    expect(screen.queryByText(/jobs wait as pending/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Change parameters and run again' })).not.toBeInTheDocument()
   })
 })
 
@@ -483,6 +528,22 @@ describe('A run Postgres no longer holds', () => {
     expect(api.sent('GET', /^\/analytics\/executions\/e-hist-1\/jobs$/).at(-1)!.query).toMatchObject({ outcome: 'failed', limit: '25' })
     await user.selectOptions(screen.getByRole('combobox', { name: 'Outcome' }), 'cancelled')
     await screen.findByText('No cancelled job in the history of this run.')
+  })
+
+  it('says that a run had no jobs', async () => {
+    const api = fakeApi()
+    const run = purgedRun()
+    run.jobs = []
+    run.detail = {
+      ...run.detail,
+      execution: { ...run.detail.execution, state: 'completed', total_jobs: 0, jobs_completed: 0, jobs_failed: 0, error_message: null },
+      jobs_by_outcome: {},
+    }
+    api.db.history = history({ runs: { 'e-hist-1': run } })
+    await renderAt('/executions/e-hist-1')
+    await onSource('live')
+    expect(await screen.findByText('This run has no jobs.')).toBeInTheDocument()
+    expect(screen.getByText('none created')).toBeInTheDocument()
   })
 
   it('is not found when the history does not hold it either', async () => {

@@ -81,12 +81,14 @@ describe('Flap', () => {
 
 describe('job flow and capacity', () => {
   it('describes the jobs by state, or says none are planned', () => {
-    const { container, rerender } = render(<JobFlow e={{ jobs: jobs({ completed: 3, failed: 1 }), total_jobs: 4 }} large />)
+    const { container, rerender } = render(<JobFlow e={{ jobs: jobs({ completed: 3, failed: 1 }), total_jobs: 4, state: 'completed', plan_complete: true }} large />)
     expect(screen.getByRole('img')).toHaveAccessibleName('3 completed, 1 failed')
     expect(container.querySelector('.flow')).toHaveClass('flow-lg')
     expect(container.querySelector('.seg-completed')).toHaveStyle({ width: '75%' })
-    rerender(<JobFlow e={{ jobs: jobs(), total_jobs: 0 }} />)
-    expect(screen.getByRole('img')).toHaveAccessibleName('No jobs planned yet')
+    rerender(<JobFlow e={{ jobs: jobs(), total_jobs: 0, state: 'running', plan_complete: false }} />)
+    expect(screen.getByRole('img')).toHaveAccessibleName('Planning jobs…')
+    rerender(<JobFlow e={{ jobs: jobs(), total_jobs: 0, state: 'completed', plan_complete: true }} />)
+    expect(screen.getByRole('img')).toHaveAccessibleName('No jobs')
   })
 
   it('fills to at most 100% and takes a custom label', () => {

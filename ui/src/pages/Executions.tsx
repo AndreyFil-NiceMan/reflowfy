@@ -6,7 +6,7 @@ import type { Execution } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import '../components/queue-run.css'
 import { useLevel } from '../components/levels'
-import { CopyText, Empty, JobFlow, Magnitude, MiniPlate, Skeleton, StateBadge, useLoaded } from '../components/bits'
+import { CopyText, Empty, JobsCell, Magnitude, MiniPlate, Skeleton, StateBadge, useLoaded } from '../components/bits'
 import { clock, dayWord, duration, num, shortId, triggerLabel } from '../lib/format'
 
 const STATE_FILTERS: { value: ExecutionStateFilter; label: string }[] = [
@@ -238,13 +238,11 @@ export function Executions() {
                       </CopyText>
                     </td>
                     <td className="s-e jobs-cell">
-                      <JobFlow e={e} />
-                      <span className="sub num">
-                        {num(e.total_jobs)} jobs
+                      <JobsCell e={e}>
                         {e.jobs.failed > 0 && (
                           <span style={{ color: 'var(--fail)', fontWeight: 600 }}> · {num(e.jobs.failed)} failed</span>
                         )}
-                      </span>
+                      </JobsCell>
                     </td>
                     <td className="r hide-sm">
                       {e.state === 'pending' || !e.records_known ? <span className="muted">—</span> : <Magnitude n={e.records_out} />}

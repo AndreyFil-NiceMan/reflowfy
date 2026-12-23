@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { ArrowRight, Pause, Play } from 'lucide-react'
 import { failure, pauseSchedules, resumeSchedules, useMaxRangeDays, useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
-import { Empty, JobBars, JobFlow, Magnitude, Plate, Skeleton, StateBadge } from '../components/bits'
+import { Empty, JobBars, JobsCell, Magnitude, Plate, Skeleton, StateBadge } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
 import { dailyRuns, errorsExplorer, rangeAllowed, slowestSteps, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
@@ -271,8 +271,7 @@ export function PipelineDetail() {
                     <span className="sub">{triggerLabel(r.triggered_by)}</span>
                   </td>
                   <td style={{ minWidth: 180 }}>
-                    <JobFlow e={r} />
-                    <span className="sub num">{num(r.total_jobs)} jobs</span>
+                    <JobsCell e={r} />
                   </td>
                   <td className="r">
                     {r.records_known ? <Magnitude n={r.records_out} /> : <span className="muted">—</span>}
