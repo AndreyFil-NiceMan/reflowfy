@@ -31,12 +31,13 @@ unit = [
 e2e = [
     "tests/e2e/test_rate_limiting.py::TestRateLimiting::test_a_fast_rate_takes_its_tokens_in_groups",
     "tests/e2e/test_rate_limiting.py::TestRateLimiting::test_slow_rate_throttles_jobs",
+    "tests/e2e/test_record_rate_limit.py::TestPerRequestPacing::test_records_arrive_at_the_rate_and_the_jobs_say_they_waited",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_dispatch_races.py::test_a_fast_rate_takes_its_tokens_in_groups",
     "tests/e2e_distributed/test_dispatch_races.py::test_grouped_tokens_keep_the_job_rate",
 ]
-e2e_exempt = { "reflowfy/reflow_manager/rate_limiter.py:169-173" = "the drive loop makes every run's bucket before its first send, so a live run never finds it missing (but in the second after a cancel, which no test can time); unit-tested (test_state_is_created_on_first_use_with_one_token, test_a_bucket_deleted_as_it_is_made_is_an_error)" }
+e2e_exempt = { "reflowfy/reflow_manager/dispatcher.py:168-182" = "the Kafka dispatcher: the e2e stack runs local mode; run on Kafka by both mapped distributed tests", "reflowfy/reflow_manager/rate_limiter.py:169-173" = "the drive loop makes every run's bucket before its first send, so a live run never finds it missing (but in the second after a cancel, which no test can time); unit-tested (test_state_is_created_on_first_use_with_one_token, test_a_bucket_deleted_as_it_is_made_is_an_error)" }
 
 [cover.observability]
 none = "no new outcome or decision: the same jobs are sent at the same limit, with fewer statements; a wait for a token is logged as before (rate_limit_wait)"

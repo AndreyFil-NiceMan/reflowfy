@@ -38,7 +38,7 @@ class _Held(NamedTuple):
 
     key: str
     rate_limit: float
-    count: int
+    left: int
     taken_at: float  # time.monotonic()
 
 
@@ -292,8 +292,8 @@ class RateLimiter:
             or time.monotonic() - held.taken_at >= HOLD_SECONDS
         ):
             return False
-        if held.count > 1:
-            self._held = held._replace(count=held.count - 1)
+        if held.left > 1:
+            self._held = held._replace(left=held.left - 1)
         return True
 
 
