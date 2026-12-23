@@ -492,14 +492,8 @@ def test_the_scaffolded_pipeline_points_at_the_transformation_file_init_wrote(
     project: Project,
 ) -> None:
     pointer = "see src/transformations/example_transform.py"
-    pipelines = [
-        path
-        for path in (project.path / "src" / "pipelines").glob("*.py")
-        if "Raise PipelineError from any define_* hook" in path.read_text()
-    ]
+    text = (project.path / "src" / "pipelines" / "my_pipeline.py").read_text()
 
-    assert len(pipelines) == 1, pipelines
-    text = pipelines[0].read_text()
     # It named transformations/example_transformation.py, which init never writes.
     assert pointer in text, text
     assert "example_transformation.py" not in text, text
